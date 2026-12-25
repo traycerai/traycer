@@ -406,7 +406,6 @@ export function ToolSegment(props: ToolSegmentProps) {
       <SkillChangeCard
         change={props.skillChange}
         findUnitId={props.headerFindUnitId}
-        look="card"
       />
     );
   }

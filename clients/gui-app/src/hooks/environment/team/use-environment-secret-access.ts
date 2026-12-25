@@ -377,7 +377,20 @@ export function useEnvironmentSecretsWriter(
 export function useSecretsReachComputers(
   client: HostClient<HostRpcRegistry>,
 ): boolean {
-  const { query, canAsk } = useSecretsCapabilitiesRead(client);
+  return reachOf(useSecretsCapabilitiesRead(client));
+}
+
+/** {@link useSecretsReachComputers} for one environment, whichever the page is on. */
+export function useEnvironmentSecretsReachComputers(
+  environmentId: string,
+): boolean {
+  return reachOf(useSecretsCapabilitiesOf({ environmentId, resolved: true }));
+}
+
+function reachOf({
+  query,
+  canAsk,
+}: SecretsCloudRead<SecretsCapabilities>): boolean {
   return (
     canAsk && query.data?.answer?.environmentSecretsReachComputers === true
   );

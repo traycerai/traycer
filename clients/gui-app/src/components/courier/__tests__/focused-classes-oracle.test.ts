@@ -26,6 +26,7 @@ import {
   messageSchema,
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   courierSegmentTime,
   projectCourierTranscript,
@@ -1676,7 +1677,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(turnModel.get(1)?.drawnIds).toEqual([]);
   });
 
-  it("keeps the card the host wrote for a changed skill, and one a subagent made lifted out of its card, in order in both the GUI and focusedRowClasses", () => {
+  it("keeps the card the host wrote for a changed skill, and one a subagent made lifted out of its card, in order in both the GUI's line and focusedRowClasses", () => {
     const stamp = (operation: "update" | "delete", skillId: string) => ({
       operation,
       environmentId: "env-1",
@@ -1774,10 +1775,12 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     unmount();
 
     const appRow = drawn.find((row) => row.role === "assistant");
-    expect(appRow?.segments.map((segment) => segment.id)).toEqual([
-      "skill-top",
-      "skill-nested",
-    ]);
+    // The app draws the two as one line, on the first card's segment.
+    expect(
+      appRow?.segments.map((segment) =>
+        courierSkillChangesOf(segment)?.map(({ skillId }) => skillId),
+      ),
+    ).toEqual([["notes", "drafts"]]);
 
     const descriptors = projectTranscriptRows({
       messages,

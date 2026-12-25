@@ -179,9 +179,16 @@ vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
 vi.mock("@/lib/comments/comment-editor-registry", () => ({
   registerCommentEditor: () => () => undefined,
 }));
-vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
-  useRegisterTileFindAdapter: () => undefined,
-}));
+vi.mock(
+  "@/components/epic-canvas/tile-find/tile-find-adapter-context",
+  async () => {
+    const { createContext } = await import("react");
+    return {
+      useRegisterTileFindAdapter: () => undefined,
+      TileFindContext: createContext(null),
+    };
+  },
+);
 vi.mock("../use-artifact-doc-title-follow", () => ({
   useArtifactDocTitleFollow: () => undefined,
 }));

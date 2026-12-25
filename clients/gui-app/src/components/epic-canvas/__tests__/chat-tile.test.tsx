@@ -24392,6 +24392,7 @@ describe("<ChatTile />", () => {
           first,
           { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
           null,
+          "owner-1",
         );
       }
 
@@ -24400,6 +24401,7 @@ describe("<ChatTile />", () => {
         first: SandboxSummary,
         node: typeof CHAT_ARTIFACT & { readonly ownerUserId?: string },
         tabId: string | null,
+        creator: "owner-1" | "somebody-else",
       ) {
         installResolvedToolbarCatalog();
         setLegendListScrollContainerScrollHeightOverride(700);
@@ -24431,7 +24433,7 @@ describe("<ChatTile />", () => {
           [teamSubscription(100)],
         );
         cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
-        cloudChatListTestState.creatorUserId = "owner-1";
+        cloudChatListTestState.creatorUserId = creator;
         cloudChatListTestState.ownerUserId = "env_team";
         const mounted = mountedPoolWire(node, true, tabId, null);
         const sessionOf = (hostId: string): FakeStreamSession => {
@@ -24607,6 +24609,7 @@ describe("<ChatTile />", () => {
           teamRow("awake"),
           CHAT_ARTIFACT,
           tabId,
+          "owner-1",
         );
         const ownerKey = () =>
           Object.values(
@@ -25184,6 +25187,44 @@ describe("<ChatTile />", () => {
         expect(screen.queryByText("Host copy")).toBeNull();
       });
 
+      it.each(["suspending", "resuming"] as const)(
+        "promises a viewer no send on a next step while the sandbox is %s",
+        async (state) => {
+          setCourierDetailedView(CHAT_ARTIFACT.id, true);
+          const chat = await mountTeamSandboxTile(
+            teamRow(state),
+            { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
+            null,
+            "somebody-else",
+          );
+          const frame = poolWindowedSnapshot({
+            ownerUserId: "env_team",
+            messageText: "Cloud copy",
+            additionalMessages: [
+              openMessageSchema.parse(nextStepsAssistantMessage()),
+            ],
+          });
+          await chat.emit(POOL_HOST_ID, {
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              access: {
+                role: "viewer",
+                ownerUserId: "env_team",
+                canAct: false,
+              },
+            },
+          });
+          const button = getButtonContainingText(
+            "/implementation-validation all",
+          );
+
+          expect(button.disabled).toBe(true);
+          expect(button.getAttribute("aria-disabled")).toBeNull();
+          expect(document.body.textContent).not.toContain("You can send");
+        },
+      );
+
       describe("a person's own sandbox's chat", () => {
         /**
          * The viewer's own chat on their own sandbox: served by Traycer cloud
@@ -25230,7 +25271,11 @@ describe("<ChatTile />", () => {
           );
           const { authority } = mounted;
           if (authority === null) throw new Error("expected an authority");
-          const emit = async (hostId: string, messageText: string) => {
+          const emit = async (
+            hostId: string,
+            messageText: string,
+            additionalMessages: ReadonlyArray<OpenMessage>,
+          ) => {
             const open = mounted.opened.findLast((o) => o.hostId === hostId);
             if (open === undefined)
               throw new Error(`no session with ${hostId}`);
@@ -25239,6 +25284,7 @@ describe("<ChatTile />", () => {
               hostId,
               messageText,
               canAct: hostId === HOST_ID,
+              additionalMessages,
             });
             act(() =>
               open.session.emit(
@@ -25257,8 +25303,11 @@ describe("<ChatTile />", () => {
           await advanceLegendListTime(0);
           return {
             ...mounted,
-            cloudCopy: () => emit(POOL_HOST_ID, "Cloud copy"),
-            hostCopy: () => emit(HOST_ID, "Host copy"),
+            cloudCopy: () => emit(POOL_HOST_ID, "Cloud copy", []),
+            /** The copy, with the bot's messages after the person's. */
+            cloudCopyWith: (messages: ReadonlyArray<OpenMessage>) =>
+              emit(POOL_HOST_ID, "Cloud copy", messages),
+            hostCopy: () => emit(HOST_ID, "Host copy", []),
             rows: (row: SandboxSummary) =>
               listAnswers(mounted.queryClient, row),
             /** The sandbox is up: the list says so and the app reaches it. */
@@ -25304,6 +25353,59 @@ describe("<ChatTile />", () => {
           expect(chatDraftPlainText()).toBe(written);
           expect(boxSelection()).toEqual(caret);
           expect(drawn()).toBe(1);
+        });
+
+        it.each([
+          {
+            way: "a next step",
+            message: nextStepsAssistantMessage,
+            button: () =>
+              getButtonContainingText("/implementation-validation all"),
+          },
+          {
+            way: "Implement on a plan",
+            message: planAssistantMessage,
+            button: () =>
+              screen.getByRole<HTMLButtonElement>("button", {
+                name: "Implement",
+              }),
+          },
+        ])(
+          "gives the sandbox's reason for $way over the cloud's copy while the sandbox resumes",
+          async ({ message, button }) => {
+            setCourierDetailedView(CHAT_ARTIFACT.id, true);
+            const chat = await mountOwnSandboxChat(
+              boxRow({ state: "suspended" }),
+            );
+            await chat.cloudCopyWith([openMessageSchema.parse(message())]);
+            await chat.rows(boxRow({ state: "resuming" }));
+
+            act(() => button().focus());
+            expect(document.activeElement).toBe(button());
+            expectPressSays(button(), AWAKE_SOON);
+            expect(
+              chat.opened.flatMap((open) =>
+                open.session.sentFrames.filter(
+                  (frame) => frame.kind === "send",
+                ),
+              ),
+            ).toEqual([]);
+          },
+        );
+
+        it("does not call a person's own sandbox offline when it runs and cannot be connected to", async () => {
+          const chat = await mountOwnSandboxChat(boxRow({ state: "awake" }));
+
+          await chat.cloudCopy();
+
+          expect(screen.getByText(LATE)).toBeTruthy();
+          expect(
+            screen.getByText(
+              "This conversation stays readable while its sandbox reconnects.",
+            ),
+          ).toBeTruthy();
+          expect(screen.queryByTestId("composer-editor")).toBeNull();
+          expect(document.body.textContent).not.toContain("offline");
         });
 
         it("keeps the transcript of an awake sandbox it cannot reach for minutes", async () => {
@@ -25717,6 +25819,79 @@ describe("<ChatTile />", () => {
         expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
       },
     );
+
+    it.each(["is still down", "is back before the list says awake"] as const)(
+      "gives the sandbox's reason, not the agent install's, for a next step while the sandbox resumes and the connection %s",
+      async (connection) => {
+        const messages = [hostUserMessage(), nextStepsAssistantMessage()];
+        const { queryClient } = await suspendUnder({
+          messages,
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+        });
+        act(() =>
+          chatHarness
+            .callbacks()
+            .onConnectionStatus("reconnecting", null, null, null),
+        );
+        await listAnswers(queryClient, boxRow({ state: "suspended" }));
+        await listAnswers(queryClient, boxRow({ state: "resuming" }));
+        publishClaudeInstall({ status: "downloading", percent: 40 });
+        if (connection === "is back before the list says awake") {
+          act(() => {
+            chatHarness
+              .callbacks()
+              .onConnectionStatus("open", null, null, null);
+            emitChatSnapshotWithMessages({
+              callbacks: chatHarness.callbacks(),
+              access: "owner",
+              queueItems: [],
+              settings: SESSION_SETTINGS,
+              messages,
+              activeTurn: null,
+            });
+          });
+          await settleLegendList();
+        }
+        const button = (): HTMLButtonElement =>
+          getButtonContainingText("/implementation-validation all");
+
+        act(() => button().focus());
+        expect(document.activeElement).toBe(button());
+        expectPressSays(button(), AWAKE_SOON);
+
+        if (connection === "is back before the list says awake") {
+          await listAnswers(queryClient, boxRow({ state: "awake" }));
+          expectPressSays(button(), "Preparing Claude Code… 40%");
+        }
+      },
+    );
+
+    it("leaves a next step plainly off while the sandbox resumes with an approval open", async () => {
+      const { queryClient } = await suspendUnder({
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+      });
+      act(() => {
+        chatHarness.callbacks().onApprovalRequested({
+          kind: "approvalRequested",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approval: approvalState("approval-1", "tool"),
+        });
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+      });
+      await listAnswers(queryClient, boxRow({ state: "suspended" }));
+      await listAnswers(queryClient, boxRow({ state: "resuming" }));
+      const button = getButtonContainingText("/implementation-validation all");
+
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute("aria-disabled")).toBeNull();
+    });
 
     it("keeps a send the folder dialog asked about while the sandbox suspends, and sends it once it is awake", async () => {
       stageChatWorktreeDraft("/wt/a");

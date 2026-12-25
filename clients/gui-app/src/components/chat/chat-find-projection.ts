@@ -92,6 +92,7 @@ import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summ
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { answeredQuestionFindTexts } from "@/components/courier/courier-answered-question";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   questionBodyFindUnitId,
   questionLabelFindUnitId,
@@ -101,6 +102,7 @@ import {
   questionAnswerWords,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
+import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -955,7 +957,17 @@ function segmentSearchUnits(
   reading: ChatFindUnitReading,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
-  // The line names chats, documents or a skill, not what was sent or written.
+  const skillChanges = courierSkillChangesOf(segment);
+  if (skillChanges !== null) {
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindSegmentUnitId(segment.id),
+        text: skillsLineFindText(skillChanges),
+        owningChain: parentChain,
+      }),
+    ]);
+  }
+  // Any other line names chats or documents, not what was sent or written.
   if (isCourierLine(segment)) return [];
   if (segment.kind === "interview") {
     return interviewSearchUnits(segment, reading);
