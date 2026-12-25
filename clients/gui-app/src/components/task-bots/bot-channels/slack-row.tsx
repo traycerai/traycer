@@ -37,9 +37,11 @@ export function SlackServiceRow(
   const { state } = props;
   const phone = useBotEditorSheet();
   // An open trip's "Having trouble?" leaves the line no room beside them all.
+  // It stays beside ✕ itself, since moving it would close its open menu.
   const under = phone || (state.attempt !== null && state.buttons.length > 0);
   const code = useCodeEntry(state.attempt);
-  const buttons = <SlackRowButtons {...props} onEnterCode={code.open} />;
+  const buttons = <SlackRowButtons {...props} />;
+  const waysOn = <SlackWaysOn {...props} onEnterCode={code.open} />;
   const entry =
     code.view === null ? null : (
       <ReturnCodeEntry view={code.view} name="Slack" onBack={code.close} />
@@ -54,12 +56,14 @@ export function SlackServiceRow(
         (under ? (
           <div className="flex flex-wrap items-center gap-2 empty:hidden">
             {buttons}
+            {phone ? waysOn : null}
           </div>
         ) : null)
       }
     >
       <div className="flex items-center gap-1.5 empty:hidden">
         {under || entry !== null ? null : buttons}
+        {phone || entry !== null ? null : waysOn}
         <SlackRowEnd {...props} locked={props.removeLocked} />
       </div>
     </ServiceRow>
@@ -67,40 +71,50 @@ export function SlackServiceRow(
 }
 
 /** What can be done about the row's line, as words. */
-export function SlackRowButtons(
-  props: SlackRowProps & { readonly onEnterCode: () => void },
-): ReactNode {
-  const { slack, state } = props;
+export function SlackRowButtons({
+  slack,
+  state,
+  locked,
+}: SlackRowProps): ReactNode {
   const phone = useBotEditorSheet();
-  const disabled = props.locked || slack.busy;
-  return (
-    <>
-      {state.buttons.map(({ press, label, next, external }) =>
-        press === "copy_request" ? (
-          <CopyRequestButton
-            key={press}
-            text={slack.service?.requestText ?? ""}
-            next={next}
-            size={phone ? "touch" : "sm"}
-          />
-        ) : (
-          <Button
-            key={press}
-            type="button"
-            variant={next ? "default" : "outline"}
-            size={phone ? "touch" : "sm"}
-            disabled={press !== "open" && disabled}
-            onClick={() => slack.press(press)}
-          >
-            {label}
-            {external ? <ArrowUpRight aria-hidden /> : null}
-          </Button>
-        ),
-      )}
-      {state.attempt === null ? null : (
-        <AttemptWaysOn view={state.attempt} onEnterCode={props.onEnterCode} />
-      )}
-    </>
+  const disabled = locked || slack.busy;
+  return state.buttons.map(({ press, label, next, external }) =>
+    press === "copy_request" ? (
+      <CopyRequestButton
+        key={press}
+        text={slack.service?.requestText ?? ""}
+        next={next}
+        size={phone ? "touch" : "sm"}
+      />
+    ) : (
+      <Button
+        key={press}
+        type="button"
+        variant={next ? "default" : "outline"}
+        size={phone ? "touch" : "sm"}
+        disabled={press !== "open" && disabled}
+        onClick={() => slack.press(press)}
+      >
+        {label}
+        {external ? <ArrowUpRight aria-hidden /> : null}
+      </Button>
+    ),
+  );
+}
+
+/** What can be done about the open trip to Slack's page. */
+export function SlackWaysOn(props: {
+  readonly slack: SlackRow;
+  readonly state: SlackRowState;
+  readonly onEnterCode: () => void;
+}): ReactNode {
+  const { attempt } = props.state;
+  return attempt === null ? null : (
+    <AttemptWaysOn
+      view={attempt}
+      onEnterCode={props.onEnterCode}
+      onCancel={props.slack.leave}
+    />
   );
 }
 

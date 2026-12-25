@@ -813,6 +813,86 @@ describe("a Connect that needs Slack's own page", () => {
     expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
   });
 
+  it("keeps the admins' wait when Finish in Slack joined the trip that Slack's page then cancels", async () => {
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    act(() => {
+      fireEvent.focus(window);
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Finish in Slack" }),
+    );
+    expect(slackPage.trips).toHaveLength(2);
+
+    slackPage.attempt = null;
+    endTrip(0, "cancelled");
+    endTrip(1, "cancelled");
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    await waitFor(() => {
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("ends the wait on Cancel again in a window opened during the trip", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    slackPage.attempt = attemptView({ kind: "cancel-retry" }, null);
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    expect(slackPage.trips).toEqual([]);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Cancel again" }),
+    );
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
+  });
+
+  it("keeps the admins' wait on Cancel again where the first Cancel came before the person was back", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await finishUntilTheTrip(server);
+    slackPage.onCancel = () => {
+      slackPage.attempt = attemptView({ kind: "cancel-retry" }, null);
+      return false;
+    };
+    await user.click(buttonNamed("Cancel"));
+    const again = await screen.findByRole("button", { name: "Cancel again" });
+    act(() => {
+      fireEvent.focus(window);
+    });
+    slackPage.onCancel = () => {
+      slackPage.attempt = null;
+      return true;
+    };
+
+    await user.click(again);
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("keeps an open Having trouble? menu open as the person comes back", async () => {
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    const user = userEvent.setup();
+    await user.click(buttonNamed("Having trouble?"));
+    const menu = await screen.findByRole("menu");
+
+    act(() => {
+      fireEvent.focus(window);
+    });
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(screen.getByRole("menu")).toBe(menu);
+  });
+
   it.each<[string, (runnerHost: MockRunnerHost) => void]>([
     [
       "the window takes focus",

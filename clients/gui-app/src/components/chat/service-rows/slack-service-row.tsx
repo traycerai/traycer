@@ -6,7 +6,10 @@ import {
   needsPermissions,
   type SlackRowState,
 } from "@/components/task-bots/bot-channels/slack-row-model";
-import { SlackRowButtons } from "@/components/task-bots/bot-channels/slack-row";
+import {
+  SlackRowButtons,
+  SlackWaysOn,
+} from "@/components/task-bots/bot-channels/slack-row";
 import { botDraftStamp } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import {
   useCodeEntry,
@@ -151,12 +154,8 @@ function SlackStanding(props: {
           line && state.status.tone === "plain" && "text-foreground",
         )}
       />
-      <SlackRowButtons
-        slack={slack}
-        state={state}
-        locked={props.locked}
-        onEnterCode={code.open}
-      />
+      <SlackRowButtons slack={slack} state={state} locked={props.locked} />
+      <SlackWaysOn slack={slack} state={state} onEnterCode={code.open} />
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
@@ -18,8 +18,8 @@ import {
   useSlackPage,
   type SlackPageTrip,
 } from "@/hooks/bot-connectors/use-slack-page";
+import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   needsConnection,
   slackRowState,
@@ -106,21 +106,11 @@ function useAway({ refetch }: Pick<UseQueryResult, "refetch">): {
   readonly leave: () => void;
 } {
   const [away, setAway] = useState(false);
-  const runnerHost = useRunnerHostOrNull();
-  useEffect(() => {
-    if (!away) return;
-    const back = (): void => {
-      void refetch({ cancelRefetch: false }).then(() => setAway(false));
-    };
-    window.addEventListener("focus", back);
-    const resumed = runnerHost?.onSystemResumed((event) => {
-      if (!event.screenLocked) back();
-    });
-    return () => {
-      window.removeEventListener("focus", back);
-      resumed?.dispose();
-    };
-  }, [away, refetch, runnerHost]);
+  const back = useCallback(
+    () => refetch({ cancelRefetch: false }).then(() => setAway(false)),
+    [refetch],
+  );
+  useRereadOnReturn(away, back);
   return { away, leave: () => setAway(true) };
 }
 
@@ -148,6 +138,8 @@ export function useSlackRow(args: {
   const [noPage, setNoPage] = useState(false);
   const [ending, setEnding] = useState(false);
   const adding = useRef(0);
+  /** The row's presses can share one trip. How it ends is the last one's to settle. */
+  const lastTrip = useRef(0);
   /** Whether the ✕ pressed on the open trip ends the server's wait as well. */
   const leaving = useRef<boolean | null>(null);
   const { away, leave: goAway } = useAway(services);
@@ -228,8 +220,9 @@ export function useSlackRow(args: {
   /** ✕ on a trip, which stays on the row until it has ended: a Cancel can fail. */
   const leaveTrip = async (): Promise<void> => {
     // An admin may hold the request that Finish in Slack goes back to. Its ✕
-    // ends the wait only where the row already says that the bot waits.
-    leaving.current = trip !== "finish" || !away;
+    // ends the wait only where the row already says that the bot waits. After a
+    // Cancel that failed, Cancel again does what that one was to do.
+    if (leaving.current === null) leaving.current = trip !== "finish" || !away;
     setEnding(true);
     if (attempt !== null && !(await page.cancel(attempt))) {
       setEnding(false);
@@ -248,6 +241,8 @@ export function useSlackRow(args: {
     onEnded: () => void,
   ): void => {
     leaving.current = null;
+    lastTrip.current += 1;
+    const opened = lastTrip.current;
     setTrip(press);
     const { open } = latest.current;
     if (open === null || attemptPhase(open) === "failed") goAway();
@@ -269,7 +264,7 @@ export function useSlackRow(args: {
         }
         if (end === "attempt_failed") return;
         setTrip(null);
-        if (end !== "cancelled") return;
+        if (end !== "cancelled" || opened !== lastTrip.current) return;
         // Another row's Cancel ends the trip they share, and an admin may hold
         // this bot's request by then. Cancel on Slack's page asks nobody.
         const elsewhere = latest.current.open?.cancelling === true;

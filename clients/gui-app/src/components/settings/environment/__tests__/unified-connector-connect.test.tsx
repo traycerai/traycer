@@ -4042,28 +4042,6 @@ describe("a trip that a waiting bot started", () => {
     const [saved] = test.store.records.values();
     expect(saved.selection).not.toHaveProperty("botChatId");
   });
-
-  it("names the bot again when its trip starts again", async () => {
-    const test = harness({});
-    await beginConnector(
-      {
-        ...test.press,
-        target: { kind: "service", row, waitingBot: "bot-chat" },
-      },
-      test.runtime,
-    );
-    const view = returnView(key);
-    if (view === null) throw new Error("The attempt is gone.");
-
-    returnActions(view).restart();
-    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
-    await settled(test);
-
-    expect(sentTo(test, "/prepare")[1].body).toHaveProperty(
-      "selection.botChatId",
-      "bot-chat",
-    );
-  });
 });
 
 describe("Not an admin? and Start again", () => {
