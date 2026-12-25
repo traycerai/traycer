@@ -10,10 +10,10 @@ import { connectorNamed } from "./connector-list-test-support";
 import { json } from "./environment-connectors-github-test-support";
 import {
   DEFAULT_PAGE_STATE,
-  editSlackBot,
+  editSentryBot,
   expectFocusOnRow,
   mountBotPage,
-  slackRow,
+  sentryRow,
   typeName,
 } from "./bot-over-settings-page-test-support";
 
@@ -23,7 +23,7 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
   it("keeps the window and what was typed when the server list can't be read, then returns focus to the connector", async () => {
     const user = userEvent.setup();
     const { harness } = await mountBotPage(DEFAULT_PAGE_STATE);
-    const { dialog } = await editSlackBot(user);
+    const { dialog } = await editSentryBot(user);
     const name = await typeName(user, dialog);
 
     const restore = answerWith(
@@ -36,13 +36,13 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     expect(
       await screen.findByText(/Couldn't read .*connectors/u),
     ).toBeDefined();
-    expect(slackRow()).toBeNull();
+    expect(sentryRow()).toBeNull();
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(name).toHaveProperty("value", "Triage Bot two");
 
     restore();
     await act(() => harness.queryClient.invalidateQueries());
-    await waitFor(() => expect(slackRow()).not.toBeNull());
+    await waitFor(() => expect(sentryRow()).not.toBeNull());
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(name).toHaveProperty("value", "Triage Bot two");
 
@@ -50,13 +50,13 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     await user.click(await screen.findByRole("button", { name: "Discard" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await waitFor(() => expectFocusOnRow(connectorNamed("Slack")));
+    await waitFor(() => expectFocusOnRow(connectorNamed("Sentry")));
   });
 
   it("offers Edit bot again after the bot's window has closed", async () => {
     const user = userEvent.setup();
     await mountBotPage(DEFAULT_PAGE_STATE);
-    const { edit } = await editSlackBot(user);
+    const { edit } = await editSentryBot(user);
     expect(edit.getAttribute("aria-disabled")).toBe("true");
     expect(edit).toHaveProperty("disabled", false);
 
@@ -81,13 +81,13 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     await screen.findByRole("dialog");
 
     showSettings(true);
-    await waitFor(() => expect(slackRow()).not.toBeNull());
+    await waitFor(() => expect(sentryRow()).not.toBeNull());
     expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    const { edit } = await editSlackBot(user);
+    const { edit } = await editSentryBot(user);
     expect(edit.getAttribute("aria-disabled")).toBe("true");
     expect(edit).toHaveProperty("disabled", false);
     expect(screen.getByRole("dialog")).toBeDefined();

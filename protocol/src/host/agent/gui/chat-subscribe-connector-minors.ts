@@ -76,5 +76,9 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
  * carries a quiet line too, and `connector_line.stamped` writes one after its request
  * settled. Below it the host deletes the three keys on blocks and drops that
  * event; an older reader drops the others itself.
+ *
+ * A tool call may also be the card of a webhook the bot asked for or showed
+ * (`webhook`). The host writes it on a block of its own, so a line below is
+ * sent no such block.
  */
 export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 71;

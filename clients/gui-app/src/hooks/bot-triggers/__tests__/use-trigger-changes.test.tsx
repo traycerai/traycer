@@ -125,7 +125,7 @@ function setUp(bindings: ConnectorBindingDetails[]) {
 async function mount(bindings: ConnectorBindingDetails[]) {
   const { server, answers, fake, queryClient, wrapper } = setUp(bindings);
   const webhook = queryOptions({
-    queryKey: botConnectorQueryKeys.webhook(readScope(fake.client), BOT),
+    queryKey: botConnectorQueryKeys.webhooks(readScope(fake.client), BOT),
     queryFn: () => true,
   });
   /** What each render showed of b2: whether it waited, and its row. */

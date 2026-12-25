@@ -1272,6 +1272,7 @@ function reduceEvent(
           ...(deferred === undefined
             ? {}
             : { deferredTriggerProposal: deferred }),
+          ...(event.webhook === undefined ? {} : { webhook: event.webhook }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1345,6 +1346,7 @@ function reduceEvent(
           ...(deferred === undefined
             ? {}
             : { deferredTriggerProposal: deferred }),
+          ...(event.webhook === undefined ? {} : { webhook: event.webhook }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,

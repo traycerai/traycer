@@ -1265,6 +1265,7 @@ function projectToolCard(
   if (
     unclaimed &&
     (segment.deferredTriggerProposal !== undefined ||
+      segment.webhook !== undefined ||
       segment.triggerProposal !== undefined ||
       segment.connectorProposal !== undefined ||
       pastEventsOf(segment) !== null ||

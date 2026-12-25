@@ -1,6 +1,5 @@
 import { useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
-import { outsideStarterName } from "@/components/chat/external-sender-label";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import {
   CourierSiblingThreadsContext,
@@ -9,6 +8,7 @@ import {
 import { useCourierJudgingApprovals } from "@/components/courier/courier-skin-context";
 import { usePublishCourierThreadSummary } from "@/components/courier/courier-thread-summary";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
+import { threadOpenerOf } from "@/components/courier/thread-starter";
 import { courierHasMessages } from "@/components/courier/use-courier-chat";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -58,9 +58,13 @@ export function CourierConversationScope(props: {
     transcriptWindow,
   });
   const hasMessages = courierHasMessages(props.messages, transcriptWindow);
-  const outsideStarter = outsideStarterName(
-    firstMessage(props.messages, transcriptWindow),
+  const { messages } = props;
+  const read = useMemo(
+    () => (isThread ? threadOpenerOf(messages, transcriptWindow) : null),
+    [isThread, messages, transcriptWindow],
   );
+  const openerKind = read?.kind ?? null;
+  const openerValue = read?.value ?? null;
   // One element per thread, so the list header is not rebuilt per message.
   const threadStart = useMemo(
     () =>
@@ -70,10 +74,22 @@ export function CourierConversationScope(props: {
           chatId={chatId}
           sessionHostId={sessionHostId}
           hasMessages={hasMessages}
-          outsideStarter={outsideStarter}
+          opener={
+            openerKind === null
+              ? null
+              : { kind: openerKind, value: openerValue }
+          }
         />
       ) : null,
-    [chatId, hasMessages, isThread, outsideStarter, sessionHostId, taskId],
+    [
+      chatId,
+      hasMessages,
+      isThread,
+      openerKind,
+      openerValue,
+      sessionHostId,
+      taskId,
+    ],
   );
   const siblingThreads = useCourierSiblingThreadsValue({
     taskId,
@@ -91,15 +107,4 @@ export function CourierConversationScope(props: {
       </CourierSiblingThreadsContext>
     </CourierChatScopeContext>
   );
-}
-
-/** The conversation's first message, or `null` while it isn't loaded here. */
-function firstMessage(
-  messages: ReadonlyArray<ChatMessage>,
-  transcriptWindow: TranscriptWindow | null,
-): ChatMessage | null {
-  const loaded =
-    transcriptWindow === null ||
-    transcriptWindow.spans.some(({ fromOrdinal }) => fromOrdinal === 0);
-  return loaded ? (messages.at(0) ?? null) : null;
 }

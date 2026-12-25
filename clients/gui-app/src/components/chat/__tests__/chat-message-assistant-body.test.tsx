@@ -10,7 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import {
@@ -32,6 +32,7 @@ import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
   usedReplyNextSteps,
   UsedReplyNextStepsContext,
+  type UnsentPersonMessage,
 } from "@/components/chat/segments/used-reply-next-steps";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
@@ -1730,6 +1731,45 @@ describe("the next steps a bot's reply offers", () => {
   const SOURCE = stampedReplySegment("person send", "posted");
   const REPLY_WITH_STEPS: MessageSegment =
     SOURCE.kind === "tool" ? { ...SOURCE, nextSteps: STEPS } : SOURCE;
+  const REPLY_AT_100: MessageSegment =
+    REPLY_WITH_STEPS.kind === "tool"
+      ? { ...REPLY_WITH_STEPS, startedAt: 100 }
+      : REPLY_WITH_STEPS;
+
+  /** The reply in the chat of a busy bot, which queues what is sent. */
+  function BusyChat(props: {
+    readonly surface: ExternalReplySurface;
+    readonly onSend: (option: { id: string; prompt: string }) => boolean;
+  }): ReactNode {
+    const [queued, setQueued] = useState<ReadonlyArray<UnsentPersonMessage>>(
+      [],
+    );
+    const used = usedReplyNextSteps(
+      [{ ...makeMessage(0, "assistant"), segments: [REPLY_AT_100] }],
+      queued,
+    );
+    return (
+      <>
+        <button type="button" onClick={() => setQueued([])}>
+          Cancel queued
+        </button>
+        <UsedReplyNextStepsContext value={used}>
+          {replyView(props.surface, REPLY_AT_100, {
+            canSend: true,
+            onSend: (step) => {
+              const sent = props.onSend(step);
+              if (sent) setQueued([{ text: step.prompt, sentAt: 200 }]);
+              return sent;
+            },
+          })}
+        </UsedReplyNextStepsContext>
+      </>
+    );
+  }
+
+  function isOff(name: string): boolean {
+    return screen.getByRole("button", { name }).hasAttribute("disabled");
+  }
 
   function replyView(
     surface: ExternalReplySurface,
@@ -1758,28 +1798,38 @@ describe("the next steps a bot's reply offers", () => {
   }
 
   it.each(["Courier", "Detailed"] as const)(
-    "send a step as the person's message when clicked in the %s view, then show it used while the others stay usable",
+    "send a step as the person's message when clicked in the %s view, once, then show it used while the others stay usable",
     (surface) => {
       const onSend = vi.fn(() => true);
-      render(replyView(surface, REPLY_WITH_STEPS, { canSend: true, onSend }));
+      render(<BusyChat surface={surface} onSend={onSend} />);
 
+      fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
       fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
 
       expect(onSend).toHaveBeenCalledExactlyOnceWith({
         id: "0",
         prompt: "Go ahead",
       });
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Go ahead" })
-          .disabled,
-      ).toBe(true);
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Hold off" })
-          .disabled,
-      ).toBe(false);
+      expect(STEPS.map(isOff)).toEqual([true, false]);
       expect(
         screen.getByRole("button", { name: "Copy next step: Hold off" }),
       ).toBeTruthy();
+    },
+  );
+
+  it.each(["Courier", "Detailed"] as const)(
+    "can be pressed again in the %s view once the queued message is cancelled",
+    (surface) => {
+      const onSend = vi.fn(() => true);
+      render(<BusyChat surface={surface} onSend={onSend} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
+      expect(STEPS.map(isOff)).toEqual([true, false]);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel queued" }));
+
+      expect(STEPS.map(isOff)).toEqual([false, false]);
+      fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
+      expect(onSend).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -1838,20 +1888,19 @@ describe("the next steps a bot's reply offers", () => {
   it.each(["Courier", "Detailed"] as const)(
     "show a step the person already sent as used in the %s view, with no click",
     (surface) => {
-      const reply =
-        REPLY_WITH_STEPS.kind === "tool"
-          ? { ...REPLY_WITH_STEPS, startedAt: 100 }
-          : REPLY_WITH_STEPS;
       const used = usedReplyNextSteps(
         [
-          { ...makeMessage(0, "assistant"), segments: [reply] },
+          { ...makeMessage(0, "assistant"), segments: [REPLY_AT_100] },
           { ...makeMessage(1, "user"), content: "Go ahead", createdAt: 200 },
         ],
         [],
       );
       render(
         <UsedReplyNextStepsContext value={used}>
-          {replyView(surface, reply, { canSend: true, onSend: () => true })}
+          {replyView(surface, REPLY_AT_100, {
+            canSend: true,
+            onSend: () => true,
+          })}
         </UsedReplyNextStepsContext>,
       );
 

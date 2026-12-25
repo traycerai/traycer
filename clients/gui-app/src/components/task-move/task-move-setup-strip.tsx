@@ -735,7 +735,6 @@ function TaskMoveSetupStripActive(props: {
           taskId: epicId,
           botChatId: item.chatId,
           botOwnerKey,
-          title: item.bot.title,
         },
         item.isChannel ? "channels" : "triggers",
         opener,

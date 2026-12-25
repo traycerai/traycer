@@ -103,7 +103,6 @@ export function TriggerForm(props: {
       role="group"
       aria-label={rest.label}
       tabIndex={-1}
-      data-tall-form={shared === undefined ? undefined : ""}
       className="flex flex-col gap-3 outline-none"
     >
       {shared === undefined ? (

@@ -26,6 +26,7 @@ import { useConfigurationKey } from "@/components/settings/environment/use-confi
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -47,10 +48,8 @@ import {
 import { AddToTeamButton } from "./add-to-team-button";
 import { connectFromSettings } from "./unified-connector-connect";
 import { useConnectorReturn } from "./use-connector-return";
-import {
-  ConnectorReturnCancel,
-  ConnectorReturnControls,
-} from "./connector-return-controls";
+import { ConnectorReturnCancel } from "./connector-return-controls";
+import { VisitAttempt, VisitWaysOn } from "./connector-visit-refusal";
 import {
   type ConnectorPress,
   type ReturnView,
@@ -167,6 +166,8 @@ import { DISCONNECT_FAILED } from "./use-server-writes";
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
+  /** True once per visit, however often its page is drawn or read again. */
+  readonly claimStart: () => boolean;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
@@ -558,6 +559,8 @@ interface ServiceDisconnect {
   readonly name: string;
   /** The bots it stops. Null where the read couldn't tell. */
   readonly bots: readonly ConnectorUsageBot[] | null;
+  /** What it costs, where the row knows more than which service it is. */
+  readonly reach: string | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -763,12 +766,15 @@ function DisconnectServiceDialog(props: {
       open
       onOpenChange={props.onClose}
       title={disconnectTitle(disconnect.name)}
-      description={disconnectReach(
-        { personal, name },
-        disconnect.name,
-        disconnect.ends.catalogueId,
-        disconnect.bots?.length ?? null,
-      )}
+      description={
+        disconnect.reach ??
+        disconnectReach(
+          { personal, name },
+          disconnect.name,
+          disconnect.ends.catalogueId,
+          disconnect.bots?.length ?? null,
+        )
+      }
       cascadeSummary={null}
       actionLabel="Disconnect"
       isPending={false}
@@ -1142,6 +1148,7 @@ function EnvironmentMcpServers({
     service: EnvironmentConnectorSummary,
     environmentId: string,
     opener: HTMLElement | null,
+    reach: string | null,
   ): void => {
     const catalogueId = ownedCatalogueId(service.catalogueId);
     // The press came from the server's own row only where the read names it
@@ -1200,7 +1207,9 @@ function EnvironmentMcpServers({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
-        bots: botsStopping(service, usage),
+        // Slack's row names the bots in `reach`. Without one, not all are known.
+        bots: catalogueId === "slack" ? null : botsStopping(service, usage),
+        reach,
         opener,
         send,
       });
@@ -1214,6 +1223,7 @@ function EnvironmentMcpServers({
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
       bots: null,
+      reach,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1249,7 +1259,7 @@ function EnvironmentMcpServers({
     if (environmentId === null || service.catalogueId === "github") return;
     const step = unifiedConnectStep(service);
     if (step.kind === "done") {
-      disconnectService(service, environmentId, opener);
+      disconnectService(service, environmentId, opener, null);
       return;
     }
     if (step.kind === "unavailable") return;
@@ -1329,6 +1339,7 @@ function EnvironmentMcpServers({
         server: null,
         name: connectorDisplayName(server),
         bots: null,
+        reach: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");
@@ -1476,6 +1487,7 @@ function EnvironmentMcpServers({
           listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}
+          listReading={query.isFetching}
           onRetry={() => {
             void query.refetch();
             void refetchConnectorServices();
@@ -1506,9 +1518,10 @@ function EnvironmentMcpServers({
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
+      reach: string | null,
     ): void => {
       if (environmentId !== null)
-        disconnectService(service, environmentId, opener);
+        disconnectService(service, environmentId, opener, reach);
     },
     onCancelApproval: (
       catalogueId: string,
@@ -1659,6 +1672,7 @@ function VisitTarget(props: {
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly listReading: boolean;
   readonly onRetry: () => void;
   readonly pageCurrent: () => boolean;
   readonly runService: (
@@ -1678,6 +1692,7 @@ function VisitTarget(props: {
     services,
     props.environmentId === visit.environmentId,
   );
+  const settled = ready && !props.listReading;
   const service = rows.find((item) => item.catalogueId === visit.catalogueId);
   const server = listed.find(
     (item) => item.serverId === service?.tools?.serverId,
@@ -1701,6 +1716,7 @@ function VisitTarget(props: {
       name={props.name}
       service={service}
       ready={ready}
+      settled={settled}
       disabled={!props.canEdit || unavailable}
       pending={props.pending}
       onRetry={props.onRetry}
@@ -1765,13 +1781,15 @@ function ConnectorVisitStep(props: {
   readonly name: string;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
+  /** Ready, and the list of servers `disabled` also reads isn't on its way. */
+  readonly settled: boolean;
   readonly disabled: boolean;
   readonly pending: boolean;
   readonly onPress: () => void;
   readonly onRetry: () => void;
   readonly onAddToTeam: () => void;
 }): ReactNode {
-  const { visit, ready, service, pending } = props;
+  const { visit, ready, settled, service, pending } = props;
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -1817,12 +1835,26 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
+  const awaitingApproval = service?.events?.status === "awaiting_approval";
+  const press = () => {
+    if (held.current) return;
+    held.current = true;
+    props.onPress();
+  };
+  // The person already pressed the service, so its page opens without another
+  // press. Whatever stops that first start leaves the rest to the button.
+  const startVisit = useEffectEvent(() => {
+    if (!visit.claimStart()) return;
+    if (state.active || state.continueDisabled || awaitingApproval) return;
+    press();
+  });
+  useEffect(() => {
+    if (settled) startVisit();
+  }, [settled]);
   // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
   // team yet, and only Connect repairs that.
   const addToTeam =
-    service !== undefined &&
-    "teamsAddUrl" in service &&
-    service.events?.status === "awaiting_approval"
+    awaitingApproval && "teamsAddUrl" in service
       ? service.teamsAddUrl
       : undefined;
   return (
@@ -1836,7 +1868,7 @@ function ConnectorVisitStep(props: {
           </div>
         </div>
       </div>
-      {connection ? <ConnectorReturnControls view={connection} /> : null}
+      <VisitAttempt view={connection} catalogueId={visit.catalogueId} />
       {state.unavailable ? <span role="status">Unavailable</span> : null}
       {!state.active ? (
         <div className="flex flex-wrap justify-end gap-2">
@@ -1869,20 +1901,23 @@ function ConnectorVisitStep(props: {
               onOpen={props.onAddToTeam}
             />
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant={addToTeam === undefined ? "default" : "outline"}
-            ref={button}
+          <VisitWaysOn
+            view={connection}
+            catalogueId={visit.catalogueId}
             disabled={state.continueDisabled}
-            onClick={() => {
-              if (held.current) return;
-              held.current = true;
-              props.onPress();
-            }}
+            buttonRef={button}
           >
-            Continue in browser{pending ? <MutedAgentSpinner /> : null}
-          </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={addToTeam === undefined ? "default" : "outline"}
+              ref={button}
+              disabled={state.continueDisabled}
+              onClick={press}
+            >
+              Continue in browser{pending ? <MutedAgentSpinner /> : null}
+            </Button>
+          </VisitWaysOn>
         </div>
       ) : null}
     </div>

@@ -2,9 +2,15 @@ import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight, UnfoldVertical } from "lucide-react";
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
-import type { OutsideFoldHead } from "@/stores/chats/transcript-list-rows";
+import type {
+  OutsideFoldBox,
+  OutsideFoldEdges,
+  OutsideFoldHead,
+} from "@/stores/chats/transcript-list-rows";
 import { OUTSIDE_FOLD_END_PX } from "@/components/courier/new-fold-lines";
+import { OutsideFoldBoxContext } from "@/components/courier/outside-fold-box";
 import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
+import { cn } from "@/lib/utils";
 
 /**
  * The divider an outside exchange folds into, drawn like the transcript's
@@ -15,7 +21,8 @@ import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
 export function OutsideFoldDivider(props: {
   readonly head: OutsideFoldHead;
 }): ReactNode {
-  const { events, label, count, noun, open } = props.head;
+  const { events, label, count, noun, requests, open } = props.head;
+  const counted = requests === true ? "requests" : noun;
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
@@ -43,7 +50,7 @@ export function OutsideFoldDivider(props: {
             {label}
             {count > 1 ? (
               <span className="text-muted-foreground/80">
-                {` · ${String(count)}${noun === undefined ? "" : ` ${noun}`}`}
+                {` · ${String(count)}${counted === undefined ? "" : ` ${counted}`}`}
               </span>
             ) : null}
           </span>
@@ -59,8 +66,57 @@ function OutsideFoldRule(): ReactNode {
   return <span aria-hidden className="h-px flex-1 bg-border/60" />;
 }
 
-/** The rule under the last item of an open fold. */
-export function OutsideFoldEnd(): ReactNode {
+/**
+ * One item's share of the box a webhook's open fold draws: the time, the
+ * fields and the bot's answer stand in it as one, whatever rows they come from.
+ */
+export function OutsideFoldBoxPart(props: {
+  readonly box: OutsideFoldBox;
+  readonly underDivider: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { first, last } = props.box;
+  return (
+    <OutsideFoldBoxContext value={props.box}>
+      <div
+        data-testid="outside-fold-box"
+        className={cn(
+          "flex w-full min-w-0 flex-col border-x border-input px-3",
+          props.underDivider && "mt-2",
+          first ? "rounded-t-md border-t pt-2.5" : "pt-2",
+          last && "rounded-b-md border-b pb-2.5",
+        )}
+      >
+        {props.children}
+      </div>
+    </OutsideFoldBoxContext>
+  );
+}
+
+/** A worker's row under a fold: the divider over it, and its share of an open box. */
+export function OutsideFoldRow(props: {
+  readonly fold: OutsideFoldEdges;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { head, box } = props.fold;
+  return (
+    <>
+      {head === null ? null : <OutsideFoldDivider head={head} />}
+      {box === undefined ? null : (
+        <OutsideFoldBoxPart box={box} underDivider={head !== null}>
+          {props.children}
+        </OutsideFoldBoxPart>
+      )}
+    </>
+  );
+}
+
+/** The rule under the last item of an open fold, which a box closes by itself. */
+export function OutsideFoldEnd(props: {
+  readonly fold: OutsideFoldEdges | null;
+}): ReactNode {
+  const { fold } = props;
+  if (fold?.end !== true || fold.box !== undefined) return null;
   return (
     <div
       aria-hidden
