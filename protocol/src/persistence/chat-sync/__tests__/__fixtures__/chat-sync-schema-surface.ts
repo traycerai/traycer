@@ -2599,6 +2599,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                           }
                                         ]
                                       },
+                                      "answerIn": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      },
                                       "message": {
                                         "anyOf": [
                                           {
