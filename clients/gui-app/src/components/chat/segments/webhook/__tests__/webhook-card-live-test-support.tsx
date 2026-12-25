@@ -144,6 +144,8 @@ interface Scene {
   readonly session: boolean;
   readonly startedAt: number;
   readonly turnId: string | null;
+  /** What the cards' block ids begin with. */
+  readonly block: string;
 }
 
 const SCENE: Scene = {
@@ -153,6 +155,7 @@ const SCENE: Scene = {
   session: true,
   startedAt: 0,
   turnId: null,
+  block: "block",
 };
 
 export function mount(changes: Partial<Scene>) {
@@ -193,7 +196,7 @@ export function mount(changes: Partial<Scene>) {
               {cards.map((card, index) => (
                 <WebhookCardLive
                   key={card.stamp.bindingId}
-                  blockId={`block-${index}`}
+                  blockId={`${scene.block}-${index}`}
                   stamp={card.stamp}
                   startedAt={card.startedAt}
                 />

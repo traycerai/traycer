@@ -31,6 +31,10 @@ export interface WebhookCardAnswer {
   readonly sending: Answer | null;
   /** Why the last answer changed nothing, on a card that still asks. */
   readonly failure: string | null;
+  /** Whether an answer given here is with the computer or on its way to it. */
+  readonly settling: boolean;
+  /** Tells the computer the webhook is there, for a card it still asks for. */
+  readonly tellSettled: () => Promise<void>;
   /** Adds the webhook, and with `always` the bot's next ones by themselves. */
   readonly allow: (always: boolean) => void;
   readonly resume: (webhook: ConnectorWebhook) => void;
@@ -49,6 +53,7 @@ export function useWebhookCardAnswer(input: {
   const viewer = useBotConnectorViewer();
   const slot = useWriteSlot<Answer>();
   const [given, setGiven] = useState<Given | null>(null);
+  const [telling, setTelling] = useState(false);
   const write = useBotWebhookWriteMutation(bot);
   const settle = useHostMutation({
     client: useHostClientForHostId(input.hostId),
@@ -81,10 +86,18 @@ export function useWebhookCardAnswer(input: {
         release();
       });
   };
+  // A refusal gives the word back: the card says it again when it is drawn.
+  const tellSettled = (): Promise<void> => {
+    setTelling(true);
+    return tell("allowed").then(
+      () => undefined,
+      () => setTelling(false),
+    );
+  };
   // The webhook is as the person asked whether or not the computer takes this:
   // an older one refuses it.
   const settled = (): WebhookStamp => {
-    void tell("allowed").catch(() => undefined);
+    void tellSettled();
     return {
       ...stamp,
       kind: stamp.kind === "ask" ? "added" : stamp.kind,
@@ -102,6 +115,8 @@ export function useWebhookCardAnswer(input: {
         : drawn,
     sending: slot.holder,
     failure: slot.holder === null ? (current?.failure ?? null) : null,
+    settling: telling,
+    tellSettled,
     allow: (always) =>
       press(
         "allow",

@@ -87,6 +87,24 @@ describe("WebhookCardLive, the webhook itself", () => {
     ]);
   });
 
+  it("offers no second Pause while the first is on its way", async () => {
+    const user = userEvent.setup();
+    const gate = hold();
+    server.holds["bindings.state"] = gate.held;
+    await mountAdded({});
+
+    await user.click(button("More for Alerts"));
+    await user.click(screen.getByRole("menuitem", { name: "Pause" }));
+    await user.click(button("More for Alerts"));
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Recent requests", "Key", "Edit", "Remove"]);
+
+    await user.keyboard("{Escape}");
+    await gate.release();
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
   it("pauses from the menu and resumes from the card", async () => {
     const user = userEvent.setup();
     await mountAdded({});

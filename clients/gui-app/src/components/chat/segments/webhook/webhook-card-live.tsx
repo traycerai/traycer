@@ -41,6 +41,7 @@ import {
   type WebhookCardAnswer,
 } from "./use-webhook-card-answer";
 import { useWebhookCardChat } from "./use-webhook-card-chat";
+import { useWebhookSettledAgain } from "./use-webhook-settled-again";
 import {
   WebhookAdding,
   WebhookCard,
@@ -120,6 +121,17 @@ function BotWebhookCard(
     stamp,
     known,
     running: props.running || answer.sending === "allow",
+  });
+  // The computer never took the answer this card was given: say it again, so
+  // the bot is told of a webhook that is there.
+  useWebhookSettledAgain({
+    blockId,
+    tell: answer.tellSettled,
+    owed:
+      canEdit &&
+      !answer.settling &&
+      (view.body.kind === "live" || view.body.kind === "resumed") &&
+      (props.stamp.state === "waiting" || props.stamp.state === "failed"),
   });
   const { section, pressed } = useKeptFocus(view.body.kind);
   const computer = useComputerName(hostId);
@@ -332,7 +344,8 @@ function EditedCard(
           <WebhookCardMenu
             name={webhook.name}
             onPause={
-              webhook.state === "paused"
+              // A write of its own is on; another would be held and do nothing.
+              webhook.state === "paused" || actions.writing !== null
                 ? null
                 : () => actions.setReceiving(false)
             }
