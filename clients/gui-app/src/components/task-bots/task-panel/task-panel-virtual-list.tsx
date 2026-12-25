@@ -940,7 +940,7 @@ function AttentionEdge({
         }
       >
         {/* `outline` is see-through in dark, and on hover in light. */}
-        <span className="inline-flex rounded-sm bg-popover shadow-sm">
+        <span className="opaque-background inline-flex rounded-sm text-foreground shadow-sm">
           <Button variant="outline" size="xs" onClick={() => open(item)}>
             {top === null ? "↓" : "↑"} {items.length} {label}
           </Button>
