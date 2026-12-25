@@ -2659,6 +2659,39 @@ describe("activationPayloadFromPushData", () => {
     ).toHaveProperty("route", route);
   });
 
+  it.each(["personal", "env-1"])(
+    "routes a push about a connector to the Connectors page of %s",
+    (configurationId) => {
+      expect(
+        activationPayloadFromPushData({
+          entryId: "e",
+          epicId: null,
+          chatId: null,
+          connectorsConfigurationId: configurationId,
+          connectorService: "github",
+        }),
+      ).toEqual({
+        kind: "notificationActivation",
+        version: 1,
+        route: { kind: "connectorsPage", configurationId, service: "github" },
+        feed: { source: "cloud", id: "e" },
+        originHostId: null,
+      });
+    },
+  );
+
+  it.each([
+    { missing: "configuration", data: { connectorService: "github" } },
+    { missing: "service", data: { connectorsConfigurationId: "personal" } },
+  ])(
+    "treats a connector push with no $missing as a push it does not know",
+    ({ data }) => {
+      expect(activationPayloadFromPushData({ entryId: "e", ...data })).toEqual(
+        {},
+      );
+    },
+  );
+
   it("routes to the chat alone when an older push still names a bot, a thread and a row", () => {
     expect(
       activationPayloadFromPushData({

@@ -112,6 +112,7 @@ import {
   sandboxSetupBuildAnchor,
   sandboxSetupReviewAnchor,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import {
   EVERY_SEVERITY_COUNTED,
   type CountedNotificationSeverities,
@@ -125,14 +126,14 @@ import {
   type HostNotificationChatSender,
   type HostOperationCommonPayload,
   type HostNotificationChatStoppedPayload,
-  type HostNotificationCloudEntryV215,
+  type HostNotificationCloudEntryV216,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
   type HostNotificationPresentation,
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV115,
+  type HostNotificationsCloudFeedRowV116,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -872,7 +873,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV115 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV116 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -2928,7 +2929,7 @@ export function rowFromHostEntry(
  * preview; strip only the preview so agent names and status prefixes stay verbatim.
  */
 function formatHostNotificationRowPresentation(
-  entry: HostNotificationCloudEntryV215,
+  entry: HostNotificationCloudEntryV216,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -3049,7 +3050,7 @@ export const rowFromAppLocalEntry = weakMapMemoize(
 );
 
 export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV115,
+  row: HostNotificationsCloudFeedRowV116,
 ): MergedNotificationRow {
   const { known, sender, chatSender, common } = validatedFeedPayload(row.entry);
   const fallback = formatHostNotificationRowPresentation(
@@ -3493,6 +3494,7 @@ const CLOUD_NOTICE_PAYLOAD_KINDS = [
   "a2a_review_pending",
   "setup_image_failed",
   "setup_proposal_sent",
+  "connector_request_ended",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 type CloudNoticePayload = Extract<
@@ -3525,6 +3527,9 @@ function isCloudNoticePayload(
  * decision opens its sender, or the setup itself when the row names no chat
  * or the reader can no longer open the one it names.
  * A setup sent to the reader opens its review.
+ *
+ * An ended request to an organization's owner opens the Connectors page of
+ * the configuration it was made in.
  */
 function navigationPayloadForCloudNotice(
   known: CloudNoticePayload,
@@ -3555,6 +3560,15 @@ function navigationPayloadForCloudNotice(
         kind: "sandboxSetup",
         environmentId: known.environmentId,
         anchor: sandboxSetupReviewAnchor(known.versionId),
+      };
+    case "connector_request_ended":
+      return {
+        kind: "connectorsPage",
+        configurationId:
+          known.teamName === null
+            ? PERSONAL_CONFIGURATION_ID
+            : known.environmentId,
+        service: known.service,
       };
   }
 }
