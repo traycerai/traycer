@@ -21,6 +21,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import {
+  askedPost,
   fileEditApprovalHeading,
   fileEditPathSummary,
 } from "@traycer/protocol/host/agent/gui/approval-text";
@@ -30,6 +31,7 @@ import {
   ApprovalDisplayFacts,
   JudgeReason,
   JudgeUnavailableLine,
+  PostApprovalDetails,
 } from "@/components/chat/segments/composer-slot-approval-queue";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import { FileEditApprovalDetails } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -390,8 +392,8 @@ function permissionOutcomeLine(
 
 /**
  * What a permission was for: a shell call's whole command, an edit's paths,
- * a place and its level, or a call's name and input. The line cuts it; an
- * opened line shows it whole.
+ * a place and its level, a post's question, or a call's name and input. The
+ * line cuts it; an opened line shows it whole.
  */
 function permissionSummary(subject: PermissionSubject): {
   readonly text: string;
@@ -410,6 +412,8 @@ function permissionSummary(subject: PermissionSubject): {
   if (segment.inputDetail?.kind === "command") {
     return { text: segment.inputDetail.command, mono: true };
   }
+  const post = askedPost(segment.toolName, segment.description);
+  if (post !== null) return { text: post.question, mono: false };
   const text =
     toolHeaderLine(
       segment.toolName,
@@ -562,6 +566,20 @@ function ToolPermissionAsk(props: {
             <span data-chat-find-unit={asked}>{text.description}</span>
           )}
         </RequestAsk>
+      );
+    case "post":
+      return (
+        <>
+          <RequestAsk>
+            <span data-chat-find-unit={asked}>{text.post.question}</span>
+          </RequestAsk>
+          <div
+            data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+            className="flex min-w-0 flex-col gap-2"
+          >
+            <PostApprovalDetails post={text.post} input={text.input} />
+          </div>
+        </>
       );
     case "call":
       return (

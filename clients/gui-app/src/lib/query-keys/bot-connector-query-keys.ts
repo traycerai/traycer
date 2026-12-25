@@ -146,6 +146,11 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     taskId,
   ],
+  /** Under the key of the service whose admins they wait for. */
+  waitingBots: (
+    serviceKey: readonly unknown[],
+    scope: BotConnectorReadScope,
+  ): readonly unknown[] => [...serviceKey, "waiting", ...scopeParts(scope)],
   slackApp: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -325,6 +330,11 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.writeChatService",
       hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
+    ] as const,
+  endSlackWait: (scope: BotConnectorReadScope, environmentId: string) =>
+    [
+      "bot-connector-settings.endSlackWait",
+      hashAppQueryKey([...scopeParts(scope), environmentId]),
     ] as const,
   saveAudience: (
     scope: BotConnectorReadScope,

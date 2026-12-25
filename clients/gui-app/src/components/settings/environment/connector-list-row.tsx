@@ -18,6 +18,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -183,6 +186,18 @@ export function ConnectorStatus(props: {
   );
 }
 
+/** What follows a standing in its line, "· 3 bots". It breaks before the dot. */
+export function ConnectorStatusCount(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <>
+      {" "}
+      <span className="whitespace-nowrap">· {props.children}</span>
+    </>
+  );
+}
+
 export interface ConnectorMenuItem {
   readonly label: string;
   /** Whether it opens a panel in this row, which then takes focus. */
@@ -194,10 +209,19 @@ export interface ConnectorMenuItem {
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
 
+/** An entry of a row's "⋯" that opens a list of its own. */
+export interface ConnectorMenuList {
+  readonly label: string;
+  /** The list's menu items. */
+  readonly list: ReactNode;
+}
+
+export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuList;
+
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
   readonly name: string;
-  readonly items: readonly ConnectorMenuItem[];
+  readonly items: readonly ConnectorMenuEntry[];
   /** A write of this row's own is on its way. */
   readonly pending: boolean;
   /** Something else holds the row's actions for now. */
@@ -242,20 +266,27 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {props.items.map((item, index) => (
-          <Fragment key={item.label}>
-            {item.apart && index > 0 ? <DropdownMenuSeparator /> : null}
-            <DropdownMenuItem
-              variant={item.destructive ? "destructive" : "default"}
-              onSelect={() => {
-                openedPanel.current = item.opensPanel;
-                if (trigger.current !== null) item.onSelect(trigger.current);
-              }}
-            >
-              {item.label}
-            </DropdownMenuItem>
-          </Fragment>
-        ))}
+        {props.items.map((item, index) =>
+          "list" in item ? (
+            <DropdownMenuSub key={item.label}>
+              <DropdownMenuSubTrigger>{item.label}</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : (
+            <Fragment key={item.label}>
+              {item.apart && index > 0 ? <DropdownMenuSeparator /> : null}
+              <DropdownMenuItem
+                variant={item.destructive ? "destructive" : "default"}
+                onSelect={() => {
+                  openedPanel.current = item.opensPanel;
+                  if (trigger.current !== null) item.onSelect(trigger.current);
+                }}
+              >
+                {item.label}
+              </DropdownMenuItem>
+            </Fragment>
+          ),
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

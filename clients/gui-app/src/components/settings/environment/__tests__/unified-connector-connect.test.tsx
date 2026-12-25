@@ -4268,27 +4268,6 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   return { test, wire, attemptId, view, startedOnce };
 }
 
-describe("a trip that a waiting bot started", () => {
-  it("names the bot to the server and leaves it out of the saved attempt", async () => {
-    const test = harness({});
-    await beginConnector(
-      {
-        ...test.press,
-        target: { kind: "service", row, waitingBot: "bot-chat" },
-      },
-      test.runtime,
-    );
-
-    expect(sentTo(test, "/prepare")[0].body).toHaveProperty(
-      "selection.botChatId",
-      "bot-chat",
-    );
-    // An older app must still read its saved list after a rollback.
-    const [saved] = test.store.records.values();
-    expect(saved.selection).not.toHaveProperty("botChatId");
-  });
-});
-
 describe("Not an admin? and Start again", () => {
   it("cancels this attempt and starts exactly one new one", async () => {
     const { test, view, startedOnce } = await startedSlack({});

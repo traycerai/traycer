@@ -238,7 +238,7 @@ function SettledShell(props: {
       data-settled=""
       data-open={open}
       className={cn(
-        "group/settled flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
+        "group/settled @container flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
         COURIER_BOT_BUBBLE,
         "py-2",
         !open && "border-input/60 pointer-fine:hover:border-input",
