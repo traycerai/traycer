@@ -1464,6 +1464,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         gitlabProjects: null,
         chatMentions: null,
         gitlabConnected: null,
+        waitingNames: [],
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
@@ -1511,8 +1512,19 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         gitlabProjects,
         chatMentions: [chat],
         gitlabConnected: [connected],
+        waitingNames: [],
       },
     });
+  });
+
+  it("carries the services still registering the bot's name", async () => {
+    const { transport } = transportAnswering(
+      json(200, { mentions: [], waitingNames: ["linear"] }),
+    );
+
+    expect(
+      await call(transport, { op: "mentions.list", bot: BOT }),
+    ).toMatchObject({ answer: { waitingNames: ["linear"] } });
   });
 
   it("reads a non-GitLab name without putting a null scope in the URL", async () => {

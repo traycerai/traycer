@@ -131,7 +131,7 @@ export function LinearChannelRow(
     <>
       <ServiceRow
         provider="linear"
-        status={linearStatus(handle, pending, props.service)}
+        status={linearStatus(handle, pending || linear.naming, props.service)}
         menu={listening.menu}
       >
         <ServiceRowButton

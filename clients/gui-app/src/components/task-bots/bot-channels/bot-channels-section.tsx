@@ -529,6 +529,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { channels } = form;
   useRenamedBotMentionsQuery(
     form.bot,
+    mentions.installed.some((service) => service.naming),
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
   // Slack and Telegram draw from the channels read, the rest from the

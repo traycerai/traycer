@@ -32,7 +32,8 @@ function everyComment(teams: readonly string[]): string {
 /** The line under Linear's name while the bot is there. */
 export function linearStatus(
   handle: string | null,
-  reading: boolean,
+  /** The bot's name is being read or registered. */
+  waiting: boolean,
   service: ChatService | null,
 ): ServiceRowStatus {
   if (handle !== null)
@@ -40,7 +41,7 @@ export function linearStatus(
       text: `${handle}${everyComment(service?.everything ?? [])}`,
       tone: "plain",
     };
-  return reading
+  return waiting
     ? { text: "", tone: "waiting" }
     : { text: "Name unavailable", tone: "plain" };
 }

@@ -296,6 +296,9 @@ export const connectorMentionsResponseSchema = lazySchema(() =>
       .array(gitlabConnectedEntry)
       .transform((entries) => entries.filter((entry) => entry !== null))
       .optional(),
+    /** The services whose choice has no names because the bot's is still being
+     * registered there. */
+    waitingNames: z.array(z.string()).optional(),
   }),
 );
 export type ConnectorMentionsResponse = z.infer<
