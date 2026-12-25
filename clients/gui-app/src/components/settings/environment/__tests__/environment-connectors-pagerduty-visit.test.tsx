@@ -1,4 +1,8 @@
-import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
+import {
+  ALL_METHODS,
+  handlers,
+  openConnectorAuthorization,
+} from "./environment-mcp-servers-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -183,6 +187,29 @@ describe("The window a press on PagerDuty opens", () => {
       expect(onReturn).not.toHaveBeenCalled();
     },
   );
+
+  it("leads to PagerDuty when the account has no room for a webhook", async () => {
+    const { runtime } = await refusedWindow("pagerduty", {
+      code: "connector_provider_refused",
+      reason: "webhook_limit",
+      accounts: { signedIn: "acme" },
+    });
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "acme already has 10 webhooks, PagerDuty's limit",
+    );
+    expect(waysOn()).toEqual(["Open PagerDuty", "Try again"]);
+    await userEvent.click(button("Open PagerDuty"));
+    expect(openConnectorAuthorization).toHaveBeenCalledWith(
+      "https://identity.pagerduty.com/",
+      "account",
+      expect.anything(),
+    );
+    expect(runtime.opened).toHaveLength(1);
+
+    await userEvent.click(button("Try again"));
+    await waitFor(() => expect(runtime.opened).toHaveLength(2));
+  });
 
   it("keeps its own button where nobody else has to act", async () => {
     const { runtime } = await refusedWindow("pagerduty", {
