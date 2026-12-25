@@ -1,4 +1,5 @@
 import {
+  SIDE_TAB_VIEW_AT_TOP,
   TAB_OVERFLOW_AT_SIDE,
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
@@ -32,6 +33,7 @@ import { isMobileFooterRowAvailable } from "@/lib/settings/settings-availability
 export type AreaRowId =
   | "tabStripPlacement"
   | "taskTabLayout"
+  | "sideTabView"
   | "sidebarSide"
   | "sidebarStartCollapsed"
   | "taskTitleActions"
@@ -77,6 +79,22 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
             ? LIVE
             : disabledBy(TAB_OVERFLOW_AT_SIDE, null),
         ]),
+    },
+  },
+  {
+    // Only a list of tasks at a side has room under a row. The phone layout
+    // always has one, whatever Placement says, so the row is live there and
+    // in the installed app, which draws no Placement row to sit under.
+    id: "sideTabView",
+    surface: "topBar",
+    place: "leading",
+    depends: {
+      under: null,
+      availability: (context) =>
+        context.shell.phoneLayout ||
+        context.arrangement.tabStripPlacement !== "top"
+          ? LIVE
+          : disabledBy(SIDE_TAB_VIEW_AT_TOP, null),
     },
   },
   {

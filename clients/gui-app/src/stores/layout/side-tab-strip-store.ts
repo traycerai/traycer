@@ -40,8 +40,8 @@ const DEFAULT_SECTION_ORDER_BY_GROUP: TaskListSectionOrderByGroup = {
 const DEFAULT_SECTION_WEIGHTS_BY_KEY: TaskListSectionWeightsByKey = {};
 
 /**
- * The vertical tab strip's width, collapsed state, task list grouping, nested
- * bots, folded sections and per-grouping section order. Global across windows and persisted
+ * The vertical tab strip's width, collapsed state, task list grouping, folded
+ * sections and per-grouping section order. Global across windows and persisted
  * outside the layout arrangement.
  */
 export interface SideTabStripState {
@@ -49,11 +49,6 @@ export interface SideTabStripState {
   readonly collapsed: boolean;
   /** How the task list is grouped on this device; "none", one flat list, is the default. */
   readonly groupBy: TaskListGroupBy;
-  /**
-   * Whether the desktop task list nests each task's live bots and threads
-   * under its row. Off until the person turns it on.
-   */
-  readonly botsUnderTasks: boolean;
   /**
    * The task list's folded sections, by section key (e.g. `"factories"`,
    * `"tasks"`, an environment's id, `"shared"`, or an ownership's key). A
@@ -68,7 +63,6 @@ export interface SideTabStripState {
   readonly setWidthPx: (widthPx: number) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly setGroupBy: (groupBy: TaskListGroupBy) => void;
-  readonly setBotsUnderTasks: (botsUnderTasks: boolean) => void;
   readonly setSectionFolded: (key: string, folded: boolean) => void;
   readonly setSectionOrder: (
     groupBy: TaskListGroupBy,
@@ -165,7 +159,6 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
       groupBy: DEFAULT_TASK_LIST_GROUP_BY,
-      botsUnderTasks: false,
       foldedSectionKeys: [],
       sectionOrderByGroup: DEFAULT_SECTION_ORDER_BY_GROUP,
       sectionWeightsByKey: DEFAULT_SECTION_WEIGHTS_BY_KEY,
@@ -177,9 +170,6 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       },
       setGroupBy: (groupBy) => {
         set({ groupBy });
-      },
-      setBotsUnderTasks: (botsUnderTasks) => {
-        set({ botsUnderTasks });
       },
       setSectionFolded: (key, folded) => {
         withPreferenceOperation(
@@ -245,7 +235,6 @@ export const useSideTabStripStore = create<SideTabStripState>()(
         widthPx: state.widthPx,
         collapsed: state.collapsed,
         groupBy: state.groupBy,
-        botsUnderTasks: state.botsUnderTasks,
         foldedSectionKeys: state.foldedSectionKeys,
         sectionOrderByGroup: state.sectionOrderByGroup,
         sectionWeightsByKey: state.sectionWeightsByKey,
@@ -264,8 +253,6 @@ export const useSideTabStripStore = create<SideTabStripState>()(
               : SIDE_STRIP_DEFAULT_WIDTH_PX,
           collapsed: collapsed === true,
           groupBy: persistedGroupBy(persistedField(persistedState, "groupBy")),
-          botsUnderTasks:
-            persistedField(persistedState, "botsUnderTasks") === true,
           foldedSectionKeys: persistedIdList(
             persistedField(persistedState, "foldedSectionKeys"),
           ),

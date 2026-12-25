@@ -11,7 +11,7 @@ import {
 } from "../strip-tab-item-parts";
 import { TabLeadingIcon } from "../tab-leading-icon";
 import type { StripTabItem, StripTabItemInput } from "../use-strip-tab-item";
-import { useLiveAgentsInStrip } from "./strip-agents-mode";
+import { useBotsUnderTasks, useLiveAgentsInStrip } from "./strip-agents-mode";
 import type { SideTabLiveAgents } from "./agent-meter";
 import { useSideTabLiveAgents } from "./side-tab-live-agents";
 import { railBadgeOf, type RailBadgeKind } from "./rail-badge-kind";
@@ -80,7 +80,8 @@ export function SideStripTabRow(props: {
   const tileNeedsYou = phone || needsYou?.counted === true ? needsYou : null;
   // A strip listing its agents shows a task's state in the strip itself, so
   // its card is only the full title of a name the row cuts short.
-  const titleOnlyCard = useLiveAgentsInStrip();
+  const listsAgents = useLiveAgentsInStrip();
+  const titleOnlyCard = useBotsUnderTasks() && listsAgents;
   const badge = railBadgeOf(item.indicatorState);
   const groupDisclosure = props.group?.disclosure ?? null;
   const row = props.section;

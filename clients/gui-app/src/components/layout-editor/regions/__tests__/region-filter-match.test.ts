@@ -181,10 +181,11 @@ describe("layoutFindResults", () => {
 
     expect(results.map((result) => result.label)).toEqual([
       "Readings on agent rows",
+      "Side tab view",
       "Conversation",
       "Workers",
     ]);
-    expect(results[1]).toMatchObject({
+    expect(results[2]).toMatchObject({
       kind: "area",
       area: "chat",
       detail: { text: "agent", match: [0, 4] },

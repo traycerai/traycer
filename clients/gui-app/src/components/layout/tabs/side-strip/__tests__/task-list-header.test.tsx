@@ -301,21 +301,14 @@ describe("the view options", () => {
 });
 
 describe("bots and threads under tasks", () => {
-  beforeEach(() => {
-    useLayoutStore.setState({
-      arrangement: { ...DEFAULT_ARRANGEMENT, tabStripPlacement: "left" },
-    });
-  });
-
   afterEach(() => {
     cleanup();
     coolAllEpics();
     __resetAgentActivityStoreForTests();
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-    useSideTabStripStore.setState({ botsUnderTasks: false });
   });
 
-  it("are drawn under a task's row only once ticked in the view options", async () => {
+  it("are drawn under a task's row only while Side tab view lists them", async () => {
     warmEpic("a", [chatProjection("bot", { title: "Builder" })]);
     __setAgentActivityStateForTests(
       { a: { working: ["bot"], turn: ["bot"] } },
@@ -326,14 +319,12 @@ describe("bots and threads under tasks", () => {
     await renderList();
     expect(screen.queryByTestId("strip-agent-group")).toBeNull();
 
-    openViewOptions();
-    fireEvent.click(
-      screen.getByRole("menuitemcheckbox", {
-        name: "Bots and threads under tasks",
-      }),
-    );
+    act(() => {
+      useLayoutStore.setState({
+        arrangement: { ...DEFAULT_ARRANGEMENT, sideTabView: "bots" },
+      });
+    });
 
-    expect(useSideTabStripStore.getState().botsUnderTasks).toBe(true);
     expect(
       within(screen.getByTestId("strip-agent-group")).getByTestId(
         "strip-agent-bot",

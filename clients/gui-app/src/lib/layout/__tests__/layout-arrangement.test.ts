@@ -894,6 +894,16 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.mobileFooter).toBe(true);
   });
 
+  it("keeps a stored side tab view, and reads a missing or unknown one as tabs only", () => {
+    expect(
+      resolvePersistedArrangement({ sideTabView: "bots" }).sideTabView,
+    ).toBe("bots");
+    expect(
+      resolvePersistedArrangement({ sideTabView: "activity" }).sideTabView,
+    ).toBe("tabs");
+    expect(resolvePersistedArrangement({}).sideTabView).toBe("tabs");
+  });
+
   /**
    * L-161: a record the SHIPPED build wrote carries `usageHost` and no split
    * fields, and under that build `usageHost: "header"` meant both readings up,

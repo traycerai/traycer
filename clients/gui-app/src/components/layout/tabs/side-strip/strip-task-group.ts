@@ -8,7 +8,7 @@ import {
 } from "@/stores/notifications/needs-you-items";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { STRIP_AGENT_VISIBLE_MAX } from "./side-strip-tokens";
-import { useLiveAgentsInStrip } from "./strip-agents-mode";
+import { useBotsUnderTasks, useLiveAgentsInStrip } from "./strip-agents-mode";
 import { useStripTaskExpanded } from "./strip-disclosure";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
 import type { StripTaskRow } from "./strip-sections";
@@ -95,7 +95,8 @@ export function stripAgentGroupId(tabId: string): string {
  * (`row`) names its requests on its own second line, so it nests none: expanded
  * it shows all its agents, waiting ones first, and collapsed nothing; the line
  * then names only the requests no drawn agent says itself. Under the layout
- * editor's sample scene no task nests anything.
+ * editor's sample scene no task nests anything, and neither does any task
+ * until the person chooses to list bots and threads ({@link useBotsUnderTasks}).
  *
  * `fold` is whether the person folds a task's agents away: the strip's rows
  * carry a chevron for it. A list whose rows have none (`"never"`, the desktop
@@ -107,9 +108,12 @@ export function useStripTaskGroup(
   row: StripTaskRow | null,
   fold: "chevron" | "never",
 ): StripTaskGroup | null {
-  const listed = useLiveAgentsInStrip();
+  const room = useLiveAgentsInStrip();
+  const chosen = useBotsUnderTasks();
+  const listed = room && chosen;
   const sample = useSampleScene();
-  const epicId = tab?.kind === "epic" ? tab.epicId : null;
+  // Off, the chats of the task are not read at all.
+  const epicId = listed && tab?.kind === "epic" ? tab.epicId : null;
   const { warm, agents } = useStripTaskAgents(epicId);
   const needsYou = useStripTaskNeedsYou(epicId);
   const folds = fold === "chevron";
@@ -196,7 +200,7 @@ export function useStripTaskGroup(
     });
   }, [namedOnRow, shown, needsYou, epicId]);
   return useMemo((): StripTaskGroup | null => {
-    if (tab === null || epicId === null || !listed || sample) return null;
+    if (tab === null || epicId === null || sample) return null;
     const showAllRows = (): void => {
       setShowAll(true);
     };
@@ -223,7 +227,6 @@ export function useStripTaskGroup(
     };
   }, [
     tab,
-    listed,
     sample,
     epicId,
     active,

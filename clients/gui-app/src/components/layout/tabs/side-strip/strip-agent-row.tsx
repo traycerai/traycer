@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { NestedChatStatusGlyph } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
@@ -11,6 +10,7 @@ import {
 import { StripElapsedTime } from "./strip-elapsed-time";
 import { NEEDS_YOU_VERB } from "./strip-sections";
 import type { StripAgent, StripAgentStatus } from "./strip-task-agents";
+import { FailedIcon, NeedsYouDot, WorkingDots } from "./task-list-row";
 
 /** Each status's name, the row's accessible name after its title. */
 const STATUS_LABEL: Readonly<Record<StripAgentStatus, string>> = {
@@ -31,22 +31,30 @@ function Trailing(props: { readonly agent: StripAgent }): ReactNode {
   const { agent } = props;
   if (agent.status === "turn") {
     // No start time known (`since` is 0): no time, rather than an epoch's worth.
-    return agent.since > 0 ? (
-      <StripElapsedTime
-        since={agent.since}
-        className={STRIP_AGENT_TRAILING_CLASS}
-        testId={undefined}
-      />
-    ) : null;
+    return (
+      <>
+        <WorkingDots />
+        {agent.since > 0 ? (
+          <StripElapsedTime
+            since={agent.since}
+            className={STRIP_AGENT_TRAILING_CLASS}
+            testId={undefined}
+          />
+        ) : null}
+      </>
+    );
   }
   const label = (
     <span
       className={cn(
         STRIP_AGENT_TRAILING_CLASS,
+        "flex items-center gap-1",
         agent.status === "waiting" && "text-warning-foreground",
         agent.status === "failed" && "text-destructive",
       )}
     >
+      {agent.status === "waiting" ? <NeedsYouDot /> : null}
+      {agent.status === "failed" ? <FailedIcon /> : null}
       {labelOf(agent)}
     </span>
   );
@@ -65,8 +73,9 @@ function Trailing(props: { readonly agent: StripAgent }): ReactNode {
 }
 
 /**
- * One agent nested under its task in the Activity view: the glyph its row
- * shows in the Agents panel, the name, and the status or elapsed time. A chat
+ * One bot or thread nested under its task: its picture, the name, and its
+ * state in the marks the Bots panel uses (the typing dots while it works, the
+ * amber dot with what it asks, the failure icon), with the time beside them. A chat
  * that is on screen, in any pane, reads in full-strength text; one that is not
  * stays muted. Presentational, so the layout editor's pictures draw this same
  * row from sample data and cannot drift from the live strip.
@@ -76,7 +85,7 @@ export function StripAgentRow(props: {
   readonly onScreen: boolean;
   readonly onClick: (() => void) | undefined;
   readonly onHoverChange: ((hovering: boolean) => void) | undefined;
-  /** The chat's mascot or mark beside the status glyph, when known. */
+  /** The chat's mascot or mark before its name, when known. */
   readonly leadMark?: ReactNode;
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
@@ -103,7 +112,6 @@ export function StripAgentRow(props: {
         onScreen && STRIP_AGENT_ON_SCREEN_CLASS,
       )}
     >
-      <NestedChatStatusGlyph kind={agent.kind} />
       {props.leadMark ?? null}
       {/* Fades at the edge, as the task's title above does. */}
       <span

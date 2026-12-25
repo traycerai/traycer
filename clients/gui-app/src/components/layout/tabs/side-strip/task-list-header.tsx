@@ -4,12 +4,10 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -87,13 +85,11 @@ const VIEW_OPTIONS_LABEL = "View options";
 
 /**
  * The view icon and its menu: Group by None (default), Task / Factory,
- * Ownership or Environment, then whether each task lists its live bots and
- * threads under its row. The icon carries a dot while the list is grouped.
+ * Ownership or Environment. The icon carries a dot while the list is grouped.
  */
 function TaskListViewOptions(): ReactNode {
   const placement = useColumnOverlayPlacement("top");
   const groupBy = useSideTabStripStore((state) => state.groupBy);
-  const botsUnderTasks = useSideTabStripStore((state) => state.botsUnderTasks);
   const grouped = groupBy !== "none";
   // Whether the menu was last used with the pointer. A pick made that way
   // leaves focus where it falls as the menu goes: handed back to the icon,
@@ -168,16 +164,6 @@ function TaskListViewOptions(): ReactNode {
             Environment
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuCheckboxItem
-          data-testid="task-list-bots-under-tasks"
-          checked={botsUnderTasks}
-          onCheckedChange={(checked) => {
-            useSideTabStripStore.getState().setBotsUnderTasks(checked);
-          }}
-        >
-          Bots and threads under tasks
-        </DropdownMenuCheckboxItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

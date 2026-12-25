@@ -387,7 +387,7 @@ test.describe("the phone strip's open tabs", () => {
 
   test("nests a waiting task's agents beneath its row", async ({ page }) => {
     await page.goto(
-      `${fixture("side-tab-strip")}?edge=left&scene=sections&agents=waiting&form=expanded`,
+      `${fixture("side-tab-strip")}?edge=left&scene=sections&agents=waiting&form=expanded&view=bots`,
     );
     await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
     await nextFrames(page, 4);
@@ -472,7 +472,7 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
   test("draws an expanded Needs you task whose agent says the request as a 32px row, the agent right below it", async ({
     page,
   }) => {
-    await openPhoneStrip(page, "&agents=waiting");
+    await openPhoneStrip(page, "&agents=waiting&view=bots");
     const staging = row(page, "staging");
     expect((await boxOf(staging)).height).toBe(52);
 

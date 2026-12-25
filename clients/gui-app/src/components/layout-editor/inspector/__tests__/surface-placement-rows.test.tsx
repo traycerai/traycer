@@ -35,7 +35,7 @@ import {
 } from "@/stores/layout/layout-store";
 
 /**
- * The Task tabs surface's Placement and Tab overflow rows, and
+ * The Task tabs surface's Placement, Tab overflow and Side tab view rows, and
  * the Sidebar surface's Side and Resource readings rows. Each
  * arrangement-backed row writes the stored arrangement, a write inside a
  * session is one undo step that Discard puts back, and the revert shows only
@@ -211,10 +211,10 @@ describe("<TabStripPositionRow />", () => {
     ).toBeNull();
   });
 
-  it("draws Placement, then Tab overflow one level under it, and nothing else", () => {
+  it("draws Placement, Tab overflow one level under it, then Side tab view, and nothing else", () => {
     render(<AreaRows surface="topBar" place="leading" />);
 
-    const rows = ["Placement", "Tab overflow"].map((label) => {
+    const rows = ["Placement", "Tab overflow", "Side tab view"].map((label) => {
       const row = screen.getByText(label).closest("[data-layout-form-row]");
       if (row === null) throw new Error(`${label} is not a form row`);
       return row;
@@ -222,6 +222,7 @@ describe("<TabStripPositionRow />", () => {
     expect(rows.map((row) => row.getAttribute("data-row-depth"))).toEqual([
       "0",
       "1",
+      "0",
     ]);
     // Nothing else is drawn, and in this order.
     const drawn = [...document.querySelectorAll("[data-layout-form-row]")];
@@ -229,6 +230,43 @@ describe("<TabStripPositionRow />", () => {
     rows.forEach((row, index) => {
       expect(drawn[index]).toBe(row);
     });
+  });
+});
+
+describe("the Side tab view row", () => {
+  const AT_TOP = "Set Placement to Left or Right to use this.";
+  const REVERT = { name: "Reset side tab view to default: Tabs only" };
+
+  it("is disabled with a reason while the tabs sit at the top", () => {
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      arrangement: {
+        ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
+        tabStripPlacement: "top",
+      },
+    });
+    render(<AreaRows surface="topBar" place="leading" />);
+
+    const reason = screen.getByText(AT_TOP);
+    expect(reason.getAttribute("data-row-availability")).toBe("disabled");
+    const group = controlGroupOf("Side tab view");
+    expect(group.disabled).toBe(true);
+    expect(group.getAttribute("aria-describedby")).toBe(reason.id);
+  });
+
+  it("is live at a side, writes the picked view and reverts to tabs only", () => {
+    render(<AreaRows surface="topBar" place="leading" />);
+    expect(screen.queryByText(AT_TOP)).toBeNull();
+    expect(controlGroupOf("Side tab view").disabled).toBe(false);
+    expect(screen.queryByRole("button", REVERT)).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Tabs, bots and threads" }),
+    );
+    expect(useLayoutStore.getState().arrangement.sideTabView).toBe("bots");
+
+    fireEvent.click(screen.getByRole("button", REVERT));
+    expect(useLayoutStore.getState().arrangement.sideTabView).toBe("tabs");
   });
 });
 
@@ -894,14 +932,12 @@ describe("in the installed mobile app", () => {
     );
   }
 
-  it("draws none of the desktop-layout rows (S-39): the registry answers absent for each", () => {
+  it("draws none of the desktop-layout rows (S-39), only Side tab view, which its phone strip reads", () => {
     setMobileApp(true);
     render(<DesktopLayoutRows />);
 
-    expect(screen.queryByRole("radiogroup")).toBeNull();
-    expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.queryByRole("slider")).toBeNull();
-    expect(document.querySelector("[data-layout-form-row]")).toBeNull();
+    expect(document.querySelectorAll("[data-layout-form-row]")).toHaveLength(1);
+    expect(controlGroupOf("Side tab view").disabled).toBe(false);
   });
 
   describe("and a narrow browser tab, the same layout the window can widen out of", () => {
@@ -922,6 +958,12 @@ describe("in the installed mobile app", () => {
 
     afterEach(() => {
       window.innerWidth = originalInnerWidth;
+    });
+
+    it("leaves Side tab view live with the tabs at the top, for its phone strip", () => {
+      render(<DesktopLayoutRows />);
+
+      expect(controlGroupOf("Side tab view").disabled).toBe(false);
     });
 
     it("keeps each of those rows, live, with a note that it applies on wider windows", () => {

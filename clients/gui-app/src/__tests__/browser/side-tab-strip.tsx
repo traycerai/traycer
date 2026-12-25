@@ -127,6 +127,10 @@ import { createPageQueryClient } from "./page-query-client";
  * `&titles=long` gives the sections scene's Staging a title and a request
  * longer than an expanded strip's row, so their clip and fade have work to do.
  *
+ * `&view=bots` lists each task's live bots and threads under its row, Side tab
+ * view's "Tabs, bots and threads"; without it the list is the default, tabs
+ * only.
+ *
  * `&viewer=1` (with `?tasks=marks`) signs a person in and lists every row of
  * the marks scene as a team's task, "Everything at once" as one shared with
  * them, so each row draws the people icon beside its marks.
@@ -188,6 +192,9 @@ const PAIRS =
   new URLSearchParams(window.location.search).get("tasks") === "pairs";
 const WAITING_AGENTS =
   new URLSearchParams(window.location.search).get("agents") === "waiting";
+/** `&view=bots`: Side tab view set to list bots and threads under the tabs. */
+const BOTS_UNDER_TASKS =
+  new URLSearchParams(window.location.search).get("view") === "bots";
 /** `?tasks=marks`: the task list with every combination of marks a row holds. */
 const MARKS =
   new URLSearchParams(window.location.search).get("tasks") === "marks";
@@ -314,7 +321,11 @@ function bootTouchShell(): void {
 
 function seedScene(): void {
   useLayoutStore.setState({
-    arrangement: { ...DEFAULT_ARRANGEMENT, tabStripPlacement: EDGE },
+    arrangement: {
+      ...DEFAULT_ARRANGEMENT,
+      tabStripPlacement: EDGE,
+      sideTabView: BOTS_UNDER_TASKS ? "bots" : "tabs",
+    },
   });
   if (HOME_ROW) {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });

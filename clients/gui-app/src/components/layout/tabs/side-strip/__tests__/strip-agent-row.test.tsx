@@ -29,8 +29,8 @@ function runningAgent(since: number): StripAgent {
   };
 }
 
-/** The row's name and, when it has one, its elapsed time: everything after the glyph. */
-function shownAfterGlyph(since: number): ReadonlyArray<string | null> {
+/** The text the row draws: its name and, when it has one, its elapsed time. */
+function shownText(since: number): ReadonlyArray<string | null> {
   render(
     <StripAgentRow
       agent={runningAgent(since)}
@@ -40,8 +40,8 @@ function shownAfterGlyph(since: number): ReadonlyArray<string | null> {
     />,
   );
   return Array.from(screen.getByTestId("strip-agent-a1").children)
-    .slice(1)
-    .map((node) => node.textContent);
+    .map((node) => node.textContent)
+    .filter((text) => text !== "");
 }
 
 describe("StripAgentRow's elapsed time", () => {
@@ -52,39 +52,51 @@ describe("StripAgentRow's elapsed time", () => {
     ["a day, not 24 hours", 24 * HOUR_MS, "1d"],
     ["days, the minutes dropped", 3 * 24 * HOUR_MS + 5 * HOUR_MS, "3d"],
   ])("reads %s as %s", (_name, elapsedMs, expected) => {
-    expect(shownAfterGlyph(NOW - elapsedMs)).toEqual(["Runs", expected]);
+    expect(shownText(NOW - elapsedMs)).toEqual(["Runs", expected]);
   });
 
   it("shows no time when the agent has no start time, not an epoch's worth of hours", () => {
-    expect(shownAfterGlyph(0)).toEqual(["Runs"]);
+    expect(shownText(0)).toEqual(["Runs"]);
   });
 });
 
-describe("StripAgentRow's status glyph", () => {
-  it.each([
-    ["running", "running"],
-    ["background", "background"],
-    ["failure", "failure"],
-    ["terminal-failure", "failure"],
-    ["interview", "interview"],
-    ["approval", "approval"],
-    ["done", "done"],
-  ] as const)("draws a %s agent with the %s glyph", (kind, glyph) => {
+describe("StripAgentRow's marks", () => {
+  function renderRow(agent: StripAgent): HTMLElement {
     render(
       <StripAgentRow
-        agent={{ ...runningAgent(0), kind }}
+        agent={agent}
         onScreen={false}
         onClick={undefined}
         onHoverChange={undefined}
       />,
     );
+    return screen.getByTestId("strip-agent-a1");
+  }
+
+  it("draws a running agent's typing dots and no status glyph", () => {
+    const row = renderRow(runningAgent(0));
+
+    expect(row.querySelector(".working-dots")).not.toBeNull();
+    expect(row.querySelector("[data-status-glyph]")).toBeNull();
+  });
+
+  it("draws a waiting agent's amber dot beside what it asks", () => {
+    const row = renderRow({
+      ...runningAgent(0),
+      status: "waiting",
+      kind: "interview",
+    });
 
     expect(
-      screen
-        .getByTestId("strip-agent-a1")
-        .querySelector("[data-status-glyph]")
-        ?.getAttribute("data-status-glyph"),
-    ).toBe(glyph);
+      screen.getByText("Reply").querySelector(".bg-warning"),
+    ).not.toBeNull();
+    expect(row.querySelector(".working-dots")).toBeNull();
+  });
+
+  it("draws a failed agent's icon beside the word", () => {
+    renderRow({ ...runningAgent(0), status: "failed", kind: "failure" });
+
+    expect(screen.getByText("failed").querySelector("svg")).not.toBeNull();
   });
 
   it("bolds and names an unread agent, then clears only those cues when read", () => {

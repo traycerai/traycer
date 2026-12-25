@@ -794,7 +794,7 @@ function restoreTitleMetrics(): void {
 
 /**
  * The phone shell's strip lists the open tabs rather than the task list, and
- * its rows' cards are the ones that follow the side strip view.
+ * its rows' cards are the ones that follow Side tab view.
  */
 async function dwellOnAlphaRow(): Promise<void> {
   openAlphaTab();
@@ -817,6 +817,12 @@ describe("<SideTabStrip /> an open tab's hover card in the phone shell, by view"
   beforeEach(() => {
     resetSharedState();
     signIn();
+    useLayoutStore.setState({
+      arrangement: {
+        ...useLayoutStore.getState().arrangement,
+        sideTabView: "bots",
+      },
+    });
   });
 
   afterEach(() => {
@@ -841,6 +847,18 @@ describe("<SideTabStrip /> an open tab's hover card in the phone shell, by view"
     await dwellOnAlphaRow();
 
     expect(screen.queryByTestId("side-tab-hover-card")).toBeNull();
+  });
+
+  it("keeps the task's state on the card while the strip lists tabs only", async () => {
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+    stubTaskTitleOverflow(false);
+    await dwellOnAlphaRow();
+
+    expect(
+      within(screen.getByTestId("side-tab-hover-card")).getByTestId(
+        "side-tab-hover-card-state",
+      ),
+    ).toBeTruthy();
   });
 });
 

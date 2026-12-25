@@ -103,6 +103,7 @@ import {
   unstackRail,
   type BarHost,
   type EdgeSide,
+  type SideTabView,
   type TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
 import {
@@ -464,6 +465,8 @@ interface LayoutCanvasProbe {
   readonly setSidebarSide: (side: EdgeSide) => void;
   /** The tab strip's edge, through the writer the placement bar and the dock row use. */
   readonly setTabPlacement: (placement: TabStripPlacement) => void;
+  /** Side tab view: what a side strip lists under a task's row. */
+  readonly setSideTabView: (view: SideTabView) => void;
   /** The task panel collapsed to its rail, through the store the rail's toggle writes. */
   readonly setPanelCollapsed: (collapsed: boolean) => void;
   /**
@@ -1151,6 +1154,9 @@ function buildProbe(): LayoutCanvasProbe {
     },
     setTabPlacement: (placement) => {
       writeArrangementField("tabStripPlacement", placement);
+    },
+    setSideTabView: (view) => {
+      writeArrangementField("sideTabView", view);
     },
     setPanelCollapsed: (collapsed) => {
       useLeftPanelStore.getState().setMainCollapsed(EPIC_SURFACE_ID, collapsed);

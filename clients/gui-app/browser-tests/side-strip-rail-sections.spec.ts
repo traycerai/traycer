@@ -254,7 +254,11 @@ test("keeps the focused task node on the collapsed desktop rail as its session a
 test("keeps the focused task node on the phone list as its session, request and failure arrive", async ({
   page,
 }) => {
-  await keepsFocusedRowAfterSessionArrives(page, PHONE_LIST, true);
+  await keepsFocusedRowAfterSessionArrives(
+    page,
+    `${PHONE_LIST}&view=bots`,
+    true,
+  );
 });
 
 test("opens each run of tiles with a 24px hairline in the rail's 8px rhythm, and beads Needs you's with a 4px amber dot", async ({

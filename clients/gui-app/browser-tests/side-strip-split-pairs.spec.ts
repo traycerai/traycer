@@ -164,10 +164,10 @@ test("fades a half's cut title at its edge, as a row's title does, with no ellip
   expect(cut.overflow).toBe("clip");
 });
 
-test("lines a half's caption up with the agents under it: its icon on their glyphs, its title on their names", async ({
+test("lines a half's caption up with the agents under it: its icon on their marks, its title on their names", async ({
   page,
 }) => {
-  await open(page, "&scene=sections");
+  await open(page, "&scene=sections&view=bots");
   await page.evaluate(
     'import("/src/__tests__/browser/side-tab-strip-seed.ts").then((seed) => seed.seedSideStripPairAgents())',
   );
@@ -180,13 +180,12 @@ test("lines a half's caption up with the agents under it: its icon on their glyp
   const agent = page.getByTestId("strip-agent-c-sync");
 
   const icon = await boxOf(caption.locator("svg"));
-  const glyph = await boxOf(agent.locator("> *").first());
+  // An open task's chat mark leads its row, then the name.
+  const mark = await boxOf(agent.locator("> *").first());
+  const name = await boxOf(agent.locator(".header-tab-title-text"));
   const title = await boxOf(caption.locator(".header-tab-title-text"));
-  // An open task's chat mark leads its name directly after the status glyph, so
-  // the half's caption title aligns with the start of the mark+name column.
-  const afterGlyph = await boxOf(agent.locator("> *").nth(1));
-  expect(icon.x + icon.width / 2).toBeCloseTo(glyph.x + glyph.width / 2, 0);
-  expect(title.x).toBeCloseTo(afterGlyph.x, 0);
+  expect(icon.x + icon.width / 2).toBeCloseTo(mark.x + mark.width / 2, 0);
+  expect(title.x).toBeCloseTo(name.x, 0);
 });
 
 test("joins the current pair's whole row to the sheet, its focused half selected", async ({
@@ -279,7 +278,7 @@ test("forms a pair in its target's place and separates it, with no row overlappe
 test("keeps a pair one line as its waiting agent is drawn below, with no row overlapped on any frame", async ({
   page,
 }) => {
-  await open(page, "&scene=sections&agents=waiting&form=expanded");
+  await open(page, "&scene=sections&agents=waiting&form=expanded&view=bots");
   const pair = page.getByTestId("split-tab-group-split-current");
   await expect(pair.getByTestId("side-tab-section-detail")).toHaveCount(0);
   expect((await pair.boundingBox())?.height).toBeCloseTo(32, 0);

@@ -83,19 +83,14 @@ function warmKinds(): void {
   ]);
 }
 
-function expectAfterGlyphBeforeName(row: HTMLElement, mark: HTMLElement): void {
-  const glyph = row.firstElementChild;
+function expectMarkLeadsName(row: HTMLElement, mark: HTMLElement): void {
   const name = row.querySelector(".header-tab-title-text");
-  expect(glyph).not.toBeNull();
-  expect(glyph).not.toBe(mark);
-  expect(name).not.toBeNull();
+  expect(row.firstElementChild?.contains(mark)).toBe(true);
   expect(
-    glyph?.compareDocumentPosition(mark) === Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBe(true);
-  expect(
-    mark.compareDocumentPosition(name as Node) ===
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBe(true);
+    name === null
+      ? null
+      : mark.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
 describe("an open task's nested agent row", () => {
@@ -103,12 +98,12 @@ describe("an open task's nested agent row", () => {
     ["bot-a", "bot-mascot-bot-a"],
     ["thread-a", "thread-mark"],
     ["worker-a", "worker-mark"],
-  ])("keeps its status glyph and draws %s's mark", (id, testId) => {
+  ])("leads %s's name with its mark", (id, testId) => {
     warmKinds();
     renderGroup(groupOf(EPIC_ID, [plainRow(agent(id, id))]));
 
     const row = screen.getByTestId(`strip-agent-${id}`);
-    expectAfterGlyphBeforeName(row, within(row).getByTestId(testId));
+    expectMarkLeadsName(row, within(row).getByTestId(testId));
   });
 
   it("keeps a bot's mascot in the 14px slot", () => {
@@ -191,7 +186,7 @@ describe("a nested prompt row with no agent to open", () => {
     const row = screen.getByTestId(`strip-agent-${notification.feedId}`);
     const mark = within(row).getByTestId("notification-chat-mark");
     expect(mark.getAttribute("data-chat-mark")).toBe("thread");
-    expectAfterGlyphBeforeName(row, mark);
+    expectMarkLeadsName(row, mark);
   });
 
   it("draws the sender's bot mascot for a task not open in this window", () => {
@@ -228,7 +223,7 @@ describe("a nested prompt row with no agent to open", () => {
 });
 
 describe("StripAgentRow's lead mark", () => {
-  it("draws nothing between the glyph and the name when none is given", () => {
+  it("starts with the name when none is given", () => {
     render(
       <StripAgentRow
         agent={agent("plain", "Plain")}
@@ -238,10 +233,10 @@ describe("StripAgentRow's lead mark", () => {
       />,
     );
     const row = screen.getByTestId("strip-agent-plain");
-    expect(row.children[1]?.className).toContain("header-tab-title-text");
+    expect(row.firstElementChild?.className).toContain("header-tab-title-text");
   });
 
-  it("draws the given mark right after the glyph", () => {
+  it("draws the given mark ahead of the name", () => {
     render(
       <StripAgentRow
         agent={agent("lead", "Lead")}
@@ -252,6 +247,6 @@ describe("StripAgentRow's lead mark", () => {
       />,
     );
     const row = screen.getByTestId("strip-agent-lead");
-    expect(row.children[1]).toBe(within(row).getByTestId("lead-mark"));
+    expect(row.firstElementChild).toBe(within(row).getByTestId("lead-mark"));
   });
 });

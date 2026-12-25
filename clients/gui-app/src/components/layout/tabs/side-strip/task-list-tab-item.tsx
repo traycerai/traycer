@@ -19,7 +19,6 @@ import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
-import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { SplitPairPreview } from "../split-pair-preview";
 import { stripItemPinPropsEqual } from "../tab-strip-rows";
@@ -262,13 +261,7 @@ function TaskListTabItemRow(
   );
   const agents = useSideTabLiveAgents(tab.kind === "epic" ? tab.epicId : null);
   const tabFailed = hasUnreadNonTerminalFailure(item.indicatorState);
-  const botsUnderTasks = useSideTabStripStore((state) => state.botsUnderTasks);
-  const group = useStripTaskGroup(
-    botsUnderTasks ? tab : null,
-    props.isActive,
-    null,
-    "never",
-  );
+  const group = useStripTaskGroup(tab, props.isActive, null, "never");
   const title = row.draft ? row.title : item.displayName;
   const close = rowCloseOf(tab, title, item);
   const presentation = rowPresentationOf(

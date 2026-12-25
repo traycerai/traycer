@@ -126,6 +126,29 @@ export const LAYOUT_MEMBERS = {
       "chrome",
     ],
   },
+  /**
+   * What a task's row lists in a side strip: the arrangement's `sideTabView`,
+   * drawn by `SideTabViewRow` on both hosts.
+   */
+  sideTabView: {
+    kind: "row",
+    group: "topBar",
+    search: { anchor: "layout-side-tab-view" },
+    label: "Side tab view",
+    description:
+      "Tabs, bots and threads also lists each open task's active bots and threads under its tab, with what each is doing or needs from you.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "view",
+      "tabs only",
+      "bots",
+      "threads",
+      "agents",
+      "needs you",
+      "vertical tabs",
+      "nested",
+    ],
+  },
   sidebar: {
     kind: "group",
     search: { anchor: "layout-surface-sidebar" },

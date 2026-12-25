@@ -1925,9 +1925,9 @@ interface LiveAgentsRead {
   readonly rows: readonly string[];
   readonly active: Box | null;
   readonly strip: Box | null;
-  /** Where the task's title text starts, and where the first agent's glyph does. */
+  /** Where the task's title text starts, and where the first agent's row content does. */
   readonly taskTitleX: number | null;
-  readonly glyphX: number | null;
+  readonly leadX: number | null;
 }
 
 const LIVE_AGENTS_PROBE = `(() => {
@@ -1948,23 +1948,23 @@ const LIVE_AGENTS_PROBE = `(() => {
     taskTitleX = range.getBoundingClientRect().x;
     break;
   }
-  const glyph = rows.length === 0 ? null : rows[0].firstElementChild;
+  const lead = rows.length === 0 ? null : rows[0].firstElementChild;
   return {
     group: box(group),
     rows: rows.map((row) => row.getAttribute("data-testid")),
     active: box(document.querySelector(${JSON.stringify(ACTIVE_ROW)})),
     strip: box(strip),
     taskTitleX,
-    glyphX: glyph === null ? null : glyph.getBoundingClientRect().x,
+    leadX: lead === null ? null : lead.getBoundingClientRect().x,
   };
 })()`;
 
 /**
  * D9, on the open tabs' rows (the phone shell's strip): the active task's
  * agents nest under its row and inside the strip, their guide sits on the
- * task's title start edge, and their glyph column just inside it. That
+ * task's title start edge, and their rows' content just inside it. That
  * alignment is read across two components - the task's title in the row, the
- * guide and glyph in the group - so it is measured here, not from either.
+ * guide and rows in the group - so it is measured here, not from either.
  */
 async function assertLiveAgents(page: Page): Promise<void> {
   await settleShell(page);
@@ -1977,12 +1977,12 @@ async function assertLiveAgents(page: Page): Promise<void> {
   const violations = violationLog();
   if (
     shown.taskTitleX === null ||
-    shown.glyphX === null ||
+    shown.leadX === null ||
     shown.group === null
   ) {
     let missing = "agent group";
     if (shown.taskTitleX === null) missing = "task title text";
-    else if (shown.glyphX === null) missing = "agent glyph";
+    else if (shown.leadX === null) missing = "agent row content";
     violations.add(`no ${missing} to measure`);
   } else {
     violations.check(
@@ -1990,8 +1990,8 @@ async function assertLiveAgents(page: Page): Promise<void> {
       `the agents' guide is at x=${shown.group.x.toFixed(1)}, ${(shown.group.x - shown.taskTitleX).toFixed(1)}px past the task's title start edge, expected 0`,
     );
     violations.check(
-      shown.glyphX - shown.group.x >= 1 && shown.glyphX - shown.group.x <= 12,
-      `the agents' glyph column starts ${(shown.glyphX - shown.group.x).toFixed(1)}px past the guide, expected just inside it (1px to 12px)`,
+      shown.leadX - shown.group.x >= 1 && shown.leadX - shown.group.x <= 12,
+      `the agents' rows start ${(shown.leadX - shown.group.x).toFixed(1)}px past the guide, expected just inside it (1px to 12px)`,
     );
   }
   if (shown.group === null || shown.active === null || shown.strip === null) {
@@ -2829,6 +2829,7 @@ test.describe("the shell with the panel loaded on the left", () => {
   test("on the open tabs' rows the active task's agents nest under its row and inside the strip, their guide on its title start edge", async () => {
     const page = getPage();
     await probe(page, 'setStripForm("expanded")');
+    await probe(page, 'setSideTabView("bots")');
     await setActivity(page);
     await assertLiveAgents(page);
   });

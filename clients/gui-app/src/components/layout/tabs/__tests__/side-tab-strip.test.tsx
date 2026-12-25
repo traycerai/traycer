@@ -61,10 +61,6 @@ import {
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
-import {
-  NotificationIndicatorIcon,
-  type IndicatorRunningKind,
-} from "@/components/notifications/notification-indicator-icon";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EpicWaitingReason } from "@/hooks/epic/use-epic-activity-status";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
@@ -78,10 +74,7 @@ import {
 } from "@/lib/keybindings/dispatch";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
-import type {
-  NotificationIndicatorState,
-  SurfaceNotificationIndicators,
-} from "@/stores/notifications/notification-indicator-state";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type {
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRowV112,
@@ -803,13 +796,15 @@ async function renderCloudPhoneStrip(
 
 /**
  * The shipped layout with the sidebar open in a new tab - the join cases hold
- * a task's pane with its panel open as well as collapsed.
+ * a task's pane with its panel open as well as collapsed - and with bots and
+ * threads listed under their tasks, which the nested-row cases read.
  */
 const OPEN_SIDEBAR_SNAPSHOT: LayoutSnapshot = {
   ...DEFAULT_LAYOUT_SNAPSHOT,
   arrangement: {
     ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
     sidebarStartCollapsed: false,
+    sideTabView: "bots",
   },
 };
 
@@ -2361,43 +2356,19 @@ describe("<SideTabStrip />", () => {
       });
     }
 
-    /** The glyph a row draws, by the `StatusGlyph` kind it carries. */
-    function glyphKindOf(row: HTMLElement): string | null {
-      return (
-        row
-          .querySelector("[data-status-glyph]")
-          ?.getAttribute("data-status-glyph") ?? null
-      );
-    }
-
-    /** The glyph the Agents panel's own icon draws for a chat in this state. */
-    function panelGlyphKind(
-      state: NotificationIndicatorState,
-      running: IndicatorRunningKind,
-    ): string | null {
-      const { container, unmount } = render(
-        <TooltipProvider>
-          <NotificationIndicatorIcon
-            state={state}
-            running={running}
-            activityCoverage="indeterminate"
-            subjectId="panel"
-            testIdPrefix="panel"
-            className={undefined}
-            style={undefined}
-            runningTitle="Running"
-            defaultIcon={null}
-            agentSurface="gui"
-            presentation="glyph"
-          />
-        </TooltipProvider>,
-      );
-      const kind = glyphKindOf(container);
-      unmount();
-      return kind;
-    }
-
     describe("in the phone shell's expanded strip", () => {
+      it("nests nothing until bots and threads are chosen", async () => {
+        useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+        openEpicTabs(["Alpha"]);
+        warmEpic("e-alpha", [chatProjection("c-run", { title: "Runs" })]);
+        busy("e-alpha", ["c-run"]);
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        const row = screen.getByTestId("tab-epic-e-alpha");
+        expect(within(row).queryByTestId("side-tab-disclosure")).toBeNull();
+        expect(screen.queryByTestId("strip-agent-group")).toBeNull();
+      });
+
       it("marks an unread running agent without changing its status or order, then clears the cue", async () => {
         openEpicTabs(["Alpha"]);
         warmEpic("e-alpha", [
@@ -2423,9 +2394,7 @@ describe("<SideTabStrip />", () => {
         expect(name?.className).not.toContain("font-semibold");
         expect(radar.getAttribute("aria-label")).toBe("Radar, unread, running");
         expect(radar.dataset.status).toBe("turn");
-        expect(
-          radar.querySelector('[data-status-glyph="running"]'),
-        ).not.toBeNull();
+        expect(radar.querySelector(".working-dots")).not.toBeNull();
 
         indicatorState.value = {
           epics: {},
@@ -2446,9 +2415,7 @@ describe("<SideTabStrip />", () => {
           "Radar, running",
         );
         expect(rerenderedRadar.dataset.status).toBe("turn");
-        expect(
-          rerenderedRadar.querySelector('[data-status-glyph="running"]'),
-        ).not.toBeNull();
+        expect(rerenderedRadar.querySelector(".working-dots")).not.toBeNull();
       });
 
       it("nests a warm task's agents in a group its row names, and the chevron folds it to the agents waiting on you", async () => {
@@ -2511,36 +2478,6 @@ describe("<SideTabStrip />", () => {
         if (name === null) throw new Error("expected agent row title text");
         expect(name.textContent).toBe("Alpha");
         expect(name.className).not.toContain("text-muted-foreground");
-      });
-
-      it("draws a running, a waiting and a failed agent with the glyph the Agents panel draws for the same state", async () => {
-        openEpicTabs(["Alpha"]);
-        warmEpic("e-alpha", [
-          chatProjection("c-run", { title: "Runs" }),
-          chatProjection("c-wait", { title: "Waits" }),
-          chatProjection("c-fail", { title: "Fails" }),
-        ]);
-        busy("e-alpha", ["c-run"]);
-        const waiting = { ...NO_FLAGS, pendingApproval: true };
-        const failed = { ...NO_FLAGS, unreadFailure: true };
-        indicatorState.value = {
-          epics: {},
-          chats: { "c-wait": waiting, "c-fail": failed },
-        };
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const drawn = ["c-run", "c-wait", "c-fail"].map((id) =>
-          glyphKindOf(screen.getByTestId(`strip-agent-${id}`)),
-        );
-
-        expect(drawn).toEqual([
-          panelGlyphKind(NO_FLAGS, "turn"),
-          panelGlyphKind(waiting, false),
-          panelGlyphKind(failed, false),
-        ]);
-        // Three states, three shapes: the parity is not two nulls agreeing.
-        expect(new Set(drawn).size).toBe(3);
-        expect(drawn).not.toContain(null);
       });
 
       it("toggles another task's agents from its chevron without activating the task, on Enter as on a click, the rows taking the meter's place and giving it back", async () => {
@@ -2638,7 +2575,7 @@ describe("<SideTabStrip />", () => {
           "strip-agent-host:approval-0",
         );
         expect(needsYou.getAttribute("data-status")).toBe("waiting");
-        expect(glyphKindOf(needsYou)).toBe("approval");
+        expect(needsYou.textContent).toContain("Approve");
 
         fireEvent.click(needsYou);
 
