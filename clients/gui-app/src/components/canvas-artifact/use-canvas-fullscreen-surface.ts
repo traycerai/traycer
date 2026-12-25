@@ -1,5 +1,6 @@
 import { useEffectEvent, useLayoutEffect } from "react";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
+import { isFindBox } from "@/components/epic-canvas/tile-find/is-find-box";
 import { openDialogSurfaces } from "@/components/ui/dialog-surfaces";
 import { focusCanvasPageBox, listenForKeys } from "@/lib/canvas-page";
 import { isCanvasTextInput } from "./canvas-model";
@@ -51,7 +52,8 @@ export function useCanvasFullscreenSurface(
       if (
         event.defaultPrevented ||
         (event.code !== "Escape" && event.key !== "Escape") ||
-        expanded
+        expanded ||
+        isFindBox(event.target)
       )
         return;
       const target = event.target;
@@ -73,7 +75,9 @@ export function useCanvasFullscreenSurface(
   // them: re-running it would move focus back to the exit button on every
   // step, out from under a reader stepping with the header buttons.
   const onKey = useEffectEvent((element: HTMLElement, event: KeyboardEvent) => {
-    if (event.defaultPrevented) return;
+    // The bar lets by an Escape that cancels a text composition: its `key` is
+    // "Process", and only its `code` says Escape.
+    if (event.defaultPrevented || isFindBox(event.target)) return;
     if (event.code === "Escape") {
       // The draft owns Escape and its dirty-text confirmation.
       if (element.querySelector("[data-slot=anchored-draft-popover]")) return;
