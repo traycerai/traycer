@@ -102,7 +102,7 @@ export function useSecretsRemove(): (removal: SecretsRemoval) => void {
   ): Promise<void> => {
     handOver(environmentId);
     const list = await listNow.readNow(environmentId, () =>
-      askSecretsList(cloud, environmentId),
+      askSecretsList(cloud, environmentId, null),
     );
     // The page's own read then reads it, or says that it can't be read.
     if (list === null) {

@@ -101,6 +101,7 @@ export function factoryDashboardV2FromV1(
     ),
     notices: [],
     previews: [],
+    previewCalls: null,
     requests: [],
   };
 }

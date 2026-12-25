@@ -94,10 +94,10 @@ beforeEach(() => {
   shell = new SkillStoreShell();
   store.shell = shell;
   // A computer that serves the task, with which the person is signed in.
-  liveCloneFixture.current = {
-    hostId: CHAT_ARTIFACT.hostId,
-    ...listedCloneComputer(CHAT_ARTIFACT.hostId, "owner-1"),
-  };
+  liveCloneFixture.current = listedCloneComputer(
+    CHAT_ARTIFACT.hostId,
+    "owner-1",
+  );
 });
 
 afterEach(() => {

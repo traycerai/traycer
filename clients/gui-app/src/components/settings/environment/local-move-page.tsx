@@ -33,8 +33,9 @@ interface LocalMovePageCopy {
 
 /**
  * The pages a computer that has not moved has none of: a cloud
- * configuration's. Under a Local pick they show this move offer, and
- * `PAGES_HIDDEN_BY_PICK` says which of them the rail leaves out.
+ * configuration's. `PAGES_HIDDEN_BY_PICK` leaves them out of the rail under a
+ * Local pick; opened there all the same, by a link or a restored tab, they
+ * show this move offer.
  */
 const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
   new Map<SettingsSectionId, LocalMovePageCopy>([
