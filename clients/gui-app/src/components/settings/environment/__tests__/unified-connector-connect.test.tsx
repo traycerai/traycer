@@ -28,8 +28,6 @@ import {
   GITHUB_CAPABILITY_HEADER,
   GITHUB_LINKED_RESULT,
   githubAccount,
-  githubCandidate,
-  githubChooseResult,
   githubConnectedResult,
   githubRow,
   githubSelection,
@@ -3623,21 +3621,6 @@ describe("GitHub through the unified return broker", () => {
     expect(returnView(INSTALL_KEY)?.state).toEqual(SWITCH_QUESTION);
     expect(test.writes).toContain(`show:${ENVIRONMENT_ID}`);
     expect(posts(test, "/start")).toEqual([]);
-  });
-
-  it("fails an older server's choose-github answer and leaves nothing waiting", async () => {
-    const test = githubHarness({
-      redeemResult: githubChooseResult([githubCandidate(1)], true),
-    });
-    await beginConnector(githubPress(test, vi.fn()), test.runtime);
-
-    await hasRedeemed(test);
-
-    await vi.waitFor(() =>
-      expect(returnView(INSTALL_KEY)?.state.kind).toBe("failed"),
-    );
-    expect(test.store.records.size).toBe(0);
-    expect(posts(test, "/choose")).toEqual([]);
   });
 
   it("says a wrong return code in GitHub's words", async () => {

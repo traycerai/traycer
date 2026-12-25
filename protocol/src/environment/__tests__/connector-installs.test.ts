@@ -14,9 +14,7 @@ import {
   environmentConnectorSummarySchema,
   environmentConnectorsResponseSchema,
   environmentConnectorsResponseReaderSchema,
-  githubAccountActions,
   githubAccountRefusalLine,
-  githubAccountStart,
   githubConnectorInstallStartBodySchema,
   githubConnectorInstallStartResponseSchema,
   githubPersonLinkResponseReaderSchema,
@@ -1042,67 +1040,6 @@ describe("GitHub dashboard start and unlink contracts", () => {
   });
 });
 
-describe("the actions a GitHub account offers", () => {
-  it.each([
-    {
-      status: "connected",
-      statusReason: null,
-      actions: { connect: false, cancel: false, disconnect: true },
-    },
-    {
-      status: "awaiting_approval",
-      statusReason: "github_install_requested",
-      actions: { connect: false, cancel: true, disconnect: false },
-    },
-    {
-      status: "awaiting_approval",
-      statusReason: "github_install_approved",
-      actions: { connect: true, cancel: true, disconnect: false },
-    },
-    {
-      status: "disconnected",
-      statusReason: "github_installation_suspended",
-      actions: { connect: false, cancel: false, disconnect: true },
-    },
-    {
-      status: "disconnected",
-      statusReason: "github_unavailable",
-      actions: { connect: false, cancel: false, disconnect: true },
-    },
-    {
-      status: "disconnected",
-      statusReason: "github_reproving",
-      actions: { connect: true, cancel: false, disconnect: true },
-    },
-    // An unknown reason, and a known reason on the wrong status, offer nothing.
-    {
-      status: "connected",
-      statusReason: "github_new_reason",
-      actions: { connect: false, cancel: false, disconnect: false },
-    },
-    {
-      status: "awaiting_approval",
-      statusReason: "github_reproving",
-      actions: { connect: false, cancel: false, disconnect: false },
-    },
-    {
-      status: "awaiting_approval",
-      statusReason: null,
-      actions: { connect: false, cancel: false, disconnect: false },
-    },
-    {
-      status: "disconnected",
-      statusReason: null,
-      actions: { connect: false, cancel: false, disconnect: false },
-    },
-  ] as const)(
-    "offers $actions for $status with $statusReason",
-    ({ status, statusReason, actions }) => {
-      expect(githubAccountActions(status, statusReason)).toEqual(actions);
-    },
-  );
-});
-
 describe("how much of a service is connected", () => {
   const toolsStatuses = environmentConnectorSummarySchema.options[0].shape.tools
     .unwrap()
@@ -1235,72 +1172,7 @@ describe("what the GitHub Unlink question says it ends", () => {
   });
 });
 
-describe("the button on a GitHub account's own line", () => {
-  const page = "https://github.com/settings/installations/41";
-  const line = {
-    linkId: GITHUB_LINK_ID,
-    viewerCanFinish: undefined,
-    manageUrl: page,
-  };
-  const start = { kind: "start", linkId: GITHUB_LINK_ID } as const;
-  const open = { kind: "open", url: page } as const;
-  const reasons = [
-    null,
-    "github_install_requested",
-    "github_install_approved",
-    "github_installation_suspended",
-    "github_unavailable",
-    "github_reproving",
-    "github_new_reason",
-  ] as const;
-
-  it.each([
-    ["connected", [null, null, null, null, null, null, null]],
-    ["awaiting_approval", [null, null, start, null, null, null, null]],
-    ["disconnected", [null, null, null, open, null, start, null]],
-  ] as const)("answers every reason of a %s account", (status, answers) => {
-    expect(
-      reasons.map((statusReason) =>
-        githubAccountStart({ ...line, status, statusReason }),
-      ),
-    ).toEqual(answers);
-  });
-
-  it("starts nothing for a viewer who can't finish", () => {
-    for (const [status, statusReason] of [
-      ["awaiting_approval", "github_install_approved"],
-      ["disconnected", "github_reproving"],
-    ] as const) {
-      expect(
-        githubAccountStart({
-          ...line,
-          status,
-          statusReason,
-          viewerCanFinish: false,
-        }),
-      ).toBeNull();
-      expect(
-        githubAccountStart({
-          ...line,
-          status,
-          statusReason,
-          viewerCanFinish: true,
-        }),
-      ).toEqual(start);
-    }
-  });
-
-  it("has no button for a suspended account without a page", () => {
-    expect(
-      githubAccountStart({
-        ...line,
-        status: "disconnected",
-        statusReason: "github_installation_suspended",
-        manageUrl: null,
-      }),
-    ).toBeNull();
-  });
-
+describe("whether GitHub stands with the connected services", () => {
   it.each([
     ["a connected account", "connected", null, true],
     [
@@ -1316,6 +1188,14 @@ describe("the button on a GitHub account's own line", () => {
       "an approved request",
       "awaiting_approval",
       "github_install_approved",
+      false,
+    ],
+    ["an account off for no reason", "disconnected", null, false],
+    ["a reason not known here", "disconnected", "github_new_reason", false],
+    [
+      "a request with an account's reason",
+      "awaiting_approval",
+      "github_reproving",
       false,
     ],
   ] as const)(

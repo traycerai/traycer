@@ -474,57 +474,6 @@ describe("connector return wire schemas", () => {
     ).toBe(false);
   });
 
-  it("requires a GitHub choice to offer a candidate or another account", () => {
-    const candidate = {
-      installationId: "42",
-      accountLogin: "traycerai",
-      accountType: "Organization",
-    };
-    for (const accepted of [
-      { candidates: [candidate], allowAnother: false },
-      { candidates: [candidate], allowAnother: true },
-      { candidates: [], allowAnother: true },
-    ]) {
-      expect(
-        connectorReturnEnvelopeSchema.safeParse(
-          envelope({ kind: "choose-github", ...accepted }),
-        ).success,
-      ).toBe(true);
-    }
-    expect(
-      connectorReturnEnvelopeSchema.safeParse(
-        envelope({
-          kind: "choose-github",
-          candidates: [],
-          allowAnother: false,
-        }),
-      ).success,
-    ).toBe(false);
-    expect(
-      connectorReturnEnvelopeReaderSchema.safeParse(
-        envelope({
-          kind: "choose-github",
-          candidates: [],
-          allowAnother: false,
-        }),
-      ).success,
-    ).toBe(false);
-    expect(
-      connectorReturnEnvelopeReaderSchema.parse(
-        envelope({
-          kind: "choose-github",
-          candidates: [{ ...candidate, token: "private" }],
-          allowAnother: false,
-          future: true,
-        }),
-      ).result,
-    ).toEqual({
-      kind: "choose-github",
-      candidates: [candidate],
-      allowAnother: false,
-    });
-  });
-
   it("carries the account list and the Switch question to the app", () => {
     const list = envelope({ kind: "github-accounts" });
     const loss = {

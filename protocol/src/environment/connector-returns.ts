@@ -447,19 +447,6 @@ function resultSchema(reader: boolean) {
         )
         .min(1),
     }),
-    object({
-      kind: z.literal("choose-github"),
-      candidates: z.array(
-        object({
-          installationId: z.string().min(1),
-          accountLogin: z.string().min(1),
-          accountType: z.string().min(1),
-        }),
-      ),
-      allowAnother: z.boolean(),
-    }).refine(
-      ({ candidates, allowAnother }) => candidates.length > 0 || allowAnother,
-    ),
     /** Signed in. The app opens the account list. */
     object({ kind: z.literal("github-accounts") }),
     /** The person came back as another GitHub user, and something would go. */
