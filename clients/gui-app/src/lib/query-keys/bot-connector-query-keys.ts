@@ -163,6 +163,15 @@ export const botConnectorQueryKeys = {
     ...botParts(bot),
     provider,
   ],
+  standing: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "standing",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   descriptors: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -249,6 +258,12 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  /** Every press on the bot's triggers. One adds the ids it changes. */
+  changeTriggers: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.changeTriggers",
+      hashAppQueryKey(botConnectorQueryKeys.bindings(scope, bot)),
+    ] as const,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
@@ -276,6 +291,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.removePerson",
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
+    ] as const,
+  standingWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.standing",
+      hashAppQueryKey(botConnectorQueryKeys.standing(scope, bot)),
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

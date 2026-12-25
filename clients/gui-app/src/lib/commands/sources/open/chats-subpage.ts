@@ -40,6 +40,7 @@ import {
 } from "@/hooks/chats/use-chat-publication-targets";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { SharedTaskCollaboratorsContext } from "@/hooks/epic/task-shared-reads-context";
+import { collaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import {
   useEpicCollaboratorsQuery,
   type EpicCollaboratorView,
@@ -185,17 +186,6 @@ function pickerDisplayLabel(rawTitle: string, kind: OpenerChatKind): string {
   if (kind === "thread") return displayTitle("", "thread");
   if (kind === "worker") return displayTitle("", "agent");
   return "Untitled chat";
-}
-
-function collaboratorDisplayName(
-  rows: ReadonlyArray<EpicCollaboratorView>,
-  userId: string | null,
-): string | null {
-  if (userId === null) return null;
-  const row = rows.find((collaborator) => collaborator.userId === userId);
-  if (row === undefined) return null;
-  const name = row.displayName.trim();
-  return name.length === 0 || name === userId ? null : name;
 }
 
 function ownerLabelFor(
