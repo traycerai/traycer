@@ -113,7 +113,7 @@ function signInEndedLine(name: string | null): string {
 /** An administrator approved, and the sign-in after it is missing. */
 function approvedLine({ name, request }: SignInMissing, full: boolean): string {
   const approved = full ? "Full access approved" : "Approved";
-  return request === null
+  return request === null && name === null
     ? approved
     : `${approved} · ${name ?? "An admin"} still has to sign in`;
 }
@@ -126,13 +126,13 @@ export function teamsStanding(
     case "asked": {
       const { answer, request } = connection;
       const waiting =
-        request.ask === "submit"
+        request === null || request.ask === "submit"
           ? "Waiting for approval"
           : "Waiting for a Global admin";
       return {
         tone: "asked",
         line: answer === "refused" ? "Request turned down" : waiting,
-        request: { request, approved: false },
+        request: request === null ? null : { request, approved: false },
         signIn: null,
       };
     }
@@ -150,7 +150,10 @@ export function teamsStanding(
               ? "Full access turned down"
               : "Full access asked for"
           }`,
-          request: { request: fullAsked.request, approved: false },
+          request:
+            fullAsked.request === null
+              ? null
+              : { request: fullAsked.request, approved: false },
           signIn: null,
         };
       return {

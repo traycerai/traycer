@@ -104,8 +104,12 @@ function pressTeamsWrite(
 }
 
 /** What the cache keeps of an answer. */
-function kept({ teamsApp, botAddress }: TeamsAppResponse): TeamsAppResponse {
-  return { teamsApp, botAddress };
+function kept({
+  teamsApp,
+  environmentId,
+  botAddress,
+}: TeamsAppResponse): TeamsAppResponse {
+  return { teamsApp, environmentId, botAddress };
 }
 
 function installKeyOf(app: TeamsAppState | undefined): string | null {

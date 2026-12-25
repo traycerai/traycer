@@ -160,7 +160,8 @@ function TeamsActions(
         />
       ) : (
         <>
-          {connection.state === "asked" && connection.request.ask === "full" ? (
+          {connection.state === "asked" &&
+          connection.request?.ask === "full" ? (
             <PickBot
               page={page}
               label="Ask for less access"
@@ -168,16 +169,19 @@ function TeamsActions(
               onPick={teams.askForLess}
             />
           ) : null}
-          <Button
-            type="button"
-            variant="muted"
-            size="icon"
-            aria-label={CANCEL_REQUEST}
-            disabled={held}
-            onClick={() => teams.change("cancel")}
-          >
-            <X />
-          </Button>
+          {connection.state === "asked" &&
+          connection.request === null ? null : (
+            <Button
+              type="button"
+              variant="muted"
+              size="icon"
+              aria-label={CANCEL_REQUEST}
+              disabled={held}
+              onClick={() => teams.change("cancel")}
+            >
+              <X />
+            </Button>
+          )}
         </>
       )}
     </>

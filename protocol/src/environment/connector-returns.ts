@@ -137,6 +137,10 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       teamsApproval: teamsApprovalSchema.optional(),
       /** The bot whose row began it, which hears an administrator's answer. */
       botAddress: connectorBotAddressSchema.optional(),
+      /** The bot whose Add started this. A person who cancels in Slack ends that
+       * bot's wait too. Send it once the server has answered that the bot waits:
+       * an older sign-in service refuses it. */
+      botChatId: z.string().min(1).max(255).optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
@@ -148,6 +152,11 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       if (
         selection.botAddress !== undefined &&
         selection.teamsApproval === undefined
+      )
+        return false;
+      if (
+        selection.botChatId !== undefined &&
+        (catalogueId !== "slack" || part === "person" || part === "tools")
       )
         return false;
       if (catalogueId === "github") {
@@ -164,10 +173,18 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       }
       if (
         selection.selectionVersion !== undefined ||
-        selection.githubLinkId !== undefined ||
-        part === "person"
+        selection.githubLinkId !== undefined
       )
         return false;
+      if (part === "person") {
+        // Slack's own page says who a person is in the connected workspace.
+        return (
+          catalogueId === "slack" &&
+          serverId === null &&
+          offer.events === "connected" &&
+          actionSnapshot.install !== null
+        );
+      }
       const combined =
         catalogueId === "slack" &&
         offer.tools !== null &&
@@ -640,7 +657,10 @@ export type ConnectorReturnOutcomeAnswer = z.infer<
 >;
 
 const destinations = {
-  slack: { origin: "https://slack.com", path: /^\/oauth\/v2\/authorize$/ },
+  slack: {
+    origin: "https://slack.com",
+    path: /^\/(?:oauth\/v2|openid\/connect)\/authorize$/,
+  },
   discord: { origin: "https://discord.com", path: /^\/oauth2\/authorize$/ },
   linear: { origin: "https://linear.app", path: /^\/oauth\/authorize$/ },
   gitlab: { origin: "https://gitlab.com", path: /^\/oauth\/authorize$/ },

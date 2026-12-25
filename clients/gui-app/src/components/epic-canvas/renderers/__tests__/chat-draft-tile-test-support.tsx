@@ -330,6 +330,7 @@ export async function mountDraftTileRig(
     recordNegotiatedHostManifest(host.hostId, {
       "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
       "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
+      "drafts.findFiles": { major: 1, minor: 0, supportedMajors: [1] },
     });
   }
   const binding: HostRuntimeBinding<HostRpcRegistry> = {

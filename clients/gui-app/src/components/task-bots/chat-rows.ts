@@ -14,7 +14,7 @@ import {
   isSettledBot,
   settledTaskChatRole,
   type TaskChatRole,
-} from "@/lib/bots-in-tasks";
+} from "@/lib/bots-in-tasks/classify-task-chat";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {

@@ -75,6 +75,7 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -2494,23 +2495,19 @@ export function returnPendingSandboxSendToSandbox(
     },
   );
   // The task draft holds the destination; its composer stages it when shown
-  // (`useReturnedSandboxStage`). An awake sandbox is also the composer's
-  // host, as every create there records.
+  // (`useReturnedSandboxStage`). An awake sandbox is also the host chosen for
+  // the task's next bot.
   if (returned.kind === "task" && pick.kind === "host")
     useSurfaceHostSelectionStore
       .getState()
-      .setSelection(
-        newConversationSurfaceKey(returned.epicId),
-        pick.target.hostId,
-      );
+      .setSelection(newBotSurfaceKey(returned.epicId), pick.target.hostId);
   return returned;
 }
 
 /**
  * Whether the task's new-agent composer holds a stage the person picked
- * there that is not this send's own sandbox. Only a stage counts: the
- * composer's host pin is also recorded by every ordinary create, so it says
- * where the last agent went, not what the person chose for the next one. A
+ * there that is not this send's own sandbox. Only a stage counts: a computer
+ * chosen there is beside the message's own sandbox, not in its place. A
  * sandbox not yet created is this send's own only by its create key: the
  * person can pick one with the same name and shape, and that is a new one.
  */
