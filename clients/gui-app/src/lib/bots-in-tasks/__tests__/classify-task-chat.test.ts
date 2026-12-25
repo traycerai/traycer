@@ -113,10 +113,21 @@ describe("classifyTaskChat", () => {
     expect(classifyTaskChat(under("chat"), shared)).toBe("agent");
   });
 
-  it("holds an unlabelled chat whose parent kind is unconfirmed as an unsettled bot", () => {
+  it("classifies an unlabelled chat whose parent kind is unconfirmed as an agent when the parent is a chat of this task", () => {
     const record = chat({
       chatKind: null,
       parentId: PARENT_CHAT,
+      parentKind: "unconfirmed",
+    });
+    expect(classifyTaskChat(record, OPEN_TASK)).toBe("agent");
+    expect(settledTaskChatRole(record, OPEN_TASK)).toBe("agent");
+    expect(botsForPane([record], OPEN_TASK)).toEqual([]);
+  });
+
+  it("holds an unlabelled chat whose parent kind is unconfirmed as an unsettled bot when the parent is not among the task's chats", () => {
+    const record = chat({
+      chatKind: null,
+      parentId: FOREIGN,
       parentKind: "unconfirmed",
     });
     expect(classifyTaskChat(record, OPEN_TASK)).toBe("bot");

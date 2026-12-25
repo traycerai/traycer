@@ -165,12 +165,26 @@ describe("a task chat with no stated kind, by the parent kind its row states", (
     expect(panel.bots()).toEqual(["top"]);
   });
 
-  it("lists a chat whose parent kind is unconfirmed nowhere, as a bot or an agent", () => {
+  it("places a chat whose parent kind is unconfirmed under its bot when the parent is a chat of the task", () => {
     const panel = openPanel();
 
     panel.apply([
       row("top", null, "none", {}),
-      row("pending", "top", "unconfirmed", {}),
+      row("worker", "top", "unconfirmed", {}),
+    ]);
+
+    expect(panel.role("worker")).toBe("agent");
+    expect(panel.bots()).toEqual(["top"]);
+    expect(panel.agentsUnderBots()).toEqual(["worker"]);
+    expect(panel.agentsOutsideBots()).toEqual([]);
+  });
+
+  it("lists a chat whose parent kind is unconfirmed and parent is absent nowhere, as a bot or an agent", () => {
+    const panel = openPanel();
+
+    panel.apply([
+      row("top", null, "none", {}),
+      row("pending", "not-here", "unconfirmed", {}),
     ]);
 
     expect(panel.role("pending")).toBeNull();
@@ -183,18 +197,18 @@ describe("a task chat with no stated kind, by the parent kind its row states", (
     const panel = openPanel();
     panel.apply([
       row("top", null, "none", {}),
-      row("late-agent", "top", "unconfirmed", {}),
+      row("late-art", "a-1", "unconfirmed", {}),
     ]);
-    expect(panel.role("late-agent")).toBeNull();
+    expect(panel.role("late-art")).toBeNull();
     expect(panel.agentsUnderBots()).toEqual([]);
 
     panel.apply([
       row("top", null, "none", {}),
-      row("late-agent", "top", "chat", {}),
+      row("late-art", "a-1", "artifact", {}),
     ]);
 
-    expect(panel.role("late-agent")).toBe("agent");
-    expect(panel.agentsUnderBots()).toEqual(["late-agent"]);
+    expect(panel.role("late-art")).toBe("artifact-chat");
+    expect(panel.agentsUnderBots()).toEqual([]);
     expect(panel.bots()).toEqual(["top"]);
   });
 
@@ -215,8 +229,8 @@ describe("a task chat with no stated kind, by the parent kind its row states", (
       id: "top",
       kind: "unconfirmed",
     });
-    expect(panel.role("mover")).toBeNull();
+    expect(panel.role("mover")).toBe("agent");
     expect(panel.bots()).toEqual(["top"]);
-    expect(panel.agentsUnderBots()).toEqual([]);
+    expect(panel.agentsUnderBots()).toEqual(["mover"]);
   });
 });
