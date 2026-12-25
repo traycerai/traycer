@@ -116,9 +116,10 @@ function publish(id: string, draft: ChatDraft | undefined): void {
   }, true);
 }
 
+/** `start` is what its box opens with: a paragraph to go on from, or a quote to write under. */
 export async function createChatDraft(
   target: DraftTarget,
-  quote: JsonContent | null,
+  start: JsonContent | null,
 ): Promise<ChatDraft> {
   const draft: ChatDraft = {
     ...target,
@@ -130,10 +131,10 @@ export async function createChatDraft(
     clientActionId: uuid(),
     content: {
       type: "doc",
-      content:
-        quote === null
-          ? [{ type: "paragraph" }]
-          : [quote, { type: "paragraph" }],
+      content: [
+        ...(start === null ? [] : [start]),
+        ...(start?.type === "paragraph" ? [] : [{ type: "paragraph" }]),
+      ],
     },
     selection: null,
     browserAnnotations: [],

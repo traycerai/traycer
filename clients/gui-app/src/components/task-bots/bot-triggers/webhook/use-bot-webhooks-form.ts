@@ -239,6 +239,7 @@ function useAddWebhook(
           bindingId,
           name: null,
           instruction: null,
+          receiverChatId: null,
           keyKind: "key",
         },
       })

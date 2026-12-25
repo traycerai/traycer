@@ -167,16 +167,14 @@ export type ConnectorBindingSchema = z.infer<
 export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
   "connector-usage-appearance";
 
-/** GET /api/connector-bindings/usage. A missing install has no known count. */
-const usageInstall = lazySchema(() => {
-  const identity = {
-    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
-    installKey: identifier,
-    // A new account can reuse the same direct install key. Managed GitHub
-    // accounts and older replies do not carry an ownership generation.
-    ownershipGeneration: identifier.optional(),
-  };
-  const bot = connectorBindingSchema
+/**
+ * Sent on the usage read by a caller that reads `webhooks`. Any other caller
+ * would refuse an answer that holds it.
+ */
+export const CONNECTOR_USAGE_WEBHOOKS_CAPABILITY = "connector-usage-webhooks";
+
+const usageBot = lazySchema(() =>
+  connectorBindingSchema
     .pick({ taskId: true, botOwnerKey: true, botChatId: true })
     .extend({
       title: z.string().min(1).max(1_000),
@@ -186,22 +184,43 @@ const usageInstall = lazySchema(() => {
        * whole answer.
        */
       appearance: chatAppearanceSchema.optional().catch(undefined),
-    });
-  return z.discriminatedUnion("complete", [
-    z
-      .strictObject({
-        ...identity,
-        complete: z.literal(true),
-        bots: z.array(bot).max(1_000),
-        total: z.number().int().nonnegative(),
-      })
-      .refine((row) => row.total === row.bots.length),
-    z.strictObject({
-      ...identity,
-      complete: z.literal(false),
-      bots: z.tuple([]),
-      total: z.null(),
     }),
+);
+
+const knownBots = lazySchema(() =>
+  z.strictObject({
+    complete: z.literal(true),
+    bots: z.array(usageBot).max(1_000),
+    total: z.number().int().nonnegative(),
+  }),
+);
+const unknownBots = lazySchema(() =>
+  z.strictObject({
+    complete: z.literal(false),
+    bots: z.tuple([]),
+    total: z.null(),
+  }),
+);
+
+function countsItsBots(row: {
+  readonly bots: readonly unknown[];
+  readonly total: number;
+}): boolean {
+  return row.total === row.bots.length;
+}
+
+/** GET /api/connector-bindings/usage. A missing install has no known count. */
+const usageInstall = lazySchema(() => {
+  const identity = {
+    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
+    installKey: identifier,
+    // A new account can reuse the same direct install key. Managed GitHub
+    // accounts and older replies do not carry an ownership generation.
+    ownershipGeneration: identifier.optional(),
+  };
+  return z.discriminatedUnion("complete", [
+    knownBots.extend(identity).refine(countsItsBots),
+    unknownBots.extend(identity),
   ]);
 });
 
@@ -209,6 +228,13 @@ export const connectorUsageResponseSchema = lazySchema(() =>
   z.strictObject({
     environmentId: identifier,
     installs: z.array(usageInstall),
+    /** The bots that have a webhook here. A webhook is a bot's, with no install. */
+    webhooks: z
+      .discriminatedUnion("complete", [
+        knownBots.refine(countsItsBots),
+        unknownBots,
+      ])
+      .optional(),
   }),
 );
 export type ConnectorUsageResponse = z.infer<

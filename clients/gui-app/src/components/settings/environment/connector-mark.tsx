@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Webhook } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /** Where the marks live, relative to this file. */
@@ -140,6 +141,15 @@ export function ConnectorMarkImage(props: {
   );
 }
 
+/** What stands for a connector whose service has no mark. */
+function plainMark(id: string | null, name: string): ReactNode {
+  return id === "webhook" ? (
+    <Webhook className="size-5" />
+  ) : (
+    name.trim().slice(0, 1).toUpperCase()
+  );
+}
+
 /**
  * A row's mark: the service's own, or the row's initial. A custom server
  * shows its initial; nothing asks a third party for its host's icon.
@@ -149,15 +159,15 @@ export function ConnectorMark(props: {
   readonly catalogueId: string | null;
 }): ReactNode {
   const id = props.catalogueId;
-  const initial = props.name.trim().slice(0, 1).toUpperCase();
+  const plain = plainMark(id, props.name);
   const content =
     id === null ? (
-      initial
+      plain
     ) : (
       <ConnectorMarkImage
         id={id}
         className={Object.hasOwn(MARK_SIZES, id) ? MARK_SIZES[id] : "size-6"}
-        fallback={initial}
+        fallback={plain}
       />
     );
   return (
@@ -188,7 +198,7 @@ export function ConnectorListMark(props: {
   readonly catalogueId: string | null;
 }): ReactNode {
   const id = props.catalogueId;
-  const initial = props.name.trim().slice(0, 1).toUpperCase();
+  const plain = plainMark(id, props.name);
   return (
     <span
       aria-hidden
@@ -198,7 +208,7 @@ export function ConnectorListMark(props: {
       )}
     >
       {id === null ? (
-        initial
+        plain
       ) : (
         <ConnectorMarkImage
           id={id}
@@ -206,7 +216,7 @@ export function ConnectorListMark(props: {
             "shrink-0",
             Object.hasOwn(LIST_MARK_SIZES, id) ? LIST_MARK_SIZES[id] : "size-5",
           )}
-          fallback={initial}
+          fallback={plain}
         />
       )}
     </span>

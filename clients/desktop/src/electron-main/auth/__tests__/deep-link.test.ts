@@ -83,6 +83,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     mod.registerDeepLinkHandling(
       () => undefined,
       () => undefined,
+      () => undefined,
     );
     expect(electron.app.setAsDefaultProtocolClient).toHaveBeenCalled();
   });
@@ -91,7 +92,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
 
     fireOpenUrl("traycer://auth/callback");
 
@@ -104,7 +105,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
 
     fireOpenUrl(
       "traycer://auth/callback?code=recorded-fake-code&error=ignored",
@@ -118,7 +119,11 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
   it("tolerates a trailing slash in the callback path", async () => {
     const mod = await import("../deep-link");
     const handler = vi.fn();
-    mod.registerDeepLinkHandling(handler, () => undefined);
+    mod.registerDeepLinkHandling(
+      handler,
+      () => undefined,
+      () => undefined,
+    );
 
     fireOpenUrl("traycer://auth/callback/");
 
@@ -129,7 +134,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
 
     fireOpenUrl("traycer://session/fake");
     fireOpenUrl(
@@ -144,7 +149,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
 
     fireOpenUrl(fakeConnectorLink("traycer"));
     fireOpenUrl("traycer://connector/return#malformed-fake-return");
@@ -161,7 +166,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
     const secondInstance = appListeners.get("second-instance");
 
     secondInstance?.({}, [
@@ -195,6 +200,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const logger = await import("electron-log");
     const mod = await import("../deep-link");
     mod.registerDeepLinkHandling(
+      () => undefined,
       () => undefined,
       () => undefined,
     );
@@ -231,7 +237,7 @@ describe("registerDeepLinkHandling under a dev-desktop slot", () => {
     const connectorReturn = vi.fn();
     const scheme = mod.connectorReturnScheme();
     if (scheme === null) throw new Error("registered dev slot scheme missing");
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
 
     expect(scheme.slice("traycer-dev-".length)).toHaveLength(64);
     expect(scheme.endsWith("-")).toBe(true);

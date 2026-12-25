@@ -121,8 +121,14 @@ export function useWebhookCardAnswer(input: {
       press(
         "allow",
         async () => {
-          const { name, instruction } = stamp;
-          const added = { ...bot, bindingId, name, instruction };
+          const { name, instruction, receiverChatId } = stamp;
+          const added = {
+            ...bot,
+            bindingId,
+            name,
+            instruction,
+            receiverChatId,
+          };
           await write.mutateAsync({
             op: "webhooks.create",
             write:

@@ -148,7 +148,11 @@ describe("adding a webhook by hand", () => {
 
     const row = await rowNamed("Webhook");
     const [create] = opsOf(server, "webhooks.create");
-    expect(create.write).toMatchObject({ name: null, keyKind: "key" });
+    expect(create.write).toMatchObject({
+      name: null,
+      receiverChatId: null,
+      keyKind: "key",
+    });
     expect(create.write.bindingId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     );

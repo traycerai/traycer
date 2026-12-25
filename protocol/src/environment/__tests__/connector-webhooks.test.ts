@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  connectorWebhookCreateSchema,
   connectorWebhookSetRequestSchema,
+  connectorWebhookSetResponseReaderSchema,
   connectorWebhooksResponseReaderSchema,
   webhookRequestDrawingSchema,
 } from "@traycer/protocol/environment/connector-webhooks";
@@ -40,6 +42,70 @@ describe("a bot's webhooks set request", () => {
     expect(
       connectorWebhookSetRequestSchema.safeParse({ ...bot, ...body }).success,
     ).toBe(false);
+  });
+});
+
+describe("adding a webhook", () => {
+  const kinds = [
+    { keyKind: "key" },
+    { keyKind: "tool", toolSecret: "made-up-secret" },
+    { keyKind: "none" },
+  ];
+  const write = { ...bot, bindingId, name: null, instruction: null };
+
+  it.each(kinds)("says who gets the requests: %j", (kind) => {
+    for (const receiverChatId of [null, "worker-1"]) {
+      expect(
+        connectorWebhookCreateSchema.parse({
+          ...write,
+          ...kind,
+          receiverChatId,
+        }),
+      ).toEqual({ ...write, ...kind, receiverChatId });
+    }
+    expect(
+      connectorWebhookCreateSchema.safeParse({ ...write, ...kind }).success,
+    ).toBe(false);
+  });
+});
+
+describe("what an older computer reads", () => {
+  const held = {
+    bindingId,
+    name: "Deploys",
+    instruction: "Say what shipped.",
+    state: "active",
+    receiver: { chatId: "worker-1" },
+  };
+
+  const answers = [
+    { kind: "listed" },
+    { kind: "set", bindingId },
+    { kind: "needs_person" },
+    { kind: "refused", message: "This bot has too many webhooks." },
+    { kind: "unavailable" },
+  ];
+
+  it.each(answers)("reads %j with a field it does not know", (answer) => {
+    expect(
+      connectorWebhookSetResponseReaderSchema.parse({
+        ...answer,
+        webhooks: [held],
+        added: 1,
+      }),
+    ).toEqual({ ...answer, webhooks: [held] });
+  });
+
+  it.each(answers)("reads %j with a webhook that has more", (answer) => {
+    expect(
+      connectorWebhookSetResponseReaderSchema.parse({
+        ...answer,
+        webhooks: [
+          { ...held, added: 1, receiver: { ...held.receiver, added: 1 } },
+          { ...held, added: 1, receiver: "bot" },
+        ],
+      }),
+    ).toEqual({ ...answer, webhooks: [held, { ...held, receiver: "bot" }] });
   });
 });
 
