@@ -207,6 +207,32 @@ describe("chat selection edge scrolling", () => {
     expect(node.scrollTop).toBe(400);
   });
 
+  it("leaves nested scroller selections alone while keeping transcript selections eligible", () => {
+    const nested = document.createElement("div");
+    nested.style.overflowY = "auto";
+    Object.defineProperties(nested, {
+      clientHeight: { value: 80 },
+      scrollHeight: { value: 200 },
+    });
+    nested.scrollTop = 120;
+    nested.append(paragraph);
+    node.append(nested);
+    selection.setBaseAndExtent(text, 0, text, 5);
+
+    dragTo(320);
+    expect(node.scrollTop).toBe(400);
+    expect(nested.scrollTop).toBe(120);
+    expect(onReaderGesture).not.toHaveBeenCalled();
+    expect(caret).not.toHaveBeenCalled();
+    expect(frames.size).toBe(0);
+
+    node.append(paragraph);
+    selection.setBaseAndExtent(text, 0, text, 5);
+    dragTo(320);
+    expect(node.scrollTop).toBe(412);
+    expect(onReaderGesture).toHaveBeenCalled();
+  });
+
   it("ignores collapsed and foreign selections", () => {
     selection.collapse(text, 0);
     dragTo(320);

@@ -101,6 +101,15 @@ export function watchChatSelectionAutoScroll(
       )
     )
       return;
+    // Native bubbling reaches us before a nested scroller's React handler.
+    for (
+      let element: Element | null = target;
+      element !== null && element !== node;
+      element = element.parentElement
+    ) {
+      const { overflowY } = getComputedStyle(element);
+      if (overflowY === "auto" || overflowY === "scroll") return;
+    }
     pointer = event;
     lastScrollTop = node.scrollTop;
   };
