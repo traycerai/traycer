@@ -30,7 +30,10 @@ function needsOf(
   return bots.flatMap(({ botChatId, services }) =>
     services.flatMap((service) => {
       const reason = needOf(service);
-      return reason === null ? [] : [{ epicId, chatId: botChatId, reason }];
+      const { provider } = service;
+      return reason === null
+        ? []
+        : [{ epicId, chatId: botChatId, provider, reason }];
     }),
   );
 }

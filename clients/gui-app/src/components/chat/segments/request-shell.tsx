@@ -42,6 +42,8 @@ interface ProposalRequest {
   readonly verdict: string | null;
   /** A longer verdict belongs below the summary so it can wrap. */
   readonly verdictNotice?: ReactNode;
+  /** On the closed row, to where the verdict took effect. */
+  readonly link?: ReactNode;
   readonly body: ReactNode;
   readonly footer: ReactNode;
 }
@@ -91,7 +93,7 @@ export function ProposalRequestShell({
               subject,
               mono: false,
               at: null,
-              answerLink: null,
+              answerLink: request.link ?? null,
               notice: verdictNotice ?? null,
               facts: null,
             }
@@ -112,7 +114,7 @@ export interface RequestSettledHead {
   /** Whether the subject is a command or a name, set in mono. */
   readonly mono: boolean;
   readonly at: number | null;
-  /** The jump to the person's answer further down, in place of the time. */
+  /** A link in place of the time: to the person's answer, or out of the app. */
   readonly answerLink: ReactNode;
   /** Visible even when the details are collapsed. */
   readonly notice: ReactNode;

@@ -98,9 +98,19 @@ describe("useNeedsYouPrompts", () => {
 
   it("holds what a service keeps a task's bots out for, in that task alone", () => {
     const needs = [
-      { epicId: "task", chatId: "bot-1", reason: "permissions" as const },
-      { epicId: "task", chatId: "bot-2", reason: "removed" as const },
-    ];
+      {
+        epicId: "task",
+        chatId: "bot-1",
+        provider: "slack",
+        reason: "permissions",
+      },
+      {
+        epicId: "task",
+        chatId: "bot-2",
+        provider: "slack",
+        reason: "removed",
+      },
+    ] as const;
     const task = renderHook(() => useNeedsYouPrompts("task"));
     const other = renderHook(() => useNeedsYouPrompts("epic-other"));
 

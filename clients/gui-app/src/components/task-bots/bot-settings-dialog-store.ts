@@ -49,7 +49,7 @@ export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
-  readonly initialTab?: "channels" | "triggers";
+  readonly initialTab?: "profile" | "channels" | "triggers";
   /** The service whose "Listening in" opens with Channels, until it has. */
   readonly listening?: ConnectorProviderId;
   readonly botOwnerKey?: string;
@@ -164,6 +164,22 @@ export function settleUsageBotSettings(
   });
 }
 
+/** The bot's settings on one of their tabs, from its chat. */
+export function openBotTab(
+  taskId: string,
+  botChatId: string,
+  tab: "profile" | "channels",
+): void {
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: tab,
+    opener: null,
+    releaseAnchor: null,
+  });
+}
+
 export function openBotTriggers(
   taskId: string,
   botChatId: string,
@@ -213,7 +229,7 @@ interface BotViewRequest {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
-  readonly initialTab?: "channels" | "triggers";
+  readonly initialTab?: "profile" | "channels" | "triggers";
   readonly listening?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
