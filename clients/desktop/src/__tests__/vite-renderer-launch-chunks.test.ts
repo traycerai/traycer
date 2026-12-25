@@ -267,16 +267,18 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
         .toSorted(),
     );
     expect(linked(page, "preload")).toEqual([]);
-    // Its script fetches the rest of what the app and the pages a window can
-    // start on need, each file once, and nothing only another lazy feature
-    // needs.
-    const pageChunks = [...pages, pagePart].map(chunkFor);
-    expect(new Set(pageChunks).size).toBe(4);
-    expect(linked(held, "modulepreload").toSorted()).toEqual(
-      [chunkFor(sharedA), chunkFor(throughA), chunkFor(appTable), ...pageChunks]
-        .map((chunk) => chunk.fileName)
-        .toSorted(),
+    // Its script fetches the rest of what the app needs, then what the pages a
+    // window can start on need, each file once, and nothing only another lazy
+    // feature needs.
+    const sortedNames = (modules: string[]) =>
+      [...new Set(modules.map((id) => chunkFor(id).fileName))].toSorted();
+    const pageNames = sortedNames([...pages, pagePart]);
+    expect(pageNames).toHaveLength(4);
+    const scripts = linked(held, "modulepreload");
+    expect(scripts.slice(0, 3).toSorted()).toEqual(
+      sortedNames([sharedA, throughA, appTable]),
     );
+    expect(scripts.slice(3).toSorted()).toEqual(pageNames);
     const styles = outputs.filter(
       (output) =>
         output.type === "asset" &&
