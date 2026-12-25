@@ -137,3 +137,45 @@ for (const change of [
     await expect(appliesTo).toBeFocused();
   });
 }
+
+test('is on "Applies to" when that is written while its panel is still closing', async ({
+  page,
+}) => {
+  const appliesTo = await openAppliesTo(page);
+  // Paused, the panel's closing animation cannot end before the write is
+  // answered, however slow the computer.
+  const holdsPanel = await page.addStyleTag({
+    content:
+      '[data-slot="popover-content"][data-state="closed"] { animation-play-state: paused !important; }',
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("hold-writes")));
+
+  await press(page, appliesTo);
+  const panel = page.getByRole("dialog", { name: "Applies to" });
+  await panel.getByRole("checkbox", { name: "Everywhere" }).focus();
+  await page.keyboard.press("Space");
+  const apply = panel.getByRole("button", { name: "Apply" });
+  await press(page, apply);
+  const spinner = appliesTo.locator("xpath=following-sibling::*");
+  await expect(spinner).toHaveCount(1);
+  // A browser takes the focus off a button that turns natively disabled.
+  await nextFrames(page, 2);
+
+  await page.evaluate(() => window.dispatchEvent(new Event("answer-writes")));
+  await expect(appliesTo).toBeEnabled();
+  // The spinner's going redraws the skill's dialog, which is when a window
+  // around it takes a focus left on the page.
+  await expect(spinner).toHaveCount(0);
+  const closingPanel = page.locator('[data-slot="popover-content"]');
+  await expect(closingPanel).toHaveAttribute("data-state", "closed");
+  // Apply still holds the focus the button is to get back. The end of this case
+  // cannot show that alone: Chrome can blur a disabled control inside React's
+  // own commit, where the popover hears nothing and hands the focus back anyway.
+  await expect(apply).toBeFocused();
+
+  await holdsPanel.evaluate((style) => {
+    style.textContent = "";
+  });
+  await expect(closingPanel).toHaveCount(0);
+  await expect(appliesTo).toBeFocused();
+});
