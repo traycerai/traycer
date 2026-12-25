@@ -67,12 +67,12 @@ export function canvasSelectionCaptureRect(
           shown,
         );
   };
-  // An element can have no size of its own, as one that only holds placed
-  // boxes, and counts as a point then.
+  // An element can have no width or height of its own, as one that only holds
+  // placed boxes. It counts as one pixel there, and would never show otherwise.
   const element = {
     ...box,
-    width: Math.max(1, box.width),
-    height: Math.max(1, box.height),
+    width: box.width === 0 ? 1 : box.width,
+    height: box.height === 0 ? 1 : box.height,
   };
   if (shownPart(element) === null) return null;
   return shownPart({
