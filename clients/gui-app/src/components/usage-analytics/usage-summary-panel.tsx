@@ -240,7 +240,6 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
     false,
   );
   const days = useMemo(() => daysForResponse(query.data), [query.data]);
-  const dateRangeLabel = formatDateRangeLabel(days);
 
   // The local plane only ever holds this machine's own executions, so there
   // is nothing to filter BETWEEN there - the control states the scope
@@ -347,7 +346,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       // capture region.
       subheading: usageExportSubheading(
         usageExportOwnerName(ownerControl, resolvedOwner),
-        `${dateRangeLabel} · ${USAGE_METRIC_LABELS[metric]}`,
+        `${formatDateRangeLabel(days)} · ${USAGE_METRIC_LABELS[metric]}`,
       ),
       errorSource: "Usage settings",
       analyticsSource: "settings",
@@ -398,12 +397,13 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
               pinnedToHostName={pinnedToHostName}
             />
           ) : null}
-          <span
-            className="text-ui-xs text-muted-foreground"
-            data-testid="usage-date-range-label"
-          >
-            {dateRangeLabel}
-          </span>
+          <UsageDateRange
+            client={props.client}
+            sandboxOwner={sandboxOwner}
+            windowDays={windowDays}
+            pane={pane}
+            modelDays={days}
+          />
         </div>
         {pane === "models" ? (
           <div className="flex items-center gap-1.5">
@@ -452,6 +452,56 @@ function useUsagePane(
     pane: sandboxOwner === null ? "models" : picked,
     setPane,
   };
+}
+
+/** The days the open pane covers, as its own read reports them. */
+function UsageDateRange(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly sandboxOwner: UsageOwnerScope | null;
+  readonly windowDays: number;
+  readonly pane: UsagePane;
+  readonly modelDays: readonly string[];
+}): ReactNode {
+  if (props.pane === "models" || props.sandboxOwner === null)
+    return <UsageDateRangeLabel days={props.modelDays} />;
+  return (
+    <SandboxDateRange
+      client={props.client}
+      owner={props.sandboxOwner}
+      windowDays={props.windowDays}
+      modelDays={props.modelDays}
+    />
+  );
+}
+
+function SandboxDateRange(
+  props: AccountSandboxUsageProps & { readonly modelDays: readonly string[] },
+): ReactNode {
+  const { query } = useAccountSandboxReport(props);
+  // Both reads take the same period, so the model read's days stand in until
+  // the charges answer.
+  const days =
+    query.data === undefined
+      ? props.modelDays
+      : lastNCalendarDays(
+          props.windowDays,
+          query.timezone,
+          query.data.window.toAtMs - 1,
+        );
+  return <UsageDateRangeLabel days={days} />;
+}
+
+function UsageDateRangeLabel(props: {
+  readonly days: readonly string[];
+}): ReactNode {
+  return (
+    <span
+      className="text-ui-xs text-muted-foreground"
+      data-testid="usage-date-range-label"
+    >
+      {formatDateRangeLabel(props.days)}
+    </span>
+  );
 }
 
 function UsagePanes(props: {

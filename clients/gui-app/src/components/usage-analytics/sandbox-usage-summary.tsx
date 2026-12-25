@@ -156,6 +156,14 @@ function AccountSandboxUsage(
         selectedId={selected?.sandboxId ?? null}
         onSelect={selectable ? (sandboxId) => setSelectedId(sandboxId) : null}
       />
+      <SandboxNamesFailed
+        rows={rows}
+        failed={roster.data === undefined && roster.errorUpdatedAt > 0}
+        retrying={roster.isFetching}
+        onRetry={() => {
+          void roster.refetch({ cancelRefetch: false });
+        }}
+      />
       {selectable && selected === undefined ? (
         <SelectSandboxPrompt rows={rows} />
       ) : null}
@@ -215,6 +223,42 @@ function AccountSandboxCharges(props: {
         </Button>
       ) : null}
     </section>
+  );
+}
+
+/** The way back for rows only the resources roster could have named. */
+function SandboxNamesFailed(props: {
+  readonly rows: readonly SandboxUsageRow[];
+  readonly failed: boolean;
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  if (!props.failed || props.rows.every((row) => row.name !== undefined))
+    return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p role="alert" className="text-ui-sm text-muted-foreground">
+        Couldn&apos;t load some sandbox names.
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-label="Retry sandbox names"
+        disabled={props.retrying}
+        aria-busy={props.retrying}
+        onClick={props.onRetry}
+      >
+        {props.retrying ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+        Retry
+      </Button>
+    </div>
   );
 }
 
@@ -438,7 +482,7 @@ function SandboxUsageStatus(props: {
 function SandboxSummaryTable(props: {
   readonly rows: readonly SandboxUsageRow[];
   readonly loading: boolean;
-  /** The row whose resources are drawn beside the list, if any. */
+  /** The row whose resources are drawn under the list, if any. */
   readonly selectedId: string | null;
   readonly onSelect: OnSelectSandbox | null;
 }): ReactNode {

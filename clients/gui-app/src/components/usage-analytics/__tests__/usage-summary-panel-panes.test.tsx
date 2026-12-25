@@ -22,6 +22,7 @@ import {
 } from "@/components/usage-analytics/__tests__/usage-summary-panel-sandbox-harness";
 import { UNPAGED_SANDBOX_ANSWER } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import userEvent from "@testing-library/user-event";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 // The real one draws nothing without a host runtime; its own suite covers it.
 // Here only which sandbox the pane asks it for matters.
@@ -71,6 +72,21 @@ function completeReport(
 ): SandboxResponse {
   return { ...UNPAGED_SANDBOX_ANSWER, coverage: "complete", sandboxes };
 }
+
+/** Every resources read fails until a test sets another reply. */
+function failResourcesRead(): void {
+  fixture.resourceReply = () => {
+    throw new HostRpcError({
+      code: "RPC_ERROR",
+      message: "Unavailable",
+      requestId: "resources-read",
+      method: "host.usage.sandboxResources",
+      fatalDetails: null,
+    });
+  };
+}
+
+const NAMES_FAILED = "Couldn't load some sandbox names.";
 
 function sandboxReads(): readonly string[] {
   return fixture.resourceRequests.flatMap((request) =>
@@ -287,5 +303,91 @@ describe("usage panel panes", () => {
       (await screen.findByTestId("usage-cost-figure")).textContent,
     ).toContain("$4.00");
     expect(document.body.textContent).not.toContain("5.25");
+  });
+
+  it("keeps an unnamed row and retries the failed roster read that would name it", async () => {
+    fixture.accountSandboxRows = [];
+    fixture.initialSandboxReply = destroyedSandboxReport(750);
+    failResourcesRead();
+    const user = userEvent.setup();
+    await renderSandboxes();
+
+    expect(await screen.findByText(NAMES_FAILED)).toBeDefined();
+    expect(rowNames()).toEqual(["Unavailable"]);
+    expect(
+      within(chargesSection()).getByRole("row", { name: /Unavailable/ })
+        .textContent,
+    ).toContain("$0.75");
+
+    fixture.resourceReply = () => ({
+      ...resourceAnswer,
+      sandboxes: [{ sandboxId: "destroyed-sandbox", label: "Archive" }],
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Retry sandbox names" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Archive" }),
+    ).toBeDefined();
+    expect(screen.queryByText(NAMES_FAILED)).toBeNull();
+    expect(
+      fixture.resourceRequests.map((request) => request.scope.kind),
+    ).toEqual(["owner", "owner"]);
+  });
+
+  it("says nothing of a failed roster read when the account list names every row", async () => {
+    failResourcesRead();
+    const user = userEvent.setup();
+    const { queryClient } = await renderSandboxes();
+    await findChargesTotal("$1.25");
+    await waitFor(() => expect(fixture.resourceRequests).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    // Picking a row draws the pane again, from the failed read as it now is.
+    await user.click(screen.getByRole("button", { name: "Alpha" }));
+    expect(screen.getByRole("heading", { name: "Alpha" })).toBeDefined();
+    expect(screen.queryByText(NAMES_FAILED)).toBeNull();
+  });
+
+  it("dates Sandboxes from the charges read when the model read has no days", async () => {
+    const user = userEvent.setup();
+    const { sandboxRequests, queryClient, setModelReply, setSandboxReply } =
+      renderPanel(null);
+    await screen.findByTestId("usage-cost-figure");
+    setModelReply(() =>
+      Promise.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "Unavailable",
+          requestId: "model-read",
+          method: "host.usage.summary",
+          fatalDetails: null,
+        }),
+      ),
+    );
+    // A period with nothing cached, so the model read has no answer to keep.
+    await user.click(screen.getByTestId("usage-window-7"));
+    await screen.findByTestId("usage-error-card");
+    const label = () =>
+      screen.getByTestId("usage-date-range-label").textContent;
+    expect(label()).toBe("");
+
+    // Local midnight, so the days are the same in any time zone. `toAtMs` is
+    // exclusive: March 10 is the last day.
+    setSandboxReply(() => ({
+      ...completeReport([chargedRow("sandbox-a", 1250)]),
+      window: {
+        fromAtMs: new Date(2026, 2, 4).getTime(),
+        toAtMs: new Date(2026, 2, 11).getTime(),
+      },
+    }));
+    await openPane("Sandboxes");
+    await findChargesTotal("$1.25");
+    expect(label()).toBe("Mar 4 – Mar 10, 2026");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(sandboxRequests).toHaveLength(1);
+
+    await openPane("Models");
+    expect(label()).toBe("");
   });
 });
