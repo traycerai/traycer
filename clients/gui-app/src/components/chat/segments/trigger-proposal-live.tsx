@@ -436,6 +436,17 @@ function selectedAccount(view: ProposalView, selection: string) {
     : view.accounts.find((row) => row.installKey === selection);
 }
 
+/** Whether the person may add, and what the buttons offer by it. */
+function useOfferedView(bot: ConnectorBotKey, view: ProposalView) {
+  const right = useBotConnectorRight(bot);
+  const mayAdd = right === "may";
+  return {
+    mayAdd,
+    offered: offeredView(view, mayAdd),
+    askAdmin: right === "may_not" && adds(view),
+  };
+}
+
 function EditableCard(props: EditableProps) {
   const { session, proposal, blockId, viewer } = props;
   const { bot } = session;
@@ -465,7 +476,7 @@ function EditableCard(props: EditableProps) {
   );
   const allowLater = useAlwaysAllow(bot, proposal);
   const [selection, select] = useState("");
-  const right = useBotConnectorRight(bot);
+  const { mayAdd, offered, askAdmin } = useOfferedView(bot, view);
   if (dismissed) {
     return (
       <TriggerProposalCard
@@ -483,7 +494,7 @@ function EditableCard(props: EditableProps) {
   const chosen = selectedAccount(view, selection);
   function approve(always: (() => Promise<void>) | null) {
     if (!canPress || !mayWrite() || !chosen || scopeGone || inFlight()) return;
-    if (right !== "may") return;
+    if (!mayAdd) return;
     const release = slot.take("allow");
     if (release) void add(chosen.installKey, always).finally(release);
   }
@@ -541,8 +552,8 @@ function EditableCard(props: EditableProps) {
       actions={
         <ProposalActions
           focused={props.renderRequest !== undefined}
-          view={offeredView(view, right === "may")}
-          askAdmin={right === "may_not" && adds(view)}
+          view={offered}
+          askAdmin={askAdmin}
           chosen={chosen?.installKey}
           select={select}
           canPress={canPress}
