@@ -52,7 +52,8 @@ for (const { name, flicks } of FAR_WHEELS) {
         const from = await readingOrdinal(page);
         for (const deltaY of steps) {
           await page.mouse.wheel(0, deltaY);
-          await nextFrames(page, gap);
+          // `nextFrames` waits for one frame even at 0.
+          if (gap > 0) await nextFrames(page, gap);
         }
         await nextFrames(page, 45);
         const to = await readingOrdinal(page);
