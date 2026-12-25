@@ -49,6 +49,8 @@ export const CONNECTOR_LIST_COPY = {
   addCustom: "Add custom",
   yours: "Your connectors",
   add: "Add a connector",
+  /** Over the connectors a team's Viewer can't add. */
+  askToAdd: (people: string | null) => `Ask ${people ?? "an admin"} to add one`,
   category: "Category",
   everyCategory: "All",
   noMatches: "No matches",
@@ -104,6 +106,38 @@ export const CONNECTOR_LIST_COPY = {
 
 function withPlace(line: string, place: string | null): string {
   return place === null ? line : `${line} · ${place}`;
+}
+
+/** What a member without a name is listed as. */
+const NAMELESS_MEMBER = "Member";
+const EMAIL_ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+
+/**
+ * One or two people to ask, as "Dana Reed or Sam Rivera". Null when nobody can
+ * be named, or too many can. An account's name can be its email address, which
+ * nobody else is shown.
+ */
+export function peopleToAsk(names: readonly string[]): string | null {
+  const people = names
+    .map((name) => name.trim())
+    .filter(
+      (name) =>
+        name !== "" && name !== NAMELESS_MEMBER && !EMAIL_ADDRESS.test(name),
+    );
+  return people.length === 0 || people.length > 2 ? null : people.join(" or ");
+}
+
+/**
+ * What the bots stop working with at a Disconnect. PagerDuty's go on where they
+ * stopped once it is connected again.
+ */
+export function disconnectedFrom(
+  entry: string,
+  catalogueId: string | null,
+): string {
+  return catalogueId === "pagerduty"
+    ? `${entry} until it's connected again`
+    : entry;
 }
 
 /** A connector's bot with the computer it answers from, where that is known. */
