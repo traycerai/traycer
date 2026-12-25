@@ -576,13 +576,14 @@ describe("a spoken send", () => {
   });
 
   it.each([
-    { state: "has not answered", answered: false, kept: 1 },
-    { state: "accepted", answered: true, kept: 0 },
+    { state: "has not answered", hear: () => undefined, kept: 1 },
+    { state: "accepted", hear: () => answer("accepted", null), kept: 0 },
+    { state: "recorded but not answered", hear: record, kept: 0 },
   ])(
     "keeps a send the host $state, when its session ends, as $kept unsent",
-    ({ answered, kept }) => {
+    ({ hear, kept }) => {
       const messageId = sendSpoken();
-      if (answered) answer("accepted", null);
+      hear();
 
       act(() => harness.handle.dispose());
 
@@ -591,6 +592,133 @@ describe("a spoken send", () => {
       );
     },
   );
+
+  /** The host's transcript takes the message sent last. */
+  function record(): void {
+    const { messageId, sender } = lastSend();
+    act(() =>
+      harness.callbacks().onMessageAccepted({
+        kind: "messageAccepted",
+        hasBinaryPayload: false,
+        epicId: IDENTITY.epicId,
+        chatId: IDENTITY.chatId,
+        message: {
+          role: "user",
+          messageId,
+          sender,
+          message: { kind: "user", content: WIRE, browserAnnotations: [] },
+          timestamp: 2,
+          sessionAnchor: null,
+        },
+      }),
+    );
+  }
+
+  function turn(inProgress: boolean): void {
+    act(() =>
+      harness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: IDENTITY.epicId,
+        chatId: IDENTITY.chatId,
+        runStatus: inProgress ? "running" : "idle",
+        activeTurn: null,
+        turnInProgress: inProgress,
+      }),
+    );
+  }
+
+  function expectLostAndKept(messageId: string): void {
+    expectUnsentAndNothingElse(messageId, null);
+    expect(useUnsentMessageStore.getState().messages[messageId].spoken).toBe(
+      true,
+    );
+    expect(harness.handle.store.getState().acceptedActions).toEqual({});
+  }
+
+  it.each([
+    { news: "the live frame", settle: () => turn(false) },
+    {
+      news: "a snapshot",
+      settle: () => snapshot({ status: "idle", items: [] }),
+    },
+  ])(
+    "keeps an accepted send as unsent when $news says the turn settled without recording it",
+    ({ settle }) => {
+      const messageId = sendSpoken();
+      answer("accepted", null);
+      expect(harness.handle.store.getState().pendingUserMessages).toHaveLength(
+        1,
+      );
+
+      settle();
+      snapshot({ status: "idle", items: [] });
+
+      expectLostAndKept(messageId);
+      expect(sends()).toHaveLength(1);
+    },
+  );
+
+  /** Said while a turn runs, so queued with no row of its own, and accepted. */
+  function sendSpokenToQueue(): string {
+    turn(true);
+    const messageId = sendSpoken();
+    expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
+    answer("accepted", null);
+    return messageId;
+  }
+
+  it("keeps an accepted queued send as unsent when the connection drops before the queue shows it", () => {
+    const messageId = sendSpokenToQueue();
+
+    reconnect();
+
+    expectLostAndKept(messageId);
+  });
+
+  it("keeps nothing of a queued send the queue showed before it was cancelled", () => {
+    const messageId = sendSpokenToQueue();
+    const { sender, settings, accountContext } = lastSend();
+    act(() =>
+      harness.callbacks().onQueueChanged({
+        kind: "queueChanged",
+        hasBinaryPayload: false,
+        epicId: IDENTITY.epicId,
+        chatId: IDENTITY.chatId,
+        queue: {
+          status: "running",
+          items: [
+            {
+              kind: "prompt",
+              queueItemId: "queue-1",
+              messageId,
+              message: {
+                kind: "user",
+                content: WIRE,
+                browserAnnotations: [],
+              },
+              sender,
+              settings,
+              accountContext,
+              sentFromHostId: null,
+              delivery: "next_turn",
+              status: "pending",
+              targetTurnId: null,
+              steerRequest: null,
+              fallbackReason: null,
+              createdAt: 4,
+              updatedAt: 4,
+            },
+          ],
+        },
+      }),
+    );
+
+    reconnect();
+
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
+    expect(sends()).toHaveLength(1);
+  });
 
   function keepSpoken(): void {
     harness.handle.store.getState().keepSpokenMessage({

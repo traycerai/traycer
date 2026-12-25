@@ -1404,6 +1404,7 @@ const PROBE_NAMES = [
   "managedCommandsOpenOnlyProtocolSupported",
   "historyFactProtocolSupported",
   "queuedSteerRestartConfirmationSupported",
+  "spokenSendProtocolSupported",
   "queuedWorktreeIntentProtocolSupported",
   "accessPublicationProtocolSupported",
   "secretSavedProtocolSupported",
@@ -1444,6 +1445,7 @@ const STORE_READS: Record<
     h.store.getState().historyFactProtocolSupported,
   queuedSteerRestartConfirmationSupported: (h) =>
     h.store.getState().queuedSteerRestartConfirmationSupported(),
+  spokenSendProtocolSupported: (h) => h.store.getState().takesSpokenMessages(),
   queuedWorktreeIntentProtocolSupported: (h) =>
     h.store.getState().queuedWorktreeIntentProtocolSupported,
   accessPublicationProtocolSupported: (h) =>

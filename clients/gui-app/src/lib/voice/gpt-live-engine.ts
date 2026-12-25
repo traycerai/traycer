@@ -200,6 +200,8 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
     if (events === null) return;
     switch (event.type) {
       case "session.started":
+        // The app's own close is already out: this session never starts.
+        if (closeTimer !== null) return;
         started = true;
         onStarted();
         return;
@@ -272,16 +274,15 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
       // said or heard without it.
       activeChannel.onclose = onTransportGone;
 
+      const closedBeforeStart = (): VoiceEngineError =>
+        new VoiceEngineError(
+          "PEER_FAILED",
+          "The voice session closed before it started.",
+        );
       const startedPromise = new Promise<void>((resolve, reject) => {
         // A close before the session starts rejects `connect`; the consumer
         // still hears `onClosed` once, from `finish`.
-        rejectStart = () =>
-          reject(
-            new VoiceEngineError(
-              "PEER_FAILED",
-              "The voice session closed before it started.",
-            ),
-          );
+        rejectStart = () => reject(closedBeforeStart());
         activeChannel.onmessage = (message: MessageEvent<unknown>) => {
           let parsed: unknown;
           try {
@@ -299,31 +300,29 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
           });
         };
       });
-      // Observed here as well as awaited below: a close during the exchange
-      // rejects it while `connect` is still throwing the exchange's own
+      // Observed here as well as awaited below: a failed step ends the engine,
+      // which rejects it while `connect` is still throwing the step's own
       // error, and an unobserved rejection is a crash report.
       startedPromise.catch(() => undefined);
 
-      const closedBeforeStart = (): VoiceEngineError =>
-        new VoiceEngineError(
-          "PEER_FAILED",
-          "The voice session closed before it started.",
-        );
+      /** A step of the handshake, given up as soon as the engine closes. */
+      const unlessClosed = async <T>(step: Promise<T>): Promise<T> => {
+        const result = await Promise.race([
+          step,
+          startedPromise.then(() => step),
+        ]);
+        if (isClosed()) throw closedBeforeStart();
+        return result;
+      };
       try {
-        const offer = await activePeer.createOffer();
-        await activePeer.setLocalDescription(offer);
-        await waitForIceGathering(activePeer);
-        if (isClosed()) throw closedBeforeStart();
+        const offer = await unlessClosed(activePeer.createOffer());
+        await unlessClosed(activePeer.setLocalDescription(offer));
+        await unlessClosed(waitForIceGathering(activePeer));
         const offerSdp = activePeer.localDescription?.sdp ?? offer.sdp ?? "";
-        const answerSdp = await input.exchangeSdp(offerSdp);
-        // Closed while the exchange was out (the app ended, or the peer
-        // failed and `finish` already reported it): never a live session.
-        if (isClosed()) throw closedBeforeStart();
-        await activePeer.setRemoteDescription({
-          type: "answer",
-          sdp: answerSdp,
-        });
-        if (isClosed()) throw closedBeforeStart();
+        const answerSdp = await unlessClosed(input.exchangeSdp(offerSdp));
+        await unlessClosed(
+          activePeer.setRemoteDescription({ type: "answer", sdp: answerSdp }),
+        );
       } catch (error) {
         const failure =
           error instanceof VoiceEngineError

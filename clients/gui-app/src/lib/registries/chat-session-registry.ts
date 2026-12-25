@@ -2003,6 +2003,8 @@ function useChatSessionBinding(
           result.client.queuedSteerRestartConfirmationSupported(),
         steerWithOtherSettingsEndsTurn: () =>
           result.client.steerWithOtherSettingsEndsTurn(),
+        spokenSendProtocolSupported: () =>
+          result.client.spokenSendProtocolSupported(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
         accessPublicationProtocolSupported: () =>

@@ -70,7 +70,6 @@ vi.mock(
 );
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => false,
-  useNegotiatedStreamMethodVersion: () => null,
   useHostMethodSchemaVersion: (hostId: string | null, method: string) => {
     if (hostId === null) return null;
     if (method === "epic.create" || method === "epic.createChat")

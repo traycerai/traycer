@@ -32,6 +32,7 @@ import {
   CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR,
   CHAT_SUBSCRIBE_REQUEST_MINOR,
   CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
   normalizeV16BrowserPayloadsInFrame,
   normalizeV16InterviewFieldsInFrame,
@@ -612,6 +613,16 @@ export class ChatStreamClient {
   steerWithOtherSettingsEndsTurn(): boolean {
     return chatSubscribeSteerWithOtherSettingsEndsTurn(
       this.session.getNegotiatedSchemaVersion(),
+    );
+  }
+
+  /** Whether THIS session's line can say a message was spoken on a call. */
+  spokenSendProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR
     );
   }
 

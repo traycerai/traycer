@@ -108,6 +108,7 @@ import {
   reconcileSnapshotChange,
   reconcileTurnSettled,
   PERSON_REACTION_NOT_SENT_MESSAGE,
+  joinLostSends,
   type LostSends,
   type ReturnedDraftSend,
   sweepStalePendingActions,
@@ -577,6 +578,7 @@ export type ChatStreamClientHandle = Pick<
       ChatStreamClient,
       | "queuedSteerRestartConfirmationSupported"
       | "steerWithOtherSettingsEndsTurn"
+      | "spokenSendProtocolSupported"
       | "interviewSettlementActionsProtocolSupported"
       // Optional for the same reason as its neighbour, and its ABSENCE is
       // read as `null` ("this handle cannot say") rather than `false`. A
@@ -1612,6 +1614,12 @@ export interface AcceptedChatAction {
    */
   readonly restore: ChatSendRestore | null;
   /**
+   * The whole send, when its words were spoken on a call: it has no composer
+   * to go back to, so a pass that finds the host never recorded it leaves it
+   * in the chat as "Not sent".
+   */
+  readonly spokenSend?: PendingChatAction;
+  /**
    * The rest of the recovery tuple, for `send` records only.
    *
    * This record used to keep "only what action bookkeeping needs", and that
@@ -2040,6 +2048,12 @@ export interface ChatSessionState {
    * running turn (`true`) or runs after it.
    */
   readonly steerWithOtherSettingsEndsTurn: () => boolean;
+  /**
+   * Read the live session: whether this chat takes messages spoken on a call.
+   * Every chat's connection has a line of its own, so the computer's says
+   * nothing about it.
+   */
+  readonly takesSpokenMessages: () => boolean;
   /** `chat.subscribe@1.7` support for detached interview delivery retries. */
   readonly interviewDeliveryRetryProtocolSupported: boolean;
   /**
@@ -7549,14 +7563,15 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     /**
-     * A spoken send the host has not answered when this session ends. It has
-     * no composer to go back to, so its chat keeps it.
+     * A spoken send the host has neither answered nor recorded when this
+     * session ends. It has no composer to go back to, so its chat keeps it.
      */
     const keepUnansweredSpeech = (): void => {
       const { pendingActions, messageDelivery } = get();
       for (const send of Object.values(pendingActions)) {
         if (
           send.spoken === true &&
+          !send.messageConfirmedByHost &&
           !messageDeliveryNames(messageDelivery, send.messageId)
         ) {
           keepUnsentSend(send, null);
@@ -7565,7 +7580,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     /**
-     * Keeps what was lost twice, and sends the rest again, under the same action and
+     * Keeps what is not to go out again, and sends the rest, under the same action and
      * message ids: the host answers one it already settled from its record and
      * runs one it never saw. The action is already pending on this connection,
      * so this goes through the client's raw send.
@@ -8114,7 +8129,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
         restoredWorktreeIntentForSnapshot =
           settled.restoredWorktreeIntent ?? pending.restoredWorktreeIntent;
-        lostSends = pending.lostSends;
+        lostSends = joinLostSends(pending.lostSends, settled.lostSends);
         returnedDraftSends = [
           ...(pending.returnedDraftSends ?? []),
           ...(settled.returnedDraftSends ?? []),
@@ -16095,6 +16110,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         let restoredWorktreeIntentForTurnState: StagedWorktreeIntentSource | null =
           null;
         let returnedDraftSends: readonly ReturnedDraftSend[] = [];
+        let lostSends: LostSends | undefined;
         // Materializes the live row into `messages`; flush first so the turn's
         // final buffered deltas are captured before it freezes.
         flushBlockDeltas();
@@ -16193,6 +16209,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           restoredWorktreeIntentForTurnState =
             settledPatch.restoredWorktreeIntent;
           returnedDraftSends = settledPatch.returnedDraftSends ?? [];
+          lostSends = settledPatch.lostSends;
           return {
             // Taken FIELD BY FIELD, never spread. Two of the patch's keys -
             // `appendedErrorNotices` and `restoredWorktreeIntent` - are
@@ -16282,6 +16299,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
         });
         returnReconciledDraftSends(returnedDraftSends);
+        settleLostSends(lostSends);
         // The other path that grows the window without seating a range:
         // `appendLiveRecords` adds the materialized row and `mapWindowMessages`
         // rewrites every record carrying the remapped turn. Same reason, same
@@ -17560,6 +17578,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         !disposed &&
         get().connectionStatus === "open" &&
         streamClient?.steerWithOtherSettingsEndsTurn?.() === true,
+      takesSpokenMessages: () =>
+        !disposed &&
+        get().connectionStatus === "open" &&
+        streamClient?.spokenSendProtocolSupported?.() === true,
       interviewDeliveryRetryProtocolSupported: false,
       // `null`, not `false` - no session has answered yet, so the catalog line
       // decides alone rather than the mode being vetoed before a handshake.
