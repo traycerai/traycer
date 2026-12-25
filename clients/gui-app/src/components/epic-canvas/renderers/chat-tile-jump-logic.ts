@@ -1,3 +1,4 @@
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -701,6 +702,9 @@ function replyQuoteRowsComplete(
  * that label is only the member id the chat could not put a name to.
  */
 function personAuthorOf(message: ChatMessageModel): string | null {
+  if (message.externalMessage?.webhook !== undefined) {
+    return connectorHeaderLabel(message.externalMessage.webhook.name);
+  }
   const userId = message.senderUserId;
   if (userId === undefined && message.externalMessage === undefined) {
     return null;
