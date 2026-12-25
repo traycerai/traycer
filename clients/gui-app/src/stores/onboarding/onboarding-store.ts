@@ -4,17 +4,26 @@ import {
   ONBOARDING_MIGRATION,
 } from "./onboarding-persisted";
 export { ONBOARDING_PERSIST_VERSION } from "./onboarding-persisted";
+import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  basePersistOptions,
+  installCrossWindowRehydrate,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
 import {
   availableSetupGuideIds,
   setupGuideLength,
   type SetupGuideId,
   type SetupGuideShell,
 } from "@/stores/onboarding/setup-guides";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  isPreferenceServed,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 
 const lastStepOf = (stepCount: number): number => Math.max(0, stepCount - 1);
@@ -155,3 +164,34 @@ export const useOnboardingStore = create<OnboardingState>()(
     },
   ),
 );
+
+// A record main could not read as this window opened reaches it late, and
+// another window can finish the tour while this one shows it.
+installCrossWindowRehydrate(useOnboardingStore, ONBOARDING_PERSIST_KEY);
+
+function onRecordServed(listener: () => void): () => void {
+  let listening = true;
+  void preferenceStorage.whenServed(ONBOARDING_PERSIST_KEY).then(() => {
+    if (listening) listener();
+  });
+  return () => {
+    listening = false;
+  };
+}
+
+const recordServed = (): boolean => isPreferenceServed(ONBOARDING_PERSIST_KEY);
+
+/**
+ * Whether the tour is still ahead of this person. Only their record can say:
+ * until main has served it the store holds its defaults, which look like a
+ * tour nobody finished.
+ */
+export function useOnboardingDue(): boolean {
+  const served = useSyncExternalStore(
+    onRecordServed,
+    recordServed,
+    recordServed,
+  );
+  const completedAt = useOnboardingStore((state) => state.completedAt);
+  return served && completedAt === null;
+}
