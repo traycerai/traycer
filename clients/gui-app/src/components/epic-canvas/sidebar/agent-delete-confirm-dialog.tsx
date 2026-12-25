@@ -8,6 +8,7 @@ import {
   type ConfirmDestructiveDialogProps,
 } from "@/components/ui/confirm-destructive-dialog";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useRulesReturningToBot } from "@/hooks/bot-connectors/use-rules-returning-to-bot";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import { useAgentSubtreeDeleteBlocker } from "@/hooks/epic/use-agent-subtree-delete-blocker";
 import {
@@ -63,6 +64,11 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       };
     }),
   );
+  const returning = useRulesReturningToBot(
+    props.nodeId,
+    includeNestedAgents ? ids : [props.nodeId],
+    props.open,
+  );
   const pending = props.isPending || deletion.mutation.isPending;
   if (props.open !== wasOpen) {
     setWasOpen(props.open);
@@ -83,7 +89,15 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         if (!open) deletion.mutation.reset();
         props.onOpenChange(open);
       }}
-      description={description}
+      description={
+        returning === null ? (
+          description
+        ) : (
+          <>
+            {description} {returning}
+          </>
+        )
+      }
       actionLabel={
         includeNestedAgents ? `Delete ${ids.length} agents` : props.actionLabel
       }

@@ -616,6 +616,13 @@ export const PERSIST_STORES = [
     leaf: "team-continue-caution-seen",
     kind: "static",
   },
+  // The people who chose not to see again what a bot's archive or delete
+  // removes (`bot-rules-list-store.ts`).
+  {
+    camelName: "botRulesListHidden",
+    leaf: "bot-rules-list-hidden",
+    kind: "static",
+  },
   // Each claim notice is shown once per device.
   {
     camelName: "claimNoticesTold",

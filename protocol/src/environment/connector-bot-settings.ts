@@ -119,6 +119,11 @@ export const connectorBindingDetailsReaderSchema = lazySchema(() =>
     paused: z.boolean().default(false),
     origin: z.enum(["manual", "chat"]).default("manual"),
     originRef: proposalRef.nullish(),
+    /**
+     * The chat this trigger's events go to. Null or absent is the bot itself.
+     * No write takes it: only the bot chooses who gets its events.
+     */
+    receiverChatId: identifier.nullish(),
   }),
 );
 export type ConnectorBindingDetails = z.infer<

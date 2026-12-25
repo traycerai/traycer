@@ -1,12 +1,21 @@
 import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { BotRulesList } from "@/components/task-bots/bot-rules-list";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import {
+  awaitsBotRules,
+  useBotInUseQuery,
+  useBotRulesRemoval,
+} from "@/hooks/bot-connectors/use-bot-in-use";
+import { useBotRulesListChoice } from "@/hooks/bot-connectors/use-bot-rules-list-choice";
 import {
   botHasBotBelow,
   NESTED_BOT_REASON,
 } from "@/lib/task-bots/bot-delete-guard";
+import { countBotRules } from "@/lib/task-bots/bot-rules-copy";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   beginBotLeaving,
@@ -49,7 +58,8 @@ type ArchiveBotResult =
  * started under it or one of its threads), and what of that is still working.
  * The action stops what is working, archives the agents, then the threads,
  * then the bot, each step only once the one before it succeeded, so a failure
- * leaves the bot in place and says which step failed.
+ * leaves the bot in place and says which step failed. What the window listed as
+ * removed goes last, once the bot is archived.
  */
 export function ArchiveBotDialog(props: {
   readonly epicId: string;
@@ -88,6 +98,11 @@ export function ArchiveBotDialog(props: {
   const busy = [self, ...threads, ...agents].filter((entry) =>
     working.has(entry.id),
   );
+  const botKey = connectorBotKeyOf(epicId, bot);
+  const inUse = useBotInUseQuery(botKey, true);
+  const removed = inUse.data ?? [];
+  const listChoice = useBotRulesListChoice();
+  const prepareRemoval = useBotRulesRemoval();
   const handle = useOpenEpicHandle();
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
@@ -170,9 +185,10 @@ export function ArchiveBotDialog(props: {
       );
     }
   };
-  const archive = useMutation<ArchiveBotResult>({
+  // Takes what removes the rules on screen at the press.
+  const archive = useMutation<ArchiveBotResult, Error, () => void>({
     mutationKey: epicMutationKeys.removeBot(),
-    mutationFn: async () => {
+    mutationFn: async (removeListed) => {
       // Another bot that came to sit under this one since the confirm
       // opened would go with it: nothing is stopped or archived then.
       if (botHasBotBelow(handle.store.getState(), bot.id)) {
@@ -196,6 +212,7 @@ export function ArchiveBotDialog(props: {
       } finally {
         // Only an archived result archived the bot itself.
         if (result?.kind === "archived") {
+          removeListed();
           // Still leaving until the task shows it archived, or gone.
           endBotLeavingWhenShown(epicId, bot.id, handle.store, (state) =>
             Object.hasOwn(state.chats.byId, bot.id)
@@ -224,9 +241,16 @@ export function ArchiveBotDialog(props: {
       cascadeSummary={null}
       actionLabel={busy.length > 0 ? "Stop & archive" : "Archive"}
       isPending={archive.isPending}
-      blockedReason={null}
+      // No sentence: the list is a moment away, and confirming before it is
+      // there would remove nothing.
+      blockedReason={awaitsBotRules(inUse) ? "" : null}
       onConfirm={() => {
-        archive.mutate();
+        listChoice.keep();
+        archive.mutate(
+          botKey === null
+            ? () => undefined
+            : prepareRemoval({ bot: botKey, botName, rules: removed }),
+        );
       }}
     >
       <div className="flex flex-col gap-3 px-5 pb-5 text-ui-sm text-muted-foreground">
@@ -269,10 +293,19 @@ export function ArchiveBotDialog(props: {
         ) : (
           <GroupCounts threads={threads.length} agents={agents.length} />
         )}
+        {removed.length > 0 ? (
+          <p>{`${countBotRules(removed)} ${removed.length === 1 ? "is" : "are"} removed for good.`}</p>
+        ) : null}
+        <BotRulesList
+          rules={removed}
+          choice={listChoice}
+          disabled={archive.isPending}
+        />
         <p>
-          {threads.length + agents.length > 0
-            ? "Nothing is deleted. You can bring it all back from the Bots filter, Show archived."
-            : "Nothing is deleted. You can bring it back from the Bots filter, Show archived."}
+          {bringBackSentence(
+            inUse.isLoading || removed.length > 0,
+            threads.length + agents.length,
+          )}
         </p>
         {outcome?.kind === "failed" ? (
           <p
@@ -331,6 +364,16 @@ function groupSentence(
     ? `${String(n)} of its workers ${verb}`
     : `${String(n)} ${verb}`;
   return `${subject} still working. Archiving stops ${n === 1 ? "it" : "them"}.`;
+}
+
+/** How to undo the archive, and that nothing is lost by it unless rules go. */
+function bringBackSentence(rulesMayGo: boolean, members: number): string {
+  if (rulesMayGo) {
+    return "You can bring the bot back from the Bots filter, Show archived.";
+  }
+  return members > 0
+    ? "Nothing is deleted. You can bring it all back from the Bots filter, Show archived."
+    : "Nothing is deleted. You can bring it back from the Bots filter, Show archived.";
 }
 
 function countOf(n: number, noun: string): string {
