@@ -189,6 +189,7 @@ export function createDashboardHost(input: {
     tabs: [...input.tabs],
     notices: [],
     previews: [],
+    previewCalls: null,
     requests: [],
   };
   const isStale = (versions: FactoryDashboardVersions): boolean =>

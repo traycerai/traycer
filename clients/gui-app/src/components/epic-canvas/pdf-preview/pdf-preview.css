@@ -17,6 +17,20 @@
   box-sizing: content-box;
 }
 
+/*
+ * The colours of a hit on an HTML page (`PAPER_HIGHLIGHT`). Hits lie over the
+ * drawn page, where the solid colour of the current one hides its letters, so
+ * the text layer shows its own.
+ */
+.pdfViewer .textLayer .highlight {
+  --highlight-bg-color: rgb(250 204 21 / 45%);
+  --highlight-selected-bg-color: rgb(249 115 22);
+}
+
+.pdfViewer .textLayer .highlight.selected {
+  color: rgb(0 0 0);
+}
+
 .pdfViewer .pdf-comment-mark {
   position: absolute;
   z-index: 6;
