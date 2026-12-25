@@ -7,6 +7,10 @@ import { AgentMark } from "./agent-mark";
 export function AuthorChatMark(props: { readonly author: Author }): ReactNode {
   const agent = agentShown(props.author);
   return agent === null ? null : (
-    <AgentMark agent={agent} taskId={null} size="name" />
+    <AgentMark
+      agent={agent}
+      taskId={props.author.agent?.taskId ?? null}
+      size="name"
+    />
   );
 }

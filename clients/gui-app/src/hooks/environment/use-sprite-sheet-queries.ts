@@ -52,13 +52,25 @@ export function useSpriteSheetsListQuery(
   });
 }
 
+function staleTimeOfRead(
+  listedAs: string,
+  answer: SpriteSheetReadVerdict | undefined,
+): number {
+  const hashed =
+    listedAs !== SPRITE_SHEET_UNLISTED && listedAs !== SPRITE_SHEET_ABSENT;
+  if (!hashed || answer?.outcome !== "read") return UNHASHED_READ_STANDS_MS;
+  return answer.sha256 === listedAs ? Infinity : 0;
+}
+
 /**
  * The image of `sheet`, read from `client`'s computer. The image goes to the
  * app's held sheets as the answer arrives; the cache keeps what the computer
  * said of it. `listedAs` is the sheet's hash in that computer's list,
  * {@link SPRITE_SHEET_ABSENT} or {@link SPRITE_SHEET_UNLISTED}: a hash that
- * moves is a new read, and an image read under a hash stands for good. Any
- * other answer stands five minutes, and with no list to follow the image is
+ * moves is a new read, and the image of that hash stands for good. An image
+ * of another hash, read as the sheet changed under the list, never stands:
+ * the list coming back to this hash must not find it. Any other answer
+ * stands five minutes, and with no list to follow the image is
  * asked for again at that pace while a caller is mounted and the window
  * attended. A failed read is not sent again here: the caller asks the next
  * computer.
@@ -80,7 +92,6 @@ export function useSpriteSheetReadQuery(
   );
   const cacheKeyIdentity = useMemo(() => [listedAs], [listedAs]);
   const unlisted = listedAs === SPRITE_SHEET_UNLISTED;
-  const hashed = !unlisted && listedAs !== SPRITE_SHEET_ABSENT;
   return useHostQueryWithResponseMap<
     HostRpcRegistry,
     typeof SPRITE_SHEETS_READ_METHOD,
@@ -102,10 +113,7 @@ export function useSpriteSheetReadQuery(
     options: {
       enabled: enabled && environmentId !== null,
       retry: false,
-      staleTime: (query) =>
-        hashed && query.state.data?.outcome === "read"
-          ? Infinity
-          : UNHASHED_READ_STANDS_MS,
+      staleTime: (query) => staleTimeOfRead(listedAs, query.state.data),
       poll: unlisted,
     },
   });

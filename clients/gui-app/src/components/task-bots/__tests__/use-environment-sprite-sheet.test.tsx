@@ -19,7 +19,10 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
-import { invalidateSpriteSheetReads } from "@/hooks/environment/use-sprite-sheet-queries";
+import {
+  invalidateSpriteSheetReads,
+  useSpriteSheetReadQuery,
+} from "@/hooks/environment/use-sprite-sheet-queries";
 import {
   createMemoryTranscriptImageBytesBackend,
   installTranscriptImageBytesBackend,
@@ -60,6 +63,8 @@ interface Computer {
   image: ReadAnswer | Promise<ReadAnswer> | null;
   /** The hash its list gives the sheet; `null` lists no such sheet. */
   listed: string | null;
+  /** How long it takes to answer a sheet read. */
+  readTakesMs: number;
 }
 
 function sheetOf(text: string, sha256: string): ReadAnswer {
@@ -88,6 +93,7 @@ function computer(
   let listReads = 0;
   const imagesRead: ReadRequest[] = [];
   const answers = {
+    readTakesMs: 0,
     image,
     listed:
       image !== null && "outcome" in image && image.outcome === "read"
@@ -121,8 +127,13 @@ function computer(
             defaults: { environment: null, tasks: {} },
           });
         },
-        [READ]: (request) => {
+        [READ]: async (request) => {
           imagesRead.push(request);
+          if (answers.readTakesMs > 0) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, answers.readTakesMs),
+            );
+          }
           return answers.image === null
             ? Promise.reject(new Error("no answer"))
             : Promise.resolve(answers.image);
@@ -153,6 +164,12 @@ function computer(
     set listed(next) {
       answers.listed = next;
     },
+    get readTakesMs() {
+      return answers.readTakesMs;
+    },
+    set readTakesMs(next) {
+      answers.readTakesMs = next;
+    },
   };
 }
 
@@ -176,6 +193,31 @@ function marks(
           hosts={computers.map((asked) => asked.client)}
         />
       ))}
+    </QueryClientProvider>
+  );
+}
+
+/** One read of the sheet under the hash its computer's list gives it. */
+function ReadUnder(props: {
+  readonly listedAs: string;
+  readonly client: HostClient<HostRpcRegistry>;
+}): ReactNode {
+  const read = useSpriteSheetReadQuery(
+    props.client,
+    { ...QUESTION, listedAs: props.listedAs },
+    true,
+  );
+  return (
+    <span data-testid="read">
+      {read.isFetching ? "reading" : (read.data?.outcome ?? "waiting")}
+    </span>
+  );
+}
+
+function readUnder(listedAs: string, asked: Computer): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ReadUnder listedAs={listedAs} client={asked.client} />
     </QueryClientProvider>
   );
 }
@@ -331,6 +373,52 @@ describe("which computer a mark's sheet is read from", () => {
 
     await draws("mark", "blob:sheet/3");
     expect(fallback.imagesRead).toEqual([QUESTION, QUESTION]);
+  });
+});
+
+describe("an image read under the hash a computer lists", () => {
+  it.each([
+    { image: "of that hash", sha256: FIRST, reads: 1 },
+    { image: "of another hash", sha256: SECOND, reads: 2 },
+  ])(
+    "is read $reads time(s) across two mounts when the answer is $image",
+    async ({ sha256, reads }) => {
+      const own = computer("own", false, sheetOf("own", sha256));
+      render(readUnder(FIRST, own));
+      await draws("read", "read");
+
+      cleanup();
+      render(readUnder(FIRST, own));
+      await draws("read", "read");
+      await wait(LIST_POLL_MS);
+
+      expect(own.imagesRead).toHaveLength(reads);
+    },
+  );
+});
+
+describe("two computers that hold different copies of one sheet", () => {
+  it("stop taking the image from each other after one more read", async () => {
+    const one = computer("one", true, sheetOf("first", FIRST));
+    const two = computer("two", true, sheetOf("second", SECOND));
+    // Answers in the same millisecond would look like one answer.
+    one.readTakesMs = 100;
+    two.readTakesMs = 100;
+    const reads = (): number => one.imagesRead.length + two.imagesRead.length;
+
+    render(
+      marks([
+        ["one", [one]],
+        ["two", [two]],
+      ]),
+    );
+    await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(2));
+    await wait(LIST_POLL_MS);
+    const settled = reads();
+    await wait(LIST_POLL_MS * 3);
+
+    expect(reads()).toBe(settled);
+    expect(settled).toBeLessThanOrEqual(4);
   });
 });
 

@@ -246,20 +246,22 @@ function useSpriteSheetOn(
     reading,
   );
   // An answer kept from before another computer's image, or another
-  // account's sign-out, took its place: its image is read again, once.
+  // account's sign-out, took its place: its image is read again, once for
+  // each image that displaced it. Two computers holding different copies
+  // would otherwise take the image from each other without end.
   const outdated =
     reading &&
     read.data?.outcome === "read" &&
     read.data.sha256 !== heldSha256 &&
     !read.isFetching;
-  const answeredAt = read.dataUpdatedAt;
+  const displaced = outdated ? `${listedAs}\n${heldSha256 ?? ""}` : null;
   const readAgain = read.refetch;
-  const readAgainFor = useRef<number | null>(null);
+  const readAgainFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!outdated || readAgainFor.current === answeredAt) return;
-    readAgainFor.current = answeredAt;
+    if (displaced === null || readAgainFor.current === displaced) return;
+    readAgainFor.current = displaced;
     void readAgain({ cancelRefetch: false });
-  }, [answeredAt, outdated, readAgain]);
+  }, [displaced, readAgain]);
   if (!asked || listedAs === null) return "waiting";
   if (client === null) return "passed";
   return drawn ? "held" : answerOfRead(read);

@@ -85,6 +85,8 @@ interface Mounted {
   readonly removed: RemoveRequest[];
   /** How many times the environment's sheets have been read. */
   readonly listReads: () => number;
+  /** The person's role on the team changes while the page stays open. */
+  readonly becomes: (role: ConfigurationRole) => void;
 }
 
 let mounted: Mounted | null = null;
@@ -104,6 +106,7 @@ async function renderSection(options: {
 }): Promise<Mounted> {
   const signIn = await createRealSignInBinding();
   bound.binding = signIn.binding;
+  let role = options.role;
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -162,16 +165,24 @@ async function renderSection(options: {
           environmentId: ENVIRONMENT_ID,
           roomId: "room-1",
           providerHandle: null,
-          effectiveRole: options.role,
+          effectiveRole: role,
         }}
       >
         {props.children}
       </ConfigurationSourceContext.Provider>
     </QueryClientProvider>
   );
-  render(<EnvironmentAvatarSheets />, { wrapper });
+  const view = render(<EnvironmentAvatarSheets />, { wrapper });
   await screen.findByRole("heading", { name: "Avatar sheets" });
-  return { signIn, removed, listReads: () => listReads };
+  return {
+    signIn,
+    removed,
+    listReads: () => listReads,
+    becomes: (next) => {
+      role = next;
+      view.rerender(<EnvironmentAvatarSheets />);
+    },
+  };
 }
 
 /** The image of sheet `fileName` as a computer's answer left it in this app. */
@@ -283,6 +294,21 @@ describe("an environment's avatar sheets in settings", () => {
     );
     await waitFor(() => expect(held.listReads()).toBe(2));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes an open confirmation, removing nothing, once the person may no longer change the environment", async () => {
+    mounted = await renderSection({
+      role: "editor",
+      sheets: TWO_SHEETS,
+      answer: { outcome: "removed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove cats" }));
+    await screen.findByRole("dialog");
+
+    mounted.becomes("viewer");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mounted.removed).toEqual([]);
   });
 
   it.each(["removed", "not_found"] as const)(

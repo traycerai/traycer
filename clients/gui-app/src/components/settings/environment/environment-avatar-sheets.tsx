@@ -65,6 +65,10 @@ export function EnvironmentAvatarSheets(): ReactNode {
   const [removing, setRemoving] = useState<string | null>(null);
   if (environmentId === null || list.data?.outcome !== "listed") return null;
   const { sheets } = list.data;
+  const mayRemove = canEdit && removable;
+  // A confirmation left open by someone who may no longer remove is
+  // withdrawn, so it cannot come back with the right to remove.
+  if (removing !== null && !mayRemove) setRemoving(null);
   return (
     <section
       aria-labelledby="environment-avatar-sheets-heading"
@@ -96,9 +100,7 @@ export function EnvironmentAvatarSheets(): ReactNode {
               environmentId={environmentId}
               sheet={sheet}
               readHosts={readHosts}
-              onRemove={
-                canEdit && removable ? () => setRemoving(sheet.fileName) : null
-              }
+              onRemove={mayRemove ? () => setRemoving(sheet.fileName) : null}
               busy={remove.isPending}
             />
           ))}

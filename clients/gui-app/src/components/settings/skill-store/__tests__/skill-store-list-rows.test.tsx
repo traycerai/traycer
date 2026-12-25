@@ -54,6 +54,19 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   >()),
   useCloudChatViewerId: () => "user-me",
 }));
+// The sheet's image is held only for a mark that asks about the agent's task.
+vi.mock(
+  "@/components/task-bots/use-task-sprite-sheet-source",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/use-task-sprite-sheet-source")
+    >()),
+    useTaskSpriteSheet: (taskId: string | null) =>
+      taskId === "task-release"
+        ? { columns: 4, rows: 2, url: "blob:release-sheet" }
+        : null,
+  }),
+);
 
 afterEach(unmountSkillsPage);
 
@@ -462,6 +475,36 @@ describe("a row's last change", () => {
     );
     expect(within(deleted).getByText("A bot")).toBeTruthy();
     expect(deleted.querySelectorAll(".lucide-bot")).toHaveLength(1);
+  });
+
+  it("draws a worker's bot in Deleted from the sheet of the task its agent is in", async () => {
+    const iconBot = byBotChat("chat-release", "Release bot", {
+      ...OWN_LOOK,
+      sprite: { sheet: "robots.avatars-4x2.png", cell: 1 },
+    });
+    const shell = new SkillStoreShell();
+    shell.deleted = [
+      deletedSkill({
+        skillId: "old-notes",
+        deleted: {
+          version: "old-gone",
+          by: byWorkerOf(iconBot, { taskId: "task-release" }),
+          at: minutesAgo(60),
+        },
+      }),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    const deleted = await screen.findByLabelText("Deleted skills");
+
+    expect(
+      within(deleted)
+        .getByTestId("bot-mascot-chat-release")
+        .querySelector<HTMLElement>('[data-slot="bot-sprite"]')
+        ?.style.getPropertyValue("--sprite-image"),
+    ).toBe('url("blob:release-sheet")');
   });
 
   it("names a worker's bot, and its task where no bot is known, on Needs approval rows and in Deleted", async () => {
