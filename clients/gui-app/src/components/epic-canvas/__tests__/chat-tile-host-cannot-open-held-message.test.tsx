@@ -1,11 +1,8 @@
 import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
-import { toast } from "sonner";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
-import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   teardownEvictedSendFixture,
   resetEvictedSendFixture,
@@ -17,7 +14,6 @@ import {
   answerHydrate,
   clickSend,
   closeStreamForGood,
-  draftOf,
   listSaysDropped,
   mountRestoredOnThePool,
   mountTaggedOnThePool,
@@ -30,6 +26,9 @@ import {
   streams,
   textInContent,
   HOSTS,
+  expectHandedBack,
+  expectMessageHeld,
+  holdUntilTheHostsSessionOpens,
   SANDBOXES,
   runsOn,
   justWoke,
@@ -55,7 +54,7 @@ afterEach(teardownEvictedSendFixture);
 
 describe("a message held for a chat its host cannot open now", () => {
   it.each(SANDBOXES)(
-    "keeps a message held for the dropped chat while $host has just woken and cannot open it yet",
+    "keeps a message held for the dropped chat while a $host has just woken and cannot open it yet",
     async (hostCase) => {
       runsOn(hostCase);
       justWoke();
@@ -66,16 +65,13 @@ describe("a message held for a chat its host cannot open now", () => {
       await waitFor(() => expect(streams).toHaveLength(2));
 
       refuseForNow(streams[1], "CHAT_OPEN_FAILED");
-      await settleLegendList();
 
-      expect(pendingRows()).toHaveLength(1);
-      expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
-      expect(toast.getToasts()).toHaveLength(0);
+      await expectMessageHeld();
     },
   );
 
   it.each(SANDBOXES)(
-    "gives back a message held for the dropped chat when $host has just woken and then refuses it for good",
+    "gives back a message held for the dropped chat when a $host has just woken and then refuses it for good",
     async (hostCase) => {
       runsOn(hostCase);
       justWoke();
@@ -85,48 +81,29 @@ describe("a message held for a chat its host cannot open now", () => {
       await answerHydrate(0);
       await waitFor(() => expect(streams).toHaveLength(2));
       refuseForNow(streams[1], "CHAT_OPEN_FAILED");
-      await settleLegendList();
-      expect(pendingRows()).toHaveLength(1);
+      await expectMessageHeld();
 
       closeStreamForGood(streams[1], "CHAT_OPEN_FAILED");
-      await waitFor(() => expect(pendingRows()).toHaveLength(0));
-      await settleLegendList();
 
-      expect(
-        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
-          ?.content,
-      ).toEqual(draftOf(FIRST_TEXT));
-      expect(toast.getToasts()).toHaveLength(1);
+      await expectHandedBack();
       expect(retainedToasts()).toHaveLength(0);
-      expect(streams.flatMap(sendFramesOf)).toEqual([]);
     },
   );
 
   it.each(HOSTS)(
-    "gives back a message held for the dropped chat when $host has the chat again and cannot open it",
+    "gives back a message held for the dropped chat when a $host has the chat again and cannot open it",
     async (hostCase) => {
-      runsOn(hostCase);
-      await mountTaggedOnThePool(POOL_VIEWER_ACCESS, hostCase.source);
-      putInComposer(FIRST_TEXT);
-      clickSend();
-      await answerHydrate(0);
-      await waitFor(() => expect(streams).toHaveLength(2));
+      await holdUntilTheHostsSessionOpens(hostCase, mountTaggedOnThePool);
       expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
       expect(pendingRows()).toHaveLength(1);
 
       refuseForNow(streams[1], "CHAT_OPEN_FAILED");
       await waitFor(() => expect(pendingRows()).toHaveLength(0));
       refuseForNow(streams[1], "CHAT_OPEN_FAILED");
-      await settleLegendList();
 
-      expect(
-        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
-          ?.content,
-      ).toEqual(draftOf(FIRST_TEXT));
-      expect(toast.getToasts()).toHaveLength(1);
+      await expectHandedBack();
       expect(retainedToasts()).toHaveLength(0);
       expect(screen.getByText(CLOSED_BOX)).not.toBeNull();
-      expect(streams.flatMap(sendFramesOf)).toEqual([]);
     },
   );
 });

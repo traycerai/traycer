@@ -61,7 +61,7 @@ describe("a message sent after its host could not open the chat", () => {
   }
 
   describe.each(REFUSALS_BEFORE_A_NEW_ATTEMPT)(
-    "which refused it $order, on $host",
+    "which refused it $order, on a $host",
     (hostCase) => {
       beforeEach(() => holdForANewAttempt(hostCase));
 
@@ -71,7 +71,7 @@ describe("a message sent after its host could not open the chat", () => {
   );
 
   it.each(SANDBOXES)(
-    "stays held while $host has just woken, and goes once when that opens the chat",
+    "stays held while a $host has just woken, and goes once when that opens the chat",
     async (hostCase) => {
       runsOn(hostCase);
       justWoke();

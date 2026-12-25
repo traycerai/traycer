@@ -42,6 +42,7 @@ import {
 } from "@traycer/protocol/host/index";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -1167,33 +1168,32 @@ export function teardownEvictedSendFixture(): void {
   hydrateBoundary.client = null;
 }
 
-const PERSONAL_CHAT_SOURCE: ChatSourceFixture = {
-  ownerUserId: SAVED_CREATOR_USER_ID,
-  starterUserId: SAVED_CREATOR_USER_ID,
-};
-
 export interface HostCase {
   readonly host: string;
   readonly sandbox: RunningSandbox | null;
   readonly source: ChatSourceFixture;
 }
 
-export const SANDBOXES: readonly HostCase[] = [
-  {
-    host: "a personal sandbox",
-    sandbox: "personal",
-    source: PERSONAL_CHAT_SOURCE,
+export const COMPUTER: HostCase = {
+  host: "computer",
+  sandbox: null,
+  source: TEAM_CREATOR_CHAT_SOURCE,
+};
+export const PERSONAL_SANDBOX: HostCase = {
+  host: "personal sandbox",
+  sandbox: "personal",
+  source: {
+    ownerUserId: SAVED_CREATOR_USER_ID,
+    starterUserId: SAVED_CREATOR_USER_ID,
   },
-  {
-    host: "a team's sandbox",
-    sandbox: "team",
-    source: TEAM_CREATOR_CHAT_SOURCE,
-  },
-];
-export const HOSTS: readonly HostCase[] = [
-  { host: "a computer", sandbox: null, source: TEAM_CREATOR_CHAT_SOURCE },
-  ...SANDBOXES,
-];
+};
+export const TEAM_SANDBOX: HostCase = {
+  host: "team's sandbox",
+  sandbox: "team",
+  source: TEAM_CREATOR_CHAT_SOURCE,
+};
+export const SANDBOXES: readonly HostCase[] = [PERSONAL_SANDBOX, TEAM_SANDBOX];
+export const HOSTS: readonly HostCase[] = [COMPUTER, ...SANDBOXES];
 
 export function runsOn({ sandbox }: HostCase): void {
   hostDirectoryTestState.runningSandbox = sandbox;
@@ -1209,6 +1209,67 @@ export function justWoke(): void {
   onTestFinished(() => {
     useWokenSandboxStore.setState({ byHostId: {} });
   });
+}
+
+export const HOST_ONLY_TEXT = "Only the host has this";
+/** A message in the host's copy of the chat and not in the cloud's. */
+export const HOST_ONLY_MESSAGE: SnapshotMessage = {
+  role: "user",
+  messageId: "message-host-only",
+  sender: { type: "user", userId: SAVED_CREATOR_USER_ID },
+  message: {
+    kind: "user",
+    content: textOnlyDraftOf(HOST_ONLY_TEXT),
+    browserAnnotations: [],
+  },
+  timestamp: 2,
+  sessionAnchor: null,
+};
+
+/**
+ * A message held over the copy, and the host's session for it just opened:
+ * the host has brought the chat's records back and has sent no snapshot.
+ */
+export async function holdUntilTheHostsSessionOpens(
+  hostCase: HostCase,
+  mount: typeof mountOnThePoolUnanswered,
+): Promise<Mounted> {
+  runsOn(hostCase);
+  const mounted = await mount(POOL_VIEWER_ACCESS, hostCase.source);
+  putInComposer(FIRST_TEXT);
+  clickSend();
+  await waitFor(() => {
+    expect(pendingRows()).toHaveLength(1);
+  });
+  await answerHydrate(0);
+  await waitFor(() => {
+    expect(streams).toHaveLength(2);
+  });
+  return mounted;
+}
+
+const SEND_FAILED = "Couldn't send this message.";
+
+/** The message is back in the draft, said once, and never went out. */
+export async function expectHandedBack(): Promise<void> {
+  await waitFor(() => {
+    expect(pendingRows()).toHaveLength(0);
+    expect(toast.getToasts().length).toBeGreaterThan(0);
+  });
+  await settleLegendList();
+  expect(
+    toast.getToasts().map((shown) => ("title" in shown ? shown.title : null)),
+  ).toEqual([SEND_FAILED]);
+  expect(
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+      ?.content,
+  ).toEqual(draftOf(FIRST_TEXT));
+  expect(streams.flatMap(sendFramesOf)).toEqual([]);
+}
+
+export function expectOpenBox(): void {
+  expect(screen.getAllByTestId("composer-editor")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
 }
 
 /** The host refuses the chat, and the cloud's copy of it is on screen. */
