@@ -12737,7 +12737,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
           {
             proof,
-            accepted: proof !== null,
+            accepted: true,
             tailMessageIds: null,
             flushPendingDeltas: "before",
           },
@@ -12817,7 +12817,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
         {
           proof,
-          accepted: proof !== null,
+          accepted: true,
           tailMessageIds: null,
           flushPendingDeltas: "before",
         },
