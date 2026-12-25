@@ -68,7 +68,7 @@ const idsOf = (rows: readonly { readonly hostId: string }[]): string[] =>
 
 describe("environment.host.list and environment.history answers", () => {
   it("keep a computer with Remote access off, as authn answers them", async () => {
-    const list = await answers.hostList(ENVIRONMENT_ID);
+    const list = await answers.hostList(ENVIRONMENT_ID, "listed");
     const history = await answers.history({
       environmentId: ENVIRONMENT_ID,
       subject: null,

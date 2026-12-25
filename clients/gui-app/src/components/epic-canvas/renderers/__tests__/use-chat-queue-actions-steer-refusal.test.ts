@@ -32,6 +32,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const NODE_ID = "chat-queue-1";
 const SETTINGS: ChatRunSettings = {
@@ -508,7 +509,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -579,7 +580,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -651,7 +652,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -710,7 +711,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -797,7 +798,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -892,7 +893,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -960,7 +961,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",

@@ -50,6 +50,8 @@ export interface CanvasFrameEvents {
    * Escape does and drops what was picked while commenting; false keeps the
    * mode on, holding the comment the person chose to keep. */
   readonly onLeaveCommentMode?: () => boolean;
+  /** Whether a board element picked in this view is still to be let go. */
+  readonly holdsElement?: () => boolean;
   /** A comment-mode click outside the boards: its screen spot for the
    * composer, the canvas-space point on the page the pin is stored at, and
    * the drawn item under it, or null on blank canvas. */

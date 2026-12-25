@@ -1,4 +1,8 @@
 import { toast } from "sonner";
+import {
+  hostLabelAtSentenceStart,
+  hostNameFromLabel,
+} from "@/lib/host/host-name";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 
 /**
@@ -27,4 +31,17 @@ export function toastHostUnknownOutcome(toastId: string): void {
 
 export function toastIndeterminateHostWrite(): void {
   toastHostUnknownOutcome(nextBatchResultToastId());
+}
+
+/** One line per computer: one read may have answered for several saves. */
+export function toastSaveNotPickedUp(
+  hostLabel: string | null,
+  hostId: string,
+): void {
+  const computer = hostLabelAtSentenceStart(
+    hostNameFromLabel(hostLabel, hostId),
+  );
+  toast.warning(`Saved. ${computer} hasn't picked up the change yet.`, {
+    id: `save-not-picked-up:${hostId}`,
+  });
 }

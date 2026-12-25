@@ -3050,6 +3050,87 @@ describe("worktree staging records", () => {
     );
     expect(await reopenStaging(dir, ACCOUNT_A)).toBeNull();
   });
+
+  it("lets go of the host the order moved a draft off, but not while another window shows the draft there", async () => {
+    const dir = requireDirectory();
+    const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await harness.service.load();
+    await importStaging(harness, ACCOUNT_A, "feat/a");
+    const windows = new PerWindowState(null);
+    const draft = (ruleHostId: string | undefined) => ({
+      id: "draft-1",
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: false,
+      ...(ruleHostId === undefined ? {} : { ruleHostId }),
+    });
+    // No computer serves: the renderer put the draft on a sandbox.
+    const noComputerServes: SelectionAuthoritySnapshot = {
+      contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      revision: 1,
+      effectiveHostId: "host-1",
+      targetHostId: "host-1",
+      servingPeer: null,
+      noPeerPresentation: null,
+      leases: [],
+    };
+    await windows.update("window-a", {
+      landingDrafts: [draft("host-sandbox")],
+      activeLandingDraftId: "draft-1",
+    });
+    await windows.update("window-b", {
+      landingDrafts: [draft(undefined)],
+      activeLandingDraftId: "draft-1",
+    });
+    harness.service.setLandingStagingPlacement(
+      landingStagingShown(
+        windows,
+        () => true,
+        () => noComputerServes,
+      ),
+    );
+    const releaseLeftHost = (requestId: string) =>
+      harness.service.setItem({
+        requestId,
+        id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+        edit: {
+          version: 2,
+          fields: [],
+          operation: {
+            kind: "staging-release-observed",
+            slot: "landing:host-1:draft-1",
+            expected: {
+              entries: [
+                {
+                  kind: "worktree",
+                  workspacePath: "/repo",
+                  isPrimary: true,
+                  repoIdentifier: null,
+                  branch: { type: "existing", name: "feat/a" },
+                  scripts: null,
+                },
+              ],
+            },
+            expectedConsumeId: null,
+          },
+        },
+      });
+
+    await expect(releaseLeftHost("release-while-shown")).resolves.toMatchObject(
+      { outcome: "unchanged" },
+    );
+
+    await windows.update("window-b", {
+      landingDrafts: [],
+      activeLandingDraftId: null,
+    });
+    await expect(releaseLeftHost("release-after-move")).resolves.toMatchObject({
+      outcome: "applied",
+    });
+  });
 });
 
 /** A folder whose import.json cannot be read until `recover`. */

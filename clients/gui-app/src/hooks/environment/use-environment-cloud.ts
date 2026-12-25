@@ -25,6 +25,7 @@ import {
   readConfigurationHistory,
   readConfigurationHostSummaries,
   type EnvironmentHostSummaries,
+  type IdleSandboxes,
 } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   writeConfigurationItemForHost,
@@ -47,6 +48,7 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   callEnvironmentCloud,
   environmentCloudHostError,
+  type AwaitedEnvironmentHandOver,
   type EnvironmentCloudFollowedSend,
   type EnvironmentCloudMethod,
   type EnvironmentCloudResponse,
@@ -182,26 +184,68 @@ export function beginEnvironmentCloudRead<T>(
 /**
  * Where a write the app made is handed over: the host this surface is scoped
  * to and, when it is another computer, the app's active one, the computer a
- * person launches on next. Each answers once a read it began after the call
- * is applied, at once when it serves another environment, and a host that is
- * older, unreachable or out of time leaves the write as today.
+ * person launches on next. Nothing here waits for either.
  */
 export function useEnvironmentHandOver(): EnvironmentHandOver {
+  const handOver = useHandOverToOwnAndActive();
+  return useCallback(
+    (environmentId) => {
+      handOver(environmentId);
+    },
+    [handOver],
+  );
+}
+
+/**
+ * {@link useEnvironmentHandOver} for a save whose next step reads this
+ * surface's computer, or is refused by it until it has read the save. That
+ * computer answers once a read it began after the call is applied, at once when
+ * it serves another environment; one that is older, unreachable or out of time
+ * ends the wait. Nothing waits for the app's active one.
+ */
+export function useAwaitedEnvironmentHandOver(): AwaitedEnvironmentHandOver {
+  const handOver = useHandOverToOwnAndActive();
+  return useCallback(
+    async (environmentId) => {
+      await handOver(environmentId).own;
+    },
+    [handOver],
+  );
+}
+
+/** {@link useAwaitedEnvironmentHandOver} for a step that says what each computer did. */
+export function useHandOverAwaitingBoth(): AwaitedEnvironmentHandOver {
+  const handOver = useHandOverToOwnAndActive();
+  return useCallback(
+    async (environmentId) => {
+      const { own, active } = handOver(environmentId);
+      await Promise.all([own, active]);
+    },
+    [handOver],
+  );
+}
+
+function useHandOverToOwnAndActive(): (environmentId: string) => {
+  readonly own: Promise<boolean>;
+  readonly active: Promise<boolean>;
+} {
   const binding = useHostBinding();
   const activeHostId = useEffectiveHostId();
   return useCallback(
-    async (environmentId) => {
-      await handOverToComputerAndActive(
-        binding,
-        activeHostId,
-        {
-          client: resolveSubtreeHostClient(binding, activeHostId),
-          hostId:
-            typeof binding?.hostId === "string" ? binding.hostId : activeHostId,
-        },
+    (environmentId) => ({
+      own: handOverToHost(
+        resolveSubtreeHostClient(binding, activeHostId),
         environmentId,
-      );
-    },
+      ),
+      active: handOverToHost(
+        activeClientApartFrom(
+          typeof binding?.hostId === "string" ? binding.hostId : activeHostId,
+          binding,
+          activeHostId,
+        ),
+        environmentId,
+      ),
+    }),
     [binding, activeHostId],
   );
 }
@@ -213,50 +257,35 @@ export type ClientHandOver = (
 ) => Promise<boolean>;
 
 /**
- * {@link useEnvironmentHandOver} for a write that belongs to the list one
- * computer draws, made through that computer's `client`: it is handed to that
- * computer and, when the app's active one is another computer, to that one
- * too.
+ * {@link useAwaitedEnvironmentHandOver} for a write that belongs to the list
+ * one computer draws, made through that computer's `client`: it is handed to that
+ * computer, which answers, and when the app's active one is another computer,
+ * to that one too.
  */
 export function useHandOverFromClient(): ClientHandOver {
   const binding = useHostBinding();
   const activeHostId = useEffectiveHostId();
   return useCallback(
-    (client, environmentId) =>
-      handOverToComputerAndActive(
-        binding,
-        activeHostId,
-        { client, hostId: client.getActiveHostId() },
+    (client, environmentId) => {
+      void handOverToHost(
+        activeClientApartFrom(client.getActiveHostId(), binding, activeHostId),
         environmentId,
-      ),
+      );
+      return handOverToHost(client, environmentId);
+    },
     [binding, activeHostId],
   );
 }
 
-/**
- * Hands a write to `computer` and to the app's active host when it is another
- * computer. Answers for `computer`.
- */
-async function handOverToComputerAndActive(
+/** The app's active host, or null when it is the computer `hostId`. */
+function activeClientApartFrom(
+  hostId: string | null,
   binding: HostRuntimeBinding<HostRpcRegistry> | null,
   activeHostId: string | null,
-  computer: {
-    readonly client: HostClient<HostRpcRegistry> | null;
-    readonly hostId: string | null;
-  },
-  environmentId: string,
-): Promise<boolean> {
-  const active =
-    activeHostId === null || activeHostId === computer.hostId
-      ? null
-      : resolveNamedHostClient(binding, activeHostId);
-  const [computerRead] = await Promise.all([
-    computer.client === null
-      ? false
-      : handOverToHost(computer.client, environmentId),
-    active === null ? false : handOverToHost(active, environmentId),
-  ]);
-  return computerRead;
+): HostClient<HostRpcRegistry> | null {
+  return activeHostId === null || activeHostId === hostId
+    ? null
+    : resolveNamedHostClient(binding, activeHostId);
 }
 
 /**
@@ -266,9 +295,10 @@ async function handOverToComputerAndActive(
  * unreachable or out of time, which leaves the write as today.
  */
 async function handOverToHost(
-  client: HostClient<HostRpcRegistry>,
+  client: HostClient<HostRpcRegistry> | null,
   environmentId: string,
 ): Promise<boolean> {
+  if (client === null) return false;
   try {
     const answer = await client.request("environment.readNow", {
       environmentId,
@@ -283,7 +313,7 @@ async function handOverToHost(
 /** Call it once at the operation's start and send every request of the operation through its answer. */
 export function beginEnvironmentCloudOperation(
   source: EnvironmentCloudSource | null,
-  handOver: EnvironmentHandOver,
+  handOver: EnvironmentHandOver | AwaitedEnvironmentHandOver,
 ): EnvironmentCloudSend {
   const send = beginFollowedEnvironmentCloudOperation(source, handOver);
   return (method, request) => send(method, request, () => undefined);
@@ -292,7 +322,7 @@ export function beginEnvironmentCloudOperation(
 /** {@link beginEnvironmentCloudOperation}, telling each send's answer as authn gives it. */
 export function beginFollowedEnvironmentCloudOperation(
   source: EnvironmentCloudSource | null,
-  handOver: EnvironmentHandOver,
+  handOver: EnvironmentHandOver | AwaitedEnvironmentHandOver,
 ): EnvironmentCloudFollowedSend {
   const cloud = source === null ? null : source();
   return (method, request, onAnswer) =>
@@ -309,11 +339,14 @@ export type EnvironmentItemWriteForHost = (
 
 /**
  * {@link beginEnvironmentCloudOperation}'s item write, naming the computer
- * whose placement chose its environment. It is handed over as any write is.
+ * whose placement chose its environment. `onAnswer` hands the write over to
+ * that computer, and the write lasts as long as it does.
  */
 export function beginEnvironmentItemWriteForHost(
   source: EnvironmentCloudSource | null,
-  handOver: EnvironmentHandOver,
+  onAnswer: (
+    answer: ConfigurationItemWriteForHostAnswer,
+  ) => Promise<void> | void,
 ): EnvironmentItemWriteForHost {
   const cloud = source === null ? null : source();
   return (write, hostId) =>
@@ -328,7 +361,7 @@ export function beginEnvironmentItemWriteForHost(
           write,
           hostId,
         );
-        await handOver(write.request.environmentId);
+        await onAnswer(answer);
         return answer;
       },
     );
@@ -341,6 +374,7 @@ export function beginEnvironmentItemWriteForHost(
 export interface EnvironmentCloudAnswers {
   readonly hostList: (
     environmentId: string,
+    idleSandboxes: IdleSandboxes,
   ) => Promise<EnvironmentHostSummaries>;
   readonly history: (
     request: EnvironmentHistoryRequest,
@@ -354,12 +388,13 @@ export function beginEnvironmentCloudAnswers(
   return {
     // Every reader of a host list sends it here, so each read is ordered
     // against version-policy answers whichever query observer sent it.
-    hostList: async (environmentId) => {
+    hostList: async (environmentId, idleSandboxes) => {
       const readOrder = noteHostListReadStarted();
       const answer = await readOnOperation(
         cloud,
         "environment.host.list",
-        (bound) => readConfigurationHostSummaries(bound, environmentId),
+        (bound) =>
+          readConfigurationHostSummaries(bound, environmentId, idleSandboxes),
       );
       return withAnsweredVersionPolicies(answer, readOrder);
     },

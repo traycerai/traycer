@@ -12,14 +12,19 @@ import {
 } from "./configuration-source";
 import { usePickedTeamLabel } from "./team-pick-label";
 
-/** The configuration's name in a sentence: "Personal" or the team's. */
-export function useConfigurationName(): string {
+/** "Personal" or the team's name. Null for a team whose name isn't known. */
+export function useKnownConfigurationName(): string | null {
   const source = useConfigurationSource();
   const personal = useConfigurationIsPersonal();
-  const team =
-    usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
-    "this team";
+  const team = usePickedTeamLabel(
+    source.kind === "pool" ? source.environmentId : "",
+  );
   return personal ? "Personal" : team;
+}
+
+/** The configuration's name in a sentence. */
+export function useConfigurationName(): string {
+  return useKnownConfigurationName() ?? "this team";
 }
 
 /**

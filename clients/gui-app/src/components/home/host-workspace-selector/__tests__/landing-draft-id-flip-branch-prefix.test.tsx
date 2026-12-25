@@ -291,6 +291,7 @@ function LandingLikeHarness(props: {
   );
   return (
     <ActiveHostWorkspaceControls
+      folderless={false}
       sandboxStaging={null}
       disabled={false}
       stagingKey={stagingKey}

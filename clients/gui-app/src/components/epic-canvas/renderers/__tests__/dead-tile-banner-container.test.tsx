@@ -52,6 +52,7 @@ import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -757,7 +758,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  closeChangeHost();
+  closeChangeHost("tab-1");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   listedWire?.spine.dispose();
   listedWire = null;
@@ -830,6 +831,30 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
     expect(cloneTargetState.cloneAttempt.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ targetHostId: "host-test" }),
     );
+  });
+
+  it("offers Clone in an ordinary task and not in the assistant task", async () => {
+    renderContainer({
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: false,
+      reason: "chat-not-visible",
+    });
+    await settleEpicSession();
+    expect(await screen.findByRole("button", { name: "Clone" })).toBeTruthy();
+    cleanup();
+    activeHarness?.harness.teardown();
+
+    renderContainer({
+      epicId: assistantTaskIdFor(VIEWER_USER_ID),
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: false,
+      reason: "chat-not-visible",
+    });
+    await settleEpicSession();
+    expect(await screen.findByText(/history isn.t available on/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
   });
 });
 
@@ -1370,6 +1395,56 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
     },
   );
 
+  function fail(): void {
+    sandboxHookSources.sandboxes = [
+      sandboxSummaryFixture({ ...ROW, state: "failed" }),
+    ];
+  }
+
+  it.each(MOVERS)(
+    "opens the dialog for %s from a failed sandbox's line, beside its own actions",
+    async (_who, owner) => {
+      fail();
+      const ownerUserId = owner();
+      renderContainer({
+        ownerUserId,
+        providedOwnerUserId: ownerUserId,
+        showsPublishedCopy: false,
+        reason: "host-offline",
+      });
+      await settleEpicSession();
+
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.getAllByRole("button", { name: "Details" })).toHaveLength(
+        1,
+      );
+      openChatTab();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Change host" }),
+      );
+
+      expect(
+        await screen.findByRole("dialog", { name: "Change host" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("offers neither Change host nor Clone on a failed sandbox's line to anybody else", async () => {
+    fail();
+    renderContainer({
+      ownerUserId: COLLABORATOR_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
+      reason: "host-offline",
+    });
+    await settleEpicSession();
+
+    expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^(Clone|Change host)$/ }),
+    ).toBeNull();
+  });
+
   it("offers Clone on a destroyed sandbox's line to anybody else", async () => {
     mountTestSelectionAuthority({
       hosts: [WINDOW_COMPUTER],
@@ -1389,6 +1464,34 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
     expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Clone" }));
     expect(cloneTargetState.cloneAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers only its owner an action on a destroyed sandbox's line in the assistant task", async () => {
+    destroy();
+    renderContainer({
+      epicId: assistantTaskIdFor(VIEWER_USER_ID),
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: false,
+      reason: "host-offline",
+    });
+    await settleEpicSession();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
+    cleanup();
+    activeHarness?.harness.teardown();
+
+    renderContainer({
+      epicId: assistantTaskIdFor(VIEWER_USER_ID),
+      ownerUserId: COLLABORATOR_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
+      reason: "host-offline",
+    });
+    await settleEpicSession();
+    expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^(Clone|Change host)$/ }),
+    ).toBeNull();
   });
 
   it("draws nothing over a copy of a destroyed sandbox's chat: the copy's footer states the end", async () => {

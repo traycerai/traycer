@@ -83,6 +83,7 @@ import {
   EMPTY_ROOMS_PROJECTION,
   INITIAL_CONTROL_PROJECTION,
 } from "./epic-runtime-projection";
+import { reloadKeepsTask } from "@/stores/epics/open-epic/task-reload";
 import type { EpicRuntimeDelivery } from "./projection-delivery";
 import type {
   Admission,
@@ -2106,6 +2107,10 @@ export function createEpicReplicaRuntime(
     }
   }
 
+  function keepsRecordsShown(cause: ReplicaResetCause): boolean {
+    return reloadKeepsTask(cause, records.sink.read(), control.sink.read());
+  }
+
   /**
    * Empty every plane, carrying the cause.
    *
@@ -2128,6 +2133,7 @@ export function createEpicReplicaRuntime(
    * split.
    */
   function resetAllPlanes(cause: ReplicaResetCause): void {
+    const keepShown = keepsRecordsShown(cause);
     records.overlay.invalidateDeleteAssociations();
     resetLaneRole(
       cause.origin === "authority" && cause.reason === "security-epoch-changed",
@@ -2142,7 +2148,7 @@ export function createEpicReplicaRuntime(
     } else {
       control.beginAuthorityReplacementCycle();
     }
-    records.replaceReplica();
+    records.replaceReplica(keepShown);
     laneArm.reset(cause);
     if (
       installedArm === "lanes" &&
@@ -2195,7 +2201,7 @@ export function createEpicReplicaRuntime(
     recordsAuthority = null;
     legacyRecordsAuthority = null;
     delivery.batch(() => {
-      records.replaceReplica();
+      records.replaceReplica(keepsRecordsShown(cause));
       laneArm.reset(cause);
       records.publishFreshCycle();
     });
@@ -2499,7 +2505,12 @@ export function createEpicReplicaRuntime(
       }
       return;
     }
+    const cause: ReplicaResetCause = {
+      origin: "client",
+      intent: "fresh-snapshot-requested",
+    };
     delivery.batch(() => {
+      const keepShown = keepsRecordsShown(cause);
       // The verdicts of the connections being replaced say nothing about the
       // new ones.
       poolOpenStatus = "pending";
@@ -2511,14 +2522,14 @@ export function createEpicReplicaRuntime(
       // offer taken before the discard would name state this client has just
       // thrown away.
       laneArm.closeTransport();
-      records.replaceReplica();
-      laneArm.reset({ origin: "client", intent: "fresh-snapshot-requested" });
+      records.replaceReplica(keepShown);
+      laneArm.reset(cause);
       // The rooms plane's reset, carrying its PROVENANCE: nothing is wrong
       // upstream, the client asked. Naming an authority reason here (
       // `"resume-too-old"` is the tempting one) would put a fabricated
       // authority-side event into logs, telemetry and the replay harness, where
       // nothing downstream could tell it from a real one.
-      rooms.reset({ origin: "client", intent: "fresh-snapshot-requested" });
+      rooms.reset(cause);
       records.publishFreshCycle();
       replicaGenerationCounter += 1;
     });

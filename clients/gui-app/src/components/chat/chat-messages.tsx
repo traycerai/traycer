@@ -54,6 +54,7 @@ import {
   acceptExhaustedPersistedRestoreFallback,
   chatTimelineRowKeyForBlock,
   createLandingRowLookup,
+  drawnChatBlock,
   CHAT_ARROW_SCROLL_STEP_PX,
   CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
   chatTimelineLocationForMessage,
@@ -300,19 +301,31 @@ import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
+import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
   courierHidesUnloadedRow,
+  courierRowPlaces,
   courierRowsAdjacent,
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
 import {
   createCourierOmittedRowMemory,
-  extendVisibleOrdinalRangeForHydratedOmittedTail,
+  extendVisibleOrdinalRangeForHydratedOmittedRows,
+  nextDrawnOrdinal,
+  visibleSandboxLineEnd,
   type CourierOmittedRowMemory,
 } from "@/components/courier/courier-omitted-row-memory";
+import {
+  joinSandboxesAcrossRows,
+  NO_MOVED_SANDBOXES,
+  NO_SANDBOX_LINE_ENDS,
+  rowDrawing,
+  sandboxLineEnds,
+} from "@/components/courier/courier-sandbox-lines";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import {
   RequestAnswerPlacementsContext,
@@ -670,6 +683,7 @@ function courierRowView({
   fetchStart,
   saved,
   exchangePeers,
+  workerChanges,
   omittedRowMemory,
 }: {
   readonly messages: readonly ChatMessageModel[];
@@ -681,6 +695,7 @@ function courierRowView({
   readonly fetchStart: number;
   readonly saved: SavedChatTabScrollState | null;
   readonly exchangePeers: CourierExchangePeers;
+  readonly workerChanges: WorkerSkillChangesByTurn;
   readonly omittedRowMemory: CourierOmittedRowMemory;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
@@ -719,7 +734,12 @@ function courierRowView({
     (entry.rowId !== greetingEndRowId &&
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
   const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
-    omittedRowMemory.isOmitted({ entry, transcript, exchangePeers });
+    omittedRowMemory.isOmitted({
+      entry,
+      transcript,
+      exchangePeers,
+      workerChanges,
+    });
   const isSilentLiveRow = (rowId: string): boolean => {
     if (silentLiveRowIds.has(rowId)) return true;
     // The index can name the slices of a turn whose live copy is still whole.
@@ -3377,6 +3397,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
   const exchangePeers = useCourierExchangePeers();
+  // The tile laid them into `messages`: asked here for the rows not loaded.
+  const workerChanges = use(WorkerSkillChangesContext);
   // An old chat's cut: its old part is drawn classic, whole until the person
   // writes again and folded after. The fold is closed whenever the chat opens.
   const oldHistory = useCourierOldHistory();
@@ -3469,15 +3491,47 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // split turns resolve to the parts the list actually built.
   // A bot view joins its lines last, once the answers it does not draw have
   // left, so a hidden answer between two lines does not keep them apart.
-  const renderedMessages = useMemo(() => {
+  // Sandboxes join first: a turn that leaves nothing behind no longer stands
+  // between two lines. An old chat's old part is drawn classic, so none joins
+  // there.
+  const { renderedMessages, movedSandboxes } = useMemo(() => {
     const shown = withoutHiddenRequestAnswers(viewMessages, requestAnswers);
-    return courierSkin
-      ? joinCourierLinesAcrossRows(
-          shown,
-          courierRowsAdjacent(messages, transcriptWindow),
-        )
-      : shown;
-  }, [courierSkin, messages, requestAnswers, transcriptWindow, viewMessages]);
+    if (!courierSkin) {
+      return { renderedMessages: shown, movedSandboxes: NO_MOVED_SANDBOXES };
+    }
+    const adjacent = courierRowsAdjacent(messages, transcriptWindow);
+    const sandboxesJoined = joinSandboxesAcrossRows(
+      shown,
+      (earlier, later) =>
+        (oldHistoryCutNow === null ||
+          !isOldHistoryRow(oldHistoryCutNow, earlier)) &&
+        adjacent(earlier, later),
+    );
+    return {
+      renderedMessages: joinCourierLinesAcrossRows(
+        sandboxesJoined.rows,
+        adjacent,
+      ),
+      movedSandboxes: sandboxesJoined.moved,
+    };
+  }, [
+    courierSkin,
+    messages,
+    oldHistoryCutNow,
+    requestAnswers,
+    transcriptWindow,
+    viewMessages,
+  ]);
+  const lineEnds = useMemo(
+    () =>
+      transcriptWindow === null || movedSandboxes.size === 0
+        ? NO_SANDBOX_LINE_ENDS
+        : sandboxLineEnds(
+            movedSandboxes,
+            courierRowPlaces(transcriptWindow).ordinalOf,
+          ),
+    [movedSandboxes, transcriptWindow],
+  );
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
@@ -3492,6 +3546,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       messages,
       keptBeforeJoin: viewMessages,
       exchangePeers,
+      workerChanges,
       cut: oldHistoryCutNow,
     });
   }, [
@@ -3502,6 +3557,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     projectBotRows,
     transcriptWindow,
     viewMessages,
+    workerChanges,
   ]);
   const dependentOmittedRowIds = useMemo((): ReadonlySet<string> => {
     if (!projectBotRows || renderedMessages.length === viewMessages.length) {
@@ -3533,6 +3589,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             fetchStart,
             saved: savedForView,
             exchangePeers,
+            workerChanges,
             omittedRowMemory,
           })
         : null,
@@ -3547,6 +3604,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       savedForView,
       tailStart,
       transcriptWindow,
+      workerChanges,
     ],
   );
   const followOmittedOrdinals = useMemo(
@@ -4023,6 +4081,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [railDrawsTurns, rowHeightMemory, uiFontSize]);
   const messagesRef = useRef(messages);
   const renderedMessagesRef = useRef(renderedMessages);
+  const movedSandboxesRef = useRef(movedSandboxes);
   // Whether a closed fold holds the row with this id, held or known only by
   // the skeleton. An effect event, like `showsUndisturbedList`, rather than a
   // memoised callback: a callback kept across renders keeps its render's scope,
@@ -4790,9 +4849,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const wasSurfaceVisibleRef = useRef(visible);
   // The scroll node's raw geometry at the moment it was concealed, or `null`
   // when the hide had already collapsed it (a `display:none` top-level tab;
-  // `readIntactConcealedGeometry` says how that is read). A retained in-pane chat
-  // is concealed with `visibility:hidden` (`use-mounted-pane-tabs.ts`) and its
-  // hosted record keeps its rect (`stable-tile-surface-host.tsx`), so the list
+  // `readIntactConcealedGeometry` says how that is read). A retained in-pane
+  // chat's hosted record keeps its rect while it is hidden and is laid out
+  // after every change (`stable-tile-surface-host.tsx`), so the list
   // never stops measuring and `scrollTop` survives. Replaying the saved anchor
   // over that intact list is not a no-op: LegendList's `scrollToOffset` /
   // `scrollToEnd` re-resolve unmeasured rows from an average-size snapshot
@@ -5448,9 +5507,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const visibleTailTranscriptRef = useRef(transcriptWindow);
   const dependentOmittedRowIdsRef = useRef(dependentOmittedRowIds);
+  const lineEndsRef = useRef(lineEnds);
 
   useInsertionEffect(() => {
     renderedMessagesRef.current = renderedMessages;
+    movedSandboxesRef.current = movedSandboxes;
     listRowsRef.current = listRows;
     onListStartVisibleChangeRef.current = onListStartVisibleChange;
     chatRowsRef.current = chatRows;
@@ -5458,10 +5519,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     listStartRef.current = resolvedRowSlice.start;
     visibleTailTranscriptRef.current = transcriptWindow;
     dependentOmittedRowIdsRef.current = dependentOmittedRowIds;
+    lineEndsRef.current = lineEnds;
   }, [
     chatRows,
     dependentOmittedRowIds,
+    lineEnds,
     listRows,
+    movedSandboxes,
     onListStartVisibleChange,
     renderedMessages,
     resolvedRowSlice,
@@ -6666,7 +6730,21 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    */
   const landScrollRequestRow = useCallback(
     (request: PendingScrollRequestLanding): boolean => {
-      const { messageId, blockId, requestId } = request;
+      const { requestId } = request;
+      const { messageId, blockId } = drawnChatBlock(
+        renderedMessagesRef.current,
+        {
+          // A row whose sandboxes an earlier row's line took in may not be
+          // drawn itself.
+          messageId: rowDrawing(
+            movedSandboxesRef.current,
+            renderedMessagesRef.current,
+            request.messageId,
+            request.blockId,
+          ),
+          blockId: request.blockId,
+        },
+      );
       const list = chatTimelineRef.current;
       const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
       const landingRow = () =>
@@ -8849,6 +8927,25 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [],
   );
 
+  const getFirstRowKey = useCallback(
+    (): string | null => chatRowsRef.current.at(0)?.key ?? null,
+    [],
+  );
+  const getTopVisibleMessageId = useCallback((): string | null => {
+    const list = chatTimelineRef.current?.getState();
+    const start = list?.start ?? 0;
+    if (listStartRef.current + start === 0) {
+      // While all of the first row shows, so does the end of what is above it.
+      const row: unknown = list?.elementAtIndex(0);
+      const top = getScroller()?.getBoundingClientRect().top ?? 0;
+      const passed =
+        row instanceof Element && row.getBoundingClientRect().top < top;
+      if (!passed) return null;
+    }
+    const seen = chatRowsRef.current.slice(listStartRef.current + start);
+    const loaded = seen.find((row) => row.kind === "hydrated");
+    return loaded?.model.id ?? seen.at(0)?.key ?? null;
+  }, [getScroller]);
   const drawnReplyQuote = useDrawnReplyQuoteReader();
   const isBotConversationRow = useCallback(
     (message: ChatMessageModel): boolean =>
@@ -8891,6 +8988,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     requestIndexJump: requestFindIndexJump,
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
+    getFirstRowKey,
+    getTopVisibleMessageId,
+    visible,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
@@ -8929,11 +9029,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (fromIndex: number, toIndex: number): void => {
       const currentRows = listRowsRef.current;
       const baseRange = visibleOrdinalRange(currentRows, fromIndex, toIndex);
-      const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedTail({
+      const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: baseRange,
-        reachesListEnd:
-          toIndex >= currentRows.length &&
-          resolvedRowSliceRef.current.touchesTail,
+        nextDrawnOrdinal: nextDrawnOrdinal(
+          chatRowsRef.current,
+          listStartRef.current + toIndex,
+        ),
+        sandboxLineEnd: visibleSandboxLineEnd(
+          currentRows,
+          fromIndex,
+          toIndex,
+          lineEndsRef.current,
+        ),
         transcript: visibleTailTranscriptRef.current,
         dependentOmittedRowIds: dependentOmittedRowIdsRef.current,
       });
@@ -8956,16 +9063,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [checkRowSlice, onVisibleOrdinalRangeChange],
   );
 
-  // When a newly hydrated trailing row collapses into the last drawn row
-  // (`joinCourierLinesAcrossRows` / `withoutHiddenRequestAnswers`), `listRows`
-  // keeps the same keys so LegendList fires no viewability callback. Re-publish
-  // the extended visible range from the committed list's current buffered
-  // bounds (or remapped boundary keys if a prefix shifted) so eviction keeps
-  // protecting the collapsed tail without replaying stale numeric indexes.
+  // When a newly hydrated row collapses into the last drawn row before it
+  // (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
+  // `withoutHiddenRequestAnswers`), `listRows` keeps the same keys so
+  // LegendList fires no viewability callback. Re-publish the extended visible
+  // range from the committed list's current buffered bounds (or remapped
+  // boundary keys if a prefix shifted) so eviction keeps protecting the
+  // collapsed rows without replaying stale numeric indexes.
   useLayoutEffect(() => {
     const last = lastTimelineVisibleRowsRef.current;
     if (last === null) return;
-    if (dependentOmittedRowIds.size === 0 && !last.extended) return;
+    if (
+      dependentOmittedRowIds.size === 0 &&
+      lineEnds.size === 0 &&
+      !last.extended
+    ) {
+      return;
+    }
     const bounds = resolveCommittedVisibleRowBounds({
       state: chatTimelineRef.current?.getState(),
       rows: listRows,
@@ -8978,10 +9092,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       bounds.fromIndex,
       bounds.toIndex,
     );
-    const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedTail({
+    const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedRows({
       range: baseRange,
-      reachesListEnd:
-        bounds.toIndex >= listRows.length && resolvedRowSlice.touchesTail,
+      nextDrawnOrdinal: nextDrawnOrdinal(
+        chatRows,
+        resolvedRowSlice.start + bounds.toIndex,
+      ),
+      sandboxLineEnd: visibleSandboxLineEnd(
+        listRows,
+        bounds.fromIndex,
+        bounds.toIndex,
+        lineEnds,
+      ),
       transcript: transcriptWindow,
       dependentOmittedRowIds,
     });
@@ -9009,11 +9131,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
     onVisibleOrdinalRangeChange(effectiveRange);
   }, [
+    chatRows,
     dependentOmittedRowIds,
+    lineEnds,
     listIndex,
     listRows,
     onVisibleOrdinalRangeChange,
-    resolvedRowSlice.touchesTail,
+    resolvedRowSlice.start,
     transcriptWindow,
   ]);
 
@@ -9245,9 +9369,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     releaseForExplicitNavigation();
     pendingScrollRequestLandingRef.current = landing;
     setScrolledActiveUserMessageIdIfChanged(messageId);
-    if (ringsAtIssue(request, landing.glide && motionEnabledRef.current))
-      showNavigationHighlight(landing.messageId, landing.blockId);
-    else clearNavigationHighlight();
+    if (ringsAtIssue(request, landing.glide && motionEnabledRef.current)) {
+      const drawn = drawnChatBlock(renderedMessagesRef.current, landing);
+      showNavigationHighlight(drawn.messageId, drawn.blockId);
+    } else clearNavigationHighlight();
     // Deliberately NOT the animated `navigateToMessage` path: the landing
     // effect right below issues `landScrollRequestRow` in this same commit,
     // and keeps retrying while the row key is not rendered yet.
@@ -9299,16 +9424,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // The transcript observer uses the store's provenance to identify live
   // completions. They feed both the shared region and the "New reply" latch;
   // the separate fallback observer never changes that latch. It reads the rows
-  // this view draws, so a bot turn the bot view hides announces nothing.
+  // this view keeps, so a bot turn the bot view hides announces nothing, and
+  // before they join: a turn's last row carries its completion even when what
+  // it holds is drawn on an earlier row's line.
   // A bot turn of nothing but lines naming the chats it messaged or the
   // documents it changed told the person nothing: no reply to announce, mark
   // as new, run or read aloud.
   const replyMessages = useMemo(
     () =>
-      renderedMessages.some(isLinesOnlyTurn)
-        ? replyRows(renderedMessages)
-        : renderedMessages,
-    [renderedMessages],
+      viewMessages.some(isLinesOnlyTurn)
+        ? replyRows(viewMessages)
+        : viewMessages,
+    [viewMessages],
   );
   const announcement = useChatAnnouncements({
     messages: replyMessages,

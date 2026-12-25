@@ -60,6 +60,8 @@ import type {
 import { UPDATE_CHECK_CLI_RECOVERY_POLL_LANE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-summary-timing";
 import { SIMULATOR_OPEN_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/simulator-open-response-timeout";
+import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
+import { HOST_START_ADOPTION_ACK_WAIT_MS } from "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 
 const typedProvidersClassifier = (
@@ -172,6 +174,7 @@ describe("host method poll policy table", () => {
         entry.mode === "latest" ||
           entry.mode === "fifo" ||
           entry.mode === "join" ||
+          entry.mode === "newest" ||
           typeof entry.mode === "function",
       ).toBe(true);
       expect(
@@ -1200,5 +1203,25 @@ describe("simulator.open declared budget", () => {
     expect(
       hostRpcSchedulingPolicy.joinResponseTimeoutMs("simulator.open"),
     ).toBe(SIMULATOR_OPEN_RESPONSE_TIMEOUT_MS);
+  });
+});
+
+describe("host.service.register declared budget", () => {
+  it("outlasts the CLI's adoption wait and the host's runtime bound while leaving deregister on the transport default", () => {
+    expect(HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS).toBe(
+      HOST_START_ADOPTION_ACK_WAIT_MS + 20_000 + 30_000,
+    );
+    expect(HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS).toBe(126_000);
+    expect(HOST_METHOD_POLL_TABLE["host.service.register"]).toEqual({
+      mode: "fifo",
+      joinResponseTimeoutMs: HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS,
+      poll: null,
+    });
+    expect(
+      hostRpcSchedulingPolicy.joinResponseTimeoutMs("host.service.register"),
+    ).toBe(HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS);
+    expect(
+      HOST_METHOD_POLL_TABLE["host.service.deregister"].joinResponseTimeoutMs,
+    ).toBeNull();
   });
 });

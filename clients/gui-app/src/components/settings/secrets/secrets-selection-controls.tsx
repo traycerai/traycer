@@ -1,5 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { ListChecks, Trash2, X } from "lucide-react";
+import {
+  secretComputersOf,
+  useSecretComputersView,
+} from "@/components/settings/secrets/secret-computers";
 import type { SecretsRemoval } from "@/components/settings/secrets/use-secrets-remove";
 import type { SecretsSelection } from "@/components/settings/secrets/use-secrets-selection";
 import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
@@ -7,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
 import {
+  secretsRemoveComputersLines,
   secretsRemoveConnectorsLine,
   secretsRemoveImpactLine,
   secretsRemoveLabel,
@@ -164,6 +169,10 @@ function SecretsRemoveDialog(props: {
     true,
   );
   const usedBy = secretsRemoveConnectorsLine(servers, secrets.length);
+  const view = useSecretComputersView();
+  const computersLines = secretsRemoveComputersLines(
+    secrets.map(({ secretId }) => secretComputersOf(view, secretId)),
+  );
   const costs = MODES.map((mode) => {
     const lost = secrets.filter((secret) => secret.mode === mode);
     return {
@@ -192,7 +201,9 @@ function SecretsRemoveDialog(props: {
       }}
       onConfirm={props.onConfirm}
     >
-      {secrets.length === 1 && usedBy === null ? null : (
+      {secrets.length === 1 &&
+      usedBy === null &&
+      computersLines.length === 0 ? null : (
         <div className="flex flex-col gap-2 px-5 pb-5">
           {costs.map(({ mode, lost, line }, index) => (
             <div key={mode} className="flex flex-col gap-2">
@@ -202,6 +213,15 @@ function SecretsRemoveDialog(props: {
               {/* The title names one secret alone. */}
               {secrets.length === 1 ? null : <RemovedNames secrets={lost} />}
             </div>
+          ))}
+          {computersLines.map((line) => (
+            <p
+              key={line}
+              className="text-ui-xs wrap-anywhere text-muted-foreground"
+              data-testid="secrets-remove-computers"
+            >
+              {line}
+            </p>
           ))}
           {usedBy === null ? null : (
             <p

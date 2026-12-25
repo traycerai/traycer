@@ -170,6 +170,8 @@ function ReferenceChipButton(props: {
         onKeyDown={undefined}
         type="button"
         onClick={props.onOpen}
+        // Its name is a word of the reply it stands in.
+        data-find-include="true"
         data-traycer-ref={props.refKind}
         // Excluded from quote selection: it's an interactive chip inside quotable
         // prose, so a drag across it must not append its label as quoted text.
@@ -184,7 +186,10 @@ function ReferenceChipButton(props: {
           drag !== null && drag.isDragging && "cursor-grabbing opacity-60",
         )}
       >
-        <span className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
+        <span
+          aria-hidden
+          className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground"
+        >
           {props.icon}
         </span>
         <span className="truncate">{props.children}</span>

@@ -26,6 +26,7 @@ import {
 import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type {
   EnvironmentHostBinding,
   EnvironmentListResponse,
@@ -34,6 +35,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host-dialog";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   getChatLiveMove,
   resetChatLiveMovesForTests,
@@ -81,6 +83,7 @@ const harness = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
   clientHostIds: [] as Array<string | null>,
   owner: "" as string,
+  ownerLoading: false,
   openTile: vi.fn<(intent: TileOpenIntent) => null>(),
   toast: vi.fn(),
   toastFromHostError: vi.fn(),
@@ -173,7 +176,10 @@ vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
 vi.mock("@/components/epic-canvas/renderers/use-chat-clone-offer", async () => {
   const { useState } = await import("react");
   return {
-    useChatOfferOwner: () => harness.owner,
+    useChatOfferOwner: () => ({
+      ownerUserId: harness.owner,
+      isLoading: harness.ownerLoading,
+    }),
     useChatCloneOffer: () => {
       const [cloning, setCloning] = useState(false);
       return {
@@ -226,12 +232,15 @@ function threadRow(id: string): ChatProjection {
 }
 
 /** Holds the dialog open until it closes itself, as its callers do. */
-function Opener(props: { readonly pickedHostId: string | null }): ReactNode {
+function Opener(props: {
+  readonly chat: typeof CHAT;
+  readonly pickedHostId: string | null;
+}): ReactNode {
   const [open, setOpen] = useState(true);
   if (!open) return null;
   return (
     <ChangeHostDialog
-      chat={CHAT}
+      chat={props.chat}
       name="Agent"
       pickedHostId={props.pickedHostId}
       onClose={() => {
@@ -242,11 +251,28 @@ function Opener(props: { readonly pickedHostId: string | null }): ReactNode {
   );
 }
 
-function openDialog(pickedHostId: string | null) {
+function openDialogOn(chat: typeof CHAT, pickedHostId: string | null) {
   return render(
     <QueryClientProvider client={queryClient}>
-      <Opener pickedHostId={pickedHostId} />
+      <Opener chat={chat} pickedHostId={pickedHostId} />
     </QueryClientProvider>,
+  );
+}
+
+function openDialog(pickedHostId: string | null) {
+  return openDialogOn(CHAT, pickedHostId);
+}
+
+/** {@link openDialog} on a chat of the viewer's assistant task, signed in. */
+function openAssistantTaskDialog(pickedHostId: string | null): void {
+  const { contextMetadata } = useAuthStore.getState();
+  onTestFinished(() => useAuthStore.setState({ contextMetadata }));
+  useAuthStore.setState({
+    contextMetadata: { userId: VIEWER_ID, username: "Viewer" },
+  });
+  openDialogOn(
+    { ...CHAT, epicId: assistantTaskIdFor(VIEWER_ID) },
+    pickedHostId,
   );
 }
 
@@ -296,6 +322,7 @@ beforeEach(() => {
   ]);
   harness.failedHostIds = [];
   harness.owner = VIEWER_ID;
+  harness.ownerLoading = false;
   harness.clientHostIds.length = 0;
   harness.finishClone = null;
   for (const mock of [
@@ -390,7 +417,7 @@ describe("choosing a computer", () => {
     render(
       <EpicSessionContext.Provider value={task}>
         <QueryClientProvider client={queryClient}>
-          <Opener pickedHostId={null} />
+          <Opener chat={CHAT} pickedHostId={null} />
         </QueryClientProvider>
       </EpicSessionContext.Provider>,
     );
@@ -412,6 +439,14 @@ describe("choosing a computer", () => {
 
     act(() => harness.finishClone?.());
     expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no Clone in the assistant task when no host of the environment qualifies", () => {
+    harness.directory = [computer(SOURCE_HOST_ID, "Old Mac")];
+    openAssistantTaskDialog(null);
+
+    expect(screen.getByRole("dialog").textContent).toContain(ELSEWHERE);
+    expect(noButton("Clone")).toBe(true);
   });
 
   it("names the team for a team's chat with nowhere to go", () => {
@@ -463,6 +498,94 @@ describe("choosing a computer", () => {
     expect(screen.getByText(ELSEWHERE)).toBeTruthy();
     expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
     expect(noButton("Clone")).toBe(true);
+  });
+});
+
+describe("who can receive the chat", () => {
+  /** A computer of the person's own that the account puts in the team. */
+  function addComputerElsewhere(): void {
+    harness.directory.push(computer("host-elsewhere", "Work Mac"));
+    harness.bindings.set("host-elsewhere", {
+      ...personalBinding("host-elsewhere"),
+      environment: ENVIRONMENTS[1],
+    });
+  }
+
+  it.each([
+    { pickedHostId: null, opened: "on the list" },
+    {
+      pickedHostId: "host-elsewhere",
+      opened: "on a pick it cannot take",
+    },
+  ])(
+    "says it once when a computer of the person's own is left out, opened $opened",
+    ({ pickedHostId }) => {
+      addComputerElsewhere();
+      openDialog(pickedHostId);
+
+      expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+      expect(screen.queryByRole("option", { name: /Work Mac/ })).toBeNull();
+      expect(screen.getAllByText(ELSEWHERE)).toHaveLength(1);
+    },
+  );
+
+  it("says nothing of it over a list that leaves none of their computers out", () => {
+    openDialog(null);
+
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(screen.queryByText(ELSEWHERE)).toBeNull();
+  });
+
+  it("names the team under the list of a team's chat", () => {
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    harness.directory = [
+      teamComputer(SOURCE_HOST_ID, TEAM_ID),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+      computer("host-mine", "My Mac"),
+    ];
+    openDialog(null);
+
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(
+      screen.getAllByText(
+        "Only a computer in the team can receive this agent.",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("offers nothing until the chat's owner is known, then that owner's computers", () => {
+    harness.ownerLoading = true;
+    harness.owner = "";
+    harness.directory.push(teamComputer("host-team", TEAM_ID));
+    const view = openDialog(null);
+
+    expect(screen.getByText("Looking for computers…")).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(noButton("Clone")).toBe(true);
+
+    harness.ownerLoading = false;
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Opener chat={CHAT} pickedHostId={null} />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByText("Looking for computers…")).toBeNull();
+    const [only, ...others] = screen.getAllByRole("option");
+    expect(others).toEqual([]);
+    expect(only.textContent).toContain(
+      harness.directory.find((entry) => entry.hostId === "host-team")?.label,
+    );
+  });
+
+  it("speaks of Personal, not the team, for another person's chat", () => {
+    harness.owner = "viewer-2";
+    openDialog(null);
+
+    expect(screen.getByText(ELSEWHERE)).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(button("Clone")).toBeTruthy();
   });
 });
 
@@ -567,6 +690,18 @@ describe("a refused move", () => {
       expect(harness.toastFromHostError).not.toHaveBeenCalled();
     },
   );
+
+  it("says only that the host did not take it in the assistant task, with no Clone", async () => {
+    request.mockResolvedValue(refused("other-environment"));
+    openAssistantTaskDialog(TARGET_HOST_ID);
+    fireEvent.click(button("Move"));
+
+    expect(
+      await screen.findByText("This agent can’t move to This Mac."),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(noButton("Clone")).toBe(true);
+  });
 
   const HELD = [
     ["source-live", () => request.mockResolvedValue(refused("source-live"))],

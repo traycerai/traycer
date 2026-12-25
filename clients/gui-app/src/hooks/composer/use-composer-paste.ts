@@ -73,6 +73,8 @@ import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-i
 import {
   attachFileAttachment,
   refuseFileAttachment,
+  resumeFileAttachmentUpload,
+  settleKeptFileAttachment,
   showEditAttachRefusedToast,
   showFileTooLargeToast,
   showHostOutdatedForFilesToast,
@@ -82,10 +84,11 @@ import {
   showTooManyFilesToast,
   type FileAttachmentUploadClient,
   type LocalDraftFile,
-  type FileAttachmentUploadTarget,
+  type FileAttachDestination,
   type FileInsertion,
   type FileNodeSettle,
   type FileUploadGate,
+  type ResumeFileUpload,
   type PutFileBlob,
   type PutFileBlobVariables,
 } from "@/lib/composer/file-attachment-upload";
@@ -93,6 +96,8 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { usePutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
+import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   appliedClearCount,
   subscribeAppliedClear,
@@ -403,6 +408,8 @@ export interface UseComposerPasteResult {
    * host. A no-op on a surface that has no file route (`fileAttach: null`).
    */
   attachFiles: (files: ReadonlyArray<File>) => void;
+  /** For the editor's file chips (`FileUploadResumeContext`). */
+  resumeFileUpload: ResumeFileUpload | null;
   /**
    * Run a caller-provided async image job under the SAME pending accounting as
    * `attachImageFiles` (so it counts toward `isIngestingImages`/submit gating)
@@ -566,10 +573,8 @@ export interface ComposerFilePathIngestArgs {
  * bot box, an inline message edit, an artifact); its non-image pastes keep
  * resolving to paths only.
  */
-export interface ComposerFileAttachArgs {
+export interface ComposerFileAttachArgs extends FileAttachDestination {
   readonly saveLocal?: ComposerFileRoute["saveLocal"];
-  /** The composer's own host; `null` while it has none to upload to. */
-  readonly target: FileAttachmentUploadTarget | null;
   readonly put: PutFileBlob;
   /** Settles a node wherever it now lives: the live editor, else the draft. */
   readonly settle: FileNodeSettle;
@@ -1121,7 +1126,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
       for (const file of files) {
-        const refusal = refuseFileAttachment(file, route.target);
+        const refusal = refuseFileAttachment(file, route);
         if (refusal === "too-large") showFileTooLargeToast(file);
         else if (refusal !== null) hostRefusal = refusal;
         else admitted.push(file);
@@ -1129,8 +1134,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       // Once per pick: every file in it was refused for the same reason.
       if (hostRefusal === "no-host") showNoHostForFilesToast();
       if (hostRefusal === "host-outdated") showHostOutdatedForFilesToast();
-      const target = route.target;
-      if (admitted.length === 0 || target === null) return;
+      if (admitted.length === 0) return;
       const uploadAdmission = route.uploadAdmission?.();
       setPendingFileCount((count) => count + 1);
       void (async () => {
@@ -1144,7 +1148,7 @@ export function useComposerPasteEvents<Attrs>(args: {
             const placed = await attachFileAttachment({
               saveLocal: route.saveLocal,
               file,
-              target,
+              destination: route,
               put: route.put,
               insert,
               settle: route.settle,
@@ -1153,6 +1157,8 @@ export function useComposerPasteEvents<Attrs>(args: {
               uploadAdmission,
             });
             if (placed === "over-cap") overCap.push(file.name);
+            // The device kept a file that no draft names.
+            if (placed !== "inserted") scheduleLandingImageReconcile();
           } catch {
             if (
               !draftMirrorWriteIsCurrent(writeSignal) ||
@@ -1184,7 +1190,7 @@ export function useComposerPasteEvents<Attrs>(args: {
   const attachFiles = useCallback(
     (files: ReadonlyArray<File>) => {
       if (fileAttach === null) return;
-      if (hostStarting) {
+      if (hostStarting && fileAttach.awaitsUpload) {
         showHostStartingForFilesToast();
         return;
       }
@@ -1453,6 +1459,29 @@ export function useComposerPasteEvents<Attrs>(args: {
     [dispatchFileTransfer, endDrag],
   );
 
+  const hostReady = useReactiveHostReadiness(
+    fileAttach?.target?.client ?? null,
+  ).canExecute;
+  const resumeFileUpload = useMemo<ResumeFileUpload | null>(() => {
+    if (fileAttach === null || fileAttach.saveLocal !== undefined) return null;
+    const { target, awaitsUpload, put, settle, uploadAdmission } = fileAttach;
+    if (!awaitsUpload)
+      return (attrs) => {
+        void settleKeptFileAttachment(attrs, settle);
+      };
+    if (target === null || !hostReady) return null;
+    return (attrs) => {
+      void resumeFileAttachmentUpload({
+        attrs,
+        target,
+        put,
+        settle,
+        press: takeWritePress(),
+        uploadAdmission: uploadAdmission?.(),
+      });
+    };
+  }, [fileAttach, hostReady, takeWritePress]);
+
   const overlayVariant = drag.overlayVariant;
   return {
     onPaste,
@@ -1463,6 +1492,7 @@ export function useComposerPasteEvents<Attrs>(args: {
     attachImageFiles,
     attachHeldTransfer,
     attachFiles,
+    resumeFileUpload,
     runPendingImageJob: trackPendingImageJob,
     isDraggingFiles: drag.isDragging,
     dragOverlayVariant:
@@ -1801,12 +1831,10 @@ export interface ComposerPasteEditorHandle {
 
 /**
  * Whether a surface takes file attachments, and where they go. `null` is a
- * surface with no file route; a route whose `target` is `null` has one but no
- * host to upload to yet, and refuses a pick with a toast.
+ * surface with no file route.
  */
-export interface ComposerFileRoute {
+export interface ComposerFileRoute extends FileAttachDestination {
   readonly saveLocal?: ((file: LocalDraftFile) => Promise<void>) | undefined;
-  readonly target: FileAttachmentUploadTarget | null;
   readonly put: PutFileBlob;
   /**
    * Settles a file node in this surface's PERSISTED draft. Reached when the
@@ -1818,10 +1846,17 @@ export interface ComposerFileRoute {
   readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
 }
 
-/** A surface's file route to `hostId`, stable while the host and client are. */
+/**
+ * A surface's file route to `hostId`, stable while the host and client are. A
+ * team's computer gets no file of a draft, and neither does one whose owner is
+ * not known: its message brings them at Send.
+ */
 export function useComposerFileRoute(input: {
+  /** The computer that holds this surface's draft. */
   readonly hostId: string | null;
   readonly client: FileAttachmentUploadClient | null;
+  /** Whether the message is to run elsewhere, as on a sandbox that was picked. */
+  readonly runsElsewhere: boolean;
   readonly putFileBlob: UseMutationResult<
     DraftsPutBlobResponseV12,
     HostRpcError,
@@ -1831,17 +1866,31 @@ export function useComposerFileRoute(input: {
   readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
   readonly gate?: FileUploadGate | undefined;
 }): ComposerFileRoute {
-  const { hostId, client, settleDraft, uploadAdmission, gate } = input;
+  const { hostId, client, runsElsewhere, settleDraft, uploadAdmission, gate } =
+    input;
   const put = usePutFileBlob(input.putFileBlob);
+  const personal = useHostOwner(hostId)?.kind === "user";
   return useMemo(
     () => ({
       target:
-        hostId === null || client === null ? null : { hostId, client, gate },
+        !personal || hostId === null || client === null
+          ? null
+          : { hostId, client, gate },
+      awaitsUpload: personal && !runsElsewhere,
       put,
       settleDraft,
       uploadAdmission,
     }),
-    [client, gate, hostId, put, settleDraft, uploadAdmission],
+    [
+      client,
+      gate,
+      hostId,
+      personal,
+      put,
+      runsElsewhere,
+      settleDraft,
+      uploadAdmission,
+    ],
   );
 }
 
@@ -1897,6 +1946,7 @@ export function useComposerFileAttachArgs(
     [editorRef, settleDraft],
   );
   const target = fileRoute?.target ?? null;
+  const awaitsUpload = fileRoute?.awaitsUpload === true;
   const put = fileRoute?.put ?? null;
   const uploadAdmission = fileRoute?.uploadAdmission;
   const saveLocal = fileRoute?.saveLocal;
@@ -1904,8 +1954,24 @@ export function useComposerFileAttachArgs(
     () =>
       put === null
         ? null
-        : { target, put, settle, beginInsertion, uploadAdmission, saveLocal },
-    [beginInsertion, put, settle, target, uploadAdmission, saveLocal],
+        : {
+            target,
+            awaitsUpload,
+            put,
+            settle,
+            beginInsertion,
+            uploadAdmission,
+            saveLocal,
+          },
+    [
+      awaitsUpload,
+      beginInsertion,
+      put,
+      settle,
+      target,
+      uploadAdmission,
+      saveLocal,
+    ],
   );
 }
 

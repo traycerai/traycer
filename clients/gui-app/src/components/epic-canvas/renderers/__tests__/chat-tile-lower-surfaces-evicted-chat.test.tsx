@@ -53,7 +53,7 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -150,6 +150,7 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
           onClick={() =>
             props.onSubmitMessage({
               content: MESSAGE_CONTENT,
+              files: NO_FILES,
               contentText: "continue the review",
               attachments: [],
               settings: PICKED_SETTINGS,
@@ -288,6 +289,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 const RESTING_CHAT: RestingChatSandbox = {
@@ -437,6 +439,7 @@ function props(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: "chat-1",
       isActive: true,
@@ -725,7 +728,7 @@ function ResolvedChatLowerSurface(props: {
           <ChatLowerInteractionSurfaces {...props.lower} />
         </ChatStateLineContext.Provider>
       </ChatSandboxFooterBlocksComposerContext.Provider>
-      <ChatSandboxFooter line={view.line} />
+      <ChatSandboxFooter line={view.line} typingStarts />
     </>
   );
 }
@@ -767,7 +770,6 @@ describe("the composer of an evicted chat the pool serves", () => {
         expect(
           screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
         ).toBeNull();
-        expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       }
       expect(
         screen.getByRole("button", { name: "Start a sandbox" }),
@@ -901,7 +903,6 @@ describe("the composer of an evicted chat the pool serves", () => {
       expect(
         screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
       ).toBeNull();
-      expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       expect(screen.queryByTestId("composer-stub")).toBeNull();
       if (state.kind === "failed") {
         expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
@@ -1337,7 +1338,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     await waitFor(() =>
       expect(
         useSurfaceHostSelectionStore.getState().selections[
-          newConversationSurfaceKey(source.epicId)
+          newBotSurfaceKey(source.epicId)
         ],
       ).toBe(PERSONAL_SANDBOX_HOST_ID),
     );

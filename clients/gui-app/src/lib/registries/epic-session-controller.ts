@@ -6,6 +6,7 @@ import {
 } from "./return-pause-lifecycle";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
+import { usePendingThreadChangeStore } from "@/stores/comments/pending-thread-change-store";
 import { clearCommentIds } from "@/lib/comments/board-file-order";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 /**
@@ -142,7 +143,7 @@ import type {
   OpenEpicStoreHandle,
   PendingChatCreationsRead,
 } from "@/stores/epics/open-epic/store";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -221,6 +222,7 @@ import {
   subscribeEpicParking,
 } from "@/lib/epics/epic-parking";
 import { servesOnlyTheRoom } from "@/stores/epics/open-epic/runtime/judge-successor-body";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import {
   createSessionRebuildBackoff,
@@ -1743,6 +1745,7 @@ function createEpicSessionController(): EpicSessionController {
     useCommentThreadsStore.setState({ draftByEpicId: {} });
     useAnchoredDraftStore.getState().clearDrafts();
     usePendingCommentStore.getState().clear();
+    usePendingThreadChangeStore.getState().clear();
     clearCommentIds();
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);
@@ -3084,7 +3087,7 @@ function createEpicSessionController(): EpicSessionController {
       migration.status !== "idle" &&
       poolTaskStatus === null &&
       !isEpicSessionHandleDead(candidate) &&
-      outgoing?.handle.store.getState().snapshotLoaded !== true
+      (outgoing === null || !showsTask(outgoing.handle.store.getState()))
     );
   }
 

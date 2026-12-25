@@ -28,6 +28,7 @@ import {
   useChatMoveDestinations,
   type ChatMoveDestinations,
 } from "@/hooks/chats/use-chat-move-destinations";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -52,21 +53,25 @@ interface ChangeHostStep {
   readonly title: string;
   readonly description: string;
   readonly showsList: boolean;
+  /** Stands under the list. */
+  readonly note: string | null;
   readonly offersClone: boolean;
   readonly offersRetry: boolean;
 }
 
 /**
  * Moves a chat to another host of its environment, whether the host it is on
- * runs, is away or is gone.
+ * runs, is away or is gone. Where none can take it, a clone is offered instead,
+ * but in the assistant task, which holds one bot.
  */
 export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const { chat, onClose } = props;
   useRegisteredHostsPollLiveness();
   const noun = chatNoun(useChatTitleKind(chat.chatId));
+  const clones = !useIsAssistantTask(chat.epicId);
   const destinations = useChatMoveDestinations({
     sourceHostId: chat.sourceHostId,
-    ownerUserId: useChatOfferOwner(chat),
+    owner: useChatOfferOwner(chat),
   });
   const [pickedHostId, setPickedHostId] = useState(props.pickedHostId);
   const target =
@@ -79,7 +84,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     name: props.name,
     target,
     refusalMessage: (reason) =>
-      refusalMessage(reason, { noun, target, destinations }),
+      refusalMessage(reason, { noun, target, destinations, clones }),
     onClose,
   });
   const confirming =
@@ -89,7 +94,14 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const busy = waking || moving;
   const step = confirming
     ? confirmStep(target, pickable || busy, noun)
-    : chooseStep({ destinations, refusal, target, pickedHostId, noun });
+    : chooseStep({
+        destinations,
+        refusal,
+        target,
+        pickedHostId,
+        noun,
+        clones,
+      });
 
   const pick = (hostId: string): void => {
     const host = destinations.offered.find((row) => row.hostId === hostId);
@@ -113,6 +125,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
         {step.showsList ? (
           <DestinationList
             hosts={destinations.offered}
+            note={step.note}
             onChoose={pick}
             onDismiss={onClose}
           />
@@ -178,6 +191,7 @@ function confirmStep(
     title: `Move to ${target.name}?`,
     description,
     showsList: false,
+    note: null,
     offersClone: false,
     offersRetry: false,
   };
@@ -189,12 +203,14 @@ function chooseStep(input: {
   readonly target: HostScopeOption | null;
   readonly pickedHostId: string | null;
   readonly noun: string;
+  readonly clones: boolean;
 }): ChangeHostStep {
-  const { destinations, refusal, pickedHostId, noun } = input;
+  const { destinations, refusal, pickedHostId, noun, clones } = input;
   const step: ChangeHostStep = {
     title: "Change host",
     description: `Choose a computer to continue this ${noun}.`,
     showsList: false,
+    note: null,
     offersClone: false,
     offersRetry: false,
   };
@@ -202,7 +218,8 @@ function chooseStep(input: {
     return {
       ...step,
       description: refusalMessage(refusal, input),
-      offersClone: refusal === "not-taken" || destinations.teamOwned,
+      offersClone:
+        clones && (refusal === "not-taken" || destinations.teamOwned),
     };
   }
   if (destinations.sourceCannotGive) {
@@ -228,12 +245,26 @@ function chooseStep(input: {
     showsList: !empty,
     offersRetry: destinations.failed,
   };
-  if (!empty && pickedHostId === null) return listed;
+  if (!empty && pickedHostId === null) {
+    return {
+      ...listed,
+      note: destinations.ownComputerLeftOut
+        ? receiversLine(destinations, noun)
+        : null,
+    };
+  }
   return {
     ...listed,
-    description: `Only a computer in ${destinations.teamOwned ? "the team" : "Personal"} can receive this ${noun}.`,
-    offersClone: empty,
+    description: receiversLine(destinations, noun),
+    offersClone: clones && empty,
   };
+}
+
+function receiversLine(
+  destinations: ChatMoveDestinations,
+  noun: string,
+): string {
+  return `Only a computer in ${destinations.teamOwned ? "the team" : "Personal"} can receive this ${noun}.`;
 }
 
 function sourceName(destinations: ChatMoveDestinations): string {
@@ -246,14 +277,16 @@ function refusalMessage(
     readonly destinations: ChatMoveDestinations;
     readonly target: HostScopeOption | null;
     readonly noun: string;
+    readonly clones: boolean;
   },
 ): string {
   const { destinations, target, noun } = input;
+  const instead = input.clones ? " You can clone it instead." : "";
   if (refusal === "not-taken") {
-    return `This ${noun} can’t move to ${target?.name ?? "that computer"}. You can clone it instead.`;
+    return `This ${noun} can’t move to ${target?.name ?? "that computer"}.${instead}`;
   }
   if (destinations.teamOwned) {
-    return `This ${noun} can’t move to another computer. You can clone it instead.`;
+    return `This ${noun} can’t move to another computer.${instead}`;
   }
   const name = sourceName(destinations);
   const asleep =
@@ -263,6 +296,7 @@ function refusalMessage(
 
 function DestinationList(props: {
   readonly hosts: readonly HostScopeOption[];
+  readonly note: string | null;
   readonly onChoose: (hostId: string) => void;
   readonly onDismiss: () => void;
 }): ReactNode {
@@ -276,23 +310,28 @@ function DestinationList(props: {
     }),
   );
   return (
-    <HostChoiceList
-      choices={choices}
-      selectedId={null}
-      recentIds={[]}
-      heading=""
-      alwaysShowSearch={false}
-      onChoose={props.onChoose}
-      onDismiss={props.onDismiss}
-      renderRow={(choice: HostChoice) => {
-        const host = props.hosts.find((row) => row.hostId === choice.hostId);
-        return host === undefined ? null : (
-          <HostOptionRow host={host} choiceName={choice.name} />
-        );
-      }}
-      footer={null}
-      refreshControl={null}
-    />
+    <>
+      <HostChoiceList
+        choices={choices}
+        selectedId={null}
+        recentIds={[]}
+        heading=""
+        alwaysShowSearch={false}
+        onChoose={props.onChoose}
+        onDismiss={props.onDismiss}
+        renderRow={(choice: HostChoice) => {
+          const host = props.hosts.find((row) => row.hostId === choice.hostId);
+          return host === undefined ? null : (
+            <HostOptionRow host={host} choiceName={choice.name} />
+          );
+        }}
+        footer={null}
+        refreshControl={null}
+      />
+      {props.note === null ? null : (
+        <p className="text-ui-sm text-muted-foreground">{props.note}</p>
+      )}
+    </>
   );
 }
 

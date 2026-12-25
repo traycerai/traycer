@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+  type Mock,
+} from "vitest";
 import {
   queryMountedChatBlock,
   queryMountedChatFindUnit,
@@ -251,6 +260,27 @@ describe("ChatFindHighlighter", () => {
     highlighter.dispose();
   });
 
+  it("paints a phrase that runs over bold as one range", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<p>save <strong>the</strong> file</p>";
+    document.body.append(root);
+    const highlighter = new ChatFindHighlighter();
+
+    highlighter.paint({
+      root,
+      query: "save the file",
+      matchCase: false,
+      activeMatchIndex: 0,
+      scrollActiveIntoView: false,
+    });
+
+    const texts = root.querySelector("p")?.childNodes;
+    expect(activeRanges()).toHaveLength(1);
+    expect(activeRanges()[0].startContainer).toBe(texts?.item(0));
+    expect(activeRanges()[0].endContainer).toBe(texts?.item(2));
+    highlighter.dispose();
+  });
+
   it("marks a source hit's block active and paints drawn labels as non-active ranges", () => {
     const { root, block, foSpan } = buildIntroAndMermaidWithVisibleSave();
     const highlighter = new ChatFindHighlighter();
@@ -298,6 +328,115 @@ describe("ChatFindHighlighter", () => {
     });
     expect(scroll.mock.contexts[0]).toBe(block);
     highlighter.dispose();
+  });
+
+  it.each([
+    { scrollActiveIntoView: true, opens: true },
+    { scrollActiveIntoView: false, opens: false },
+  ])(
+    "opens the closed folds around a match only where it scrolls: $scrollActiveIntoView",
+    ({ scrollActiveIntoView, opens }) => {
+      vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(
+        () => undefined,
+      );
+      const root = document.createElement("div");
+      root.innerHTML =
+        "<details><summary>outer</summary><details><summary>inner</summary><p>needle</p></details></details>";
+      document.body.append(root);
+      const highlighter = new ChatFindHighlighter();
+
+      highlighter.paint({
+        root,
+        query: "needle",
+        matchCase: false,
+        activeMatchIndex: 0,
+        scrollActiveIntoView,
+      });
+
+      expect(
+        Array.from(root.querySelectorAll("details"), (fold) => fold.open),
+      ).toEqual([opens, opens]);
+      highlighter.dispose();
+    },
+  );
+
+  it("scrolls to a match in the heading of a closed section and leaves it closed, opening the one around it", () => {
+    const scroll = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    const root = document.createElement("div");
+    root.innerHTML =
+      "<details><summary>outer</summary><details><summary>needle</summary><p>body</p></details></details>";
+    document.body.append(root);
+    const highlighter = new ChatFindHighlighter();
+
+    highlighter.paint({
+      root,
+      query: "needle",
+      matchCase: false,
+      activeMatchIndex: 0,
+      scrollActiveIntoView: true,
+    });
+
+    expect(
+      Array.from(root.querySelectorAll("details"), (fold) => fold.open),
+    ).toEqual([true, false]);
+    expect(scroll.mock.contexts[0]).toBe(root.querySelectorAll("summary")[1]);
+    highlighter.dispose();
+  });
+
+  it("shows a cut line whole where a match only ends in it", () => {
+    const root = document.createElement("div");
+    const start = document.createElement("span");
+    start.textContent = "nee";
+    const line = document.createElement("span");
+    line.style.textOverflow = "ellipsis";
+    line.textContent = "dle";
+    root.append(start, line);
+    document.body.append(root);
+    const highlighter = new ChatFindHighlighter();
+
+    highlighter.paint({
+      root,
+      query: "needle",
+      matchCase: false,
+      activeMatchIndex: 0,
+      scrollActiveIntoView: false,
+    });
+
+    expect(line.hasAttribute("data-find-whole-line")).toBe(true);
+    highlighter.dispose();
+  });
+
+  it("shows a line cut by an ellipsis whole only while the active match is in it", () => {
+    const root = document.createElement("div");
+    const line = document.createElement("div");
+    line.style.textOverflow = "ellipsis";
+    const words = document.createElement("span");
+    words.textContent = "needle in the cut line";
+    line.append(words);
+    const other = document.createElement("p");
+    other.textContent = "needle elsewhere";
+    root.append(line, other);
+    document.body.append(root);
+    const highlighter = new ChatFindHighlighter();
+    const paint = (activeMatchIndex: number): void => {
+      highlighter.paint({
+        root,
+        query: "needle",
+        matchCase: false,
+        activeMatchIndex,
+        scrollActiveIntoView: false,
+      });
+    };
+
+    paint(0);
+    expect(line.hasAttribute("data-find-whole-line")).toBe(true);
+    paint(1);
+    expect(line.hasAttribute("data-find-whole-line")).toBe(false);
+    paint(0);
+    highlighter.clear();
+    expect(line.hasAttribute("data-find-whole-line")).toBe(false);
   });
 
   it("marks only the active of two match blocks as active, the other as match", () => {
@@ -573,4 +712,87 @@ describe("ChatFindHighlighter", () => {
     ).toBe(true);
     noAnimate.dispose();
   });
+
+  /** jsdom has no layout: an element that scrolls, standing at these edges. */
+  function scrollerAt(
+    top: number,
+    bottom: number,
+  ): { readonly element: HTMLDivElement; readonly scrollBy: Mock } {
+    const element = document.createElement("div");
+    element.style.overflowY = "auto";
+    Object.defineProperty(element, "scrollHeight", { value: bottom * 2 });
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, top, 800, bottom - top),
+    );
+    const scrollBy = vi.fn();
+    Object.defineProperty(element, "scrollBy", { value: scrollBy });
+    return { element, scrollBy };
+  }
+
+  // The card stands 500 to 600, under where the message box floats.
+  it.each([
+    {
+      where: "inside",
+      chat: "scrolls",
+      overflowY: "auto",
+      matchTop: 520,
+      cardScroll: [],
+      transcriptCalls: [[{ top: 250 }]],
+    },
+    {
+      where: "below",
+      chat: "scrolls",
+      overflowY: "auto",
+      matchTop: 640,
+      cardScroll: [[{ top: 100 }]],
+      transcriptCalls: [[{ top: 370 }]],
+    },
+    {
+      where: "below",
+      chat: "fits its pane",
+      overflowY: "visible",
+      matchTop: 640,
+      cardScroll: [[{ top: 100 }]],
+      transcriptCalls: [],
+    },
+  ])(
+    "keeps the floating things' room to the transcript, with a match $where a card in a chat that $chat",
+    ({ overflowY, matchTop, cardScroll, transcriptCalls }) => {
+      const transcript = scrollerAt(0, 600);
+      transcript.element.style.overflowY = overflowY;
+      transcript.element.style.scrollPaddingBottom = "80px";
+      const card = scrollerAt(500, 600);
+      const paragraph = document.createElement("p");
+      paragraph.textContent = "needle";
+      card.element.append(paragraph);
+      const message = document.createElement("div");
+      message.dataset.messageId = "message-1";
+      message.append(card.element);
+      transcript.element.append(message);
+      document.body.append(transcript.element);
+      vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(
+        () => undefined,
+      );
+      Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+        configurable: true,
+        value: () => new DOMRect(0, matchTop, 40, 20),
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+      });
+      const highlighter = new ChatFindHighlighter();
+
+      highlighter.paint({
+        root: transcript.element,
+        query: "needle",
+        matchCase: false,
+        activeMatchIndex: 0,
+        scrollActiveIntoView: true,
+      });
+
+      expect(card.scrollBy.mock.calls).toEqual(cardScroll);
+      expect(transcript.scrollBy.mock.calls).toEqual(transcriptCalls);
+      highlighter.dispose();
+    },
+  );
 });

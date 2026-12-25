@@ -524,6 +524,13 @@ describe("a list read that never answers", () => {
   });
 });
 
+/** Details, once it knows the environment: that draws its controls anew. */
+async function openNamedRowDetails(row: HTMLElement): Promise<HTMLElement> {
+  await openRowDetails(row);
+  await screen.findByRole("tab", { name: "Export diagnostics" });
+  return screen.getByTestId("secret-details-controls");
+}
+
 describe("a row's Verify", () => {
   it("probes the secret by id and names the setting when the port is wrong", async () => {
     const host = buildSecretsHost({
@@ -532,7 +539,7 @@ describe("a row's Verify", () => {
     });
     renderPage(host);
 
-    const controls = await openRowDetails(
+    const controls = await openNamedRowDetails(
       await screen.findByTestId("secret-row"),
     );
     fireEvent.click(within(controls).getByTestId("secret-row-verify"));
@@ -552,7 +559,7 @@ describe("a row's Verify", () => {
     });
     renderPage(host);
 
-    const controls = await openRowDetails(
+    const controls = await openNamedRowDetails(
       await screen.findByTestId("secret-row"),
     );
     fireEvent.click(within(controls).getByTestId("secret-row-verify"));

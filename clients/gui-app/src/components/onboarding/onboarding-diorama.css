@@ -51,7 +51,7 @@
   width: 100%;
   min-width: 0;
   min-height: 0;
-  /* Top room for the chapter-1 label, which sits above the window: the card
+  /* Top room for the "Panels" label, which sits above the window: the card
      (two lines) plus its connector needs ~6rem, and the panel clips anything
      shorter on a 949px-tall window. */
   padding: clamp(6rem, 11vh, 6.5rem) var(--diorama-gutter) 0;
@@ -261,6 +261,23 @@
     right: auto;
     left: 1.375rem;
   }
+  /* "Tasks" rings the tab list, which is the column this card would land on:
+     it clears the list's 17% instead. The frame is as wide as the scene here,
+     so the scene's own unit measures it. */
+  .diorama-scene[data-chapter="tabs"]
+    .diorama-callout[data-place="left"]
+    .diorama-label {
+    left: calc(17cqw + 0.75rem);
+  }
+  /* "Panels" pins the middle of the task sidebar, near the scene's right edge:
+     its card opens leftward and clears the half of the sidebar's 22% that lies
+     on that side of the pin. */
+  .diorama-scene[data-chapter="panels"]
+    .diorama-callout[data-place="top"]
+    .diorama-label {
+    left: auto;
+    right: calc(11cqw + 0.75rem);
+  }
   .diorama-callout[data-place="right"] .diorama-label {
     left: auto;
     right: 1.375rem;
@@ -397,7 +414,7 @@
 /* The split is the scene's STATE, carried by `data-stage` off the beat model,
    not a keyframe that happens to fire late in chapter 2. A delayed keyframe
    cannot hold a state that has to survive the chapters after it: every replay
-   and every chapter switch rewinds it, and chapters 3 and 4 then need their own
+   and every chapter switch rewinds it, and the chapters after it then need their own
    copy of the answer - two sources of truth, which is how this drifted. */
 .diorama-tiled {
   opacity: 0;
@@ -413,7 +430,7 @@
   visibility: hidden;
 }
 /* The drop settles the tile once, in the chapter where the drop happens. */
-.diorama-scene[data-chapter="2"][data-stage="tiled"] .diorama-tiled-drop {
+.diorama-scene[data-chapter="open"][data-stage="tiled"] .diorama-tiled-drop {
   animation: diorama-settle 420ms var(--diorama-ease) both;
 }
 
@@ -478,17 +495,19 @@
 }
 
 .diorama-drag {
-  left: 8cqw;
-  top: 68cqh;
+  left: 83.5cqw;
+  top: 60cqh;
 }
+/* Rests on the rail's Browsers icon; the row it clicks next is a translate
+   away (`diorama-cursor-open`). */
 .diorama-cursor--open {
-  left: 16cqw;
-  top: 41cqh;
+  left: 89cqw;
+  top: 10.6cqh;
 }
 
 /* ---------------------------------------------------- chapter 1 — tabs */
 
-.diorama-scene[data-chapter="1"] .diorama-active-tab {
+.diorama-scene[data-chapter="tabs"] .diorama-active-tab {
   animation: diorama-tab-pulse 420ms var(--diorama-ease) 260ms both;
 }
 @keyframes diorama-tab-pulse {
@@ -503,31 +522,32 @@
 
 /* ------------------------------------- chapter 2 — open (drag, then click) */
 
-.diorama-scene[data-chapter="2"] .diorama-drag {
+.diorama-scene[data-chapter="open"] .diorama-drag {
   animation: diorama-drag-travel 2400ms var(--diorama-ease-in-out) 300ms both;
 }
-.diorama-scene[data-chapter="2"] .diorama-drag-card {
+.diorama-scene[data-chapter="open"] .diorama-drag-card {
   animation: diorama-fade-in 120ms var(--diorama-ease) 1200ms both;
 }
-.diorama-scene[data-chapter="2"] .diorama-source-row {
+.diorama-scene[data-chapter="open"] .diorama-source-row {
   animation: diorama-press 240ms var(--diorama-ease) 1200ms both;
 }
-.diorama-scene[data-chapter="2"] .diorama-drop-target {
+.diorama-scene[data-chapter="open"] .diorama-drop-target {
   animation: diorama-target 1100ms linear 1400ms both;
 }
 
 /* The tile has settled; now the same cursor goes back for the browser. The
-   spotlight moves to the sidebar 600ms before the cursor arrives (the chapter's
-   third beat), so the eye is already where the click is going to land; the
-   fourth beat, at 3900ms, is the click itself. */
-.diorama-scene[data-chapter="2"] .diorama-cursor--open {
-  animation: diorama-cursor-in 1500ms var(--diorama-ease-in-out) 3200ms both;
+   spotlight moves to the rail as the cursor sets off (the chapter's third
+   beat), so the eye is already where the click is going to land. The fourth
+   beat, at 3800ms, is the click on the rail's Browsers icon; the fifth, at
+   4700ms, is the click on the row. */
+.diorama-scene[data-chapter="open"] .diorama-cursor--open {
+  animation: diorama-cursor-open 2600ms var(--diorama-ease-in-out) 3200ms both;
 }
 
 @keyframes diorama-drag-travel {
   0% {
     opacity: 0;
-    transform: translate(-5cqw, 7cqh);
+    transform: translate(5cqw, 7cqh);
   }
   10% {
     opacity: 1;
@@ -536,17 +556,17 @@
   37% {
     transform: translate(0, 0);
   }
-  /* a 2cqw overshoot on a 64cqw travel — bounce well under .15 */
+  /* a 2cqw overshoot on a 25cqw travel — bounce well under .15 */
   78% {
-    transform: translate(66cqw, -23cqh);
+    transform: translate(-27cqw, -16cqh);
   }
   88% {
     opacity: 1;
-    transform: translate(64cqw, -21cqh);
+    transform: translate(-25cqw, -14cqh);
   }
   100% {
     opacity: 0;
-    transform: translate(64cqw, -21cqh);
+    transform: translate(-25cqw, -14cqh);
   }
 }
 @keyframes diorama-press {
@@ -600,7 +620,7 @@
 /* One 100% step is one icon, because the slot is a fifth of the rail. The
    stops are the chapter's beats: 0, 800, 1600, 2400, 3200, then back to the
    first at 4400 so the sidebar hands "Browse" the panel it started from. */
-.diorama-scene[data-chapter="3"] .diorama-rail-cursor {
+.diorama-scene[data-chapter="panels"] .diorama-rail-cursor {
   animation: diorama-rail-walk 5000ms var(--diorama-ease-in-out) both;
 }
 @keyframes diorama-rail-walk {
@@ -649,28 +669,37 @@
   }
 }
 
-@keyframes diorama-cursor-in {
+@keyframes diorama-cursor-open {
   0% {
     opacity: 0;
-    transform: translate(5cqw, 6cqh);
+    transform: translate(-4cqw, 6cqh);
   }
-  12%,
-  40% {
+  10% {
     opacity: 1;
   }
-  40% {
+  19% {
     transform: translate(0, 0);
   }
-  46% {
+  23% {
     transform: translate(0, 0) scale(0.86);
   }
-  54% {
-    opacity: 1;
+  29%,
+  33% {
     transform: translate(0, 0) scale(1);
+  }
+  52% {
+    transform: translate(1cqw, 14.6cqh);
+  }
+  58% {
+    transform: translate(1cqw, 14.6cqh) scale(0.86);
+  }
+  64% {
+    opacity: 1;
+    transform: translate(1cqw, 14.6cqh) scale(1);
   }
   100% {
     opacity: 0;
-    transform: translate(0, 0);
+    transform: translate(1cqw, 14.6cqh);
   }
 }
 @keyframes diorama-row-select {
@@ -703,16 +732,16 @@
   top: auto;
   bottom: 7cqh;
 }
-.diorama-scene[data-chapter="4"] .diorama-browser-cursor--claude {
+.diorama-scene[data-chapter="browse"] .diorama-browser-cursor--claude {
   animation: diorama-browser-cursor 3200ms var(--diorama-ease) 200ms both;
 }
-.diorama-scene[data-chapter="4"] .diorama-browser-cursor--codex {
+.diorama-scene[data-chapter="browse"] .diorama-browser-cursor--codex {
   animation: diorama-browser-cursor 3200ms var(--diorama-ease) 500ms both;
 }
-.diorama-scene[data-chapter="4"] .diorama-browser-work {
+.diorama-scene[data-chapter="browse"] .diorama-browser-work {
   animation: diorama-row-select 180ms var(--diorama-ease) 1700ms both;
 }
-.diorama-scene[data-chapter="4"] .diorama-browser-project {
+.diorama-scene[data-chapter="browse"] .diorama-browser-project {
   animation: diorama-press 240ms var(--diorama-ease) 2100ms both;
 }
 @keyframes diorama-browser-cursor {
@@ -965,12 +994,12 @@
   .diorama-browser-cursor {
     display: none;
   }
-  .diorama-scene[data-chapter="1"] .diorama-active-tab,
-  .diorama-scene[data-chapter="2"] .diorama-source-row,
-  .diorama-scene[data-chapter="4"] .diorama-browser-project {
+  .diorama-scene[data-chapter="tabs"] .diorama-active-tab,
+  .diorama-scene[data-chapter="open"] .diorama-source-row,
+  .diorama-scene[data-chapter="browse"] .diorama-browser-project {
     animation: none;
   }
-  .diorama-scene[data-chapter="2"][data-stage="tiled"] .diorama-tiled-drop {
+  .diorama-scene[data-chapter="open"][data-stage="tiled"] .diorama-tiled-drop {
     animation-name: diorama-fade-in;
   }
   .diorama-face {

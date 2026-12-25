@@ -226,6 +226,7 @@ describe("ArtifactImageNodeView", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );

@@ -16,7 +16,11 @@ import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ConnectorReturnResult } from "@traycer/protocol/environment/connector-returns";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import { ConnectorCatalogueRow } from "@/components/settings/environment/connector-catalogue-row";
+import {
+  ConnectorAttempt,
+  ConnectorAttemptFailed,
+} from "@/components/settings/environment/connector-attempt";
+import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { useUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import {
@@ -100,6 +104,28 @@ function seededRecord(): ConnectorAttemptRecord {
     expiresAtMs: seededDeadline,
     copies: 0,
   };
+}
+
+/** Slack's row in the Connectors list while an attempt of it is there. */
+function SlackRow() {
+  const view = useConnectorReturn(ENVIRONMENT_ID, "slack", null);
+  if (view === null) return null;
+  return view.state.kind === "failed" ? (
+    <ConnectorAttemptFailed view={view} title="Slack" catalogueId="slack" />
+  ) : (
+    <ConnectorAttempt view={view} title="Slack" catalogueId="slack" />
+  );
+}
+
+/** GitHub's row in the Connectors list while an attempt of it is there. */
+function GithubRow() {
+  const view = useConnectorReturn(ENVIRONMENT_ID, "github", null);
+  if (view === null) return null;
+  return view.state.kind === "failed" ? (
+    <ConnectorAttemptFailed view={view} title="GitHub" catalogueId="github" />
+  ) : (
+    <ConnectorAttempt view={view} title="GitHub" catalogueId="github" />
+  );
 }
 
 class ScopedReturnStore implements ConnectorReturnStore {
@@ -364,17 +390,14 @@ function newClient(): QueryClient {
 }
 
 describe("UnifiedConnectorConnectMount return subscription", () => {
-  it("redeems the cold delivery for a stored GitHub person link once and publishes its owner", async () => {
+  it("redeems the cold delivery for a stored GitHub attempt once and publishes its owner", async () => {
     if (signals === null) throw new Error("route signals were not created");
     const events = eventTrace;
     const store = new ScopedReturnStore(events);
     store.seed(verifiedScope(), {
       ...seededRecord(),
       provider: "github",
-      selection: githubSelection(
-        githubRow([githubAccount(1, {})], false),
-        "person",
-      ),
+      selection: githubSelection(githubRow([githubAccount(1, {})], false)),
     });
     const runner = connectorRunner(store, events);
     runner.bufferColdDelivery({ attemptId: ATTEMPT_ID, receipt: RECEIPT });
@@ -601,17 +624,7 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
           <OwnEnvironmentAuthProvider binding={authRuntime.binding}>
             <>
               <UnifiedConnectorConnectMount />
-              <ConnectorCatalogueRow
-                environmentId={ENVIRONMENT_ID}
-                name="Slack"
-                catalogueId="slack"
-                serverId={null}
-                canEdit
-                connected={false}
-                service={undefined}
-                usage="loading"
-                actions={<button type="button">Connect</button>}
-              />
+              <SlackRow />
             </>
           </OwnEnvironmentAuthProvider>
         </RunnerHostContext.Provider>
@@ -620,7 +633,6 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
 
     await signals.status.promise;
     expect(await screen.findByText("Waiting for Slack")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     await waitFor(() =>
       expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
     );
@@ -641,12 +653,10 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     expect(screen.getByText("Waiting for Slack")).toBeTruthy();
 
     act(() => runner.resume({ backgroundedForMs: 1_500, screenLocked: false }));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "The connection wasn’t approved. Start again and approve access in the service.",
-    );
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(await screen.findByText("You cancelled in Slack")).toBeTruthy();
     expect(screen.queryByText("Waiting for Slack")).toBeNull();
-    await waitFor(() => expect(runner.publishedOwners.at(-1)).toEqual([]));
+    // The return page's Try again still has to reach the window that started it.
+    expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]);
     expect(requestsTo("/status")).toHaveLength(2);
 
     mounted.unmount();
@@ -791,6 +801,120 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     expect(notice).toHaveBeenCalledTimes(1);
     expect(requestsTo("/redeem")).toHaveLength(1);
 
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("starts nothing and says nothing for a Try again of an attempt this window doesn't know", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    const notice = vi.spyOn(toast, "info").mockImplementation(() => "toast-id");
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() => expect(runner.publishedOwners).toEqual([[]]));
+    const sent = transport?.requests.length;
+
+    act(() => runner.deliver({ attemptId: UNKNOWN_ATTEMPT_ID, receipt: null }));
+    // The window looks through its saved attempts again before giving up.
+    await waitFor(() =>
+      expect(events.filter((event) => event === "restore:end")).toHaveLength(2),
+    );
+    // A later delivery's notice comes after anything the first one would show.
+    act(() =>
+      runner.deliver({ attemptId: UNKNOWN_ATTEMPT_ID, receipt: RECEIPT }),
+    );
+    await waitFor(() => expect(notice).toHaveBeenCalled());
+
+    // Only the receipt's delivery got the notice.
+    expect(notice).toHaveBeenCalledExactlyOnceWith(UNMATCHED_NOTICE);
+    expect(transport?.requests).toHaveLength(sent ?? -1);
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("starts nothing for a Try again once somebody has signed in anew", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), seededRecord());
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    const notice = vi.spyOn(toast, "info").mockImplementation(() => "toast-id");
+    statusResult = {
+      kind: "refused",
+      code: "connector_access_denied",
+      reason: null,
+    };
+    const mounted = renderMount(runner, client, false);
+    await waitFor(() =>
+      expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
+    );
+
+    await act(async () => {
+      if (authRuntime === null) throw new Error("missing auth runtime");
+      await signInOwnEnvironmentAs(
+        authRuntime,
+        USER_ID,
+        familyToken("other-session-family"),
+      );
+    });
+    await waitFor(() => expect(runner.publishedOwners.at(-1)).toEqual([]));
+    const sent = transport?.requests.length;
+
+    act(() => runner.deliver({ attemptId: ATTEMPT_ID, receipt: null }));
+    await waitFor(() =>
+      expect(events.filter((event) => event === "restore:end")).toHaveLength(3),
+    );
+    // A delivery with a receipt is handled after it, and says it is unmatched.
+    act(() =>
+      runner.deliver({ attemptId: UNKNOWN_ATTEMPT_ID, receipt: RECEIPT }),
+    );
+    await waitFor(() => expect(notice).toHaveBeenCalled());
+    expect(notice).toHaveBeenCalledExactlyOnceWith(UNMATCHED_NOTICE);
+    expect(transport?.requests).toHaveLength(sent ?? -1);
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("reads an open GitHub attempt when the window gets the focus, and its row follows", async () => {
+    const events = eventTrace;
+    const store = new ScopedReturnStore(events);
+    store.seed(verifiedScope(), {
+      ...seededRecord(),
+      provider: "github",
+      selection: githubSelection(githubRow([githubAccount(1, {})], false)),
+    });
+    const runner = connectorRunner(store, events);
+    const client = newClient();
+    if (authRuntime === null)
+      throw new Error("verified auth fixture is unavailable");
+    const mounted = render(
+      <QueryClientProvider client={client}>
+        <RunnerHostContext.Provider value={runner.runner}>
+          <OwnEnvironmentAuthProvider binding={authRuntime.binding}>
+            <>
+              <UnifiedConnectorConnectMount />
+              <GithubRow />
+            </>
+          </OwnEnvironmentAuthProvider>
+        </RunnerHostContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(requestsTo("/status")).toHaveLength(1);
+
+    statusResult = {
+      kind: "refused",
+      code: "connector_access_denied",
+      reason: null,
+    };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByText("You cancelled in GitHub")).toBeTruthy();
+    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+    expect(requestsTo("/status")).toHaveLength(2);
     mounted.unmount();
     client.clear();
   });
