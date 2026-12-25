@@ -39,9 +39,12 @@ export interface EpicAgentActivity {
   readonly awaitingReplies?: ReadonlySet<string>;
   readonly working: ReadonlySet<string>;
   readonly turn: ReadonlySet<string>;
+  /** When each working agent's run started, epoch ms, where its host says. */
+  readonly since?: ReadonlyMap<string, number>;
 }
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
+const EMPTY_SINCE: ReadonlyMap<string, number> = new Map<string, number>();
 
 export const EMPTY_EPIC_AGENT_ACTIVITY: EpicAgentActivity = Object.freeze({
   working: EMPTY_ID_SET,
@@ -91,15 +94,29 @@ function reconcileEpicActivity(
     prior?.awaitingReplies,
     bucket.awaitingReplies,
   );
+  const since = reconcileSince(prior?.since, bucket.since);
   if (
     prior !== undefined &&
     prior.working === working &&
     prior.turn === turn &&
-    (prior.awaitingReplies ?? EMPTY_ID_SET) === awaitingReplies
+    (prior.awaitingReplies ?? EMPTY_ID_SET) === awaitingReplies &&
+    (prior.since ?? EMPTY_SINCE) === since
   ) {
     return prior;
   }
-  return activityFromSets(working, turn, awaitingReplies);
+  return activityFromSets(working, turn, awaitingReplies, since);
+}
+
+function reconcileSince(
+  previous: ReadonlyMap<string, number> | undefined,
+  since: Readonly<Record<string, number>> | undefined,
+): ReadonlyMap<string, number> {
+  const starts = Object.entries(since ?? {});
+  if (starts.length === 0) return EMPTY_SINCE;
+  const unchanged =
+    previous?.size === starts.length &&
+    starts.every(([id, startedAt]) => previous.get(id) === startedAt);
+  return unchanged ? previous : new Map(starts);
 }
 
 function reconcileIds(
@@ -158,15 +175,34 @@ const unionIdSets = weakMapMemoize(
   },
 );
 
+// Every host that serves the task says the same start for one run; a run two
+// hosts disagree about started at the earlier of the two.
+const unionSince = weakMapMemoize(
+  (
+    left: ReadonlyMap<string, number>,
+    right: ReadonlyMap<string, number>,
+  ): ReadonlyMap<string, number> => {
+    if (left === right || right.size === 0) return left;
+    if (left.size === 0) return right;
+    const next = new Map(left);
+    for (const [id, startedAt] of right) {
+      next.set(id, Math.min(startedAt, left.get(id) ?? startedAt));
+    }
+    return next;
+  },
+);
+
 const activityFromSets = weakMapMemoize(
   (
     working: ReadonlySet<string>,
     turn: ReadonlySet<string>,
     awaitingReplies: ReadonlySet<string>,
+    since: ReadonlyMap<string, number>,
   ): EpicAgentActivity => ({
     working,
     turn,
     ...(awaitingReplies.size > 0 ? { awaitingReplies } : {}),
+    ...(since.size > 0 ? { since } : {}),
   }),
 );
 
@@ -181,7 +217,11 @@ export function mergeEpicAgentActivity(
     left.awaitingReplies ?? EMPTY_ID_SET,
     right.awaitingReplies ?? EMPTY_ID_SET,
   );
-  return activityFromSets(working, turn, awaitingReplies);
+  const since = unionSince(
+    left.since ?? EMPTY_SINCE,
+    right.since ?? EMPTY_SINCE,
+  );
+  return activityFromSets(working, turn, awaitingReplies, since);
 }
 
 function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -195,7 +235,12 @@ function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 // Expected replies affect notification text but do not change a bot's
 // running state. All summary readers share the same pair of sets.
 export function epicAgentRuns(activity: EpicAgentActivity): EpicAgentActivity {
-  return activityFromSets(activity.working, activity.turn, EMPTY_ID_SET);
+  return activityFromSets(
+    activity.working,
+    activity.turn,
+    EMPTY_ID_SET,
+    EMPTY_SINCE,
+  );
 }
 
 const tiersCache = new WeakMap<

@@ -55,7 +55,7 @@ import { COMPLETE_NOTIFICATION_INDICATORS_REASK_QUIET_MS } from "@/lib/notificat
 import {
   hostNotificationsSubscribeClientFrameSchema,
   type HostNotificationEntry,
-  type HostNotificationEntryV28,
+  type HostNotificationEntryV29,
   type HostNotificationsCloudFeedRow,
   type HostNotificationsCloudFeedRowV112,
   type HostNotificationsCloudFeedRowV17,
@@ -1087,7 +1087,7 @@ function cloudRequestRow(input: {
   readonly originHostId: string;
   readonly chatId: string;
 }): Omit<HostNotificationsCloudFeedRowV112, "entry"> & {
-  readonly entry: Extract<HostNotificationEntryV28, { kind: "request.opened" }>;
+  readonly entry: Extract<HostNotificationEntryV29, { kind: "request.opened" }>;
 } {
   const { entryId, requestId, updatedAt, originHostId, chatId } = input;
   return {
@@ -2971,7 +2971,7 @@ describe("<NotificationsSessionProvider />", () => {
     };
     const reportAndApplyDelta = (input: {
       readonly copyVersion: number;
-      readonly rows: ReadonlyArray<HostNotificationEntryV28>;
+      readonly rows: ReadonlyArray<HostNotificationEntryV29>;
       readonly patches: ReadonlyArray<{
         readonly entryId: string;
         readonly readAt: number | null;

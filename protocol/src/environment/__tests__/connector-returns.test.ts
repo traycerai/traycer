@@ -228,6 +228,47 @@ describe("connector return wire schemas", () => {
     ).toBe(false);
   });
 
+  it("takes the bot that a press is for on Slack's install only", () => {
+    const press = {
+      attemptId: ATTEMPT_ID,
+      challenge: PROOF,
+      scheme: null,
+      purpose: "install",
+    };
+    const slack = { ...baseSelection, catalogueId: "slack" };
+    const accepts = (
+      body: typeof press,
+      selection: Readonly<Record<string, unknown>>,
+    ) =>
+      [selection, { ...selection, botChatId: "chat-1" }].map(
+        (sent) =>
+          connectorReturnPrepareBodySchema.safeParse({
+            ...body,
+            selection: sent,
+          }).success,
+      );
+    const person = {
+      ...slack,
+      part: "person",
+      offer: { tools: null, events: "connected" },
+      actionSnapshot: {
+        tools: null,
+        install: {
+          installKey: LINK_ID,
+          ownershipGeneration: GENERATION,
+          credentialRevision: 1,
+        },
+      },
+    };
+
+    expect(accepts(press, slack)).toEqual([true, true]);
+    expect(accepts(press, baseSelection)).toEqual([true, false]);
+    expect(accepts({ ...press, purpose: "person-link" }, person)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
   it("keeps capabilities closed to unknown write providers and never lists GitHub as a fixed MCP client", () => {
     expect(
       connectorReturnCapabilitiesSchema.safeParse({
@@ -806,6 +847,18 @@ describe("connector return authorization destinations", () => {
     ).toBe(false);
   });
 
+  it("matches a Sentry organization's own install page, for Sentry alone", () => {
+    const url = "https://acme.sentry.io/sentry-apps/traycer/external-install/";
+
+    expect(matchesConnectorReturnAuthorization("sentry", { url })).toBe(true);
+    expect(
+      matchesConnectorReturnAuthorization("sentry", {
+        url: "https://acme.sentry.io/oauth/authorize/",
+      }),
+    ).toBe(false);
+    expect(matchesConnectorReturnAuthorization("slack", { url })).toBe(false);
+  });
+
   it("matches GitHub's authorize and installation paths and nothing else", () => {
     for (const url of [
       "https://github.com/login/oauth/authorize?client_id=app&state=opaque",
@@ -993,5 +1046,44 @@ describe("connector return browser answers", () => {
       ...refused,
       reference: undefined,
     });
+  });
+});
+
+describe("connector return organization choice", () => {
+  const acme = { id: "org-1", name: "Acme", slug: "acme" };
+  const choice = {
+    kind: "choose-organization",
+    state: PROOF,
+    organizations: [acme],
+    expiresAtMs: 1_800_000_000_000,
+  };
+
+  it("offers at least one organization", () => {
+    for (const schema of [
+      connectorReturnReceiveAnswerSchema,
+      connectorReturnReceiveAnswerReaderSchema,
+    ]) {
+      expect(schema.parse(choice)).toEqual(choice);
+      expect(schema.safeParse({ ...choice, organizations: [] }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe("connector return organization label", () => {
+  it.each([
+    ["waiting", { kind: "waiting" }],
+    ["refused", { kind: "refused", code: "sentry_not_member", reason: null }],
+  ])("is optional on a %s attempt", (_kind, result) => {
+    for (const written of [
+      envelope(result),
+      envelope({ ...result, workspaceLabel: "Acme" }),
+    ]) {
+      expect(connectorReturnEnvelopeSchema.parse(written)).toEqual(written);
+      expect(connectorReturnEnvelopeReaderSchema.parse(written)).toEqual(
+        written,
+      );
+    }
   });
 });

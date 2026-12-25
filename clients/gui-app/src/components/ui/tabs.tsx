@@ -38,6 +38,9 @@ const tabsListVariants = cva(
         // implies. A `line` list is a strip above a rule; a `default` one is a
         // filled track.
         line: "gap-1 rounded-none border-b border-border/60 bg-transparent px-0 pb-1.5",
+        // Tabs in one row with other controls, on a rule the whole row draws.
+        // Its triggers take the `row` variant.
+        row: "items-stretch justify-start gap-5 rounded-none bg-transparent p-0",
       },
       size: {
         default: "group-data-[orientation=horizontal]/tabs:h-8",
@@ -52,6 +55,7 @@ const tabsListVariants = cva(
         // fit one line wrap, and the strip grows with those rows so a count is
         // not clipped under the rule.
         wrap: "h-auto max-w-full min-w-0 flex-wrap justify-start",
+        row: "h-10 min-w-0",
         // Tabs that say what they hold, each with its `detail` under its
         // label, in a `TabsRow`. A narrow row tightens the gap, then drops
         // the details, all of them at once. The rule is as long as the ROW, so
@@ -112,6 +116,18 @@ function TabsList({
  */
 const ICON_TRIGGER_CLASS = `relative inline-flex h-9 min-w-6 flex-[0_1_2.25rem] items-center justify-center rounded-md border border-transparent p-0 text-muted-foreground ${CONTROL_TRANSITION} hover:bg-foreground/5 hover:text-foreground active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:text-foreground data-[state=active]:hover:bg-transparent [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`;
 
+/**
+ * A tab in a `row` list: its underline lies on the rule of the row around it.
+ * Chosen is read off `aria-selected`, not `data-state`, which a tooltip around
+ * the trigger overwrites with its own. The underline is `::before`: on a phone
+ * `::after` is the tab's touch area.
+ */
+const ROW_TRIGGER_CLASS = cn(
+  "relative inline-flex h-full max-w-48 min-w-0 shrink-0 items-center rounded-sm text-ui-sm font-medium whitespace-nowrap text-muted-foreground",
+  CONTROL_TRANSITION,
+  "before:absolute before:inset-x-0 before:-bottom-px before:h-0.5 before:bg-foreground before:opacity-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-selected:font-semibold aria-selected:text-foreground aria-selected:before:opacity-100",
+);
+
 function TabsTrigger({
   className,
   variant,
@@ -119,7 +135,7 @@ function TabsTrigger({
   children,
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.Trigger> & {
-  readonly variant?: "icon";
+  readonly variant?: "icon" | "row";
   /** What the tab holds, in a few words under its label. For a `lines` list. */
   readonly detail?: React.ReactNode;
 }) {
@@ -131,6 +147,7 @@ function TabsTrigger({
       aria-describedby={detailed ? detailId : undefined}
       className={cn(
         variant === "icon" ? ICON_TRIGGER_CLASS : null,
+        variant === "row" ? ROW_TRIGGER_CLASS : null,
         variant === undefined
           ? cn(
               `relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-ui-sm font-medium whitespace-nowrap text-foreground/60 ${CONTROL_TRANSITION} group-data-[orientation=vertical]/tabs:w-full group-data-[orientation=vertical]/tabs:justify-start hover:text-foreground active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 dark:text-muted-foreground dark:hover:text-foreground group-data-[variant=default]/tabs-list:data-[state=active]:shadow-sm group-data-[variant=line]/tabs-list:data-[state=active]:shadow-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`,
