@@ -4017,7 +4017,8 @@ describe("DesktopTouchZoom.tabPinch", () => {
     // Calling tabPinch twice must not mutate FingerPair state.
     expect(zoom.tabPinch(driftStep, pairedMove, 0.5)).toBe("waits");
 
-    // Once the fingers spread apart cleanly, tabPinch says "takes".
+    // Once the fingers spread apart cleanly, the tab takes them, but not
+    // before its page has answered.
     const spreadStep: DesktopTouchInput = {
       type: "touchMove",
       touchPoints: [
@@ -4025,6 +4026,8 @@ describe("DesktopTouchZoom.tabPinch", () => {
         { id: 2, x: 270, y: 360 },
       ],
     };
+    expect(zoom.tabPinch(spreadStep, pairedMove, 0.5)).toBe("asks");
+    await flushPolicy();
     expect(zoom.tabPinch(spreadStep, pairedMove, 0.5)).toBe("takes");
     zoom.dispose();
   });

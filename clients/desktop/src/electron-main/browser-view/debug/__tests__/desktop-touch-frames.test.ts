@@ -8607,21 +8607,21 @@ describe("two fingers on an embedded page", () => {
   const FIRST = { id: 1, x: 110, y: 260 };
   const SECOND = { id: 2, x: 210, y: 260 };
 
+  const ALLOWED = { allowed: true, isKept: false, minScale: 1, maxScale: 5 };
+
   async function embedTab() {
     const harness = new TouchSceneHarness(twoOopifScenes());
     await harness.ready();
     const { session, webContents } = harness;
     const answer = webContents.debugger.sendCommand;
+    /** What the tab's page says to a pinch. */
+    const page = { pinch: Promise.resolve(ALLOWED) };
     webContents.debugger.sendCommand = async (method, params, sessionId) => {
       const sent = await answer(method, params, sessionId);
       if (method === "Page.createIsolatedWorld")
         return { executionContextId: 1 };
       return String(params["expression"]).includes("?.pinchPolicy(")
-        ? {
-            result: {
-              value: { allowed: true, isKept: false, minScale: 1, maxScale: 5 },
-            },
-          }
+        ? { result: { value: await page.pinch } }
         : sent;
     };
     await session.setTouchEmulation(true);
@@ -8670,7 +8670,7 @@ describe("two fingers on an embedded page", () => {
             ? []
             : [{ type: params["type"], touchPoints: points }];
         });
-    return { harness, embedSession, report, step, pairedStep, sentTo };
+    return { harness, page, embedSession, report, step, pairedStep, sentTo };
   }
 
   it("sends a long paired move on an embedded page as one command without splitting", async () => {
@@ -8691,6 +8691,8 @@ describe("two fingers on an embedded page", () => {
   /** From a paired host, the second finger lands while the first scrolls. */
   async function joinedScroll(density: number) {
     const tab = await embedTab();
+    const pinch = Promise.withResolvers<typeof ALLOWED>();
+    tab.page.pinch = pinch.promise;
     if (density !== 1) {
       await tab.harness.session.setViewportDensityOverride({
         width: 390,
@@ -8713,7 +8715,7 @@ describe("two fingers on an embedded page", () => {
         .map(({ params }) => params);
     const sent = () =>
       commands().map(({ type, touchPoints }) => ({ type, touchPoints }));
-    return { tab, commands, sent };
+    return { tab, commands, sent, answerPinch: pinch.resolve };
   }
 
   const JOINED = {
@@ -8750,7 +8752,9 @@ describe("two fingers on an embedded page", () => {
   });
 
   it("lands both fingers anew at their true places once those that scrolled on together pinch, and then zooms the tab", async () => {
-    const { tab, commands, sent } = await joinedScroll(2);
+    const { tab, commands, sent, answerPinch } = await joinedScroll(2);
+    answerPinch(ALLOWED);
+    tab.report(["joined"]);
     await tab.pairedStep("touchMove", [
       { id: 1, x: 90, y: 240 },
       { id: 2, x: 230, y: 260 },
@@ -8793,8 +8797,43 @@ describe("two fingers on an embedded page", () => {
     ).toContain("Emulation.setPageScaleFactor");
   });
 
+  it.each([
+    { busy: "the embedded page", says: "no", lands: false },
+    { busy: "the embedded page", says: "yes", lands: true },
+    { busy: "the page around it", says: "no", lands: false },
+    { busy: "the page around it", says: "yes", lands: true },
+  ])(
+    "lets fingers that part scroll on until $busy says whether it allows a pinch: $says",
+    async ({ busy, says, lands }) => {
+      const { tab, sent, answerPinch } = await joinedScroll(1);
+      const isAllowed = says === "yes";
+      if (busy === "the embedded page") answerPinch(ALLOWED);
+      else tab.report(["joined"]);
+      const part = (by: number) =>
+        tab.pairedStep("touchMove", [
+          { id: 1, x: 110 - by, y: 240 },
+          { id: 2, x: 210 + by, y: 260 },
+        ]);
+      await part(20);
+      await part(30);
+      expect(sent().map(({ type }) => type)).toEqual([
+        "touchStart",
+        "touchEnd",
+        "touchMove",
+        "touchMove",
+      ]);
+
+      if (busy === "the embedded page")
+        tab.report(isAllowed ? ["joined"] : ["joined", "refused"]);
+      else answerPinch({ ...ALLOWED, allowed: isAllowed, isKept: !isAllowed });
+      await part(40);
+      expect(sent().some(({ type }) => type === "touchCancel")).toBe(lands);
+    },
+  );
+
   it("leaves both fingers scrolling when they part on a page whose style keeps a pinch", async () => {
-    const { tab, sent } = await joinedScroll(1);
+    const { tab, sent, answerPinch } = await joinedScroll(1);
+    answerPinch(ALLOWED);
     tab.report(["joined", "refused"]);
 
     await tab.pairedStep("touchMove", [
@@ -8827,7 +8866,7 @@ describe("two fingers on an embedded page", () => {
       const step = isPaired ? tab.pairedStep : tab.step;
       await step("touchStart", [FIRST]);
       await step("touchStart", [FIRST, SECOND]);
-      tab.report(["landed", "taken"]);
+      tab.report(["landed", "taken", "joined"]);
       const before = tab.sentTo(tab.embedSession()).length;
 
       await step("touchMove", [
@@ -8857,13 +8896,24 @@ describe("two fingers on an embedded page", () => {
       { id: 1, x: 90, y: 260 },
       { id: 3, x: 230, y: 260 },
     ]);
+    tab.report(["joined"]);
+    await tab.pairedStep("touchMove", [
+      { id: 1, x: 80, y: 260 },
+      { id: 3, x: 240, y: 260 },
+    ]);
 
     expect(
       tab
         .sentTo(tab.embedSession())
         .slice(before)
         .map(({ type }) => type),
-    ).toEqual(["touchCancel", "touchStart", "touchStart", "touchMove"]);
+    ).toEqual([
+      "touchMove",
+      "touchCancel",
+      "touchStart",
+      "touchStart",
+      "touchMove",
+    ]);
   });
 
   it("lands both fingers where they are when a second one lands after Chromium took the first", async () => {

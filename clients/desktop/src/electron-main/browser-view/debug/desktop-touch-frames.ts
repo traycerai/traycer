@@ -81,6 +81,8 @@ export type DesktopTabPinch =
   | "waits"
   /** It zooms, once their page leaves them. */
   | "takes"
+  /** As "takes", but its own page has not said yet whether it allows a pinch. */
+  | "asks"
   /** The page allows no pinch, so it never takes them. */
   | "leaves"
   /** Nor does Chromium: the style where they landed gives them to the page. */
@@ -1030,7 +1032,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
   /** Whether the tab takes at this step what Chromium took from an embedded page. */
   private takesPair(tabPinch: DesktopTabPinch): boolean {
     return (
-      tabPinch === "takes" &&
+      (tabPinch === "takes" || tabPinch === "asks") &&
       this.pinned?.kind === "oopif" &&
       !this.embedScroll.hasKept() &&
       this.embedScroll.hasTakenPair()
