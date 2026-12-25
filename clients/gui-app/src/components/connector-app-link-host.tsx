@@ -30,7 +30,7 @@ export function ConnectorAppLinkHost(): ReactNode {
     <TelegramTicketDialog
       key={ticket}
       ticket={ticket}
-      onClose={() => setTicket(null)}
+      onClose={() => setTicket((now) => (now === ticket ? null : now))}
     />
   );
 }

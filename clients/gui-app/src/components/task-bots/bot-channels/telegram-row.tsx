@@ -15,6 +15,7 @@ import {
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TelegramNotice } from "@traycer/protocol/environment/connector-telegram";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import type {
@@ -66,6 +67,7 @@ interface InTelegram {
 /** Opens Telegram, or shows a code for the phone where it isn't installed. */
 function useInTelegram(connected: Connected, setPanel: SetPanel): InTelegram {
   const openLink = useOpenLink();
+  const alive = useLiveFlag(true);
   const installed = useTelegramInstalledQuery();
   const link = useTelegramPersonLinkMutation();
   const slot = useWriteSlot<"open">();
@@ -78,6 +80,7 @@ function useInTelegram(connected: Connected, setPanel: SetPanel): InTelegram {
       if (!here) setPanel({ kind: "scan", url: null });
       link.mutate(connected.installKey, {
         onSuccess: (url) => {
+          if (!alive()) return;
           if (here) void openLink(url, "auth", null);
           // A panel closed meanwhile stays closed.
           else
@@ -162,7 +165,11 @@ export function TelegramRow(
         status={telegramSetupStatus(standing)}
         menu={null}
       >
-        <TelegramSetupActions telegram={telegram} press={props.press} />
+        <TelegramSetupActions
+          telegram={telegram}
+          press={props.press}
+          locked={locked}
+        />
       </ServiceRow>
     );
   }
@@ -352,19 +359,19 @@ function EditorControls(
           {
             ...rowAction(Trash2, "Remove", () => setRemoving(true)),
             destructive: true,
-            disabled: locked,
+            disabled: locked || telegram.removing,
           },
         ]}
         setButton={setMoreButton}
       />
       <ConfirmDestructiveDialog
-        open={removing}
+        open={removing || telegram.removing}
         onOpenChange={setRemoving}
         title={`Remove Telegram from ${props.botName}?`}
         description={removalText(connected)}
         cascadeSummary={null}
         actionLabel="Remove"
-        isPending={false}
+        isPending={telegram.removing}
         blockedReason={null}
         returnFocusTo={moreButton}
         onConfirm={() => {

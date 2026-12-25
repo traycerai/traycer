@@ -1,6 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
@@ -48,6 +49,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function DialogHarness(props: { readonly onClose: () => void }): ReactNode {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <TelegramTicketDialog
+      ticket={TICKET}
+      onClose={() => {
+        setOpen(false);
+        props.onClose();
+      }}
+    />
+  ) : null;
+}
+
 function mountDialog(server: Server) {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.test/sign-in",
@@ -58,17 +72,18 @@ function mountDialog(server: Server) {
     hasLocalHost: false,
     traycerCli: null,
   });
+  const queryClient = createAppQueryClient();
   const onClose = vi.fn();
   render(
-    <QueryClientProvider client={createAppQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <RunnerHostContext value={runnerHost}>
         <BotConnectorSettingsClientContext value={server.client}>
-          <TelegramTicketDialog ticket={TICKET} onClose={onClose} />
+          <DialogHarness onClose={onClose} />
         </BotConnectorSettingsClientContext>
       </RunnerHostContext>
     </QueryClientProvider>,
   );
-  return { runnerHost, onClose };
+  return { runnerHost, queryClient, onClose };
 }
 
 function button(name: string): HTMLButtonElement {
@@ -123,12 +138,36 @@ describe("choosing the bot a Telegram bot is for", () => {
     );
   });
 
-  it("says there are no bots yet and cannot connect", async () => {
+  it("says there are no bots available and cannot connect", async () => {
     mountDialog(createServer({}));
     await screen.findByRole("dialog", { name: TITLE });
 
-    expect(picker().textContent).toContain("No bots yet");
+    expect(picker().textContent).toContain("No bots available");
     expect(button("Connect").disabled).toBe(true);
+  });
+
+  it("ignores a late attach answer after Cancel closes the dialog", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      telegramTicket: OFFER,
+      telegramWriteGate: gate.promise,
+    });
+    const user = userEvent.setup();
+    const { runnerHost, queryClient, onClose } = mountDialog(server);
+
+    await pressConnect(user);
+    await waitFor(() => expect(attaches(server)).toHaveLength(1));
+    await user.click(button("Cancel"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(runnerHost.openedExternalLinks).toEqual([]);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("sends the chosen bot once for two presses in one frame, opens the link and closes", async () => {
@@ -182,6 +221,29 @@ describe("choosing the bot a Telegram bot is for", () => {
     expect(screen.getByRole("dialog", { name: TITLE })).not.toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     expect(runnerHost.openedExternalLinks).toEqual([]);
+  });
+
+  it("refetches the ticket on telegram_connected and clears the refusal when another bot is chosen", async () => {
+    const server = createServer({
+      telegramTicket: OFFER,
+      telegramWriteFailure: { kind: "telegram_connected" },
+    });
+    const user = userEvent.setup();
+    mountDialog(server);
+
+    await pressConnect(user);
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This bot is in Telegram already. Choose another.",
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.ticket")).toHaveLength(2),
+    );
+
+    await user.click(picker());
+    await user.click(screen.getByRole("option", { name: /Reviewer/ }));
+
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("says the request expired when the ticket ended before the read", async () => {

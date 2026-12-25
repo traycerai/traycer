@@ -477,6 +477,35 @@ describe("codes", () => {
 
     expect(view.result.current.code).toBeNull();
   });
+
+  it("claims a fresh code after claimedAt + 10m even when endsAt is 50m in the future", async () => {
+    vi.useFakeTimers();
+    const server = createServer({
+      telegramCodeLifeMs: 50 * 60_000,
+      telegramSetupLifeMs: 120 * 60_000,
+    });
+    const { result } = mountHook(server, EDITOR);
+    await advance(1);
+    expect(result.current.standing).not.toBeNull();
+
+    await act(async () => {
+      expect((await result.current.openCode())?.url).toBe(telegramCodeUrl(1));
+    });
+    expect(opsOf(server, "telegram.claim")).toHaveLength(1);
+
+    await advance(10 * 60_000 - 1_000);
+    await act(async () => {
+      expect((await result.current.openCode())?.url).toBe(telegramCodeUrl(1));
+    });
+    expect(opsOf(server, "telegram.claim")).toHaveLength(1);
+
+    await advance(1_000);
+    expect(result.current.code).toBeNull();
+    await act(async () => {
+      expect((await result.current.openCode())?.url).toBe(telegramCodeUrl(2));
+    });
+    expect(opsOf(server, "telegram.claim")).toHaveLength(2);
+  });
 });
 
 interface WriteRow {
@@ -608,8 +637,9 @@ describe("writes", () => {
     );
   });
 
-  it("leaves a connection that replaced the one Remove named, with no toast", async () => {
+  it("leaves a connection that replaced the one Remove named, and informs the user", async () => {
     const server = createServer({ telegram: CONNECTED });
+    const info = vi.spyOn(toast, "info");
     const error = vi.spyOn(toast, "error");
     const { result } = await mountRead(server, EDITOR);
     await idle();
@@ -628,8 +658,78 @@ describe("writes", () => {
     await idle();
 
     expect(opsOf(server, "telegram.remove")).toHaveLength(1);
+    expect(info).toHaveBeenCalledWith("Another Telegram bot is connected now.");
     expect(error).not.toHaveBeenCalled();
     expect(server.state.telegram).toEqual(replaced);
+  });
+
+  it("marks Remove pending while queued behind setEnabled and skips telegram.get before Remove runs", async () => {
+    const switchGate = Promise.withResolvers<void>();
+    const removeGate = Promise.withResolvers<void>();
+    const server = createServer({
+      telegram: CONNECTED,
+      channelUpdateGate: switchGate.promise,
+      telegramWriteGate: removeGate.promise,
+    });
+    const { result } = await mountRead(server, EDITOR);
+    await idle();
+
+    act(() => result.current.setEnabled(false));
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    expect(result.current.removing).toBe(false);
+
+    act(() => result.current.remove());
+    expect(result.current.removing).toBe(true);
+    expect(opsOf(server, "telegram.remove")).toEqual([]);
+    const beforeRelease = server.requests.length;
+
+    await release(switchGate);
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.remove")).toHaveLength(1),
+    );
+    expect(result.current.removing).toBe(false);
+
+    const opsBetween = server.requests
+      .slice(beforeRelease)
+      .map((request) => request.op);
+    const removeIndex = opsBetween.indexOf("telegram.remove");
+    expect(removeIndex).toBeGreaterThanOrEqual(0);
+    expect(opsBetween.slice(0, removeIndex)).not.toContain("telegram.get");
+
+    await release(removeGate);
+    await idle();
+  });
+
+  it("captures the bot at confirm time when switched to another bot while Remove waits behind setEnabled", async () => {
+    const switchGate = Promise.withResolvers<void>();
+    const server = createServer({
+      telegram: CONNECTED,
+      channelUpdateGate: switchGate.promise,
+    });
+    const view = await mountRead(server, EDITOR);
+    await idle();
+
+    act(() => view.result.current.setEnabled(false));
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    act(() => view.result.current.remove());
+    expect(view.result.current.removing).toBe(true);
+
+    view.rerender({ ...EDITOR, bot: OTHER_BOT });
+    expect(view.result.current.removing).toBe(false);
+
+    await release(switchGate);
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.remove")).toHaveLength(1),
+    );
+    await idle();
+
+    expect(opsOf(server, "telegram.remove").map((op) => op.write)).toEqual([
+      { ...BOT, connectionId: TELEGRAM_CONNECTION_ID },
+    ]);
   });
 
   it.each([

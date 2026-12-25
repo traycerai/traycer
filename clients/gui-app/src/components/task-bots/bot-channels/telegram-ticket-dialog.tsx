@@ -5,6 +5,7 @@ import type {
   TelegramChoice,
   TelegramTicketResponse,
 } from "@traycer/protocol/environment/connector-telegram";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ReadFailed } from "@/components/task-bots/bot-people/read-failed";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -45,6 +46,7 @@ export function TelegramTicketDialog(props: {
   const read = useTelegramTicketQuery(ticket);
   const attach = useTelegramAttachMutation(ticket);
   const openLink = useOpenLink();
+  const alive = useLiveFlag(true);
   const slot = useWriteSlot<"attach">();
   const offer = read.data;
   if (
@@ -71,14 +73,30 @@ export function TelegramTicketDialog(props: {
           <TicketChoice
             offer={offer}
             attaching={slot.holder !== null}
-            refusal={attach.error}
+            refusal={
+              attach.isError
+                ? {
+                    botId: choiceId({ bot: attach.variables }),
+                    error: attach.error,
+                  }
+                : null
+            }
             onAttach={(bot) => {
               const release = slot.take("attach");
               if (release === null) return;
               attach.mutate(bot, {
                 onSuccess: (url) => {
+                  if (!alive()) return;
                   void openLink(url, "auth", null);
                   onClose();
+                },
+                onError: (error) => {
+                  if (
+                    alive() &&
+                    error instanceof BotConnectorSettingsError &&
+                    error.failure.kind === "telegram_connected"
+                  )
+                    void read.refetch();
                 },
                 onSettled: release,
               });
@@ -166,7 +184,11 @@ function refusalText(refusal: Error): string {
 function TicketChoice(props: {
   readonly offer: TelegramTicketResponse;
   readonly attaching: boolean;
-  readonly refusal: Error | null;
+  /** The bot that was refused, and why. */
+  readonly refusal: {
+    readonly botId: string;
+    readonly error: Error;
+  } | null;
   readonly onAttach: (bot: ConnectorBotKey) => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -176,6 +198,8 @@ function TicketChoice(props: {
     suggested === null ? "" : choiceId({ bot: suggested }),
   );
   const chosen = choices.find((choice) => choiceId(choice) === picked) ?? null;
+  const shownRefusal =
+    refusal !== null && refusal.botId === picked ? refusal.error : null;
   return (
     <>
       <Select
@@ -190,7 +214,9 @@ function TicketChoice(props: {
           {chosen === null ? (
             <SelectValue
               placeholder={
-                choices.length === 0 ? "No bots yet" : "Choose a Traycer bot"
+                choices.length === 0
+                  ? "No bots available"
+                  : "Choose a Traycer bot"
               }
             />
           ) : (
@@ -216,9 +242,9 @@ function TicketChoice(props: {
           ))}
         </SelectContent>
       </Select>
-      {refusal === null || attaching ? null : (
+      {shownRefusal === null || attaching ? null : (
         <p role="alert" className="text-ui-xs text-destructive">
-          {refusalText(refusal)}
+          {refusalText(shownRefusal)}
         </p>
       )}
       <div className="flex justify-end gap-2">

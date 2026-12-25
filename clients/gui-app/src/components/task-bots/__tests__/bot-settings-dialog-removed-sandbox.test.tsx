@@ -555,6 +555,34 @@ describe("a bot whose sandbox was removed", () => {
     },
   );
 
+  it("shows Telegram's load failure and Retry when mentions fail with not_found", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      channels: [{ provider: "telegram", state: "not_connected" }],
+      descriptors: [GITHUB_DESCRIPTOR],
+      mentionsFailure: NOT_FOUND,
+      telegramReadFailure: UNAVAILABLE,
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    const retry = await within(channels).findByRole("button", {
+      name: "Retry",
+    });
+    expect(channels.textContent).toContain(REMOVED);
+    expect(channels.textContent).toContain("Couldn't load Channels.");
+
+    const user = userEvent.setup();
+    const readsBefore = opsOf(server, "telegram.get").length;
+    server.state.telegramReadFailure = null;
+    await user.click(retry);
+
+    await waitFor(() => {
+      expect(opsOf(server, "telegram.get").length).toBeGreaterThan(readsBefore);
+      expect(channels.textContent).not.toContain("Couldn't load Channels.");
+    });
+  });
+
   it("keeps the line and offers nothing when a refresh fails", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     const server = connectedServer();

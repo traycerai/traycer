@@ -550,6 +550,14 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   );
 }
 
+/** A mentions read that failed and can be tried again. */
+function mentionsUnread(
+  mentions: BotMentionsForm,
+  sandboxRemoved: boolean,
+): boolean {
+  return mentions.failed && !(sandboxRemoved && mentions.notFound);
+}
+
 function MentionStatus({
   mentions,
   locked,
@@ -562,7 +570,7 @@ function MentionStatus({
   return (
     <>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {mentions.failed && !(sandboxRemoved && mentions.notFound) ? (
+      {mentionsUnread(mentions, sandboxRemoved) ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
       {mentions.pending && mentions.services.length === 0 ? (
@@ -860,7 +868,8 @@ function ChannelList(
         sandboxRemoved={sandboxRemoved}
       />
       {/* While the mentions failed too, their Retry reads Telegram again. */}
-      {telegram.unread === null || mentions.failed ? null : (
+      {telegram.unread === null ||
+      mentionsUnread(mentions, sandboxRemoved) ? null : (
         <LoadFailed
           fetching={telegram.unread.fetching}
           onRetry={telegram.unread.retry}

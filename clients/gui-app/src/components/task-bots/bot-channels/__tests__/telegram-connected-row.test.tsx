@@ -275,6 +275,24 @@ describe("getting into Telegram", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("opens no link when the row unmounts before person-link/start answers", async () => {
+    const gate = Promise.withResolvers<void>();
+    cloud.gate = gate.promise;
+    const view = mountConnected(CONNECTED, { installed: true });
+    await drawn(view);
+
+    await view.user.click(
+      screen.getByRole("button", { name: "Open in Telegram" }),
+    );
+    await waitFor(() => expect(cloud.requests).toHaveLength(1));
+
+    cleanup();
+    await release(gate);
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+
+    expect(view.runnerHost.openedExternalLinks).toEqual([]);
+  });
+
   it("shows the person's own link to scan where it isn't", async () => {
     const view = mountConnected(CONNECTED, {});
     await drawn(view);
@@ -592,6 +610,35 @@ describe("Remove while the switch is still out", () => {
     await waitFor(() =>
       expect(opsOf(view.server, "telegram.remove")).toHaveLength(1),
     );
+  });
+
+  it("keeps the confirmation dialog open and pending while setEnabled is out, then closes once Remove starts", async () => {
+    const removeGate = Promise.withResolvers<void>();
+    const { view, gate } = await confirmRemoveDuringSwitch(null);
+    view.server.state.telegramWriteGate = removeGate.promise;
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove Telegram from Triage Bot?",
+    });
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Remove" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await release(gate);
+
+    await waitFor(() =>
+      expect(opsOf(view.server, "telegram.remove")).toHaveLength(1),
+    );
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Remove Telegram from Triage Bot?",
+      }),
+    ).toBeNull();
+
+    await release(removeGate);
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
   });
 });
 

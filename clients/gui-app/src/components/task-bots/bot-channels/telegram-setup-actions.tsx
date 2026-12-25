@@ -27,8 +27,9 @@ import { TelegramCodePanel } from "./telegram-code-panel";
 export function TelegramSetupActions(props: {
   readonly telegram: BotTelegram;
   readonly press: TelegramCodePress;
+  readonly locked: boolean;
 }): ReactNode {
-  const { press, telegram } = props;
+  const { locked, press, telegram } = props;
   const { standing } = telegram;
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   if (
@@ -40,10 +41,15 @@ export function TelegramSetupActions(props: {
   if (standing.kind !== "waiting")
     return (
       <>
-        <HelpingAction telegram={telegram} standing={standing} press={press} />
+        <HelpingAction
+          telegram={telegram}
+          standing={standing}
+          press={press}
+          locked={locked}
+        />
         <ServiceRowButton
           quiet
-          disabled={telegram.busy}
+          disabled={locked || telegram.busy}
           onClick={telegram.dismiss}
         >
           {standing.kind === "no_app" ? "Cancel" : "Dismiss"}
@@ -54,10 +60,15 @@ export function TelegramSetupActions(props: {
     <>
       <HavingTrouble
         telegram={telegram}
+        locked={locked}
         onOpen={() => press.press(false)}
         setAnchor={setAnchor}
       />
-      <ServiceRowButton quiet onClick={telegram.cancel}>
+      <ServiceRowButton
+        quiet
+        disabled={locked || telegram.busy}
+        onClick={telegram.cancel}
+      >
         Cancel
       </ServiceRowButton>
       {press.open ? (
@@ -78,10 +89,16 @@ function HelpingAction(props: {
     { readonly kind: "waiting" }
   >;
   readonly press: TelegramCodePress;
+  readonly locked: boolean;
 }): ReactNode {
-  const { press, standing, telegram } = props;
+  const { locked, press, standing, telegram } = props;
+  const disabled = locked || telegram.busy;
   const again = (label: string): ReactNode => (
-    <ServiceRowButton quiet={false} onClick={() => press.press(false)}>
+    <ServiceRowButton
+      quiet={false}
+      disabled={disabled}
+      onClick={() => press.press(false)}
+    >
       {label}
     </ServiceRowButton>
   );
@@ -94,13 +111,21 @@ function HelpingAction(props: {
       return again("Try again");
     case "limit":
       return (
-        <ServiceRowButton quiet={false} onClick={() => press.press(true)}>
+        <ServiceRowButton
+          quiet={false}
+          disabled={disabled}
+          onClick={() => press.press(true)}
+        >
           Try anyway
         </ServiceRowButton>
       );
     case "no_app":
       return (
-        <ServiceRowButton quiet={false} onClick={press.getApp}>
+        <ServiceRowButton
+          quiet={false}
+          disabled={disabled}
+          onClick={press.getApp}
+        >
           Get
           <ArrowUpRight aria-hidden />
         </ServiceRowButton>
@@ -109,7 +134,7 @@ function HelpingAction(props: {
       return (
         <ServiceRowButton
           quiet={false}
-          disabled={telegram.finishing}
+          disabled={disabled}
           onClick={telegram.finish}
         >
           Finish
@@ -131,10 +156,11 @@ function toastCopied(): void {
 
 function HavingTrouble(props: {
   readonly telegram: BotTelegram;
+  readonly locked: boolean;
   readonly onOpen: () => void;
   readonly setAnchor: (element: HTMLButtonElement | null) => void;
 }): ReactNode {
-  const { setAnchor, telegram } = props;
+  const { locked, setAnchor, telegram } = props;
   const clipboard = useClipboardCopy({
     resetMs: 0,
     onSuccess: toastCopied,
@@ -143,7 +169,7 @@ function HavingTrouble(props: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <ServiceRowButton quiet={false} ref={setAnchor}>
+        <ServiceRowButton quiet={false} disabled={locked} ref={setAnchor}>
           Having trouble?
         </ServiceRowButton>
       </DropdownMenuTrigger>

@@ -16,12 +16,14 @@ export interface TelegramOptions {
   /** Telegram's own app here; "unknown" is a read that never answers. */
   readonly installed: boolean | "unknown";
   readonly canEdit: boolean;
+  readonly locked: boolean;
   readonly removalsOnly: boolean;
 }
 
 export const DESKTOP_EDITOR: TelegramOptions = {
   installed: false,
   canEdit: true,
+  locked: false,
   removalsOnly: false,
 };
 
@@ -50,6 +52,7 @@ function telegramTree(
       runnerHost,
       bot,
       canEdit: options.canEdit,
+      locked: options.locked,
       removalsOnly: options.removalsOnly,
     });
 }

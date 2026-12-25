@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   queryOptions,
   useQuery,
@@ -48,6 +48,9 @@ import {
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const WAITING_POLL_MS = 3_000;
+const MINUTE_MS = 60_000;
+const MAX_CODE_LIFE_MS = 10 * MINUTE_MS;
+const MIN_CODE_LIFE_MS = 2 * MINUTE_MS;
 
 function otherBotReads(
   scope: BotConnectorReadScope,
@@ -220,12 +223,20 @@ type TelegramWrite = Extract<
   }
 >;
 
+interface TelegramWriteCall {
+  readonly request: TelegramWrite;
+  /** A function, so that the mutation cache holds no sign-in. */
+  readonly pressed: () => PressedTelegramWrite;
+  /** Remove waits behind this write, and reads Telegram again itself. */
+  readonly skipTelegramRefresh: () => boolean;
+}
+
 /**
  * Settles once the server has answered, whatever is read after that. Only a
  * bot that came to Telegram, left it or was switched moves its other reads.
  */
 async function sendTelegramWrite(
-  request: TelegramWrite,
+  { request, skipTelegramRefresh }: TelegramWriteCall,
   pressed: PressedTelegramWrite,
 ): Promise<void> {
   const { bot, queryClient } = pressed;
@@ -236,7 +247,12 @@ async function sendTelegramWrite(
     originOf(pressed),
   );
   if (answer.op === "channels.update") {
-    void refreshBotConnectorReads(queryClient, botConnectorReadsOf(scope, bot));
+    void refreshBotConnectorReads(
+      queryClient,
+      skipTelegramRefresh()
+        ? otherBotReads(scope, bot)
+        : botConnectorReadsOf(scope, bot),
+    );
     return;
   }
   const { state } = answer;
@@ -251,9 +267,15 @@ async function sendTelegramWrite(
   );
   const wasConnected =
     answer.op === "telegram.remove" || answer.op === "telegram.enable-groups";
+  const sameConnection = wasConnected === (state.kind === "connected");
+  if (skipTelegramRefresh()) {
+    if (!sameConnection)
+      void refreshBotConnectorReads(queryClient, otherBotReads(scope, bot));
+    return;
+  }
   void refreshBotConnectorReads(
     queryClient,
-    wasConnected === (state.kind === "connected")
+    sameConnection
       ? telegramReadOf(scope, bot)
       : botConnectorReadsOf(scope, bot),
   );
@@ -261,15 +283,14 @@ async function sendTelegramWrite(
 
 function useTelegramWriteMutation(
   bot: ConnectorBotKey,
-): UseMutationResult<void, Error, TelegramWrite> {
+): UseMutationResult<void, Error, TelegramWriteCall> {
   const viewer = useBotConnectorViewer();
-  const queryClient = useQueryClient();
   return usePressCapturedMutation<
     void,
     Error,
-    TelegramWrite,
+    TelegramWriteCall,
     PressedTelegramWrite
-  >(() => capturePress(viewer, queryClient, bot), {
+  >((call) => call.pressed(), {
     mutationKey: botConnectorMutationKeys.writeTelegram(viewer, bot),
     mutationFn: sendTelegramWrite,
   });
@@ -324,11 +345,21 @@ function standingOf(
   }
 }
 
+/**
+ * When this window gives a code up. Its clock may be wrong, so a code lasts at
+ * most the ten minutes Telegram gives it, and long enough to be renewed.
+ */
+function codeExpiresAt({ claimedAt, endsAt }: TelegramCode): number {
+  const latest = Math.min(endsAt, claimedAt + MAX_CODE_LIFE_MS);
+  return Math.max(latest, claimedAt + MIN_CODE_LIFE_MS);
+}
+
 /** The code still belongs to the setup the server waits for. */
 function codeStands(
   code: TelegramCode,
   read: UseQueryResult<TelegramChannelResponse>,
 ): boolean {
+  if (Date.now() >= codeExpiresAt(code)) return false;
   if (read.dataUpdatedAt <= code.claimedAt) return true;
   const state = read.data?.state;
   return state?.kind === "waiting" && state.setupId === code.setupId;
@@ -391,6 +422,17 @@ function useUnreadTelegram(
   };
 }
 
+function notifyWriteFailure(
+  request: TelegramWrite,
+  error: unknown,
+  failed: string,
+): void {
+  // Nothing to try again: another Telegram bot is there now.
+  if (request.op === "telegram.remove" && failureOf(error).kind === "stale")
+    toast.info("Another Telegram bot is connected now.");
+  else toast.error(failed);
+}
+
 interface ClaimPress {
   cancelled: boolean;
   /** Settles once the claim, and the cancel it ends with, are over. */
@@ -409,9 +451,13 @@ export interface BotTelegram {
   readonly canEdit: boolean;
   /** The code this window holds for the setup that waits. */
   readonly code: TelegramCode | null;
+  /** One was asked for here and hasn't come yet. */
+  readonly claiming: boolean;
   /** A write is out: no other is taken until it answers, but Remove waits. */
   readonly busy: boolean;
   readonly finishing: boolean;
+  /** Remove was confirmed while another write is still out. */
+  readonly removing: boolean;
   /** Asks for a code, unless this window holds one that still works. */
   readonly openCode: () => Promise<TelegramCode | null>;
   /** The same past the number of bots Telegram lets a person make. */
@@ -455,6 +501,11 @@ export function useBotTelegram(args: {
   const claiming = useRef<ClaimPress | null>(null);
   /** Settles once the write that is out has answered. */
   const out = useRef<Promise<void> | null>(null);
+  const queuedRemove = useRef<{
+    readonly stamp: string;
+    readonly run: () => void;
+  } | null>(null);
+  const [removingQueued, setRemovingQueued] = useState<string | null>(null);
   const unread = useUnreadTelegram(read, offered);
 
   const answer = offered ? read.data : undefined;
@@ -470,8 +521,23 @@ export function useBotTelegram(args: {
   const mayWrite = (): boolean => writable.current === stamp;
   const step = standingStep(held?.stamp === stamp ? held.step : null, read);
   const standing = answer === undefined ? null : standingOf(answer.state, step);
-  const code =
-    step?.kind === "code" && standing?.kind === "waiting" ? step.code : null;
+  const waitsFor = standing?.kind === "waiting" ? step : null;
+  const code = waitsFor?.kind === "code" ? waitsFor.code : null;
+
+  useEffect(() => {
+    if (code === null) return;
+    const delay = Math.max(0, codeExpiresAt(code) - Date.now());
+    const timer = window.setTimeout(() => {
+      setHeld((now) =>
+        now?.stamp === stamp &&
+        now.step.kind === "code" &&
+        now.step.code === code
+          ? null
+          : now,
+      );
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [code, stamp]);
 
   const hold = (next: TelegramStep | null): void =>
     setHeld(next === null ? null : { stamp, step: next });
@@ -537,53 +603,75 @@ export function useBotTelegram(args: {
   };
 
   /** Shows `next` before the server answers, and what was there if it fails. */
-  const act = (
-    kind: "finish" | "other",
-    next: TelegramChannelResponse,
-    failed: string,
-    request: TelegramWrite,
-  ): void => {
+  const act = (args: {
+    readonly kind: "finish" | "other";
+    readonly next: TelegramChannelResponse;
+    readonly failed: string;
+    readonly request: TelegramWrite;
+    readonly captured: PressedTelegramWrite | null;
+  }): void => {
+    const { kind, next, failed, request, captured } = args;
     // Remove was confirmed, and may have waited until the editor had closed.
     if (request.op !== "telegram.remove" && !mayWrite()) return;
+    const pressed =
+      captured ??
+      (viewer.signIn === null ? null : capturePress(viewer, queryClient, bot));
+    if (pressed === null) return;
     const release = slot.take(kind);
     if (release === null) return;
-    const queryKey = botConnectorQueryKeys.telegram(viewer, bot);
-    const before = queryClient.getQueryState<TelegramChannelResponse>(queryKey);
+    const scope = scopeOf(pressed);
+    const queryKey = botConnectorQueryKeys.telegram(scope, pressed.bot);
+    const before =
+      pressed.queryClient.getQueryState<TelegramChannelResponse>(queryKey);
     settle(null);
-    void queryClient.cancelQueries({ queryKey, exact: true });
-    queryClient.setQueryData<TelegramChannelResponse>(queryKey, next);
+    void pressed.queryClient.cancelQueries({ queryKey, exact: true });
+    pressed.queryClient.setQueryData<TelegramChannelResponse>(queryKey, next);
     out.current = writes
-      .mutateAsync(request)
+      .mutateAsync({
+        request,
+        pressed: () => pressed,
+        skipTelegramRefresh: () => queuedRemove.current !== null,
+      })
       .catch((error: unknown) => {
         // As old as it was, so that the code it stood for still counts.
-        queryClient.setQueryData<TelegramChannelResponse>(
+        pressed.queryClient.setQueryData<TelegramChannelResponse>(
           queryKey,
           before?.data,
           { updatedAt: before?.dataUpdatedAt },
         );
-        setHeld((now) => now ?? held);
-        // Nothing to try again: another Telegram bot is there now.
-        if (
-          request.op !== "telegram.remove" ||
-          failureOf(error).kind !== "stale"
-        )
-          toast.error(failed);
-        // The write may have landed all the same.
-        void refreshBotConnectorReads(queryClient, telegramReadOf(viewer, bot));
+        setHeld((now) => now ?? (held?.stamp === stamp ? held : null));
+        notifyWriteFailure(request, error, failed);
+        // The write may have landed all the same, unless Remove runs next.
+        if (queuedRemove.current === null)
+          void refreshBotConnectorReads(
+            pressed.queryClient,
+            telegramReadOf(scope, pressed.bot),
+          );
       })
       .finally(() => {
+        const queued = queuedRemove.current;
+        queuedRemove.current = null;
         out.current = null;
         release();
+        if (queued !== null) {
+          setRemovingQueued((now) => (now === queued.stamp ? null : now));
+          queued.run();
+        }
       });
   };
 
-  const toNone = (request: TelegramWrite, failed: string): void =>
-    act(
-      "other",
-      { canEdit, state: { kind: "none" }, notices: [] },
+  const toNone = (
+    request: TelegramWrite,
+    failed: string,
+    captured: PressedTelegramWrite | null,
+  ): void =>
+    act({
+      kind: "other",
+      next: { canEdit, state: { kind: "none" }, notices: [] },
       failed,
       request,
-    );
+      captured,
+    });
 
   return {
     standing,
@@ -591,10 +679,12 @@ export function useBotTelegram(args: {
     canEdit,
     unread,
     code,
+    claiming: waitsFor?.kind === "claiming",
     busy: slot.holder !== null,
     finishing: slot.holder === "finish",
+    removing: removingQueued === stamp,
     openCode: () =>
-      code !== null && code.endsAt > Date.now()
+      code !== null && Date.now() < codeExpiresAt(code)
         ? Promise.resolve(code)
         : claim(false, { kind: "claiming" }),
     tryAnyway: () => claim(true, { kind: "claiming" }),
@@ -622,61 +712,81 @@ export function useBotTelegram(args: {
         toNone(
           { op: "telegram.cancel", write: { ...bot, setupId } },
           "Couldn’t cancel. Try again.",
+          null,
         );
     },
     finish: () => {
       if (answer?.state.kind !== "unfinished") return;
       const { setupId } = answer.state;
-      act("finish", answer, "Couldn’t connect. Try again.", {
-        op: "telegram.finish",
-        write: { ...bot, setupId },
+      act({
+        kind: "finish",
+        next: answer,
+        failed: "Couldn’t connect. Try again.",
+        request: { op: "telegram.finish", write: { ...bot, setupId } },
+        captured: null,
       });
     },
     dismiss: () => {
       if (answer === undefined) return;
       const request = dismissalOf(bot, answer.state, step);
       if (request === null) hold(null);
-      else toNone(request, "Couldn’t dismiss. Try again.");
+      else toNone(request, "Couldn’t dismiss. Try again.", null);
     },
     setEnabled: (enabled) => {
       if (answer?.state.kind !== "connected") return;
       const { installKey } = answer.state;
-      act(
-        "other",
-        { ...answer, state: { ...answer.state, enabled } },
-        `Couldn’t turn Telegram ${enabled ? "on" : "off"}. Try again.`,
-        {
+      act({
+        kind: "other",
+        next: { ...answer, state: { ...answer.state, enabled } },
+        failed: `Couldn’t turn Telegram ${enabled ? "on" : "off"}. Try again.`,
+        request: {
           op: "channels.update",
           write: { ...bot, provider: "telegram", installKey, enabled },
         },
-      );
+        captured: null,
+      });
     },
     enableGroups: () => {
       if (answer?.state.kind !== "connected") return;
       const { installKey } = answer.state;
-      act(
-        "other",
-        {
+      act({
+        kind: "other",
+        next: {
           ...answer,
           notices: answer.notices.filter(
             (notice) => notice.kind !== "cannot_read_groups",
           ),
         },
-        "Couldn’t turn it on. Try again.",
-        { op: "telegram.enable-groups", write: { ...bot, installKey } },
-      );
+        failed: "Couldn’t turn it on. Try again.",
+        request: {
+          op: "telegram.enable-groups",
+          write: { ...bot, installKey },
+        },
+        captured: null,
+      });
     },
     remove: () => {
-      if (!mayWrite() || answer?.state.kind !== "connected") return;
+      if (
+        !mayWrite() ||
+        answer?.state.kind !== "connected" ||
+        viewer.signIn === null ||
+        queuedRemove.current !== null
+      )
+        return;
       // The one on screen, also when another has come once this is sent.
       const { connectionId } = answer.state;
+      const pressed = capturePress(viewer, queryClient, bot);
       const send = (): void =>
         toNone(
-          { op: "telegram.remove", write: { ...bot, connectionId } },
+          { op: "telegram.remove", write: { ...pressed.bot, connectionId } },
           "Couldn’t remove Telegram. Try again.",
+          pressed,
         );
       if (out.current === null) send();
-      else void out.current.then(send);
+      else {
+        queuedRemove.current = { stamp, run: send };
+        setRemovingQueued(stamp);
+      }
     },
   };
 }

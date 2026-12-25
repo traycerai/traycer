@@ -293,6 +293,15 @@ function replaceSensitiveAssign(
   return `${quote}${key}${quote}${separator}${REDACTED}`;
 }
 
+/**
+ * A Telegram attach ticket carried in a URL path:
+ * `/api/connector-bindings/telegram/ticket/<ticket>` and
+ * `/connect/telegram/<ticket>`. Redacting the segment keeps single-use tickets
+ * out of logs, Sentry HTTP breadcrumbs, requests and traces.
+ */
+const TELEGRAM_TICKET_PATH_PATTERN =
+  /(\/(?:telegram\/ticket|connect\/telegram)\/)[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])/g;
+
 const REDACTED = "<redacted>";
 
 function replaceAuthorization(
@@ -332,6 +341,7 @@ export function redactSensitiveText(value: string): string {
   return (
     value
       .replace(URL_USERINFO_PATTERN, `$1${REDACTED}@`)
+      .replace(TELEGRAM_TICKET_PATH_PATTERN, `$1${REDACTED}`)
       .replace(SENSITIVE_QUERY_PARAM_PATTERN, `$1${REDACTED}`)
       .replace(COOKIE_HEADER_PATTERN, `$1${REDACTED}`)
       .replace(QUOTED_JSON_COOKIE_PATTERN, `$1$2${REDACTED}$2`)
@@ -376,7 +386,7 @@ export function redactSensitiveText(value: string): string {
 export function reduceUrlToOriginAndPath(value: string): string {
   try {
     const url = new URL(value);
-    return `${url.origin}${url.pathname}`;
+    return redactSensitiveText(`${url.origin}${url.pathname}`);
   } catch {
     return redactSensitiveText(value);
   }

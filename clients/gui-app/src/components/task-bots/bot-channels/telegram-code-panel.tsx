@@ -19,6 +19,8 @@ const MINUTE_MS = 60_000;
 /** Between two codes, whatever the two clocks say. */
 const SOONEST_RENEWAL_MS = MINUTE_MS;
 const LATEST_RENEWAL_MS = 9 * MINUTE_MS;
+/** Between two tries, while a code that can be renewed isn't. */
+const RENEWAL_RETRY_MS = 25_000;
 
 /** Telegram's panel: beside its anchor in a window, a sheet on a phone. */
 export function TelegramPanel(props: {
@@ -100,7 +102,11 @@ export function TelegramCodePanel(props: {
   const renew = useEffectEvent(renewCode);
   useEffect(() => {
     if (code === null || code.endsAt >= code.setupEndsAt) return;
-    const timer = window.setTimeout(renew, Math.max(0, renewsIn(code)));
+    const attempt = (): void => {
+      renew();
+      timer = window.setTimeout(attempt, RENEWAL_RETRY_MS);
+    };
+    let timer = window.setTimeout(attempt, Math.max(0, renewsIn(code)));
     return () => window.clearTimeout(timer);
   }, [code]);
   useEffect(() => {

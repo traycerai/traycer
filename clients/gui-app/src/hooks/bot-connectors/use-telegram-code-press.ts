@@ -29,15 +29,15 @@ export function useTelegramCodePress(telegram: BotTelegram): TelegramCodePress {
   const openLink = useOpenLink();
   const installed = useTelegramInstalledQuery();
   const [shown, setShown] = useState(false);
-  const waiting = telegram.standing?.kind === "waiting";
-  // A setup that ended takes its code with it, so that the next one, which
-  // may be someone else's, opens nothing here.
-  if (shown && !waiting) setShown(false);
+  // A code that ended takes its panel with it, so that the next one, which may
+  // be for someone else's setup, opens nothing here.
+  const drawn = telegram.claiming || telegram.code !== null;
+  if (shown && !drawn) setShown(false);
 
   const code = (overLimit: boolean) =>
     overLimit ? telegram.tryAnyway() : telegram.openCode();
   return {
-    open: shown && waiting,
+    open: shown && drawn,
     press: (overLimit) => {
       if (!isMobileApp()) {
         setShown(true);

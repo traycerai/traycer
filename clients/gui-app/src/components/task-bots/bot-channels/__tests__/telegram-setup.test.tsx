@@ -261,20 +261,80 @@ describe("a code that ends while the panel is open", () => {
     expect(claims(server)).toHaveLength(2);
   });
 
-  it("stays until it ends when it can't be renewed, and then says it ran out", async () => {
+  it("retries a failed renewal 25 seconds later and replaces the code once the failure clears", async () => {
+    const server = createServer({});
+    const user = fakeUser();
+    const { runnerHost } = mountTelegram(server, {
+      ...DESKTOP_EDITOR,
+      installed: true,
+    });
+    await pressTelegram(user);
+    server.state.telegramClaimFailure = { kind: "unavailable" };
+
+    await advance(9 * MINUTE);
+    expect(claims(server)).toHaveLength(2);
+
+    await advance(20 * SECOND);
+    expect(claims(server)).toHaveLength(2);
+
+    server.state.telegramClaimFailure = null;
+    await advance(10 * SECOND);
+    expect(claims(server)).toHaveLength(3);
+    expect(screen.getByRole("img", { name: SCAN })).not.toBeNull();
+
+    await openOnThisComputer(user);
+    expect(runnerHost.openedExternalLinks).toEqual([telegramCodeUrl(2)]);
+  });
+
+  it("stays until it ends when it can't be renewed, with bounded retries, and then says it ran out", async () => {
     const server = createServer({});
     const user = fakeUser();
     mountTelegram(server, DESKTOP_EDITOR);
     await pressTelegram(user);
     server.state.telegramClaimFailure = { kind: "unavailable" };
 
-    await advance(9 * MINUTE + 30 * SECOND);
+    await advance(9 * MINUTE);
     expect(claims(server)).toHaveLength(2);
+    await advance(25 * SECOND);
+    expect(claims(server)).toHaveLength(3);
+    await advance(25 * SECOND);
+    expect(claims(server)).toHaveLength(4);
     expect(screen.getByRole("img", { name: SCAN })).not.toBeNull();
 
     await advance(MINUTE);
     expect(screen.getByRole("status").textContent).toBe("The code ran out.");
     expect(screen.queryByRole("img", { name: SCAN })).toBeNull();
+
+    await advance(5 * MINUTE);
+    expect(claims(server)).toHaveLength(4);
+  });
+
+  it("closes at 10 minutes under a far-future code while offline, and claims a fresh code once back online", async () => {
+    const server = createServer({
+      telegramCodeLifeMs: 50 * MINUTE,
+      telegramSetupLifeMs: 120 * MINUTE,
+    });
+    const user = fakeUser();
+    mountTelegram(server, DESKTOP_EDITOR);
+    await pressTelegram(user);
+    server.state.telegramReadFailure = { kind: "unavailable" };
+    server.state.telegramClaimFailure = { kind: "unavailable" };
+
+    await advance(9 * MINUTE + 55 * SECOND);
+    expect(claims(server)).toHaveLength(4);
+    expect(screen.getByRole("img", { name: SCAN })).not.toBeNull();
+
+    await advance(10 * SECOND);
+    expect(screen.queryByRole("dialog", { name: "Telegram" })).toBeNull();
+    expect(screen.queryByRole("img", { name: SCAN })).toBeNull();
+
+    server.state.telegramReadFailure = null;
+    server.state.telegramClaimFailure = null;
+    await user.click(button("Having trouble?"));
+    await user.click(screen.getByRole("menuitem", { name: "Open again" }));
+
+    expect(await screen.findByRole("img", { name: SCAN })).not.toBeNull();
+    expect(claims(server)).toHaveLength(5);
   });
 
   it("is not replaced when the setup ends with it", async () => {
@@ -343,6 +403,30 @@ describe("the row's line and focus when the setup ends under an open code", () =
       expect(document.activeElement).toBe(button(focused));
     },
   );
+
+  it("closes the panel when someone else's setup takes its place", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    const view = mountTelegram(server, DESKTOP_EDITOR);
+    await pressTelegram(user);
+
+    await answerWith(
+      view,
+      server,
+      telegramRead({
+        kind: "waiting",
+        setupId: "44444444-4444-4444-8444-444444444444",
+        endsAt: Date.parse("2027-01-01T00:00:00.000Z"),
+        startedByMe: false,
+        startedByName: "Sam",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Telegram" })).toBeNull(),
+    );
+    expect(screen.getByRole("status").textContent).toContain("Waiting for");
+  });
 });
 
 describe("what a setup that stopped says", () => {
@@ -425,6 +509,35 @@ describe("what a setup that stopped says", () => {
     });
     expect(await screen.findByText("@triage_bot")).not.toBeNull();
   });
+
+  it.each([
+    [
+      "waiting",
+      telegramRead({
+        kind: "waiting",
+        setupId: TELEGRAM_SETUP_ID,
+        endsAt: Date.parse("2027-01-01T00:00:00.000Z"),
+        startedByMe: true,
+        startedByName: "Sam",
+      }),
+      ["Having trouble?", "Cancel"],
+    ],
+    ["ran out", RAN_OUT, ["New code", "Dismiss"]],
+    ["unfinished", UNFINISHED, ["Finish", "Dismiss"]],
+  ] as const)(
+    "disables setup actions while locked for %s",
+    async (_name, telegram, actions) => {
+      mountTelegram(createServer({ telegram }), {
+        ...DESKTOP_EDITOR,
+        locked: true,
+      });
+      await screen.findByRole("status");
+
+      for (const name of actions) {
+        expect(button(name).disabled).toBe(true);
+      }
+    },
+  );
 });
 
 describe("dismissing a new code that failed", () => {

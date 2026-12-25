@@ -7,6 +7,9 @@ import {
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 
+/** Long enough to sign in first; a link nobody took by then is forgotten. */
+const HOLD_MS = 10 * 60_000;
+
 /** Where this phone keeps that it opened a link. */
 interface OpenedRecord {
   readonly storage: Storage;
@@ -14,8 +17,7 @@ interface OpenedRecord {
   readonly value: string;
 }
 
-/** Null for a link that opens however often it comes. */
-function openedRecord(link: AppLink, url: string): OpenedRecord | null {
+function openedRecord(link: AppLink, url: string): OpenedRecord {
   switch (link.kind) {
     case "chatLink":
       // After the page reloads in a running app, Capacitor reports a URL this
@@ -34,7 +36,11 @@ function openedRecord(link: AppLink, url: string): OpenedRecord | null {
         value: sha256Utf8Hex(link.ticket),
       };
     case "telegram-settings":
-      return null;
+      return {
+        storage: window.sessionStorage,
+        key: `traycer.connector-link.opened:${url}`,
+        value: "true",
+      };
   }
 }
 
@@ -43,7 +49,11 @@ function openedRecord(link: AppLink, url: string): OpenedRecord | null {
  * the last of the others is held until the signed-in app listens.
  */
 export class MobileAppLinks {
-  private pending: ConnectorAppLink | null = null;
+  private pending: {
+    readonly link: ConnectorAppLink;
+    readonly opened: OpenedRecord;
+    readonly until: number;
+  } | null = null;
   private handler: ((link: ConnectorAppLink) => void) | null = null;
 
   constructor(
@@ -56,22 +66,31 @@ export class MobileAppLinks {
     const link = parseAppLink(url, this.scheme);
     if (link === null) return false;
     const opened = openedRecord(link, url);
-    if (opened !== null) {
-      const { storage, key, value } = opened;
-      if (arrival === "launch" && storage.getItem(key) === value) return true;
-      storage.setItem(key, value);
+    if (
+      arrival === "launch" &&
+      opened.storage.getItem(opened.key) === opened.value
+    )
+      return true;
+    if (link.kind === "chatLink") {
+      opened.storage.setItem(opened.key, opened.value);
+      this.openChat(link);
+    } else if (this.handler === null) {
+      this.pending = { link, opened, until: performance.now() + HOLD_MS };
+    } else {
+      opened.storage.setItem(opened.key, opened.value);
+      this.handler(link);
     }
-    if (link.kind === "chatLink") this.openChat(link);
-    else if (this.handler === null) this.pending = link;
-    else this.handler(link);
     return true;
   }
 
   onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {
     this.handler = handler;
-    const link = this.pending;
+    const pending = this.pending;
     this.pending = null;
-    if (link !== null) handler(link);
+    if (pending !== null && pending.until > performance.now()) {
+      pending.opened.storage.setItem(pending.opened.key, pending.opened.value);
+      handler(pending.link);
+    }
     return {
       dispose: () => {
         if (this.handler === handler) this.handler = null;

@@ -168,9 +168,12 @@ export function RootComponent() {
           requires opening an epic that fails to load. Signed-in only, like its
           neighbour; an unadmitted shell has no create to refuse. */}
       {admission.admitted ? <LocalStoreRepairDialogHost /> : null}
-      {/* Signed-in only: a link that comes earlier waits in the shell. Beside
-          the gate, because neither place it opens needs a computer. */}
-      {admission.admitted ? <ConnectorAppLinkHost /> : null}
+      {/* Signed-in and past onboarding only: a link that comes earlier stays
+          in the shell until the app can read the ticket or open Settings.
+          Beside the gate, because neither place it opens needs a computer. */}
+      {authStatus === "signed-in" && !showOnboarding && !isOnboardingRoute ? (
+        <ConnectorAppLinkHost />
+      ) : null}
       <ChatSessionWakeRetryController />
       {/* Everything host-dependent stays BEHIND the gate, preserving the exact
           mount timing it had when the gate wrapped the whole RouterProvider -

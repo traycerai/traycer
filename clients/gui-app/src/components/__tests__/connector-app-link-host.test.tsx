@@ -1,11 +1,13 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
+import type { TelegramTicketResponse } from "@traycer/protocol/environment/connector-telegram";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import {
+  BOT,
   createServer,
   opsOf,
   signIn,
@@ -24,6 +26,11 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 const FIRST = "ticket_0123456789-abcdef";
 const SECOND = "ticket_fedcba9876-543210";
 const TITLE = "Connect @my_triage_bot";
+const OFFER: TelegramTicketResponse = {
+  username: "my_triage_bot",
+  choices: [{ bot: BOT, botName: "Triage Bot", taskName: "" }],
+  chosen: BOT,
+};
 
 beforeEach(() => {
   signIn("user-1");
@@ -53,8 +60,9 @@ function mountHost() {
     return { dispose: () => void listeners.delete(handler) };
   });
   const server = createServer({});
+  const queryClient = createAppQueryClient();
   const view = render(
-    <QueryClientProvider client={createAppQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <RunnerHostContext value={runnerHost}>
         <BotConnectorSettingsClientContext value={server.client}>
           <ConnectorAppLinkHost />
@@ -68,7 +76,15 @@ function mountHost() {
     });
   const ticketsRead = () =>
     opsOf(server, "telegram.ticket").map((read) => read.ticket);
-  return { view, listeners, hand, ticketsRead };
+  return {
+    view,
+    server,
+    runnerHost,
+    queryClient,
+    listeners,
+    hand,
+    ticketsRead,
+  };
 }
 
 describe("ConnectorAppLinkHost", () => {
@@ -88,6 +104,37 @@ describe("ConnectorAppLinkHost", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the newer ticket's dialog open and opens no link when the first attach resolves late", async () => {
+    const user = userEvent.setup();
+    const gate = Promise.withResolvers<void>();
+    const { server, runnerHost, queryClient, hand } = mountHost();
+    server.state.telegramTicket = OFFER;
+    server.state.telegramWriteGate = gate.promise;
+
+    hand({ kind: "telegram-ticket", ticket: FIRST });
+    await screen.findByRole("dialog", { name: TITLE });
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.attach")).toHaveLength(1),
+    );
+
+    server.state.telegramTicket = { ...OFFER, username: "second_bot" };
+    server.state.telegramWriteGate = null;
+    hand({ kind: "telegram-ticket", ticket: SECOND });
+    await screen.findByRole("dialog", { name: "Connect @second_bot" });
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(runnerHost.openedExternalLinks).toEqual([]);
+    expect(
+      screen.getByRole("dialog", { name: "Connect @second_bot" }),
+    ).not.toBeNull();
   });
 
   it("opens Settings at Connectors for the Settings link", () => {

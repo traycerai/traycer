@@ -11,6 +11,7 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 function Channel(props: {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  readonly locked: boolean;
   readonly removalsOnly: boolean;
 }): ReactNode {
   const channel = useTelegramChannel({
@@ -18,7 +19,7 @@ function Channel(props: {
     botName: "Triage Bot",
     offered: true,
     canEdit: props.canEdit,
-    locked: false,
+    locked: props.locked,
     removalsOnly: props.removalsOnly,
     leave: (then) => then(),
   });
@@ -45,6 +46,7 @@ export function TelegramTree(props: {
   readonly runnerHost: IRunnerHost;
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  readonly locked: boolean;
   readonly removalsOnly: boolean;
 }): ReactNode {
   return (
@@ -54,6 +56,7 @@ export function TelegramTree(props: {
           <Channel
             bot={props.bot}
             canEdit={props.canEdit}
+            locked={props.locked}
             removalsOnly={props.removalsOnly}
           />
         </BotConnectorSettingsClientContext>
