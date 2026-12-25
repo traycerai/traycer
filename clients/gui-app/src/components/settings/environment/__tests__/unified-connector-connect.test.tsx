@@ -4729,6 +4729,8 @@ describe("a trip for bots' own Teams apps", () => {
       ...test.press,
       name: "Teams",
       target: { kind: "teams", approval: "full", botAddress: BOT_ADDRESS },
+      // As Settings presses it. The row there is drawn from the bots anyway.
+      needsBots: false,
     };
     return { test, press };
   }
