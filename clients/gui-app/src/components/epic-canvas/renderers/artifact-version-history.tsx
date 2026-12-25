@@ -1257,8 +1257,7 @@ function VersionDiffBody(props: {
   if (props.unchanged) {
     return (
       <p className="p-4 text-muted-foreground">
-        The body matches the compared version — this capture recorded a metadata
-        change (title, status, or kind).
+        The body matches the compared version.
       </p>
     );
   }
