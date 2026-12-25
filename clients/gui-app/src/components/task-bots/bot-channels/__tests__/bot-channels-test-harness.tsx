@@ -1,6 +1,5 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
 import { useBotMentions } from "@/components/task-bots/bot-channels/use-bot-mentions";
@@ -17,14 +16,6 @@ import {
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 import { RunnerHostContext } from "@/providers/runner-host-context";
-
-// The harness has no host runtime: the bot's computer can't be reached.
-vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/host/use-host-client-for-host-id")
-  >()),
-  useHostClientForHostId: () => null,
-}));
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
 async function saveAll(

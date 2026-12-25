@@ -142,6 +142,11 @@ function submittedRow(
   app: Extract<TeamsAppState, { readonly state: "submitted" }>,
 ): TeamsRow {
   const step = disconnect(app.installKey);
+  // A null request is a reader who can't write: the state, and nothing to press.
+  if (app.request === null)
+    return app.answer === "refused"
+      ? { ...BARE, tone: "failed", line: COPY.turnedDown }
+      : { ...BARE, tone: "asked", line: COPY.waitingForTeamsAdmin };
   if (app.answer === "refused")
     return {
       ...BARE,
@@ -302,6 +307,12 @@ function askedRow(
   app: Extract<TeamsAppState, { readonly state: "asked" }>,
 ): TeamsRow {
   const refused = app.answer === "refused";
+  if (app.request === null)
+    return {
+      ...BARE,
+      tone: refused ? "failed" : "asked",
+      line: refused ? COPY.requestTurnedDown : COPY.waitingForApproval,
+    };
   const full = app.request.ask === "full";
   const waiting = full ? COPY.waitingForGlobalAdmin : COPY.waitingForApproval;
   return {
@@ -341,8 +352,16 @@ function signInRow(
       tone: request === null ? "done" : "asked",
       line: request === null ? COPY.approved : COPY.stillHasToSignIn(name),
       request: copied,
+      // With less access signing in only lets this person add the bot itself.
       action:
-        request === null ? primary(COPY.signInToChooseTeams, signIn) : null,
+        request === null
+          ? primary(
+              app.access === "full"
+                ? COPY.signInToChooseTeams
+                : COPY.signInToAdd(bot.name),
+              signIn,
+            )
+          : null,
       end: { label: "Cancel", step: { kind: "cancel-connection" } },
     };
   return {

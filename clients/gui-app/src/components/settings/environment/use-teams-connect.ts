@@ -51,8 +51,13 @@ export function useTeamsConnect(args: {
         ...(botAddress === null ? {} : { botAddress }),
       },
     });
-    if (connection.state === "asked") return requestText(connection.request);
-    if (connection.state === "connected" && connection.fullAsked !== null)
+    if (connection.state === "asked" && connection.request !== null)
+      return requestText(connection.request);
+    if (
+      connection.state === "connected" &&
+      connection.fullAsked !== null &&
+      connection.fullAsked.request !== null
+    )
       return requestText(connection.fullAsked.request);
     throw new Error(CONNECT_FAILED);
   };

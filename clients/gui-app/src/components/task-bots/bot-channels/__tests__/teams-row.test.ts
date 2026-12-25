@@ -370,6 +370,43 @@ describe("a bot's Teams row", () => {
     },
   );
 
+  it("says an approved sign-in adds the bot when each team is approved", () => {
+    const { app } = TEAMS_PAGE_STATES.approved;
+    if (app.state !== "sign_in") throw new Error("not a sign-in");
+
+    const row = rowOf(TEAMS_PAGE_STATES.approved, {
+      app: { ...app, access: "each" },
+    });
+
+    expect(drawn(row).button).toEqual([
+      "Sign in to add @Reviewer",
+      "primary",
+      SIGN_IN,
+    ]);
+  });
+
+  it.each([
+    ["asked", "waiting", "Waiting for approval", "asked"],
+    ["asked", "refused", "Request turned down", "failed"],
+    ["submitted", "waiting", "Waiting for a Teams admin", "asked"],
+    ["submitted", "refused", "A Teams admin turned this down.", "failed"],
+  ] as const)(
+    "has only the line of an %s %s request the reader can't write",
+    (state, answer, line, tone) => {
+      const page =
+        state === "asked"
+          ? TEAMS_PAGE_STATES.admin
+          : TEAMS_PAGE_STATES.submitted;
+      if (page.app.state !== state) throw new Error(`not ${state}`);
+
+      const row = rowOf(page, {
+        app: { ...page.app, answer, request: null },
+      });
+
+      expect(drawn(row)).toEqual({ ...QUIET, line, tone });
+    },
+  );
+
   it("leaves a bot whose computer is gone only its way out", () => {
     const row = rowOf(TEAMS_PAGE_STATES.submitted, { removalsOnly: true });
 

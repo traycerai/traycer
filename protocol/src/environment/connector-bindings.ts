@@ -167,6 +167,9 @@ export type ConnectorBindingSchema = z.infer<
 export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
   "connector-usage-appearance";
 
+/** Sent on the usage read by a caller that reads `more`, for the same reason. */
+export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
+
 /** GET /api/connector-bindings/usage. A missing install has no known count. */
 const usageInstall = lazySchema(() => {
   const identity = {
@@ -194,6 +197,12 @@ const usageInstall = lazySchema(() => {
         complete: z.literal(true),
         bots: z.array(bot).max(1_000),
         total: z.number().int().nonnegative(),
+        /**
+         * On the row of bots' own Teams apps: how many more bots lose their app
+         * with a Disconnect. This person can't see them, or they wait for a
+         * Teams administrator.
+         */
+        more: z.number().int().nonnegative().optional(),
       })
       .refine((row) => row.total === row.bots.length),
     z.strictObject({

@@ -579,7 +579,6 @@ function ChannelList(
     teamsApp: form.teamsApp,
     bot: form.bot,
     named: form.named,
-    hostId: props.hostId,
     canEdit: form.canEdit,
     removalsOnly: sandboxRemoved,
     onRename: props.onRename,

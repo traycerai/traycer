@@ -1795,7 +1795,11 @@ describe("botConnectorSettingsViaHttp a bot's own Teams app", () => {
       { ...BOT, installKey: INSTALL_KEY },
     ],
   ])("%s", async (_name, request, method, path, query, body) => {
-    const answer = { teamsApp: CREATING, botAddress: "bot-address" };
+    const answer = {
+      teamsApp: CREATING,
+      botAddress: "bot-address",
+      environmentId: "env-1",
+    };
     const { transport, sent } = transportAnswering(json(200, answer));
 
     expect(await call(transport, request)).toEqual({
@@ -1835,6 +1839,7 @@ describe("botConnectorSettingsViaHttp a bot's own Teams app", () => {
         op: "teams-app.get",
         teamsApp: { state: "unavailable" },
         botAddress: null,
+        environmentId: null,
       },
     });
   });

@@ -305,6 +305,8 @@ interface ServerState {
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
   teamsApp: TeamsAppState;
+  /** The environment the answer carries; null only for `unavailable`. */
+  teamsEnvironmentId: string;
   teamsBotAddress: string | null;
   teamsAppFailure: BotConnectorSettingsFailure | null;
   teamsChoices: TeamsAppChoices;
@@ -1155,6 +1157,10 @@ function answerTeamsApp(
     answer: {
       op: request.op,
       teamsApp: state.teamsApp,
+      environmentId:
+        state.teamsApp.state === "unavailable"
+          ? null
+          : state.teamsEnvironmentId,
       botAddress: state.teamsBotAddress,
     },
   };
@@ -1276,6 +1282,7 @@ export function createServer(init: Partial<ServerState>): Server {
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
     teamsApp: { state: "unavailable" },
+    teamsEnvironmentId: "env-0",
     teamsBotAddress: null,
     teamsAppFailure: null,
     teamsChoices: { ofName: null, choices: [] },

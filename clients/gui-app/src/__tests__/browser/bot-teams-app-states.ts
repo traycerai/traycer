@@ -129,26 +129,40 @@ export const TEAMS_PAGE_STATES: Readonly<Record<string, TeamsPageState>> = {
     {
       state: "sign_in",
       reason: "approved",
+      access: "full",
       name: "Sam Lee",
       request: { ask: "sign_in", link: LINK },
     },
     {},
   ),
   approved: shows(
-    { state: "sign_in", reason: "approved", name: null, request: null },
+    {
+      state: "sign_in",
+      reason: "approved",
+      access: "full",
+      name: null,
+      request: null,
+    },
     {},
   ),
   "ended-other": shows(
     {
       state: "sign_in",
       reason: "ended",
+      access: "full",
       name: "Sam Lee",
       request: { ask: "sign_in", link: LINK },
     },
     {},
   ),
   ended: shows(
-    { state: "sign_in", reason: "ended", name: "Priya Shah", request: null },
+    {
+      state: "sign_in",
+      reason: "ended",
+      access: "full",
+      name: "Priya Shah",
+      request: null,
+    },
     {},
   ),
   "no-teams": shows(NONE, { noTeams: { ofName: "priya@acme.com" } }),

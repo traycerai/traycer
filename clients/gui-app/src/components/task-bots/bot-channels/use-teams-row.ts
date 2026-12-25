@@ -21,8 +21,6 @@ import {
   useTeamsConnectionChange,
   useTeamsConnectionQuery,
 } from "@/hooks/environment/use-teams-connection";
-import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
   beginTeamsAdding,
@@ -75,8 +73,6 @@ type TeamsRowControlArgs = {
   readonly bot: ConnectorBotKey;
   /** The bot as saved. */
   readonly named: TeamsRowInput["bot"];
-  /** The bot's own computer. */
-  readonly hostId: string;
   readonly canEdit: boolean;
   readonly removalsOnly: boolean;
   readonly onRename: () => void;
@@ -117,13 +113,9 @@ function goesInByItself(
 
 /** The environment Teams is connected for, and whether this bot is being added there. */
 function useBotEnvironment(args: TeamsRowControlArgs) {
-  const { bot, hostId } = args;
-  const client = useHostClientForHostId(hostId);
-  const { environmentId } = useHostOwnEnvironment(
-    client,
-    hostId,
-    args.teamsApp.own,
-  );
+  const { bot } = args;
+  // The answer carries it, so the row still shows when the computer is gone.
+  const environmentId = args.teamsApp.query.data?.environmentId ?? null;
   const environment = usePickedTeamLabel(environmentId ?? "");
   const adding = useTeamsAdding(environmentId, bot);
   return {

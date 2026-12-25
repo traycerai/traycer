@@ -39,21 +39,8 @@ import {
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 
-const boundary = vi.hoisted(
-  (): {
-    environmentId: string;
-    cloud: EnvironmentCloud | null;
-  } => ({ environmentId: "env-0", cloud: null }),
-);
-
-vi.mock("@/hooks/environment/use-host-own-environment", () => ({
-  useHostOwnEnvironment: () => ({
-    environmentId: boundary.environmentId,
-    resolved: true,
-    failed: false,
-    local: false,
-    retry: () => undefined,
-  }),
+const boundary = vi.hoisted((): { cloud: EnvironmentCloud | null } => ({
+  cloud: null,
 }));
 
 vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
@@ -234,6 +221,7 @@ let brokerClient: ConnectorRuntime["client"];
 let cloud: Cloud;
 let unbind: () => void;
 let environments = 0;
+let environmentId = "";
 
 function open(server: Server) {
   const view = mount(server, OPTIONS);
@@ -250,6 +238,7 @@ function teamsServer(
     teamsApp,
     teamsBotAddress: BOT_ADDRESS,
     teamsChoices: TEAMS_PAGE_CHOICES,
+    teamsEnvironmentId: environmentId,
     ...over,
   });
 }
@@ -291,7 +280,7 @@ function writes(server: Server) {
 beforeEach(() => {
   // The bot being added is kept by environment, so each case has its own.
   environments += 1;
-  boundary.environmentId = `env-${String(environments)}`;
+  environmentId = `env-${String(environments)}`;
   cloud = cloudSide();
   unbind = bindBroker();
   signIn("user-1");
@@ -400,6 +389,44 @@ describe("adding a bot with less access", () => {
 
     await connectTeams();
     expect(screen.queryByText("Couldn't connect.")).toBeNull();
+  });
+});
+
+describe("adding a bot once the sign-in was approved, with no request", () => {
+  it.each([
+    { access: "full" as const, button: "Sign in to choose teams" },
+    { access: "each" as const, button: "Sign in to add @Reviewer" },
+  ])("says what the sign-in is for with $access access", async (entry) => {
+    const user = userEvent.setup();
+    open(
+      teamsServer(
+        {
+          state: "sign_in",
+          reason: "approved",
+          access: entry.access,
+          name: null,
+          request: null,
+        },
+        {},
+      ),
+    );
+
+    await pressTeams(user);
+
+    await screen.findByRole("button", { name: entry.button });
+  });
+});
+
+describe("a bot waiting for an admin, seen by someone who can't write", () => {
+  it("says it is waiting, with nothing to press", async () => {
+    const app = TEAMS_PAGE_STATES.submitted.app;
+    if (app.state !== "submitted") throw new Error("not submitted");
+    open(teamsServer({ ...app, request: null }, {}));
+
+    await screen.findByText("Waiting for a Teams admin");
+
+    expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 });
 

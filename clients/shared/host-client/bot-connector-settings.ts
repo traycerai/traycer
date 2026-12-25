@@ -1167,6 +1167,7 @@ export async function botConnectorSettingsViaHttp(
       answer: {
         op: "teams-app.get",
         teamsApp: { state: "unavailable" },
+        environmentId: null,
         botAddress: null,
       },
     };

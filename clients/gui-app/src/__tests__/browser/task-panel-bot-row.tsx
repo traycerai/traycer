@@ -1256,6 +1256,7 @@ function connectorAnswer(
         answer: {
           op: request.op,
           teamsApp: { state: "unavailable" },
+          environmentId: null,
           botAddress: null,
         },
       };

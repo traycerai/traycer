@@ -15,6 +15,7 @@ export const TEAMS_ROW_COPY = {
   tryAgain: "Try again",
   approved: "Approved",
   signInToChooseTeams: "Sign in to choose teams",
+  signInToAdd: (name: string) => `Sign in to add @${name}`,
   signInAgain: "Sign in again",
   stillHasToSignIn: (name: string | null) =>
     `Approved · ${name ?? "the admin"} still has to sign in`,
