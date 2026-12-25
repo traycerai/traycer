@@ -15,15 +15,17 @@ import {
 
 const names = lazySchema(() => z.array(z.string().min(1)));
 
+const LISTED_ACCOUNT_STATES = [
+  "connected",
+  "available",
+  /** A team needs an owner of the organization, and the viewer is none. */
+  "owner_only",
+  /** A request waits for an owner. */
+  "waiting",
+] as const;
+const knownStates: ReadonlySet<string> = new Set(LISTED_ACCOUNT_STATES);
 export const githubListedAccountStateSchema = lazySchema(() =>
-  z.enum([
-    "connected",
-    "available",
-    /** A team needs an owner of the organization, and the viewer is none. */
-    "owner_only",
-    /** A request waits for an owner. */
-    "waiting",
-  ]),
+  z.enum(LISTED_ACCOUNT_STATES),
 );
 export type GithubListedAccountState = z.infer<
   typeof githubListedAccountStateSchema
@@ -56,9 +58,21 @@ export const githubAccountListSchema = lazySchema(() =>
     accounts: z.array(githubListedAccountSchema),
   }),
 );
+const listedAccountEntry = lazySchema(() =>
+  z.union([
+    githubListedAccountSchema.strip(),
+    z
+      .object({ state: z.string() })
+      .refine(({ state }) => !knownStates.has(state))
+      .transform(() => null),
+  ]),
+);
+/** An account in a state this reader doesn't know is left out. */
 export const githubAccountListReaderSchema = lazySchema(() =>
   githubAccountListSchema.strip().extend({
-    accounts: z.array(githubListedAccountSchema.strip()),
+    accounts: z
+      .array(listedAccountEntry)
+      .transform((entries) => entries.filter((entry) => entry !== null)),
   }),
 );
 export type GithubAccountList = z.infer<typeof githubAccountListSchema>;
