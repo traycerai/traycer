@@ -4683,15 +4683,15 @@ export function createChatSessionStoreWithNotificationDependencies(
   // whether or not one is open.
   const pruneClosedQuestionDrafts = (frame: ChatSnapshotFrame): void => {
     if (servingHostId === POOL_HOST_ID) return;
-    const open = new Set(
-      frame.snapshot.pendingInterviews.map((interview) => interview.blockId),
+    const open = frame.snapshot.pendingInterviews.map(
+      (interview) => interview.blockId,
     );
-    noteClosedQuestions((blockId) => !open.has(blockId));
+    noteClosedQuestions((blockId) => !open.includes(blockId));
     useInterviewDraftStore
       .getState()
       .pruneChatDrafts(
         { epicId: options.epicId, chatId: options.chatId },
-        open,
+        new Set(open),
         options.userId === null
           ? null
           : { hostId: options.hostId, accountId: options.userId },

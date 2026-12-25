@@ -343,6 +343,10 @@ async function confirmModalDraftDelete(
     const { useAuthStore } = await import("@/stores/auth/auth-store");
     useAuthStore.setState({ status: "signed-in" });
   }
+  const { registerPersonalDraftComputers, forgetDraftComputers } =
+    await import("@/lib/drafts/__tests__/draft-computers");
+  registerPersonalDraftComputers(target.accountId, [target.hostId]);
+  cleanup.push(forgetDraftComputers);
   const { startHeldLandingSends } =
     await import("@/lib/epics/held-landing-sends");
   cleanup.push(
