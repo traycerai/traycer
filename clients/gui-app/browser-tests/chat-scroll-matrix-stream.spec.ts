@@ -5,6 +5,7 @@ import {
   readView,
   settle,
   startTimeline,
+  transcriptMounted,
   type ReaderIntent,
 } from "./support/chat-scroll-oracle";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
@@ -62,7 +63,7 @@ async function open(page: Page): Promise<void> {
   await page.goto(
     `${fixture("chat-scroll-model")}${currentLine === "windowed" ? "?line=windowed" : ""}`,
   );
-  await nextFrames(page, 30);
+  await transcriptMounted(page);
   const view = await settle(page, 12);
   expect(view.mode, "mounted following the tail").toBe("following-end");
 }
