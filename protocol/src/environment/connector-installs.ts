@@ -472,9 +472,7 @@ const jiraBots = lazySchema(() =>
     /** The Jira sites they are in, each once. */
     siteUrls: z
       .array(
-        z
-          .url({ protocol: /^https$/, hostname: /^[a-z0-9.-]+$/ })
-          .max(2048),
+        z.url({ protocol: /^https$/, hostname: /^[a-z0-9.-]+$/ }).max(2048),
       )
       .max(1_000),
   }),

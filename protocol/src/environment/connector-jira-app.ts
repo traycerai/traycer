@@ -28,9 +28,9 @@ export type JiraAppRefusal = z.infer<typeof jiraAppRefusalSchema>;
 const installKey = lazySchema(() => z.string().uuid());
 /** Atlassian's own page, where an admin of the Jira site installs the bot. */
 const installUrl = lazySchema(() =>
-  z.url({ protocol: /^https$/, hostname: /^developer\.atlassian\.com$/ }).max(
-    4096,
-  ),
+  z
+    .url({ protocol: /^https$/, hostname: /^developer\.atlassian\.com$/ })
+    .max(4096),
 );
 const siteUrl = lazySchema(() =>
   z.url({ protocol: /^https$/, hostname: /^[a-z0-9.-]+$/ }).max(2048),
