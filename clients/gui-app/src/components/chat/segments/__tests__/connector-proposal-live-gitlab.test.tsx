@@ -1,6 +1,11 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   BOT,
   createServer,
@@ -52,6 +57,25 @@ describe("a connect card in a bot's chat", () => {
         { ...BOT, installKey: GITLAB_CONNECTION.installKey },
       ]),
     );
+  });
+
+  it("stores the bot's picture before it adds it", async () => {
+    warmEpic(BOT.taskId, [chatProjection(BOT.botChatId, {})]);
+    onTestFinished(coolAllEpics);
+    const { server, forBot } = await pressConnect("gitlab");
+
+    act(() => {
+      forBot?.ended("connected");
+    });
+
+    await waitFor(() => expect(server.state.gitlab?.bot).not.toBeNull());
+    expect(server.requests.map(({ op }) => op)).toEqual([
+      "gitlab.get",
+      "picture.get",
+      "picture.stage",
+      "picture.update",
+      "gitlab.add",
+    ]);
   });
 
   it("sends no bot with another service's Connect", async () => {

@@ -28,12 +28,18 @@ import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-pict
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  GITLAB_CONNECTION,
+  gitlabBot,
   STAMP,
   storedPicture,
   createServer,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  GITLAB_EVENTS,
+  onGitlab,
+} from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
   MASCOT_DEFAULT_COLORS,
@@ -238,6 +244,61 @@ describe("the picture a Save of a changed look sends", () => {
     expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
     expect(server.state.picture.pictureId).toBe("picture-1");
   });
+
+  it("stages and names the new look for a bot that is only on GitLab", async () => {
+    const server = newServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [GITLAB_EVENTS],
+      gitlab: onGitlab(gitlabBot({})),
+    });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await landed();
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(server.state.picture.pictureId).toBe("picture-1");
+  });
+
+  it.each([
+    ["is being answered", "gitlabWriteGate", "gitlab.add"],
+    ["still uploads its picture", "pictureStageGate", "picture.stage"],
+  ] as const)(
+    "stores the new look when it is saved while an add to GitLab %s",
+    async (_name, held, op) => {
+      const gate = Promise.withResolvers<void>();
+      const server = newServer({
+        channels: [DISABLED_SLACK],
+        bindings: [],
+        descriptors: [GITLAB_EVENTS],
+        gitlab: { connection: GITLAB_CONNECTION, bot: null },
+        [held]: gate.promise,
+      });
+      const user = userEvent.setup();
+      const dialog = await openReady(server, true);
+      await user.click(
+        await within(dialog).findByRole("button", { name: "Add to GitLab" }),
+      );
+      await waitFor(() => expect(opsOf(server, op)).toHaveLength(1));
+
+      await pickOtherMascot(user, dialog);
+      await user.click(saveButton());
+      await waitFor(() => expect(host.appearanceWrites).toBe(1));
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+
+      await landed();
+      expect(server.state.gitlab?.bot).not.toBeNull();
+      expect(server.state.picture.source).toBe(
+        await botPictureSourceOf(pickedAppearance()),
+      );
+    },
+  );
 
   it("sends no picture request, and fails the Save on Mascot, when the host does not save the look", async () => {
     host.appearanceUpdated = false;

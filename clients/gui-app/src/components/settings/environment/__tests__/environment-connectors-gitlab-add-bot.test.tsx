@@ -9,8 +9,17 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
-import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-bridge";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
@@ -18,6 +27,7 @@ import {
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { gitlabBot } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -88,6 +98,38 @@ const offeredBot = () => screen.findByRole("menuitem", { name: /Reviewer/u });
 const adds = (client: GitlabBotsClient) =>
   client.sent.filter(({ op }) => op === "gitlab.add");
 
+/** Answers what is asked about the picture of a bot that has none. */
+function answerPictures(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  const none = { pictureUrl: null, source: null, updatedAt: null };
+  switch (request.op) {
+    case "picture.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, picture: { ...none, pictureId: null } },
+      };
+    case "picture.stage":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          pending: { pictureId: "picture-1", expectedUpdatedAt: null },
+        },
+      };
+    case "picture.update":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          picture: { ...none, pictureId: "picture-1" },
+        },
+      };
+    default:
+      return { kind: "not_found" };
+  }
+}
+
 /** The page over a connected GitLab, its row read. */
 async function openRow(
   client: GitlabBotsClient,
@@ -148,6 +190,7 @@ function readBotsAgain(harness: TeamPageHarness): void {
 
 afterEach(() => {
   closeBotSettings();
+  coolAllEpics();
   useConnectorLinkStore.getState().clear();
   setSystemTabModalApi(null);
   navigation.activated.mockReset();
@@ -228,6 +271,48 @@ describe("picking a bot for GitLab", () => {
       },
     ]);
     expect(navigation.activated).toHaveBeenCalledTimes(1);
+  });
+
+  const LISTED_LOOK = {
+    ...savedChatAppearance(REVIEWER.botChatId, null),
+    color: "#6aa7f5",
+  };
+  const NEWER_LOOK = { ...LISTED_LOOK, color: "#e3ad55" };
+
+  it.each([
+    { from: "the list's look", recorded: null, look: LISTED_LOOK },
+    { from: "its open task's look", recorded: NEWER_LOOK, look: NEWER_LOOK },
+  ])("stores its picture from $from before it adds it", async (row) => {
+    if (row.recorded !== null)
+      warmEpic(REVIEWER.taskId, [
+        chatProjection(REVIEWER.botChatId, { appearance: row.recorded }),
+      ]);
+    const client = botsClient(0);
+    client.pictures = answerPictures;
+    client.list = () =>
+      Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "bots.list",
+          bots: [{ ...REVIEWER, appearance: LISTED_LOOK }],
+        },
+      });
+    await openRow(client, "editor", CONNECTED);
+    openPicker();
+
+    fireEvent.click(await offeredBot());
+
+    await waitFor(() => expect(adds(client)).toHaveLength(1));
+    expect(
+      client.sent
+        .map(({ op }) => op)
+        .filter((op) => op.startsWith("picture.") || op === "gitlab.add"),
+    ).toEqual(["picture.get", "picture.stage", "picture.update", "gitlab.add"]);
+    expect(
+      client.sent.flatMap((request) =>
+        request.op === "picture.stage" ? [request.upload.source] : [],
+      ),
+    ).toEqual([await botPictureSourceOf(row.look)]);
   });
 
   it("sends one add for two quick picks, and holds the button meanwhile", async () => {
