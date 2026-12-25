@@ -57,6 +57,25 @@ function filterTexts(
   return all === undefined ? [] : [all];
 }
 
+/** What a service calls all its places. The server names them only "all". */
+const EVERY_PLACE: ReadonlyMap<string, string> = new Map([
+  ["atlassian", "All projects"],
+  ["github", "All repositories"],
+  ["gitlab", "All connected projects"],
+  ["linear", "All teams"],
+  ["pagerduty", "All services"],
+  ["sentry", "All projects"],
+]);
+
+function placeText(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): string {
+  const { catalogueId, scopeKey } = proposal;
+  const every = scopeKey === "all" ? EVERY_PLACE.get(catalogueId) : undefined;
+  if (every !== undefined) return every;
+  return "state" in proposal ? scopeKey : proposal.scopeLabel;
+}
+
 /** What a proposed trigger's card names besides its event. */
 export function triggerProposalText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
@@ -67,7 +86,7 @@ export function triggerProposalText(
 } {
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
-    scope: "state" in proposal ? proposal.scopeKey : proposal.scopeLabel,
+    scope: placeText(proposal),
     filters: filterTexts(proposal),
   };
 }
