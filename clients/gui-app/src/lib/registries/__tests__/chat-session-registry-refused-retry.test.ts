@@ -247,9 +247,21 @@ describe("a chat asked for again after its host refused it", () => {
     broken.refuse();
     chat.refuse();
 
-    reopenRefusedChat({ epicId: EPIC_ID, chatId: "chat-1", hostId: HOST_ID });
+    expect(
+      reopenRefusedChat({ epicId: EPIC_ID, chatId: "chat-1", hostId: HOST_ID }),
+    ).toBe(false);
 
     expect(broken.opened).toHaveLength(1);
+    expect(chat.opened).toHaveLength(2);
+  });
+
+  it("reopens a refused session and answers true when every dial succeeds", () => {
+    const chat = holdChat("chat-1", dials);
+    chat.refuse();
+
+    expect(
+      reopenRefusedChat({ epicId: EPIC_ID, chatId: "chat-1", hostId: HOST_ID }),
+    ).toBe(true);
     expect(chat.opened).toHaveLength(2);
   });
 });

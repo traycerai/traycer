@@ -3589,6 +3589,24 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       },
     );
 
+    it("leaves the copy at once on a final close while the host list is held, and stays with the host once ready", async () => {
+      const { opened, tile } = await refusedTile(
+        "CHAT_OPEN_FAILED",
+        OWNER_USER_ID,
+      );
+      await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+
+      tile.rerender({ state: "holding" });
+      expect(tile.result.current.address).toEqual(OWN);
+
+      closeForGood(opened);
+      expect(tile.result.current.address).toBe(CHAT_ID);
+
+      tile.rerender({ state: "ready" });
+      await settle();
+      expect(tile.result.current.address).toBe(CHAT_ID);
+    });
+
     it("stays with the host in a tile that knows no owner of the chat", async () => {
       const { opened, tile } = await refusedTile("CHAT_OPEN_FAILED", undefined);
 
