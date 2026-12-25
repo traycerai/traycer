@@ -168,11 +168,13 @@ export async function mountBotPage(initial: PageState) {
   };
 }
 
-/** Presses Slack's "1 bot" and then its Edit bot, and gives the task its list. */
+/** Presses Slack's "1 bot" and then its Edit button, and gives the task its list. */
 export async function editSlackBot(user: UserEvent) {
   const row = await waitFor(() => connectorNamed("Slack"));
   await user.click(await within(row).findByRole("button", { name: "1 bot" }));
-  const edit = await within(row).findByRole("button", { name: "Edit bot" });
+  const edit = await within(row).findByRole("button", {
+    name: `Edit ${BOT.title}`,
+  });
   await user.click(edit);
   readList(true);
   const dialog = await screen.findByRole("dialog");

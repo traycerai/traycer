@@ -8,12 +8,25 @@ export interface BotConnectorOptionsScope {
   readonly scopeKind: string;
 }
 
-/** One place's numbers in a counts read. */
-export interface BotConnectorCountsScope {
-  readonly provider: string;
-  readonly installKey: string;
-  readonly want: string;
-  readonly scopeKey: string;
+/** One or more places' numbers in a counts read. */
+export type BotConnectorCountsScope =
+  | {
+      readonly provider: string;
+      readonly installKey: string;
+      readonly want: string;
+      readonly scopeKey: string;
+    }
+  | {
+      readonly provider: string;
+      readonly installKey: string;
+      readonly scopeKeys: readonly string[];
+      readonly want: string;
+      readonly levels?: readonly string[] | undefined;
+    };
+
+function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }
 
 /**
@@ -56,6 +69,16 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  /** The bots of an environment this person may change. */
+  editableBots: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "editable-bots",
+    ...scopeParts(scope),
+    environmentId,
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -92,17 +115,32 @@ export const botConnectorQueryKeys = {
   counts: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
-    counts: BotConnectorCountsScope,
-  ): readonly unknown[] => [
-    "bot-connector-settings",
-    "counts",
-    ...scopeParts(scope),
-    ...botParts(bot),
-    counts.provider,
-    counts.installKey,
-    counts.want,
-    counts.scopeKey,
-  ],
+    asked: BotConnectorCountsScope,
+  ): readonly unknown[] =>
+    "scopeKey" in asked
+      ? [
+          "bot-connector-settings",
+          "counts",
+          ...scopeParts(scope),
+          ...botParts(bot),
+          asked.provider,
+          asked.installKey,
+          asked.want,
+          asked.scopeKey,
+        ]
+      : [
+          "bot-connector-settings",
+          "counts",
+          ...scopeParts(scope),
+          ...botParts(bot),
+          asked.provider,
+          asked.installKey,
+          asked.want,
+          asked.scopeKeys,
+          asked.levels === undefined || asked.levels.length === 0
+            ? null
+            : [...new Set(asked.levels)].sort(compareText),
+        ],
   mentions: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -280,6 +318,12 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  /** Every press on the bot's triggers. One adds the ids it changes. */
+  changeTriggers: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.changeTriggers",
+      hashAppQueryKey(botConnectorQueryKeys.bindings(scope, bot)),
+    ] as const,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,

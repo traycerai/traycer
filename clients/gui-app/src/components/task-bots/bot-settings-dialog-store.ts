@@ -76,7 +76,7 @@ export interface BotSettingsTarget {
 export interface PendingUsage {
   readonly bot: ConnectorUsageBot;
   readonly initialTab: "channels" | "triggers";
-  readonly opener: HTMLElement;
+  readonly opener: HTMLElement | null;
 }
 
 interface BotSettingsDialogState {
@@ -107,7 +107,7 @@ export function openBotSettings(
 export function openUsageBotSettings(
   bot: ConnectorUsageBot,
   initialTab: "channels" | "triggers",
-  opener: HTMLElement,
+  opener: HTMLElement | null,
 ): boolean {
   if (useBotSettingsDialogStore.getState().target !== null) return false;
   useBotSettingsDialogStore.setState({
@@ -200,7 +200,7 @@ export function openBotOverSettings(request: {
   readonly bot: ConnectorUsageBot;
   readonly initialTab: "channels" | "triggers";
   readonly triggersOn: TriggersOpening | null;
-  readonly opener: HTMLElement;
+  readonly opener: HTMLElement | null;
   /** Called once the bot has closed and given focus back. */
   readonly releaseAnchor: (() => void) | null;
 }): void {

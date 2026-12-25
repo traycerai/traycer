@@ -74,7 +74,16 @@ function SettingsPage(props: Page): ReactNode {
         <>
           <ul>
             <ConnectorRow connector="sentry" connecting={false} connected>
-              <ConnectorBotList bots={props.bots} catalogueId="sentry" />
+              <ConnectorBotList
+                usedBy={{
+                  environmentId: "env-a",
+                  installKey: "S1",
+                  connectedBy: null,
+                  bots: props.bots,
+                }}
+                catalogueId="sentry"
+                canEdit={false}
+              />
             </ConnectorRow>
           </ul>
           <BotOverSettings />
@@ -114,7 +123,10 @@ function renderPage(server: Server, strict: boolean) {
 }
 
 function editBot(): HTMLElement {
-  return screen.getByRole("button", { name: "Edit bot", hidden: true });
+  return screen.getByRole("button", {
+    name: `Edit ${BOT.title}`,
+    hidden: true,
+  });
 }
 
 /** Opens the bot as Settings does for a press that names a trigger form. */

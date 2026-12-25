@@ -79,6 +79,7 @@ import {
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -102,8 +103,10 @@ import {
 import { BotOverSettings } from "./bot-over-settings";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
+import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
 import {
+  botsStopping,
   attemptFailure,
   availableConnectorName,
   catalogueEntry,
@@ -530,6 +533,8 @@ interface ServiceDisconnect {
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
+  /** The bots it stops. Null where the read couldn't tell. */
+  readonly bots: readonly ConnectorUsageBot[] | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -723,6 +728,7 @@ function DisconnectServiceDialog(props: {
         server={disconnect.server}
         displayName={disconnect.name}
         disconnects
+        bots={disconnect.bots}
         pending={false}
         returnFocusTo={disconnect.opener}
         onOpenChange={props.onClose}
@@ -734,14 +740,21 @@ function DisconnectServiceDialog(props: {
       open
       onOpenChange={props.onClose}
       title={disconnectTitle(disconnect.name)}
-      description={disconnectReach(personal, name, disconnect.name)}
+      description={disconnectReach(
+        personal,
+        name,
+        disconnect.name,
+        disconnect.bots?.length ?? null,
+      )}
       cascadeSummary={null}
       actionLabel="Disconnect"
       isPending={false}
       blockedReason={null}
       returnFocusTo={disconnect.opener}
       onConfirm={confirm}
-    />
+    >
+      {disconnect.bots?.length ? <StoppingBots bots={disconnect.bots} /> : null}
+    </ConfirmDestructiveDialog>
   );
 }
 
@@ -1161,6 +1174,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
+        bots: botsStopping(service, usage),
         opener,
         send,
       });
@@ -1173,6 +1187,7 @@ function EnvironmentMcpServers({
       ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
+      bots: null,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1302,6 +1317,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
+        bots: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");

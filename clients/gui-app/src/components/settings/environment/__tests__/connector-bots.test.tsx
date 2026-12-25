@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -56,19 +57,33 @@ function ConnectorBots(props: {
 }): ReactNode {
   const { catalogueId, bots } = props;
   const [open, setOpen] = useState(false);
+  const usedBy = {
+    environmentId: "env-a",
+    installKey: "install-a",
+    connectedBy: null,
+    bots,
+  };
   return (
     <>
       <ConnectorBotsButton
-        bots={bots}
+        usedBy={usedBy}
+        catalogueId={catalogueId}
+        canEdit={false}
         expanded={open}
         onToggle={() => setOpen(!open)}
       />
-      {open ? <ConnectorBotList bots={bots} catalogueId={catalogueId} /> : null}
+      {open ? (
+        <ConnectorBotList
+          usedBy={usedBy}
+          catalogueId={catalogueId}
+          canEdit={false}
+        />
+      ) : null}
     </>
   );
 }
 
-/** Renders the bots of a connector, opens the list and returns its Edit bot buttons. */
+/** Renders the bots of a connector, opens the list and returns its Edit buttons. */
 async function openBots(
   catalogueId: string,
   bots: readonly ConnectorUsageBot[],
@@ -80,13 +95,19 @@ async function openBots(
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
-  render(<RouterProvider router={router} />);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
   await userEvent.click(
     screen.getByRole("button", {
       name: bots.length === 1 ? "1 bot" : `${bots.length} bots`,
     }),
   );
-  return screen.getAllByRole("button", { name: "Edit bot" });
+  return bots.map((bot) =>
+    screen.getByRole("button", { name: `Edit ${bot.title}` }),
+  );
 }
 
 /** The bot's row in its own task, as an open task holds it. */

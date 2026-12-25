@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type {
@@ -6,6 +6,7 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { StandingList } from "@/components/task-bots/bot-triggers/standing-list";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -130,24 +131,36 @@ export function BotTriggersSection(props: {
         </p>
       ) : null}
       {changed && form === null ? (
-        <Button
-          type="button"
-          size="sm"
-          className="self-end"
-          disabled={!controller.canSave || controller.saving}
-          onClick={() => void controller.save()}
-        >
-          Save
-          {controller.saving ? (
-            <AgentSpinningDots
-              className="ml-1"
-              testId="bot-triggers-save-spinner"
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
+        <SaveTriggersButton controller={controller} />
       ) : null}
+      {bot === null ? null : (
+        <StandingList bot={bot} disabled={!controller.canEdit} />
+      )}
     </section>
+  );
+}
+
+function SaveTriggersButton(props: {
+  readonly controller: BotTriggersController;
+}): ReactNode {
+  const { controller } = props;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      className="self-end"
+      disabled={!controller.canSave || controller.saving}
+      onClick={() => void controller.save()}
+    >
+      Save
+      {controller.saving ? (
+        <AgentSpinningDots
+          className="ml-1"
+          testId="bot-triggers-save-spinner"
+          variant={undefined}
+        />
+      ) : null}
+    </Button>
   );
 }
 
