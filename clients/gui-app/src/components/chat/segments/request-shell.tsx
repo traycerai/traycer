@@ -33,10 +33,11 @@ export type RequestKindLabel =
   | "Secret"
   | "Trigger"
   | "Connector"
+  | "Telegram"
   | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector" | "Dashboard";
+  readonly kind: "Trigger" | "Connector" | "Telegram" | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
@@ -51,6 +52,7 @@ interface ProposalRequest {
 const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
   Trigger: "Proposed trigger",
   Connector: "Proposed connector",
+  Telegram: "Telegram request",
   Dashboard: "Dashboard request",
 };
 

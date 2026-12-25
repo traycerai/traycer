@@ -394,6 +394,24 @@ describe("a bot's request to be added to Telegram", () => {
     },
   );
 
+  it("keeps the request open when dismissing a server setup fails", async () => {
+    const server = createTelegramServer({
+      telegram: telegramRead({ kind: "ran_out", setupId: TELEGRAM_SETUP_ID }),
+      telegramWriteFailure: { kind: "unavailable" },
+    });
+    const queryClient = renderCard(server, BOTS_OWN);
+    await screen.findByText("The code ran out.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.dismiss")).toHaveLength(1),
+    );
+    await settled(queryClient);
+    expect(await screen.findByText("The code ran out.")).toBeTruthy();
+    expect(dismissals).toEqual([]);
+  });
+
   it.each([
     [
       "Telegram allows no more bots",
@@ -670,6 +688,18 @@ describe("a bot's request to be added to a Telegram group", () => {
       expect(server.requests).toEqual([]);
     },
   );
+
+  it("is headed by the service in a bot's conversation", async () => {
+    const queryClient = renderCard(connectedServer(), {
+      ...GROUP_OWN,
+      focused: true,
+    });
+    await settled(queryClient);
+
+    const request = screen.getByRole("region", { name: "Telegram request" });
+    expect(request.textContent).toContain("Telegram");
+    expect(request.textContent).not.toContain("Connector");
+  });
 
   it("closes an open scan panel and releases its row when the group becomes added", async () => {
     const view = mountCard(connectedServer(), GROUP_OWN);

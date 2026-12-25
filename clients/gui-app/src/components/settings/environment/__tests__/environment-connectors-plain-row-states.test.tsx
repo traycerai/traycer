@@ -62,6 +62,7 @@ import {
   connectorsNamed,
   connectorNamed,
   isTile,
+  listedConnectors,
   offeredBy,
   expectTile,
   waitForOffer,
@@ -1133,8 +1134,12 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
 
     // A search by category finds it too, once.
     fireEvent.change(search, { target: { value: "Productivity" } });
-    await waitFor(() => expect(connectorsNamed("Team Slack")).toHaveLength(1));
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    await waitFor(() =>
+      expect(listedConnectors()).toEqual({
+        rows: ["Team Slack"],
+        tiles: ["Telegram"],
+      }),
+    );
   });
 });
 

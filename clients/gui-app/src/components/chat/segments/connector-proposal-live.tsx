@@ -696,6 +696,7 @@ function LiveCard(
     const name = connectorCatalogueName(catalogueId);
     return dismissed && name !== null ? (
       <DismissedConnectorProposal
+        kind="Connector"
         blockId={blockId}
         name={name}
         renderRequest={props.renderRequest}

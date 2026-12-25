@@ -80,7 +80,7 @@ export function TelegramGroupProposal(props: {
         renderRequest={props.renderRequest}
         name={place.name}
         addedBot={displayTitle(chat?.title ?? "", "bot")}
-        place={{ press: CHOOSE_GROUP }}
+        place={{ service: "Telegram", press: CHOOSE_GROUP }}
         environmentLabel={undefined}
         returnControls={null}
         waiting={false}

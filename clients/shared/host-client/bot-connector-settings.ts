@@ -100,6 +100,7 @@ import {
   telegramAttachAnswerReaderSchema,
   telegramAttachRequestSchema,
   telegramBotLimitBodySchema,
+  telegramBotsResponseReaderSchema,
   telegramChannelResponseReaderSchema,
   telegramClaimAnswerReaderSchema,
   telegramClaimRequestSchema,
@@ -111,6 +112,7 @@ import {
   telegramStateAnswerReaderSchema,
   telegramTicketParamsSchema,
   telegramTicketResponseReaderSchema,
+  type TelegramBotsResponse,
   type TelegramChannelResponse,
   type TelegramClaimAnswer,
   type TelegramGroupsAnswer,
@@ -377,6 +379,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     environmentId: z.string().min(1),
   }),
   z.strictObject({
+    op: z.literal("bots.telegram"),
+    environmentId: z.string().min(1),
+  }),
+  z.strictObject({
     op: z.literal("descriptors.list"),
     bot: connectorBotKeySchema,
   }),
@@ -573,6 +579,10 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "usage.list";
       readonly usage: ConnectorUsageResponse;
+    }
+  | {
+      readonly op: "bots.telegram";
+      readonly telegram: TelegramBotsResponse;
     }
   | {
       readonly op: "descriptors.list";
@@ -1008,6 +1018,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: { environmentId: request.environmentId },
         body: null,
       };
+    case "bots.telegram":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "telegram/bots",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
     case "descriptors.list":
       return {
         root: "connector-bindings",
@@ -1345,6 +1363,10 @@ function answerOf(
         parsed.data.environmentId === request.environmentId
         ? { op: request.op, usage: parsed.data }
         : null;
+    }
+    case "bots.telegram": {
+      const parsed = telegramBotsResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, telegram: parsed.data } : null;
     }
     case "descriptors.list": {
       const parsed =

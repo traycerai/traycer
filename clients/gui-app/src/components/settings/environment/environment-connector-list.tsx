@@ -1,4 +1,9 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Fragment,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
@@ -46,9 +51,15 @@ import {
   type ConnectorRowPage,
 } from "./connector-settled-row";
 import { GithubListRow } from "./github-list-row";
+import { TelegramListRow, TelegramTile } from "./telegram-list-row";
+import {
+  useTelegramListing,
+  type TelegramListing,
+} from "./use-telegram-listing";
 
 const NO_RETURNS: readonly ReturnView[] = [];
 const GITHUB = "github";
+const TELEGRAM = "telegram";
 
 /** What the list knows of GitHub, which has a line for each of its accounts. */
 export interface GithubListing {
@@ -77,6 +88,8 @@ interface Entry {
   readonly name: string;
   /** Null where a press on its tile can do nothing. */
   readonly connect: ((opener: HTMLElement) => void) | null;
+  /** A tile of its own. Null for one that a press connects. */
+  readonly tile: ReactNode;
 }
 
 const NEEDS_THE_PERSON = 0;
@@ -105,6 +118,7 @@ export function EnvironmentConnectorList(props: {
     environmentId === null ? NO_RETURNS : environmentReturns(environmentId),
   );
   const searched = search.trim() !== "";
+  const telegram = useTelegramListing(environmentId);
   const entries = [
     githubEntry(props.github, page),
     ...props.listings.map((listing) =>
@@ -115,6 +129,7 @@ export function EnvironmentConnectorList(props: {
         adding: props.addingKey === listing.key,
       }),
     ),
+    telegramEntry(telegram, page, () => props.onSearch("")),
   ].filter((entry) => entry !== null);
   const fresh = entries.flatMap(({ key, row }) =>
     row?.attempted === true && !touched.includes(key) ? [key] : [],
@@ -164,23 +179,27 @@ export function EnvironmentConnectorList(props: {
               (first, second) =>
                 serviceIndex(first.key) - serviceIndex(second.key),
             )
-            .map(({ key, name, connect }) => (
-              <ConnectorTile
-                key={key}
-                connector={key}
-                name={name}
-                held={page.held}
-                onPress={
-                  connect === null
-                    ? null
-                    : (tile) => {
-                        // Its row must be in sight, whatever was searched for.
-                        props.onSearch("");
-                        connect(tile);
-                      }
-                }
-              />
-            ))}
+            .map(({ key, name, connect, tile }) =>
+              tile === null ? (
+                <ConnectorTile
+                  key={key}
+                  connector={key}
+                  name={name}
+                  held={page.held}
+                  onPress={
+                    connect === null
+                      ? null
+                      : (pressed) => {
+                          // Its row must be in sight, whatever was searched for.
+                          props.onSearch("");
+                          connect(pressed);
+                        }
+                  }
+                />
+              ) : (
+                <Fragment key={key}>{tile}</Fragment>
+              ),
+            )}
         </ConnectorsToAdd>
       ) : null}
       {searched && rows.length === 0 && tiles.length === 0 ? (
@@ -280,6 +299,7 @@ function listingEntry(
       page.canEdit && page.environmentId !== null && !listing.blocked
         ? (opener: HTMLElement) => page.onPress(listing, opener)
         : null,
+    tile: null,
   };
   if (now.adding)
     return {
@@ -380,6 +400,7 @@ function githubEntry(
       ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
     ],
     connect: page.canEdit ? () => connection.connect(null) : null,
+    tile: null,
     // Accounts that couldn't be read are a line in the list, not an offer.
     row:
       holds || attempt !== null || row === undefined
@@ -401,6 +422,41 @@ function githubEntry(
             ),
           }
         : null,
+  };
+}
+
+/**
+ * Telegram, where each bot is added by itself. Whoever may change a bot may add
+ * it, so the right to change the environment's connectors has no say here.
+ */
+function telegramEntry(
+  telegram: TelegramListing,
+  page: ConnectorListPage,
+  /** Its row must be in sight, whatever was searched for. */
+  showAll: () => void,
+): Entry | null {
+  const { environmentId, held } = page;
+  if (environmentId === null || !telegram.offered) return null;
+  const { connected, setup } = telegram;
+  const category = serviceCategory(TELEGRAM);
+  const shared = { environmentId, telegram, held };
+  return {
+    key: TELEGRAM,
+    name: "Telegram",
+    category,
+    words: ["Telegram", category ?? ""],
+    connect: null,
+    tile: <TelegramTile {...shared} onPicked={showAll} />,
+    row:
+      setup === null && connected === 0
+        ? null
+        : {
+            rank: setup === null ? SETTLED : NEEDS_THE_PERSON,
+            connecting: setup !== null,
+            connected: connected > 0,
+            attempted: setup !== null,
+            content: <TelegramListRow {...shared} />,
+          },
   };
 }
 

@@ -42,6 +42,7 @@ import {
 import {
   denialNote,
   listeningAsk,
+  permissionKind,
   listeningVolume,
   requestCardFindUnitId,
   toolPermissionText,
@@ -208,7 +209,7 @@ function OpenPermissionCard(props: {
     <RequestShell
       find={find}
       label="Permission request from the agent"
-      kind="Permission"
+      kind={permissionKind(props.subject)}
       askedAt={approval?.card.requestedAt ?? null}
       aside={
         forChild === null ? null : (
@@ -271,7 +272,7 @@ function SettledPermissionCard(props: {
     <RequestShell
       find={find}
       label="Permission request from the agent"
-      kind="Permission"
+      kind={permissionKind(subject)}
       askedAt={null}
       aside={null}
       settled={{

@@ -41,6 +41,7 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
     return (
       <DismissedConnectorProposal
         blockId={props.blockId}
+        kind={place === undefined ? "Connector" : "Telegram"}
         name={name}
         renderRequest={props.renderRequest}
       />
@@ -54,7 +55,9 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
         renderRequest={props.renderRequest}
         name={name}
         addedBot={undefined}
-        place={place === undefined ? undefined : { press: null }}
+        place={
+          place === undefined ? undefined : { service: "Telegram", press: null }
+        }
         environmentLabel={undefined}
         returnControls={null}
         waiting={false}
@@ -86,17 +89,19 @@ function OpenTelegramProposal(
     session,
     blockId,
   );
-  const dismissDisabled = !hostCanDismiss || dismissMutation.isPending;
-  function dismissRequest(): void {
-    if (dismissDisabled || session === null) return;
+  function dismissProposal(): void {
+    if (!hostCanDismiss || dismissMutation.isPending || session === null)
+      return;
     dismissMutation.mutate(proposalDismissRequest(session, blockId));
   }
   const canEditProposals = useCanEditProposals();
   const row = useTelegramProposal({
     bot,
     canEdit: canEditProposals && session !== null,
-    dismissRequest,
+    dismissRequest: dismissProposal,
   });
+  const dismissDisabled =
+    !hostCanDismiss || dismissMutation.isPending || row.busy;
   return (
     <ConnectorProposalCard
       blockId={blockId}
@@ -116,7 +121,9 @@ function OpenTelegramProposal(
       connectDisabled={dismissMutation.isPending || row.busy}
       dismissDisabled={dismissDisabled}
       onConnect={row.add}
-      onDismiss={dismissRequest}
+      onDismiss={() => {
+        if (!dismissDisabled) dismissProposal();
+      }}
     />
   );
 }
