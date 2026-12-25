@@ -1,4 +1,5 @@
-import { useEffect, useEffectEvent, useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { useQueryClient, type Query } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   FactoryMetricResult,
@@ -7,6 +8,7 @@ import type {
 } from "@traycer/protocol/host/factory-dashboard";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useFactoryMetricsQueries } from "@/hooks/factory-dashboard/use-factory-metrics-queries";
+import { WORK_LIST_PAGES } from "@/hooks/factory-dashboard/use-work-list-query";
 import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import {
@@ -16,6 +18,7 @@ import {
   type FactoryFreshness,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
 import type { MetricsWindow } from "@/lib/factory-dashboard/factory-work-figures";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 
 /** What one `work` widget draws from. */
 export interface WorkWidgetMetrics {
@@ -36,22 +39,44 @@ export interface DashboardTabMetrics {
   readonly freshness: FactoryFreshness;
 }
 
-/**
- * How soon a tab reads its counts again while the host says they are catching
- * up, rather than waiting out the usual pace.
- */
+const FIGURE_READS = [
+  "host.factory.metrics",
+  "host.work.items.list",
+  "host.usage.summary",
+] as const;
+
+/** The reads of a task's work and usage figures; not its full list's pages. */
+export function dashboardFigureReads(epicId: string) {
+  return {
+    predicate: ({ queryKey }: Pick<Query, "queryKey">): boolean =>
+      !queryKey.includes(WORK_LIST_PAGES) &&
+      FIGURE_READS.some((method) =>
+        hostQueryKeys.matchesTaskMethodOnAnyHost(queryKey, method, epicId),
+      ),
+  };
+}
+
+/** How soon a tab is read again while the host says its counts lag. */
 const LAGGING_REREAD_MS = 30_000;
 
-export function useLaggingReread(lagging: boolean, reread: () => void): void {
-  const tick = useEffectEvent(reread);
+/**
+ * Reads all the figures on screen together, so none stays behind the others.
+ * One still on its way is left to answer.
+ */
+export function useLaggingReread(epicId: string, lagging: boolean): void {
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (!lagging) return;
     return startVisibleInterval({
-      tick: () => tick(),
+      tick: () =>
+        void queryClient.refetchQueries(
+          { ...dashboardFigureReads(epicId), type: "active" },
+          { cancelRefetch: false },
+        ),
       intervalMs: LAGGING_REREAD_MS,
       fireOnShow: true,
     });
-  }, [lagging]);
+  }, [epicId, lagging, queryClient]);
 }
 
 /**
@@ -81,9 +106,7 @@ export function useDashboardTabMetrics(input: {
   });
   const answered = indexFactoryMetrics(queries.map((query) => query.data));
   const freshness = factoryFreshness(answered.values());
-  useLaggingReread(input.enabled && freshness.lagging, () => {
-    for (const query of queries) void query.refetch();
-  });
+  useLaggingReread(input.epicId, input.enabled && freshness.lagging);
   const resultOf = (queryId: string | undefined): FactoryMetricResult | null =>
     queryId === undefined ? null : (answered.get(queryId) ?? null);
   const requestOf = (queryId: string | undefined) => {

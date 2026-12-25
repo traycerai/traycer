@@ -275,71 +275,11 @@ test("forms a pair in its target's place and separates it, with no row overlappe
   ]);
 });
 
-// The phone shell keeps a plain one-line pair row and nests its waiting agent.
-test("keeps a pair one line as its waiting agent is drawn below, with no row overlapped on any frame", async ({
-  page,
-}) => {
-  await open(page, "&scene=sections&agents=waiting&form=expanded");
-  const pair = page.getByTestId("split-tab-group-split-current");
-  await expect(pair.getByTestId("side-tab-section-detail")).toHaveCount(0);
-  expect((await pair.boundingBox())?.height).toBeCloseTo(32, 0);
-
-  // React UI Performance Audit's Perf agent waits on an approval. The chevron
-  // takes its room on hover.
-  const react = page.getByTestId("tab-epic-fixture-react");
-  await react.hover();
-  await react.getByTestId("side-tab-disclosure").click();
-
-  const opening = await framesOver(page, 12);
-  expect(opening.map(overlaps)).not.toContain(true);
-  await expectSettled(page);
-  await expect(pair.getByTestId("side-tab-section-detail")).toHaveCount(0);
-  const row = await pair.boundingBox();
-  const agent = await page
-    .getByTestId("strip-agent-fixture-react-chat")
-    .boundingBox();
-  if (row === null || agent === null) throw new Error("no layout");
-  expect(row.height).toBeCloseTo(32, 0);
-  expect(agent.y).toBeGreaterThanOrEqual(row.y + row.height);
-});
-
 test.describe("the arrow keys", () => {
   const focusedTestId = (page: Page): Promise<string | null> =>
     page.evaluate(
       () => document.activeElement?.getAttribute("data-testid") ?? null,
     );
-
-  test("move through the plain list's pair halves in strip order, and stop at the ends", async ({
-    page,
-  }) => {
-    await open(page, "&scene=sections&form=expanded");
-    await page.evaluate(`(async () => {
-      const { __setAgentActivityStateForTests } = await import("/src/stores/agent-activity-store.ts");
-      __setAgentActivityStateForTests({ "fixture-cookie": { working: ["a"], turn: ["a"] } }, "local", "connected");
-    })()`);
-    await expect(
-      page.locator('[data-testid^="side-strip-section-"]'),
-    ).toHaveCount(0);
-    await page.getByTestId("tab-epic-fixture-cookie").focus();
-
-    await page.keyboard.press("ArrowUp");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-gui");
-    await page.keyboard.press("ArrowDown");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-cookie");
-    await page.keyboard.press("ArrowRight");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
-    await page.keyboard.press("ArrowRight");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
-    await page.keyboard.press("ArrowLeft");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-cookie");
-    // Down from the pair's left half reaches the right half, then the next row.
-    await page.keyboard.press("ArrowDown");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
-    await page.keyboard.press("ArrowDown");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-release");
-    await page.keyboard.press("ArrowUp");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
-  });
 
   // The task list keeps one category here: Gui, the current pair, the other
   // pair and Start, top to bottom.

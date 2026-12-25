@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
+import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   DRAFTS_LIST_NAMED_IDS_MAX,
   draftDocumentSchema,
@@ -139,4 +140,28 @@ export const draftsDeleteForHostV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: draftsDeleteForHostRequestSchema,
   responseSchema: draftsDeleteForHostResponseSchema,
+});
+
+/**
+ * Where the person's drafts are now: once at the start, then whenever they
+ * change. It names no draft and carries no text, so a caller lists again.
+ * `scopeId` is null while the person has no drafts scope. The stream ends when
+ * it can no longer tell, so silence always means that nothing changed.
+ */
+export const draftsSubscribeChangesV10 = defineStreamRpcContract({
+  method: "drafts.subscribeChanges",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  openRequestSchema: lazySchema(() => z.object({})),
+  serverFrameSchema: lazySchema(() =>
+    z.object({
+      kind: z.literal("changed"),
+      hasBinaryPayload: z.literal(false),
+      scopeId: z.string().min(1).nullable(),
+      seq: z.number().int().nonnegative(),
+    }),
+  ),
+  // The stream carries no request after its open; the pool ignores a ping.
+  clientFrameSchema: lazySchema(() =>
+    z.object({ kind: z.literal("ping"), hasBinaryPayload: z.literal(false) }),
+  ),
 });
