@@ -473,17 +473,21 @@ test("what a board's script did to its styles stays, also while they load again"
     during: "5px",
     gone: "normal",
   });
-  expect(
-    await board(page)
-      .locator("#pictures style")
-      .evaluateAll((nodes) => nodes.map((node) => node.id)),
-  ).toEqual([
-    "off-styles",
-    "print-styles",
-    "extra-styles",
-    "during-styles",
-    "",
-  ]);
+  // The app's copy of the last block paints before the app takes one of the
+  // two out again, which it does once the block it put back has loaded.
+  await expect
+    .poll(() =>
+      board(page)
+        .locator("#pictures style")
+        .evaluateAll((nodes) => nodes.map((node) => node.id)),
+    )
+    .toEqual([
+      "off-styles",
+      "print-styles",
+      "extra-styles",
+      "during-styles",
+      "",
+    ]);
 });
 
 test("a picture comes also when the browser reports its failure late", async ({
