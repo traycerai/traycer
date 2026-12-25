@@ -43,9 +43,12 @@ export interface AppPluginSlice {
   ): Promise<PluginListenerHandle>;
 }
 
-/** Takes the addresses that are its own, and says whether it did. */
+/**
+ * Takes the addresses that are its own, and says whether it did. `live` is
+ * false for the address that started the app, which every reload reads again.
+ */
 export interface LinkTaker {
-  offer(url: string): boolean;
+  offer(url: string, live: boolean): boolean;
 }
 
 /**
@@ -83,12 +86,12 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
   start(others: LinkTaker | null): void {
     if (this.started) return;
     this.started = true;
-    const route = (url: string): void => {
-      if (!others?.offer(url)) this.offer(url);
+    const route = (url: string, live: boolean): void => {
+      if (!others?.offer(url, live)) this.offer(url);
     };
     void this.plugin
       .addListener("appUrlOpen", (event) => {
-        route(event.url);
+        route(event.url, true);
       })
       .catch(() => {
         console.warn("[mobile] appUrlOpen listener failed");
@@ -97,7 +100,7 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
       .getLaunchUrl()
       .then((launch) => {
         if (launch !== undefined) {
-          route(launch.url);
+          route(launch.url, false);
         }
       })
       .catch(() => {

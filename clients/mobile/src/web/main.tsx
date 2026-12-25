@@ -336,8 +336,8 @@ function bootstrap(): void {
     ? new MobileWebhookLinks(config.returnScheme)
     : null;
   linkLoginDeepLinks?.start({
-    offer: (url) =>
-      webhookLinks?.offer(url) === true ||
+    offer: (url, live) =>
+      webhookLinks?.offer(url, live) === true ||
       connectorReturns?.offer(url) === true,
   });
   // The probe gates connector returns only. Sign-in and mounting the GUI

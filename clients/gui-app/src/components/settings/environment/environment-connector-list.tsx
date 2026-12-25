@@ -21,6 +21,7 @@ import {
   webhookUsageBots,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
+import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import {
@@ -123,9 +124,9 @@ export function EnvironmentConnectorList(props: {
     environmentId === null ? NO_RETURNS : environmentReturns(environmentId),
   );
   const searched = search.trim() !== "";
-  const webhookBots = useWebhookBots(page.usage);
+  const webhook = useWebhookBots(page.usage);
   const [pickingWebhook, setPickingWebhook] = useState(false);
-  useWebhookAsked(() => {
+  useWebhookAsked(webhook.settled, () => {
     props.onSearch(WEBHOOK_SERVICE.id);
     setPickingWebhook(true);
   });
@@ -139,7 +140,7 @@ export function EnvironmentConnectorList(props: {
         adding: props.addingKey === listing.key,
       }),
     ),
-    webhookEntry(webhookBots, page, {
+    webhookEntry(webhook.bots, page, {
       picking: pickingWebhook,
       onPicking: setPickingWebhook,
     }),
@@ -266,20 +267,29 @@ function EntryRow(props: {
   );
 }
 
-/** The bots that have a webhook, as last read, so a reread moves nothing. */
-function useWebhookBots(
-  usage: ConnectorUsageRead,
-): readonly ConnectorUsageBot[] {
+/**
+ * The bots that have a webhook, as last read, so a reread moves nothing.
+ * `settled` once the first read has answered or failed: until then a bot that
+ * has one may still turn its tile into a row.
+ */
+function useWebhookBots(usage: ConnectorUsageRead): {
+  readonly bots: readonly ConnectorUsageBot[];
+  readonly settled: boolean;
+} {
   const [known, setKnown] = useState<readonly ConnectorUsageBot[]>([]);
+  const [settled, setSettled] = useState(false);
+  // Nothing is asked before the person's sign-in is ready.
+  const { ready } = useBotConnectorViewer();
   const read = usage === "loading" ? null : webhookUsageBots(usage);
   if (read !== null && read !== known) setKnown(read);
-  return read ?? known;
+  if (ready && usage !== "loading" && !settled) setSettled(true);
+  return { bots: read ?? known, settled };
 }
 
-/** Runs `show` once when Settings was opened at Webhook. */
-function useWebhookAsked(show: () => void): void {
+/** Runs `show` once, when Settings was opened at Webhook and it can be shown. */
+function useWebhookAsked(ready: boolean, show: () => void): void {
   const intent = useSettingsOpenIntent("mcp-servers");
-  const asked = intent?.tab === WEBHOOK_SERVICE.id ? intent.id : null;
+  const asked = ready && intent?.tab === WEBHOOK_SERVICE.id ? intent.id : null;
   const onAsked = useEffectEvent(show);
   useEffect(() => {
     if (asked === null) return;

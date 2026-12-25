@@ -2,20 +2,28 @@ import { pendingTasks } from "@/stores/home/pending-task";
 import { useMemo } from "react";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { firstHostForNewBot } from "@/lib/bots-in-tasks/new-bot-host";
+import {
+  pickComposerHost,
+  readComposerHostIdSnapshot,
+} from "@/lib/composer/composer-host-snapshot";
+import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { isMobileApp } from "@/lib/mobile-app";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
   draftTabIntent,
   newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   landingDraftIntroShown,
   sameLandingDraftIntro,
   type LandingDraftIntro,
 } from "@/stores/home/landing-draft-intro";
 import {
+  emptyLandingDraftWorkspaceSnapshot,
   isLandingDraftEmpty,
   isOpenLandingDraft,
   landingDraftLeftToMirror,
@@ -91,6 +99,49 @@ export function openIntroDraft(
   );
   navigateToTabIntent(navigate, newMarkedDraftTabIntent(), options);
   claimOpenedDraft(before);
+}
+
+/**
+ * Open a new task of its own with `text` in its box for the person to finish
+ * and send, on one of `hostIds`, best first and never none: the composer's
+ * host when it is among them, else one the composer then has picked.
+ */
+export function openIntroDraftWithText(
+  navigate: UseNavigateResult<string>,
+  text: string,
+  hostIds: readonly string[],
+): void {
+  const current = readComposerHostIdSnapshot();
+  const stays = current !== null && hostIds.includes(current);
+  const hostId =
+    firstHostForNewBot([stays ? current : null, ...hostIds]) ?? hostIds[0];
+  if (hostId !== current) pickComposerHost(hostId);
+  const draftId = allocateLandingDraftId();
+  const drafts = useLandingDraftStore.getState();
+  try {
+    drafts.installLandingDraft({
+      id: draftId,
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      selection: null,
+      lastTouchedAt: Date.now(),
+      settings: useComposerRunSettingsStore
+        .getState()
+        .getGlobalRunSettings(hostId),
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      intro: newTaskMarker(),
+      durability: "in-memory",
+    });
+  } catch {
+    // Storage refused the row; it stays readable until the window closes.
+  }
+  drafts.restoreDraftWorkspaceForHost(draftId, hostId);
+  openLandingDraft(navigate, draftId);
 }
 
 /** Who owns a computer, or `unknown` while that has not been read. */
@@ -257,13 +308,17 @@ function markUntouchedDraft(draftId: string): void {
     .getState()
     .drafts.find((candidate) => candidate.id === draftId);
   if (draft === undefined || !untouched(draft)) return;
-  useLandingDraftStore.getState().setDraftIntro(draftId, {
+  useLandingDraftStore.getState().setDraftIntro(draftId, newTaskMarker());
+}
+
+function newTaskMarker(): LandingDraftIntro {
+  return {
     kind: "task",
     badgeColor: null,
     openedAt: Date.now(),
     accountId: signedInUserId(),
     hostId: readComposerHostIdSnapshot(),
-  });
+  };
 }
 
 /**
