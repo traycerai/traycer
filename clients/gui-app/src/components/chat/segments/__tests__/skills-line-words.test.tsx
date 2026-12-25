@@ -248,6 +248,50 @@ describe("a proposal whose wait ended undecided", () => {
     expect(saidBy(region("line"))).toBe(words);
     expect(await menuSays()).toEqual(menu);
   });
+
+  it.each<
+    readonly [string, (shell: SkillStoreShell) => void, readonly string[]]
+  >([
+    [
+      "Proposed a change to 1 skill, waiting for approval",
+      (shell) => {
+        shell.skills = [
+          ...shell.skills,
+          listedSkill({
+            skillId: "drafts",
+            reviewer: false,
+            waiting: [waitingChange({ version: "drafts-proposed" })],
+          }),
+        ];
+      },
+      ["drafts", "notes Replaced"],
+    ],
+    [
+      "Proposed a change to 1 skill, declined",
+      (shell) => endWait(shell, "drafts", "declined"),
+      ["drafts Declined", "notes Replaced"],
+    ],
+    [
+      "Proposed a change to 1 skill",
+      // Its wait is over, and nothing says how it ended.
+      (shell) => endWait(shell, "drafts", null),
+      ["drafts Proposed", "notes Replaced"],
+    ],
+  ])(
+    "leaves a line of two to the other proposal: %s",
+    async (words, standOther, menu) => {
+      const shell = storeWithReplaced(["notes"]);
+      standOther(shell);
+      const harness = mountInChat(
+        shell,
+        line("line", ["drafts", "notes"].map(proposal)),
+      );
+
+      await whenHistoryDrawn(shell, harness);
+      expect(saidBy(region("line"))).toBe(words);
+      expect(await menuSays()).toEqual(menu);
+    },
+  );
 });
 
 describe("who declined a proposal", () => {
