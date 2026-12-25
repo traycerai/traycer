@@ -404,6 +404,7 @@ function webhookStampCopy(stamp: WebhookStamp): Every<WebhookStamp> {
     receiverChatId: stamp.receiverChatId,
     state: stamp.state,
     reason: stamp.reason,
+    forkedWithoutAnswer: stamp.forkedWithoutAnswer,
   };
 }
 
