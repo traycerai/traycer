@@ -19,8 +19,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
-import { UsageBotMascot } from "./connector-bots";
-import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
+import { ADD_TO_A_BOT } from "./mcp-skills-copy";
+import { UsageBotMascot } from "./usage-bot-mascot";
 import type { SlackPick } from "./use-slack-row-bots";
 
 /** Slack's next step while no bot is in it. Absent where there is none to add. */
@@ -32,8 +32,8 @@ export function AddBotToSlackButton(props: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" disabled={props.held}>
-          {ADD_BOT_TO_SLACK}
+        <Button type="button" disabled={props.held}>
+          {ADD_TO_A_BOT}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-max min-w-48">

@@ -41,6 +41,7 @@ const ATTEMPT: ReturnView = {
   copyLimit: false,
   line: null,
   workspace: null,
+  approvedPlace: null,
   asksForEvents: false,
 };
 
@@ -200,7 +201,7 @@ describe("slackRowState", () => {
           requestText: "Please approve",
         }),
       },
-      "A Slack admin turned down the new permissions. | Open in Slack |  | ",
+      "A Slack admin turned down the new permissions. | Copy request, Open in Slack |  | ",
     ],
     ["being added", { app: CREATING }, "Adding @Reviewer |  | Cancel | "],
     ["a Connect out", { holder: "connect" }, "Adding @Reviewer |  | Cancel | "],

@@ -85,7 +85,7 @@ vi.mock("@/lib/bots-in-tasks/start-thread", async (importOriginal) => ({
 const TASK = "webhook-task";
 const ASSISTANT_TASK = assistantTaskIdFor(TEAM_TEST_VIEWER);
 const HOSTS_PATH = "/api/v3/environments/env-a/hosts";
-const HOSTS_UNREAD = "Couldn’t load the hosts.";
+const HOSTS_UNREAD = "Couldn’t load the computers.";
 const closeSettings = vi.fn();
 
 interface HostRow {
@@ -682,6 +682,29 @@ describe("Webhook in Connectors", () => {
       "Add a webhook to",
     );
     expect(heading.classList.contains("normal-case")).toBe(true);
+  });
+
+  it("opens its bots from the same button as a connector's row, each with its Edit", async () => {
+    const page = await mountPage("editor", "/");
+    page.usage.webhooks = webhooksOf(["one", "two"]);
+    page.show();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "2 bots" }),
+    );
+
+    const row = connectorNamed("Webhook");
+    expect(row.querySelector("[data-connector-status]")?.textContent).toBe(
+      "Connected",
+    );
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Edit two" }),
+    );
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: TASK,
+      botChatId: "two",
+      initialTab: "triggers",
+    });
   });
 
   it("stays a tile when the webhook bots were never read", async () => {

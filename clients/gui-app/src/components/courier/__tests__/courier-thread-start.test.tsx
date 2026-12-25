@@ -2115,6 +2115,32 @@ describe("who the opening line says started a thread with a conversation outside
     expect(openingLine(THREAD_ID)).toBe(`Started by Priya Shah ${AT_START}`);
   });
 
+  it.each([
+    ["you", READER.userId],
+    ["Dana Okafor", COLLEAGUE_ID],
+  ])(
+    "keeps %s, who started it, when a webhook's request comes first",
+    (name, starterUserId) => {
+      const request = fromOutside("w-0", null, {
+        sender: { displayName: null, provider: "webhook" },
+        replyable: false,
+        webhook: {
+          bindingId: "44444444-4444-4444-8444-444444444444",
+          name: "Alerts",
+          title: "p95 latency above 2 s",
+          fields: [],
+          raw: "{}",
+          cut: false,
+          test: false,
+        },
+      });
+
+      openThread({ outside: false, starterUserId })([request], null);
+
+      expect(openingLine(THREAD_ID)).toBe(`Started by ${name} ${AT_START}`);
+    },
+  );
+
   it("names no one where the service gave the writer no name", () => {
     openThread(OUTSIDE_READERS)([fromOutside("m-0", null, {})], null);
 

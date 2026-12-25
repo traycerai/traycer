@@ -220,7 +220,9 @@ describe("X over webhook text and a changed name", () => {
     });
     const user = openOnTriggers(server);
     await typeInAlerts(user);
-    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.click(
+      await screen.findByRole("button", { name: /^Edit GitHub / }),
+    );
     fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
       target: { value: "release" },
     });
@@ -529,7 +531,12 @@ describe("X with no webhook text typed", () => {
 
     delete server.state.webhooks.holds["webhooks.create"];
     act(() => {
-      openBotTriggers(EPIC_ID, OTHER_BOT_ID, document.createElement("button"));
+      openBotTriggers(
+        EPIC_ID,
+        OTHER_BOT_ID,
+        document.createElement("button"),
+        null,
+      );
     });
     await addWebhook();
 

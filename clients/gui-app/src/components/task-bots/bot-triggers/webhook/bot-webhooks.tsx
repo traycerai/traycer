@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
-import { ChevronRight, Webhook } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
 import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import {
@@ -188,7 +189,6 @@ export function BotWebhookRequests(props: {
 export function WebhookServiceRow(props: {
   readonly form: BotWebhooksForm | null;
   readonly disabled: boolean;
-  readonly onAdded: () => void;
 }) {
   const { form } = props;
   if (form === null || !form.offered) return null;
@@ -199,9 +199,9 @@ export function WebhookServiceRow(props: {
         className="flex w-full min-w-0 items-center gap-3 rounded-lg p-3 text-left hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
         disabled={props.disabled}
         aria-disabled={form.adding ? true : undefined}
-        onClick={() => form.add(props.onAdded)}
+        onClick={form.add}
       >
-        <Webhook aria-hidden className="size-4 shrink-0" />
+        <TriggerServiceMark provider="webhook" />
         <span className="min-w-0 truncate text-ui-sm font-medium">Webhook</span>
         <span className="ml-auto flex shrink-0 text-muted-foreground">
           {form.adding ? (

@@ -133,9 +133,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
   "gui-app/src/components/canvas-artifact/use-canvas-fullscreen-surface.ts": 1,
   "gui-app/src/components/chat/chat-messages.tsx": 11,
-  // Marks editor input before Tiptap handles editing keys and layout-aware
-  // undo or redo. The event still goes to the editor's normal keymaps.
-  "gui-app/src/components/chat/composer/composer-prompt-editor.tsx": 5,
   "gui-app/src/components/chat/composer/menu/github-mention-filter-popover.tsx": 3,
   "gui-app/src/components/chat/composer/picker/suggestion-render.ts": 3,
   "gui-app/src/components/chat/composer/profile-rate-limit-switch-banner.tsx": 3,
@@ -272,6 +269,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
+  // A closed list that saves what is picked swallows a typed letter: any
+  // printable key and Space, not registered shortcut identity.
+  "gui-app/src/components/task-bots/ignore-typed-letter.ts": 2,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,

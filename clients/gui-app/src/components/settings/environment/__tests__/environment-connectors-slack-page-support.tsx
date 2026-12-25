@@ -67,7 +67,10 @@ import {
  */
 
 export const OPEN_TASK = "open-task";
-export const ADD = "Add a bot to Slack";
+/** The row's own button. */
+export const ADD = "Add to a bot";
+/** The same step's entry in "⋯". */
+export const ADD_ENTRY = "Add a bot to Slack";
 
 export function usageBot(
   botChatId: string,
@@ -311,7 +314,7 @@ export function slack(): HTMLElement {
   return connectorNamed("Slack");
 }
 
-/** A row's whole line, its count of bots included. */
+/** A row's whole line. */
 export function lineOf(row: HTMLElement): string {
   return (
     row.querySelector("[data-connector-status]")?.parentElement?.textContent ??
@@ -331,7 +334,7 @@ export function itemNames(): string[] {
   return screen.getAllByRole("menuitem").map((item) => item.textContent);
 }
 
-/** The bots that "Add a bot to Slack" lists, from the row's own button. */
+/** The bots that "Add to a bot" lists, from the row's own button. */
 export async function openPick(): Promise<string[]> {
   await userEvent.click(
     await within(slack()).findByRole("button", { name: ADD }),
@@ -344,7 +347,7 @@ export async function openPickFromMenu(): Promise<string[]> {
   await userEvent.click(
     within(slack()).getByRole("button", { name: "More for Slack" }),
   );
-  const entry = screen.getByRole("menuitem", { name: ADD });
+  const entry = screen.getByRole("menuitem", { name: ADD_ENTRY });
   act(() => entry.focus());
   await userEvent.keyboard("{ArrowRight}");
   const list = await waitFor(() => {

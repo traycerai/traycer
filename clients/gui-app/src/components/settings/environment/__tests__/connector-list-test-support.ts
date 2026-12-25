@@ -8,24 +8,38 @@ import { expect } from "vitest";
  * GitHub's.
  */
 
-/** Everything of the list named `name`: its row, or its tile. */
-export function connectorsNamed(name: string): HTMLElement[] {
+/** Every list item, of the closed part too; not what is behind a dialog. */
+function listItems(): HTMLElement[] {
   return screen
-    .queryAllByRole("listitem")
-    .filter(
-      (item) =>
-        item.dataset.connector !== undefined &&
-        (tileButton(item)
-          ?.getAttribute("aria-label")
-          ?.replace("Connect ", "") ?? rowName(item)) === name,
-    );
+    .queryAllByRole("listitem", { hidden: true })
+    .filter((item) => item.closest("[aria-hidden=true]") === null);
 }
 
-/** The row or tile named `name`. There must be exactly one. */
+/** Presses the switch for the part `item` is in, where that part is closed. */
+function open(item: HTMLElement): void {
+  const tab = item
+    .closest("[role=tabpanel][hidden]")
+    ?.getAttribute("aria-labelledby");
+  if (tab === null || tab === undefined) return;
+  const trigger = document.getElementById(tab);
+  if (trigger !== null) fireEvent.mouseDown(trigger);
+}
+
+/** Everything of the list named `name`: its row, or its tile. */
+export function connectorsNamed(name: string): HTMLElement[] {
+  return listItems().filter(
+    (item) =>
+      item.dataset.connector !== undefined &&
+      (tileName(item) ?? rowName(item)) === name,
+  );
+}
+
+/** The row or tile named `name`, its part open. There must be exactly one. */
 export function connectorNamed(name: string): HTMLElement {
   const found = connectorsNamed(name);
   if (found.length !== 1)
     throw new Error(`Found ${found.length} connectors named ${name}.`);
+  open(found[0]);
   return found[0];
 }
 
@@ -43,6 +57,14 @@ function tileButton(item: HTMLElement): HTMLElement | null {
     : null;
 }
 
+function tileName(item: HTMLElement): string | null {
+  const tile = tileButton(item);
+  if (tile === null) return null;
+  return (
+    tile.getAttribute("aria-label")?.replace("Connect ", "") ?? tile.textContent
+  );
+}
+
 export function isTile(item: HTMLElement): boolean {
   return tileButton(item) !== null;
 }
@@ -52,16 +74,14 @@ export function listedConnectors(): {
   readonly rows: string[];
   readonly tiles: string[];
 } {
-  const items = screen
-    .queryAllByRole("listitem")
-    .filter(({ dataset }) => dataset.connector?.includes("/") === false);
+  const items = listItems().filter(
+    ({ dataset }) => dataset.connector?.includes("/") === false,
+  );
   return {
     rows: items.flatMap((item) => (isTile(item) ? [] : [rowName(item) ?? ""])),
     tiles: items.flatMap((item) => {
-      const tile = tileButton(item);
-      return tile === null
-        ? []
-        : [tile.getAttribute("aria-label")?.replace("Connect ", "") ?? ""];
+      const name = tileName(item);
+      return name === null ? [] : [name];
     }),
   };
 }
@@ -107,6 +127,7 @@ export function menuOf(row: HTMLElement): string[] {
 
 /** Everything a row or a tile lets a person do, leaving out what only expands. */
 export function offeredBy(item: HTMLElement): string[] {
+  open(item);
   if (isTile(item))
     return within(item)
       .queryAllByRole("button")
@@ -136,6 +157,7 @@ export function rowButton(
   row: HTMLElement,
   action: string,
 ): HTMLElement | undefined {
+  open(row);
   return isTile(row) && action === "Connect"
     ? within(row).getByRole("button")
     : ownButtons(row).find((button) => nameOf(button) === action);

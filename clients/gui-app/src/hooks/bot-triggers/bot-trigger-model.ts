@@ -10,6 +10,7 @@ import {
   type ConnectorBindingSchema,
   type ConnectorProviderId,
 } from "@traycer/protocol/environment/connector-bindings";
+import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   connectorHeaderLabel,
@@ -73,10 +74,8 @@ export type TriggerDraft = ConnectorBindingRead["triggers"][number];
 export type ExistingBindingDraft = {
   readonly bindingId: string;
   readonly baseUpdatedAt: string;
-  readonly paused: boolean;
   readonly scopeKey: string;
   readonly triggers: readonly TriggerDraft[];
-  readonly removed: boolean;
 };
 
 export function isIdentifier(value: string): boolean {
@@ -127,6 +126,23 @@ export function bindingBelongsToCard(
   return true;
 }
 
+/** The bot's triggers a service's card lists: those a post can set off without naming it. */
+export function listedBindings(
+  bindings: readonly ConnectorBindingDetails[],
+  service: BotTriggerServiceAdvertisement,
+): readonly ConnectorBindingDetails[] {
+  return bindings.filter(
+    (binding) =>
+      bindingBelongsToCard(binding, service) &&
+      binding.triggers.some(
+        (trigger) =>
+          !service.descriptor.triggers.some(
+            (def) => def.kind === trigger.kind && def.addressesBot,
+          ),
+      ),
+  );
+}
+
 export function serviceLabels(service: BotTriggerServiceAdvertisement) {
   const provider = connectorProviderLabel(service.provider);
   const account =
@@ -166,19 +182,86 @@ export function canPauseBinding(
   );
 }
 
+/** Whether an event is a mention of the bot, which Channels answers for. */
+export function isMention(
+  descriptor: ConnectorBindingSchema,
+  kind: string,
+): boolean {
+  return descriptor.triggers.some(
+    (def) => def.kind === kind && def.addressesBot,
+  );
+}
+
+/**
+ * The events of a trigger that also answers mentions which stay when the rest
+ * is removed; null for a trigger that is removed whole.
+ */
+export function keptMentions(
+  descriptor: ConnectorBindingSchema,
+  binding: Pick<ConnectorBindingRead, "triggers">,
+): readonly TriggerDraft[] | null {
+  const mentions = binding.triggers.filter(({ kind }) =>
+    isMention(descriptor, kind),
+  );
+  return mentions.length > 0 && mentions.length < binding.triggers.length
+    ? mentions
+    : null;
+}
+
+/**
+ * What removing a trigger leaves of it: the mentions it also answers, or
+ * nothing. Null where this app can't tell which of its events are mentions,
+ * so it can't be removed here.
+ */
+export function removalOf(
+  binding: Pick<ConnectorBindingRead, "provider" | "triggers">,
+  descriptor: ConnectorBindingSchema,
+): { readonly keep: readonly TriggerDraft[] | null } | null {
+  const known = (kind: string) =>
+    descriptor.triggers.some((def) => def.kind === kind);
+  if (
+    connectorMentionProviderSchema.safeParse(binding.provider).success &&
+    !binding.triggers.every(({ kind }) => known(kind))
+  )
+    return null;
+  return { keep: keptMentions(descriptor, binding) };
+}
+
+/** The service a trigger is drawn under. */
+export function serviceOf(
+  services: readonly BotTriggerServiceAdvertisement[],
+  binding: Pick<ConnectorBindingRead, "provider" | "installKey">,
+): BotTriggerServiceAdvertisement | undefined {
+  return services.find((service) => bindingBelongsToCard(binding, service));
+}
+
+/** The bindings that listen to an event, and not to mentions alone, by service. */
+export function eventBindings(
+  services: readonly BotTriggerServiceAdvertisement[],
+  bindings: readonly ConnectorBindingDetails[],
+): readonly ConnectorBindingDetails[] {
+  return services.flatMap((service) =>
+    bindings.filter(
+      (binding) =>
+        serviceOf(services, binding) === service &&
+        binding.triggers.some(
+          ({ kind }) => !isMention(service.descriptor, kind),
+        ),
+    ),
+  );
+}
+
 export function draftFromBinding(
   binding: ConnectorBindingDetails,
 ): ExistingBindingDraft {
   return {
     bindingId: binding.id,
     baseUpdatedAt: binding.updatedAt,
-    paused: binding.paused,
     scopeKey: binding.scopeKey,
     triggers: binding.triggers.map((trigger) => ({
       kind: trigger.kind,
       parameters: { ...trigger.parameters },
     })),
-    removed: false,
   };
 }
 
@@ -196,19 +279,11 @@ export function sameTriggers(
   });
 }
 
-export function bindingDirty(
-  draft: ExistingBindingDraft,
-  binding: ConnectorBindingDetails,
-): boolean {
-  return draft.paused !== binding.paused || contentDirty(draft, binding);
-}
-
 export function contentDirty(
   draft: ExistingBindingDraft,
   binding: ConnectorBindingRead,
 ): boolean {
   return (
-    draft.removed ||
     draft.scopeKey !== binding.scopeKey ||
     !sameTriggers(draft.triggers, binding.triggers)
   );
@@ -308,11 +383,24 @@ export function shownLabel(label: string, fallback: string): string {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
-/** What to call a place whose name can't be read. */
+const UNNAMED_PLACES: Readonly<Record<string, string>> = {
+  channel: "1 channel",
+  project: "1 project",
+  repo: "1 repository",
+  service: "1 service",
+  team: "1 team",
+};
+
+/** What to call a place whose name can't be read: never its key or id. */
 export function unnamedPlace(provider: string, scopeKey: string): string {
   const project =
-    provider === "gitlab" ? /^project:([0-9]+)$/u.exec(scopeKey) : null;
-  return project === null ? scopeKey : unnamedGitlabProject(project[1]);
+    provider === "gitlab" || provider === "sentry"
+      ? /^project:([0-9]+)$/u.exec(scopeKey)
+      : null;
+  if (project !== null) return unnamedGitlabProject(project[1]);
+  if (scopeKey === ALL_SCOPE) return "All places";
+  const kind = scopeKey.slice(0, Math.max(scopeKey.indexOf(":"), 0));
+  return Object.hasOwn(UNNAMED_PLACES, kind) ? UNNAMED_PLACES[kind] : "1 place";
 }
 
 const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
@@ -395,20 +483,16 @@ export type ParameterTouch =
 
 /**
  * The person's edits of one binding. A newer row supplies everything this
- * does not name, and a row the server no longer has is not written back.
+ * does not name.
  */
-export type BindingTouch =
-  | { readonly removed: true }
-  | {
-      readonly removed: false;
-      readonly scopeKey: string | null;
-      readonly paused: boolean | null;
-      readonly kindsOff: readonly string[];
-      readonly kindsOn: readonly string[];
-      readonly parameters: Readonly<
-        Record<string, Readonly<Record<string, ParameterTouch>>>
-      >;
-    };
+export type BindingTouch = {
+  readonly scopeKey: string | null;
+  readonly kindsOff: readonly string[];
+  readonly kindsOn: readonly string[];
+  readonly parameters: Readonly<
+    Record<string, Readonly<Record<string, ParameterTouch>>>
+  >;
+};
 
 export function touchAt(
   touches: Readonly<Record<string, BindingTouch>>,
@@ -425,13 +509,10 @@ export function applyBindingTouch(
 ): ExistingBindingDraft {
   const base = draftFromBinding(binding);
   if (touch === null) return base;
-  if (touch.removed) return { ...base, removed: true };
   return {
     ...base,
-    paused: touch.paused ?? base.paused,
     scopeKey: touch.scopeKey === null ? base.scopeKey : touch.scopeKey,
     triggers: applyFieldTouch(base.triggers, touch),
-    removed: false,
   };
 }
 
@@ -444,7 +525,6 @@ export function retouch(
   baseline: ExistingBindingDraft,
   next: ExistingBindingDraft,
 ): BindingTouch | null {
-  if (next.removed) return { removed: true };
   const baseKinds = kindsOf(baseline.triggers);
   const nextKinds = kindsOf(next.triggers);
   const kindsOff: string[] = [];
@@ -465,7 +545,6 @@ export function retouch(
     if (Object.keys(touched).length > 0) parameters[kind] = touched;
   }
   if (
-    baseline.paused === next.paused &&
     kindsOff.length === 0 &&
     kindsOn.length === 0 &&
     Object.keys(parameters).length === 0 &&
@@ -474,8 +553,6 @@ export function retouch(
     return null;
   }
   return {
-    removed: false,
-    paused: next.paused === baseline.paused ? null : next.paused,
     scopeKey: next.scopeKey === baseline.scopeKey ? null : next.scopeKey,
     kindsOff,
     kindsOn,
@@ -501,7 +578,6 @@ function undoRetoggledKinds(
   shown: ExistingBindingDraft,
   next: ExistingBindingDraft,
 ): ExistingBindingDraft {
-  if (next.removed || shown.removed) return next;
   const turnedBack = kindsTurnedBack(
     baseline.triggers,
     shown.triggers,
@@ -592,7 +668,7 @@ function leftoverPending(
 
 function applyFieldTouch(
   triggers: readonly TriggerDraft[],
-  touch: Extract<BindingTouch, { readonly removed: false }>,
+  touch: BindingTouch,
 ): readonly TriggerDraft[] {
   let result: readonly TriggerDraft[] = triggers
     .filter((trigger) => !touch.kindsOff.includes(trigger.kind))

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
@@ -12,6 +12,7 @@ import {
   takeBotWebhookOpening,
   type BotWebhookOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotWebhooksQuery,
@@ -44,8 +45,11 @@ export interface BotWebhooksForm extends WebhookDraftForm {
   readonly offered: boolean;
   readonly adding: boolean;
   readonly addFailure: string | null;
-  /** Adds one at once, open and ready to copy; calls `added` when it is there. */
-  readonly add: (added: () => void) => void;
+  /**
+   * Adds one at once, open and ready to copy, in place of the row that was
+   * open.
+   */
+  readonly add: () => void;
   readonly openId: string | null;
   /** Opens or closes its row, from `opener`. */
   readonly toggle: (bindingId: string, opener: HTMLElement | null) => void;
@@ -65,24 +69,40 @@ export function useBotWebhooksForm(args: {
   readonly bot: ConnectorBotKey;
   readonly hostId: string;
   readonly canEdit: boolean;
+  /** Whether the server has yet to say if `canEdit` holds. */
+  readonly canEditUnread: boolean;
   readonly removalsOnly: boolean;
   /** What the settings were opened at, or null for the list. */
   readonly opening: BotWebhookOpening | null;
+  /** An added webhook is in the list, however late its answer came. */
+  readonly onListed: () => void;
 }): BotWebhooksForm {
   const { bot, canEdit, opening } = args;
   const query = useBotWebhooksQuery(bot, true);
   const webhooks = query.data ?? NO_WEBHOOKS;
-  // A server without webhooks answers "not found"; other services stay.
-  const unknown = query.isError && isBotConnectorNotFound(query.error);
+  // "Not found" is a server without webhooks, or one that does not know a new
+  // bot yet, so it is asked again. That ask is not drawn as a first load.
+  const notFound = query.isError && isBotConnectorNotFound(query.error);
+  const [absent, setAbsent] = useState(notFound);
+  if (!query.isPending && absent !== notFound) setAbsent(notFound);
   const [view, setView] = useState<WebhookView>(() => openingView(opening));
   const text = useWebhookDraft(webhooks, canEdit);
   const { leave } = text;
-  const adding = useAddWebhook(bot, webhooks, (bindingId) =>
-    setView({ openId: bindingId, requestsId: null, focusId: bindingId }),
-  );
+  const typing = useLiveFlag(text.draft !== null);
+  const adding = useAddWebhook({
+    bot,
+    webhooks,
+    onAdded: (bindingId) => {
+      // Whoever types in another row by now keeps that row and the focus.
+      if (typing()) return;
+      setView({ openId: bindingId, requestsId: null, focusId: bindingId });
+    },
+    onListed: args.onListed,
+  });
   // A refresh that failed keeps the list, and with it what can be added.
   const offered = canEdit && !args.removalsOnly && query.data !== undefined;
-  useAddAtOpening(opening, offered, adding.add);
+  // The press that opened the settings waits, so a refused person adds nothing.
+  useAddAtOpening(opening, offered && !args.canEditUnread, adding.add);
 
   return {
     bot,
@@ -90,8 +110,8 @@ export function useBotWebhooksForm(args: {
     canEdit,
     removalsOnly: args.removalsOnly,
     webhooks,
-    loading: query.isPending,
-    failed: query.isError && query.data === undefined && !unknown,
+    loading: query.isPending && !absent,
+    failed: query.isError && query.data === undefined && !notFound,
     fetching: query.isFetching,
     retry: () => {
       void query.refetch();
@@ -99,7 +119,9 @@ export function useBotWebhooksForm(args: {
     offered,
     adding: adding.busy,
     addFailure: adding.failure,
-    add: adding.add,
+    add: () => {
+      if (!adding.busy) leave(adding.add, null);
+    },
     openId: view.openId,
     toggle: (bindingId, opener) =>
       leave(
@@ -140,15 +162,17 @@ function openingView(opening: BotWebhookOpening | null): WebhookView {
 }
 
 /** Adds a webhook by hand. A press after a lost answer asks for the same one. */
-function useAddWebhook(
-  bot: ConnectorBotKey,
-  webhooks: ReadonlyArray<ConnectorWebhook>,
-  onAdded: (bindingId: string) => void,
-): {
+function useAddWebhook(args: {
+  readonly bot: ConnectorBotKey;
+  readonly webhooks: ReadonlyArray<ConnectorWebhook>;
+  readonly onAdded: (bindingId: string) => void;
+  readonly onListed: () => void;
+}): {
   readonly busy: boolean;
   readonly failure: string | null;
-  readonly add: (added: () => void) => void;
+  readonly add: () => void;
 } {
+  const { bot, webhooks, onAdded, onListed } = args;
   const { mutateAsync } = useBotWebhookWriteMutation(bot);
   const slot = useWriteSlot<"add">();
   const [failed, setFailed] = useState<{
@@ -157,13 +181,20 @@ function useAddWebhook(
     readonly lostId: string | null;
   } | null>(null);
   const offerNew = useWebhookPressStore((state) => state.offerNew);
-  if (webhooks.some((webhook) => webhook.bindingId === failed?.lostId)) {
+  const [foundId, setFoundId] = useState<string | null>(null);
+  const lost = webhooks.find(({ bindingId }) => bindingId === failed?.lostId);
+  if (lost !== undefined) {
     setFailed(null);
+    setFoundId(lost.bindingId);
   }
+  const lostFound = useEffectEvent(onListed);
+  useEffect(() => {
+    if (foundId !== null) lostFound();
+  }, [foundId]);
   return {
     busy: slot.holder !== null,
     failure: failed?.text ?? null,
-    add: (added) => {
+    add: () => {
       const release = slot.take("add");
       if (release === null) return;
       setFailed(null);
@@ -183,7 +214,7 @@ function useAddWebhook(
           () => {
             offerNew(bindingId);
             onAdded(bindingId);
-            added();
+            onListed();
           },
           (error: unknown) => {
             const offline = webhookOutcomeOf(error) === "offline";
@@ -202,10 +233,10 @@ function useAddWebhook(
 function useAddAtOpening(
   opening: BotWebhookOpening | null,
   offered: boolean,
-  add: (added: () => void) => void,
+  add: () => void,
 ): void {
   useEffect(() => {
     if (opening?.kind !== "add" || !offered) return;
-    if (takeBotWebhookOpening(opening)) add(() => undefined);
+    if (takeBotWebhookOpening(opening)) add();
   }, [opening, offered, add]);
 }

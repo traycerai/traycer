@@ -1,24 +1,33 @@
 import type { ReactNode } from "react";
-import { Plug, X } from "lucide-react";
-import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
+import { Check } from "lucide-react";
+import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
+import {
+  SERVICE_CARD_TARGET,
+  ServiceCardActions,
+  ServiceCardFrame,
+  ServiceCardHead,
+} from "./service-card";
 import { Button } from "@/components/ui/button";
 
 const COPY = {
   connect: "Connect",
   reconnect: "Reconnect",
   connected: "Connected",
-  dismiss: "Dismiss",
+  dismiss: "Not now",
 } as const;
 
 interface ConnectorProposalCardProps {
   readonly blockId: string;
+  readonly catalogueId: string;
   readonly readOnly: boolean;
   readonly environmentLabel: string | undefined;
   readonly renderRequest: RenderProposalRequest | undefined;
   readonly name: string;
-  readonly returnControls: ReactNode;
+  /** How connecting stands, with what can be done about it. */
+  readonly standing: ReactNode;
+  /** `standing` has the card's buttons, in place of Connect and "Not now". */
   readonly waiting: boolean;
   readonly workspace: string | null | undefined;
   readonly connected: boolean;
@@ -36,117 +45,104 @@ function connectVerb(props: ConnectorProposalCardProps): string {
   return props.reconnect ? COPY.reconnect : COPY.connect;
 }
 
-function connectorCardPresentation(props: ConnectorProposalCardProps) {
+function ConnectorCardTitle(props: ConnectorProposalCardProps): ReactNode {
   const name = (
     <span data-chat-find-unit={proposalFindUnitId(props.blockId)}>
       {props.name}
     </span>
   );
-  const title =
-    !props.readOnly && props.environmentLabel ? (
-      <>
-        {connectVerb(props)} {name} to {props.environmentLabel}
-      </>
-    ) : (
-      name
-    );
-  const workspace = !props.readOnly && props.connected ? props.workspace : null;
-  const returnControls = props.readOnly ? null : props.returnControls;
-  const showActions = !props.waiting && !props.connected && !props.readOnly;
-  return { title, workspace, returnControls, showActions };
+  return props.readOnly || !props.environmentLabel ? (
+    name
+  ) : (
+    <>
+      {connectVerb(props)} {name} to {props.environmentLabel}
+    </>
+  );
 }
 
-export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
+export function ConnectorProposalCard(
+  props: ConnectorProposalCardProps,
+): ReactNode {
   if (props.dismissed) return null;
-  const { title, workspace, returnControls, showActions } =
-    connectorCardPresentation(props);
-  const actions = showActions ? <ConnectorActions {...props} /> : null;
+  const { readOnly, connected } = props;
+  const focused = props.renderRequest !== undefined;
+  const content = (
+    <>
+      <ServiceCardHead name={props.name} catalogueId={props.catalogueId}>
+        <span
+          data-testid={focused ? "connector-proposal" : undefined}
+          className="font-medium wrap-anywhere"
+        >
+          <ConnectorCardTitle {...props} />
+        </span>
+      </ServiceCardHead>
+      {connected ? (
+        <ServiceCardActions>
+          <span
+            role="status"
+            className="flex min-w-0 items-center gap-2 wrap-anywhere text-success-foreground"
+          >
+            <Check className="size-3.5 shrink-0" aria-hidden />
+            {CONNECTOR_LIST_COPY.connected(
+              readOnly ? null : (props.workspace ?? null),
+            )}
+          </span>
+        </ServiceCardActions>
+      ) : null}
+      {readOnly ? null : props.standing}
+    </>
+  );
+  const actions =
+    props.waiting || connected || readOnly ? null : (
+      <ConnectorActions {...props} />
+    );
   if (props.renderRequest !== undefined) {
     return props.renderRequest({
       kind: "Connector",
-      readOnly: props.readOnly,
+      readOnly,
       subject: props.name,
-      verdict: props.connected ? COPY.connected : null,
-      body: (
-        <>
-          <span
-            data-testid="connector-proposal"
-            className="wrap-anywhere font-medium"
-          >
-            {title}
-          </span>
-          {workspace ? (
-            <span className="text-muted-foreground">{workspace}</span>
-          ) : null}
-          {returnControls}
-        </>
-      ),
+      verdict: connected ? COPY.connected : null,
+      body: <div className="flex min-w-0 flex-col gap-3.5">{content}</div>,
       footer: actions,
     });
   }
   return (
     <div
       data-testid="connector-proposal"
-      data-mobile-shell-touch-scope=""
-      className="flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-input bg-card text-ui-sm"
+      className="@container w-full min-w-0 text-ui-sm"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-2.5 px-3 py-2.5">
-        <Plug
-          aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-        <span className="min-w-0 flex-[1_1_6ch] truncate font-medium">
-          {title}
-        </span>
-        {props.connected ? (
-          <span className="text-muted-foreground">
-            {COPY.connected}
-            {workspace ? ` · ${workspace}` : null}
-          </span>
-        ) : (
-          actions
-        )}
-      </div>
-      {returnControls ? (
-        <div className="min-w-0 px-3 pb-2.5">{returnControls}</div>
-      ) : null}
+      <ServiceCardFrame>
+        {content}
+        {actions}
+      </ServiceCardFrame>
     </div>
   );
 }
 
-function ConnectorActions(props: ConnectorProposalCardProps) {
-  const focused = props.renderRequest !== undefined;
+function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
   return (
-    <>
+    <ServiceCardActions>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className={SERVICE_CARD_TARGET}
+        disabled={props.dismissDisabled}
+        onClick={props.onDismiss}
+      >
+        {COPY.dismiss}
+      </Button>
       {props.showConnect ? (
         <Button
           type="button"
-          variant={focused ? "default" : "outline"}
-          className={focused ? REQUEST_PRIMARY_TARGET : undefined}
           size="sm"
+          className={SERVICE_CARD_TARGET}
           disabled={props.connectDisabled}
-          onClick={() => {
-            if (props.connectDisabled) return;
-            props.onConnect();
-          }}
+          onClick={props.onConnect}
         >
           {connectVerb(props)}
         </Button>
       ) : null}
-      <Button
-        type="button"
-        variant={focused ? "ghost" : "muted"}
-        className={focused ? REQUEST_END_TARGET : undefined}
-        size={focused ? "sm" : "icon-sm"}
-        aria-label={COPY.dismiss}
-        disabled={props.dismissDisabled}
-        onClick={() => {
-          if (props.dismissDisabled) return;
-          props.onDismiss();
-        }}
-      >
-        {focused ? COPY.dismiss : <X aria-hidden="true" />}
-      </Button>
-    </>
+    </ServiceCardActions>
   );
 }

@@ -1,9 +1,19 @@
+import { useState, type ReactNode } from "react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { UsageBotMascot } from "../connector-bots";
+import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
+import { UsageBotMascot } from "../usage-bot-mascot";
 import {
   closeBotSettings,
   openBotSettings,
@@ -40,6 +50,65 @@ const ROW_LOOK: ChatAppearance = {
   mark: { kind: "mascot", shape: "ghost" },
   color: "#2563eb",
 };
+
+/** A connector's bots button and the list it opens, as a row holds them. */
+function ConnectorBots(props: {
+  readonly catalogueId: string;
+  readonly bots: readonly ConnectorUsageBot[];
+}): ReactNode {
+  const { catalogueId, bots } = props;
+  const [open, setOpen] = useState(false);
+  const usedBy = {
+    environmentId: "env-a",
+    installKey: "install-a",
+    connectedBy: null,
+    bots,
+  };
+  return (
+    <>
+      <ConnectorBotsButton
+        usedBy={usedBy}
+        whenNone={null}
+        expanded={open}
+        onToggle={() => setOpen(!open)}
+      />
+      {open ? (
+        <ConnectorBotList
+          usedBy={usedBy}
+          catalogueId={catalogueId}
+          canEdit={false}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** Renders the bots of a connector, opens the list and returns its Edit buttons. */
+async function openBots(
+  catalogueId: string,
+  bots: readonly ConnectorUsageBot[],
+): Promise<readonly HTMLElement[]> {
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => <ConnectorBots catalogueId={catalogueId} bots={bots} />,
+    }),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: bots.length === 1 ? "1 bot" : `${bots.length} bots`,
+    }),
+  );
+  return bots.map((bot) =>
+    screen.getByRole("button", { name: `Edit ${bot.title}` }),
+  );
+}
 
 function draw(bot: ConnectorUsageBot): void {
   render(<UsageBotMascot bot={bot} />);
@@ -80,6 +149,58 @@ afterEach(() => {
 });
 
 describe("a connector's bots", () => {
+  it("opens the pressed bot over the page on its Channels tab, and holds the other buttons", async () => {
+    const [edit, other] = await openBots("discord", [BOT, OTHER_BOT]);
+    await userEvent.click(edit);
+
+    const { target, pendingUsage } = useBotSettingsDialogStore.getState();
+    expect(target).toMatchObject({
+      taskId: BOT.taskId,
+      botOwnerKey: BOT.botOwnerKey,
+      botChatId: BOT.botChatId,
+      initialTab: "channels",
+    });
+    expect(typeof target?.holderId).toBe("string");
+    expect(target?.opener).toBe(edit);
+    expect(pendingUsage).toBeNull();
+    expect(screen.getByRole("list")).toBeDefined();
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit).toHaveProperty("disabled", false);
+    expect(other.getAttribute("aria-disabled")).toBe("true");
+    expect(other).toHaveProperty("disabled", false);
+    expect(edit.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect(other.querySelector('[aria-hidden="true"]')).toBeNull();
+
+    await userEvent.click(other);
+    expect(useBotSettingsDialogStore.getState().target).toBe(target);
+    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+  });
+
+  it("opens a non-channel connector's bot on the Triggers tab", async () => {
+    const [edit] = await openBots("sentry", [BOT]);
+    await userEvent.click(edit);
+
+    const { target } = useBotSettingsDialogStore.getState();
+    expect(target).toMatchObject({
+      initialTab: "triggers",
+      botChatId: BOT.botChatId,
+    });
+    expect(typeof target?.holderId).toBe("string");
+  });
+
+  it("leaves an existing bot draft in place while another usage edit is unavailable", async () => {
+    openBotSettings("protected-task", "protected-chat", null, null);
+    const [edit] = await openBots("discord", [BOT]);
+
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit).toHaveProperty("disabled", false);
+    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: "protected-task",
+      botChatId: "protected-chat",
+    });
+  });
+
   it("ignores a late missing-chat result for a newer usage opening", () => {
     const firstOpener = document.createElement("button");
     const secondOpener = document.createElement("button");

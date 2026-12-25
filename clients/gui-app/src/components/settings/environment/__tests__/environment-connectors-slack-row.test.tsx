@@ -217,9 +217,9 @@ describe("Slack's row while a bot waits for the workspace's admins", () => {
     const row = await rowSaying(WAITING);
     expect(isTile(row)).toBe(false);
     expect(listedConnectors().rows).toEqual(["Slack", "Linear"]);
-    expect(offeredBy(row)).toEqual(["Copy request", "Finish in Slack"]);
+    expect(offeredBy(row)).toEqual(["Copy message", "Finish in Slack"]);
 
-    await user.click(within(row).getByRole("button", { name: "Copy request" }));
+    await user.click(within(row).getByRole("button", { name: "Copy message" }));
 
     expect(await navigator.clipboard.readText()).toBe(REQUEST_TEXT);
     expect(
@@ -277,7 +277,7 @@ describe("Slack's row while a bot waits for the workspace's admins", () => {
 
     const row = await rowSaying(WAITING);
     await waitForOffer(() =>
-      expect(offeredBy(slack())).toEqual(["Copy request", "Finish in Slack"]),
+      expect(offeredBy(slack())).toEqual(["Copy message", "Finish in Slack"]),
     );
     expect(within(row).queryByText(/expired/u)).toBeNull();
   });
@@ -309,13 +309,14 @@ describe("Slack's row when whoever connected it has left", () => {
       {},
     );
     const { harness, returns } = mounted;
-    const row = await rowSaying("Acme");
+    const row = await rowSaying("Connected · Acme");
     expect(
       await within(row).findByRole("button", { name: "1 bot" }),
     ).toBeTruthy();
+    expect(within(row).getByText("Slack approval ended")).toBeTruthy();
     const start = harness.cloudRequests.length;
 
-    await press("Slack", "Connect Slack again");
+    await press("Slack", "Reconnect");
 
     await waitFor(() =>
       expect(returns.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
@@ -330,9 +331,9 @@ describe("Slack's row when whoever connected it has left", () => {
       "editor",
       refusing("connector_access_denied"),
     );
-    await rowSaying("Acme");
+    await rowSaying("Connected · Acme");
 
-    await press("Slack", "Connect Slack again");
+    await press("Slack", "Reconnect");
     await comeBack(mounted);
 
     expect(
@@ -394,7 +395,7 @@ describe("Slack's row for a person who cannot change connectors", () => {
     [
       "a connection to make again",
       { slack: slackOn(), read: { ...QUIET, connectAgain: true } },
-      "Acme",
+      "Connected · Acme",
     ],
   ])("says %s with nothing to press", async (_name, initial, line) => {
     await mountPage(initial, "viewer", {});
@@ -402,7 +403,7 @@ describe("Slack's row for a person who cannot change connectors", () => {
     await rowSaying(line);
     expect(
       within(slack()).queryByRole("button", {
-        name: /Copy request|Finish in Slack|Connect/u,
+        name: /Copy message|Finish in Slack|Cancel|connect/iu,
       }),
     ).toBeNull();
   });

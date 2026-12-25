@@ -76,6 +76,8 @@ export function AddConnectorDialog(
     readonly onSaved: (
       switchedOn: McpServerEnableOutcome,
       name: string,
+      serverId: string,
+      address: string,
     ) => void;
   },
 ): ReactNode {
@@ -150,6 +152,8 @@ export function EditConnectorDialog(
     readonly onSaved: (
       switchedOn: McpServerEnableOutcome,
       name: string,
+      serverId: string,
+      address: string,
     ) => void;
   },
 ): ReactNode {
@@ -414,6 +418,7 @@ function WaitingForBrowser(props: {
         {entering ? (
           <ReturnCodeEntry
             view={attempt}
+            look="row"
             name={form.name}
             onBack={() => setTyping(null)}
           />
@@ -434,12 +439,14 @@ function WaitingForBrowser(props: {
           ) : (
             <AttemptActions
               view={attempt}
+              look="row"
               onEnterCode={() => setTyping(attempt.phase)}
             />
           )}
           {attempt !== null && phase === "waiting" ? (
             <TroubleMenu
               view={attempt}
+              look="row"
               onEnterCode={() => setTyping(attempt.phase)}
             />
           ) : null}

@@ -289,6 +289,27 @@ async function sendWebhookWrite(
   };
 }
 
+async function writeWebhook(
+  pressed: PressedWebhookWrite,
+  write: BotWebhookWrite,
+): Promise<ConnectorWebhook | null> {
+  const scope = { client: pressed.client, signIn: pressed.drawn };
+  const queryKey = botConnectorQueryKeys.webhooks(scope, pressed.bot);
+  try {
+    const settled = await sendWebhookWrite(pressed, write);
+    await pressed.queryClient.cancelQueries({ queryKey, exact: true });
+    pressed.queryClient.setQueryData<WebhookList>(queryKey, (webhooks) =>
+      webhooks === undefined ? undefined : settled.listed(webhooks),
+    );
+    return settled.webhook;
+  } finally {
+    void refreshBotConnectorReads(
+      pressed.queryClient,
+      botConnectorReadsOf(scope, pressed.bot),
+    );
+  }
+}
+
 /**
  * Add, Save, Pause, Resume, Replace, a change of key kind, Test and Remove.
  * Each control uses its own, so its wait and its failure are its own. A call
@@ -307,23 +328,7 @@ export function useBotWebhookWriteMutation(
   >(usePressedWebhookWrite(bot, viewer), {
     mutationKey: botConnectorMutationKeys.writeWebhooks(viewer, bot),
     gcTime: 0,
-    mutationFn: async (write, pressed) => {
-      const scope = { client: pressed.client, signIn: pressed.drawn };
-      const queryKey = botConnectorQueryKeys.webhooks(scope, pressed.bot);
-      try {
-        const settled = await sendWebhookWrite(pressed, write);
-        await pressed.queryClient.cancelQueries({ queryKey, exact: true });
-        pressed.queryClient.setQueryData<WebhookList>(queryKey, (webhooks) =>
-          webhooks === undefined ? undefined : settled.listed(webhooks),
-        );
-        return settled.webhook;
-      } finally {
-        void refreshBotConnectorReads(
-          pressed.queryClient,
-          botConnectorReadsOf(scope, pressed.bot),
-        );
-      }
-    },
+    mutationFn: (write, pressed) => writeWebhook(pressed, write),
   });
   // A write can carry a tool's own secret, and the cache keeps a write for as
   // long as the control that sent it is drawn. So it lets go once it settled.
@@ -353,6 +358,43 @@ export function useRevealBotWebhookKey(
     ).key;
 }
 
+async function sendWebhookRequest(
+  pressed: PressedWebhookWrite,
+  bindingId: string,
+  requestId: string,
+): Promise<ConnectorWebhookRequest> {
+  const scope = { client: pressed.client, signIn: pressed.drawn };
+  const queryKey = botConnectorQueryKeys.webhookRequests(
+    scope,
+    pressed.bot,
+    bindingId,
+  );
+  try {
+    const { request } = await sendBotConnectorCall(
+      pressed.client,
+      {
+        op: "webhooks.requests.send",
+        bindingId,
+        requestId,
+        bot: pressed.bot,
+      },
+      pressed.origin,
+    );
+    await pressed.queryClient.cancelQueries({ queryKey, exact: true });
+    pressed.queryClient.setQueryData<ReadonlyArray<ConnectorWebhookRequest>>(
+      queryKey,
+      (requests) =>
+        requests?.map((entry) => (entry.id === request.id ? request : entry)),
+    );
+    return request;
+  } finally {
+    void refreshBotConnectorReads(
+      pressed.queryClient,
+      botConnectorReadsOf(scope, pressed.bot),
+    );
+  }
+}
+
 /** `POST …/requests/:requestId/send`: Send to bot, in Recent requests. */
 export function useSendBotWebhookRequestMutation(
   bot: ConnectorBotKey,
@@ -366,37 +408,7 @@ export function useSendBotWebhookRequestMutation(
     PressedWebhookWrite
   >(usePressedWebhookWrite(bot, viewer), {
     mutationKey: botConnectorMutationKeys.sendWebhookRequest(viewer, bot),
-    mutationFn: async (requestId, pressed) => {
-      const scope = { client: pressed.client, signIn: pressed.drawn };
-      const queryKey = botConnectorQueryKeys.webhookRequests(
-        scope,
-        pressed.bot,
-        bindingId,
-      );
-      try {
-        const { request } = await sendBotConnectorCall(
-          pressed.client,
-          {
-            op: "webhooks.requests.send",
-            bindingId,
-            requestId,
-            bot: pressed.bot,
-          },
-          pressed.origin,
-        );
-        await pressed.queryClient.cancelQueries({ queryKey, exact: true });
-        pressed.queryClient.setQueryData<
-          ReadonlyArray<ConnectorWebhookRequest>
-        >(queryKey, (requests) =>
-          requests?.map((entry) => (entry.id === request.id ? request : entry)),
-        );
-        return request;
-      } finally {
-        void refreshBotConnectorReads(
-          pressed.queryClient,
-          botConnectorReadsOf(scope, pressed.bot),
-        );
-      }
-    },
+    mutationFn: (requestId, pressed) =>
+      sendWebhookRequest(pressed, bindingId, requestId),
   });
 }
