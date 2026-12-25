@@ -769,15 +769,14 @@ export class DesktopTouchFrames {
   }
 
   private placeMapper({
-    left,
-    top,
-    scaleX,
-    scaleY,
+    origin,
+    perX,
+    perY,
   }: GuestEmbedPlace): TouchBoxTransform {
     const zoom = this.port.embedZoom();
     return ({ x, y }) => ({
-      x: (x - left) / scaleX / zoom,
-      y: (y - top) / scaleY / zoom,
+      x: (origin.x + x * perX.x + y * perY.x) / zoom,
+      y: (origin.y + x * perX.y + y * perY.y) / zoom,
     });
   }
 
