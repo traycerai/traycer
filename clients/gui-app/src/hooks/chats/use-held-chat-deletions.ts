@@ -99,9 +99,10 @@ function useSecondListAnswered(store: EpicStore | null): boolean {
  * (`provisional-record-rows.ts`) once the cloud names them deleted. While a
  * chat's own computer is off, no list says so: a list names live chats only.
  *
- * Asked for the session's own peer, never for the computer a chat lives on, and
- * routed account-wide: by the viewer's own serving computer, or by the server
- * pool. Only while such chats are left after a second list.
+ * Never asked of the computer a chat lives on. Routed account-wide: the viewer's
+ * own serving computer or the server pool answers, and in a build without a
+ * cloud address the session's own peer. Asked only while such chats are left
+ * after a second list.
  */
 export function useHeldChatDeletions(epicId: string): void {
   const store = useMaybeOpenEpicHandle()?.store ?? null;
