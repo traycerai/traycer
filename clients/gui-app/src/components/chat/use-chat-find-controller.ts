@@ -157,10 +157,10 @@ interface ChatFindControllerArgs {
     onCancel: () => void,
   ) => "revealing" | "blocked" | "unchanged";
   /**
-   * Opens the closed fold over an old conversation when it holds this row, so
-   * the landing that follows finds the row listed.
+   * Opens the closed fold that holds this row, over an old conversation or a
+   * finished outside exchange, so the landing that follows finds it listed.
    */
-  readonly openFoldOverRow: (messageId: string) => void;
+  readonly openFoldOverRow: (messageId: string, rowKey: string) => void;
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -690,7 +690,7 @@ export function useChatFindController(
       // own `maintainVisibleContentPosition`, unconditionally enabled - no
       // bespoke scroll-preservation wrapper needed here.
       applyFindOpenedTarget(target, true);
-      latestRef.current.openFoldOverRow(target.messageId);
+      latestRef.current.openFoldOverRow(target.messageId, target.rowKey);
       cancelFindRevealFrame();
       findRevealFrameRef.current = window.requestAnimationFrame(() => {
         findRevealFrameRef.current = null;

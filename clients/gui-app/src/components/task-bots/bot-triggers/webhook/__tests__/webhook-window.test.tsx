@@ -30,6 +30,10 @@ import {
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
   openBotTriggers,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -233,6 +237,62 @@ describe("X over webhook text and a changed name", () => {
     expect(selected("Triggers")).toBe(true);
     expect(whatToDo(await alertsRow()).value).toBe("Half typed");
     expect(opsOf(server, "webhooks.update")).toEqual([]);
+  });
+});
+
+describe("pressing who hears a Slack channel, over webhook text", () => {
+  async function pressedOverText(): Promise<{
+    readonly user: UserEvent;
+    readonly asked: HTMLElement;
+  }> {
+    const user = openOnTriggers(
+      createServer({
+        channels: [],
+        webhooks: webhookServer([ALERTS]),
+        places: placesPage({
+          places: [
+            placeRow({
+              place: "C1",
+              name: "#eng",
+              level: "everything",
+              posts: { count: 2, more: false },
+            }),
+          ],
+        }),
+      }),
+    );
+    await typeInAlerts(user);
+    const heard = await screen.findByRole("group", {
+      name: "Listening in Slack",
+    });
+    await user.click(within(heard).getByRole("button", { name: "Triage Bot" }));
+    const asked = await screen.findByRole("dialog", { name: DISCARD_QUESTION });
+    expect(panel.openTaskChat).not.toHaveBeenCalled();
+    return { user, asked };
+  }
+
+  it("closes the window and opens the chat on Discard", async () => {
+    const { user, asked } = await pressedOverText();
+
+    await user.click(within(asked).getByRole("button", { name: "Discard" }));
+
+    expect(isOpen()).toBe(false);
+    expect(panel.openTaskChat).toHaveBeenCalledExactlyOnceWith(
+      EPIC_ID,
+      BOT_ID,
+      null,
+    );
+  });
+
+  it("keeps the window and the text on Keep editing", async () => {
+    const { user, asked } = await pressedOverText();
+
+    await user.click(
+      within(asked).getByRole("button", { name: "Keep editing" }),
+    );
+
+    expect(whatToDo(await alertsRow()).value).toBe("Half typed");
+    expect(panel.openTaskChat).not.toHaveBeenCalled();
   });
 });
 

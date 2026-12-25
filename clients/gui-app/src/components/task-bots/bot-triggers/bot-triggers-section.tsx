@@ -9,6 +9,7 @@ import {
   BotTriggerService,
   TriggerSaveButton,
 } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import {
   BotWebhookRequests,
@@ -22,6 +23,10 @@ import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line"
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { bindingDirty } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  useListeningTriggers,
+  type ListeningTriggersRead,
+} from "@/hooks/bot-triggers/use-listening-triggers";
 import {
   hasNewDraftEdit,
   serviceDraftKey,
@@ -47,6 +52,7 @@ export function BotTriggersSection(props: {
   const sandboxRemoved = props.sandboxRemoved === true;
   const bot = props.bot;
   const justPicked = useRef<string | null>(null);
+  const listening = useListeningTriggers(bot, "slack");
   const changed = controller.bindings.some((binding) =>
     controller.drafts.some(
       (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
@@ -77,12 +83,17 @@ export function BotTriggersSection(props: {
         onAsk={props.onAsk}
         controller={controller}
         webhooks={webhooks}
+        empty={hasNoTriggers(controller, webhooks, listening)}
         canAdd={offersTriggers(props)}
         choosing={adding === "choose"}
         onToggle={() => setAdding(adding === "choose" ? null : "choose")}
       />
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      <LoadFailed controller={controller} webhooks={webhooks} />
+      <LoadFailed
+        controller={controller}
+        webhooks={webhooks}
+        listening={listening}
+      />
       {isLoading(controller, webhooks) ? (
         <AgentSpinningDots
           className={undefined}
@@ -137,6 +148,9 @@ export function BotTriggersSection(props: {
             />
           ))
         : null}
+      {bot === null ? null : (
+        <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
+      )}
       {controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
@@ -164,12 +178,13 @@ function isLoading(
 function hasNoTriggers(
   controller: BotTriggersController,
   webhooks: BotWebhooksForm | null,
+  listening: ListeningTriggersRead,
 ): boolean {
   if (isLoading(controller, webhooks) || controller.loadFailed) return false;
   if (webhooks !== null && (webhooks.failed || webhooks.webhooks.length > 0)) {
     return false;
   }
-  return controller.bindings.length === 0;
+  return controller.bindings.length === 0 && listening.none;
 }
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {
@@ -216,15 +231,19 @@ function offersTriggers(props: {
 function LoadFailed(props: {
   readonly controller: BotTriggersController;
   readonly webhooks: BotWebhooksForm | null;
+  readonly listening: ListeningTriggersRead;
 }) {
-  const { controller, webhooks } = props;
+  const { controller, webhooks, listening } = props;
   const webhooksFailed = webhooks?.failed === true;
   // Someone who can only look is refused the other services' triggers.
-  const servicesFailed = controller.loadFailed && webhooks?.canEdit !== false;
-  if (!servicesFailed && !webhooksFailed) return null;
+  const readsServices = webhooks?.canEdit !== false;
+  const servicesFailed = controller.loadFailed && readsServices;
+  const listeningFailed = listening.failed && readsServices;
+  if (!servicesFailed && !webhooksFailed && !listeningFailed) return null;
   const fetching =
     (servicesFailed && controller.loadFetching) ||
-    (webhooksFailed && webhooks.fetching);
+    (webhooksFailed && webhooks.fetching) ||
+    (listeningFailed && listening.fetching);
   return (
     <div className="flex items-center gap-2">
       <span className="text-ui-xs text-destructive">
@@ -238,6 +257,7 @@ function LoadFailed(props: {
         onClick={() => {
           if (servicesFailed) controller.retryLoad();
           if (webhooksFailed) webhooks.retry();
+          if (listeningFailed) listening.retry();
         }}
       >
         Retry
@@ -257,6 +277,7 @@ function TriggerHeading({
   onAsk,
   controller,
   webhooks,
+  empty,
   canAdd,
   choosing,
   onToggle,
@@ -264,11 +285,11 @@ function TriggerHeading({
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
   readonly webhooks: BotWebhooksForm | null;
+  readonly empty: boolean;
   readonly canAdd: boolean;
   readonly choosing: boolean;
   readonly onToggle: () => void;
 }) {
-  const empty = hasNoTriggers(controller, webhooks);
   // What is typed in a webhook's open row comes first.
   const typing = webhooks !== null && webhooks.draft !== null;
   return (
