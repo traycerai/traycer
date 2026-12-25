@@ -135,6 +135,8 @@ describe("TriggerProposalCard", () => {
     ["gitlab", "merge_request.opened", "All connected projects"],
     ["sentry", "issue.created", "All projects"],
     ["github", "issue_opened", "All repositories"],
+    ["atlassian", "issue_created", "All projects"],
+    ["not-known-yet", "thing_created", "All places"],
   ])(
     "names every place of %s, which the server calls all",
     (catalogueId, eventKind, place) => {

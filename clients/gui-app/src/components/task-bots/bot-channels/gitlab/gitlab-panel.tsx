@@ -93,81 +93,83 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
   const adding = writes.holder === "add";
   const size = usePanelButtonSize();
   return (
-    <div className="flex min-w-0 flex-col divide-y">
-      {triggers.rows.map((trigger) => (
-        <TriggerRow
-          key={trigger.id}
-          bot={channel.bot}
-          name={name}
-          trigger={trigger}
-          disabled={locked || !triggers.supportsPause}
-          onPaused={(paused) =>
-            save({
-              op: "pause",
-              bindingId: trigger.id,
-              updatedAt: trigger.updatedAt,
-              paused,
-            })
-          }
-        />
-      ))}
-      <div className="flex min-w-0 flex-col">
-        <PanelRow
-          title="Mentions"
-          detail={
-            <Receiver bot={channel.bot} receiverChatId={null} name={name}>
-              {unconnectedMentions(bot).length === 0 ? null : (
-                <span className="text-warning-foreground">
-                  <Button
-                    type="button"
-                    variant="plain-link"
-                    size="inline-xs"
-                    onClick={channel.openConnectors}
-                  >
-                    {PROJECT_OFF_NOTE}
-                  </Button>
-                </span>
-              )}
-            </Receiver>
-          }
-        >
-          <MentionPlaces
-            bot={bot}
-            connection={connection}
-            disabled={locked}
-            onChoose={(scopes) => save({ op: "mentions", scopes })}
-          />
-        </PanelRow>
-        <Names names={bot.names} />
-      </div>
-      {bot.missing.map(({ projectId, label, reason }) => (
-        <PanelRow
-          key={projectId}
-          title={label}
-          detail={
-            <Receiver bot={channel.bot} receiverChatId={null} name={name}>
-              <span className="text-warning-foreground">
-                {gitlabMissingLine(reason)}
-              </span>
-            </Receiver>
-          }
-        >
-          <Button
-            type="button"
-            variant="outline"
-            size={size}
-            disabled={
-              locked || connection === null || connection.state === "ended"
+    <>
+      <div className="flex min-w-0 flex-col divide-y">
+        {triggers.rows.map((trigger) => (
+          <TriggerRow
+            key={trigger.id}
+            bot={channel.bot}
+            name={name}
+            trigger={trigger}
+            disabled={locked || !triggers.supportsPause}
+            onPaused={(paused) =>
+              save({
+                op: "pause",
+                bindingId: trigger.id,
+                updatedAt: trigger.updatedAt,
+                paused,
+              })
             }
-            onClick={() => save({ op: "add" })}
+          />
+        ))}
+        <div className="flex min-w-0 flex-col">
+          <PanelRow
+            title="Mentions"
+            detail={
+              <Receiver bot={channel.bot} receiverChatId={null} name={name}>
+                {unconnectedMentions(bot).length === 0 ? null : (
+                  <span className="text-warning-foreground">
+                    <Button
+                      type="button"
+                      variant="plain-link"
+                      size="inline-xs"
+                      onClick={channel.openConnectors}
+                    >
+                      {PROJECT_OFF_NOTE}
+                    </Button>
+                  </span>
+                )}
+              </Receiver>
+            }
           >
-            Try again
-            {adding ? <MutedAgentSpinner /> : null}
-          </Button>
-        </PanelRow>
-      ))}
+            <MentionPlaces
+              bot={bot}
+              connection={connection}
+              disabled={locked}
+              onChoose={(scopes) => save({ op: "mentions", scopes })}
+            />
+          </PanelRow>
+          <Names names={bot.names} />
+        </div>
+        {bot.missing.map(({ projectId, label, reason }) => (
+          <PanelRow
+            key={projectId}
+            title={label}
+            detail={
+              <Receiver bot={channel.bot} receiverChatId={null} name={name}>
+                <span className="text-warning-foreground">
+                  {gitlabMissingLine(reason)}
+                </span>
+              </Receiver>
+            }
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size={size}
+              disabled={
+                locked || connection === null || connection.state === "ended"
+              }
+              onClick={() => save({ op: "add" })}
+            >
+              Try again
+              {adding ? <MutedAgentSpinner /> : null}
+            </Button>
+          </PanelRow>
+        ))}
+      </div>
       <People bot={channel.bot} />
-    </div>
+    </>
   );
 }
 
@@ -197,7 +199,7 @@ function Names(props: { readonly names: GitlabBot["names"] }): ReactNode {
 /** Both parts draw nothing for someone who may not read them. */
 function People(props: { readonly bot: ConnectorBotKey }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-col px-3.5 empty:hidden">
+    <div className="flex min-w-0 flex-col border-t px-3.5 empty:hidden">
       <BotServiceAudience bot={props.bot} provider="gitlab" />
       <BotKnownPeople bot={props.bot} provider="gitlab" />
     </div>

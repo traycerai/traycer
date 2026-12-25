@@ -251,8 +251,34 @@ async function openPanel(
     .click();
   const panel = page.getByRole("dialog", { name: "GitLab" });
   await expect(panel).toContainText(shows);
-  await expect(panel.getByRole("radiogroup")).toBeVisible();
+  await expect(
+    panel.getByRole("combobox", { name: "Who can message" }),
+  ).toBeVisible();
   return panel;
+}
+
+/** How many lines are drawn between the Mentions row and what is below it. */
+async function linesUnderMentions(panel: Locator): Promise<number> {
+  return panel.getByText("Mentions", { exact: true }).evaluate((title) => {
+    let lines = 0;
+    for (
+      let box = title.parentElement;
+      box !== null && box.getAttribute("role") !== "dialog";
+      box = box.parentElement
+    ) {
+      if (parseFloat(getComputedStyle(box).borderBottomWidth) > 0) lines += 1;
+      const next = box.nextElementSibling;
+      // The button in the row has a border of its own.
+      if (
+        next !== null &&
+        next.tagName !== "BUTTON" &&
+        next.getClientRects().length > 0 &&
+        parseFloat(getComputedStyle(next).borderTopWidth) > 0
+      )
+        lines += 1;
+    }
+    return lines;
+  });
 }
 
 /** Opens the tiles and presses GitLab's. */
@@ -514,6 +540,29 @@ for (const form of FORMS) {
           }
         });
       }
+
+      test("one line sets off who can message", async ({ page }) => {
+        const settings = await openChannels(page, form, "who-only");
+        const panel = await openPanel(page, settings, "Mentions");
+        expect(await linesUnderMentions(panel)).toBe(1);
+      });
+
+      test("who-refused", async ({ page }, testInfo) => {
+        const settings = await openChannels(page, form, "who-refused");
+        await gitlabRow(settings)
+          .getByRole("button", { name: "GitLab settings" })
+          .click();
+        const panel = page.getByRole("dialog", { name: "GitLab" });
+        await expect(
+          panel.getByRole("button", { name: "Mentions: All projects" }),
+        ).toBeEnabled();
+        await expect.poll(() => linesUnderMentions(panel)).toBe(0);
+        await expect(panel.getByText("Who can message")).toBeHidden();
+        await picture(page, form, "who-refused", (name) =>
+          testInfo.outputPath(name),
+        );
+        await expectWhole(page, panel);
+      });
 
       test("b-pause", async ({ page }, testInfo) => {
         const settings = await openChannels(page, form, "hears");

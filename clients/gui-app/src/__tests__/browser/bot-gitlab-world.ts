@@ -33,6 +33,7 @@ export const gitlabSceneSchema = z.enum([
   "hears",
   "who-list",
   "who-only",
+  "who-refused",
 ]);
 export type GitlabScene = z.infer<typeof gitlabSceneSchema>;
 
@@ -136,6 +137,7 @@ const BOTS: Readonly<Record<GitlabScene, Bot | null>> = {
   hears: botOf({}),
   "who-list": botOf({}),
   "who-only": botOf({}),
+  "who-refused": botOf({}),
 };
 
 function descriptor(
@@ -238,6 +240,8 @@ export class BotGitlabWorld {
   private bindings: ConnectorBindingDetails[];
   private readonly audience: ConnectorServiceAudience;
   private readonly people: ConnectorBotPeopleResponse["people"];
+  /** The server keeps this person from who can message the bot. */
+  private readonly refusesPeople: boolean;
 
   constructor(scene: GitlabScene, key: ConnectorBotKey) {
     this.connection =
@@ -257,6 +261,7 @@ export class BotGitlabWorld {
     this.added = ADDED[scene] ?? null;
     this.audience = scene === "who-only" ? "approved" : "anyone";
     this.people = scene === "who-list" ? [DAN] : [];
+    this.refusesPeople = scene === "who-refused";
     const binding = (spec: {
       readonly index: number;
       readonly kind: string;
@@ -362,6 +367,7 @@ export class BotGitlabWorld {
           answer: { op: request.op, channels: CHANNELS },
         };
       case "service-audience.get":
+        if (this.refusesPeople) return { kind: "not_found" };
         return {
           kind: "ok",
           answer: {
@@ -370,6 +376,7 @@ export class BotGitlabWorld {
           },
         };
       case "people.list":
+        if (this.refusesPeople) return { kind: "not_found" };
         return {
           kind: "ok",
           answer: { op: request.op, people: this.people },

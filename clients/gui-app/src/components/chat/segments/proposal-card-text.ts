@@ -1,3 +1,4 @@
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { readSentryRule } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   connectorCatalogueName,
@@ -32,7 +33,7 @@ const MACHINE_ID =
 function deferredScope(proposal: DeferredTriggerProposalStamp): string {
   const { catalogueId, scopeKey } = proposal;
   const name = scopeKey.slice(scopeKey.indexOf(":") + 1);
-  return scopeKey === ALL_SCOPE || MACHINE_ID.test(name)
+  return MACHINE_ID.test(name)
     ? unnamedPlace(connectorCatalogueProvider(catalogueId) ?? "", scopeKey)
     : name;
 }
@@ -80,22 +81,34 @@ function filterTexts(
   return all === undefined ? [] : [all];
 }
 
-/** What a service calls all its places. The server names them only "all". */
-const EVERY_PLACE: ReadonlyMap<string, string> = new Map([
-  ["atlassian", "All projects"],
-  ["github", "All repositories"],
-  ["gitlab", "All connected projects"],
-  ["linear", "All teams"],
-  ["pagerduty", "All services"],
-  ["sentry", "All projects"],
-]);
+/**
+ * What each service calls all its places, which the server names only "all". A
+ * webhook has none, and a card of its own.
+ */
+const EVERY_PLACE: Readonly<
+  Record<Exclude<ConnectorProviderId, "webhook">, string>
+> = {
+  slack: "All channels",
+  github: "All repositories",
+  linear: "All teams",
+  sentry: "All projects",
+  pagerduty: "All services",
+  discord: "All channels",
+  telegram: "All chats",
+  teams: "All channels",
+  gitlab: "All connected projects",
+  jira: "All projects",
+};
 
 function placeText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
 ): string {
-  const { catalogueId, scopeKey } = proposal;
-  const every = scopeKey === "all" ? EVERY_PLACE.get(catalogueId) : undefined;
-  if (every !== undefined) return every;
+  if (proposal.scopeKey === ALL_SCOPE) {
+    const provider = connectorCatalogueProvider(proposal.catalogueId);
+    return provider === null || provider === "webhook"
+      ? unnamedPlace("", ALL_SCOPE)
+      : EVERY_PLACE[provider];
+  }
   return "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
 }
 
