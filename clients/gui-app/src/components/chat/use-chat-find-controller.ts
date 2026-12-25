@@ -133,6 +133,14 @@ interface ChatFindControllerArgs {
    */
   readonly getFirstRowKey: () => string | null;
   /**
+   * The first loaded message the reader sees any of, or one that is not loaded
+   * below everything that is; `null` at the chat's start, where a thread's
+   * opening stands above its rows.
+   */
+  readonly getTopVisibleMessageId: () => string | null;
+  /** Whether the chat is on screen. */
+  readonly visible: boolean;
+  /**
    * Brings a chat row the list does not hold into it (the list holds a slice
    * of the chat) and calls `then` once it does.
    *
@@ -224,6 +232,8 @@ export function useChatFindController(
     requestIndexRead,
     rowIndexByKeyRef,
     getFirstRowKey,
+    getTopVisibleMessageId,
+    visible,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
@@ -267,6 +277,7 @@ export function useChatFindController(
     getFirstRowKey,
     getNavigationGeneration,
     getSubagentViewRoot,
+    getTopVisibleMessageId,
     isBotConversationRow,
     openFoldOverRow,
     queuePauseReasonSupport,
@@ -276,6 +287,7 @@ export function useChatFindController(
     requestIndexRead,
     session,
     threadOpening,
+    visible,
   };
   const latestRef = useRef(latest);
   useLayoutEffect(() => {
@@ -798,6 +810,11 @@ export function useChatFindController(
       getReaderNavigationGeneration: () =>
         latestRef.current.getNavigationGeneration() -
         findNavigationBumpsRef.current,
+      getTopVisibleMessageId: () =>
+        openSubagentIdRef.current === null
+          ? latestRef.current.getTopVisibleMessageId()
+          : null,
+      isOnScreen: () => latestRef.current.visible,
       indexDemand,
       jumpToIndexHit: (target) => latestRef.current.requestIndexJump(target),
       readIndexHit: (read) => latestRef.current.requestIndexRead(read),
@@ -810,7 +827,11 @@ export function useChatFindController(
     });
     adapter.setIndexAnswer(indexAnswerRef.current);
     chatFindAdapterRef.current = adapter;
-    const unregisterAdapter = tileFindContext.registerAdapter(adapter);
+    // Registering searches for what the bar already holds, as it does when the
+    // reader switches the view: they are reading, not looking for a match.
+    const unregisterAdapter = adapter.countOnly(() =>
+      tileFindContext.registerAdapter(adapter),
+    );
 
     return () => {
       unregisterAdapter();

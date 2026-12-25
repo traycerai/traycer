@@ -6,6 +6,8 @@ export const GITHUB_CONNECT_CAPABILITY = "github-connect";
 export const TEAMS_SIGN_IN_FIRST_CAPABILITY = "teams-sign-in-first";
 /** The app uses connector returns. The dashboard can still offer its token form. */
 export const CONNECTOR_RETURN_CAPABILITY = "connector-return";
+/** The app starts a Connect again from `<scheme>://connector/retry#<attempt id>`. */
+export const CONNECTOR_RETRY_LINK_CAPABILITY = "connector-retry-link";
 
 const connectorActionToolsSchema = lazySchema(() =>
   z.strictObject({

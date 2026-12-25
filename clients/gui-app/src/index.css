@@ -414,6 +414,29 @@
   }
 }
 
+/* A connector row that has just connected: a success tint that holds, then
+   fades. With no motion there is none, because the row says it connected. */
+@keyframes connector-row-connected {
+  0%,
+  40% {
+    background-color: color-mix(in srgb, var(--color-success) 14%, transparent);
+  }
+}
+
+.connector-row-connected {
+  animation: connector-row-connected 2.4s ease-out;
+}
+
+:root[data-reduce-panel-motion] .connector-row-connected {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connector-row-connected {
+    animation: none;
+  }
+}
+
 /* Transcript jump highlight (`.chat-navigation-highlight` and
    `.courier-navigation-highlight`): isolates the host so `::before` (`z-index: -1`)
    paints the tint above the bubble/row background and strictly below message
@@ -2361,4 +2384,15 @@ html[data-chips-as-twins]
 .react-flow__edge:focus-visible .react-flow__edge-path {
   stroke: var(--ring);
   stroke-width: 2;
+}
+
+/*
+ * A line an ellipsis cuts, while the find bar's current match is in it
+ * (`chat-find-highlighter.ts`): the match can be in the part that is cut.
+ */
+[data-find-whole-line] {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-line-clamp: none;
 }
