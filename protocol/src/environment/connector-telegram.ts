@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
 /**
  * A bot's own Telegram bot. Served beside the channels list, never inside it:
@@ -236,11 +237,18 @@ const telegramChoiceSchema = lazySchema(() =>
     bot: connectorBotKeySchema,
     botName: z.string().min(1).max(500),
     taskName: z.string().max(500),
+    /** The bot's mascot, left out when none was chosen. */
+    appearance: chatAppearanceSchema.optional(),
   }),
 );
 export type TelegramChoice = z.infer<typeof telegramChoiceSchema>;
 const telegramChoiceReaderSchema = lazySchema(() =>
-  telegramChoiceSchema.extend({ bot: connectorBotKeySchema.strip() }).strip(),
+  telegramChoiceSchema
+    .extend({
+      bot: connectorBotKeySchema.strip(),
+      appearance: chatAppearanceSchema.optional().catch(undefined),
+    })
+    .strip(),
 );
 const telegramWaitingBotSchema = lazySchema(() =>
   z.strictObject({
