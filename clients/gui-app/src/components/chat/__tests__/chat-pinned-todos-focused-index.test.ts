@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   focusedRows,
+  indexedRowIds,
   TURN_STEPS,
   type TurnStep,
 } from "@/components/chat/__tests__/focused-index-turn-fixture";
@@ -24,6 +25,8 @@ const EXPECTED = [
   ["Ship the fix:pending"],
   ["Ship the fix:in_progress"],
   ["Ship the fix:in_progress"],
+  ["Ship the fix:pending", "Test the fix:pending", "Note the fix:pending"],
+  ["Ship the fix:pending", "Test the fix:pending", "Note the fix:pending"],
   ["Ship the fix:in_progress"],
 ];
 
@@ -43,7 +46,12 @@ describe("the pinned todo over a Focused index", () => {
       expect(
         detailed?.items.map((item) => `${item.text}:${item.status}`) ?? null,
       ).toEqual(step.expected);
-      expect(pinned(focusedRows(step))).toEqual(detailed);
+      const focused = focusedRows(step);
+      expect(pinned(focused.rows)).toEqual(detailed);
+      // A running turn's record is still written to, so its rows stay seated.
+      if (step.activeTurnId !== null) {
+        expect(focused.seated).toEqual(indexedRowIds(step));
+      }
     },
   );
 });
