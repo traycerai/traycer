@@ -17,6 +17,7 @@ import { drawnComposerText } from "@/components/chat/composer/content-renderer/d
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer/composer-content-renderer";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
+import { TraycerReferenceChip } from "@/markdown/components/traycer-reference-chip";
 import { drawnMarkdownText } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 
 // The download chip asks the chat's computer only when tapped.
@@ -335,6 +336,30 @@ describe("drawnTextMatches", () => {
     root.remove();
     return found;
   }
+
+  it("runs past a chip's icon that is a box of its own, as a bot's face is", () => {
+    const { container } = render(
+      <TooltipProvider>
+        <p>
+          Ask{" "}
+          <TraycerReferenceChip
+            icon={<span style={{ display: "flex" }} />}
+            title={undefined}
+            refKind="chat"
+            onOpen={() => undefined}
+            sameEpicNodeRef={null}
+            epicId={undefined}
+          >
+            Release bot
+          </TraycerReferenceChip>{" "}
+          first
+        </p>
+      </TooltipProvider>,
+    );
+    expect(
+      drawnTextMatches(container, "ask release bot first", false),
+    ).toHaveLength(1);
+  });
 
   it("ends the line at an element it leaves out", () => {
     expect(matches("ab<span data-find-skip>x</span>cd", "abcd")).toBe(0);
