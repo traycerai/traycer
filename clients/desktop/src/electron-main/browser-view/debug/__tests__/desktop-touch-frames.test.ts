@@ -3200,6 +3200,44 @@ describe("a finger on a tab whose next page is loading", () => {
     return tab;
   }
 
+  const DROPPED = {
+    ...REFUSED,
+    error: {
+      ...REFUSED.error,
+      message: "Touch contacts were reset before dispatch.",
+    },
+  };
+
+  /**
+   * A move the preload is asked for. The tab is handed back, and a new finger
+   * lands and scrolls. Only then the preload can't place the old move.
+   */
+  async function moveOfDroppedTouch({
+    harness,
+    step,
+  }: {
+    readonly harness: TouchSceneHarness;
+    readonly step: (
+      type: TouchCommand["type"],
+      points: ReadonlyArray<typeof OWN>,
+    ) => Promise<unknown>;
+  }): Promise<unknown> {
+    const asked = harness.nextQuestion();
+    const move = step("touchMove", [EMBEDDED]);
+    const { id } = await asked;
+    await harness.session.resetTouchViewport();
+    harness.webContents.debugger.commands.length = 0;
+    harness.tellPlace(PLACE);
+    await expect(step("touchStart", [EMBEDDED])).resolves.toEqual(OK);
+    harness.session.notifyTouchScrollStarted();
+
+    harness.answerPlace(id, null);
+    const answer = await move;
+
+    await expect(step("touchMove", [EMBEDDED])).resolves.toEqual(OK);
+    return answer;
+  }
+
   const attaches = (harness: TouchSceneHarness) =>
     harness.webContents.debugger.commands.filter(
       ({ method }) => method === "Target.attachToTarget",
@@ -3425,6 +3463,20 @@ describe("a finger on a tab whose next page is loading", () => {
       type: "touchEnd",
       touchPoints: [{ id: 0 }],
     });
+  });
+
+  it("refuses a move whose touch was dropped while the preload was asked, and leaves the next touch alone", async () => {
+    const tab = await twoEmbedScene();
+    tab.harness.startNavigation();
+    tab.harness.tellPlace(PLACE);
+    await tab.step("touchStart", [EMBEDDED]);
+
+    await expect(moveOfDroppedTouch(tab)).resolves.toEqual(DROPPED);
+
+    expect(tab.touches()).toMatchObject([
+      { type: "touchStart" },
+      { type: "touchMove" },
+    ]);
   });
 
   it("makes nothing of the touches on an embedded page found during a load, and names no element around it, though the load ends while touch is switched on there", async () => {

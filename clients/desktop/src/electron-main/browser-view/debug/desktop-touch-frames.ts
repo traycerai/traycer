@@ -494,6 +494,8 @@ export class DesktopTouchFrames {
             rootMetrics,
             !isLift(input.type) && !this.embedScroll.isScrolling(),
           );
+          if (this.contactGeneration !== contactGeneration)
+            throw new Error("Touch contacts were reset before dispatch.");
           if (refreshed !== null) {
             localMapper = refreshed.localMapper;
             pageScale = refreshed.pageScale ?? pageScale;
