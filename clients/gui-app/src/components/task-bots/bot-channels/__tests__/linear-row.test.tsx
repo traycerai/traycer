@@ -361,6 +361,30 @@ describe("Linear's row", () => {
       expect(screen.getByText("@traycerai Release Bot")).toBeTruthy();
     });
 
+    it("reads the services again when another service connects during the wait", async () => {
+      const server = linearServer({ ...ADDED, choice: UNNAMED });
+      server.state.descriptors = [INSTALLED, UNCONNECTED_GITHUB];
+      server.state.waitingNames = ["linear"];
+      await showOnFakeTime(server);
+
+      server.state.descriptors = [
+        INSTALLED,
+        {
+          ...UNCONNECTED_GITHUB,
+          installs: [{ installKey: "gh-1", accountDisplayName: "acme" }],
+        },
+      ];
+      server.state.mentions = [
+        EVERYWHERE,
+        { provider: "github", state: "everywhere", scopes: [], names: [] },
+      ];
+      server.state.waitingNames = [];
+      await advance(1_000);
+
+      expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+      expect(screen.getByText(HANDLE)).toBeTruthy();
+    });
+
     it("says the name is unavailable when none is being registered", async () => {
       const server = linearServer({ ...ADDED, choice: UNNAMED });
       await showOnFakeTime(server);

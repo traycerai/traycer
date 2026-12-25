@@ -1,4 +1,9 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
@@ -101,6 +106,17 @@ function withoutRetiredNames(
   });
 }
 
+function missingMentionName(listing: MentionListing | undefined): boolean {
+  return [...(listing?.mentions ?? []), ...(listing?.chatMentions ?? [])].some(
+    (choice) => !choice.names?.length,
+  );
+}
+
+function configuredStaleTime(client: QueryClient): number {
+  const configured = client.getDefaultOptions().queries?.staleTime;
+  return typeof configured === "number" ? configured : 0;
+}
+
 function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
@@ -120,6 +136,8 @@ function useMentionReads(bot: ConnectorBotKey) {
       meta: signInReadMeta(viewer.userId, null),
       enabled: viewer.ready && supported,
       retry: retryBotConnectorRead,
+      staleTime: (query) =>
+        missingMentionName(query.state.data) ? 0 : configuredStaleTime(client),
       queryFn: (): Promise<MentionListing> =>
         sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
     }),
