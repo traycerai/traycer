@@ -78,6 +78,7 @@ function useTeamsControl(): TeamsRowControl {
       noTeams: null,
       ...STATE.input,
     }),
+    connectedApp: STATE.app.state === "connected" ? STATE.app : null,
     trip: STATE.trip,
     copyTripRequest: () => undefined,
     dismissTrip: () => undefined,

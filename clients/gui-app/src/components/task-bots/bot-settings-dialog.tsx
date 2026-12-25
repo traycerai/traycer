@@ -1339,6 +1339,11 @@ function useProfileSave(input: {
         }),
       );
       if (changed.name) await connectors?.mentions.refreshNames();
+      const profileLanded =
+        (changed.name && !failed.includes(NAME_FIELD)) ||
+        (writesLook && !failed.includes(MASCOT_FIELD)) ||
+        (changed.description && !failed.includes(DESCRIPTION_FIELD));
+      if (profileLanded) await connectors?.channels.teamsApp.refresh();
       // The first save of a generated look is no change the person made.
       return failed.filter((field) => field !== MASCOT_FIELD || changed.mascot);
     },

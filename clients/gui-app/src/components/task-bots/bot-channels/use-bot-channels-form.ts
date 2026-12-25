@@ -351,7 +351,12 @@ export function useBotChannelsForm(args: {
     channels: claim.channels.data,
     connectPicture,
   });
-  const teamsApp = useBotTeamsApp({ bot, canEdit, connectPicture });
+  const teamsApp = useBotTeamsApp({
+    bot,
+    botName: args.botName,
+    canEdit,
+    connectPicture,
+  });
   const channels = withoutOwnSlack(claim.channels, slackApp);
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;

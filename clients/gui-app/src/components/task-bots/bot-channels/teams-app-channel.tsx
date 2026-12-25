@@ -398,8 +398,8 @@ function TeamsStanding(
           kind={teams.panel}
           anchor={anchor}
           teams={teams}
-          app={inTeams}
-          name={inTeams?.name ?? props.botName}
+          app={teams.connectedApp}
+          name={teams.connectedApp?.name ?? props.botName}
           disabled={disabled}
         />
       )}

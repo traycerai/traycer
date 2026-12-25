@@ -338,27 +338,59 @@ describe("a bot's Teams row", () => {
     expect(drawn(rowOf(TEAMS_PAGE_STATES[name], {}))).toEqual(expected);
   });
 
-  it("asks for the teams of a connected bot that is in none", () => {
+  it("asks for the teams of a connected bot that is in none, also while only a removal is pending", () => {
     const { app } = TEAMS_PAGE_STATES.on;
     if (app.state !== "connected") throw new Error("not connected");
     const inNone = { ...app, teams: [], openUrl: null };
-
-    expect(drawn(rowOf(TEAMS_PAGE_STATES.on, { app: inNone }))).toEqual({
+    const [{ teamId }] = TEAMS_PAGE_CHOICES.choices;
+    const expected = {
       line: "Not in a team yet",
       tone: "asked",
       button: ["Choose teams", "other", PICK],
       wayOut: ["Cancel", DISCONNECT],
       request: false,
+    };
+
+    expect(drawn(rowOf(TEAMS_PAGE_STATES.on, { app: inNone }))).toEqual(
+      expected,
+    );
+    expect(
+      drawn(
+        rowOf(TEAMS_PAGE_STATES.on, {
+          app: inNone,
+          pending: [
+            { op: "teams", installKey: INSTALL_KEY, add: [], remove: [teamId] },
+          ],
+        }),
+      ),
+    ).toEqual(expected);
+    expect(
+      drawn(
+        rowOf(TEAMS_PAGE_STATES.on, {
+          app: inNone,
+          pending: [
+            { op: "teams", installKey: INSTALL_KEY, add: [teamId], remove: [] },
+          ],
+        }),
+      ),
+    ).toEqual({
+      ...QUIET,
+      line: "Adding @Reviewer",
+      tone: "waiting",
+      wayOut: ["Cancel", DISCONNECT],
     });
   });
 
-  it("counts a name's letters, an emoji as one, against Teams' 30", () => {
-    const thirty = `🤖${"a".repeat(29)}`;
-    const lineFor = (name: string): string | undefined =>
-      rowOf(TEAMS_PAGE_STATES.pick, { bot: { name, description: null } })?.line;
+  it("counts a name's UTF-16 code units, an emoji as two, against Teams' 30", () => {
+    const thirty = `🤖${"a".repeat(28)}`;
+    const rowFor = (name: string) =>
+      rowOf(TEAMS_PAGE_STATES.pick, { bot: { name, description: null } });
 
-    expect(lineFor(thirty)).toBe("Not in a team yet");
-    expect(lineFor(`${thirty}a`)).toBe("Teams allows 30 letters.");
+    expect(rowFor(thirty)?.line).toBe("Not in a team yet");
+    expect(drawn(rowFor(`${thirty}a`))).toMatchObject({
+      line: "Teams allows 30 letters.",
+      button: ["Rename", "primary", { kind: "rename" }],
+    });
   });
 
   it.each(["not-in", "submitted"])(

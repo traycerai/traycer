@@ -576,3 +576,106 @@ describe("the picture a bot's own Slack app starts with", () => {
     expect(server.state.picture.pictureId).toBeNull();
   });
 });
+
+describe("rereading a bot's own Teams app when Profile saves", () => {
+  const TEAMS_APP = TEAMS_PAGE_STATES.on.app;
+  if (TEAMS_APP.state !== "connected") throw new Error("not connected");
+
+  function setBotChat(
+    patch: Partial<{
+      readonly title: string;
+      readonly description: string | undefined;
+      readonly appearance: ChatAppearance;
+    }>,
+  ): void {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [BOT_ID]: { ...state.chats.byId[BOT_ID], ...patch },
+          },
+        },
+      }));
+    });
+  }
+
+  it.each([
+    ["name", "@Code reviewer · Teams can take hours to show it"],
+    ["description", "@Reviewer · Teams can take hours to show it"],
+    ["mascot", "@Reviewer · Teams can take hours to show it"],
+  ] as const)(
+    "rereads teams-app.get inside the 60 s freshness window after saving %s",
+    async (field, expectedLine) => {
+      dialogState.storedAppearance = savedChatAppearance(BOT_ID, null);
+      host.methods.add("epic.setChatAppearance");
+      host.methods.add("epic.setChatDescription");
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: [],
+        teamsApp: TEAMS_APP,
+      });
+      host.onRename = (title) => {
+        setBotChat({ title });
+        server.state.teamsApp = { ...TEAMS_APP, name: title, change: "sent" };
+      };
+      host.onDescriptionWrite = (description) => {
+        setBotChat({ description: description ?? undefined });
+        server.state.teamsApp = { ...TEAMS_APP, change: "sent" };
+      };
+      host.onAppearanceWrite = (appearance) => {
+        setBotChat({ appearance });
+        server.state.teamsApp = { ...TEAMS_APP, change: "sent" };
+      };
+
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, true);
+      setBotChat({ title: "Reviewer" });
+      const dialog = await screen.findByRole("dialog");
+      await within(dialog).findByText("@Reviewer");
+      await waitFor(() => {
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+      dialogState.queryClient.setDefaultOptions({
+        queries: {
+          ...dialogState.queryClient.getDefaultOptions().queries,
+          staleTime: 60_000,
+        },
+      });
+
+      await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
+      if (field === "name") {
+        fireEvent.change(
+          within(dialog).getByRole("textbox", { name: "Name" }),
+          { target: { value: "Code reviewer" } },
+        );
+      } else if (field === "description") {
+        fireEvent.change(
+          within(dialog).getByRole("textbox", { name: "Description" }),
+          { target: { value: "Reviews pull requests" } },
+        );
+      } else {
+        const own = chatMascotColor(BOT_ID, null);
+        const other = MASCOT_DEFAULT_COLORS.find((color) => color.hex !== own);
+        if (other === undefined) throw new Error("no other swatch");
+        await user.click(
+          within(dialog).getByRole("button", {
+            name: `Mascot: ${other.name}`,
+          }),
+        );
+      }
+      await user.click(saveButton());
+      await writesSettled();
+      await waitFor(() => {
+        expect(saveButton().disabled).toBe(true);
+      });
+
+      await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
+
+      await within(dialog).findByText(expectedLine);
+    },
+  );
+});

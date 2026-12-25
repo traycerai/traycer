@@ -16,7 +16,7 @@ import type { TeamsAppWrite } from "@/hooks/bot-connectors/use-bot-teams-app";
 const TEAMS_NAME_LIMIT = 30;
 
 export function fitsTeams(name: string): boolean {
-  return Array.from(name).length <= TEAMS_NAME_LIMIT;
+  return name.length <= TEAMS_NAME_LIMIT;
 }
 
 /** What a press on the row does. */
@@ -193,7 +193,7 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
       }),
     };
   if (teams.length === 0) {
-    if (pending.some((write) => write.op === "teams"))
+    if (pending.some((write) => write.op === "teams" && write.add.length > 0))
       return addingRow(app.name, installKey);
     return noTeamRow(app, bot, inTeams);
   }

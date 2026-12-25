@@ -71,6 +71,21 @@ export function endTeamsAdding(
   );
 }
 
+/** Ends it for whichever bot was waiting on this environment's connection. */
+export function clearTeamsAdding(environmentId: string): void {
+  useTeamsAddingStore.setState((state) =>
+    Object.hasOwn(state.adding, environmentId)
+      ? {
+          adding: Object.fromEntries(
+            Object.entries(state.adding).filter(
+              ([environment]) => environment !== environmentId,
+            ),
+          ),
+        }
+      : state,
+  );
+}
+
 export function useTeamsAdding(
   environmentId: string | null,
   bot: ConnectorBotKey,

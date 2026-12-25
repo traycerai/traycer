@@ -12,6 +12,7 @@ import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-
 import { teamsRequestText } from "@/components/settings/environment/teams-request";
 import { useTeamsConnect } from "@/components/settings/environment/use-teams-connect";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotTeamsChoicesQuery,
   type BotTeamsApp,
@@ -30,6 +31,7 @@ import {
 import {
   fitsTeams,
   teamsRow,
+  type ConnectedTeamsApp,
   type OwnTeamsAppState,
   type TeamsRow,
   type TeamsRowInput,
@@ -43,6 +45,8 @@ export type TeamsPanelKind = "add" | "change";
 export interface TeamsRowControl {
   /** Null while Teams is one of the services the bot can be added to. */
   readonly row: TeamsRow | null;
+  /** The connected app itself, even while all of its teams are still adding. */
+  readonly connectedApp: ConnectedTeamsApp | null;
   /** The browser trip that connects Teams, while this bot waits for it. */
   readonly trip: ReturnView | null;
   readonly copyTripRequest: (() => void) | null;
@@ -169,16 +173,38 @@ function useRowWithTeams(args: {
   return { row: rowWith(noTeams), choices, adds: picks && noTeams === null };
 }
 
+function connectedAppOf(
+  app: OwnTeamsAppState | null,
+): ConnectedTeamsApp | null {
+  return app?.state === "connected" ? app : null;
+}
+
+function unreadOf(
+  app: OwnTeamsAppState | null,
+  query: BotTeamsApp["query"],
+): TeamsRowControl["unread"] {
+  if (app !== null || !query.isError || !isBotConnectorOutage(query.error))
+    return null;
+  return { retry: () => void query.refetch() };
+}
+
 /** What happens to a bot that is being added without another press. */
 function useAddingGoesOn(args: {
   readonly app: OwnTeamsAppState | null;
+  readonly about: TeamsRowAbout;
   readonly adding: boolean;
+  readonly mayAdd: boolean;
   readonly trip: ReturnView | null;
-  readonly sendsIn: boolean;
   readonly submit: () => void;
   readonly leave: () => void;
 }): { readonly again: () => void } {
-  const { app, trip, sendsIn } = args;
+  const { app, about, trip } = args;
+  const sendsIn =
+    args.adding &&
+    args.mayAdd &&
+    trip === null &&
+    about.pending.length === 0 &&
+    goesInByItself(app, about);
   const sentIn = useRef(false);
   const submit = useEffectEvent(() => {
     if (sentIn.current) return;
@@ -189,11 +215,16 @@ function useAddingGoesOn(args: {
     if (sendsIn) submit();
   }, [sendsIn]);
 
-  const added = args.adding && hasApp(app);
+  const done =
+    args.adding &&
+    (hasApp(app) ||
+      (trip === null &&
+        app?.state === "not_connected" &&
+        app.askName === null));
   const leave = useEffectEvent(args.leave);
   useEffect(() => {
-    if (added) leave();
-  }, [added]);
+    if (done) leave();
+  }, [done]);
 
   // A trip that was cancelled ends here, unless there is a request to go back to.
   const phase = trip === null ? null : attemptPhase(trip);
@@ -211,6 +242,45 @@ function useAddingGoesOn(args: {
       sentIn.current = false;
     },
   };
+}
+
+/** Dispatches one press on a Teams row to its handler. */
+function runTeamsStep(
+  step: TeamsRowStep,
+  actions: {
+    readonly startTrip: (
+      approval: Extract<TeamsRowStep, { readonly kind: "trip" }>["approval"],
+    ) => void;
+    readonly pick: () => void;
+    readonly rename: () => void;
+    readonly open: (url: string) => void;
+    readonly write: (write: TeamsAppWrite) => void;
+    readonly leave: () => void;
+    readonly cancelConnection: () => void;
+  },
+): void {
+  switch (step.kind) {
+    case "trip":
+      actions.startTrip(step.approval);
+      return;
+    case "pick":
+      actions.pick();
+      return;
+    case "rename":
+      actions.rename();
+      return;
+    case "open":
+      actions.open(step.url);
+      return;
+    case "write":
+      actions.write(step.write);
+      return;
+    case "leave":
+      actions.leave();
+      return;
+    case "cancel-connection":
+      actions.cancelConnection();
+  }
 }
 
 /** What a bot's Teams row shows, and what each press on it does. */
@@ -271,9 +341,10 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   };
   const { again } = useAddingGoesOn({
     app,
+    about,
     adding,
+    mayAdd,
     trip,
-    sendsIn: adding && mayAdd && trip === null && goesInByItself(app, about),
     submit: () => write({ op: "submit" }),
     leave,
   });
@@ -288,40 +359,26 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     if (app?.state === "not_connected" && app.askName === null)
       connect.start("full");
   };
-  const run = (step: TeamsRowStep) => {
-    switch (step.kind) {
-      case "trip":
-        connect.start(step.approval);
-        return;
-      case "pick":
-        setOpened("add");
-        return;
-      case "rename":
-        args.onRename();
-        return;
-      case "open":
-        void openLink(step.url, "app", null);
-        return;
-      case "write":
-        write(step.write);
-        return;
-      case "leave":
-        leave();
-        return;
-      case "cancel-connection":
+  const run = (step: TeamsRowStep) =>
+    runTeamsStep(step, {
+      startTrip: (approval) => connect.start(approval),
+      pick: () => setOpened("add"),
+      rename: args.onRename,
+      open: (url) => void openLink(url, "app", null),
+      write,
+      leave,
+      cancelConnection: () => {
         if (environmentId !== null)
           change.mutate(
             { environmentId, change: { action: "cancel" } },
-            {
-              onSuccess: leave,
-              onError: () => toast.error(COPY.changeFailed),
-            },
+            { onError: () => toast.error(COPY.changeFailed) },
           );
-    }
-  };
+      },
+    });
 
   return {
     row,
+    connectedApp: connectedAppOf(app),
     trip,
     copyTripRequest: connect.copyRequest,
     dismissTrip: () => {
@@ -329,10 +386,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
       dismissFailedReturn(trip);
       leaveUnconnected();
     },
-    unread:
-      app === null && query.isError
-        ? { retry: () => void query.refetch() }
-        : null,
+    unread: unreadOf(app, query),
     add: mayAdd && begin !== null && app !== null ? add : null,
     run,
     pending,

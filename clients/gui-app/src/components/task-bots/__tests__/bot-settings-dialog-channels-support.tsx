@@ -56,10 +56,14 @@ export const host = {
   archiveGate: ((): Promise<void> | null => null)(),
   /** The name of each rename the host was asked for. */
   renames: ((): string[] => [])(),
+  /** Runs as a rename is asked for, with the name it saves. */
+  onRename: (_name: string): void => undefined,
   /** What the host answers a description write with. */
   descriptionUpdated: true,
   /** The description of each description write the host was asked for. */
   descriptions: ((): Array<string | null> => [])(),
+  /** Runs as a description write is asked for, with the description it saves. */
+  onDescriptionWrite: (_description: string | null): void => undefined,
 };
 
 // Each test opts in to host methods. Without a running host, the other
@@ -119,6 +123,7 @@ vi.mock(
 vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
   useRenameCanvasTabCommit: () => (_tile: unknown, name: string) => {
     host.renames.push(name);
+    host.onRename(name);
     return Promise.resolve(true);
   },
 }));
@@ -131,6 +136,7 @@ vi.mock(
     useEpicSetChatDescription: () => ({
       mutateAsync: (input: { readonly description: string | null }) => {
         host.descriptions.push(input.description);
+        host.onDescriptionWrite(input.description);
         return Promise.resolve({ updated: host.descriptionUpdated });
       },
     }),
@@ -367,7 +373,9 @@ export function setupDialogChannelsHooks(): void {
     dialogState.secondBot = false;
     host.archived = [];
     host.renames = [];
+    host.onRename = () => undefined;
     host.descriptions = [];
+    host.onDescriptionWrite = () => undefined;
     host.descriptionUpdated = true;
     dialogState.role = "owner";
     host.archiveGate = null;

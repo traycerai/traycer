@@ -45,10 +45,14 @@ const WORKING_POLL_MS = 3_000;
 /** While an administrator, a teammate or Teams has the next step. */
 const WAITING_POLL_MS = 60_000;
 
-function pollOf(app: TeamsAppState | undefined): number | false {
+function pollOf(
+  app: TeamsAppState | undefined,
+  botName: string,
+): number | false {
   switch (app?.state) {
     case "creating":
       return WORKING_POLL_MS;
+    case "not_connected":
     case "asked":
     case "sign_in":
     case "submitted":
@@ -56,12 +60,14 @@ function pollOf(app: TeamsAppState | undefined): number | false {
     case "connected":
       if (app.teams.some((team) => team.state === "adding"))
         return WORKING_POLL_MS;
-      return app.teams.length === 0 || !app.reached || app.change !== null
+      return app.teams.length === 0 ||
+        !app.reached ||
+        app.change !== null ||
+        app.name !== botName
         ? WAITING_POLL_MS
         : false;
     case undefined:
     case "unavailable":
-    case "not_connected":
     case "none":
       return false;
   }
@@ -237,8 +243,7 @@ interface FailedTeamsWrite {
 
 export interface BotTeamsApp {
   /**
-   * False once the server is known to have no apps for single bots, so the bot
-   * can only use the one that all bots share.
+   * False once the server is known to have no apps for single bots.
    */
   readonly own: boolean;
   readonly query: UseQueryResult<TeamsAppResponse>;
@@ -247,6 +252,8 @@ export interface BotTeamsApp {
   /** The last write that failed, until the next one or until the app changes. */
   readonly failed: TeamsAppWrite | null;
   readonly forgetFailed: () => void;
+  /** Reads the app again after Profile saved a name, picture or description. */
+  readonly refresh: () => Promise<void>;
   /** Writes go out one after another. Answers whether this one went through. */
   readonly send: (write: TeamsAppWrite) => Promise<boolean>;
 }
@@ -254,11 +261,13 @@ export interface BotTeamsApp {
 /** `GET` and `POST /api/connector-bindings/channels/teams-app`. */
 export function useBotTeamsApp(args: {
   readonly bot: ConnectorBotKey;
+  /** The bot's name as saved, to poll while Teams still shows an older one. */
+  readonly botName: string;
   readonly canEdit: boolean;
   /** Stores the bot's picture, which a new app starts with. Never fails. */
   readonly connectPicture: () => Promise<void>;
 }): BotTeamsApp {
-  const { bot, canEdit, connectPicture } = args;
+  const { bot, botName, canEdit, connectPicture } = args;
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   const queryKey = botConnectorQueryKeys.teamsApp(viewer, bot);
@@ -270,9 +279,9 @@ export function useBotTeamsApp(args: {
         kept(await sendBotConnectorRead(viewer, { op: "teams-app.get", bot })),
       enabled: viewer.ready,
       retry: retryBotConnectorRead,
-      refetchInterval: (read) => pollOf(read.state.data?.teamsApp),
+      refetchInterval: (read) => pollOf(read.state.data?.teamsApp, botName),
       refetchOnWindowFocus: (read) =>
-        pollOf(read.state.data?.teamsApp) === false ? false : "always",
+        pollOf(read.state.data?.teamsApp, botName) === false ? false : "always",
     }),
   );
   const mutationKey = botConnectorMutationKeys.writeTeamsApp(viewer, bot);
@@ -298,6 +307,11 @@ export function useBotTeamsApp(args: {
     pending,
     failed: failed !== null && failed.left === query.data ? failed.write : null,
     forgetFailed: () => setFailed(null),
+    refresh: async () => {
+      const current = queryClient.getQueryData<TeamsAppResponse>(queryKey);
+      if (current === undefined || "installKey" in current.teamsApp)
+        await refreshBotConnectorReads(queryClient, { queryKey, exact: true });
+    },
     send: async (write) => {
       if (!canEdit) return false;
       setFailed(null);

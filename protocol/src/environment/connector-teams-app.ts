@@ -8,7 +8,7 @@ import {
 /**
  * A bot's own app in Microsoft Teams, and the environment's connection to the
  * organization it lives in. A server without these routes answers 404, which
- * reads as `unavailable`: the bot keeps the row for the shared app.
+ * reads as `unavailable`.
  */
 
 const installKey = lazySchema(() => z.string().uuid());
@@ -63,7 +63,7 @@ export const teamsAppRefusalSchema = lazySchema(() =>
 );
 export type TeamsAppRefusal = z.infer<typeof teamsAppRefusalSchema>;
 
-/** The bot answers here through the shared app, or this server has no apps. */
+/** Traycer's Teams app maker is not set up on this server. */
 const unavailableSchema = lazySchema(() =>
   z.strictObject({ state: z.literal("unavailable") }),
 );
