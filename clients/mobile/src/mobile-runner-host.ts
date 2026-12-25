@@ -2229,20 +2229,6 @@ function isMissingStorageItem(error: unknown): boolean {
   return error instanceof Error && error.message.includes(MISSING_STORAGE_ITEM);
 }
 
-/** Nothing was rotated and the login stands: the next refresh tries again. */
-const ROTATION_DEFERRED: TokenRotateResult = {
-  outcome: "refresh-network",
-  pair: null,
-  diskPressure: null,
-  rejection: null,
-};
-
-/** Whether a refresh may spend its token, and with which rotation code. */
-type PreparedSpend =
-  | { readonly kind: "ready"; readonly rotationCode: string }
-  | { readonly kind: "moved-on" }
-  | { readonly kind: "code-unread" };
-
 /**
  * Secure-storage-backed `ITokenStore` holding the full `StoredCredentials`
  * JSON under a single key. Mirrors the shared mock's rotate/migration
@@ -2373,20 +2359,27 @@ class MobileTokenStore implements ITokenStore {
       current !== null &&
       current.user.id === stored.user.id &&
       current.token === stored.token;
-    const spend = await this.prepareSpend(stored.refreshToken, stillStored);
-    if (spend.kind === "moved-on") {
-      return this.overtakenRotation(expected.userId);
-    }
-    if (spend.kind === "code-unread") return ROTATION_DEFERRED;
+    const rotationCode = await this.prepareSpend(
+      stored.refreshToken,
+      stillStored,
+    );
+    if (rotationCode === null) return this.overtakenRotation(expected.userId);
     const refreshed = await refreshOnceAbortable({
       authnBaseUrl: this.authnBaseUrl,
       token: stored.token,
       refreshToken: stored.refreshToken,
-      rotationCode: spend.rotationCode,
+      rotationCode,
       clientKind: null,
       signal: null,
     });
-    if (refreshed.kind === "network-error") return ROTATION_DEFERRED;
+    if (refreshed.kind === "network-error") {
+      return {
+        outcome: "refresh-network",
+        pair: null,
+        diskPressure: null,
+        rejection: null,
+      };
+    }
     if (refreshed.kind === "rejected") {
       // Carried through rather than collapsed. `refreshOnceAbortable` already
       // knows WHAT the rejection was about - 403/404 is a statement about the
@@ -2447,21 +2440,18 @@ class MobileTokenStore implements ITokenStore {
   }
 
   /**
-   * Settles the rotation code for a spend of `refreshToken` before the request
-   * leaves. On the chain, so that two refreshes of one token send one code,
-   * and only while `guard` accepts the stored value, so that a login already
+   * The rotation code for a spend of `refreshToken`, saved before the request
+   * leaves; `null` when `guard` rejects the stored value. On the chain, so that
+   * two refreshes of one token send one code, and so that a login already
    * replaced is not spent and its successor's code is not overwritten.
    */
   private prepareSpend(
     refreshToken: string,
     guard: (current: StoredCredentials | null) => boolean,
-  ): Promise<PreparedSpend> {
-    return this.serialize(async (): Promise<PreparedSpend> => {
-      if (!guard(await this.get())) return { kind: "moved-on" };
-      const rotationCode = await this.rotationCodes.loadOrCreate(refreshToken);
-      return rotationCode === null
-        ? { kind: "code-unread" }
-        : { kind: "ready", rotationCode };
+  ): Promise<string | null> {
+    return this.serialize(async () => {
+      if (!guard(await this.get())) return null;
+      return this.rotationCodes.loadOrCreate(refreshToken);
     });
   }
 
@@ -2603,14 +2593,16 @@ class MobileTokenStore implements ITokenStore {
     // store empty.
     const stillEmpty = (current: StoredCredentials | null): boolean =>
       current === null && this.commitSeq === start.seq;
-    const spend = await this.prepareSpend(legacy.refreshToken, stillEmpty);
-    if (spend.kind === "moved-on") return "file-wins";
-    if (spend.kind === "code-unread") return "retryable";
+    const rotationCode = await this.prepareSpend(
+      legacy.refreshToken,
+      stillEmpty,
+    );
+    if (rotationCode === null) return "file-wins";
     const refreshed = await refreshOnceAbortable({
       authnBaseUrl: this.authnBaseUrl,
       token: legacy.token,
       refreshToken: legacy.refreshToken,
-      rotationCode: spend.rotationCode,
+      rotationCode,
       clientKind: null,
       signal: null,
     });
@@ -2645,11 +2637,6 @@ class MobileTokenStore implements ITokenStore {
       if (replaced) {
         await this.prepareDestructiveChange(current);
       }
-      // Only a sign-in writes unguarded. Its code goes first: killed after the
-      // credential write, an unreadable one would delay the new login's first
-      // refresh. A rotated pair keeps its code: if the write stored nothing
-      // (Android) or threw, the old token still needs it.
-      if (guard === null) await this.rotationCodes.forget();
       try {
         await this.secureStorage.set(
           MOBILE_TOKEN_STORE_KEY,
@@ -2664,6 +2651,9 @@ class MobileTokenStore implements ITokenStore {
         this.onSignInEnded?.();
       }
       this.commit(credentials, true);
+      // Only a sign-in writes unguarded. A rotated pair keeps its code: if the
+      // write stored nothing (Android), the old token still needs it.
+      if (guard === null) await this.rotationCodes.forget();
       if (replaced) await this.connectorReturnStore.endSession();
       return true;
     });

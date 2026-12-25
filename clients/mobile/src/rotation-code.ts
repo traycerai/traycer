@@ -11,57 +11,52 @@ import {
  * phone's form of the desktop's spent-base marker
  * (`protocol/src/config/credentials-mutation.ts`).
  *
- * A code that cannot be saved never holds a refresh back: it is held in memory
- * and sent, which covers a retry while the app runs. Only a stored code that
- * cannot be read does, for a few tries, because it may be the one a lost reply
- * needs. It talks to the plugin itself to tell that apart from no code:
- * Android's implementation rejects a read that could not decrypt as "does not
- * exist". iOS can answer a keychain error as an empty key list or an empty
- * value, which does read as no code; memory covers that too while the app runs.
+ * Storage that fails never holds a refresh back: authn replays for any code
+ * inside that grace window, so waiting longer could only lose it. It talks to
+ * the plugin itself to tell "could not read" from "no code": Android's
+ * implementation rejects a read that could not decrypt as "does not exist".
+ * Its `set` also resolves when it stored nothing, so a code counts as saved
+ * only once it has been read back. iOS can answer a keychain error as an empty
+ * key list or an empty value, which does read as no code; the code held in
+ * memory covers that while the app runs.
  */
 const ROTATION_CODE_KEY = "traycer.rotation-code";
 
-/** How many refreshes in a row wait for an unreadable code before going on. */
-const UNREAD_REFRESHES_DEFERRED = 3;
+/** Waits between reads of an unreadable code, kept well inside the grace window. */
+const READ_AGAIN_AFTER_MS = [100, 300, 600];
 
 interface SavedRotationCode {
   readonly spentTokenDigest: string;
   readonly rotationCode: string;
 }
 
+interface HeldRotationCode extends SavedRotationCode {
+  /** Read from storage, so a restart finds it. */
+  readonly saved: boolean;
+}
+
 export class RotationCodeStore {
-  /** The code this process last read or made, saved or not. */
-  private held: SavedRotationCode | null = null;
-  private unreadInARow = 0;
+  private held: HeldRotationCode | null = null;
 
   /**
    * The code to send with a spend of `refreshToken`: the one held or saved for
-   * that token, otherwise a new one, saved before this returns where storage
-   * allows so that a retry after an app restart finds it. `null` says not to
-   * spend yet: storage could not be read and may hold this token's code.
+   * that token, otherwise a new one. It is saved before this returns where
+   * storage allows, and each later spend of the token tries again until it is.
    */
-  async loadOrCreate(refreshToken: string): Promise<string | null> {
+  async loadOrCreate(refreshToken: string): Promise<string> {
     // PKCE's two primitives have the shapes needed here: 32 random bytes and a
     // SHA-256, both base64url.
     const spentTokenDigest = await deriveCodeChallenge(refreshToken);
-    if (this.held?.spentTokenDigest === spentTokenDigest) {
-      return this.held.rotationCode;
+    if (this.held?.spentTokenDigest !== spentTokenDigest) {
+      this.held = await savedOrNewRotationCode(spentTokenDigest);
+    } else if (!this.held.saved) {
+      const stored = await writeRotationCode(this.held);
+      this.held = {
+        ...this.held,
+        saved: stored?.rotationCode === this.held.rotationCode,
+      };
     }
-    let saved: SavedRotationCode | null = null;
-    try {
-      saved = await readSavedRotationCode();
-      this.unreadInARow = 0;
-    } catch (error) {
-      console.warn("[auth] reading the rotation code failed", error);
-      this.unreadInARow += 1;
-      if (this.unreadInARow <= UNREAD_REFRESHES_DEFERRED) return null;
-    }
-    const code =
-      saved?.spentTokenDigest === spentTokenDigest
-        ? saved
-        : await saveNewRotationCode(spentTokenDigest);
-    this.held = code;
-    return code.rotationCode;
+    return this.held.rotationCode;
   }
 
   /**
@@ -81,27 +76,56 @@ export class RotationCodeStore {
   }
 }
 
-/** A new code for the token, saved where storage allows. */
-async function saveNewRotationCode(
+async function savedOrNewRotationCode(
   spentTokenDigest: string,
-): Promise<SavedRotationCode> {
+): Promise<HeldRotationCode> {
+  const found = await readAgainWhileUnreadable();
+  if (found?.spentTokenDigest === spentTokenDigest) {
+    return { ...found, saved: true };
+  }
   const next: SavedRotationCode = {
     spentTokenDigest,
     rotationCode: generateCodeVerifier(),
   };
+  const stored = await writeRotationCode(next);
+  // A failed write leaves what was there. A code for this token, which the
+  // read above missed, is the one authn may be waiting for.
+  return stored?.spentTokenDigest === spentTokenDigest
+    ? { ...stored, saved: true }
+    : { ...next, saved: false };
+}
+
+/** The saved code, or `null` when there is none or it stays unreadable. */
+async function readAgainWhileUnreadable(): Promise<SavedRotationCode | null> {
+  for (const waitMs of READ_AGAIN_AFTER_MS) {
+    try {
+      return await readSavedRotationCode();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+  return readSavedRotationCode().catch((error: unknown) => {
+    console.warn("[auth] reading the rotation code failed", error);
+    return null;
+  });
+}
+
+/** Writes the code and answers what storage holds afterwards. Never rejects. */
+async function writeRotationCode(
+  code: SavedRotationCode,
+): Promise<SavedRotationCode | null> {
   try {
     await SecureStoragePlugin.set({
       key: ROTATION_CODE_KEY,
-      value: JSON.stringify(next),
+      value: JSON.stringify({
+        spentTokenDigest: code.spentTokenDigest,
+        rotationCode: code.rotationCode,
+      }),
     });
   } catch (error) {
     console.warn("[auth] saving the rotation code failed", error);
-    // The failed write left what was there. A code for this token, which an
-    // earlier read missed, is the one the server may be waiting for.
-    const stored = await readSavedRotationCode().catch(() => null);
-    if (stored?.spentTokenDigest === spentTokenDigest) return stored;
   }
-  return next;
+  return readSavedRotationCode().catch(() => null);
 }
 
 /** Rejects when a listed item cannot be read. */

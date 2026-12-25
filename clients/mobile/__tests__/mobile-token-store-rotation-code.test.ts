@@ -20,8 +20,8 @@ const storage = vi.hoisted(() => ({
   emptyKeyList: false,
   /** The same, for these keys: `get` answers an empty value once. */
   emptyGets: new Set<string>(),
-  /** Keys whose `set` stores, calls this and never resolves: the app is killed. */
-  killedAfterSet: new Map<string, () => void>(),
+  /** How many more `get`s of a key fail before one succeeds. */
+  failingGets: new Map<string, number>(),
 }));
 
 // capacitor-secure-storage-plugin 0.13.0, with the ways its Android half hides
@@ -47,9 +47,14 @@ vi.mock("capacitor-secure-storage-plugin", () => {
         storage.emptyKeyList = false;
         return { value: empty ? [] : [...storage.values.keys()] };
       },
-      get: async ({ key }: { readonly key: string }) => ({
-        value: storage.emptyGets.delete(key) ? "" : readItem(key),
-      }),
+      get: async ({ key }: { readonly key: string }) => {
+        const failing = storage.failingGets.get(key) ?? 0;
+        if (failing > 0) {
+          storage.failingGets.set(key, failing - 1);
+          throw new Error("Item with given key does not exist");
+        }
+        return { value: storage.emptyGets.delete(key) ? "" : readItem(key) };
+      },
       set: async ({
         key,
         value,
@@ -63,11 +68,6 @@ vi.mock("capacitor-secure-storage-plugin", () => {
         if (!storage.droppedSets.has(key)) {
           storage.values.set(key, value);
           storage.unreadable.delete(key);
-        }
-        const killed = storage.killedAfterSet.get(key);
-        if (killed !== undefined) {
-          killed();
-          return new Promise<never>(() => undefined);
         }
         return { value: true };
       },
@@ -86,12 +86,6 @@ const ROTATION_CODE_KEY = "traycer.rotation-code";
 const ROTATION_CODE_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 const REPLAY_GRACE_MS = 5_000;
 const PAST_GRACE_MS = 8_000;
-const DEFERRED: TokenRotateResult = {
-  outcome: "refresh-network",
-  pair: null,
-  diskPressure: null,
-  rejection: null,
-};
 
 interface TokenPair {
   readonly token: string;
@@ -169,8 +163,10 @@ function jsonResponse(
 class FakeAuthn {
   readonly sent: SentRefresh[] = [];
   readonly faults: Fault[] = [];
+  /** When each request in `sent` arrived. */
+  readonly arrivedAt: number[] = [];
   ignoresRotationCode = false;
-  private now = 0;
+  private skippedMs = 0;
   private serial = 0;
   private delivered: TokenPair | null = null;
   private readonly live = new Map<string, string>();
@@ -181,7 +177,12 @@ class FakeAuthn {
   }
 
   advance(ms: number): void {
-    this.now += ms;
+    this.skippedMs += ms;
+  }
+
+  /** Includes the time the app spends waiting on its own timers. */
+  private now(): number {
+    return Date.now() + this.skippedMs;
   }
 
   /** The pair in the last reply that reached the app. */
@@ -229,6 +230,7 @@ class FakeAuthn {
       rotationCode,
       savedCode: savedRotationCode(),
     });
+    this.arrivedAt.push(Date.now());
     const fault = this.faults.shift();
     if (fault === "unreachable") throw new TypeError("network is unreachable");
     if (fault === "refuse") return this.refusal();
@@ -246,7 +248,7 @@ class FakeAuthn {
     const code = this.ignoresRotationCode ? null : rotationCode;
     const spent = this.spent.get(refreshToken);
     if (spent !== undefined) {
-      if (this.now - spent.at <= REPLAY_GRACE_MS) return spent.pair;
+      if (this.now() - spent.at <= REPLAY_GRACE_MS) return spent.pair;
       if (code === null || code !== spent.rotationCode) return null;
       return {
         token: this.signAccessToken(spent.familyId),
@@ -261,7 +263,7 @@ class FakeAuthn {
     };
     this.live.set(pair.refreshToken, familyId);
     this.spent.set(refreshToken, {
-      at: this.now,
+      at: this.now(),
       familyId,
       rotationCode: code,
       pair,
@@ -368,7 +370,9 @@ beforeEach(() => {
   storage.unreadableForGood.clear();
   storage.emptyKeyList = false;
   storage.emptyGets.clear();
-  storage.killedAfterSet.clear();
+  storage.failingGets.clear();
+  vi.useFakeTimers();
+  vi.setTimerTickMode("nextTimerAsync");
   vi.stubGlobal(
     "fetch",
     (input: RequestInfo | URL, init: RequestInit | undefined) =>
@@ -377,6 +381,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -397,6 +402,20 @@ describe("MobileTokenStore rotation code", () => {
       },
     },
     { when: "after an app restart", restarts: true, arm: () => undefined },
+    {
+      when: "after an app restart, though one read of the code fails",
+      restarts: true,
+      arm: () => {
+        storage.failingGets.set(ROTATION_CODE_KEY, 1);
+      },
+    },
+    {
+      when: "after an app restart, though two reads of the code fail",
+      restarts: true,
+      arm: () => {
+        storage.failingGets.set(ROTATION_CODE_KEY, 2);
+      },
+    },
     {
       when: "after an app restart, though the key list comes back empty once and saving a new code rejects",
       restarts: true,
@@ -438,6 +457,62 @@ describe("MobileTokenStore rotation code", () => {
         savedCode: code ?? null,
       };
       expect(authn.sent).toEqual([request, request]);
+    },
+  );
+
+  it("applies a retry inside the grace window while the saved code cannot be decrypted", async () => {
+    const first = host();
+    await signIn(first, USER_A);
+    authn.faults.push("drop-reply");
+    await rotate(first, USER_A);
+    // Late enough that a long wait for the code would miss the window.
+    authn.advance(REPLAY_GRACE_MS - 1_500);
+    storage.unreadable.add(ROTATION_CODE_KEY);
+
+    const retried = await rotate(host(), USER_A);
+
+    expect(retried).toMatchObject({
+      outcome: "applied",
+      pair: authn.lastReply(),
+    });
+  });
+
+  it.each([
+    {
+      failure: "rejects",
+      arm: () => {
+        storage.rejectedSets.add(ROTATION_CODE_KEY);
+      },
+    },
+    {
+      failure: "stores nothing",
+      arm: () => {
+        storage.droppedSets.add(ROTATION_CODE_KEY);
+      },
+    },
+  ])(
+    "saves the code on a later refresh when its first save $failure, so a restart recovers a lost reply",
+    async ({ arm }) => {
+      const app = host();
+      await signIn(app, USER_A);
+      authn.faults.push("unreachable", "drop-reply");
+      arm();
+      await rotate(app, USER_A);
+      storage.rejectedSets.clear();
+      storage.droppedSets.clear();
+      await rotate(app, USER_A);
+
+      authn.advance(PAST_GRACE_MS);
+      const retried = await rotate(host(), USER_A);
+
+      expect(retried).toMatchObject({
+        outcome: "applied",
+        pair: authn.lastReply(),
+      });
+      expect(authn.sent[0]?.savedCode).toBeNull();
+      expect(authn.sent).toHaveLength(3);
+      expect(new Set(sentCodes()).size).toBe(1);
+      expect(sentCodes()[0]).toMatch(ROTATION_CODE_SHAPE);
     },
   );
 
@@ -510,7 +585,9 @@ describe("MobileTokenStore rotation code", () => {
       }
       const unanswered = latest();
       authn.faults.push("drop-reply");
-      await expect(rotate(app, unanswered)).resolves.toEqual(DEFERRED);
+      await expect(rotate(app, unanswered)).resolves.toMatchObject({
+        outcome: "refresh-network",
+      });
       authn.advance(PAST_GRACE_MS);
       const retried = await rotate(app, unanswered);
 
@@ -527,100 +604,21 @@ describe("MobileTokenStore rotation code", () => {
     },
   );
 
-  it.each([
-    {
-      broken: "one that a refresh saved and no write repairs",
-      // Leaves one refresh sent, and returns the login to refresh next.
-      arrange: async (app: MobileRunnerHost): Promise<Login> => {
-        await signIn(app, USER_A);
-        await rotate(app, USER_A);
-        storage.unreadableForGood.add(ROTATION_CODE_KEY);
-        return { ...USER_A, ...authn.lastReply() };
-      },
-    },
-    {
-      broken: "an old one that the next sign-in could not clear",
-      arrange: async (app: MobileRunnerHost): Promise<Login> => {
-        await signIn(app, USER_A);
-        authn.faults.push("unreachable");
-        await rotate(app, USER_A);
-        storage.unreadable.add(ROTATION_CODE_KEY);
-        storage.rejectedSets.add(ROTATION_CODE_KEY);
-        await signIn(app, USER_A_AGAIN);
-        storage.rejectedSets.clear();
-        return USER_A_AGAIN;
-      },
-    },
-  ])(
-    "holds back only three refreshes for a code that cannot be read: $broken",
-    async ({ arrange }) => {
-      const app = host();
-      const user = await arrange(app);
+  it("applies every refresh, sent within a second, while the code cannot be read however often it is written", async () => {
+    const app = host();
+    await signIn(app, USER_A);
+    storage.values.set(ROTATION_CODE_KEY, "");
+    storage.unreadableForGood.add(ROTATION_CODE_KEY);
+    let user = USER_A;
 
-      for (let refresh = 0; refresh < 3; refresh += 1) {
-        await expect(rotate(app, user)).resolves.toEqual(DEFERRED);
-      }
-      expect(authn.sent).toHaveLength(1);
-
+    for (let refresh = 0; refresh < 4; refresh += 1) {
+      const calledAt = Date.now();
       await expect(rotate(app, user)).resolves.toMatchObject({
         outcome: "applied",
       });
-      for (let refresh = 0; refresh < 2; refresh += 1) {
-        await expect(
-          rotate(app, { ...user, ...authn.lastReply() }),
-        ).resolves.toMatchObject({ outcome: "applied" });
-      }
-      expect(authn.sent).toHaveLength(4);
-      expect(new Set(sentCodes()).size).toBe(4);
-    },
-  );
-
-  it("counts the three held-back refreshes again once the code has been read", async () => {
-    const first = host();
-    await signIn(first, USER_A);
-    authn.faults.push("unreachable");
-    await rotate(first, USER_A);
-    const app = host();
-
-    storage.unreadable.add(ROTATION_CODE_KEY);
-    await rotate(app, USER_A);
-    await rotate(app, USER_A);
-    storage.unreadable.clear();
-    await expect(rotate(app, USER_A)).resolves.toMatchObject({
-      outcome: "applied",
-    });
-
-    storage.unreadable.add(ROTATION_CODE_KEY);
-    const next: Login = { ...USER_A, ...authn.lastReply() };
-    for (let refresh = 0; refresh < 3; refresh += 1) {
-      await expect(rotate(app, next)).resolves.toEqual(DEFERRED);
+      expect(authn.arrivedAt[refresh]).toBeLessThanOrEqual(calledAt + 1_000);
+      user = { ...USER_A, ...authn.lastReply() };
     }
-    expect(authn.sent).toHaveLength(2);
-  });
-
-  it("sends no refresh while the saved code cannot be decrypted, and then sends that same code", async () => {
-    const app = host();
-    await signIn(app, USER_A);
-    authn.faults.push("drop-reply");
-    await rotate(app, USER_A);
-    authn.advance(PAST_GRACE_MS);
-    storage.unreadable.add(ROTATION_CODE_KEY);
-    const restarted = host();
-
-    await expect(rotate(restarted, USER_A)).resolves.toMatchObject({
-      outcome: "refresh-network",
-    });
-    expect(authn.sent).toHaveLength(1);
-    expect(storedCredentials()).toMatchObject({ token: USER_A.token });
-
-    storage.unreadable.clear();
-    const retried = await rotate(restarted, USER_A);
-    expect(retried).toMatchObject({
-      outcome: "applied",
-      pair: authn.lastReply(),
-    });
-    expect(authn.sent).toHaveLength(2);
-    expect(new Set(sentCodes()).size).toBe(1);
   });
 
   it("sends a new code with the next token while the spent token's code is still saved", async () => {
@@ -680,6 +678,24 @@ describe("MobileTokenStore rotation code", () => {
     expect(storedCredentials()).toMatchObject(replayed);
     expect(authn.sent).toHaveLength(2);
     expect(new Set(sentCodes()).size).toBe(1);
+  });
+
+  it("keeps the old login's code when a new sign-in cannot be saved", async () => {
+    const app = host();
+    await signIn(app, USER_A);
+    authn.faults.push("drop-reply");
+    await rotate(app, USER_A);
+    storage.rejectedSets.add(CREDENTIALS_KEY);
+    await expect(signIn(app, USER_B)).rejects.toThrow(
+      "native store unavailable",
+    );
+    storage.rejectedSets.clear();
+
+    authn.advance(PAST_GRACE_MS);
+
+    await expect(rotate(app, USER_A)).resolves.toMatchObject({
+      outcome: "applied",
+    });
   });
 
   it("completes sign-out when the code cannot be cleared", async () => {
@@ -746,24 +762,6 @@ describe("MobileTokenStore rotation code", () => {
       });
     },
   );
-
-  it("refreshes a new login after the app is killed saving it while the old code cannot be decrypted", async () => {
-    const app = host();
-    await signIn(app, USER_A);
-    authn.faults.push("unreachable");
-    await rotate(app, USER_A);
-    storage.unreadable.add(ROTATION_CODE_KEY);
-
-    await new Promise<void>((killed) => {
-      storage.killedAfterSet.set(CREDENTIALS_KEY, killed);
-      void signIn(app, USER_A_AGAIN);
-    });
-    storage.killedAfterSet.clear();
-
-    await expect(rotate(host(), USER_A_AGAIN)).resolves.toMatchObject({
-      outcome: "applied",
-    });
-  });
 
   it.each([
     { clearing: "succeeds", clearingFails: false },
@@ -898,21 +896,5 @@ describe("MobileTokenStore rotation code in the legacy migration", () => {
     expect(authn.sent).toHaveLength(1);
     expect(sentCodes()[0]).toMatch(ROTATION_CODE_SHAPE);
     expect(savedRotationCode()).toBeNull();
-  });
-
-  it("is retryable and sends no refresh while the stored code cannot be read", async () => {
-    const tokenStore = host().tokenStore;
-    storage.values.set(ROTATION_CODE_KEY, "");
-    storage.unreadable.add(ROTATION_CODE_KEY);
-
-    await expect(tokenStore.migrateLegacyCredentials(LEGACY)).resolves.toBe(
-      "retryable",
-    );
-    expect(authn.sent).toEqual([]);
-
-    storage.unreadable.clear();
-    await expect(tokenStore.migrateLegacyCredentials(LEGACY)).resolves.toBe(
-      "committed",
-    );
   });
 });

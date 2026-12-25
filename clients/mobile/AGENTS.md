@@ -116,9 +116,9 @@ WebView 119. Raise it there and nowhere else.
   authn deploy (release checklist carries the probe).
 - A refresh saves its one-time rotation code (`src/rotation-code.ts`) before
   the request leaves, so a retry after a lost reply replays the committed pair
-  instead of signing the person out. A code that cannot be saved is sent from
-  memory; only a stored code that cannot be read holds a refresh back, and
-  only for a few tries.
+  instead of signing the person out. Failing storage never holds a refresh
+  back: the code is sent from memory, and one that cannot be read is read again
+  for about a second only.
 - Push tokens bind to the login session (`/api/v3/user/push-tokens`); sign-out
   unregisters via `.../remove` — plain sign-out is local-only and revokes
   nothing server-side.
