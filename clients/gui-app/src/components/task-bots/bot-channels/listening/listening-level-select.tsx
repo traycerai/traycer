@@ -1,0 +1,92 @@
+import { useState, type ReactNode } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
+import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
+  LEVEL_LABELS,
+  levelChoices,
+} from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { rowName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  useBotPlaceLevelSave,
+  type PlacesProvider,
+} from "@/hooks/bot-connectors/use-bot-places";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+
+function failureText(error: Error): string {
+  return error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "place_refused"
+    ? error.failure.message
+    : "Couldn’t save. Try again.";
+}
+
+/** One place's level, saved when picked, and what went wrong under its row. */
+export function ListeningLevelSelect(props: {
+  readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
+  readonly row: ConnectorPlaceRow;
+  readonly offered: readonly ListeningLevel[];
+  readonly locked: boolean;
+}): ReactNode {
+  const { row } = props;
+  const phone = useBotEditorSheet();
+  const save = useBotPlaceLevelSave(props.bot, props.provider, row);
+  // Holds the level being saved, which is drawn until its save has settled.
+  const slot = useWriteSlot<ListeningLevel>();
+  const [open, setOpen] = useState(false);
+  const saving = slot.holder !== null;
+  const level = slot.holder ?? row.level;
+  const choices = levelChoices(props.offered, row.level);
+  function pick(value: string): void {
+    const picked = choices.find((choice) => choice === value);
+    if (picked === undefined) return;
+    const release = slot.take(picked);
+    if (release === null) return;
+    void save
+      .mutateAsync(picked)
+      .catch(() => undefined)
+      .finally(release);
+  }
+  return (
+    <>
+      <Select
+        value={level}
+        open={open}
+        disabled={props.locked}
+        onOpenChange={(next) => setOpen(next && !saving)}
+        onValueChange={pick}
+      >
+        <SelectTrigger
+          size={phone ? "sm" : "xs"}
+          aria-label={`What it hears in ${rowName(row)}`}
+          // Not `disabled`, which would drop the focus of whoever just picked.
+          aria-disabled={saving}
+          className="shrink-0 pointer-coarse:min-h-11"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end">
+          {choices.map((choice) => (
+            <SelectItem key={choice} value={choice}>
+              {LEVEL_LABELS[choice]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {save.isError && !saving && save.variables !== row.level ? (
+        <p role="alert" className="basis-full text-ui-xs text-destructive">
+          {failureText(save.error)}
+        </p>
+      ) : null}
+    </>
+  );
+}

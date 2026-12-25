@@ -28,6 +28,8 @@ import {
   slackHandleFieldHints,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
+import { BotListeningPanel } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
+import { useBotListening } from "@/components/task-bots/bot-channels/listening/use-bot-listening";
 import type {
   BotChannelsForm,
   SlackChannelRow,
@@ -650,6 +652,19 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
+  const slackState = form.slackApp.query.data?.state;
+  const listening = useBotListening({
+    bot: form.bot,
+    provider: "slack",
+    connected: slackState === undefined ? null : slackState === "connected",
+    disabled: props.disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
     return {
@@ -809,13 +824,15 @@ function ChannelList(
       provider: "slack",
       connected: true,
       row: (
-        <ChannelRow provider="slack" menu={null}>
-          <SlackAppChannel
-            slackApp={form.slackApp}
-            locked={removeLocked}
-            onConnect={props.onConnect}
-            onHandle={() => form.setPanel("slack")}
-          />
+        <ChannelRow provider="slack" menu={listening.menu}>
+          <div className="flex min-w-0 flex-1 [&_:is(a,button)]:relative">
+            <SlackAppChannel
+              slackApp={form.slackApp}
+              locked={removeLocked}
+              onConnect={props.onConnect}
+              onHandle={() => form.setPanel("slack")}
+            />
+          </div>
         </ChannelRow>
       ),
     };
@@ -886,6 +903,9 @@ function ChannelList(
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
+      {listening.panel === null ? null : (
+        <BotListeningPanel {...listening.panel} />
+      )}
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}
