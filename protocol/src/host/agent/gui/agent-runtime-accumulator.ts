@@ -250,6 +250,26 @@ function withSkillChange(change: ToolCallSkillChange | undefined): {
   return change === undefined ? {} : { skillChange: change };
 }
 
+type OutsideStamps = Pick<
+  Extract<RuntimeEvent, { type: "tool_call.completed" }>,
+  "connectorPost" | "connectorLine" | "answersEvent"
+>;
+
+/** What the call did in a conversation outside Traycer: each key only when there is one. */
+function withOutsideStamps(stamps: OutsideStamps): OutsideStamps {
+  return {
+    ...(stamps.connectorPost === undefined
+      ? {}
+      : { connectorPost: stamps.connectorPost }),
+    ...(stamps.connectorLine === undefined
+      ? {}
+      : { connectorLine: stamps.connectorLine }),
+    ...(stamps.answersEvent === undefined
+      ? {}
+      : { answersEvent: stamps.answersEvent }),
+  };
+}
+
 // THE single rule for how a turn's terminal outcome maps to the status its
 // still-open action blocks adopt. Every layer that has to finalize in-flight
 // blocks (this accumulator, the host's `finishActiveTurn` belt, the GUI
@@ -1238,6 +1258,7 @@ function reduceEvent(
           ),
           ...withNextSteps(event.nextSteps ?? existing.nextSteps),
           ...withSkillChange(event.skillChange ?? existing.skillChange),
+          ...withOutsideStamps(event),
           ...(event.externalReply === undefined
             ? {}
             : {
@@ -1298,6 +1319,7 @@ function reduceEvent(
           ...withPersonReaction(event.personReaction),
           ...withNextSteps(event.nextSteps),
           ...withSkillChange(event.skillChange),
+          ...withOutsideStamps(event),
           ...(event.externalReply === undefined
             ? {}
             : { externalReply: event.externalReply }),

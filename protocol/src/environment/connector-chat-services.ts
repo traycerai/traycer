@@ -1,0 +1,122 @@
+import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { connectorBotKeySchema } from "./connector-bot-settings";
+import { connectorProviderIdSchema } from "./connector-bindings";
+
+/**
+ * What a bot's chat services say beyond the channel list, whose released
+ * readers take no new key: `GET /api/connector-bindings/chat-services` with
+ * the bot's key. A server without the route answers 404: the rows draw from
+ * the list alone.
+ */
+
+const label = lazySchema(() => z.string().min(1).max(255));
+const httpsUrl = lazySchema(() => z.url({ protocol: /^https$/ }).max(2_048));
+const count = lazySchema(() => z.number().int().nonnegative());
+
+const chatServiceWaitingSchema = lazySchema(() =>
+  z.strictObject({
+    /** Admins decide about Traycer in the workspace, or about this bot's own app. */
+    for: z.enum(["workspace", "bot"]),
+    /** A person said, or the service told us, that it was turned down. */
+    turnedDown: z.boolean(),
+    /** "Finish in Slack". Null when the wait ends by itself. */
+    finishUrl: httpsUrl.nullable(),
+  }),
+);
+
+/**
+ * One chat service, whether the bot is in it or not. Every fact is this
+ * bot's, except those of the connection to the service: `account`,
+ * `reconnect`, `whoCanConnect` and `organisationWide`.
+ */
+export const chatServiceSchema = lazySchema(() =>
+  z.strictObject({
+    provider: connectorProviderIdSchema,
+    /** The workspace's or organization's name. Null when none is connected. */
+    account: label.nullable(),
+    /** Who connected it left the team: "Connect Slack again". */
+    reconnect: z.boolean(),
+    /**
+     * Someone who can connect it, when the asking person can't: "Dana Reed can
+     * connect Slack". Null when they can, or nobody is known.
+     */
+    whoCanConnect: label.nullable(),
+    /** The install covers a whole organisation, which isn't supported. */
+    organisationWide: z.boolean(),
+    waiting: chatServiceWaitingSchema.nullable(),
+    /**
+     * The bot needs new permissions: the service refused them (`refused`), they
+     * have to be asked for (`needs_request`), or that is done (`requested`).
+     */
+    permissions: z.enum(["refused", "needs_request", "requested"]).nullable(),
+    /** The service holds back this workspace's messages since then. */
+    pausedSince: z.string().datetime({ offset: true }).nullable(),
+    /** Someone removed the bot in the service. */
+    removed: z.boolean(),
+    /** What Copy request copies in the row's present state, word for word. */
+    requestText: z.string().min(1).max(4_000).nullable(),
+    /** The places the bot is in and the threads it follows. */
+    channels: count,
+    threads: count,
+    /** The names of the places where it hears everything, as shown ("#eng"). */
+    everything: z.array(label).max(1_000),
+  }),
+);
+export type ChatService = z.infer<typeof chatServiceSchema>;
+
+export const chatServicesResponseSchema = lazySchema(() =>
+  z.strictObject({ services: z.array(chatServiceSchema).max(32) }),
+);
+
+const chatServiceReaderSchema = lazySchema(() =>
+  chatServiceSchema.strip().extend({
+    waiting: chatServiceWaitingSchema.strip().nullable(),
+  }),
+);
+/**
+ * Strips additive fields, and leaves out a service this app cannot read: its
+ * row draws from the channel list.
+ */
+export const chatServicesResponseReaderSchema = lazySchema(() =>
+  z.object({
+    services: z.array(z.unknown()).transform((services) =>
+      services.flatMap((service) => {
+        const parsed = chatServiceReaderSchema.safeParse(service);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    ),
+  }),
+);
+
+/**
+ * `PUT` on the same route: the row's own buttons that no other route has.
+ *
+ * - `turned_down`: "It was turned down" on a row that waits for admins.
+ * - `permissions`: "Allow new permissions", "Request new permissions". The
+ *   answer's `openUrl` is the service's page for the person who pressed, or
+ *   null when the server asked by itself.
+ * - `dismiss`: ✕ on the row of a bot that was removed in the service.
+ */
+export const chatServiceWriteSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    provider: connectorProviderIdSchema,
+    action: z.enum(["turned_down", "permissions", "dismiss"]),
+  }),
+);
+export type ChatServiceWrite = z.infer<typeof chatServiceWriteSchema>;
+
+/** The service as it is after the press. */
+export const chatServiceAnswerSchema = lazySchema(() =>
+  z.strictObject({
+    service: chatServiceSchema,
+    openUrl: httpsUrl.nullable(),
+  }),
+);
+export const chatServiceAnswerReaderSchema = lazySchema(() =>
+  z.object({
+    service: chatServiceReaderSchema,
+    openUrl: httpsUrl.nullable(),
+  }),
+);
+export type ChatServiceAnswer = z.infer<typeof chatServiceAnswerReaderSchema>;

@@ -135,10 +135,14 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       }
       if (
         selection.selectionVersion !== undefined ||
-        selection.githubLinkId !== undefined ||
-        part === "person"
+        selection.githubLinkId !== undefined
       )
         return false;
+      if (part === "person") {
+        return (
+          catalogueId === "slack" && serverId === null && offer.events !== null
+        );
+      }
       const combined =
         catalogueId === "slack" &&
         offer.tools !== null &&
