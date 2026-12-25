@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
-import { courierConnectorLineOf } from "@/components/courier/courier-connector-lines";
+import {
+  connectorLineText,
+  courierConnectorLineOf,
+} from "@/components/courier/courier-connector-lines";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type {
@@ -98,7 +101,10 @@ function project(
 }
 
 function lineWords(segments: ReadonlyArray<MessageSegment>) {
-  return segments.map((segment) => courierConnectorLineOf(segment)?.line);
+  return segments.map((segment) => {
+    const line = courierConnectorLineOf(segment);
+    return line === null ? null : connectorLineText(line, null);
+  });
 }
 
 describe("Focused connector line projection", () => {
@@ -116,23 +122,6 @@ describe("Focused connector line projection", () => {
   });
 
   it.each<{ name: string; line: ConnectorLine | undefined }>([
-    {
-      name: "a watching line",
-      line: {
-        kind: "watching",
-        provider: "sentry",
-        bindingId: "binding-1",
-        line: "Watching checkout-web",
-      },
-    },
-    {
-      name: "a receiver line",
-      line: {
-        kind: "receiver",
-        provider: "sentry",
-        receiver: { chatId: "chat-triage", name: "Triage" },
-      },
-    },
     {
       name: "a place line",
       line: {

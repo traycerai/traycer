@@ -1,0 +1,184 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+const SHOTS_DIR = process.env.TRIGGER_LINES_SHOTS_DIR;
+const WIDTHS = [390, 1152] as const;
+const WATCHED = "All projects · Issue created · All levels";
+
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+async function open(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("trigger-lines")}?${query}`);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+}
+
+async function resize(page: Page, width: number): Promise<void> {
+  await page.setViewportSize({ width, height: 844 });
+  await nextFrames(page, 2);
+}
+
+async function saveShot(page: Page, name: string): Promise<void> {
+  if (SHOTS_DIR === undefined) return;
+  mkdirSync(SHOTS_DIR, { recursive: true });
+  await page.screenshot({ path: join(SHOTS_DIR, name), fullPage: true });
+}
+
+async function boxOf(target: Locator): Promise<Box> {
+  await expect(target).toBeVisible();
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("Missing box");
+  return box;
+}
+
+/** Each of `targets` starts below the one before it. */
+async function expectStacked(targets: ReadonlyArray<Locator>): Promise<void> {
+  const boxes = await Promise.all(targets.map(boxOf));
+  for (const [index, box] of boxes.slice(1).entries()) {
+    const above = boxes[index];
+    expect(box.y).toBeGreaterThanOrEqual(above.y + above.height);
+  }
+}
+
+/** `target` stands within the sides of the transcript column holding it. */
+async function expectInColumn(target: Locator): Promise<void> {
+  const sides = await target.evaluate((element) => {
+    const column = element.closest(".chat-transcript-column");
+    if (column === null) throw new Error("Missing transcript column");
+    const bounds = element.getBoundingClientRect();
+    const around = column.getBoundingClientRect();
+    return {
+      pastLeft: around.left - bounds.left,
+      pastRight: bounds.right - around.right,
+      overflow: column.scrollWidth - column.clientWidth,
+    };
+  });
+  expect(sides.pastLeft).toBeLessThanOrEqual(0.5);
+  expect(sides.pastRight).toBeLessThanOrEqual(0.5);
+  expect(sides.overflow).toBeLessThanOrEqual(0);
+}
+
+/** The card's three buttons, left to right on one row, inside it. */
+async function expectOneRow(card: Locator): Promise<ReadonlyArray<Box>> {
+  const outer = await boxOf(card);
+  const boxes = await Promise.all(
+    ["Not now", "Always allow", "Allow"].map((name) =>
+      boxOf(card.getByRole("button", { name, exact: true })),
+    ),
+  );
+  for (const [index, box] of boxes.entries()) {
+    expect(box.x).toBeGreaterThanOrEqual(outer.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(outer.y + outer.height);
+    if (index === 0) continue;
+    const before = boxes[index - 1];
+    expect(box.x).toBeGreaterThanOrEqual(before.x + before.width);
+    expect(
+      Math.abs(box.y + box.height / 2 - (before.y + before.height / 2)),
+    ).toBeLessThanOrEqual(1);
+  }
+  return boxes;
+}
+
+test("the line of what a bot watches stands last under its message", async ({
+  page,
+}) => {
+  await resize(page, WIDTHS[0]);
+  await open(page, "scene=watching");
+  const message = page.getByText(/^I’m watching/);
+  const next = page.getByRole("button", {
+    name: "Look at the worst one",
+    exact: true,
+  });
+  const line = page.getByRole("button", { name: WATCHED });
+
+  for (const width of WIDTHS) {
+    await resize(page, width);
+    await expectStacked([message, next, line]);
+    for (const target of [message, next, line]) await expectInColumn(target);
+    await saveShot(page, `watching-${String(width)}.png`);
+  }
+});
+
+for (const [scene, words] of [
+  ["handed-over", "Sentry › Sentry triage"],
+  ["handed-back", "Sentry › Incident triage"],
+] as const) {
+  test(`${scene}: who gets the events stands under the message`, async ({
+    page,
+  }) => {
+    await resize(page, WIDTHS[0]);
+    await open(page, `scene=${scene}`);
+    const message = page.locator("[data-courier-bubble-box] p");
+    const line = page.getByRole("button", { name: words });
+
+    for (const width of WIDTHS) {
+      await resize(page, width);
+      await expectStacked([message, line]);
+      await expectInColumn(line);
+      await saveShot(page, `${scene}-${String(width)}.png`);
+    }
+  });
+}
+
+test("in the Detailed view the line stands under its call", async ({
+  page,
+}) => {
+  await resize(page, WIDTHS[0]);
+  await open(page, "scene=watching&detailed=1");
+  const call = page.getByText("Set a trigger");
+  const line = page.getByRole("button", { name: WATCHED });
+  const message = page.getByText(/^I’m watching/);
+
+  for (const width of WIDTHS) {
+    await resize(page, width);
+    await expectStacked([call, line, message]);
+    await saveShot(page, `watching-detailed-${String(width)}.png`);
+  }
+});
+
+for (const [view, role, detailed] of [
+  ["bot", "region", "0"],
+  ["Detailed", "group", "1"],
+] as const) {
+  test(`${view} view: the three answers share a row, and Always allow adds the trigger`, async ({
+    page,
+  }) => {
+    await resize(page, 1152);
+    await open(page, `scene=ask&detailed=${detailed}`);
+    const card = page.getByRole(role, { name: "Proposed trigger" });
+    await expectOneRow(card);
+    await saveShot(page, `ask-${detailed}-1152.png`);
+
+    await resize(page, 390);
+    const boxes = await expectOneRow(card);
+    if (detailed === "0") {
+      for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    await saveShot(page, `ask-${detailed}-390.png`);
+
+    await card.getByRole("button", { name: "Always allow" }).click();
+    await expect(page.getByText("Trigger added")).toBeVisible();
+  });
+}
+
+test("the answers keep their row where Not now fails", async ({ page }) => {
+  await resize(page, 390);
+  await open(page, "scene=ask");
+  const card = page.getByRole("region", { name: "Proposed trigger" });
+
+  await card.getByRole("button", { name: "Not now" }).click();
+
+  await expect(card.getByText("Couldn’t dismiss")).toBeVisible();
+  await nextFrames(page, 2);
+  await expectOneRow(card);
+  await saveShot(page, "ask-dismiss-failed-390.png");
+});

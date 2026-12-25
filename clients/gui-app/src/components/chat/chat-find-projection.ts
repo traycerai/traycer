@@ -618,7 +618,9 @@ function courierLineUnits(
   }
   const connectorLine = courierConnectorLineOf(item);
   if (connectorLine !== null) {
-    return compactUnits([connectorLineSearchUnit(item.id, connectorLine, [])]);
+    return compactUnits([
+      connectorLineSearchUnit(item.id, connectorLine, reading, []),
+    ]);
   }
   const skillChanges = courierSkillChangesOf(item);
   return skillChanges === null
@@ -1233,6 +1235,7 @@ function segmentSearchUnits(
       connectorLineSearchUnit(
         segment.id,
         drawnConnectorLine(segment.connectorLine),
+        reading,
         parentChain,
       ),
     ]);
@@ -1252,13 +1255,14 @@ function segmentSearchUnits(
 function connectorLineSearchUnit(
   segmentId: string,
   line: DrawnConnectorLine | null,
+  reading: ChatFindUnitReading,
   owningChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ChatFindUnit | null {
   return line === null
     ? null
     : chatFindUnit({
         unitId: chatFindConnectorLineUnitId(segmentId),
-        text: connectorLineText(line),
+        text: connectorLineText(line, reading.courierNames.botName),
         owningChain,
       });
 }

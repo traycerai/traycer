@@ -116,9 +116,11 @@ export interface CourierTranscriptInput {
  *   `courierSkillChangesOf`); across turns, and what draws nothing, as the
  *   documents line;
  * - a call the host stamped with a line about one of the bot's services (a
- *   change it made without asking), as that line (a copy of its segment marked
- *   with it: `courierConnectorLineOf`), one each; a change that asked first
- *   draws its line in the question's card;
+ *   change it made without asking, what it listens to, who gets its events),
+ *   as that line (a copy of its segment marked with it:
+ *   `courierConnectorLineOf`), one each; a change that asked first draws its
+ *   line in the question's card, and the last two stand under the message that
+ *   tells of them ({@link triggerLinesUnderMessages});
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -851,11 +853,13 @@ function projectRow(
         );
   }
   if (row.role === "system") return isUnsettledSetupLine(row) ? row : null;
-  const segments = joinedExchangeLines(
-    skillLines(
-      documentLines(
-        row.segments.flatMap((segment) =>
-          projectSegment(segment, row, decision.exchangePeers),
+  const segments = triggerLinesUnderMessages(
+    joinedExchangeLines(
+      skillLines(
+        documentLines(
+          row.segments.flatMap((segment) =>
+            projectSegment(segment, row, decision.exchangePeers),
+          ),
         ),
       ),
     ),
@@ -1031,6 +1035,39 @@ function projectSegment(
     default:
       return [];
   }
+}
+
+/**
+ * A line about what the bot listens to stands under the message that tells of
+ * it, the next one the turn sends the person: the bot sets a trigger first and
+ * writes after it. With no such message it stays where its call is.
+ */
+function triggerLinesUnderMessages(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<MessageSegment> {
+  const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
+  if (!segments.slice(0, Math.max(lastMessage, 0)).some(isTriggerLine)) {
+    return segments;
+  }
+  const placed: MessageSegment[] = [];
+  let waiting: MessageSegment[] = [];
+  segments.forEach((segment, index) => {
+    if (index < lastMessage && isTriggerLine(segment)) {
+      waiting.push(segment);
+      return;
+    }
+    placed.push(segment);
+    if (segment.kind === "text") {
+      placed.push(...waiting);
+      waiting = [];
+    }
+  });
+  return placed;
+}
+
+function isTriggerLine(segment: MessageSegment): boolean {
+  const kind = courierConnectorLineOf(segment)?.kind;
+  return kind === "watching" || kind === "receiver";
 }
 
 /**
@@ -1374,8 +1411,7 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 /**
  * A subagent's artifact calls, proposals, dashboard previews, sandbox cards,
  * skill cards, lines about a service and clean sends to the person, at any
- * depth, in block order, each send as
- * the text the person reads.
+ * depth, in block order, each send as the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */

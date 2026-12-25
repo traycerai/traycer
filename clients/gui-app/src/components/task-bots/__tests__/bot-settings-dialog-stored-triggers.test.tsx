@@ -1,4 +1,3 @@
-import { nothingCanBeSent } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
   deferred,
   triggerInput,
@@ -16,6 +15,7 @@ import {
   SENTRY_DESCRIPTOR,
   G1_ROW,
   G2_ROW,
+  formSaveButton,
 } from "./bot-settings-dialog-trigger-support";
 import {
   act,
@@ -26,7 +26,10 @@ import {
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  nothingCanBeSent,
+  openService,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   buttonOf,
@@ -34,25 +37,22 @@ import {
   DISABLED_SLACK,
   ENABLED_SLACK,
   binding,
-  nth,
   opsOf,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 
 setupDialogChannelsHooks();
 
-async function fillNewGithubTrigger(
-  user: UserEvent,
-  card: HTMLElement,
-): Promise<void> {
-  await openService("GitHub (acme-org)");
-  const g1 = within(card);
-  const scope = await g1.findByRole("combobox", { name: "Scope" });
+async function fillNewGithubTrigger(user: UserEvent): Promise<HTMLElement> {
+  const form = await openService("GitHub (acme-org)");
+  const g1 = within(form);
+  const scope = await g1.findByTestId("bot-trigger-scope-github");
   await waitFor(() => expect(scope.textContent).toBe("Repo One"));
   await user.click(g1.getByTestId("bot-trigger-kind-new-github-push"));
   fireEvent.change(g1.getByTestId("bot-trigger-param-new-github-push-branch"), {
     target: { value: "g1-followup" },
   });
+  return form;
 }
 
 async function refreshBindings(): Promise<void> {
@@ -63,13 +63,6 @@ async function refreshBindings(): Promise<void> {
   });
 }
 
-async function openStoredTriggerRows(dialog: HTMLElement, user: UserEvent) {
-  const triggers = within(dialog).getByRole("region", { name: "Triggers" });
-  const edits = within(triggers).queryAllByRole("button", { name: "Edit" });
-  for (const edit of edits) await user.click(edit);
-  return triggers;
-}
-
 async function editGithubInstall(
   dialog: HTMLElement,
   user: UserEvent,
@@ -78,9 +71,25 @@ async function editGithubInstall(
   const group = await within(dialog).findByRole("group", {
     name: `GitHub (${account})`,
   });
-  const edit = await within(group).findByRole("button", { name: "Edit" });
+  const edit = await within(group).findByRole("button", { name: /^Edit / });
   await waitFor(() => expect(buttonOf(edit).disabled).toBe(false));
   await user.click(edit);
+}
+
+async function pauseGithubInstall(
+  dialog: HTMLElement,
+  user: UserEvent,
+  account: "acme-org" | "octo-org",
+): Promise<void> {
+  const group = await within(dialog).findByRole("group", {
+    name: `GitHub (${account})`,
+  });
+  const installKey = account === "acme-org" ? "G1" : "G2";
+  await user.click(
+    await within(group).findByRole("switch", {
+      name: `Pause repo:${installKey}`,
+    }),
+  );
 }
 
 async function openTab(dialog: HTMLElement, user: UserEvent, name: string) {
@@ -111,17 +120,14 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
-    await openStoredTriggerRows(dialog, user);
+    await user.click(
+      await within(dialog).findByRole("button", { name: /^Edit / }),
+    );
     const event = await within(dialog).findByTestId(
       "bot-trigger-kind-sentry-binding-issue.resolved",
     );
     await user.click(event);
-    expect(
-      within(dialog).getByText(
-        "Select at least one event or remove this trigger.",
-      ),
-    ).not.toBeNull();
-    expect(nothingCanBeSent()).toBe(true);
+    expect(formSaveButton().disabled).toBe(true);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     await user.click(
       within(dialog).getByTestId("bot-trigger-remove-sentry-binding"),
@@ -148,7 +154,6 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
-    await openStoredTriggerRows(dialog, user);
     await user.click(
       await within(dialog).findByTestId("bot-trigger-remove-g1"),
     );
@@ -164,6 +169,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     });
     expect(nothingCanBeSent()).toBe(true);
 
+    await editGithubInstall(dialog, user, "octo-org");
     fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
       target: { value: "g2-release" },
     });
@@ -173,9 +179,9 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       "g2-release",
     );
     await waitFor(() => {
-      expect(saveTriggersButton().disabled).toBe(false);
+      expect(formSaveButton().disabled).toBe(false);
     });
-    await user.click(saveTriggersButton());
+    await user.click(formSaveButton());
     await writesSettled();
     expect(opsOf(server, "bindings.remove")).toEqual([]);
     expect(opsOf(server, "bindings.update")).toMatchObject([
@@ -201,7 +207,6 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
-    await openStoredTriggerRows(dialog, user);
     await user.click(
       await within(dialog).findByTestId("bot-trigger-remove-g1"),
     );
@@ -250,11 +255,16 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       triggers: [{ kind: "push", parameters: { branch: "g1-release" } }],
     },
   };
-  const g2Update = {
-    binding: {
-      id: "g2",
-      installKey: "G2",
-      triggers: [{ kind: "push", parameters: { branch: "g2-release" } }],
+  const g1Pause = {
+    write: {
+      bindingId: "g1",
+      paused: true,
+    },
+  };
+  const g2Pause = {
+    write: {
+      bindingId: "g2",
+      paused: true,
     },
   };
   const g1Create = {
@@ -288,26 +298,21 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       const user = userEvent.setup();
       openDialogAtTab(server, OWNER_ID, false, "triggers");
       const dialog = await screen.findByRole("dialog");
-      await openStoredTriggerRows(dialog, user);
-      const g1 = nth(
-        await within(dialog).findAllByTestId("bot-trigger-service-github"),
-        0,
-      );
-      fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
-        target: { value: "g2-release" },
-      });
-      fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
-        target: { value: "g1-release" },
-      });
+      await pauseGithubInstall(dialog, user, "octo-org");
       if (removing) {
+        await pauseGithubInstall(dialog, user, "acme-org");
         await user.click(screen.getByTestId("bot-trigger-remove-old-g1"));
         await user.click(screen.getByTestId("bot-trigger-remove-old-g2"));
         server.state.removeGate = held.promise;
+        await fillNewGithubTrigger(user);
       } else {
+        await editGithubInstall(dialog, user, "acme-org");
+        fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
+          target: { value: "g1-release" },
+        });
         server.state.bindingUpdateGate = held.promise;
       }
-      await fillNewGithubTrigger(user, g1);
-      await user.click(saveTriggersButton());
+      await user.click(formSaveButton());
       const firstOp = removing ? "bindings.remove" : "bindings.update";
       await waitFor(() => expect(opsOf(server, firstOp)).toHaveLength(1));
 
@@ -315,7 +320,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       await refreshBindings();
       await waitFor(() =>
         expect(
-          screen.queryByTestId("bot-trigger-param-g2-push-branch"),
+          within(dialog).queryByRole("group", { name: "GitHub (octo-org)" }),
         ).toBeNull(),
       );
       held.resolve();
@@ -329,30 +334,42 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       expect(opsOf(server, "bindings.remove")).toMatchObject(
         removing ? [g1Removal] : [],
       );
-      expect(opsOf(server, "bindings.update")).toMatchObject([g1Update]);
-      expect(opsOf(server, "bindings.create")).toMatchObject([g1Create]);
+      expect(opsOf(server, "bindings.update")).toMatchObject(
+        removing ? [] : [g1Update],
+      );
+      expect(opsOf(server, "bindings.state")).toMatchObject(
+        removing ? [g1Pause] : [],
+      );
+      expect(opsOf(server, "bindings.create")).toMatchObject(
+        removing ? [g1Create] : [],
+      );
 
       server.state.listedInstall = null;
       await refreshBindings();
-      await editGithubInstall(dialog, user, "octo-org");
-      expect(triggerInput("bot-trigger-param-g2-push-branch").value).toBe(
-        "g2-release",
-      );
+      const g2Group = await within(dialog).findByRole("group", {
+        name: "GitHub (octo-org)",
+      });
+      expect(
+        await within(g2Group).findByRole("switch", { name: /^Resume / }),
+      ).toBeTruthy();
+      await waitFor(() => expect(saveTriggersButton().disabled).toBe(false));
       await user.click(saveTriggersButton());
       await writesSettled();
       expect(opsOf(server, "bindings.remove")).toMatchObject(
         removing ? [g1Removal, { query: { bindingId: "old-g2" } }] : [],
       );
-      expect(opsOf(server, "bindings.update")).toMatchObject([
-        g1Update,
-        g2Update,
-      ]);
-      expect(opsOf(server, "bindings.create")).toHaveLength(1);
+      expect(opsOf(server, "bindings.update")).toMatchObject(
+        removing ? [] : [g1Update],
+      );
+      expect(opsOf(server, "bindings.state")).toMatchObject(
+        removing ? [g1Pause, g2Pause] : [g2Pause],
+      );
+      expect(opsOf(server, "bindings.create")).toHaveLength(removing ? 1 : 0);
     },
   );
 
   it.each(["update", "removal"] as const)(
-    "keeps the G2 update and new G1 trigger pending when the list fails during a G1 %s",
+    "keeps the G2 pause and new G1 trigger pending when the list fails during a G1 %s",
     async (first) => {
       const held = deferred();
       const updating = first === "update";
@@ -365,25 +382,22 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       const user = userEvent.setup();
       openDialogAtTab(server, OWNER_ID, false, "triggers");
       const dialog = await screen.findByRole("dialog");
-      await openStoredTriggerRows(dialog, user);
-      const g1 = nth(
-        await within(dialog).findAllByTestId("bot-trigger-service-github"),
-        0,
-      );
-      fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
-        target: { value: "g2-release" },
-      });
+      await pauseGithubInstall(dialog, user, "octo-org");
       if (updating) {
+        await editGithubInstall(dialog, user, "acme-org");
         fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
           target: { value: "g1-release" },
         });
         server.state.bindingUpdateGate = held.promise;
       } else {
+        const g1 = await within(dialog).findByRole("group", {
+          name: "GitHub (acme-org)",
+        });
         await user.click(within(g1).getByTestId("bot-trigger-remove-g1"));
         server.state.removeGate = held.promise;
+        await fillNewGithubTrigger(user);
       }
-      await fillNewGithubTrigger(user, g1);
-      await user.click(saveTriggersButton());
+      await user.click(formSaveButton());
       const firstOp = updating ? "bindings.update" : "bindings.remove";
       await waitFor(() => expect(opsOf(server, firstOp)).toHaveLength(1));
 
@@ -404,6 +418,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       const g1Removals = updating ? [] : [{ query: { bindingId: "g1" } }];
       expect(opsOf(server, "bindings.update")).toMatchObject(g1Updates);
       expect(opsOf(server, "bindings.remove")).toMatchObject(g1Removals);
+      expect(opsOf(server, "bindings.state")).toEqual([]);
       expect(opsOf(server, "bindings.create")).toEqual([]);
       expect(nothingCanBeSent()).toBe(true);
 
@@ -420,21 +435,34 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       }
       server.state.bindingsFailure = null;
       await user.click(within(triggers).getByRole("button", { name: "Retry" }));
-      await openStoredTriggerRows(dialog, user);
-      await screen.findByDisplayValue("g2-release");
-      await within(dialog).findByDisplayValue("g1-followup");
-      if (updating) await within(dialog).findByDisplayValue("g1-newer");
-      await waitFor(() => expect(saveTriggersButton().disabled).toBe(false));
-      expect(opsOf(server, "bindings.update")).toMatchObject(g1Updates);
-      expect(opsOf(server, "bindings.create")).toEqual([]);
-      await user.click(saveTriggersButton());
+      if (updating) {
+        const g2Group = await within(dialog).findByRole("group", {
+          name: "GitHub (octo-org)",
+        });
+        expect(
+          await within(g2Group).findByRole("switch", { name: /^Resume / }),
+        ).toBeTruthy();
+        await editGithubInstall(dialog, user, "acme-org");
+        await within(dialog).findByDisplayValue("g1-newer");
+        await user.click(
+          within(dialog).getByRole("button", { name: "Cancel" }),
+        );
+        await waitFor(() => expect(saveTriggersButton().disabled).toBe(false));
+        expect(opsOf(server, "bindings.update")).toMatchObject(g1Updates);
+        await user.click(saveTriggersButton());
+      } else {
+        await within(dialog).findByDisplayValue("g1-followup");
+        await waitFor(() => expect(formSaveButton().disabled).toBe(false));
+        expect(opsOf(server, "bindings.create")).toEqual([]);
+        await user.click(formSaveButton());
+      }
       await writesSettled();
       expect(opsOf(server, "bindings.remove")).toMatchObject(g1Removals);
-      expect(opsOf(server, "bindings.update")).toMatchObject([
-        ...g1Updates,
-        g2Update,
-      ]);
-      expect(opsOf(server, "bindings.create")).toMatchObject([g1Create]);
+      expect(opsOf(server, "bindings.update")).toMatchObject(g1Updates);
+      expect(opsOf(server, "bindings.state")).toMatchObject([g2Pause]);
+      expect(opsOf(server, "bindings.create")).toMatchObject(
+        updating ? [] : [g1Create],
+      );
     },
   );
 
@@ -475,15 +503,13 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       const triggers = await within(triggerDialog).findByRole("region", {
         name: "Triggers",
       });
-      await openStoredTriggerRows(triggerDialog, user);
+      await pauseGithubInstall(triggerDialog, user, "octo-org");
+      await editGithubInstall(triggerDialog, user, "acme-org");
       fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
         target: { value: "g1-release" },
       });
-      fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
-        target: { value: "g2-release" },
-      });
       server.state.bindingUpdateGate = g1UpdateGate.promise;
-      await user.click(saveTriggersButton());
+      await user.click(formSaveButton());
       await waitFor(() =>
         expect(opsOf(server, "bindings.update")).toMatchObject([g1Update]),
       );
@@ -511,6 +537,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         expect(dialogState.queryClient.isFetching({ queryKey })).toBe(0);
       });
       expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
+      expect(opsOf(server, "bindings.state")).toEqual([]);
 
       await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
@@ -521,17 +548,19 @@ describe("bot settings dialog stored trigger edits and removals", () => {
           within(triggers).getByRole("button", { name: "Retry" }),
         );
       }
-      await openStoredTriggerRows(triggerDialog, user);
-      await within(triggerDialog).findByDisplayValue("g2-release");
+      const g2Group = await within(triggerDialog).findByRole("group", {
+        name: "GitHub (octo-org)",
+      });
+      expect(
+        await within(g2Group).findByRole("switch", { name: /^Resume / }),
+      ).toBeTruthy();
       await waitFor(() => expect(saveTriggersButton().disabled).toBe(false));
       expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
       await user.click(saveTriggersButton());
       await writesSettled();
       expect(opsOf(server, "bindings.remove")).toMatchObject([removal]);
-      expect(opsOf(server, "bindings.update")).toMatchObject([
-        ...firstUpdates,
-        g2Update,
-      ]);
+      expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
+      expect(opsOf(server, "bindings.state")).toMatchObject([g2Pause]);
     },
   );
 });

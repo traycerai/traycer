@@ -1,4 +1,10 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { subscribeConnectorReveal } from "@/stores/settings/connectors-page-store";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
@@ -11,11 +17,17 @@ import {
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
+import {
+  connectorApprovalEnded,
+  connectorApprovalWait,
+} from "./connector-approval";
+import { ConnectorApprovalRow } from "./connector-approval-row";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import {
   connectorConfigured,
   connectorSwitchedOff,
   matchesSearch,
+  repairedBots,
   type ConnectorListing,
 } from "./connector-list-model";
 import {
@@ -97,6 +109,7 @@ export function EnvironmentConnectorList(props: {
   const { page, search } = props;
   const { environmentId } = page;
   const [category, setCategory] = useState<ConnectorCategory>(null);
+  useEffect(() => subscribeConnectorReveal(() => setCategory(null)), []);
   /** The connectors this visit has connected or tried to, the latest first. */
   const [touched, setTouched] = useState<readonly string[]>([]);
   const returns = useSyncExternalStore(subscribeReturns, () =>
@@ -263,7 +276,10 @@ function listingEntry(
   now: { readonly attempt: ReturnView | null; readonly adding: boolean },
 ): Entry {
   const { key, name, catalogueId, standing } = listing;
-  const connected = standing === "connected";
+  // One whose approval ended still asks for something: what its Reconnect
+  // came to has to show.
+  const connected =
+    standing === "connected" && !connectorApprovalEnded(listing.service);
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
   // A failed attempt took nothing from a connector that is still connected.
@@ -290,7 +306,12 @@ function listingEntry(
       },
     };
   if (shown !== null) {
-    const identity = { view: shown, title: name, catalogueId };
+    const identity = {
+      view: shown,
+      title: name,
+      catalogueId,
+      bots: repairedBots(listing.service, page.usage),
+    };
     return {
       ...entry,
       row: {
@@ -307,10 +328,27 @@ function listingEntry(
     };
   }
   if (standing === "absent") return { ...entry, row: null };
+  const wait = connectorApprovalWait(listing.service);
+  if (standing === "approval" && wait !== null) {
+    const approved = wait.phase === "approved";
+    return {
+      ...entry,
+      row: {
+        rank: NEEDS_THE_PERSON,
+        // The admin's yes lights the row up, as a finished connection does.
+        connecting: !approved,
+        connected: approved,
+        attempted: false,
+        content: (
+          <ConnectorApprovalRow listing={listing} page={page} wait={wait} />
+        ),
+      },
+    };
+  }
   return {
     ...entry,
     row: {
-      rank: standingRank(standing),
+      rank: standingRank(listing),
       connecting: false,
       connected,
       attempted: false,
@@ -319,8 +357,13 @@ function listingEntry(
   };
 }
 
-function standingRank(standing: ConnectorListing["standing"]): number {
-  if (standing === "unfinished") return NEEDS_THE_PERSON;
+function standingRank({ standing, service }: ConnectorListing): number {
+  if (
+    standing === "unfinished" ||
+    standing === "lost" ||
+    connectorApprovalEnded(service)
+  )
+    return NEEDS_THE_PERSON;
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;
 }
 

@@ -174,6 +174,24 @@ export function canPauseBinding(
   );
 }
 
+/**
+ * The events of a trigger that also answers mentions which stay when the rest
+ * is removed; null for a trigger that is removed whole.
+ */
+export function keptMentions(
+  descriptor: ConnectorBindingSchema,
+  binding: Pick<ConnectorBindingRead, "triggers">,
+): readonly TriggerDraft[] | null {
+  const mentions = binding.triggers.filter((trigger) =>
+    descriptor.triggers.some(
+      (def) => def.kind === trigger.kind && def.addressesBot,
+    ),
+  );
+  return mentions.length > 0 && mentions.length < binding.triggers.length
+    ? mentions
+    : null;
+}
+
 export function draftFromBinding(
   binding: ConnectorBindingDetails,
 ): ExistingBindingDraft {
@@ -188,6 +206,18 @@ export function draftFromBinding(
     })),
     removed: false,
   };
+}
+
+/** A trigger as removing it leaves it: gone, or answering mentions alone. */
+export function removedDraft(
+  binding: ConnectorBindingDetails,
+  descriptor: ConnectorBindingSchema,
+): ExistingBindingDraft {
+  const mentions = keptMentions(descriptor, binding);
+  const stored = draftFromBinding(binding);
+  return mentions === null
+    ? { ...stored, removed: true }
+    : { ...stored, triggers: mentions };
 }
 
 export function sameTriggers(
@@ -319,7 +349,9 @@ export function shownLabel(label: string, fallback: string): string {
 /** What to call a place whose name can't be read. */
 export function unnamedPlace(provider: string, scopeKey: string): string {
   const project =
-    provider === "gitlab" ? /^project:([0-9]+)$/u.exec(scopeKey) : null;
+    provider === "gitlab" || provider === "sentry"
+      ? /^project:([0-9]+)$/u.exec(scopeKey)
+      : null;
   return project === null ? scopeKey : unnamedGitlabProject(project[1]);
 }
 

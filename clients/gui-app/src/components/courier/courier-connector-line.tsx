@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { chatFindConnectorLineUnitId } from "@/components/chat/chat-find";
 import { CourierChangeLine } from "@/components/courier/courier-change-line";
+import { CourierTriggerLine } from "@/components/courier/courier-trigger-line";
 import type { DrawnConnectorLine } from "@/components/courier/courier-connector-lines";
 
 /**
@@ -11,10 +12,13 @@ export function CourierConnectorLine(props: {
   readonly segmentId: string;
   readonly line: DrawnConnectorLine;
 }): ReactNode {
-  return (
-    <CourierChangeLine
-      change={props.line}
-      findUnitId={chatFindConnectorLineUnitId(props.segmentId)}
-    />
-  );
+  const { line } = props;
+  const findUnitId = chatFindConnectorLineUnitId(props.segmentId);
+  switch (line.kind) {
+    case "changed":
+      return <CourierChangeLine change={line} findUnitId={findUnitId} />;
+    case "watching":
+    case "receiver":
+      return <CourierTriggerLine line={line} findUnitId={findUnitId} />;
+  }
 }
