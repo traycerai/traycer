@@ -391,6 +391,8 @@ function AgentReferenceButton(props: {
           cursorClass,
           isDragging && "opacity-60",
         )}
+        // Its name is a word of the reply it stands in.
+        data-find-include="true"
         data-agent-reference={props.agent.id}
         // Excluded from quote selection: it's an interactive chip inside quotable
         // prose, so a drag across it must not append its label as quoted text.

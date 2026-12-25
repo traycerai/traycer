@@ -97,7 +97,8 @@ export type ChatActivityTimelineItem =
   | {
       /**
        * The sandboxes created between two messages, oldest first, drawn as one
-       * card where the first of them was created.
+       * card where the first of them was created. A bot's chat brings those of
+       * later turns into the first one's row (`courier-sandbox-lines.ts`).
        */
       readonly kind: "sandbox_group";
       readonly id: string;
@@ -511,7 +512,7 @@ export function isMcpAppToolCall(call: {
   return call.mcpApp !== null;
 }
 
-function isSandboxCreatedSegment(
+export function isSandboxCreatedSegment(
   segment: MessageSegment,
 ): segment is SandboxCreatedSegment {
   return segment.kind === "tool" && segment.sandbox !== undefined;
@@ -522,7 +523,7 @@ function isSandboxCreatedSegment(
  * is something the agent told or asked the person. Every segment that opens a turn
  * part (`assistant-turn-parts.ts`) is one, so a group never spans two parts.
  */
-function endsSandboxGroup(segment: MessageSegment): boolean {
+export function endsSandboxGroup(segment: MessageSegment): boolean {
   switch (segment.kind) {
     case "text":
     case "interview":
