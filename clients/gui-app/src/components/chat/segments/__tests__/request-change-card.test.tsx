@@ -458,6 +458,44 @@ describe("the question before a change", () => {
   });
 
   it.each([
+    { does: "keeps Always", outcome: "allowedOnce", takenBack: 0 },
+    { does: "takes Always back", outcome: "denied", takenBack: 1 },
+  ] as const)(
+    "$does when a reconnect drops the sent yes and the request reads $outcome",
+    async ({ outcome, takenBack }) => {
+      const saved = Promise.withResolvers<void>();
+      standing.allow.mockReturnValue(saved.promise);
+      ask(OWNER_ACCESS, OPEN);
+
+      press("Always resolve");
+      await act(async () => {
+        saved.resolve();
+        await saved.promise;
+      });
+      expect(decisions()).toEqual([
+        expect.objectContaining({ decision: "allowOnce" }),
+      ]);
+      const [{ clientActionId }] = decisions();
+
+      await act(async () => {
+        session
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+        seatRequests(session, OWNER_ACCESS, [
+          answered(settlement({ outcome })),
+        ]);
+        await Promise.resolve();
+      });
+
+      const state = session.handle.store.getState();
+      expect(state.pendingActions).not.toHaveProperty(clientActionId);
+      expect(state.acceptedActions).not.toHaveProperty(clientActionId);
+      expect(state.errorNotices).toEqual([]);
+      expect(standing.askAgain.mock.calls).toHaveLength(takenBack);
+    },
+  );
+
+  it.each([
     {
       why: "the host accepts this window's decision",
       hadBefore: false,

@@ -120,7 +120,7 @@ function SettledWithoutLine(props: {
   return (
     <>
       <span className="text-muted-foreground">{verdict}</span>
-      {showAskAgain ? <AskAgainAction always={always} /> : null}
+      {showAskAgain ? <OutcomeAction always={always} url={null} /> : null}
     </>
   );
 }
@@ -401,10 +401,58 @@ function ChangeOutcome(props: {
 }): ReactNode {
   const { always } = props;
   const { line, outcome, url } = props.line;
+  return (
+    <>
+      <span
+        role="status"
+        className={cn(
+          "flex min-w-0 items-center gap-2 wrap-anywhere",
+          OUTCOME_TONE[outcome],
+        )}
+      >
+        {outcome === "done" ? (
+          <Check className="size-3.5 shrink-0" aria-hidden />
+        ) : null}
+        {line}
+      </span>
+      <OutcomeAction always={always} url={url} />
+    </>
+  );
+}
+
+/**
+ * "Ask again" while the bot may do it without asking, otherwise "Open". Both
+ * are the same button in the same place, so the focus stays on it when one
+ * becomes the other.
+ */
+function OutcomeAction(props: {
+  readonly always: ChangeAlways | null;
+  readonly url: string | null;
+}): ReactNode {
+  const { always, url } = props;
   const openLink = useOpenLink();
+  const [unsaved, setUnsaved] = useState(false);
+  function askAgain({ askAgain: takeBack, pending }: ChangeAlways): void {
+    if (pending) return;
+    setUnsaved(false);
+    takeBack().catch(() => setUnsaved(true));
+  }
   let action: ReactNode = null;
   if (always !== null && always.granted) {
-    action = <AskAgainAction always={always} />;
+    action = (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={cn(SERVICE_CARD_TARGET, HELD_BUTTON)}
+        aria-disabled={always.pending}
+        aria-busy={always.pending}
+        onClick={() => askAgain(always)}
+      >
+        Ask again
+        {always.pending ? <Waiting /> : null}
+      </Button>
+    );
   } else if (url !== null && always?.loading !== true) {
     action = (
       <Button
@@ -421,46 +469,8 @@ function ChangeOutcome(props: {
   }
   return (
     <>
-      <span
-        role="status"
-        className={cn(
-          "flex min-w-0 items-center gap-2 wrap-anywhere",
-          OUTCOME_TONE[outcome],
-        )}
-      >
-        {outcome === "done" ? (
-          <Check className="size-3.5 shrink-0" aria-hidden />
-        ) : null}
-        {line}
-      </span>
-      {action}
-    </>
-  );
-}
-
-function AskAgainAction(props: { readonly always: ChangeAlways }): ReactNode {
-  const { always } = props;
-  const [unsaved, setUnsaved] = useState(false);
-  function takeBack(): void {
-    if (always.pending) return;
-    setUnsaved(false);
-    always.askAgain().catch(() => setUnsaved(true));
-  }
-  return (
-    <>
       {unsaved ? <Unsaved /> : null}
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className={cn(SERVICE_CARD_TARGET, HELD_BUTTON)}
-        aria-disabled={always.pending}
-        aria-busy={always.pending}
-        onClick={takeBack}
-      >
-        Ask again
-        {always.pending ? <Waiting /> : null}
-      </Button>
+      {action}
     </>
   );
 }

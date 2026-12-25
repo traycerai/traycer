@@ -267,8 +267,10 @@ function readDecisionOutcome(
     return null;
   }
   const { settled } = liveRequestState(state, requestId);
+  // A reconnect drops a sent decision without a refusal, and the request may
+  // read settled by that very decision: only a refusal or a No says it lost.
   if (
-    settled !== null ||
+    settled?.outcome === "denied" ||
     state.errorNotices.some((notice) => notice.clientActionId === actionId)
   ) {
     return { kind: "rejected", settled };
