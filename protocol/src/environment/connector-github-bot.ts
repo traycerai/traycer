@@ -52,12 +52,17 @@ export function githubBotConnectRequest(environment: string | null): string {
     : `Can you connect GitHub for ${environment} in Traycer?`;
 }
 
-/** What goes when a bot that answers to `addresses` is taken off GitHub. */
+/**
+ * What goes when a bot that answers to `addresses` is taken off GitHub.
+ * `triggers` is null when they couldn't be read.
+ */
 export function githubBotRemoveLine(
-  triggers: number,
+  triggers: number | null,
   addresses: readonly string[],
 ): string {
   const silent = `it no longer answers to ${addresses.join(" or ")}`;
+  if (triggers === null)
+    return `Any triggers it has on GitHub are removed and ${silent}.`;
   if (triggers === 0) return `I${silent.slice(1)}.`;
   const removed =
     triggers === 1

@@ -39,6 +39,7 @@ export interface GithubInEnvironment {
   readonly name: string | null;
   /** False once it is known that the person may not change connectors. */
   readonly canConnect: boolean;
+  readonly services: ConnectorServicesResult;
   /** Asks again. */
   readonly retry: () => void;
 }
@@ -121,6 +122,7 @@ export function useGithubInEnvironment(
       environments === undefined ||
       (entry !== undefined &&
         mayChangeConfiguration(configurationRoleOf(entry))),
+    services,
     retry: () => {
       placement.retry();
       void services.refetch();
@@ -175,12 +177,13 @@ export function githubBotNames(
   }));
 }
 
-/** The bot's triggers on GitHub. None while they aren't read. */
+/** The bot's triggers on GitHub. Null while they aren't read. */
 export function useGithubBotTriggers(
   /** Null for a bot that can have none, so nothing is read. */
   bot: ConnectorBotKey | null,
-): GithubBotTriggers {
-  const bindings = useBotConnectorBindings(bot).data?.bindings ?? [];
+): GithubBotTriggers | null {
+  const bindings = useBotConnectorBindings(bot).data?.bindings;
+  if (bindings === undefined) return null;
   const own = bindings.filter(({ provider }) => provider === "github");
   const paused = own.filter((binding) => binding.paused).length;
   return { on: own.length - paused, paused };

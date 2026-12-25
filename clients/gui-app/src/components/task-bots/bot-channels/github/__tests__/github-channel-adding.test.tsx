@@ -1,0 +1,234 @@
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import {
+  BOT,
+  connectRequests,
+  opsOf,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  ACME,
+  ADDRESS,
+  addPress,
+  choose,
+  descriptor,
+  githubServer,
+  holdingNotifications,
+  installKeyOf,
+  OFF,
+  onGithub,
+  rowSaying,
+  setupGithubWorld,
+  stopped,
+} from "./github-channel-test-support";
+
+const world = setupGithubWorld();
+
+const REMOVED_ACCOUNT = stopped({ reason: "removed" });
+
+describe("the press that adds GitHub", () => {
+  it.each([
+    {
+      press: "Reconnect",
+      line: "acme · Removed on GitHub",
+      account: REMOVED_ACCOUNT,
+    },
+    {
+      press: "Sign in",
+      line: "acme · Not connected",
+      account: stopped({ reason: "unlinked" }),
+    },
+  ])(
+    "connects from $press without adding a removed bot back",
+    async ({ press, line, account }) => {
+      world.state.accounts = [account];
+      const server = githubServer([], {});
+      const user = userEvent.setup();
+      world.mount(server, {
+        onConnect: (_provider, success) => {
+          world.state.accounts = [ACME];
+          server.state.descriptors = [descriptor([ACME])];
+          server.state.mentions = OFF;
+          success();
+        },
+      });
+      const row = await rowSaying(line);
+
+      await user.click(within(row).getByRole("button", { name: press }));
+
+      await addPress();
+      expect(connectRequests).toEqual(["github"]);
+      expect(opsOf(server, "mentions.update")).toEqual([]);
+    },
+  );
+
+  it("puts the bot back in all repositories with one request for two quick presses", async () => {
+    const server = githubServer([ACME], { mentions: OFF });
+    world.mount(server, {});
+    const add = await addPress();
+
+    await holdingNotifications(async () => {
+      await act(async () => {
+        fireEvent.click(add);
+        fireEvent.click(add);
+        await Promise.resolve();
+      });
+    });
+
+    await screen.findByRole("button", { name: "GitHub settings" });
+    expect(opsOf(server, "mentions.update").map(({ write }) => write)).toEqual([
+      expect.objectContaining({
+        provider: "github",
+        installKey: installKeyOf(ACME),
+        scopeKeys: ["all"],
+      }),
+    ]);
+  });
+
+  it("says when it couldn't, to that bot only, tries again once for two quick presses, and can be dismissed", async () => {
+    const server = githubServer([ACME], {
+      mentions: OFF,
+      mentionsUpdateFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    const rerender = world.mount(server, {});
+    await user.click(await addPress());
+    await rowSaying("Couldn’t add GitHub");
+    rerender({ bot: { ...BOT, botChatId: "chat-2" } });
+    await addPress();
+    expect(screen.queryByText("Couldn’t add GitHub")).toBeNull();
+    rerender({ bot: BOT });
+    const row = await rowSaying("Couldn’t add GitHub");
+    const retry = within(row).getByRole("button", { name: "Try again" });
+
+    await holdingNotifications(async () => {
+      await act(async () => {
+        fireEvent.click(retry);
+        fireEvent.click(retry);
+        await Promise.resolve();
+      });
+    });
+    const failedAgain = await rowSaying("Couldn’t add GitHub");
+    expect(opsOf(server, "mentions.update")).toHaveLength(2);
+    await user.click(
+      within(failedAgain).getByRole("button", {
+        name: "Dismiss",
+      }),
+    );
+
+    await addPress();
+    expect(screen.queryByText("Couldn’t add GitHub")).toBeNull();
+  });
+
+  it.each<{
+    who: string;
+    members: ReadonlyArray<{ name: string; role: "admin" | "editor" }>;
+    line: string;
+  }>([
+    {
+      who: "an admin",
+      members: [
+        { name: "Kim Ray", role: "editor" },
+        { name: "Sam Lee", role: "admin" },
+      ],
+      line: "Sam Lee can connect GitHub",
+    },
+    {
+      who: "nobody named by an email address",
+      members: [
+        { name: "someone@example.com", role: "admin" },
+        { name: "Sam Lee", role: "editor" },
+      ],
+      line: "Sam Lee can connect GitHub",
+    },
+    {
+      who: "nobody, when none is listed",
+      members: [],
+      line: "You can't change connectors in Acme Team",
+    },
+  ])(
+    "tells someone who may not connect whom to ask: $who",
+    async ({ members, line }) => {
+      world.state.accounts = [];
+      world.state.role = "viewer";
+      world.state.members = members;
+      const user = userEvent.setup();
+      const rerender = world.mount(githubServer([], {}), {});
+
+      await user.click(await addPress());
+      await screen.findByText(line);
+      await user.click(screen.getByRole("button", { name: "Copy request" }));
+
+      expect(await navigator.clipboard.readText()).toBe(
+        "Can you connect GitHub for Acme Team in Traycer?",
+      );
+      expect(connectRequests).toEqual([]);
+      rerender({ bot: { ...BOT, botChatId: "chat-2" } });
+      await addPress();
+      expect(screen.queryByText(line)).toBeNull();
+    },
+  );
+
+  it("puts a removed bot back once an account is connected", async () => {
+    world.state.accounts = [];
+    const server = githubServer([], {});
+    const user = userEvent.setup();
+    world.mount(server, {
+      onConnect: (_provider, success) => {
+        world.state.accounts = [ACME];
+        server.state.descriptors = [descriptor([ACME])];
+        server.state.mentions = OFF;
+        success();
+      },
+    });
+
+    await user.click(await addPress());
+
+    await screen.findByRole("button", { name: "GitHub settings" });
+    expect(connectRequests).toEqual(["github"]);
+    expect(opsOf(server, "mentions.update").map(({ write }) => write)).toEqual([
+      expect.objectContaining({ scopeKeys: ["all"] }),
+    ]);
+  });
+
+  it("forgets a failed add once the bot is there after all", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = githubServer([ACME], {
+      mentions: OFF,
+      mentionsUpdateGate: gate.promise,
+      mentionsUpdateFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await user.click(await addPress());
+    await waitFor(() =>
+      expect(opsOf(server, "mentions.update")).toHaveLength(1),
+    );
+    const reads = opsOf(server, "mentions.list").length;
+    // The write is stored and only its answer is lost.
+    server.state.mentions = [onGithub([ACME])];
+    await act(async () => {
+      gate.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "mentions.list").length).toBeGreaterThan(reads),
+    );
+    await rowSaying(ADDRESS);
+
+    await choose(user, "Remove from GitHub");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Reviewer from GitHub?",
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await addPress();
+    expect(screen.queryByText("Couldn’t add GitHub")).toBeNull();
+  });
+});

@@ -63,9 +63,12 @@ export interface GithubBotStanding {
   readonly listed: boolean;
   /** The environment's name. Null when unknown. */
   readonly environment: string | null;
+  /** The bot's own name, which it answers to until an account knows one. */
+  readonly botName: string;
   readonly names: readonly GithubBotName[];
   readonly reach: GithubBotReach;
-  readonly triggers: GithubBotTriggers;
+  /** Null while they aren't read. */
+  readonly triggers: GithubBotTriggers | null;
 }
 
 /** An account the bot can't use, or is about to lose, in Connect's words. */
@@ -97,8 +100,11 @@ export type GithubBotRowView =
   | {
       readonly kind: "gone";
       readonly status: ServiceRowStatus;
-      /** GitHub's page for the account's repositories. */
-      readonly manageUrl: string | null;
+      /** The account whose repository is gone, and GitHub's page for it. */
+      readonly manage: {
+        readonly linkId: string;
+        readonly url: string;
+      } | null;
     }
   | { readonly kind: "on"; readonly status: ServiceRowStatus };
 
@@ -184,11 +190,17 @@ export function githubStoppedAccounts(
 }
 
 /** Each address the bot answers to, once, in the accounts' order. */
-export function githubBotAddresses(
-  names: readonly GithubBotName[],
-): readonly string[] {
+export function githubBotAddresses({
+  botName,
+  names,
+}: Pick<GithubBotStanding, "botName" | "names">): readonly string[] {
+  const known = names.map(({ name }) => name);
   return [
-    ...new Set(names.flatMap(({ name }) => mentionText("github", name) ?? [])),
+    ...new Set(
+      (known.length === 0 ? [botName] : known).flatMap(
+        (name) => mentionText("github", name) ?? [],
+      ),
+    ),
   ];
 }
 
@@ -212,14 +224,14 @@ export function githubGoneLine(reach: GithubBotReach): string | null {
 }
 
 function onStatus(standing: GithubBotStanding): ServiceRowStatus {
-  const { names, reach, triggers } = standing;
-  const addresses = githubBotAddresses(names);
+  const { reach, triggers } = standing;
+  const addresses = githubBotAddresses(standing);
   const parts = [
     addresses.length > 1 ? COPY.nameCount(addresses.length) : addresses[0],
     reach.kind === "picked"
       ? COPY.onlyIn(githubPickedLabel(reach.repositories))
       : null,
-    githubBotTriggerCount(triggers),
+    triggers === null ? null : githubBotTriggerCount(triggers),
   ];
   return { tone: "plain", text: parts.filter(Boolean).join(" · ") };
 }
@@ -246,12 +258,16 @@ export function githubBotRowView(
   standing: GithubBotStanding,
 ): GithubBotRowView {
   const { github, reach } = standing;
-  if (reach.kind === "removed") return { kind: "addable", connected: true };
-  if (typeof github === "string") return untoldRowView(github, standing);
+  if (typeof github === "string")
+    return reach.kind === "removed"
+      ? { kind: "addable", connected: true }
+      : untoldRowView(github, standing);
   const connected = github.accounts.filter(
     (account) => account.status === "connected",
   );
   const answers = connected.length > 0;
+  // The bot's settings can be older than Connect's answer.
+  if (reach.kind === "removed") return { kind: "addable", connected: answers };
   const stopped = githubStoppedAccounts(standing).at(0);
   if (stopped !== undefined)
     return {
@@ -271,18 +287,18 @@ export function githubBotRowView(
   return {
     kind: "gone",
     status: { tone: "attention", text: gone },
-    manageUrl: goneManageUrl(reach, connected),
+    manage: goneManage(reach, connected),
   };
 }
 
-/** The page of the account whose repository is gone. */
-function goneManageUrl(
+function goneManage(
   reach: GithubBotReach,
   connected: readonly GithubConnectorAccount[],
-): string | null {
+): Extract<GithubBotRowView, { readonly kind: "gone" }>["manage"] {
   const key =
     reach.kind === "picked" ? reach.repositories.at(0)?.installKey : undefined;
-  return (
-    connected.find(({ installKey }) => installKey === key)?.manageUrl ?? null
-  );
+  const account = connected.find(({ installKey }) => installKey === key);
+  return account === undefined || account.manageUrl === null
+    ? null
+    : { linkId: account.linkId, url: account.manageUrl };
 }

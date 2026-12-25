@@ -21,16 +21,19 @@ export interface GithubBotRowActs {
   /** Copies one of the bot's addresses. */
   readonly copy: (address: string) => void;
   /** Null when the bot has a name of its own in each account. */
-  readonly changeName: (() => void) | null;
-  readonly remove: () => void;
+  readonly changeName: ((opener: HTMLElement | null) => void) | null;
+  readonly remove: (opener: HTMLElement | null) => void;
   /** Reads the accounts again. */
   readonly retry: () => void;
-  /** Does what the button on an account's line says. */
-  readonly account: (action: GithubAccountAction) => void;
-  /** Gives up a request that hasn't connected an account. */
-  readonly giveUp: (linkId: string) => void;
-  /** Opens GitHub's page for an account's repositories. */
-  readonly repositories: (url: string) => void;
+  /** Connects the account a button is about. */
+  readonly connect: () => void;
+  /**
+   * Gives up a request that hasn't connected an account. Null while something
+   * else of GitHub's is under way.
+   */
+  readonly giveUp: ((linkId: string) => void) | null;
+  /** Opens an account's page on GitHub. */
+  readonly page: (linkId: string, url: string) => void;
 }
 
 /** GitHub's row with its one button: beside the line, on a phone under it. */
@@ -38,6 +41,8 @@ export function GithubStatusRow(props: {
   readonly status: ServiceRowStatus;
   readonly menu: ChannelRowMenu | null;
   readonly button: ReactNode;
+  /** What went wrong with the last press. */
+  readonly notice: string | null;
   /** The row's end: its "⋯", or its ✕. */
   readonly children: ReactNode;
 }): ReactNode {
@@ -47,7 +52,16 @@ export function GithubStatusRow(props: {
       provider="github"
       status={props.status}
       menu={props.menu}
-      below={phone ? props.button : null}
+      below={
+        <>
+          {phone ? props.button : null}
+          {props.notice === null ? null : (
+            <p role="alert" className="text-ui-xs text-destructive">
+              {props.notice}
+            </p>
+          )}
+        </>
+      }
     >
       {phone ? null : props.button}
       {props.children}
@@ -68,6 +82,8 @@ export function GithubBotRow(props: {
   /** Its computer is gone: it can only be copied or removed. */
   readonly removalsOnly: boolean;
   readonly busy: boolean;
+  /** What went wrong with the last press. */
+  readonly notice: string | null;
 }): ReactNode {
   const { view, addresses, acts, canEdit, canConnect, removalsOnly, busy } =
     props;
@@ -79,6 +95,7 @@ export function GithubBotRow(props: {
     <GithubStatusRow
       status={view.status}
       menu={answers ? props.menu : null}
+      notice={props.notice}
       button={
         !removalsOnly && (canConnect || view.kind === "unread") ? (
           <RowButton view={view} acts={acts} busy={busy} />
@@ -92,8 +109,8 @@ export function GithubBotRow(props: {
               ? CONNECTOR_LIST_COPY.dismiss
               : GITHUB_ACCOUNT_COPY.stopWaiting
           }
-          disabled={busy}
-          onPress={() => acts.giveUp(stopped.linkId)}
+          disabled={busy || acts.giveUp === null}
+          onPress={() => acts.giveUp?.(stopped.linkId)}
         />
       ) : (
         <ServiceRowActions
@@ -171,11 +188,11 @@ function RowButton(props: {
         </ServiceRowButton>
       );
     case "gone": {
-      const { manageUrl } = view;
-      return manageUrl === null ? null : (
+      const { manage } = view;
+      return manage === null ? null : (
         <ServiceRowButton
           quiet={false}
-          onClick={() => acts.repositories(manageUrl)}
+          onClick={() => acts.page(manage.linkId, manage.url)}
         >
           {GITHUB_ACCOUNT_COPY.changeRepositories}
           <ArrowUpRight aria-hidden />
@@ -183,14 +200,18 @@ function RowButton(props: {
       );
     }
     case "stopped": {
-      const { action, message } = view.stopped;
+      const { action, linkId, message } = view.stopped;
       if (message !== null)
         return <CopyMessageButton message={message} describedBy={undefined} />;
       return action === null ? null : (
         <AccountButton
           action={action}
           busy={busy}
-          onPress={() => acts.account(action)}
+          onPress={() =>
+            action.kind === "open"
+              ? acts.page(linkId, action.url)
+              : acts.connect()
+          }
         />
       );
     }

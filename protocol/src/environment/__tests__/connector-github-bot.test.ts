@@ -10,6 +10,11 @@ const TWO = ["@traycerai Reviewer", "@traycerai Reviewer 2"];
 describe("what Remove from GitHub says goes", () => {
   it.each([
     {
+      triggers: null,
+      addresses: ONE,
+      line: "Any triggers it has on GitHub are removed and it no longer answers to @traycerai Reviewer.",
+    },
+    {
       triggers: 0,
       addresses: ONE,
       line: "It no longer answers to @traycerai Reviewer.",

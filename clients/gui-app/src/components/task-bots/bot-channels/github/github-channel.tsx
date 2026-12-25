@@ -8,7 +8,6 @@ import {
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { normalizeConnectorMentionName } from "@traycer/protocol/environment/connector-mention-text";
-import type { GithubAccountAction } from "@traycer/protocol/environment/github-account-view";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   GithubNameTakenError,
@@ -18,8 +17,6 @@ import {
 } from "@/hooks/bot-connectors/use-github-bot-writes";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
-import { useOpenLink } from "@/lib/links/open-link";
-import { mentionText } from "../mention-model";
 import { ServiceRowButton } from "../service-row";
 import { GithubBotRow, GithubRowExit, GithubStatusRow } from "./github-bot-row";
 import {
@@ -34,29 +31,19 @@ import type {
   GithubMenuAccount,
 } from "./github-repositories-menu";
 
-/** The bot's name typed on GitHub, before any account knows it. */
-function addressesOf(
-  standing: GithubBotStanding,
-  botName: string,
-): readonly string[] {
-  const known = githubBotAddresses(standing.names);
-  if (known.length > 0) return known;
-  const text = mentionText("github", botName);
-  return text === null ? [] : [text];
-}
-
 /** A name to change, in one account or in all that share it. */
 interface Renaming {
   readonly name: string;
   readonly targets: readonly GithubNameTarget[];
   /** The account, when each has a name of its own. */
   readonly account: string | null;
+  /** What the window gives the focus back to. */
+  readonly opener: HTMLElement | null;
 }
 
 /** GitHub's row in a bot's Channels, with its panel and its windows. */
 export function GithubChannel(props: {
   readonly bot: ConnectorBotKey;
-  readonly botName: string;
   readonly standing: GithubBotStanding;
   readonly view: GithubDrawnRow;
   /** The accounts the bot can answer in. */
@@ -73,28 +60,36 @@ export function GithubChannel(props: {
   /** Runs `then` once the panel that is open lets go. */
   readonly leave: (then: () => void) => void;
   readonly onReach: (reach: GithubChosenReach) => void;
+  /** The panel closed, and what it said about `refused` with it. */
+  readonly onPanelClosed: () => void;
   readonly onRetry: () => void;
-  /** Connects an account for the button on its line. */
-  readonly onAccount: (
-    action: Exclude<GithubAccountAction, { readonly kind: "open" }>,
-  ) => void;
-  readonly onGiveUp: (linkId: string) => void;
+  readonly onConnect: () => void;
+  /** Opens an account's page on GitHub. */
+  readonly onPage: (linkId: string, url: string) => void;
+  /** Null while something else of GitHub's is under way. */
+  readonly onGiveUp: ((linkId: string) => void) | null;
+  /** Why the last request wasn't given up. */
+  readonly notice: string | null;
 }): ReactNode {
-  const { bot, botName, standing, locked, canEdit, removalsOnly } = props;
+  const { bot, standing, locked, canEdit, removalsOnly } = props;
   const [listening, setListening] = useState(false);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [renaming, setRenaming] = useState<Renaming | null>(null);
-  const [removing, setRemoving] = useState(false);
+  const [removing, setRemoving] = useState<{
+    readonly opener: HTMLElement | null;
+  } | null>(null);
   const remove = useGithubBotRemove(bot);
   const removeSlot = useWriteSlot<"remove">();
   const removingNow = removeSlot.holder !== null;
-  const openLink = useOpenLink();
   const copy = useCopy();
-  const { triggers, names } = standing;
-  const addresses = addressesOf(standing, botName);
+  const { botName, triggers, names } = standing;
+  const addresses = githubBotAddresses(standing);
   const first = names.at(0);
   const edits = canEdit && !removalsOnly;
-  const open = (url: string): void => void openLink(url, "account", null);
+  const closePanel = (): void => {
+    setListening(false);
+    props.onPanelClosed();
+  };
   return (
     <>
       <GithubBotRow
@@ -106,7 +101,11 @@ export function GithubChannel(props: {
                 expanded: listening,
                 disabled: locked,
                 setAnchor,
-                onPress: () => props.leave(() => setListening(!listening)),
+                onPress: () =>
+                  props.leave(() => {
+                    if (listening) closePanel();
+                    else setListening(true);
+                  }),
               }
             : null
         }
@@ -114,23 +113,24 @@ export function GithubChannel(props: {
         canConnect={props.canConnect}
         removalsOnly={removalsOnly}
         busy={removingNow || locked}
+        notice={props.notice}
         acts={{
           copy,
           changeName:
             edits && addresses.length === 1 && first !== undefined
-              ? () =>
+              ? (opener) =>
                   setRenaming({
                     name: first.name,
                     targets: names,
                     account: null,
+                    opener,
                   })
               : null,
-          remove: () => setRemoving(true),
+          remove: (opener) => setRemoving({ opener }),
           retry: props.onRetry,
-          account: (action) =>
-            action.kind === "open" ? open(action.url) : props.onAccount(action),
+          connect: props.onConnect,
           giveUp: props.onGiveUp,
-          repositories: open,
+          page: props.onPage,
         }}
       />
       {listening && edits ? (
@@ -145,14 +145,15 @@ export function GithubChannel(props: {
           anchor={anchor}
           onReach={props.onReach}
           onRename={(name) => {
-            setListening(false);
+            closePanel();
             setRenaming({
               name: name.name,
               targets: [name],
               account: name.account,
+              opener: anchor,
             });
           }}
-          onClose={() => setListening(false)}
+          onClose={closePanel}
         />
       ) : null}
       {renaming === null ? null : (
@@ -166,14 +167,16 @@ export function GithubChannel(props: {
         />
       )}
       <ConfirmDestructiveDialog
-        open={removing}
+        open={removing !== null}
+        returnFocusTo={removing?.opener}
         onOpenChange={(open) => {
-          setRemoving(open);
-          if (!open && remove.isError) remove.reset();
+          if (open) return;
+          setRemoving(null);
+          if (remove.isError) remove.reset();
         }}
         title={COPY.removeTitle(botName)}
         description={githubBotRemoveLine(
-          triggers.on + triggers.paused,
+          triggers === null ? null : triggers.on + triggers.paused,
           addresses,
         )}
         cascadeSummary={null}
@@ -185,7 +188,7 @@ export function GithubChannel(props: {
           if (release === null) return;
           void remove
             .mutateAsync()
-            .then(() => setRemoving(false))
+            .then(() => setRemoving(null))
             .catch(() => undefined)
             .finally(release);
         }}
@@ -226,6 +229,7 @@ function GithubRename(
         rename.isError ? refusalOf(rename.error, rename.variables.name) : null
       }
       pending={slot.holder !== null}
+      returnFocusTo={props.opener}
       onEdit={() => {
         if (rename.isError) rename.reset();
       }}
@@ -265,6 +269,7 @@ export function GithubAddFailedRow(props: {
     <GithubStatusRow
       status={{ tone: "attention", text: COPY.addFailed }}
       menu={null}
+      notice={null}
       button={
         <ServiceRowButton
           quiet={false}
@@ -295,6 +300,7 @@ export function GithubAskRow(props: {
     <GithubStatusRow
       status={{ tone: "plain", text: props.line }}
       menu={null}
+      notice={null}
       button={
         <ServiceRowButton quiet={false} onClick={() => copy(props.request)}>
           {COPY.copyRequest}

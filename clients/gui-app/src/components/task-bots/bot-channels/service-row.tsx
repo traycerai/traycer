@@ -1,6 +1,7 @@
 import {
   Fragment,
   useId,
+  useRef,
   useState,
   type ComponentProps,
   type ReactNode,
@@ -172,7 +173,8 @@ export interface ServiceRowAction {
   readonly external: boolean;
   readonly destructive: boolean;
   readonly disabled: boolean;
-  readonly onSelect: () => void;
+  /** `opener` is the row's "⋯", for a window to give the focus back to. */
+  readonly onSelect: (opener: HTMLElement | null) => void;
 }
 
 interface ServiceRowActionsProps {
@@ -192,10 +194,12 @@ export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
 }
 
 function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
+          ref={opener}
           type="button"
           variant="muted"
           size="icon"
@@ -211,7 +215,7 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
             <DropdownMenuItem
               variant={action.destructive ? "destructive" : "default"}
               disabled={action.disabled}
-              onSelect={action.onSelect}
+              onSelect={() => action.onSelect(opener.current)}
             >
               <Icon aria-hidden />
               {action.label}
@@ -226,10 +230,12 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
 
 function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
   const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
   const name = connectorProviderLabel(props.provider);
   return (
     <>
       <Button
+        ref={opener}
         type="button"
         variant="muted"
         size="icon-sm-touch"
@@ -272,7 +278,7 @@ function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
                 disabled={action.disabled}
                 onClick={() => {
                   setOpen(false);
-                  action.onSelect();
+                  action.onSelect(opener.current);
                 }}
               >
                 <Icon aria-hidden />

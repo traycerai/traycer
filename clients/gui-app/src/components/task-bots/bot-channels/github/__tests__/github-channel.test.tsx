@@ -5,21 +5,19 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import {
   githubFinishMessage,
   githubOwnerMessage,
 } from "@traycer/protocol/environment/connector-list";
-import {
-  BOT,
-  connectRequests,
-  opsOf,
-} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { opsOf } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   ACME,
+  ADDRESS,
+  addPress,
   buttonNamesIn,
+  choose,
   githubServer,
   holdingNotifications,
   installKeyOf,
@@ -28,22 +26,14 @@ import {
   onGithub,
   rowSaying,
   setupGithubWorld,
+  stopped,
+  SUSPENDED,
+  WAITING,
 } from "./github-channel-test-support";
 
 const world = setupGithubWorld();
 
-const ADDRESS = "@traycerai Reviewer";
-
-function stopped(overrides: Partial<GithubConnectorAccount>) {
-  return { ...ACME, status: "disconnected", ...overrides } as const;
-}
-
-const SUSPENDED = stopped({ reason: "suspended" });
 const REMOVED_ACCOUNT = stopped({ reason: "removed" });
-const WAITING = stopped({
-  status: "awaiting_approval",
-  statusReason: "github_install_requested",
-});
 
 const binding = (id: string) => ({
   id,
@@ -59,34 +49,7 @@ const binding = (id: string) => ({
   updatedAt: "2026-12-12T08:30:00.000Z",
 });
 
-/** The bot taken off GitHub, with its account still there. */
-const OFF = [
-  { provider: "github" as const, state: "removed" as const, scopes: [] },
-];
-
-async function choose(user: UserEvent, item: string): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "More for GitHub" }));
-  await user.click(await screen.findByRole("menuitem", { name: item }));
-}
-
-async function addPress(): Promise<HTMLElement> {
-  return screen.findByRole("button", { name: "Connect GitHub" });
-}
-
 describe("the button of a row that needs a person", () => {
-  it("opens GitHub's page for a suspended account", async () => {
-    world.state.accounts = [SUSPENDED];
-    const user = userEvent.setup();
-    world.mount(githubServer([ACME], {}), {});
-    const row = await rowSaying("acme · Suspended on GitHub");
-
-    await user.click(
-      within(row).getByRole("button", { name: "Unsuspend on GitHub" }),
-    );
-
-    await waitFor(() => expect(world.opened()).toEqual([ACME.manageUrl]));
-  });
-
   it.each([
     {
       line: "Waiting for a GitHub owner",
@@ -129,33 +92,6 @@ describe("the button of a row that needs a person", () => {
 
     await rowSaying(ADDRESS);
     expect(screen.queryByText("GitHub didn’t answer")).toBeNull();
-  });
-
-  it.each([
-    {
-      press: "Reconnect",
-      line: "acme · Removed on GitHub",
-      account: REMOVED_ACCOUNT,
-    },
-    {
-      press: "Dismiss",
-      line: "acme · Not approved on GitHub",
-      account: stopped({ reason: "declined" }),
-    },
-    {
-      press: "Stop waiting",
-      line: "Waiting for a GitHub owner",
-      account: WAITING,
-    },
-  ])("opens Connect from $press", async ({ press, line, account }) => {
-    world.state.accounts = [account];
-    const user = userEvent.setup();
-    world.mount(githubServer([], {}), {});
-    const row = await rowSaying(line);
-
-    await user.click(within(row).getByRole("button", { name: press }));
-
-    expect(connectRequests).toEqual(["github"]);
   });
 
   it.each([
@@ -421,6 +357,37 @@ describe("the menu of the row", () => {
     expect(opsOf(server, "github.remove")).toHaveLength(1);
   });
 
+  it.each([
+    {
+      why: "couldn't be read",
+      failure: { kind: "unavailable" } as const,
+      line: `Any triggers it has on GitHub are removed and it no longer answers to ${ADDRESS}.`,
+    },
+    {
+      why: "are read, and there are none",
+      failure: null,
+      line: `It no longer answers to ${ADDRESS}.`,
+    },
+  ])(
+    "says what Remove takes when the triggers $why",
+    async ({ failure, line }) => {
+      const server = githubServer([ACME], { bindingsFailure: failure });
+      const user = userEvent.setup();
+      world.mount(server, {});
+      await rowSaying(ADDRESS);
+      await waitFor(() =>
+        expect(opsOf(server, "bindings.list")).not.toEqual([]),
+      );
+
+      await choose(user, "Remove from GitHub");
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Remove Reviewer from GitHub?",
+      });
+      await within(dialog).findByText(line);
+    },
+  );
+
   it("keeps the question and says so when the removal fails", async () => {
     const server = githubServer([ACME], {
       githubRemoveFailure: { kind: "unavailable" },
@@ -521,134 +488,4 @@ describe("the menu of the row", () => {
       ).toEqual([`Copy ${ADDRESS}`, "Change name", "Remove from GitHub"]);
     },
   );
-});
-
-describe("the press that adds GitHub", () => {
-  it("puts the bot back in all repositories with one request for two quick presses", async () => {
-    const server = githubServer([ACME], { mentions: OFF });
-    world.mount(server, {});
-    const add = await addPress();
-
-    await holdingNotifications(async () => {
-      await act(async () => {
-        fireEvent.click(add);
-        fireEvent.click(add);
-        await Promise.resolve();
-      });
-    });
-
-    await screen.findByRole("button", { name: "GitHub settings" });
-    expect(opsOf(server, "mentions.update").map(({ write }) => write)).toEqual([
-      expect.objectContaining({
-        provider: "github",
-        installKey: installKeyOf(ACME),
-        scopeKeys: ["all"],
-      }),
-    ]);
-  });
-
-  it("says when it couldn't, tries again once for two quick presses, and can be dismissed", async () => {
-    const server = githubServer([ACME], {
-      mentions: OFF,
-      mentionsUpdateFailure: { kind: "unavailable" },
-    });
-    const user = userEvent.setup();
-    world.mount(server, {});
-    await user.click(await addPress());
-    const row = await rowSaying("Couldn’t add GitHub");
-    const retry = within(row).getByRole("button", { name: "Try again" });
-
-    await holdingNotifications(async () => {
-      await act(async () => {
-        fireEvent.click(retry);
-        fireEvent.click(retry);
-        await Promise.resolve();
-      });
-    });
-    const failedAgain = await rowSaying("Couldn’t add GitHub");
-    expect(opsOf(server, "mentions.update")).toHaveLength(2);
-    await user.click(
-      within(failedAgain).getByRole("button", {
-        name: "Dismiss",
-      }),
-    );
-
-    await addPress();
-    expect(screen.queryByText("Couldn’t add GitHub")).toBeNull();
-  });
-
-  it.each<{
-    who: string;
-    members: ReadonlyArray<{ name: string; role: "admin" | "editor" }>;
-    line: string;
-  }>([
-    {
-      who: "an admin",
-      members: [
-        { name: "Kim Ray", role: "editor" },
-        { name: "Sam Lee", role: "admin" },
-      ],
-      line: "Sam Lee can connect GitHub",
-    },
-    {
-      who: "nobody named by an email address",
-      members: [
-        { name: "someone@example.com", role: "admin" },
-        { name: "Sam Lee", role: "editor" },
-      ],
-      line: "Sam Lee can connect GitHub",
-    },
-    {
-      who: "nobody, when none is listed",
-      members: [],
-      line: "You can't change connectors in Acme Team",
-    },
-  ])(
-    "tells someone who may not connect whom to ask: $who",
-    async ({ members, line }) => {
-      world.state.accounts = [];
-      world.state.role = "viewer";
-      world.state.members = members;
-      const user = userEvent.setup();
-      const rerender = world.mount(githubServer([], {}), {});
-
-      await user.click(await addPress());
-      await screen.findByText(line);
-      await user.click(screen.getByRole("button", { name: "Copy request" }));
-
-      expect(await navigator.clipboard.readText()).toBe(
-        "Can you connect GitHub for Acme Team in Traycer?",
-      );
-      expect(connectRequests).toEqual([]);
-      rerender({ bot: { ...BOT, botChatId: "chat-2" } });
-      await addPress();
-      expect(screen.queryByText(line)).toBeNull();
-    },
-  );
-
-  it("never widens a bot limited to one repository after a Reconnect", async () => {
-    world.state.accounts = [REMOVED_ACCOUNT];
-    const server = githubServer([ACME], {
-      mentions: [
-        {
-          ...onGithub([ACME]),
-          state: "narrowed",
-          scopes: [{ installKey: installKeyOf(ACME), scopeKey: "repo:3" }],
-        },
-      ],
-    });
-    const user = userEvent.setup();
-    world.mount(server, {});
-    const row = await rowSaying("acme · Removed on GitHub");
-    const listed = opsOf(server, "mentions.list").length;
-
-    await user.click(within(row).getByRole("button", { name: "Reconnect" }));
-
-    // Connect succeeded at once; the add it starts reads how the bot stands.
-    await waitFor(() =>
-      expect(opsOf(server, "mentions.list").length).toBeGreaterThan(listed),
-    );
-    await waitFor(() => expect(world.accountReads()).toBeGreaterThan(1));
-    expect(opsOf(server, "mentions.update")).toEqual([]);
-  });
 });

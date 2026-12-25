@@ -50,6 +50,7 @@ function standing(overrides: Partial<GithubBotStanding>): GithubBotStanding {
     github: { accounts: [account({})] },
     listed: true,
     environment: "Acme Team",
+    botName: "Reviewer",
     names: [REVIEWER],
     reach: { kind: "everywhere" },
     triggers: { on: 0, paused: 0 },
@@ -131,6 +132,20 @@ describe("a row of a bot that is on GitHub", () => {
       over: { triggers: { on: 0, paused: 2 } },
       text: "@traycerai Reviewer · 2 paused",
     },
+    {
+      name: "the bot's own name while no account knows one",
+      over: {
+        names: [],
+        reach: picked(repository("acme/web", true)),
+        triggers: { on: 2, paused: 0 },
+      },
+      text: "@traycerai Reviewer · only in acme/web · 2 triggers",
+    },
+    {
+      name: "no triggers while they aren't read",
+      over: { triggers: null },
+      text: "@traycerai Reviewer",
+    },
   ])("says $name", ({ over, text }) => {
     expect(githubBotRowView(standing(over))).toEqual(plain(text));
   });
@@ -157,7 +172,10 @@ describe("a row whose every ticked repository is off GitHub", () => {
     ).toEqual({
       kind: "gone",
       status: { tone: "attention", text },
-      manageUrl: account({}).manageUrl,
+      manage: {
+        linkId: account({}).linkId,
+        url: account({}).manageUrl,
+      },
     });
   });
 
@@ -170,7 +188,7 @@ describe("a row whose every ticked repository is off GitHub", () => {
       githubBotRowView(standing({ reach: picked(elsewhere) })),
     ).toMatchObject({
       kind: "gone",
-      manageUrl: null,
+      manage: null,
     });
   });
 });
@@ -423,6 +441,26 @@ describe("a bot without a row", () => {
       ).toEqual({
         kind: "addable",
         connected: true,
+      });
+    },
+  );
+
+  it.each<{ name: string; accounts: readonly GithubConnectorAccount[] }>([
+    { name: "no account", accounts: [] },
+    {
+      name: "only a stopped one",
+      accounts: [account({ status: "disconnected", reason: "removed" })],
+    },
+  ])(
+    "is offered it with a connection to make once removed, with $name",
+    ({ accounts }) => {
+      expect(
+        githubBotRowView(
+          standing({ github: { accounts }, reach: { kind: "removed" } }),
+        ),
+      ).toEqual({
+        kind: "addable",
+        connected: false,
       });
     },
   );

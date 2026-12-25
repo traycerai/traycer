@@ -15,7 +15,9 @@ export function GithubNameWindow(props: {
   readonly account: string | null;
   /** Why the last try didn't save. */
   readonly refusal: string | null;
+  /** Being saved: the window stays until that is settled. */
   readonly pending: boolean;
+  readonly returnFocusTo: HTMLElement | null;
   readonly onEdit: () => void;
   readonly onSave: (name: string) => void;
   readonly onClose: () => void;
@@ -34,13 +36,14 @@ export function GithubNameWindow(props: {
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) props.onClose();
+        if (!open && !pending) props.onClose();
       }}
     >
       <DialogContent
         layout="banded"
         showCloseButton={false}
         className="sm:max-w-md"
+        returnFocusTo={props.returnFocusTo}
         aria-describedby={undefined}
       >
         <form onSubmit={save} className="flex min-w-0 flex-col">
@@ -75,7 +78,12 @@ export function GithubNameWindow(props: {
             </div>
           </div>
           <div className="flex justify-end gap-2 border-t border-border/60 bg-foreground/3 px-4 py-3">
-            <Button type="button" variant="ghost" onClick={props.onClose}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={pending}
+              onClick={props.onClose}
+            >
               Cancel
             </Button>
             <Button

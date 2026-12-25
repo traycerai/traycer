@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, vi } from "vitest";
 import {
   recordNegotiatedHostMethods,
@@ -15,6 +16,7 @@ import type { ListedMentionChoice } from "@traycer-clients/shared/host-client/bo
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  GITHUB_PATHS,
   githubAccount,
   githubRow,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
@@ -56,6 +58,32 @@ export const LABS = githubAccount(2, { accountLogin: "acme-labs" });
 export function installKeyOf(account: GithubConnectorAccount): string {
   if (account.installKey === null) throw new Error("account without install");
   return account.installKey;
+}
+
+export const ADDRESS = "@traycerai Reviewer";
+
+export function stopped(overrides: Partial<GithubConnectorAccount>) {
+  return { ...ACME, status: "disconnected", ...overrides } as const;
+}
+
+export const SUSPENDED = stopped({ reason: "suspended" });
+export const WAITING = stopped({
+  status: "awaiting_approval",
+  statusReason: "github_install_requested",
+});
+
+/** The bot taken off GitHub, with its account still there. */
+export const OFF = [
+  { provider: "github" as const, state: "removed" as const, scopes: [] },
+];
+
+export async function choose(user: UserEvent, item: string): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "More for GitHub" }));
+  await user.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+export function addPress(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: "Connect GitHub" });
 }
 
 /** The bot's name as one account knows it. */
@@ -136,6 +164,10 @@ interface GithubWorld {
   /** False for a computer that is off: it can't say where it is. */
   computerAnswers: boolean;
   phone: boolean;
+  /** Traycer refuses to disconnect an account while set. */
+  disconnectFails: boolean;
+  /** Holds the answer to a disconnect. */
+  disconnectGate: Promise<void> | null;
 }
 
 export interface GithubWorldHandle {
@@ -144,6 +176,8 @@ export interface GithubWorldHandle {
   readonly opened: () => string[];
   /** How often Connect's accounts were read. */
   readonly accountReads: () => number;
+  /** The paths of the disconnects asked for. */
+  readonly disconnects: () => string[];
   readonly mount: (
     server: Server,
     options: Partial<HarnessOptions>,
@@ -159,6 +193,8 @@ export function setupGithubWorld(): GithubWorldHandle {
     down: false,
     computerAnswers: true,
     phone: false,
+    disconnectFails: false,
+    disconnectGate: null,
   };
   let runtime: OwnEnvironmentAuthRuntime;
   let transport: OwnEnvironmentTransport;
@@ -204,6 +240,8 @@ export function setupGithubWorld(): GithubWorldHandle {
       down: false,
       computerAnswers: true,
       phone: false,
+      disconnectFails: false,
+      disconnectGate: null,
     });
     links.length = 0;
     connectRequests.length = 0;
@@ -222,6 +260,16 @@ export function setupGithubWorld(): GithubWorldHandle {
           : jsonResponse(200, {
               connectors: [githubRow(state.accounts, true)],
             });
+      }
+      const target = state.accounts.find(
+        ({ linkId }) => path === GITHUB_PATHS.disconnect(linkId),
+      );
+      if (request.method === "POST" && target !== undefined) {
+        return (state.disconnectGate ?? Promise.resolve()).then(() => {
+          if (state.disconnectFails) return jsonResponse(500, {});
+          state.accounts = state.accounts.filter((item) => item !== target);
+          return jsonResponse(200, { status: "disconnected" });
+        });
       }
       return undefined;
     }, directory());
@@ -252,6 +300,12 @@ export function setupGithubWorld(): GithubWorldHandle {
       transport.requests.filter((request) =>
         request.url.pathname.endsWith("/connector-services"),
       ).length,
+    disconnects: () =>
+      transport.requests.flatMap(({ method, url }) =>
+        method === "POST" && url.pathname.endsWith("/disconnect")
+          ? [url.pathname]
+          : [],
+      ),
     mount: (server, options) => {
       setPhoneLayoutOnly(state.phone);
       const host = buildEnvironmentClient({

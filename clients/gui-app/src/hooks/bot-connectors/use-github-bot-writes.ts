@@ -37,6 +37,12 @@ function reread({ client, viewer, bot }: Pressed): Promise<void> {
   return refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
 }
 
+/** Reads the bot's settings again, and the repositories it can be limited to. */
+export function useGithubBotReread(bot: ConnectorBotKey): () => Promise<void> {
+  const capture = useCapture(bot);
+  return () => reread(capture());
+}
+
 /** Where a bot's name is to work: in one account and in others, or at all. */
 export interface GithubReachWrite<Reach> {
   readonly write: Pick<
