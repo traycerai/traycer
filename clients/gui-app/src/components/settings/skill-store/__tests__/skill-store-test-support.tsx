@@ -20,7 +20,10 @@ import type {
   TaskAppearance,
   TaskKind,
 } from "@traycer/protocol/host/epic/task-kind";
-import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
+import type {
+  TraycerSkill,
+  WorkerSkillChange,
+} from "@/lib/skill-store/skill-store-answers";
 import {
   mountTeamPage,
   poolSource,
@@ -771,6 +774,8 @@ export class SkillStoreShell {
    */
   places: PlaceRow[] = [];
   placesPageSize = 30;
+  /** What the workers under the chat asked about changed. */
+  workerChanges: readonly WorkerSkillChange[] = [];
   deleted: DeletedSkill[] = [];
   histories = new Map<string, HistoryVersion[]>();
   /** A skill with no entry answers History without saying what it was drafted from, as an older server does. */
@@ -870,6 +875,7 @@ export class SkillStoreShell {
     // across all of the person's.
     if (
       route !== "places" &&
+      route !== "worker-changes" &&
       this.environmentId !== null &&
       caller.environmentId !== this.environmentId
     ) {
@@ -952,7 +958,8 @@ export class SkillStoreShell {
   }
 
   /**
-   * `places` searches across environments; the rest are one person's routes.
+   * `places` searches across environments and `worker-changes` goes by a chat;
+   * the rest are one person's routes in an environment.
    * Split so each method stays within the complexity limit. The answers are unchanged.
    */
   private answerTo(
@@ -960,11 +967,13 @@ export class SkillStoreShell {
     body: Record<string, unknown>,
   ): ShellAnswer {
     if (route === "places") return answered(this.placesAnswer(body));
+    if (route === "worker-changes")
+      return answered({ changes: this.workerChanges });
     return this.personAnswer(route, body);
   }
 
   private personAnswer(
-    route: Exclude<SkillsRoute, "places">,
+    route: Exclude<SkillsRoute, "places" | "worker-changes">,
     body: Record<string, unknown>,
   ): ShellAnswer {
     if (route === "repository/scan") {
