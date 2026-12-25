@@ -1,0 +1,42 @@
+import {
+  queryOptions,
+  useQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type { ChatServicesOfBot } from "@traycer/protocol/environment/connector-chat-services";
+import {
+  retryBotConnectorRead,
+  sendBotConnectorRead,
+  useBotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
+
+/**
+ * `GET /api/connector-bindings/chat-services` for a whole task: what the chat
+ * services say of each of its bots the person can see. Null: this server has
+ * no such answer. A service changes these facts and nothing tells the app, so
+ * it reads again when the person comes back to the window.
+ */
+export function useTaskChatServicesQuery(
+  taskId: string,
+): UseQueryResult<ReadonlyArray<ChatServicesOfBot> | null> {
+  const viewer = useBotConnectorViewer();
+  return useQuery(
+    queryOptions<ReadonlyArray<ChatServicesOfBot> | null>({
+      queryKey: botConnectorQueryKeys.taskChatServices(viewer, taskId),
+      meta: signInReadMeta(viewer.userId, null),
+      queryFn: async () =>
+        (
+          await sendBotConnectorRead(viewer, {
+            op: "chat-services.task",
+            taskId,
+          })
+        ).bots,
+      enabled: viewer.ready,
+      retry: retryBotConnectorRead,
+      staleTime: 60 * 1_000,
+      refetchOnWindowFocus: true,
+    }),
+  );
+}

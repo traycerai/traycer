@@ -1,12 +1,22 @@
 import type { ReactNode } from "react";
-import { ArrowUpRight, CircleAlert, Paperclip } from "lucide-react";
+import { ArrowUpRight, CircleAlert, Paperclip, X } from "lucide-react";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
-import { postFailureText } from "@/components/chat/segments/connector-post-words";
+import {
+  useChatTileSession,
+  type ChatTileSessionValue,
+} from "@/components/chat/chat-tile-session-context";
+import {
+  canRetryPost,
+  postFailureText,
+} from "@/components/chat/segments/connector-post-words";
+import { useCanEditProposals } from "@/components/chat/segments/trigger-proposal-context";
+import { useConnectorPostAction } from "@/components/chat/segments/use-connector-post-action";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useOpenLink } from "@/lib/links/open-link";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /** The names of the files a post carried, under its text. */
 export function ConnectorPostFiles(props: {
@@ -23,12 +33,14 @@ export function ConnectorPostFiles(props: {
 
 /**
  * What became of a message the bot posted into a service, under the message:
- * sent, which opens it there; not confirmed yet; or why it did not go out.
+ * sent, which opens it there; not confirmed yet; or why it did not go out,
+ * with a way to send it again where that can help.
  */
 export function ConnectorPostMark(props: {
+  readonly blockId: string;
   readonly post: ConnectorPostStamp;
 }): ReactNode {
-  const { post } = props;
+  const { blockId, post } = props;
   switch (post.status) {
     case "posted":
       return <PostedMark post={post} />;
@@ -49,7 +61,9 @@ export function ConnectorPostMark(props: {
         </p>
       );
     case "failed":
-      return post.dismissed ? null : <FailedMark post={post} />;
+      return post.dismissed ? null : (
+        <FailedMark blockId={blockId} post={post} />
+      );
   }
 }
 
@@ -86,17 +100,69 @@ function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
   );
 }
 
-function FailedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
+function FailedMark(props: {
+  readonly blockId: string;
+  readonly post: ConnectorPostStamp;
+}): ReactNode {
+  const { blockId, post } = props;
   const bot = useOutsideBot();
+  const session = useChatTileSession();
+  const canEdit = useCanEditProposals();
   return (
-    <p
+    <div
       role="alert"
-      className="m-0 flex min-w-0 items-start gap-2 px-1 py-1 text-ui-sm text-destructive"
+      // On touch the buttons get finger-sized hit areas, the row's height
+      // unchanged.
+      data-mobile-shell-touch-scope=""
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-1 py-1 text-ui-sm text-destructive"
     >
-      <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 wrap-anywhere">
-        {postFailureText(props.post, outsideBotName(bot))}
+      <span className="flex min-w-0 items-start gap-2">
+        <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 wrap-anywhere">
+          {postFailureText(post, outsideBotName(bot))}
+        </span>
       </span>
-    </p>
+      {session === null || !canEdit ? null : (
+        <FailedActions session={session} blockId={blockId} post={post} />
+      )}
+    </div>
+  );
+}
+
+function FailedActions(props: {
+  readonly session: ChatTileSessionValue;
+  readonly blockId: string;
+  readonly post: ConnectorPostStamp;
+}): ReactNode {
+  const action = useConnectorPostAction(props.session, props.blockId);
+  if (action === null) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      {canRetryPost(props.post) ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={action.pending}
+          onClick={() => {
+            action.press("retry");
+          }}
+        >
+          Try again
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Dismiss"
+        disabled={action.pending}
+        onClick={() => {
+          action.press("dismiss");
+        }}
+      >
+        <X aria-hidden />
+      </Button>
+    </span>
   );
 }

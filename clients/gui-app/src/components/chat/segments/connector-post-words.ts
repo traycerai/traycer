@@ -20,3 +20,8 @@ export function postFailureText(
       return `${service} didn’t answer`;
   }
 }
+
+/** Whether sending the same post again can help. */
+export function canRetryPost(post: ConnectorPostStamp): boolean {
+  return post.cause === "no_answer" || post.cause === "not_in_place";
+}

@@ -1092,7 +1092,10 @@ function CourierTextItem({
           </div>
         )}
         {segment.connectorPost === undefined ? null : (
-          <ConnectorPostMark post={segment.connectorPost} />
+          <ConnectorPostMark
+            blockId={segment.id}
+            post={segment.connectorPost}
+          />
         )}
         <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
@@ -2083,6 +2086,7 @@ function PromotedSubagentItem(props: {
 
 /** A message the bot posted into a service, as the Detailed view draws it: its text, then what became of it. */
 function PostedMessage(props: {
+  readonly blockId: string;
   readonly post: ConnectorPostStamp;
   readonly findUnitId: string;
 }): ReactNode {
@@ -2097,7 +2101,7 @@ function PostedMessage(props: {
         imageContext={undefined}
       />
       <ConnectorPostFiles files={post.files} />
-      <ConnectorPostMark post={post} />
+      <ConnectorPostMark blockId={props.blockId} post={post} />
     </div>
   );
 }
@@ -2201,7 +2205,11 @@ export function AssistantSegment({
         );
       if (segment.connectorPost !== undefined)
         return (
-          <PostedMessage post={segment.connectorPost} findUnitId={findUnitId} />
+          <PostedMessage
+            blockId={segment.id}
+            post={segment.connectorPost}
+            findUnitId={findUnitId}
+          />
         );
       const place = drawnPlaceLine(segment.connectorLine);
       if (place !== null) return <ConnectorPlaceLine line={place} />;

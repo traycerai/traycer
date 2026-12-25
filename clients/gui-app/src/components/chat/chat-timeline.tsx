@@ -55,6 +55,7 @@ import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
+import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
 import {
@@ -601,7 +602,12 @@ export const ChatTimeline = memo(function ChatTimeline({
   // The list takes a null footer for no footer, which changes how it holds to
   // the end, so the fragment keeps one present in a bot's chat.
   const listFooter = useMemo(
-    () => <>{courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}</>,
+    () => (
+      <>
+        <BotServiceLines />
+        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+      </>
+    ),
     [courierSkin],
   );
 
@@ -1164,7 +1170,10 @@ export function SeededChatTimeline(props: {
                   ) : null,
                 )}
               </div>
-              {courierSkin ? null : <div>{CHAT_TIMELINE_LIST_FOOTER}</div>}
+              <div>
+                <BotServiceLines />
+                {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+              </div>
               <div style={{ height: contentInsetEndAdjustment }} />
             </div>
           </div>
