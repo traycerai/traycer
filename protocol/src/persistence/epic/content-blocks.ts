@@ -36,6 +36,7 @@ import {
   chatRequestListeningSchema,
   connectorLineSchema,
   connectorPostStampSchema,
+  outsideIdSchema,
   outsideTextSchema,
 } from "./outside-conversation";
 
@@ -1360,9 +1361,9 @@ export type ChatRequestOutcome = z.infer<typeof chatRequestOutcomeSchema>;
 
 /**
  * A request's settlement. Written once, the first settlement wins, and never
- * changed after. `by` names a role, never an account: the block that carries
- * it is published. `answers` is empty except for an input request; `note` is
- * the person's note on a denied permission, `null` otherwise.
+ * changed after. `by` names a role; `byName` and `byUserId` say which person,
+ * where the host knows. `answers` is empty except for an input request; `note`
+ * is the person's note on a denied permission, `null` otherwise.
  */
 export const chatRequestSettlementSchema = lazySchema(() =>
   z.object({
@@ -1378,6 +1379,8 @@ export const chatRequestSettlementSchema = lazySchema(() =>
     note: z.string().nullable(),
     /** The name of who answered, as the card shows it. Never an account id. */
     byName: outsideTextSchema.optional().catch(undefined),
+    /** Their account id, which tells a reader's own answer from another's. */
+    byUserId: outsideIdSchema.optional().catch(undefined),
   }),
 );
 export type ChatRequestSettlement = z.infer<typeof chatRequestSettlementSchema>;

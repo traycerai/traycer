@@ -46,7 +46,10 @@ import {
   type PermissionSubject,
   type ToolPermissionText,
 } from "@/components/chat/segments/request-card-text";
-import { useRequestAnswerDownLink } from "@/components/chat/segments/request-answer-links";
+import {
+  useRequestAnswerDownLink,
+  useSettledByOther,
+} from "@/components/chat/segments/request-answer-links";
 import {
   RequestAsk,
   RequestCommand,
@@ -265,6 +268,7 @@ function SettledPermissionCard(props: {
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
   const find = useCardFind(props.requestId);
   const note = denialNote(settlement);
+  const theirs = useSettledByOther(settlement);
   return (
     <RequestShell
       find={find}
@@ -314,7 +318,7 @@ function SettledPermissionCard(props: {
       />
       {note === null ? null : (
         <p className="m-0 break-words text-foreground/85">
-          {session.isOwner ? "Your note" : "Note"}:{" "}
+          {session.isOwner && !theirs ? "Your note" : "Note"}:{" "}
           <span
             data-chat-find-unit={requestCardFindUnitId(props.requestId, "note")}
           >
