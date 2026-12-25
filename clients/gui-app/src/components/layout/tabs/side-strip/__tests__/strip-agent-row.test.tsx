@@ -29,8 +29,8 @@ function runningAgent(since: number): StripAgent {
   };
 }
 
-/** The row's name and, when it has one, its elapsed time: everything after the glyph. */
-function shownAfterGlyph(since: number): ReadonlyArray<string | null> {
+/** The row's name and, when it has one, its elapsed time: everything after the dot. */
+function shownAfterDot(since: number): ReadonlyArray<string | null> {
   render(
     <StripAgentRow
       agent={runningAgent(since)}
@@ -52,15 +52,15 @@ describe("StripAgentRow's elapsed time", () => {
     ["a day, not 24 hours", 24 * HOUR_MS, "1d"],
     ["days, the minutes dropped", 3 * 24 * HOUR_MS + 5 * HOUR_MS, "3d"],
   ])("reads %s as %s", (_name, elapsedMs, expected) => {
-    expect(shownAfterGlyph(NOW - elapsedMs)).toEqual(["Runs", expected]);
+    expect(shownAfterDot(NOW - elapsedMs)).toEqual(["Runs", expected]);
   });
 
   it("shows no time when the agent has no start time, not an epoch's worth of hours", () => {
-    expect(shownAfterGlyph(0)).toEqual(["Runs"]);
+    expect(shownAfterDot(0)).toEqual(["Runs"]);
   });
 });
 
-describe("StripAgentRow's status glyph", () => {
+describe("StripAgentRow's status dot", () => {
   it.each([
     ["running", "running"],
     ["background", "background"],
@@ -69,7 +69,7 @@ describe("StripAgentRow's status glyph", () => {
     ["interview", "interview"],
     ["approval", "approval"],
     ["done", "done"],
-  ] as const)("draws a %s agent with the %s glyph", (kind, glyph) => {
+  ] as const)("draws a %s agent with the %s dot", (kind, dot) => {
     render(
       <StripAgentRow
         agent={{ ...runningAgent(0), kind }}
@@ -82,9 +82,9 @@ describe("StripAgentRow's status glyph", () => {
     expect(
       screen
         .getByTestId("strip-agent-a1")
-        .querySelector("[data-status-glyph]")
-        ?.getAttribute("data-status-glyph"),
-    ).toBe(glyph);
+        .querySelector("[data-status-dot]")
+        ?.getAttribute("data-status-dot"),
+    ).toBe(dot);
   });
 
   it("bolds and names an unread agent, then clears only those cues when read", () => {

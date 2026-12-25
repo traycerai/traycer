@@ -107,6 +107,7 @@ export function SideStripTabRow(props: {
       activityStatus={activityStatus}
       indicatorState={item.indicatorState}
       tabId={tab.id}
+      presentation="glyph"
     />
   );
   const fullCard = fullCardOf({

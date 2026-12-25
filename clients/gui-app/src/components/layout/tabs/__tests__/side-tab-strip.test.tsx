@@ -2369,16 +2369,16 @@ describe("<SideTabStrip />", () => {
       });
     }
 
-    /** The glyph a row draws, by the `StatusGlyph` kind it carries. */
-    function glyphKindOf(row: HTMLElement): string | null {
+    /** The dot a row draws, by the `StatusDot` kind it carries. */
+    function dotKindOf(row: HTMLElement): string | null {
       return (
         row
-          .querySelector("[data-status-glyph]")
-          ?.getAttribute("data-status-glyph") ?? null
+          .querySelector("[data-status-dot]")
+          ?.getAttribute("data-status-dot") ?? null
       );
     }
 
-    /** The glyph the Agents panel's own icon draws for a chat in this state. */
+    /** The dot the Agents panel's own icon draws for a chat in this state. */
     function panelGlyphKind(
       state: NotificationIndicatorState,
       running: IndicatorRunningKind,
@@ -2396,11 +2396,11 @@ describe("<SideTabStrip />", () => {
             runningTitle="Running"
             defaultIcon={null}
             agentSurface="gui"
-            presentation="glyph"
+            presentation="dot"
           />
         </TooltipProvider>,
       );
-      const kind = glyphKindOf(container);
+      const kind = dotKindOf(container);
       unmount();
       return kind;
     }
@@ -2432,7 +2432,7 @@ describe("<SideTabStrip />", () => {
         expect(radar.getAttribute("aria-label")).toBe("Radar, unread, running");
         expect(radar.dataset.status).toBe("turn");
         expect(
-          radar.querySelector('[data-status-glyph="running"]'),
+          radar.querySelector('[data-status-dot="running"]'),
         ).not.toBeNull();
 
         indicatorState.value = {
@@ -2455,7 +2455,7 @@ describe("<SideTabStrip />", () => {
         );
         expect(rerenderedRadar.dataset.status).toBe("turn");
         expect(
-          rerenderedRadar.querySelector('[data-status-glyph="running"]'),
+          rerenderedRadar.querySelector('[data-status-dot="running"]'),
         ).not.toBeNull();
       });
 
@@ -2521,7 +2521,7 @@ describe("<SideTabStrip />", () => {
         expect(name.className).not.toContain("text-muted-foreground");
       });
 
-      it("draws a running, a waiting and a failed agent with the glyph the Agents panel draws for the same state", async () => {
+      it("draws a running, a waiting and a failed agent with the dot the Agents panel draws for the same state", async () => {
         openEpicTabs(["Alpha"]);
         warmEpic("e-alpha", [
           chatProjection("c-run", { title: "Runs" }),
@@ -2538,7 +2538,7 @@ describe("<SideTabStrip />", () => {
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
         const drawn = ["c-run", "c-wait", "c-fail"].map((id) =>
-          glyphKindOf(screen.getByTestId(`strip-agent-${id}`)),
+          dotKindOf(screen.getByTestId(`strip-agent-${id}`)),
         );
 
         expect(drawn).toEqual([
@@ -2582,7 +2582,7 @@ describe("<SideTabStrip />", () => {
         expect(screen.getByTestId("strip-agent-group").hidden).toBe(false);
         // Expanded agents remain nested while the task keeps its meter.
         expect(within(beta).getByTestId("side-tab-meter")).toBeTruthy();
-        expect(beta.querySelector("[data-status-glyph]")).toBeNull();
+        expect(beta.querySelector("[data-status-dot]")).toBeNull();
 
         fireEvent.click(chevron);
         await flushNav();
@@ -2590,7 +2590,7 @@ describe("<SideTabStrip />", () => {
         expect(within(beta).getByTestId("side-tab-meter")).toBeTruthy();
       });
 
-      it("puts the chevron at the trailing edge, before a yielding glyph's cell and before the close, on a Needs you row as on a Working one", async () => {
+      it("puts the chevron at the trailing edge, before a yielding dot's cell and before the close, on a Needs you row as on a Working one", async () => {
         openEpicTabs(["Alpha", "Beta", "Gamma"]);
         warmEpic("e-beta", [chatProjection("b-wait", { title: "B waits" })]);
         warmEpic("e-gamma", [chatProjection("g-run", { title: "G runs" })]);
@@ -2606,11 +2606,11 @@ describe("<SideTabStrip />", () => {
             within(row)
               .getByTestId("side-tab-trailing")
               .querySelectorAll(
-                '[data-testid="side-tab-disclosure"], [data-status-glyph], [data-testid="side-tab-needs-you-ping"], [data-testid^="tab-close-"]',
+                '[data-testid="side-tab-disclosure"], [data-status-dot], [data-testid="side-tab-needs-you-ping"], [data-testid^="tab-close-"]',
               ),
           ).map(
             (node) =>
-              node.getAttribute("data-status-glyph") ??
+              node.getAttribute("data-status-dot") ??
               (node.getAttribute("data-testid") === "side-tab-needs-you-ping"
                 ? "needs-you"
                 : null) ??
@@ -2646,7 +2646,7 @@ describe("<SideTabStrip />", () => {
           "strip-agent-host:approval-0",
         );
         expect(needsYou.getAttribute("data-status")).toBe("waiting");
-        expect(glyphKindOf(needsYou)).toBe("approval");
+        expect(dotKindOf(needsYou)).toBe("approval");
 
         fireEvent.click(needsYou);
 
@@ -3742,7 +3742,7 @@ describe("<SideTabStrip />", () => {
         );
         if (card === null) throw new Error("expanded row card did not open");
         expect(card.textContent).not.toContain("Done, unread");
-        expect(card.querySelector('[data-status-glyph="done"]')).toBeNull();
+        expect(card.querySelector('[data-status-dot="done"]')).toBeNull();
       });
 
       it("keeps Needs you detail and shows To review detail only for a failure", async () => {
@@ -4085,11 +4085,11 @@ describe("<SideTabStrip />", () => {
             within(screen.getByTestId("tab-epic-e-gamma"))
               .getByTestId("side-tab-trailing")
               .querySelectorAll(
-                '[data-status-glyph], [data-testid="side-tab-section-time"], [data-testid="side-tab-disclosure"], [data-testid^="tab-close-"]',
+                '[data-status-dot], [data-testid="side-tab-section-time"], [data-testid="side-tab-disclosure"], [data-testid^="tab-close-"]',
               ),
           ).map(
             (node) =>
-              node.getAttribute("data-status-glyph") ??
+              node.getAttribute("data-status-dot") ??
               (node.getAttribute("data-testid") ?? "").replace(
                 /^tab-close-.*/,
                 "close",
@@ -4098,7 +4098,7 @@ describe("<SideTabStrip />", () => {
         ).toEqual(["side-tab-section-time", "side-tab-disclosure", "close"]);
       });
 
-      it("lets a one-line row's meter and glyph yield to the chevron and the close, where a chip stayed", async () => {
+      it("lets a one-line row's meter and dot yield to the chevron and the close, where a chip stayed", async () => {
         openEpicTabs(["Alpha", "Beta", "Gamma"]);
         warmEpic("e-beta", [
           chatProjection("b-1", { title: "One" }),
@@ -4126,7 +4126,7 @@ describe("<SideTabStrip />", () => {
           );
         };
         expect(yields("e-beta", '[data-testid="side-tab-meter"]')).toBe(true);
-        expect(yields("e-gamma", "[data-status-glyph]")).toBe(true);
+        expect(yields("e-gamma", "[data-status-dot]")).toBe(true);
       });
 
       it("keeps the current task's tint and its always-shown close in whichever section it is in", async () => {
@@ -4519,7 +4519,7 @@ describe("<SideTabStrip />", () => {
         expect(pills("e-delta")).toEqual({ needs: null, failed: null });
       });
 
-      it("leaves a late waiting bit out of a phone row's glyph and meter", async () => {
+      it("leaves a late waiting bit out of a phone row's dot and meter", async () => {
         openEpicTabs(["Alpha"]);
         useCloudNotificationsStore.getState().reset();
         warmEpic("e-alpha", [
@@ -4774,7 +4774,7 @@ describe("<SideTabStrip />", () => {
             "2 need you",
           );
           expect(screen.getByRole("tab", { name: /2 need you/ })).toBe(row);
-          expect(row.querySelector("[data-status-glyph]")).toBeNull();
+          expect(row.querySelector("[data-status-dot]")).toBeNull();
           expect(row.querySelectorAll("[data-pip]")).toHaveLength(0);
         } finally {
           disposeAllChatSessions();
@@ -4783,7 +4783,7 @@ describe("<SideTabStrip />", () => {
         }
       });
 
-      it("leaves a cleared failure bit out of the phone row's glyph", async () => {
+      it("leaves a cleared failure bit out of the phone row's dot", async () => {
         openEpicTabs(["Alpha"]);
         useCloudNotificationsStore.getState().reset();
         useCloudNotificationsStore.getState().applySnapshot({
@@ -4814,9 +4814,7 @@ describe("<SideTabStrip />", () => {
           expect(
             within(alpha).queryByTestId("side-tab-failed-ping"),
           ).toBeNull();
-          expect(
-            alpha.querySelector('[data-status-glyph="failure"]'),
-          ).toBeNull();
+          expect(alpha.querySelector('[data-status-dot="failure"]')).toBeNull();
         } finally {
           disposeAllChatSessions();
           coolAllEpics();
@@ -4825,7 +4823,7 @@ describe("<SideTabStrip />", () => {
         }
       });
 
-      it("keeps a terminal failure on the phone row's glyph", async () => {
+      it("keeps a terminal failure on the phone row's dot", async () => {
         disposeAllChatSessions();
         coolAllEpics();
         useAppLocalNotificationsStore.setState({ byId: {} });
@@ -4864,7 +4862,7 @@ describe("<SideTabStrip />", () => {
             within(alpha).queryByTestId("side-tab-failed-ping"),
           ).toBeNull();
           expect(
-            alpha.querySelector('[data-status-glyph="failure"]'),
+            alpha.querySelector('[data-status-dot="failure"]'),
           ).not.toBeNull();
         } finally {
           useAppLocalNotificationsStore.setState({ byId: {} });
@@ -5336,20 +5334,20 @@ describe("<SideTabStrip />", () => {
         ...NONE,
         name: "5 one agent running a turn",
         turn: 1,
-        shows: "running glyph",
+        shows: "running dot",
       },
       {
         ...NONE,
         name: "5 a running turn over a terminal failure",
         terminalFailure: true,
         turn: 1,
-        shows: "running glyph",
+        shows: "running dot",
       },
       {
         ...NONE,
         name: "6 background work only",
         background: 1,
-        shows: "background glyph",
+        shows: "background dot",
       },
       {
         ...NONE,
@@ -5362,13 +5360,13 @@ describe("<SideTabStrip />", () => {
         name: "7 an unread done over a terminal failure",
         flags: { unreadDone: true },
         terminalFailure: true,
-        shows: "failure glyph",
+        shows: "failure dot",
       },
       {
         ...NONE,
         name: "8 a terminal failure",
         terminalFailure: true,
-        shows: "failure glyph",
+        shows: "failure dot",
       },
       {
         ...NONE,
@@ -5445,9 +5443,9 @@ describe("<SideTabStrip />", () => {
       );
       if (needs !== null) return "Needs you ping";
       if (slot.querySelector('[data-testid="side-tab-meter"]')) return "meter";
-      const glyph = slot.querySelector("[data-status-glyph]");
-      if (glyph !== null) {
-        return `${glyph.getAttribute("data-status-glyph") ?? ""} glyph`;
+      const dot = slot.querySelector("[data-status-dot]");
+      if (dot !== null) {
+        return `${dot.getAttribute("data-status-dot") ?? ""} dot`;
       }
       if (slot.querySelector('[data-testid^="header-tab-title-generating"]')) {
         return "spinner";
@@ -5479,16 +5477,16 @@ describe("<SideTabStrip />", () => {
         expect(shownBy(screen.getByTestId("tab-epic-e-beta"))).toBe(row.shows);
       });
 
-      it("has a glyph yield to the close in the one cell it shares, its label still in the row", async () => {
+      it("has a dot yield to the close in the one cell it shares, its label still in the row", async () => {
         setBeta({ ...NONE, turn: 1 });
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
         const beta = screen.getByTestId("tab-epic-e-beta");
-        const glyph = within(beta).getByRole("status", {
+        const dot = within(beta).getByRole("status", {
           name: "Task activity in progress",
         });
-        expect(closeCellOf(beta).contains(glyph)).toBe(true);
-        expect(within(beta).getAllByRole("status")).toContain(glyph);
+        expect(closeCellOf(beta).contains(dot)).toBe(true);
+        expect(within(beta).getAllByRole("status")).toContain(dot);
       });
 
       it("keeps the one-count needs-you flag when the prompt is not available", async () => {
@@ -5530,7 +5528,7 @@ describe("<SideTabStrip />", () => {
         expect(title.className).not.toContain("font-semibold");
         expect(title.textContent.match(/, unread/g)).toHaveLength(1);
         expect(close.parentElement?.dataset.revealed).toBe("always");
-        expect(alpha.querySelector('[data-status-glyph="done"]')).toBeNull();
+        expect(alpha.querySelector('[data-status-dot="done"]')).toBeNull();
       });
 
       it("gives a rename input the whole row, with no status and no close", async () => {
