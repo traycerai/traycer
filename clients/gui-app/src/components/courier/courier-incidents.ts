@@ -1,0 +1,138 @@
+import {
+  drawnExternalEvent,
+  factsLine,
+  userMessageShownSentAt,
+  type ExternalEvent,
+} from "@/components/chat/external-sender-label";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { courierLocalDay } from "@/components/courier/courier-transcript-projection";
+import { hasRenderableMessageTime } from "@/lib/relative-time";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+
+/** One incident of a card that holds many. */
+export interface CourierIncident {
+  readonly messageId: string;
+  readonly title: string;
+  readonly facts: string;
+  readonly url: string | null;
+}
+
+/** Many incidents at once, as one card: the first few, and how many followed. */
+export interface CourierIncidents {
+  readonly shown: ReadonlyArray<CourierIncident>;
+  /** "9 more incidents, 14:23 to 14:26". */
+  readonly more: string;
+  /** Every incident's message, the counted ones too. */
+  readonly messageIds: ReadonlySet<string>;
+}
+
+/** How many incidents the card names. One more than these makes it one card. */
+const SHOWN_INCIDENTS = 3;
+/** A longer pause than this between two incidents starts a new card. */
+const LONGEST_PAUSE_MS = 10 * 60 * 1000;
+/** How a computer words `incident.triggered`, the first fact of the event. */
+const TRIGGERED = "Incident triggered";
+
+const cards = new WeakMap<object, CourierIncidents>();
+/** Each run's row by its first row, held while the same rows make the run. */
+const heldRuns = new WeakMap<
+  ChatMessage,
+  { readonly run: ReadonlyArray<ChatMessage>; readonly row: ChatMessage }
+>();
+
+/** The incidents a row draws in one card, or `null` for any other row. */
+export function courierIncidentsOf(row: ChatMessage): CourierIncidents | null {
+  return cards.get(row) ?? null;
+}
+
+/**
+ * `rows` (projected) with many new PagerDuty incidents in a row, nothing drawn
+ * between them, as one card on the first one's row. The other rows are not
+ * drawn. Only rows `adjacent` says nothing unloaded stands between are joined,
+ * and never across a day line.
+ */
+export function joinIncidentsAcrossRows(
+  rows: ReadonlyArray<ChatMessage>,
+  adjacent: (earlier: ChatMessage, later: ChatMessage) => boolean,
+): ReadonlyArray<ChatMessage> {
+  const joined: ChatMessage[] = [];
+  let run: ChatMessage[] = [];
+  const closeRun = () => {
+    joined.push(...(run.length > SHOWN_INCIDENTS ? [rowOf(run)] : run));
+    run = [];
+  };
+  for (const row of rows) {
+    const last = run.at(-1);
+    if (last !== undefined && !(follows(last, row) && adjacent(last, row)))
+      closeRun();
+    if (newIncidentOf(row) === null) joined.push(row);
+    else run.push(row);
+  }
+  closeRun();
+  return joined.length === rows.length ? rows : joined;
+}
+
+function newIncidentOf(row: ChatMessage): ExternalEvent | null {
+  if (row.externalMessage?.sender.provider !== "pagerduty") return null;
+  const event = drawnExternalEvent(row);
+  return event?.facts[0] === TRIGGERED &&
+    hasRenderableMessageTime(userMessageShownSentAt(row))
+    ? event
+    : null;
+}
+
+function follows(earlier: ChatMessage, later: ChatMessage): boolean {
+  if (newIncidentOf(later) === null) return false;
+  const from = userMessageShownSentAt(earlier);
+  const to = userMessageShownSentAt(later);
+  return (
+    Math.abs(to - from) <= LONGEST_PAUSE_MS &&
+    courierLocalDay(from) === courierLocalDay(to)
+  );
+}
+
+function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
+  const [first] = run;
+  const held = heldRuns.get(first);
+  if (
+    held?.run.length === run.length &&
+    held.run.every((row, index) => row === run[index])
+  )
+    return held.row;
+  // A segments array of its own, which the list compares.
+  const row = { ...first, segments: [...first.segments] };
+  cards.set(row, {
+    shown: run.slice(0, SHOWN_INCIDENTS).flatMap(incidentOf),
+    more: moreLine(run.slice(SHOWN_INCIDENTS)),
+    messageIds: new Set(run.map((message) => message.id)),
+  });
+  heldRuns.set(first, { run, row });
+  return row;
+}
+
+function incidentOf(row: ChatMessage): CourierIncident[] {
+  const event = newIncidentOf(row);
+  if (event === null) return [];
+  const [, ...about] = event.facts;
+  return [
+    {
+      messageId: row.id,
+      title: connectorHeaderLabel(event.title),
+      facts: factsLine([
+        courierClockLabel(userMessageShownSentAt(row)),
+        ...about,
+      ]),
+      url: event.url,
+    },
+  ];
+}
+
+function moreLine(rest: ReadonlyArray<ChatMessage>): string {
+  const times = rest.map(userMessageShownSentAt);
+  const first = courierClockLabel(Math.min(...times));
+  const last = courierClockLabel(Math.max(...times));
+  const noun = rest.length === 1 ? "incident" : "incidents";
+  const span = first === last ? first : `${first} to ${last}`;
+  return `${String(rest.length)} more ${noun}, ${span}`;
+}

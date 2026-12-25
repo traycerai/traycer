@@ -205,7 +205,33 @@ export const connectorReceiverSchema = lazySchema(() =>
 );
 export type ConnectorReceiver = z.infer<typeof connectorReceiverSchema>;
 
-/** The one quiet line a bot's tool call leaves in the conversation. */
+/**
+ * Something that already happened in a service: an incident of the last days.
+ * The title is plain text somebody outside wrote. `at` is epoch milliseconds;
+ * `level` is in words, "High".
+ */
+export const pastEventSchema = lazySchema(() =>
+  z.object({
+    id: outsideIdSchema,
+    title: outsideTextSchema,
+    at: z.number(),
+    level: outsideTextSchema.nullable(),
+    place: outsideTextSchema.nullable(),
+    url: httpsUrl,
+  }),
+);
+export type PastEvent = z.infer<typeof pastEventSchema>;
+
+/** A past event a person has their bot try (`triedEventOf`). */
+export const triedEventSchema = lazySchema(() =>
+  pastEventSchema.extend({ provider: outsideIdSchema }),
+);
+export type TriedEvent = z.infer<typeof triedEventSchema>;
+
+/**
+ * The one quiet line a bot's tool call leaves in the conversation, or its list
+ * of past events (`recent`).
+ */
 export const connectorLineSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     /** A trigger the bot set. `line` is the server's words for it. */
@@ -240,6 +266,12 @@ export const connectorLineSchema = lazySchema(() =>
       threadTitle,
       level: listeningLevelSchema.nullable(),
       receiver: connectorReceiverSchema.nullable(),
+    }),
+    /** Past events the person can have the bot try, newest first. */
+    z.object({
+      kind: z.literal("recent"),
+      provider: outsideIdSchema,
+      events: z.array(pastEventSchema).min(1).max(10),
     }),
   ]),
 );

@@ -1,5 +1,9 @@
 import { createContext } from "react";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import {
+  pastEventsOf,
+  tryEventPrompt,
+} from "@/components/chat/segments/past-events";
+import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 
 /**
  * The next steps the person has sent from each bot reply in a chat, by the
@@ -40,9 +44,9 @@ export function usedReplyNextSteps(
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const segment of message.segments) {
-      if (segment.kind !== "tool" || segment.nextSteps === undefined) continue;
+      if (segment.kind !== "tool") continue;
       const replyAt = segment.startedAt;
-      const sent = segment.nextSteps.filter((step) => {
+      const sent = offeredSteps(segment).filter((step) => {
         const sentAt = lastSentAt.get(step);
         return sentAt !== undefined && sentAt > replyAt;
       });
@@ -50,6 +54,16 @@ export function usedReplyNextSteps(
     }
   }
   return used;
+}
+
+/** What a call offers to send: a reply's steps, or past events to try. */
+function offeredSteps(segment: ToolSegment): ReadonlyArray<string> {
+  const past = pastEventsOf(segment);
+  return past === null
+    ? (segment.nextSteps ?? [])
+    : past.events.map((event) =>
+        tryEventPrompt({ ...event, provider: past.provider }),
+      );
 }
 
 export function sameUsedReplyNextSteps(

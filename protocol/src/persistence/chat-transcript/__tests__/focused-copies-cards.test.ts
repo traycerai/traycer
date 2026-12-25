@@ -54,6 +54,7 @@ import {
   resetBlockSeq,
 } from "./support/focused-records";
 import { STAMPS } from "../../../host/agent/gui/__tests__/outside-conversations-fixtures";
+import { TRIED_INCIDENT } from "../../../host/courier/__tests__/tried-event-fixtures";
 
 type InterviewBlock = Extract<OpenContentBlock, { readonly type: "interview" }>;
 
@@ -1119,6 +1120,21 @@ describe("focused-copies cards", () => {
 
     expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
     expect(openApprovalCopy(block).connectorLine).toBeUndefined();
+  });
+
+  it("keeps the past events a call offers, with their known keys", () => {
+    const { provider, ...event } = TRIED_INCIDENT;
+    const line = { kind: "recent" as const, provider, events: [event] };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-recent",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: { ...line, events: [{ ...event, later: "x" }] },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
   });
 
   it("emits only the exact allowed top-level keys for approval, file_change, and interview copies", () => {

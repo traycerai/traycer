@@ -696,6 +696,7 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
+import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
 import { promptWithFileContent } from "@/lib/composer/file-attachments";
 import { withFileOnDevice } from "@/lib/composer/landing-image-store";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -7273,10 +7274,13 @@ function useChatTileSessionViewModel(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
       if (userMessageSenderForProfile(profile) === null) return false;
-      const content = buildSubmittedChatJSONContent(
-        promptWithFileContent(step.prompt, step.file?.attrs ?? null),
-        slashCatalog,
-      );
+      const content =
+        step.tried === undefined
+          ? buildSubmittedChatJSONContent(
+              promptWithFileContent(step.prompt, step.file?.attrs ?? null),
+              slashCatalog,
+            )
+          : triedEventContent(step.tried, step.prompt);
       const submit: ChatComposerSubmitInput = {
         content,
         files: NO_FILES,

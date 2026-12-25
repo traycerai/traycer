@@ -24,6 +24,8 @@ import {
   ProposalRequestShell,
   type RenderProposalRequest,
 } from "./segments/request-shell";
+import { pastEventsOf } from "./segments/past-events";
+import { PastEventsCard } from "./segments/past-events-card";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import {
@@ -2166,6 +2168,15 @@ export function AssistantSegment({
             stamp={segment.sandboxSetupProposal}
             nextStepActions={nextStepActions}
             findUnitId={findUnitId}
+          />
+        );
+      const past = pastEventsOf(segment);
+      if (past !== null)
+        return (
+          <PastEventsCard
+            blockId={segment.id}
+            past={past}
+            actionHandler={nextStepActions}
           />
         );
       if (segment.request !== undefined && segment.request.secret !== null)
