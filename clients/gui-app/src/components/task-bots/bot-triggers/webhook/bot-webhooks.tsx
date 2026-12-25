@@ -111,10 +111,10 @@ function useWebhookReceiver(
   if (chatId === null || name === null) return null;
   return {
     name,
-    onOpen: () =>
+    onOpen: (opener) =>
       form.leave(() => {
         if (openTaskChat(bot.taskId, chatId, null)) closeBotSettings();
-      }),
+      }, opener),
   };
 }
 

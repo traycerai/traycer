@@ -123,6 +123,79 @@ test.describe("focus", () => {
   });
 });
 
+test.describe("Discard changes? from ⋯", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  for (const by of ["mouse", "keyboard"]) {
+    test(`gives ⋯ the focus back on Keep editing, by ${by}`, async ({
+      page,
+    }) => {
+      const editor = await openTriggers(page, "settings-webhooks=alerts");
+      const row = editor.getByRole("region", { name: "Alerts" });
+      await row.getByRole("button", { name: "Alerts", exact: true }).click();
+      const field = row.getByRole("textbox", { name: "What to do" });
+      await field.fill("Half typed");
+      const more = row.getByRole("button", { name: "More for Alerts" });
+      const choice = page.getByRole("menuitem", { name: "Recent requests" });
+      if (by === "mouse") {
+        await more.click();
+        const at = await boxOf(choice);
+        await choice.click();
+        // The pointer leaves the choice while the menu is still closing.
+        await page.mouse.move(at.x + at.width + 40, at.y + at.height + 40, {
+          steps: 4,
+        });
+      } else {
+        await more.focus();
+        await page.keyboard.press("Enter");
+        await expect(choice).toBeFocused();
+        await page.keyboard.press("Enter");
+      }
+      const question = page.getByTestId("confirm-destructive-dialog");
+      await expect(question).toBeVisible();
+
+      const keep = question.getByRole("button", { name: "Keep editing" });
+      if (by === "mouse") {
+        await keep.click();
+      } else {
+        await expect(keep).toBeFocused();
+        await page.keyboard.press("Enter");
+      }
+
+      await expect(question).toBeHidden();
+      await expect(more).toBeFocused();
+      await expect(field).toHaveValue("Half typed");
+    });
+  }
+});
+
+test.describe("while a pause is under way", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("a press on ⋯ neither opens the menu nor the row", async ({ page }) => {
+    const editor = await openTriggers(
+      page,
+      "settings-webhooks=alerts&settings-webhooks-hold=state",
+    );
+    const row = editor.getByRole("region", { name: "Alerts" });
+    const toggle = row.getByRole("button", { name: "Alerts", exact: true });
+    const receive = row.getByRole("switch", {
+      name: "Receive requests for Alerts",
+    });
+    const more = row.getByRole("button", { name: "More for Alerts" });
+    await receive.locator("xpath=..").click();
+    await expect(more).toBeDisabled();
+    const at = await boxOf(more);
+
+    // A real press at its place: a disabled button lets it fall through.
+    await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+    await nextFrames(page, 2);
+
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  });
+});
+
 test.describe("a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

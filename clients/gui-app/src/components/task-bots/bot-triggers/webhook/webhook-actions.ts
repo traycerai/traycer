@@ -1,8 +1,7 @@
-/** A write under way on one webhook; one at a time. */
+/** A write under way on one webhook; one at a time. A Test is none of them. */
 export type WebhookWrite =
   | "pause"
   | "resume"
-  | "test"
   | "key"
   | "address"
   | "save"
@@ -33,6 +32,8 @@ export interface WebhookText {
 export interface WebhookActions {
   /** The write under way, from its press to its answer. */
   readonly writing: WebhookWrite | null;
+  /** Whether a Test is under way, which no write waits for. */
+  readonly testing: boolean;
   /** Asks for the key, for Copy. It is never kept. */
   readonly revealKey: () => Promise<string>;
   readonly copyFailed: (offline: boolean) => void;

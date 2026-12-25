@@ -220,6 +220,19 @@ export function openBotWebhook(
   });
 }
 
+/**
+ * Takes what the open settings were opened for. It is carried out once, however
+ * often the settings are drawn anew: true only for the first to take it.
+ */
+export function takeBotWebhookOpening(webhook: BotWebhookOpening): boolean {
+  const { target } = useBotSettingsDialogStore.getState();
+  if (target?.webhook !== webhook) return false;
+  useBotSettingsDialogStore.setState({
+    target: { ...target, webhook: undefined },
+  });
+  return true;
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;

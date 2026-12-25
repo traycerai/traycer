@@ -446,10 +446,10 @@ function EndButton(props: {
       size="default-touch"
       variant="outline"
       disabled={webhook.waiting !== null}
-      aria-disabled={writing}
+      aria-disabled={actions.testing ? true : writing}
       onClick={actions.test}
     >
-      {actions.writing === "test" ? <Sending /> : null}
+      {actions.testing ? <Sending /> : null}
       Test
     </Button>
   );

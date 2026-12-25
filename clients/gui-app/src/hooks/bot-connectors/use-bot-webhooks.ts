@@ -197,7 +197,11 @@ async function sendWebhookWrite(
     listed: (webhooks) =>
       webhooks.some((entry) => entry.bindingId === webhook.bindingId)
         ? webhooks.map((entry) =>
-            entry.bindingId === webhook.bindingId ? webhook : entry,
+            // A Test's answer may be older than a write made meanwhile.
+            entry.bindingId === webhook.bindingId &&
+            Date.parse(entry.updatedAt) <= Date.parse(webhook.updatedAt)
+              ? webhook
+              : entry,
           )
         : [...webhooks, webhook],
   };
@@ -213,15 +217,13 @@ export function useBotWebhookWriteMutation(
   bot: ConnectorBotKey,
 ): UseMutationResult<ConnectorWebhook | null, Error, BotWebhookWrite> {
   const viewer = useBotConnectorViewer();
-  return usePressCapturedMutation<
+  const mutation = usePressCapturedMutation<
     ConnectorWebhook | null,
     Error,
     BotWebhookWrite,
     PressedWebhookWrite
   >(usePressedWebhookWrite(bot, viewer), {
     mutationKey: botConnectorMutationKeys.writeWebhooks(viewer, bot),
-    // A write can carry a tool's own secret. The cache drops it as soon as
-    // the control that sent it is gone.
     gcTime: 0,
     mutationFn: async (write, pressed) => {
       const scope = { client: pressed.client, signIn: pressed.drawn };
@@ -241,6 +243,14 @@ export function useBotWebhookWriteMutation(
       }
     },
   });
+  // A write can carry a tool's own secret, and the cache keeps a write for as
+  // long as the control that sent it is drawn. So it lets go once it settled.
+  const { isIdle, isPending, reset } = mutation;
+  const settled = !isIdle && !isPending;
+  useEffect(() => {
+    if (settled) reset();
+  }, [settled, reset]);
+  return mutation;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
@@ -34,8 +35,8 @@ export function webhookOutcomeOf(
 }
 
 /**
- * What a person may do to one webhook, one write at a time. A row in Triggers
- * and a card in the chat each hold their own.
+ * What a person may do to one webhook, one write at a time, and a Test beside
+ * them. A row in Triggers and a card in the chat each hold their own.
  */
 export function useWebhookActions(
   bot: ConnectorBotKey,
@@ -44,10 +45,13 @@ export function useWebhookActions(
 ): WebhookActions {
   const { bindingId } = webhook;
   const slot = useWriteSlot<WebhookWrite>();
+  const testSlot = useWriteSlot<"test">();
+  // The last press the status line tells about.
+  const lastPress = useRef<symbol | null>(null);
   const mayWrite = useLiveFlag(canEdit);
   const recordPress = useWebhookPressStore((state) => state.recordPress);
-  const setToCopy = useWebhookPressStore((state) => state.setToCopy);
   const { mutateAsync } = useBotWebhookWriteMutation(bot);
+  const { mutateAsync: sendTest } = useBotWebhookWriteMutation(bot);
   const reveal = useRevealBotWebhookKey(bot);
 
   const pressed = (result: WebhookPressResult, offline: boolean): void =>
@@ -58,15 +62,15 @@ export function useWebhookActions(
       mark: webhookRequestMark(webhook),
     });
   const send = (
-    kind: WebhookWrite,
+    by: typeof mutateAsync,
     request: BotWebhookWrite,
   ): Promise<WebhookOutcome> => {
     if (!mayWrite()) return Promise.resolve("refused");
-    return mutateAsync(request).then(
+    return by(request).then(
       () => "done",
       (error: unknown) =>
         // Someone else removed it first.
-        kind === "remove" && isBotConnectorNotFound(error)
+        request.op === "webhooks.remove" && isBotConnectorNotFound(error)
           ? "done"
           : webhookOutcomeOf(error),
     );
@@ -78,13 +82,19 @@ export function useWebhookActions(
     const release = slot.take(kind);
     if (release === null) return Promise.resolve("held");
     recordPress(bindingId, null);
-    return send(kind, request).finally(release);
+    // A Save says nothing in the line, so a Test under way still may.
+    if (kind !== "save") lastPress.current = null;
+    return send(mutateAsync, request).finally(release);
   };
 
   return {
     writing: slot.holder,
+    testing: testSlot.holder !== null,
     revealKey: () => reveal(bindingId),
-    copyFailed: (offline) => pressed("copy-failed", offline),
+    copyFailed: (offline) => {
+      lastPress.current = null;
+      pressed("copy-failed", offline);
+    },
     setReceiving: (receiving) => {
       const { updatedAt } = webhook;
       void write(receiving ? "resume" : "pause", {
@@ -99,36 +109,29 @@ export function useWebhookActions(
       });
     },
     test: () => {
-      void write("test", { op: "webhooks.test", bindingId, bot }).then(
-        (outcome) => {
-          if (outcome === "held") return;
+      const release = slot.holder === null ? testSlot.take("test") : null;
+      if (release === null) return;
+      const press = Symbol("test");
+      lastPress.current = press;
+      recordPress(bindingId, null);
+      void send(sendTest, { op: "webhooks.test", bindingId, bot })
+        .finally(release)
+        .then((outcome) => {
+          if (lastPress.current !== press) return;
           pressed(
             outcome === "done" ? "test-arrived" : "test-failed",
             outcome === "offline",
           );
-        },
-      );
+        });
     },
-    changeKey: async (change) => {
-      const outcome = await write("key", {
+    changeKey: (change) =>
+      write("key", {
         op: "webhooks.key.change",
         bindingId,
         write: { ...bot, ...change },
-      });
-      if (outcome === "done") {
-        setToCopy(bindingId, NEW_PARTS[change.keyKind]);
-      }
-      return outcome;
-    },
-    replaceAddress: async () => {
-      const outcome = await write("address", {
-        op: "webhooks.address.replace",
-        bindingId,
-        bot,
-      });
-      if (outcome === "done") setToCopy(bindingId, ["address"]);
-      return outcome;
-    },
+      }),
+    replaceAddress: () =>
+      write("address", { op: "webhooks.address.replace", bindingId, bot }),
     remove: () => write("remove", { op: "webhooks.remove", bindingId, bot }),
     save: (from, to) =>
       write("save", {
@@ -138,6 +141,3 @@ export function useWebhookActions(
       }),
   };
 }
-
-/** What there is to copy after a change of key; no key makes a new address. */
-const NEW_PARTS = { key: ["key"], tool: [], none: ["address"] } as const;
