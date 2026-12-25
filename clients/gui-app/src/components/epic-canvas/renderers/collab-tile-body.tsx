@@ -67,7 +67,7 @@ import {
   useEpicArtifactFragment,
   useEpicCommentsHaveNoUsableRoom,
   useEpicPermissionRole,
-  useEpicSnapshotLoaded,
+  useEpicShown,
   useHeldEpicArtifactBody,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
@@ -278,7 +278,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     props.node.id,
     heldSource,
   );
-  const snapshotLoaded = useEpicSnapshotLoaded();
+  const taskShown = useEpicShown();
   const epicId = useOpenEpicId();
   const { tileId, node } = props;
   useEffect(() => {
@@ -340,7 +340,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
   }
 
   const bodyPending =
-    (!snapshotLoaded && held === null) ||
+    (!taskShown && held === null) ||
     fragment === null ||
     fragmentDoc === null ||
     artifactRoomAwareness === null;

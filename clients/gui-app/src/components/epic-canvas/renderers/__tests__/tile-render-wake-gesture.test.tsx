@@ -3,7 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { wakeElementOf } from "./wake-element-of";
+import { mountedWakeOf, wakeElementOf } from "./wake-element-of";
 import { sandboxHostEntryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { openTileIntoTargetGroup } from "@/lib/commands/actions/open-into-target";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
@@ -66,6 +66,26 @@ describe("the tile-open wake's gesture", () => {
 
   it("is none for a chat tile", () => {
     expect(wakeGestureOf({ ...BASE_NODE, type: "chat" })).toBeNull();
+  });
+});
+
+describe("whether opening a chat tile starts its sandbox", () => {
+  it("leaves a person's own sandbox asleep", () => {
+    expect(
+      mountedWakeOf({ ...BASE_NODE, type: "chat", ownerUserId: "user-1" }),
+    ).toBeNull();
+  });
+
+  it("starts a person's own sandbox for a chat with no published copy, which names no owner", () => {
+    expect(mountedWakeOf({ ...BASE_NODE, type: "chat" })?.props.hostId).toBe(
+      BASE_NODE.hostId,
+    );
+  });
+
+  it("starts a team's sandbox", () => {
+    expect(
+      wakeGestureOf({ ...BASE_NODE, type: "chat", ownerUserId: "env_team-1" }),
+    ).toBeNull();
   });
 });
 

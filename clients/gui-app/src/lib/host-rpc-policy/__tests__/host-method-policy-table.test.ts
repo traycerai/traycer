@@ -172,6 +172,7 @@ describe("host method poll policy table", () => {
         entry.mode === "latest" ||
           entry.mode === "fifo" ||
           entry.mode === "join" ||
+          entry.mode === "newest" ||
           typeof entry.mode === "function",
       ).toBe(true);
       expect(

@@ -26,12 +26,6 @@ export function requestTitle(input: ChatRequestInput): string | null {
   return input.fields.length === 1 ? input.fields[0].label : null;
 }
 
-/** The agent's recommended answer, as the card writes it. */
-export function recommendedAnswerLine(field: RequestField): string | null {
-  const recommended = field.pick?.text ?? null;
-  return recommended === null ? null : `Recommended: ${recommended}`;
-}
-
 interface QuestionTextSource {
   readonly title: string | null;
   readonly fields: ReadonlyArray<{ readonly label: string }>;

@@ -20,7 +20,6 @@ import {
   useSecretsOperationMutation,
 } from "@/hooks/environment/use-environment-secrets-calls";
 import type { HostRpcRegistry } from "@/lib/host";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { mayHaveLanded } from "@/lib/environment/environment-cloud-calls";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
@@ -106,7 +105,7 @@ export function useEnvironmentSecretsCreateMutation(
             : listNow.savedBy(environmentId, sent, before, list);
         if (saved === null) throw error;
         if (environmentId !== null) {
-          void handOver(environmentId).catch(ignoreError);
+          handOver(environmentId);
         }
         return { outcome: "created", secret: saved };
       }

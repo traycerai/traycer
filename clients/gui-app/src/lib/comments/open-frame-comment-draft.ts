@@ -31,21 +31,24 @@ function matchesDraft(
   selection: CanvasSelection,
 ): current is AnchoredCommentDraft {
   if (
-    !ownsAnchoredDraft(current, owner) ||
-    current.artifactId !== selection.artifactId ||
+    current?.artifactId !== selection.artifactId ||
     current.selection?.boardPath !== selection.boardPath
   )
     return false;
-  const { element } =
-    followInsertedIds(current.selection, selection.servedSha256) ??
-    current.selection;
-  return (
-    element.marker === selection.element.marker &&
+  const { marker, tid } = selection.element;
+  const followed = followInsertedIds(current.selection, selection.servedSha256);
+  const { element } = followed ?? current.selection;
+  if (
+    element.marker !== marker ||
     // The page may not show the id written for this comment yet.
-    (element.tid === selection.element.tid ||
-      (current.insertedId !== undefined &&
-        current.insertedId === selection.element.tid))
-  );
+    (element.tid !== tid &&
+      (current.insertedId === undefined || current.insertedId !== tid))
+  )
+    return false;
+  // In a page something else changed, an element without an id is known only
+  // by its place, where another can be now. That keeps the text in the pane
+  // it was written in, and does not take it to another.
+  return followed !== null || tid !== null || ownsAnchoredDraft(current, owner);
 }
 
 function sameCommentAnchor(
@@ -74,9 +77,9 @@ function withInsertedId(
 }
 
 /**
- * What a new pick keeps of the reader's open comment. Asked to select again,
- * they get their text on whatever they pick; otherwise only the same element
- * keeps it.
+ * What a new pick keeps of the reader's open comment, whichever pane it was
+ * opened in. Asked to select again, they get their text on whatever they pick;
+ * otherwise only the same element keeps it.
  */
 function keptFromDraft(
   current: AnchoredCommentDraft | undefined,
@@ -91,8 +94,7 @@ function keptFromDraft(
       Partial<Pick<AnchoredCommentDraft, "anchor">>)
   | null {
   if (
-    ownsAnchoredDraft(current, owner) &&
-    current.artifactId === selection.artifactId &&
+    current?.artifactId === selection.artifactId &&
     current.selectAgain === true
   )
     return { draftId: crypto.randomUUID(), content: current.content };

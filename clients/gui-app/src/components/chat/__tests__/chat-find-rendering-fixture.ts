@@ -21,4 +21,5 @@ export const PLAIN_FIND_RENDERING: Parameters<typeof buildChatFindRows>[3] = {
   drawnReplyQuote: null,
   isBotConversationRow: () => false,
   markdownText: drawnMarkdownText,
+  shownPath: (path) => path,
 };

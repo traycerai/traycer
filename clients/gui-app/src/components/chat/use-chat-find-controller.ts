@@ -11,6 +11,7 @@ import {
   type ChatFindLandingOutcome,
   type ChatFindReconcileTarget,
   type ChatFindRevealTarget,
+  type ChatFindUnitReading,
 } from "@/components/chat/chat-find";
 import { subagentCardPath } from "@/components/chat/segments/subagent-display";
 import {
@@ -31,9 +32,12 @@ import {
   selectActiveUserMessageId,
   type ChatTimelineNavigationLocation,
 } from "@/components/chat/chat-messages-scroll-helpers";
+import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
+import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { DrawnMarkdownTexts } from "@/markdown/drawn-markdown-text";
 import { isThinkingShown } from "@/stores/layout/layout-store";
@@ -242,6 +246,7 @@ export function useChatFindController(
   // The renderer's answer for which notices it hides.
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
   const readChipLabels = useReferenceChipLabels();
+  const session = useScopedChatSession();
   // Read when the adapter asks. Any of them taken in directly would register a
   // new adapter as it changes, and drop the search the old one is holding.
   const latest = {
@@ -255,6 +260,7 @@ export function useChatFindController(
     readChipLabels,
     requestIndexJump,
     requestIndexRead,
+    session,
   };
   const latestRef = useRef(latest);
   useLayoutEffect(() => {
@@ -713,15 +719,22 @@ export function useChatFindController(
     const adapter = createChatFindAdapter({
       tileInstanceId: instanceId,
       getRows: (query) => {
-        const markdownText = markdownTexts.forSearch(
-          query,
-          latestRef.current.readChipLabels(),
+        const roots = mentionRootsFromWorktreeBinding(
+          latestRef.current.session.getState().worktreeBinding,
         );
+        const reading: ChatFindUnitReading = {
+          tileInstanceId: instanceId,
+          markdownText: markdownTexts.forSearch(
+            query,
+            latestRef.current.readChipLabels(),
+          ),
+          shownPath: (path) => shownPath(path, roots),
+        };
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
           return buildSubagentChatFindRows(
             subagentCardPath(transcriptRef.current, openId)?.at(-1) ?? null,
-            { tileInstanceId: instanceId, markdownText },
+            reading,
           );
         }
         return buildChatFindRows(
@@ -735,7 +748,7 @@ export function useChatFindController(
             splitLongTurns,
             drawnReplyQuote: latestRef.current.drawnReplyQuote,
             isBotConversationRow: latestRef.current.isBotConversationRow,
-            markdownText,
+            ...reading,
           },
         );
       },

@@ -875,6 +875,13 @@ function indicatorFor(
         tooltip: "Saving changes",
         ariaLabel: "Saving changes",
       };
+    case "reloading":
+      return {
+        severity: "activity",
+        label: null,
+        tooltip: "Loading the task again",
+        ariaLabel: "Loading the task again",
+      };
     case "offlineWithUnsavedChanges":
       return {
         severity: "warning",
