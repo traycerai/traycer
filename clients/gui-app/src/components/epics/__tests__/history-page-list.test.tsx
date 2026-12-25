@@ -590,6 +590,46 @@ describe("History's page list", () => {
         expect(shownWords(row)).toBe(before);
       },
     );
+
+    it.each([
+      {
+        stored: "a name that is an email address",
+        displayName: "someone@example.com",
+        email: "",
+      },
+      {
+        stored: "no name and an email address",
+        displayName: "",
+        email: "someone@example.com",
+      },
+    ])(
+      "never shows the address of a sharer with $stored",
+      async ({ displayName, email }) => {
+        people.setCollaboratorAnswer(
+          collaboratorsResponse([
+            {
+              ...collaboratorEntry("user-grace", null),
+              user: {
+                userId: "user-grace",
+                profile: { displayName, email, avatarUrl: "", handle: "" },
+              },
+            },
+          ]),
+        );
+        renderHistory();
+        const row = await rowNamed("Open from landing");
+        fireEvent.pointerEnter(within(row).getByTestId("epics-list-row-card"));
+        await waitFor(() => {
+          expect(people.collaboratorRequests()).toBe(1);
+          expect(people.queryClient.isFetching()).toBe(0);
+        });
+
+        expect(tooltipTextNear(within(row).getByText("Shared"))).toContain(
+          "Shared with you",
+        );
+        expect(document.body.innerHTML).not.toContain("someone@example.com");
+      },
+    );
   });
 
   describe("by keyboard", () => {

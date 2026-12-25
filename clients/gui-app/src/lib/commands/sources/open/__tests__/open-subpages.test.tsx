@@ -1422,10 +1422,11 @@ describe("Bots opener sub-page", () => {
     expect(chatMeta(items, "open:chats:c:colon").activity).toBe("background");
   });
 
-  it("labels a teammate's bot by collaborator name, never a raw id", () => {
+  it("labels a teammate's bot by collaborator name, never a raw id or an email address", () => {
     collaboratorsMock.current = [
       { userId: "collab-named", displayName: "Casey Rivers" },
       { userId: "collab-unnamed", displayName: "collab-unnamed" },
+      { userId: "collab-address", displayName: "someone@example.com" },
     ];
     activeEpicProjectionMock.current = projectionOf(
       [
@@ -1450,6 +1451,11 @@ describe("Bots opener sub-page", () => {
           userId: "env_team",
           ownedByViewer: false,
         }),
+        localChat("address", {
+          createdAt: 6,
+          userId: "collab-address",
+          ownedByViewer: false,
+        }),
       ],
       EMPTY_PROJECTION.artifacts,
     );
@@ -1461,8 +1467,11 @@ describe("Bots opener sub-page", () => {
     expect(chatMeta(items, "open:chats:machine").ownerLabel).toBe(
       "Team computer",
     );
+    expect(chatMeta(items, "open:chats:address").ownerLabel).toBe("Teammate");
     for (const item of items) {
-      expect(item.keywords.join(" ")).not.toMatch(/collab-|env_team/);
+      expect(item.keywords.join(" ")).not.toMatch(
+        /collab-|env_team|someone@example\.com/,
+      );
     }
   });
 
