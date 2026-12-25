@@ -5,6 +5,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import type { TiptapEditorHTMLElement } from "@tiptap/core";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -245,11 +246,15 @@ function draftIn(page: Page, title: string): Locator {
   );
 }
 
-async function closeCard(page: Page, title: string): Promise<void> {
-  const close = raisedCard(page, title).getByRole("button", {
+function closeButton(page: Page, title: string): Locator {
+  return raisedCard(page, title).getByRole("button", {
     name: "Close",
     exact: true,
   });
+}
+
+async function closeCard(page: Page, title: string): Promise<void> {
+  const close = closeButton(page, title);
   await close.focus();
   await page.keyboard.press("Enter");
   await expect(raisedCard(page, title)).toHaveCount(0);
@@ -993,4 +998,82 @@ test("an empty parked draft is replaced without a question", async ({
   await closeCard(page, CARD_B);
   await expandCard(page, CARD_A);
   await expect(draftIn(page, CARD_A)).toHaveCount(0);
+});
+
+interface FieldFocusWindow extends Window {
+  __fieldFocus?: {
+    /** The field has been asked for the keyboard since its editor opened. */
+    askedSinceOpen: boolean;
+    /** Lands the held requests and holds none from then on. */
+    readonly letThrough: () => void;
+  };
+}
+
+/**
+ * Lets a comment field take the keyboard the first time it is asked to, and
+ * holds every later request until `letThrough`, so the test says when a second
+ * one lands. A busy machine does that by chance.
+ */
+async function holdLaterFieldRequests(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const focus: unknown = Reflect.get(HTMLElement.prototype, "focus");
+    if (typeof focus !== "function") throw new Error("no focus to hold");
+    const held: (() => void)[] = [];
+    let asked = false;
+    let released = false;
+    const state = {
+      askedSinceOpen: false,
+      letThrough: (): void => {
+        released = true;
+        for (const request of held.splice(0)) request();
+      },
+    };
+    HTMLElement.prototype.focus = function (
+      this: TiptapEditorHTMLElement,
+      options: FocusOptions | undefined,
+    ) {
+      const request = (): void => {
+        Reflect.apply(focus, this, [options]);
+      };
+      if (this.dataset.slot !== "comment-composer-editor") {
+        request();
+        return;
+      }
+      if (this.editor?.isInitialized === true) state.askedSinceOpen = true;
+      if (!asked || released) request();
+      else held.push(request);
+      asked = true;
+    };
+    (window as FieldFocusWindow).__fieldFocus = state;
+  });
+}
+
+test("Close keeps the keyboard it is given once a new comment's field has had it", async ({
+  page,
+}) => {
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+  await holdLaterFieldRequests(page);
+  await pickElement(page, CARD_A, "#known");
+  await expect(draftText(page)).toBeFocused();
+  // Wait for the field's own request. The editor library queues it for the
+  // next frame and marks the editor initialized in the same step, so that flag
+  // alone is a frame early. A request made of an initialized editor is that
+  // one, or one landing in the same frame.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as FieldFocusWindow).__fieldFocus?.askedSinceOpen,
+      ),
+    )
+    .toBe(true);
+
+  await closeButton(page, CARD_A).focus();
+  await page.evaluate(() =>
+    (window as FieldFocusWindow).__fieldFocus?.letThrough(),
+  );
+  await page.keyboard.press("Enter");
+
+  await expect(raisedCard(page, CARD_A)).toHaveCount(0);
 });

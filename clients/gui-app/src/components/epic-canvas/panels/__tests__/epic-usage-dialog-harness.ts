@@ -323,7 +323,7 @@ type SandboxUsageResponse = ResponseOfMethod<
 >;
 
 const FIRST_PAGE: Pick<SandboxUsageRequest, "page" | "sandboxId"> = {
-  page: { limit: 10, cursor: null },
+  page: { limit: 10, cursor: null, sortBy: "charge" },
   sandboxId: null,
 };
 

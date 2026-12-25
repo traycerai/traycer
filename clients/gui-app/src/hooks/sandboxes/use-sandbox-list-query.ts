@@ -29,6 +29,12 @@ import * as setup from "./use-sandbox-setup-held";
 import { releaseAnsweredDestroysCoveredByList } from "@/hooks/sandboxes/record-answered-destroy-state";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import {
+  forgetListedSandboxStates,
+  recordListedSandboxState,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 
 // A retry can resume after the account has changed and changed back.
 // TanStack keeps this failure only until the next independent fetch.
@@ -127,6 +133,8 @@ export async function recordSandboxRowAnswer(
       updatedAt: current.query.state.dataUpdatedAt,
     });
   }
+  recordSandboxWakes([row]);
+  recordListedSandboxState(row);
 }
 
 export function sandboxListQueryOptions(
@@ -164,6 +172,7 @@ export function sandboxListQueryOptions(
             ? error
             : new Error("Could not load sandboxes.", { cause: error });
         retryIsCurrent.set(failure, read.current);
+        if (read.current()) forgetListedSandboxStates();
         throw failure;
       });
       // Consume the signal only after the shared request so the last
@@ -184,8 +193,11 @@ export function sandboxListQueryOptions(
           const rows = result.response.sandboxes;
           releaseAnsweredDestroysCoveredByList(rows, read.sequence);
           setup.recordSetupRead(rows, read.sequence);
-          if (read.current() && userId === signedInUserId())
+          if (read.current() && userId === signedInUserId()) {
             recordListedDestroys(rows);
+            recordSandboxWakes(rows);
+            recordListedSandboxStates(rows);
+          }
         }
         return result.response;
       }
@@ -194,6 +206,7 @@ export function sandboxListQueryOptions(
       // answer as unknown (they fail closed), which is the truth here.
       const failure = new Error(sandboxFailureMessage(result));
       retryIsCurrent.set(failure, read.current);
+      forgetListedSandboxStates();
       throw failure;
     },
     enabled,

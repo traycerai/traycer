@@ -13,7 +13,7 @@ import { rehypeTraycerTicket } from "./rehype-traycer-ticket";
 // its marker policy; do not re-register GFM / disable-indented-code (built-in).
 // Intentionally no Tailmark `repairs` for next-steps - custom repairs force the
 // full-document repair path, and TextSegment peels next-steps before render.
-export const PRODUCT_REHYPE_PLUGINS: PluggableList = [
+const PRODUCT_REHYPE_PLUGINS: PluggableList = [
   rehypeBracketedHostLinks,
   rehypeCustomMermaid,
   rehypeCustomWireframe,
@@ -22,6 +22,15 @@ export const PRODUCT_REHYPE_PLUGINS: PluggableList = [
   rehypeTraycerSpec,
   rehypeTraycerTicket,
 ];
+
+/** Everything a body's HTML goes through, `surfacePlugins` being its surface's own. */
+export function markdownRehypePlugins(
+  surfacePlugins: PluggableList | null,
+): PluggableList {
+  return surfacePlugins === null
+    ? PRODUCT_REHYPE_PLUGINS
+    : [...PRODUCT_REHYPE_PLUGINS, ...surfacePlugins];
+}
 
 // Artifact paths first: they carry UUIDs that the agent-reference pass would
 // otherwise chip as standalone ids. Shared by `AgentReferenceMarkdown` and

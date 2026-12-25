@@ -4,7 +4,8 @@ import { personReactionContent } from "@traycer/protocol/host/courier/person-rea
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   createCourierOmittedRowMemory,
-  extendVisibleOrdinalRangeForHydratedOmittedTail,
+  extendVisibleOrdinalRangeForHydratedOmittedRows,
+  nextDrawnOrdinal,
 } from "@/components/courier/courier-omitted-row-memory";
 import {
   NO_EXCHANGE_PEERS,
@@ -372,7 +373,7 @@ describe("createCourierOmittedRowMemory", () => {
   });
 });
 
-describe("extendVisibleOrdinalRangeForHydratedOmittedTail", () => {
+describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
   it("extends the visible range through contiguous hydrated dependent-omitted rows and stops before unhydrated rows", () => {
     const skeleton: RowSkeletonEntry[] = [
       assistantSkeleton("row-0", "d-0", 10),
@@ -392,22 +393,54 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedTail", () => {
     // row-1 is self-empty, row-2 collapsed into row-0, row-3 is an unhydrated
     // agent message: extend through row-2 only so row-3 is never hydrated.
     expect(
-      extendVisibleOrdinalRangeForHydratedOmittedTail({
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: { fromOrdinal: 0, toOrdinal: 1 },
-        reachesListEnd: true,
+        nextDrawnOrdinal: Number.POSITIVE_INFINITY,
+        sandboxLineEnd: 0,
         transcript,
         dependentOmittedRowIds: new Set(["row-2", "row-4"]),
       }),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
 
-    // When scrolled away from the end of the list, leave the range alone.
+    // Rows are drawn further down: what row-0 took in is kept up to them.
     expect(
-      extendVisibleOrdinalRangeForHydratedOmittedTail({
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: { fromOrdinal: 0, toOrdinal: 1 },
-        reachesListEnd: false,
+        nextDrawnOrdinal: 2,
+        sandboxLineEnd: 0,
         transcript,
-        dependentOmittedRowIds: new Set(["row-2"]),
+        dependentOmittedRowIds: new Set(["row-1", "row-2"]),
       }),
-    ).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 2 });
+
+    // A line of row-0's took in a sandbox from row-2, past row-1, still drawn.
+    expect(
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
+        range: { fromOrdinal: 0, toOrdinal: 1 },
+        nextDrawnOrdinal: 1,
+        sandboxLineEnd: 3,
+        transcript,
+        dependentOmittedRowIds: new Set(),
+      }),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+
+    // Loaded rows the index does not name yet are kept as well.
+    expect(
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
+        range: { fromOrdinal: 0, toOrdinal: 1 },
+        nextDrawnOrdinal: 1,
+        sandboxLineEnd: 5,
+        transcript: { ...transcript, skeleton: [], skeletonComplete: false },
+        dependentOmittedRowIds: new Set(),
+      }),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+  });
+});
+
+describe("nextDrawnOrdinal", () => {
+  it("names the next placed row, or the end of the chat", () => {
+    const rows = [{ ordinal: 0 }, { ordinal: null }, { ordinal: 4 }];
+    expect(nextDrawnOrdinal(rows, 1)).toBe(4);
+    expect(nextDrawnOrdinal(rows, 3)).toBe(Number.POSITIVE_INFINITY);
   });
 });
