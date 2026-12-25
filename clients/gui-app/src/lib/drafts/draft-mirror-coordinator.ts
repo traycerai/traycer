@@ -8,6 +8,7 @@ import {
 } from "./draft-place";
 import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
 import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
+import { cloudDraftChanges } from "./cloud-draft-changes";
 import { onCloudDraftListingMoments } from "./cloud-draft-listing-moments";
 import { forkLandingDraftInPlace } from "./landing-draft-fork";
 import {
@@ -2690,8 +2691,11 @@ export function acquireDraftMirrorSession(
       existing.session.close();
       return openDraftMirrorSession(args, existing, sessionOwner, place);
     }
-    // A composer was opened. Nothing tells the cloud's of another device's save.
-    if (place.kind === "cloud") void existing.session.refresh();
+    // A composer was opened. What it shows of the cloud's has to be the newest.
+    if (place.kind === "cloud") {
+      cloudDraftChanges.reopen();
+      void existing.session.refresh();
+    }
     return existing.session;
   }
   if (existing !== undefined) closeDraftMirrorSession(args.hostId, existing);
