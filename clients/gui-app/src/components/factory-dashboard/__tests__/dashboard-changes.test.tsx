@@ -97,6 +97,57 @@ describe("what the form sends", () => {
       expect(screen.queryByTestId("dashboard-change-form")).toBeNull(),
     );
   });
+
+  it("stays about the same chart while the request is made", async () => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+    await page.user.click(
+      screen.getByRole("button", { name: "Change dashboard" }),
+    );
+    await page.user.click(
+      screen.getByRole("button", { name: "Change Deliveries per day by kind" }),
+    );
+    await page.user.type(
+      screen.getByRole("textbox", { name: "What should change" }),
+      "Count reviews",
+    );
+    task.holdWrites();
+    await page.user.keyboard("{Control>}{Enter}{/Control}");
+
+    await page.user.click(
+      screen.getByRole("button", { name: "Change the whole tab instead" }),
+    );
+    await page.user.click(
+      screen.getByRole("button", { name: "Change Revised" }),
+    );
+
+    expect(
+      within(screen.getByTestId("dashboard-change-form")).getByText(
+        "Deliveries per day by kind",
+      ),
+    ).toBeDefined();
+  });
+
+  it("offers no other agent or start while the request is made, and can be cancelled", async () => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+    await page.user.click(screen.getByRole("button", { name: "New tab" }));
+    await page.user.type(
+      screen.getByRole("textbox", { name: "What the new tab should show" }),
+      "Reviews",
+    );
+    const release = task.holdWrites();
+    await page.user.keyboard("{Control>}{Enter}{/Control}");
+
+    for (const picker of ["dashboard-ask-agent", "dashboard-start-from"]) {
+      await page.user.click(screen.getByTestId(picker));
+      expect(screen.queryByRole("menu")).toBeNull();
+    }
+
+    await page.user.click(screen.getByRole("button", { name: "Cancel" }));
+    release();
+    await waitFor(() =>
+      expect(task.request("request-1").state).toBe("cancelled"),
+    );
+  });
 });
 
 describe("a computer from before requests", () => {

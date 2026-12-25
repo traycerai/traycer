@@ -228,12 +228,14 @@ function FailedActions(props: {
   );
 }
 
-/** Where the request stands, read again while the agent has it. */
+/** Where the request stands, read again while its agent has it or soon will. */
 function useRequestPhase(props: RequestBarProps): RequestPhase | null {
   const { drafted, request, surface } = props;
   const { client, epicId, shown } = surface;
   const { agentId } = request;
   const sent = request.state === "sent";
+  // One in no draft any more was sent, though the last read does not say so.
+  const awaited = sent || (request.state === "draft" && drafted === null);
   const now = useNowMs(WAITING_READ_MS, sent);
   // Another person's agent: its owner has the bar.
   const own = useMaybeEpicStore(
@@ -261,14 +263,14 @@ function useRequestPhase(props: RequestBarProps): RequestPhase | null {
   });
   const read = useEffectEvent(() => void refetch());
   useEffect(() => {
-    if (!sent || !shown) return;
+    if (!awaited || !shown) return;
     read();
     return startVisibleInterval({
       tick: read,
       intervalMs: WAITING_READ_MS,
       fireOnShow: true,
     });
-  }, [sent, shown, working]);
+  }, [awaited, shown, working]);
   if (!own && drafted === null) return null;
   return requestPhase(request, {
     inDraft: drafted !== null,

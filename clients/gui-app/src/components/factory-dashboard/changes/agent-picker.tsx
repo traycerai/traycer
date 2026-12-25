@@ -24,6 +24,7 @@ export function AgentPicker(props: {
   readonly chosen: Recipient | null;
   readonly isWorking: (chatId: string) => boolean;
   readonly compact: boolean;
+  readonly disabled: boolean;
   readonly onChoose: (chatId: string | null) => void;
 }): ReactNode {
   const { chosen, isWorking, onChoose } = props;
@@ -34,12 +35,12 @@ export function AgentPicker(props: {
   const name = chosen?.title ?? "New bot";
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger asChild disabled={props.disabled}>
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="-ml-2.5 max-w-full min-w-0 shrink justify-start"
+          className="-ml-2.5 max-w-full min-w-0 shrink justify-start disabled:opacity-100"
           data-testid="dashboard-ask-agent"
         >
           <span className="min-w-0 truncate">

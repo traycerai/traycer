@@ -38,7 +38,7 @@ export function TaskDashboardTile(props: {
   const hostId = useTabHostId();
   const visible = useTileBodyVisible();
   const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
-  const selection = useDashboardSelection();
+  const selection = useDashboardSelection({ open: true });
   const { cancel, field, selecting } = selection;
   const showTab = useEpicCanvasStore(
     (state) => state.showDashboardTileTabInTab,
@@ -155,7 +155,7 @@ function DashboardVisit(props: TaskDashboardDialogProps): ReactNode {
   );
   const title = useRegisteredEpicTitle(epicId);
   const [tabId, setTabId] = useState(props.initialTabId);
-  const selection = useDashboardSelection();
+  const selection = useDashboardSelection({ open: props.open });
   const leave = (): void => onOpenChange(false);
   return (
     <Dialog open={props.open} onOpenChange={onOpenChange}>

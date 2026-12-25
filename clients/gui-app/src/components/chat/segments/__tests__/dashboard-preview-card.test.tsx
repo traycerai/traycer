@@ -52,10 +52,14 @@ import { createDashboardChangesHost } from "@/components/factory-dashboard/__tes
 import {
   BUILT_IN_TABS,
   builtInTab,
+  DASHBOARD_HOST_ID,
   DASHBOARD_METHODS,
   negotiateDashboardHost,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { DASHBOARD_EPIC_ID } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
+import { savedDashboardTile } from "@/components/factory-dashboard/__tests__/render-task-dashboard";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 
 const HIDE_TOKENS: FactoryDashboardPersonEdit[] = builtInTab("usage")
   .effective.filter((widget) => widget.widgetId === "tokens")
@@ -67,11 +71,13 @@ const HIDE_TOKENS: FactoryDashboardPersonEdit[] = builtInTab("usage")
 
 let host: DashboardChangesHost;
 let queryClient: QueryClient;
+/** The task's tab the card is in. */
+let viewTabId: string;
 
 function card() {
   return (
     <QueryClientProvider client={queryClient}>
-      <EpicViewTabContext value="view-1">
+      <EpicViewTabContext value={viewTabId}>
         <DashboardPreviewCard
           requestId="request-1"
           renderRequest={undefined}
@@ -86,7 +92,7 @@ function card() {
 function finishedCall() {
   return (
     <QueryClientProvider client={queryClient}>
-      <EpicViewTabContext value="view-1">
+      <EpicViewTabContext value={viewTabId}>
         <ChatExpansionTestProviders tileInstanceId="tile-1">
           <ToolSegment
             headerFindUnitId={null}
@@ -162,6 +168,7 @@ function lastRead(): string | undefined {
 }
 
 beforeEach(async () => {
+  viewTabId = "view-1";
   mocks.role = "editor";
   mocks.openTile.mockClear();
   queryClient = createAppQueryClient();
@@ -174,6 +181,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 describe("the preview card in the chat", () => {
@@ -207,6 +215,29 @@ describe("the preview card in the chat", () => {
     expect(mocks.openTile.mock.calls[0][0]).toMatchObject({
       node: { epicId: DASHBOARD_EPIC_ID, dashboardTabId: "usage" },
     });
+  });
+
+  it("turns a dashboard that is open to its first tab for a preview that names no tab", async () => {
+    const canvas = useEpicCanvasStore.getState();
+    viewTabId = canvas.openEpicTab(DASHBOARD_EPIC_ID, "Task");
+    canvas.openTileInTab(
+      viewTabId,
+      makeDashboardTileRef({
+        epicId: DASHBOARD_EPIC_ID,
+        hostId: DASHBOARD_HOST_ID,
+        dashboardTabId: "usage",
+      }),
+    );
+    host.preview("request-1", []);
+    render(card());
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open preview" }),
+    );
+
+    expect(
+      savedDashboardTile(useEpicCanvasStore.getState(), viewTabId),
+    ).toMatchObject({ dashboardTabId: null });
   });
 
   it.each([

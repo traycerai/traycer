@@ -231,6 +231,29 @@ describe("cancelling a removed request", () => {
     expect(host.request(requestId).state).toBe("cancelled");
   });
 
+  it("keeps one put back in the draft while the host is asked", async () => {
+    const asked = Promise.withResolvers<void>();
+    const get = vi.fn(async () => {
+      await asked.promise;
+      return host.dashboard();
+    });
+    host = createDashboardChangesHost({
+      tabs: BUILT_IN_TABS,
+      overrides: { "host.factory.dashboard.get": get },
+    });
+    await request();
+    watch();
+    type(TYPED);
+    await wait(REMOVED_REQUEST_SETTLE_MS);
+    expect(get).toHaveBeenCalledOnce();
+
+    type(drafted);
+    asked.resolve();
+
+    await wait(100);
+    expect(host.request(requestId).state).toBe("draft");
+  });
+
   it("keeps one the host says was sent when its draft empties", async () => {
     watch();
     host.send(requestId);

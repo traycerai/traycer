@@ -51,8 +51,8 @@ export async function openWork(
   return { task, page };
 }
 
-/** An agent has the request, as if the person had sent it. */
-export async function sentRequest(
+/** The request is made, and no message with it is sent yet. */
+export async function madeRequest(
   task: DashboardChangesHost,
   about: FactoryDashboardRequestAbout,
 ): Promise<string> {
@@ -66,8 +66,17 @@ export async function sentRequest(
   });
   const made = task.dashboard().requests.at(-1);
   if (made === undefined) throw new Error("no request was made");
-  task.send(made.requestId);
   return made.requestId;
+}
+
+/** An agent has the request, as if the person had sent it. */
+export async function sentRequest(
+  task: DashboardChangesHost,
+  about: FactoryDashboardRequestAbout,
+): Promise<string> {
+  const requestId = await madeRequest(task, about);
+  task.send(requestId);
+  return requestId;
 }
 
 export async function continueInChat(

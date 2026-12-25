@@ -2370,11 +2370,11 @@ export function updateSnapshotDiffTilePayload(
   );
 }
 
-/** Turns a dashboard tile to one of the dashboard's own tabs. */
+/** Turns a dashboard tile to a tab of the dashboard; `null` is its first. */
 export function showDashboardTileTab(
   state: EpicCanvasState,
   tileId: string,
-  dashboardTabId: string,
+  dashboardTabId: string | null,
 ): EpicCanvasState {
   return updateTilesWhere(
     state,

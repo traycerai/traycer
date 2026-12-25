@@ -1,4 +1,7 @@
-import type { FactoryDashboardNotice } from "@traycer/protocol/host/factory-dashboard";
+import {
+  FACTORY_DASHBOARD_REQUEST_NOTE_MAX,
+  type FactoryDashboardNotice,
+} from "@traycer/protocol/host/factory-dashboard";
 import { describe, expect, it } from "vitest";
 import {
   lastChangeOfChart,
@@ -157,6 +160,20 @@ describe("what a notice says", () => {
       );
     },
   );
+
+  it("counts the changes when naming them all is more than a request takes", () => {
+    const items = Array.from({ length: 40 }, (_, index) =>
+      chart("removed", "work", "Work", `${"Reviews ".repeat(8)}${index}`),
+    );
+    const many = notice("many", items);
+    expect(noticeSentence(many, "work").length).toBeGreaterThan(
+      FACTORY_DASHBOARD_REQUEST_NOTE_MAX,
+    );
+
+    expect(undoRequestNote(many, "Release notes", "work")).toBe(
+      "Put back the 40 changes agent Release notes made to the dashboard on Dec 21.",
+    );
+  });
 
   it("asks for the dashboard from before a layout that was copied here", () => {
     const copied: FactoryDashboardNotice = {

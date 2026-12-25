@@ -1,4 +1,7 @@
-import type { FactoryDashboardNotice } from "@traycer/protocol/host/factory-dashboard";
+import {
+  FACTORY_DASHBOARD_REQUEST_NOTE_MAX,
+  type FactoryDashboardNotice,
+} from "@traycer/protocol/host/factory-dashboard";
 import {
   changeDay,
   clauses,
@@ -143,7 +146,10 @@ export function undoRequestNote(
   if (isCopiedLayout(notice))
     return `Put the dashboard back as it was before a layout was copied here from another task on ${changeDay(notice.at)}.`;
   const agent = agentName === null ? "an agent" : `agent ${agentName}`;
-  return `Put back what ${agent} changed: it ${noticeSentence(notice, openTabId)}`;
+  const note = `Put back what ${agent} changed: it ${noticeSentence(notice, openTabId)}`;
+  return note.length <= FACTORY_DASHBOARD_REQUEST_NOTE_MAX
+    ? note
+    : `Put back the ${notice.items.length} changes ${agent} made to the dashboard on ${changeDay(notice.at)}.`;
 }
 
 const LAST_CHANGE_VERBS: Readonly<Record<NoticeAction, string>> = {

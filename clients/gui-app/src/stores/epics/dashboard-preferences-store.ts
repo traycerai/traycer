@@ -14,8 +14,8 @@ interface DashboardPreferencesStore {
 }
 
 /**
- * A task shows 20 notices of the last 30 days at most, so what falls off here
- * is long gone from every dashboard.
+ * The newest ones over every task. A notice whose task still lists it can show
+ * again once its reader has dismissed this many others.
  */
 const DISMISSED_NOTICES_MAX = 400;
 

@@ -783,11 +783,11 @@ export interface EpicCanvasStore {
     tileInstanceId: string,
     viewportPreset: BrowserViewViewportPresetId,
   ) => void;
-  /** Turns the open dashboard tile, if there is one, to a dashboard tab. */
+  /** Turns the open dashboard tile, if there is one, to a tab or the first. */
   showDashboardTileTabInTab: (
     tabId: string,
     tileId: string,
-    dashboardTabId: string,
+    dashboardTabId: string | null,
   ) => void;
   updateCommGraphTileViewInTab: (
     tabId: string,

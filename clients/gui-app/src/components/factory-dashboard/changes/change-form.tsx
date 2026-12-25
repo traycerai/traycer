@@ -131,6 +131,7 @@ export function ChangeForm(props: ChangeFormProps): ReactNode {
             chosen={agent.chosen}
             isWorking={agent.isWorking}
             compact={compact}
+            disabled={props.pending}
             onChoose={agent.choose}
           />
           {agent.chosen === null ? null : (
@@ -181,6 +182,7 @@ function FormAbout(props: ChangeFormProps): ReactNode {
       <StartFrom
         tabs={tabs}
         copyOf={about.copyOf}
+        disabled={props.pending}
         onChoose={(copyOf) =>
           selection.change({ about: { kind: "newTab", copyOf } })
         }
@@ -207,8 +209,9 @@ function FormAbout(props: ChangeFormProps): ReactNode {
         type="button"
         size="icon-xs"
         variant="ghost"
-        className="-my-1"
+        className="-my-1 disabled:opacity-100"
         aria-label="Change the whole tab instead"
+        disabled={props.pending}
         onClick={() => selection.change({ about: { kind: "tab" } })}
       >
         <X />
@@ -223,18 +226,19 @@ const CHIP =
 function StartFrom(props: {
   readonly tabs: readonly FactoryDashboardTab[];
   readonly copyOf: string | null;
+  readonly disabled: boolean;
   readonly onChoose: (copyOf: string | null) => void;
 }): ReactNode {
   const { copyOf, onChoose, tabs } = props;
   const copied = copiedTab(tabs, copyOf);
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger asChild disabled={props.disabled}>
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="-mr-2.5 ml-auto min-w-0 shrink"
+          className="-mr-2.5 ml-auto min-w-0 shrink disabled:opacity-100"
           data-testid="dashboard-start-from"
         >
           <span className="truncate">

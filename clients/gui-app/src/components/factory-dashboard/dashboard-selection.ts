@@ -1,4 +1,11 @@
-import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import type {
   FactoryDashboardRequest,
   FactoryDashboardRequestAbout,
@@ -99,13 +106,24 @@ export function replacedRequest(
     : null;
 }
 
-export function useDashboardSelection(): DashboardSelection {
+export function useDashboardSelection(input: {
+  /** The dashboard is there, also behind another tile. */
+  readonly open: boolean;
+}): DashboardSelection {
+  const { open } = input;
   const [form, setForm] = useState<DashboardFormStart | null>(null);
   const [note, setNote] = useState("");
   const tool = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const opener = useRef<Element | null>(null);
   const life = useRef(0);
+  // Leaving the dashboard cancels a request that is still being made.
+  useLayoutEffect(() => {
+    if (!open) return;
+    return () => {
+      life.current += 1;
+    };
+  }, [open]);
   const begin = useCallback((start: DashboardFormStart) => {
     life.current += 1;
     opener.current = pressedButton();

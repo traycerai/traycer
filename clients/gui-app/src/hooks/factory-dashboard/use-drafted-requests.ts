@@ -11,6 +11,7 @@ import { useDashboardChangeWrites } from "@/hooks/factory-dashboard/use-dashboar
 import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
 import {
   draftedRequests,
+  isHeldRequest,
   subscribeDraftedRequests,
   watchRemovedRequests,
   type DraftedRequest,
@@ -114,6 +115,8 @@ export function useCancelRemovedRequests(input: {
     async (requestId: string, from: RequestTakenFrom) => {
       if (client === null) return;
       const { data } = await refetch();
+      // Put back in a draft while the host was asked.
+      if (isHeldRequest(epicId, requestId)) return;
       const state = data?.requests.find(
         (request) => request.requestId === requestId,
       )?.state;

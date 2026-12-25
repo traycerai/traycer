@@ -201,6 +201,11 @@ interface HeldRequest {
   readonly resets: number | null;
 }
 
+/** A draft holds it, also one a queue edit has put aside. */
+export function isHeldRequest(epicId: string, requestId: string): boolean {
+  return heldRequests(epicId).has(requestId);
+}
+
 function heldRequests(epicId: string): ReadonlyMap<string, HeldRequest> {
   const aside = [...draftsAside.values()].flatMap(({ address, content }) =>
     address.epicId === epicId

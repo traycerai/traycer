@@ -245,8 +245,7 @@ function useOpenDashboardTab(
       "user",
     );
     // The task's tile may be open already, on another tab.
-    if (dashboardTabId !== null)
-      showTileTab(viewTabId, dashboardTileId(epicId), dashboardTabId);
+    showTileTab(viewTabId, dashboardTileId(epicId), dashboardTabId);
   };
 }
 

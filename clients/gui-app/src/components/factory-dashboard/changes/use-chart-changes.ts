@@ -51,10 +51,12 @@ export function useChartChanges(surface: ChangeSurface): ChartChanges {
     picking: picks
       ? {
           widgetId: pickedChart(form.about, tab.tabId)?.widgetId ?? null,
-          onPick: (widgetId, title) =>
+          onPick: (widgetId, title) => {
+            if (surface.writes.holder === "create") return;
             selection.change({
               about: { kind: "widget", tabId: tab.tabId, widgetId, title },
-            }),
+            });
+          },
         }
       : null,
     actionsFor: (widgetId) => chartActions(surface, widgetId),
