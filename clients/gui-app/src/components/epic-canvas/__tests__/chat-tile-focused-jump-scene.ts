@@ -203,29 +203,34 @@ export function silentTurn(): Message {
   ]);
 }
 
+/** What the person added to a running turn, which a new row starts after. */
+function steerBlock(at: number): Record<string, unknown> {
+  return {
+    type: "steer",
+    blockId: "steer-1",
+    status: "completed",
+    timestamp: at,
+    queueItemId: "queue-1",
+    messageId: "message-steer",
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Also check the dates." }],
+        },
+      ],
+    },
+    mode: "safe_point",
+    sender: { type: "user", userId: "owner-1" },
+  };
+}
+
 /** A send, a steer and then nothing Focused draws. */
 export function steeredTurn(): Message {
   return assistantRecord("message-steered", 130, [
     sendBlock("send-before-steer", 130),
-    {
-      type: "steer",
-      blockId: "steer-1",
-      status: "completed",
-      timestamp: 131,
-      queueItemId: "queue-1",
-      messageId: "message-steer",
-      content: {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "Also check the dates." }],
-          },
-        ],
-      },
-      mode: "safe_point",
-      sender: { type: "user", userId: "owner-1" },
-    },
+    steerBlock(131),
     readBlock("after-steer-read", 132),
   ]);
 }
@@ -244,6 +249,8 @@ export function around(turn: Message): Message[] {
 const HELPER_BLOCK = "helper-block";
 /** The row of the turn that started the helper. */
 export const HELPER_ROW = "assistant:turn-message-helper";
+/** That row where a steer split the turn before the helper started. */
+export const STEERED_HELPER_ROW = `${HELPER_ROW}:part:1`;
 /** The last turn that holds a copy of the helper's block, and its row. */
 export const LAST_COPY_MESSAGE = "message-copy-2";
 export const LAST_COPY_ROW = "assistant:turn-message-copy-2";
@@ -278,14 +285,18 @@ function copyTurn(messageId: string, at: number): Message {
 /**
  * A chat whose helper outlived the turn that started it, so two later turns
  * hold its block again. Focused hides the starting turn when the helper is all
- * it holds, and draws it without the card when it also sent a message.
+ * it holds, and draws it without the card when it also sent a message. A
+ * steered one started the helper after a steer.
  */
-export function helperChat(start: "hidden" | "drawn"): Message[] {
+export function helperChat(start: "hidden" | "drawn" | "steered"): Message[] {
   return [
     opening(),
     ...sends(0, 4),
     personMessage("message-before-helper", 129),
     assistantRecord("message-helper", 130, [
+      ...(start === "steered"
+        ? [sendBlock("send-before-steer", 130), steerBlock(130)]
+        : []),
       helperBlock("Check the notes", 130),
       ...(start === "drawn" ? [sendBlock("send-helper", 131)] : []),
     ]),
