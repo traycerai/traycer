@@ -65,6 +65,87 @@ for (const form of [
         path: testInfo.outputPath("two-filter-badge.png"),
       });
     });
+
+    test("keeps the row behind the floating attention button from showing through it", async ({
+      page,
+    }) => {
+      await page.setViewportSize({
+        width: form.name === "desktop" ? 1280 : 390,
+        height: form.name === "desktop" ? 236 : 245,
+      });
+      await open(page, `?pending=all&unread=1${form.suffix}`);
+      const button = page.getByRole("button", {
+        name: /^↓ \d+ need attention$/,
+      });
+      const row = page.locator('[data-row-key="bot:wp-docs-bot"]');
+      await expect(button).toBeVisible();
+      await expect(row).toBeVisible();
+
+      const buttonBox = await button.boundingBox();
+      const rowBox = await row.boundingBox();
+      if (buttonBox === null || rowBox === null) {
+        throw new Error("the attention button or Docs writer row has no box");
+      }
+      expect(
+        buttonBox.x < rowBox.x + rowBox.width &&
+          rowBox.x < buttonBox.x + buttonBox.width &&
+          buttonBox.y < rowBox.y + rowBox.height &&
+          rowBox.y < buttonBox.y + buttonBox.height,
+      ).toBe(true);
+
+      for (const theme of ["dark", "light"] as const) {
+        await page.evaluate(
+          `import("/src/stores/settings/settings-store.ts").then(({ useSettingsStore }) => useSettingsStore.getState().setTheme("${theme}"))`,
+        );
+        await nextFrames(page, 2);
+
+        for (const state of ["at rest", "hovered"] as const) {
+          if (state === "at rest") await page.mouse.move(0, 0);
+          else await button.hover();
+          await nextFrames(page, 2);
+
+          const box = await button.boundingBox();
+          if (box === null) throw new Error("the attention button has no box");
+          const left = Math.ceil(box.x) + 3;
+          const top = Math.ceil(box.y) + 3;
+          const clip = {
+            x: left,
+            y: top,
+            width: Math.floor(box.x + box.width) - 3 - left,
+            height: Math.floor(box.y + box.height) - 3 - top,
+          };
+          const original = await page.screenshot({
+            clip,
+            animations: "disabled",
+          });
+          const paint = await page.addStyleTag({
+            content:
+              "[data-row-key], [data-row-key] * { background-color: rgb(255, 0, 255) !important; color: rgb(0, 255, 0) !important; }",
+          });
+          try {
+            await expect
+              .poll(() =>
+                row.evaluate(
+                  (element) => getComputedStyle(element).backgroundColor,
+                ),
+              )
+              .toBe("rgb(255, 0, 255)");
+            const painted = await page.screenshot({
+              clip,
+              animations: "disabled",
+            });
+            expect(
+              painted.equals(original),
+              `${theme} theme, ${state}: painting the row must not change the button interior`,
+            ).toBe(true);
+          } finally {
+            await paint.evaluate((element) => {
+              element.parentNode?.removeChild(element);
+            });
+          }
+        }
+      }
+    });
   });
 }
 
