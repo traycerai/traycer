@@ -63,7 +63,10 @@ vi.mock(
   }),
 );
 
-import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
+import {
+  useLiveChatSandboxState,
+  type HostCopyOnScreen,
+} from "@/hooks/sandboxes/use-live-chat-sandbox-state";
 import { useSandboxPresences } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
@@ -107,7 +110,7 @@ function deferredAnswer() {
   };
 }
 
-function setup(response: SandboxListResponse) {
+function setup(response: SandboxListResponse, hostCopy: HostCopyOnScreen) {
   const binding = createFakeSandboxBinding();
   sources.binding = binding;
   binding.auth.listSandboxes.mockResolvedValue({
@@ -129,7 +132,7 @@ function setup(response: SandboxListResponse) {
         chatId: "chat",
         hostId: HOST,
         ownerReachable: true,
-        hostCopy: "none",
+        hostCopy,
         arrival: null,
       });
       return {
@@ -169,7 +172,7 @@ afterEach(() => {
 
 describe("a live chat's sandbox lifecycle reconciliation", () => {
   it("does not claim a lifecycle read is pending while unverified, and resumes when eligible", async () => {
-    const { result, rerender, binding } = setup(listed("awake"));
+    const { result, rerender, binding } = setup(listed("awake"), "none");
     await waitFor(() => expect(result.current.listedState).toBe("awake"));
     act(() => useAuthStore.setState({ status: "unverified" }));
     sources.status = "reconnecting";
@@ -197,7 +200,7 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
   });
 
   it("finishes the shared lifecycle read when the live tile unmounts during substitution", async () => {
-    const live = setup(listed("awake"));
+    const live = setup(listed("awake"), "none");
     await waitFor(() => expect(live.result.current.listedState).toBe("awake"));
     const copy = renderHook(() => useSandboxList(), { wrapper: live.wrapper });
     live.binding.auth.listSandboxes.mockResolvedValueOnce({
@@ -216,7 +219,7 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
   });
 
   it("preserves a task's permanent end when it arrives during an at-rest reconciliation", async () => {
-    const { result, rerender, binding } = setup(listed("awake"));
+    const { result, rerender, binding } = setup(listed("awake"), "current");
     await waitFor(() => expect(result.current.listedState).toBe("awake"));
     const read = deferredAnswer();
     binding.auth.listSandboxes.mockReturnValueOnce(read.promise);
@@ -225,7 +228,7 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
     await waitFor(() =>
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
     );
-    expect(result.current.state.kind).toBe("pending");
+    expect(result.current.state.kind).toBe("connecting");
 
     const ended = {
       name: "test-box",
@@ -252,7 +255,7 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
   });
 
   it("replaces a stale awake row on a remote Stop without a poll or remount", async () => {
-    const { result, rerender, binding } = setup(listed("awake"));
+    const { result, rerender, binding } = setup(listed("awake"), "current");
     await waitFor(() => expect(result.current.listedState).toBe("awake"));
     const read = deferredAnswer();
     binding.auth.listSandboxes.mockReturnValueOnce(read.promise);
@@ -262,10 +265,8 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
     rerender();
 
     expect(result.current.view).toMatchObject({
-      composer: { kind: "line" },
-      line: {
-        text: "test-box isn't available — this conversation stays readable.",
-      },
+      composer: { kind: "waiting" },
+      line: { text: "Connecting to test-box…" },
     });
     await waitFor(() =>
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
@@ -285,7 +286,10 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
   });
 
   it("does not guess a rest or keep reading after a sandbox stream loss", async () => {
-    const { result, rerender, binding, queryClient } = setup(listed("awake"));
+    const { result, rerender, binding, queryClient } = setup(
+      listed("awake"),
+      "none",
+    );
     await waitFor(() => expect(result.current.listedState).toBe("awake"));
     sources.status = "reconnecting";
     rerender();
@@ -331,7 +335,10 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
   });
 
   it("does not let an older in-flight awake answer satisfy the handoff read", async () => {
-    const { result, rerender, binding, queryClient } = setup(listed("awake"));
+    const { result, rerender, binding, queryClient } = setup(
+      listed("awake"),
+      "current",
+    );
     await waitFor(() => expect(result.current.listedState).toBe("awake"));
     const old = deferredAnswer();
     const current = deferredAnswer();
@@ -355,7 +362,7 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
       old.answer(listed("awake"));
       await oldRead;
     });
-    expect(result.current.view.composer.kind).toBe("line");
+    expect(result.current.state.kind).toBe("connecting");
     await act(async () => {
       current.answer(listed("stopped"));
       await current.promise;
@@ -371,7 +378,7 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
     async ({ ids }) => {
       const now = vi.spyOn(Date, "now").mockReturnValue(100);
       try {
-        const live = setup({ sandboxes: [] });
+        const live = setup({ sandboxes: [] }, "none");
         const listKey = sandboxQueryKeys.list(live.binding.auth, VIEWER);
         await waitFor(() =>
           expect(live.queryClient.getQueryData(listKey)).toEqual({
@@ -438,7 +445,7 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
   );
 
   it("does not reconcile an ordinary host when its stream disconnects", async () => {
-    const { result, rerender, binding } = setup({ sandboxes: [] });
+    const { result, rerender, binding } = setup({ sandboxes: [] }, "none");
     await waitFor(() => expect(result.current.state.kind).toBe("none"));
     await waitFor(() =>
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),

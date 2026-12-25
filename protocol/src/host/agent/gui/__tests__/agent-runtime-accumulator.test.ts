@@ -419,6 +419,47 @@ describe("accumulateEvent", () => {
     expect((blocks[0] as ToolCallBlock).managedCommand).toEqual(restarted);
   });
 
+  it.each([
+    { block: "a started block", started: true },
+    { block: "a block with no start", started: false },
+  ])(
+    "tool_call.completed puts a webhook card on $block, and no key without one",
+    ({ started }) => {
+      const webhook = {
+        kind: "added",
+        bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+        name: "Deploys",
+        instruction: "Say what shipped.",
+        receiverChatId: null,
+        state: "done",
+        reason: null,
+      } as const;
+      const completed = {
+        type: "tool_call.completed" as const,
+        blockId: "tc1",
+        timestamp: 2,
+        toolName: "traycer_webhook",
+        agentMessageSend: null,
+        imageResults: [],
+      };
+      const before = started
+        ? accumulateEvent(makeBlocks(), {
+            type: "tool_call.started",
+            blockId: "tc1",
+            timestamp: 1,
+            toolName: "traycer_webhook",
+            agentMessageSend: null,
+          })
+        : makeBlocks();
+
+      const [stamped] = accumulateEvent(before, { ...completed, webhook });
+      const [plain] = accumulateEvent(before, completed);
+
+      expect(stamped).toHaveProperty("webhook", webhook);
+      expect(plain).not.toHaveProperty("webhook");
+    },
+  );
+
   it("tool_call.completed stamps an agentMessageReceipt onto the block, and a later re-completion without it keeps the identity", () => {
     // The receipt id is minted once, inside the call, and only comes back on
     // the successful RESULT - so completion is the only place this can land,

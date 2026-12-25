@@ -3,6 +3,7 @@ import type {
   SkillChangeOutcome,
   SkillChangeStanding,
 } from "./skill-change-standing";
+import { workersBehind } from "./worker-skills";
 
 /**
  * What a run did to a skill: what the changes that took effect left it as, or,
@@ -26,33 +27,35 @@ export interface ChangedSkill {
   readonly reviewable: boolean;
 }
 
-/** The skills of a run, each once, the one it changed last first. */
-export function changedSkills(
-  standings: readonly SkillChangeStanding[],
-): readonly ChangedSkill[] {
-  const counted = standings.filter(
-    (standing, index) =>
-      !standing.onlyDecides ||
-      !holdsProposal(standings.slice(0, index), standing.change.skillId),
+/**
+ * What a line counts of a run, for what was done, who did it and when alike:
+ * a decision on a change the run holds is no change of its own, since that one
+ * says what became of it.
+ */
+export function madeChanges(
+  run: readonly SkillChangeStanding[],
+): readonly SkillChangeStanding[] {
+  return run.filter(
+    ({ onlyDecides, change: { skillId } }, index) =>
+      !onlyDecides ||
+      !run
+        .slice(0, index)
+        .some(({ change, waited }) => waited && change.skillId === skillId),
   );
+}
+
+/** The skills of {@link madeChanges}, each once, the one changed last first. */
+export function changedSkills(
+  made: readonly SkillChangeStanding[],
+): readonly ChangedSkill[] {
   const skillIds = new Set(
-    counted.toReversed().map(({ change }) => change.skillId),
+    made.toReversed().map(({ change }) => change.skillId),
   );
   return [...skillIds].map((skillId) =>
     changedSkill(
       skillId,
-      counted.filter(({ change }) => change.skillId === skillId),
+      made.filter(({ change }) => change.skillId === skillId),
     ),
-  );
-}
-
-/** Whether one of `standings` is a change of the skill that waited, and so says what was decided on it. */
-function holdsProposal(
-  standings: readonly SkillChangeStanding[],
-  skillId: string,
-): boolean {
-  return standings.some(
-    ({ change }) => change.waiting && change.skillId === skillId,
   );
 }
 
@@ -124,7 +127,7 @@ const DONE_VERBS = {
  * What a line says about a run, in the order it is drawn: "Updated" ✨
  * "notes", or "Created" ✨ "1 skill" ", updated 2, 1 waiting for approval".
  */
-export interface SkillsSentence {
+interface SkillsSentence {
   readonly verb: string;
   /** Behind the skill mark: the one skill's name, or how many. */
   readonly skills: string;
@@ -132,12 +135,24 @@ export interface SkillsSentence {
   readonly rest: string;
 }
 
-export function skillsSentence(
-  skills: readonly ChangedSkill[],
-): SkillsSentence {
+function skillsSentence(skills: readonly ChangedSkill[]): SkillsSentence {
   return skills.length === 1
     ? oneSkillSentence(skills[0])
     : severalSkillsSentence(skills);
+}
+
+/** What a line says, behind who did it where the changes are workers'. */
+export function skillsLineWords(
+  made: readonly SkillChangeStanding[],
+  skills: readonly ChangedSkill[],
+): SkillsSentence {
+  const sentence = skillsSentence(skills);
+  if (workersBehind(made).length === 0) return sentence;
+  const { verb } = sentence;
+  return {
+    ...sentence,
+    verb: `${verb.charAt(0).toLowerCase()}${verb.slice(1)}`,
+  };
 }
 
 /** Where a change that waited can stand, short of having taken effect. */

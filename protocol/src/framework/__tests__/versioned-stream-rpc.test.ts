@@ -157,8 +157,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.63 access and publication; @1.64 the revisioned chat history fact;
     // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`;
     // @1.66 forwards on any port from 1; @1.67 a Codex chat's goal; @1.68 a waiting trigger card;
-    // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(70);
+    // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save,
+    // @1.71 the connectors' cards.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(71);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
