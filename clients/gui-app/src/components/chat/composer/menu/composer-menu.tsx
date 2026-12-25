@@ -17,7 +17,7 @@ import { autoUpdate, computePosition } from "@floating-ui/dom";
 
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { usePaneFocusedWhileOpen } from "@/components/epic-tabs/pane-visibility-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 import {
@@ -132,12 +132,12 @@ export function ComposerMenu(props: ComposerMenuProps) {
     step,
     stepChrome,
   } = slice;
-  const paneFocused = usePaneFocused();
+  const presented = usePaneFocusedWhileOpen(open);
 
   const baseMenuId = useId();
   const menuId = listboxId ?? `${baseMenuId}-menu`;
 
-  if (!open || !paneFocused) return null;
+  if (!presented) return null;
   if (typeof document === "undefined") return null;
 
   return (

@@ -7,8 +7,8 @@ import { cn } from "@/lib/utils";
 import { PopoverTrigger } from "@/components/ui/popover";
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react";
 import {
-  usePaneAwareContentGuard,
-  usePaneFocused,
+  usePaneCloseAutoFocusGuard,
+  usePaneFocusedWhileOpen,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -35,9 +35,9 @@ function Select({
   defaultOpen = false,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Root>) {
-  const paneFocused = usePaneFocused();
   const controlled = open !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
+  const paneFocused = usePaneFocusedWhileOpen(open ?? uncontrolledOpen);
   const [wasPaneFocused, setWasPaneFocused] = React.useState(paneFocused);
 
   // Adjust during render rather than in an effect (the pattern `useMountedSurfaceKeys`
@@ -50,16 +50,11 @@ function Select({
     if (!paneFocused && uncontrolledOpen) setUncontrolledOpen(false);
   }
 
-  const requestedOpen = open ?? uncontrolledOpen;
-
   return (
     <SelectPrimitive.Root
       data-slot="select"
       {...props}
-      // Explicit ternary, not `paneFocused && requestedOpen`:
-      // `react/jsx-no-leaked-render` autofixes that `&&` to `... : null`, which
-      // would hand Radix a null `open` and silently make the root uncontrolled.
-      open={paneFocused ? requestedOpen : false}
+      open={paneFocused}
       onOpenChange={(next) => {
         if (!controlled) setUncontrolledOpen(next);
         props.onOpenChange?.(next);
@@ -135,7 +130,7 @@ function SelectContent({
   // the closed content is what feeds the trigger's label (see `Select` above).
   // The root forces itself closed in a background pane, which is what actually
   // drops the focus trap / `hideOthers` / scroll lock.
-  const { handleCloseAutoFocus } = usePaneAwareContentGuard(onCloseAutoFocus);
+  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
   // Concealment DOES unmount, unlike the pane decision above: an unfocused
   // pane stays visible, so the closed content must keep feeding the trigger's
   // label — but a concealed region is display:none in its entirety, nothing
