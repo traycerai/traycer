@@ -1,15 +1,21 @@
+import { SecureStoragePlugin } from "capacitor-secure-storage-plugin";
 import {
   deriveCodeChallenge,
   generateCodeVerifier,
 } from "@traycer-clients/shared/auth/pkce";
-import type { ISecureStorage } from "@traycer-clients/shared/platform/runner-host";
 
 /**
- * The one-time code a refresh sends so that authn can replay the pair it
- * committed when the reply was lost: without it, a retry after the server's
+ * The one-time code a refresh sends so that authn can replay the refresh token
+ * it committed when the reply was lost: without it, a retry after the server's
  * short grace window reads as a reused token and signs the person out. The
  * phone's form of the desktop's spent-base marker
  * (`protocol/src/config/credentials-mutation.ts`).
+ *
+ * It talks to the plugin itself because Android's implementation hides
+ * keystore failures, and for this item neither may pass: a `set` that stored
+ * nothing still resolves, so a new code is read back before it is used, and a
+ * read that could not decrypt rejects as "does not exist", so a listed item
+ * that cannot be read is a failure and not an absent code.
  */
 const ROTATION_CODE_KEY = "traycer.rotation-code";
 
@@ -25,34 +31,43 @@ interface SavedRotationCode {
  * cannot be read or written, and the caller must then not spend.
  */
 export async function loadOrCreateRotationCode(
-  secureStorage: ISecureStorage,
   refreshToken: string,
 ): Promise<string> {
   // PKCE's two primitives have the shapes needed here: 32 random bytes and a
   // SHA-256, both base64url.
   const spentTokenDigest = await deriveCodeChallenge(refreshToken);
-  const saved = parseSavedRotationCode(
-    await secureStorage.get(ROTATION_CODE_KEY),
-  );
+  const saved = parseSavedRotationCode(await readRotationCodeItem());
   if (saved?.spentTokenDigest === spentTokenDigest) return saved.rotationCode;
   const rotationCode = generateCodeVerifier();
   const next: SavedRotationCode = { spentTokenDigest, rotationCode };
-  await secureStorage.set(ROTATION_CODE_KEY, JSON.stringify(next));
+  const value = JSON.stringify(next);
+  await SecureStoragePlugin.set({ key: ROTATION_CODE_KEY, value });
+  if ((await readRotationCodeItem()) !== value) {
+    throw new Error("the rotation code was not saved");
+  }
   return rotationCode;
 }
 
 /**
- * Best-effort: a code left behind is bound to its token's digest, so it is
- * never sent with another one.
+ * Drops the saved code at sign-out and at a new login. Overwritten, not
+ * removed: the plugin cannot remove an item it can no longer decrypt, and one
+ * left behind would stop every later refresh. Best-effort.
  */
-export async function clearRotationCode(
-  secureStorage: ISecureStorage,
-): Promise<void> {
+export async function forgetRotationCode(): Promise<void> {
   try {
-    await secureStorage.delete(ROTATION_CODE_KEY);
+    const keys = await SecureStoragePlugin.keys();
+    if (!keys.value.includes(ROTATION_CODE_KEY)) return;
+    await SecureStoragePlugin.set({ key: ROTATION_CODE_KEY, value: "" });
   } catch (error) {
     console.warn("[auth] clearing the rotation code failed", error);
   }
+}
+
+async function readRotationCodeItem(): Promise<string | null> {
+  const keys = await SecureStoragePlugin.keys();
+  if (!keys.value.includes(ROTATION_CODE_KEY)) return null;
+  const item = await SecureStoragePlugin.get({ key: ROTATION_CODE_KEY });
+  return item.value;
 }
 
 /** Anything but a whole record reads as none: it is written before a spend. */

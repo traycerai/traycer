@@ -280,7 +280,7 @@ import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
 import { approveVisibleScreen } from "./sentry";
-import { clearRotationCode, loadOrCreateRotationCode } from "./rotation-code";
+import { forgetRotationCode, loadOrCreateRotationCode } from "./rotation-code";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import { SignedInUser } from "./signed-in-user";
 import {
@@ -2458,10 +2458,7 @@ class MobileTokenStore implements ITokenStore {
     return this.serialize(async (): Promise<PreparedSpend> => {
       if (!guard(await this.get())) return { kind: "moved-on" };
       try {
-        const rotationCode = await loadOrCreateRotationCode(
-          this.secureStorage,
-          refreshToken,
-        );
+        const rotationCode = await loadOrCreateRotationCode(refreshToken);
         return { kind: "ready", rotationCode };
       } catch (error) {
         console.warn("[auth] saving the rotation code failed", error);
@@ -2533,7 +2530,7 @@ class MobileTokenStore implements ITokenStore {
     this.cachedCredential = Promise.resolve(null);
     this.onSignInEnded?.();
     this.commit(null, true);
-    await clearRotationCode(this.secureStorage);
+    await forgetRotationCode();
     await this.connectorReturnStore.endSession();
   }
 
@@ -2664,9 +2661,10 @@ class MobileTokenStore implements ITokenStore {
         this.onSignInEnded?.();
       }
       this.commit(credentials, true);
-      if (current?.refreshToken !== credentials.refreshToken) {
-        await clearRotationCode(this.secureStorage);
-      }
+      // A new login only. A rotated pair keeps the code of the token it
+      // replaced: if the write above stored nothing (Android), a restart
+      // finds that token again and needs its code.
+      if (current === null || replaced) await forgetRotationCode();
       if (replaced) await this.connectorReturnStore.endSession();
       return true;
     });
