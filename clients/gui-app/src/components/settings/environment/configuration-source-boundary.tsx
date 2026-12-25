@@ -33,9 +33,14 @@ import {
   useWindowHostOwnership,
 } from "@/hooks/environment/use-window-host-is-team-computer";
 
-/** The team is gone from the person's memberships: they were removed from it. */
-function noLongerInLine(teamName: string): string {
-  return `You're no longer in ${teamName}.`;
+/**
+ * The team isn't in the person's memberships. One this window never read the
+ * name of, such as a link's, may be a team they were never in.
+ */
+function notInLine(teamName: string | null): string {
+  return teamName === null
+    ? "You're not in that environment."
+    : `You're no longer in ${teamName}.`;
 }
 
 /**
@@ -507,10 +512,8 @@ function useGoneConfiguration(input: {
 
   useEffect(() => {
     if (goneId === null) return;
-    // Said before the selection moves, and only with a name something read:
-    // nothing else can say which team it was.
-    if (label !== null)
-      toast(noLongerInLine(label), { id: leftToastId(goneId) });
+    // Said before the selection moves.
+    toast(notInLine(label), { id: leftToastId(goneId) });
     // The selection is a store every page and the picker's trigger read, so
     // it moves after the render that found the team gone, never during it. It
     // moves whether or not the team can be named: no page can read it. The

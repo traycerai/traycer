@@ -67,6 +67,8 @@ import {
 const PARTLY_ACTIONS = ["Reconnect", "Disconnect"];
 /** A service whose tools are signed in has their switches to read too. */
 const TOOLS_PARTLY_ACTIONS = ["Reconnect", "Tools", "Disconnect"];
+/** GitLab's Disconnect also says which environment it is for. */
+const GITLAB_PARTLY_ACTIONS = ["Reconnect", "Tools", "Disconnect for Acme"];
 const INSTALL = {
   installKey: SLACK_INSTALL_KEY,
   ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
@@ -259,14 +261,14 @@ describe("Reconnect on a partly connected service", () => {
       "signed_in",
       {},
     );
-    await partlyRow(name, TOOLS_PARTLY_ACTIONS);
+    await partlyRow(name, GITLAB_PARTLY_ACTIONS);
     const start = sentSoFar(harness);
 
     await press(name, "Reconnect");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     await press(name, "Cancel");
 
-    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
+    const row = await partlyRow(name, GITLAB_PARTLY_ACTIONS);
     await settled(harness);
     expect(isTile(row)).toBe(false);
     expect(sentSince(harness, start)).toEqual({
@@ -386,7 +388,7 @@ describe("Reconnect on a partly connected service", () => {
       "signed_in",
       {},
     );
-    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
+    const row = await partlyRow(name, GITLAB_PARTLY_ACTIONS);
     await settled(harness);
     const reconnect = within(row).getByRole("button", { name: "Reconnect" });
     expect(reconnect).toHaveProperty("disabled", false);
@@ -410,7 +412,7 @@ describe("Reconnect on a partly connected service", () => {
       "signed_in",
       {},
     );
-    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
+    const row = await partlyRow(name, GITLAB_PARTLY_ACTIONS);
     expect(isTile(row)).toBe(false);
 
     await press(name, "Reconnect");

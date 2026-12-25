@@ -4,6 +4,8 @@ import {
   GITLAB_PROJECT_CHOICES_LIMIT,
   GITLAB_PROJECT_LIMIT,
   GITLAB_PROJECT_SEARCH_LIMIT,
+  gitlabLinkResponseReaderSchema,
+  gitlabLinkResponseSchema,
   gitlabProjectChoicesResponseReaderSchema,
   gitlabProjectChoicesResponseSchema,
   gitlabProjectsChangedReaderSchema,
@@ -400,6 +402,33 @@ describe("the GitLab project search", () => {
     expect(gitlabProjectSearchResponseReaderSchema.parse(longer)).toEqual(
       longer,
     );
+  });
+});
+
+describe("the caller's own GitLab link", () => {
+  it.each([
+    {
+      title: "a link with a username",
+      answer: { linked: true, username: "s" },
+    },
+    { title: "a link without one", answer: { linked: true, username: null } },
+    { title: "no link", answer: { linked: false, username: null } },
+  ])("accepts $title", ({ answer }) => {
+    expect(gitlabLinkResponseSchema.parse(answer)).toEqual(answer);
+  });
+
+  it("refuses an answer that doesn't say whether there is a link", () => {
+    expect(
+      gitlabLinkResponseReaderSchema.safeParse({ username: "s" }).success,
+    ).toBe(false);
+  });
+
+  it("refuses an unknown field, which the reader drops", () => {
+    const link = { linked: true, username: "s" };
+    const newer = { ...link, extra: true };
+
+    expect(gitlabLinkResponseSchema.safeParse(newer).success).toBe(false);
+    expect(gitlabLinkResponseReaderSchema.parse(newer)).toEqual(link);
   });
 });
 

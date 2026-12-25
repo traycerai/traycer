@@ -1,8 +1,8 @@
-import { oauthAuthnServer } from "./environment-mcp-servers-test-support";
 import { json, requestsTo } from "./environment-connectors-github-test-support";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type {
+  GitlabGroupChoice,
   GitlabProjectChoicesResponse,
   GitlabProjectsInUse,
   GitlabProjectsResponse,
@@ -15,6 +15,7 @@ import {
 } from "./environment-connectors-support";
 import {
   catalogueEntryById,
+  connectedOAuthAuthnServer,
   mountEnvPage,
   serverDeclaration,
   slackServiceRow,
@@ -24,19 +25,53 @@ import type { TeamPageHarness } from "./team-configuration-test-support";
 
 export const PROJECTS_PATH = `${CONNECTOR_SERVICES_PATH}/gitlab/projects`;
 export const CHOICES_PATH = `${PROJECTS_PATH}/choices`;
-export const COUNT_READ = `GET ${PROJECTS_PATH}`;
+export const LEFT_PATH = `${PROJECTS_PATH}/left`;
+export const LINK_PATH = `${CONNECTOR_SERVICES_PATH}/gitlab/link`;
+export const PROJECTS_READ = `GET ${PROJECTS_PATH}`;
 export const CHOICES_READ = `GET ${CHOICES_PATH}`;
 export const SAVE = `POST ${PROJECTS_PATH}`;
-export const EVERY = "All projects, including new ones";
+export const EVERY = "All projects you maintain, including new ones";
+export const ONLY = "Only these";
+export const HANDLE = "f".repeat(43);
+export const SECOND_HANDLE = "s".repeat(43);
 export const NONE_IN_USE: GitlabProjectsInUse = { projectIds: [], bots: 0 };
 export const SIGN_IN_REQUIRED = json(409, {
   code: "connector_sign_in_required",
 });
 
-export function gitlabService(shape: {
+/** What a read of the projects answers: two projects on, nothing wrong. */
+export function projectsAnswer(
+  fields: Partial<GitlabProjectsResponse>,
+): GitlabProjectsResponse {
+  return {
+    all: false,
+    count: 2,
+    names: ["acme/web", "acme/api"],
+    picked: 2,
+    progress: null,
+    refused: [],
+    stopped: [],
+    left: null,
+    account: "sam-acme",
+    accountsIn: [],
+    ...fields,
+  };
+}
+
+export interface GitlabShape {
   readonly tools: boolean;
   readonly events: boolean;
-}): EnvironmentConnectorSummary {
+  /** GitLab ended the sign-in while the events stay connected. */
+  readonly ended: boolean;
+}
+
+export const CONNECTED: GitlabShape = {
+  tools: true,
+  events: true,
+  ended: false,
+};
+
+export function gitlabService(shape: GitlabShape): EnvironmentConnectorSummary {
   const row = slackServiceRow(
     shape.tools ? SELECTED_TOOLS_SERVER_ID : null,
     shape.events,
@@ -52,36 +87,40 @@ export function gitlabService(shape: {
       installs: (row.events?.installs ?? []).map((install) => ({
         ...install,
         provider: "gitlab",
+        vendorAccountLabel: "sam-acme",
+        ...(shape.ended && { access: "ended" as const }),
       })),
     },
   };
 }
 
-/** The page over one GitLab, its count read answering `count`. */
-export function mountGitlab(
-  shape: { readonly tools: boolean; readonly events: boolean },
-  count: GitlabProjectsResponse,
-): TeamPageHarness {
-  const server = serverDeclaration(
+export function gitlabDeclaration() {
+  return serverDeclaration(
     SELECTED_TOOLS_SERVER_ID,
     "gitlab",
     catalogueEntryById("gitlab").url,
-    null,
+    { key: "gitlab", revision: 1, toolToggles: {}, offFor: [] },
   );
+}
+
+/** The page over one GitLab, its projects read answering `answer`. */
+export function mountGitlab(
+  shape: GitlabShape,
+  answer: GitlabProjectsResponse,
+): TeamPageHarness {
+  const server = gitlabDeclaration();
   const harness = mountEnvPage({
     servers: () => (shape.tools ? [server] : []),
     hostServers: [],
     revision: () => "1",
     mcpServers: () => ({
-      servers: shape.tools ? [oauthAuthnServer(server, "CONNECTED", true)] : [],
+      servers: shape.tools ? [connectedOAuthAuthnServer(server)] : [],
     }),
     services: () => ({ connectors: [gitlabService(shape)] }),
   });
-  harness.cloudResponses.set(COUNT_READ, () => json(200, count));
+  harness.cloudResponses.set(PROJECTS_READ, () => json(200, answer));
   return harness;
 }
-
-export const EVENTS_ONLY = { tools: false, events: true };
 
 export function openPage(harness: TeamPageHarness, role: "editor" | "viewer") {
   const page = (as: "editor" | "viewer") => (
@@ -93,13 +132,13 @@ export function openPage(harness: TeamPageHarness, role: "editor" | "viewer") {
   return { becomes: (next: "editor" | "viewer") => view.rerender(page(next)) };
 }
 
-/** Projects `1` to `count`, the ones in `selected` on. */
+/** A list of `acme/app-1` to `acme/app-<count>`, the ones in `selected` on. */
 export function choicesOf(
   count: number,
   selected: readonly number[],
 ): GitlabProjectChoicesResponse {
   return {
-    handle: "first-handle",
+    handle: HANDLE,
     all: false,
     more: false,
     projects: Array.from({ length: count }, (_, index) => ({
@@ -107,16 +146,43 @@ export function choicesOf(
       name: `acme/app-${index + 1}`,
       selected: selected.includes(index + 1),
     })),
+    groups: [],
   };
 }
 
-/** The dialog, opened by an editor from a row that says "3 projects". */
+/** A list of the projects `names`, numbered from 1, all of them on. */
+export function choicesNamed(
+  names: readonly string[],
+): GitlabProjectChoicesResponse {
+  return {
+    ...choicesOf(0, []),
+    projects: names.map((name, index) => ({
+      id: String(index + 1),
+      name,
+      selected: true,
+    })),
+  };
+}
+
+export function group(
+  id: number,
+  name: string,
+  count: number,
+  selected: boolean,
+): GitlabGroupChoice {
+  return { id: String(id), name, count, selected };
+}
+
+export const changeButton = (): Promise<HTMLElement> =>
+  screen.findByRole("button", { name: "Change: GitLab projects" });
+
+/** The window, opened by an editor over a row with two projects. */
 export async function openDialog(choices: GitlabProjectChoicesResponse) {
-  const harness = mountGitlab(EVENTS_ONLY, { all: false, count: 3 });
+  const harness = mountGitlab(CONNECTED, projectsAnswer({}));
   harness.cloudResponses.set(CHOICES_READ, () => json(200, choices));
   const page = openPage(harness, "editor");
-  fireEvent.click(await screen.findByRole("button", { name: "3 projects" }));
-  await screen.findByRole("checkbox", { name: EVERY });
+  fireEvent.click(await changeButton());
+  await screen.findByRole("radio", { name: ONLY });
   return { harness, page };
 }
 
@@ -128,26 +194,57 @@ export function button(name: string): HTMLElement {
   return within(dialog()).getByRole("button", { name });
 }
 
-export function tick(name: string): void {
-  fireEvent.click(within(dialog()).getByRole("checkbox", { name }));
+export function radio(name: string): HTMLElement {
+  return within(dialog()).getByRole("radio", { name });
 }
 
-/** The names of the ticks that are on, the top one included. */
-export function ticked(): (string | undefined)[] {
+export function box(name: string): HTMLElement {
+  return within(dialog()).getByRole("checkbox", { name });
+}
+
+export function tick(name: string): void {
+  fireEvent.click(box(name));
+}
+
+/** The names of the ticks that are on. */
+export function ticked(): (string | null)[] {
   return within(dialog())
     .queryAllByRole("checkbox", { checked: true })
-    .map((box) => box.closest("label")?.textContent);
+    .map((each) => each.getAttribute("aria-label"));
+}
+
+/** What each row of the list reads. */
+export function rows(): (string | null)[] {
+  return within(dialog())
+    .queryAllByRole("listitem")
+    .map((item) => item.textContent);
+}
+
+export function type(text: string): void {
+  fireEvent.change(within(dialog()).getByRole("searchbox"), {
+    target: { value: text },
+  });
 }
 
 export function saves(harness: TeamPageHarness): unknown[] {
   return requestsTo(harness, "POST", PROJECTS_PATH).map(({ body }) => body);
 }
 
+/** The body that saves "Only these" from a list that offers groups. */
 export const picked = (
   ids: readonly string[],
+  groupIds: readonly string[],
   agreed: GitlabProjectsInUse,
 ) => ({
-  handle: "first-handle",
-  projects: { mode: "picked", ids },
+  handle: HANDLE,
+  projects: { mode: "picked", ids, groupIds },
   agreed,
+  knowsStopsNew: true,
 });
+
+/** The page's line under GitLab's row whose text is `line`. */
+export function lineReading(line: string): HTMLElement {
+  const found = screen.getByText(line).closest("li");
+  if (found === null) throw new Error(`No line reads ${line}.`);
+  return found;
+}

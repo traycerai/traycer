@@ -189,10 +189,11 @@ interface HarnessOptions {
   readonly refusesContinueTo: boolean;
   /** Further attempts whose status the wire answers, beside the prepared one. */
   readonly otherAttemptIds: readonly string[];
-  /** A redeem the server refuses with this status and code. */
+  /** A redeem the server refuses with this status, code and reason. */
   readonly redeemRefusal: {
     readonly statusCode: number;
     readonly code: string;
+    readonly reason?: string;
   };
   /** The one custom server the list reads return, with its read stamp. */
   readonly customServer: {
@@ -2247,8 +2248,11 @@ describe("unified connector return broker", () => {
 
       await advance(60_000);
 
-      // The read at 6 s finds the second approval waiting again after its claim.
-      expect(statusSeconds(test)).toEqual([0, 3, 6]);
+      // The read at 6 s finds the second approval waiting again after its
+      // claim, and the reads of that wait go on without sending it again.
+      expect(statusSeconds(test)).toEqual([
+        0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 51,
+      ]);
       expect(redemptions(test).map(({ id }) => id)).toEqual([firstId, NEXT_ID]);
       expect(redemptions(test)[1].body).toMatchObject({
         proof: { kind: "receipt", receipt: RECEIPT_PROOF },
@@ -2832,6 +2836,223 @@ describe("a claim the server has yet to decide", () => {
   });
 });
 
+describe("a wait nothing tells the app about", () => {
+  async function waitingRow(test: Harness): Promise<void> {
+    vi.useFakeTimers({ now: 0 });
+    await beginConnector(test.press, test.runtime);
+    render(<ReturnPanel catalogueId="slack" />);
+    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+  }
+
+  it("ends the row once the server cancelled the attempt", async () => {
+    const test = harness({ statusResult: { kind: "cancelled" } });
+    await waitingRow(test);
+
+    await advance(3_000);
+
+    expect(returnView(key)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows the refusal once the server refused the attempt", async () => {
+    const test = harness({ statusResult: DENIED });
+    await waitingRow(test);
+
+    await advance(3_000);
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "The connection wasn’t approved. Start again and approve access in the service.",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  const enterCode = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Enter return code" }));
+    fireEvent.change(screen.getByLabelText("Return code"), {
+      target: { value: "abcd-efgh" },
+    });
+    await advance(0);
+  };
+  const connect = () => screen.getByRole("button", { name: "Connect" });
+  const sentTo = (test: Harness, end: string) =>
+    test.requests.filter(({ path }) => path.endsWith(end));
+
+  it("keeps a recognised code, ready to send, through a read", async () => {
+    const test = harness({});
+    await waitingRow(test);
+    await enterCode();
+
+    await advance(3_000);
+
+    // The first read is the preview's own.
+    expect(statusSeconds(test)).toEqual([0, 3]);
+    expect(screen.getByLabelText("Return code")).toHaveProperty(
+      "value",
+      "abcd-efgh",
+    );
+    expect(connect()).toHaveProperty("disabled", false);
+    expect(sentTo(test, "/preview")).toHaveLength(1);
+    fireEvent.click(connect());
+    await advance(0);
+    expect(sentTo(test, "/redeem").map(({ body }) => body)).toEqual([
+      {
+        verifier: [...test.store.records.values()].at(0)?.verifier,
+        proof: { kind: "code", code: "ABCDEFGH", phaseId: PHASE_ID },
+      },
+    ]);
+  });
+
+  it("keeps a half-typed code when the browser goes on to its next approval", async () => {
+    const movedPhase = "55555555-5555-4555-8555-555555555555";
+    const options: { statusPhaseId?: string } = {};
+    const test = harness(options);
+    await waitingRow(test);
+    fireEvent.click(screen.getByRole("button", { name: "Enter return code" }));
+    fireEvent.change(screen.getByLabelText("Return code"), {
+      target: { value: "abcd" },
+    });
+
+    options.statusPhaseId = movedPhase;
+    await advance(3_000);
+
+    expect(statusSeconds(test)).toEqual([3]);
+    expect([...test.store.records.values()].at(0)?.phaseId).toBe(movedPhase);
+    expect(screen.getByLabelText("Return code")).toHaveProperty(
+      "value",
+      "abcd",
+    );
+
+    fireEvent.change(screen.getByLabelText("Return code"), {
+      target: { value: "abcd-efgh" },
+    });
+    await advance(0);
+    fireEvent.click(connect());
+    await advance(0);
+    expect(sentTo(test, "/redeem").map(({ body }) => body)).toEqual([
+      {
+        verifier: [...test.store.records.values()].at(0)?.verifier,
+        proof: { kind: "code", code: "ABCDEFGH", phaseId: movedPhase },
+      },
+    ]);
+  });
+
+  it("keeps the refusal of a code that was turned down through a read", async () => {
+    const test = harness({
+      redeemRefusal: {
+        statusCode: 409,
+        code: "connector_return_invalid",
+        reason: "wrong_code",
+      },
+    });
+    await waitingRow(test);
+    await enterCode();
+    fireEvent.click(connect());
+    await advance(0);
+
+    await advance(3_000);
+
+    expect(statusSeconds(test)).toEqual([0, 3]);
+    expect(screen.getByRole("alert").textContent).toBe(
+      CONNECTOR_LIST_COPY.wrongCode,
+    );
+  });
+
+  it("keeps saying where to finish through a read after a refused Copy link", async () => {
+    const test = harness({
+      relaunchAnswer: {
+        status: 409,
+        body: { statusCode: 409, code: "revision_conflict", error: "refused" },
+      },
+    });
+    await waitingRow(test);
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    await advance(0);
+
+    await advance(3_000);
+
+    // The first read is the one the refusal asks for.
+    expect(statusSeconds(test)).toEqual([0, 3]);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Finish connecting in the browser where you started.",
+    );
+  });
+
+  it.each([
+    { approval: "the same approval", movedPhase: undefined },
+    {
+      approval: "the next approval",
+      movedPhase: "55555555-5555-4555-8555-555555555555",
+    },
+  ])(
+    "keeps saying the link was copied through a read of $approval",
+    async ({ movedPhase }) => {
+      const options: { statusPhaseId?: string } = {};
+      const test = harness(options);
+      await waitingRow(test);
+      fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+      await advance(0);
+
+      options.statusPhaseId = movedPhase;
+      await advance(3_000);
+
+      expect(statusSeconds(test)).toEqual([3]);
+      expect(screen.getByRole("button", { name: "Copied" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    },
+  );
+
+  it("reads every 3 s for 30 s, then every 15 s, and starts over once the claim is undecided", async () => {
+    const statusResults = new Map<string, unknown>();
+    const test = harness({ statusResults, expiresAtMs: 600_000 });
+    await waitingRow(test);
+    const slow = [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 45, 60];
+
+    await advance(60_000);
+    expect(statusSeconds(test)).toEqual(slow);
+
+    statusResults.set(ownedAttempts().at(0) ?? "", { kind: "pending" });
+    await advance(60_000);
+
+    expect(statusSeconds(test).slice(slow.length)).toEqual([
+      75, 78, 81, 84, 87, 90, 93, 96, 99, 102, 105, 120,
+    ]);
+  });
+
+  it("stays on the row through a lost and an unavailable read, and reads again", async () => {
+    const test = harness({ statusFailures: ["lost", "unavailable"] });
+    await waitingRow(test);
+
+    await advance(3_000);
+    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+    await advance(3_000);
+    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+    await advance(3_000);
+
+    expect(statusSeconds(test)).toEqual([3, 6, 9]);
+  });
+
+  it("says it is checking once a read fails after the attempt's deadline", async () => {
+    const statusFailures: Array<"lost" | "unavailable"> = [];
+    const test = harness({ statusFailures, expiresAtMs: 10_000 });
+    await waitingRow(test);
+    await advance(9_000);
+
+    statusFailures.push("lost");
+    await advance(2_000);
+
+    expect(statusSeconds(test)).toEqual([3, 6, 9, 11]);
+    expect(screen.getByRole("status").textContent).toBe(
+      "We're checking whether Slack connected.",
+    );
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+});
+
 describe("GitHub through the unified return broker", () => {
   const OWN_ROW = githubRow([githubAccount(1, {})], false);
   const COMMITTED = githubAccount(2, { revision: 6 });
@@ -2870,6 +3091,28 @@ describe("GitHub through the unified return broker", () => {
     test.requests.filter(
       ({ method, path }) => method === "POST" && path.endsWith(suffix),
     );
+
+  it("says it is checking when the read a pressed Refresh asked for is lost", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const statusFailures: Array<"lost" | "unavailable"> = [];
+    const test = githubHarness({ statusFailures });
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+    render(<ReturnPanel catalogueId="github" />);
+
+    statusFailures.push("lost");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await advance(0);
+
+    expect(statusSeconds(test)).toEqual([0]);
+    expect(screen.getByRole("status").textContent).toBe(
+      "We're checking whether GitHub connected.",
+    );
+
+    await advance(3_000);
+
+    expect(statusSeconds(test)).toEqual([0, 3]);
+    expect(screen.getByRole("status").textContent).toBe("Waiting for GitHub");
+  });
 
   it("prepares one install attempt from the fresh row with the github-connect capability, and saves only its own fields", async () => {
     const test = githubHarness({});
@@ -4087,7 +4330,7 @@ describe("a Try again that arrives while the app can't act on it", () => {
 
       expect(tryAgain(attemptId)).toBe(true);
       await advance(0);
-      expect(view().state.kind).toBe("pending");
+      expect(view().state.kind).toBe("waiting");
       expect(sentTo(test, "/prepare")).toHaveLength(1);
 
       if (by === "Refresh") {
