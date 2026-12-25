@@ -1329,3 +1329,75 @@ test("a bot picked for a connector leaves focus off the page body", async ({
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.locator("body")).not.toBeFocused();
 });
+
+for (const [scene, id, count] of [
+  ["settled", "slack", "3 bots"],
+  ["openNow", "sentry", "1 bot"],
+] as const) {
+  test(`${id}'s open list of bots and its focus stay through a re-read`, async ({
+    page,
+  }) => {
+    await open(page, scene);
+    const toggle = buttonIn(page, id, count);
+    await toggle.press("Enter");
+    const list = connector(page, id).getByRole("list").getByRole("button");
+    await page.keyboard.press("Tab");
+    await list.first().focus();
+    await expect(list.first()).toBeFocused();
+
+    await hold(page, "bots usage.list");
+    await page.evaluate(() => {
+      void window.__connectorList?.rereadPage();
+    });
+    await nextFrames(page, 4);
+
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(list.first()).toBeFocused();
+    await release(page);
+    await nextFrames(page, 4);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(list.first()).toBeFocused();
+  });
+}
+
+for (const after of ["waits", "scrolls"] as const) {
+  test(`a saved key's row read late takes focus and ${after === "waits" ? "comes into sight" : "leaves the person's scroll"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await open(page, "twelve");
+    await addTab(page).click();
+    await buttonIn(page, "square", "Connect Square").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: "API key" }).fill("a-square-key");
+    await hold(page, "GET connector-services");
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    // The save gives up on the held read before it says it is done.
+    const done = page.getByRole("dialog", { name: /^Square connected/ });
+    await expect(done).toBeVisible({ timeout: 60_000 });
+    await done.getByRole("button", { name: "Done", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const pane = page.locator("main");
+    if (after === "scrolls") {
+      await pane.hover();
+      await page.mouse.wheel(0, -4000);
+      await expect.poll(() => pane.evaluate((main) => main.scrollTop)).toBe(0);
+    } else {
+      // Moved with no act of the person's, so the row arrives out of sight.
+      await pane.evaluate((main) => {
+        main.scrollTop = 0;
+      });
+    }
+
+    // Until the services are read, the key is listed under its server alone.
+    const row = connector(page, "square");
+    await expect(row.and(page.locator("[tabindex]"))).toHaveCount(0);
+    await release(page);
+    await page.evaluate(() => window.__connectorList?.rereadPage());
+
+    await expect(row.locator("button:focus")).toHaveCount(1);
+    await nextFrames(page, 4);
+    if (after === "waits") await expect(row).toBeInViewport({ ratio: 1 });
+    else await expect(row).not.toBeInViewport();
+  });
+}

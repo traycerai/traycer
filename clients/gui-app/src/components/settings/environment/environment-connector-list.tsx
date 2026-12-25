@@ -88,6 +88,7 @@ import {
   type ConnectorListPage,
   type ConnectorRowPage,
 } from "./connector-settled-row";
+import { useLastUsage } from "./use-row-panel";
 import { GithubListRow } from "./github-list-row";
 
 const NO_RETURNS: readonly ReturnView[] = [];
@@ -152,6 +153,7 @@ export function EnvironmentConnectorList(props: {
   );
   const searched = search.trim() !== "";
   const webhook = useWebhookBots(page.usage);
+  const usage = useLastUsage(page.usage);
   const webhookPicker = useWebhookPicker(
     webhook.settled,
     search,
@@ -165,6 +167,7 @@ export function EnvironmentConnectorList(props: {
           ? listingAttempt(listing, environmentId, returns)
           : null,
         adding: props.addingKey === listing.key,
+        usage,
       }),
     ),
     webhookEntry(webhook.bots, page, webhookPicker),
@@ -590,7 +593,11 @@ function listingAttempt(
 function listingEntry(
   listing: ConnectorListing,
   page: ConnectorListPage,
-  now: { readonly attempt: ReturnView | null; readonly adding: boolean },
+  now: {
+    readonly attempt: ReturnView | null;
+    readonly adding: boolean;
+    readonly usage: ConnectorUsageRead;
+  },
 ): Entry {
   const { key, name, catalogueId, standing } = listing;
   // One whose approval ended still asks for something: what its Reconnect
@@ -629,7 +636,7 @@ function listingEntry(
       view: shown,
       title: name,
       catalogueId,
-      bots: repairedBots(listing.service, page.usage),
+      bots: repairedBots(listing.service, now.usage),
     };
     return {
       ...entry,

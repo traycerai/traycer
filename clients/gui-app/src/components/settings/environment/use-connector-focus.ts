@@ -123,7 +123,8 @@ function listenForPresses(mark: (pressed: boolean) => void): () => void {
  * since.
  *
  * Moving focus never scrolls by itself. What the list next focuses after a
- * press of the person's is brought into view, once.
+ * press of the person's is brought into view, once; so is a saved row that is
+ * read later, unless the person has done anything else since.
  */
 export function useConnectorFocus(
   section: RefObject<HTMLElement | null>,
@@ -136,8 +137,14 @@ export function useConnectorFocus(
     let resting: Element | null = null;
     /** A press whose focus has not yet been brought into view. */
     let pressed = false;
+    /**
+     * The person's last act was a press. Unlike `pressed` it outlives the focus
+     * a closing dialog gives back, for a saved row that is read after that.
+     */
+    let asked = false;
     const stopListening = listenForPresses((next) => {
       pressed = next;
+      asked = next;
     });
     /** The last save seen, and whether its row has yet to be focused. */
     let seen = root.dataset.saved;
@@ -159,6 +166,7 @@ export function useConnectorFocus(
         (row.querySelector<HTMLElement>(CONTROL) ?? row).focus({
           preventScroll: true,
         });
+      if (asked) row.scrollIntoView({ block: "nearest" });
     };
     const recover = (): void => {
       focusSaved();

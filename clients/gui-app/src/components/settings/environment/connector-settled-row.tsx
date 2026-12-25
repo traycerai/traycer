@@ -61,7 +61,7 @@ import { GitlabProjects } from "./gitlab-projects";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
-import { useRowPanel } from "./use-row-panel";
+import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useSlackRowBots, type SlackRowBots } from "./use-slack-row-bots";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
@@ -427,7 +427,7 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer, slackBots } = props;
   const { service, catalogueId, name } = listing;
-  const usedBy = connectorBots(service, page.usage);
+  const usedBy = connectorBots(service, useLastUsage(page.usage));
   const [open, setOpen] = useRowPanel(usedBy);
   const { difference, addToTeam } = rowExtras(listing, page);
   const givesBots = page.canEdit && takesBots(service);
