@@ -560,9 +560,7 @@ export function useSkillHistoriesQuery(
             });
           }),
   });
-  return new Map(
-    histories.map((history, index) => [skillIds[index], history]),
-  );
+  return new Map(histories.map((history, index) => [skillIds[index], history]));
 }
 
 function skillHistoryQueryOptions(

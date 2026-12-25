@@ -60,7 +60,8 @@ export interface SceneProps {
   readonly visible: boolean;
   /** The message actions the list draws its rows with; `null` draws none. */
   readonly getMessageActions:
-    ((message: ChatMessage) => ChatMessageActions | null) | null;
+    | ((message: ChatMessage) => ChatMessageActions | null)
+    | null;
   /** The tile find the list registers its search with; `null` offers none. */
   readonly tileFind: TileFindContextValue | null;
   /** The viewport report the list makes, as the tile hands it to the session store. */
