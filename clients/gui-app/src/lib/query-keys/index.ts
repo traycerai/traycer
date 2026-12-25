@@ -72,6 +72,7 @@ export {
   connectorProposalMutationKeys,
   connectorProposalQueryKeys,
 } from "@/lib/query-keys/connector-proposal-keys";
+export { connectorPostMutationKeys } from "@/lib/query-keys/connector-post-mutation-keys";
 export { draftsMutationKeys } from "@/lib/query-keys/drafts-mutation-keys";
 export { chatFallbackMutationKeys } from "@/lib/query-keys/chat-fallback-mutation-keys";
 export { managedCommandMutationKeys } from "@/lib/query-keys/managed-command-mutation-keys";

@@ -70,16 +70,11 @@ import {
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
 import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
-import { useHostMutation } from "@/hooks/host/use-host-query";
-import {
-  useHostMethodSchemaVersion,
-  useHostSupportsMethod,
-} from "@/hooks/host/use-host-supports-method";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
-  connectorProposalMutationKeys,
   connectorProposalQueryKeys,
   environmentQueryKeys,
 } from "@/lib/query-keys";
@@ -87,7 +82,6 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import {
   proposalFindUnitId,
   proposedRepositoryTitle,
@@ -114,10 +108,7 @@ import {
   type ProposalEnvironmentResolver,
   type ProposalServicesRead,
 } from "./connector-proposal-policy";
-
-function chatIdOf(address: ChatSessionAddress): string {
-  return typeof address === "string" ? address : address.chatId;
-}
+import { chatIdOf, useProposalDismiss } from "./use-proposal-dismiss";
 
 function environmentReadOf(
   enabled: boolean,
@@ -680,38 +671,15 @@ function useProposalAction(
   session: ChatTileSessionValue | null,
   blockId: string,
 ) {
-  const binding = useHostBinding();
-  const environmentSubject = environmentSubjectOf(session);
-  const sessionHostId = session === null ? null : session.hostId;
-  const client = useMemo(
-    () =>
-      sessionHostId === null
-        ? null
-        : resolveNamedHostClient(binding, sessionHostId),
-    [binding, sessionHostId],
+  const { dismissMutation, hostCanDismiss } = useProposalDismiss(
+    session,
+    blockId,
   );
-  // A host without the method is offered no Dismiss; `added` needs 1.1.
-  const actionSupported = useHostSupportsMethod(
-    sessionHostId,
-    "chat.connectorProposal",
-  );
+  // `added` needs 1.1.
   const actionVersion = useHostMethodSchemaVersion(
-    sessionHostId,
+    session === null ? null : session.hostId,
     "chat.connectorProposal",
   );
-  const actionMutation = useHostMutation({
-    client,
-    method: "chat.connectorProposal",
-    mapVariables: (request: ChatConnectorProposalRequest) => request,
-    options: {
-      mutationKey: connectorProposalMutationKeys.dismiss({
-        hostId: sessionHostId ?? "",
-        epicId: environmentSubject.taskId,
-        chatId: environmentSubject.chatId,
-        blockId,
-      }),
-    },
-  });
 
   /** Resolves to whether the host is done with the card. */
   const act = async (
@@ -730,17 +698,17 @@ function useProposalAction(
       override(request);
       return true;
     }
-    return actionMutation
+    return dismissMutation
       .mutateAsync(request)
       .then(proposalSettled, () => false);
   };
 
   return {
     act,
-    dismissPending: actionMutation.isPending,
-    hostCanAct: client !== null && actionSupported,
+    dismissPending: dismissMutation.isPending,
+    hostCanAct: hostCanDismiss,
     hostCanAdd:
-      client !== null &&
+      hostCanDismiss &&
       actionVersion !== null &&
       (actionVersion.major > 1 || actionVersion.minor >= 1),
   };

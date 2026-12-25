@@ -6,6 +6,7 @@ import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
+  addTile,
   BOT,
   DISABLED_SLACK,
   ENABLED_SLACK,
@@ -34,10 +35,8 @@ setupBotChannelsHooks();
 
 async function createTelegramBot(user: UserEvent): Promise<void> {
   await closeSlackService(user);
-  const region = await sectionLoaded();
-  await user.click(
-    within(region).getByRole("button", { name: "Connect Telegram" }),
-  );
+  await sectionLoaded();
+  await user.click(await addTile(user, "Telegram"));
   await user.click(await screen.findByRole("button", { name: "Create bot" }));
   const close = screen.queryByRole("button", { name: "Close Telegram" });
   if (close !== null) await user.click(close);

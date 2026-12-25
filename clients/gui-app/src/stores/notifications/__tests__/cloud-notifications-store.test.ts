@@ -890,7 +890,7 @@ describe("cloud notifications store", () => {
     close();
   });
 
-  it("keeps a V115 snapshot's approved connector row", () => {
+  it("keeps a V116 snapshot's approved connector row", () => {
     const client = new ControlledWsStreamClient();
     const close = openCloudNotificationsStream(
       reconnectEngine,
