@@ -71,25 +71,10 @@ export function externalHeadDetail(external: ExternalMessage): string {
     .join("");
 }
 
-/** The notes with a sentence of their own. `held` is drawn as the message its `content` is. */
-export type DrawnExternalNote = Exclude<
-  ExternalMessageNote,
-  { readonly kind: "held" }
->;
-
-/** What happened in a place, where a row is no message somebody wrote. */
-export function drawnExternalNote(
-  external: ExternalMessage,
-): DrawnExternalNote | null {
-  const { note } = external;
-  return note === undefined || note.kind === "held" ? null : note;
-}
-
 /** Whether a row is one quiet line: a note with no words of a person's under it. */
 export function isExternalNoteLine(message: ChatMessage): boolean {
-  if (message.externalMessage === undefined) return false;
-  const note = drawnExternalNote(message.externalMessage);
-  return note !== null && note.kind !== "edited";
+  const note = message.externalMessage?.note;
+  return note !== undefined && note.kind !== "edited";
 }
 
 /** A note as its row says it: who did it, where a person did, and the words after their name. */
@@ -101,7 +86,7 @@ export interface ExternalNoteSentence {
 /** `content` is the message's own text, the whole line of a `told` note. */
 export function externalNoteSentence(
   external: ExternalMessage,
-  note: DrawnExternalNote,
+  note: ExternalMessageNote,
   botName: string,
   content: string,
 ): ExternalNoteSentence {
@@ -131,11 +116,11 @@ export function externalNoteSentence(
           ? `removed ${note.emoji} from ${botName}’s post${inPlace(place)}`
           : `reacted ${note.emoji} to ${botName}’s post${inPlace(place)}`,
       };
-    case "press":
-      return {
-        who,
-        words: `pressed “${connectorHeaderLabel(note.label)}”${inPlace(place)}`,
-      };
+    case "press": {
+      const label = connectorHeaderLabel(note.label);
+      const button = label.length === 0 ? "a button" : `“${label}”`;
+      return { who, words: `pressed ${button}${inPlace(place)}` };
+    }
     case "added":
       return { who, words: `added ${botName} to ${heardPlace(place)}` };
     case "removed":
@@ -186,9 +171,9 @@ export function heardPlace(
     | undefined,
 ): string {
   if (place === undefined) return "a place";
-  if (place.thread !== null && place.threadTitle !== null) {
-    return `“${connectorHeaderLabel(place.threadTitle)}”${inPlace(place)}`;
-  }
+  const title =
+    place.thread === null ? "" : connectorHeaderLabel(place.threadTitle ?? "");
+  if (title.length > 0) return `“${title}”${inPlace(place)}`;
   if (place.kind === "direct") return "direct messages";
   const name = outsidePlaceLabel(place);
   return name.length === 0 ? "a place" : name;

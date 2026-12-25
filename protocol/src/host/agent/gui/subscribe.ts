@@ -11476,10 +11476,10 @@ export const chatSubscribeV170 = defineStreamRpcContract({
 /**
  * 1.71: conversations outside Traycer in a bot's own chat. A tool call carries
  * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
- * message it answers (`answersEvent`). The open request and the client frames
- * are 1.70's.
+ * message it answers (`answersEvent`), which a text and a question carry too.
+ * The open request and the client frames are 1.70's.
  *
- * `1.70` and every older line are sent the tool call without the three keys
+ * `1.70` and every older line are sent the blocks without the three keys
  * (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). What else 1.71 names sits on
  * objects those lines read while dropping the keys they do not know.
  */

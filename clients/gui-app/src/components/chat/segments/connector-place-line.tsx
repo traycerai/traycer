@@ -7,6 +7,7 @@ import type { CourierPlace } from "@/components/courier/courier-places";
 import { openBotListening } from "@/components/task-bots/bot-settings-dialog-store";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { Button } from "@/components/ui/button";
+import { displayTitle } from "@/lib/display-title";
 
 /**
  * Where a bot gave a place outside to a worker or a thread: one quiet row,
@@ -27,7 +28,8 @@ export function ConnectorPlaceLine(props: {
           thread: line.thread,
           threadTitle: line.threadTitle,
         })}{" "}
-        <span aria-label="to">→</span> {line.receiver?.name}
+        <span aria-label="to">→</span>{" "}
+        {displayTitle(line.receiver?.name ?? "", "agent")}
       </span>
     </>
   );

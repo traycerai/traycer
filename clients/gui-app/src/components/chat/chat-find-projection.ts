@@ -50,7 +50,6 @@ import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annot
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
-  drawnExternalNote,
   externalHeadDetail,
   externalNoteSentence,
   externalSenderName,
@@ -762,8 +761,8 @@ function messageSenderText(message: ChatMessageModel): string {
 function externalSenderText(
   external: NonNullable<ChatMessageModel["externalMessage"]>,
 ): string {
-  const note = drawnExternalNote(external);
-  return note === null
+  const { note } = external;
+  return note === undefined
     ? `${externalSenderName(external.sender)}${externalHeadDetail(external)}`
     : (externalNoteSentence(external, note, "", "").who ?? "");
 }

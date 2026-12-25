@@ -9,49 +9,15 @@ import {
   courierLocalDay,
   courierRowTime,
 } from "@/components/courier/courier-transcript-projection";
+import {
+  NO_EVENTS,
+  type OutsideTurnEvents,
+} from "@/components/courier/outside-events";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
-import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { MessageSegment } from "@/stores/composer/chat-store";
 
 type HydratedRow = Extract<TranscriptListRow, { readonly kind: "hydrated" }>;
-
-/**
- * The messages from outside each turn holds, by the id of the turn's row: none
- * for a turn that holds anything else, or whose own messages are not loaded.
- */
-export type OutsideTurnEvents = ReadonlyMap<string, ReadonlyArray<string>>;
-
-const NO_EVENTS: ReadonlyArray<string> = [];
-const NO_TURN_EVENTS: OutsideTurnEvents = new Map();
-
-/** `messages` are all of the chat's loaded rows, those a view leaves out too. */
-export function outsideTurnEvents(
-  messages: ReadonlyArray<ChatMessage>,
-): OutsideTurnEvents {
-  if (!messages.some((message) => message.externalMessage !== undefined)) {
-    return NO_TURN_EVENTS;
-  }
-  const events = new Map<string, ReadonlyArray<string>>();
-  let turnKey: string | null = null;
-  // `null` once the turn holds a message that is not from outside.
-  let held: ReadonlyArray<string> | null = NO_EVENTS;
-  let arrived: ChatMessage[] = [];
-  for (const message of messages) {
-    if (message.role === "user") arrived.push(message);
-    if (message.role !== "assistant") continue;
-    const key = assistantRowTurnKey(message.id);
-    if (key === null || key !== turnKey) held = NO_EVENTS;
-    turnKey = key;
-    if (arrived.some(({ externalMessage }) => externalMessage === undefined)) {
-      held = null;
-    }
-    held = held === null ? null : [...held, ...arrived.map(({ id }) => id)];
-    arrived = [];
-    events.set(message.id, held ?? NO_EVENTS);
-  }
-  return events;
-}
 
 export interface FoldedOutsideRows {
   readonly rows: ReadonlyArray<TranscriptListRow>;

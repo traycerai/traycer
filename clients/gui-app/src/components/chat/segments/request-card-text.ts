@@ -15,6 +15,7 @@ import {
   postsIn24h,
 } from "@/components/chat/external-sender-label";
 import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { displayTitle } from "@/lib/display-title";
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 
@@ -44,7 +45,7 @@ export function listeningVolume(listening: ChatRequestListening): string {
   const { posts, receiver } = listening;
   return [
     posts === null ? "" : postsIn24h(posts),
-    receiver === null ? "" : `to ${receiver.name}`,
+    receiver === null ? "" : `to ${displayTitle(receiver.name, "agent")}`,
   ]
     .filter((part) => part.length > 0)
     .join(", ");

@@ -312,9 +312,9 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import {
   foldOutsideExchanges,
-  outsideTurnEvents,
   unfoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
+import { outsideTurnEvents } from "@/components/courier/outside-events";
 import {
   outsideFoldOpenId,
   useOpenOutsideEvents,

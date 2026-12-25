@@ -162,23 +162,57 @@ describe("chat.subscribe@1.71: conversations outside Traycer", () => {
     ).toBe(true);
   });
 
-  it.each([
-    { key: "note", value: { kind: "pinned" } },
-    { key: "event", value: { kind: "pull_request" } },
-    { key: "place", value: { ...EXTERNAL_MESSAGE.place, name: undefined } },
-  ])(
-    "reads an unreadable message $key as absent and keeps the rest",
-    ({ key, value }) => {
-      const parsed = chatSubscribeV171.serverFrameSchema.parse(
-        rangeFrame(externalRow({ ...EXTERNAL_MESSAGE, [key]: value })),
-      );
+  const { sender, place, event } = EXTERNAL_MESSAGE;
 
-      expect(externalMessageOf(parsed)).toEqual({
-        ...EXTERNAL_MESSAGE,
-        [key]: undefined,
-      });
+  it.each([
+    { name: "a note of an unknown kind", change: { note: { kind: "pinned" } } },
+    {
+      name: "an event of an unknown kind",
+      change: { event: { kind: "pull_request" } },
     },
-  );
+    {
+      name: "a place without a name field",
+      change: { place: { ...place, name: undefined } },
+    },
+    { name: "an empty delivery id", change: { deliveryId: "" } },
+    {
+      name: "a delivery id past its limit",
+      change: { deliveryId: "d".repeat(256) },
+    },
+    {
+      name: "a thread title past its limit",
+      change: { place: { ...place, threadTitle: "t".repeat(1_001) } },
+      read: { place: { ...place, threadTitle: null } },
+    },
+    { name: "an end that is false", change: { ended: false } },
+    {
+      name: "an empty sender detail",
+      change: { sender: { ...sender, detail: "" } },
+      read: { sender: { ...sender, detail: undefined } },
+    },
+    {
+      name: "an empty sender account id",
+      change: { sender: { ...sender, accountId: "" } },
+      read: { sender: { ...sender, accountId: undefined } },
+    },
+    {
+      name: "an event's http link",
+      change: { event: { ...event, url: "http://sentry.io/issues/1" } },
+      read: { event: { ...event, url: null } },
+    },
+  ])("drops only $name from a message", ({ change, read }) => {
+    const parsed = chatSubscribeV171.serverFrameSchema.parse(
+      rangeFrame(externalRow({ ...EXTERNAL_MESSAGE, ...change })),
+    );
+    const absent = Object.fromEntries(
+      Object.keys(change).map((key) => [key, undefined]),
+    );
+
+    expect(externalMessageOf(parsed)).toEqual({
+      ...EXTERNAL_MESSAGE,
+      ...(read ?? absent),
+    });
+  });
 
   it.each([
     { key: "connectorLine", value: { kind: "pinned", provider: "slack" } },
@@ -360,4 +394,98 @@ describe("the cards and answers 1.71 adds keys to", () => {
       });
     },
   );
+});
+
+describe("a text and a question that answer an outside message", () => {
+  const { answersEvent } = STAMPS;
+  const textBlock = {
+    type: "text",
+    blockId: "text-1",
+    status: "completed",
+    timestamp: 5,
+    text: "Looking now.",
+    providerNotice: null,
+  };
+  const interviewBlock = {
+    type: "interview",
+    blockId: "interview-1",
+    status: "streaming",
+    timestamp: 5,
+    toolName: null,
+    title: "Which branch?",
+    description: null,
+    questions: [],
+    answers: [],
+    error: null,
+    metadata: null,
+  };
+  const textDelta = {
+    type: "text.delta",
+    blockId: "text-1",
+    timestamp: 5,
+    delta: "Looking",
+  };
+  const interviewRequested = {
+    type: "interview.requested",
+    blockId: "interview-1",
+    timestamp: 5,
+    toolName: "ask_user",
+    questions: [],
+  };
+  const delta = (
+    event: Record<string, unknown>,
+  ): ProjectedChatSubscribeServerFrame => ({
+    kind: "blockDelta",
+    ...ENVELOPE,
+    event,
+  });
+  const rows = () =>
+    rangeFrame(
+      assistantRow([
+        { ...textBlock, answersEvent },
+        { ...interviewBlock, answersEvent },
+      ]),
+    );
+
+  it("keeps the message answered on 1.71", () => {
+    const [blocks] = transcripts(
+      chatSubscribeV171.serverFrameSchema.parse(
+        projectChatServerFrameForVersion(rows(), V171),
+      ),
+    );
+    expect(blocks).toMatchObject([{ answersEvent }, { answersEvent }]);
+
+    for (const event of [textDelta, interviewRequested]) {
+      expect(
+        eventOf(
+          chatSubscribeV171.serverFrameSchema.parse(
+            projectChatServerFrameForVersion(
+              delta({ ...event, answersEvent }),
+              V171,
+            ),
+          ),
+        ),
+      ).toMatchObject({ answersEvent });
+    }
+  });
+
+  it.each([
+    { contract: chatSubscribeV170, minor: 70 },
+    { contract: chatSubscribeV168, minor: 68 },
+    { contract: chatSubscribeV157, minor: 57 },
+  ])("loses only that key for 1.$minor", ({ contract, minor }) => {
+    const negotiated = { major: 1, minor };
+    const projected = projectChatServerFrameForVersion(rows(), negotiated);
+    expect(transcripts(projected)).toEqual([[textBlock, interviewBlock]]);
+    expect(contract.serverFrameSchema.safeParse(projected).success).toBe(true);
+
+    for (const event of [textDelta, interviewRequested]) {
+      const sent = projectChatServerFrameForVersion(
+        delta({ ...event, answersEvent }),
+        negotiated,
+      );
+      expect(sent).toEqual(delta(event));
+      expect(contract.serverFrameSchema.safeParse(sent).success).toBe(true);
+    }
+  });
 });

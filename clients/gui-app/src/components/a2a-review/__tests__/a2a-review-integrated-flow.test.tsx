@@ -67,7 +67,7 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV111,
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV115,
   visibleHostNotificationKinds,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import type {
@@ -395,7 +395,7 @@ function deliverFeed(client: FeedClient, minor: 11 | 12): void {
   );
   const schema =
     minor === 12
-      ? hostNotificationsCloudFeedSubscribeServerFrameSchemaV114
+      ? hostNotificationsCloudFeedSubscribeServerFrameSchemaV115
       : hostNotificationsCloudFeedSubscribeServerFrameSchemaV111;
   const frame = schema.parse({
     kind: "snapshot",

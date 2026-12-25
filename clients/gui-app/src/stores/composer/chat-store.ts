@@ -539,6 +539,8 @@ export type MessageSegment =
       externalReply?: ExternalReplyStamp;
       /** Set on a message the bot posted into a service, drawn from its call. */
       connectorPost?: ConnectorPostStamp;
+      /** The outside message it is about, which it folds with. */
+      answersEvent?: AnswersEvent;
       /**
        * The messages the person can send back with one click, on a bot's
        * message to the person the Focused view draws from its send. Absent
@@ -726,6 +728,8 @@ export interface InterviewSegment {
    * "Answered 0 of N" summary.
    */
   forkedWithoutAnswer: boolean;
+  /** The outside message it is asked for, which it folds with. */
+  answersEvent?: AnswersEvent;
 }
 
 /**

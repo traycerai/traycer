@@ -501,7 +501,6 @@ function messageNoteCopy(note: ExternalMessageNote): ExternalMessageNote {
     case "added":
     case "removed":
     case "stopped":
-    case "held":
     case "told": {
       const copy: NoteOf<typeof note.kind> = { kind: note.kind };
       return copy;
@@ -1206,6 +1205,7 @@ function interviewStub(
     diagnostics: [],
     delivery: null,
     settlementExtensions: {},
+    answersEvent: answersEventCopy(block.answersEvent),
   };
   return copy;
 }
@@ -1498,6 +1498,24 @@ export function noticeCopy(
     providerNotice: noticeFields,
     browserSession: undefined,
     externalReply: undefined,
+    answersEvent: undefined,
+  };
+  return copy;
+}
+
+/** The bot's own words to an outside message, which it did not post there. */
+export function outsideAnswerCopy(block: TextBlock): TextBlock {
+  const copy: Every<TextBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "text",
+    text: block.text,
+    providerNotice: null,
+    browserSession: undefined,
+    externalReply: undefined,
+    answersEvent: answersEventCopy(block.answersEvent),
   };
   return copy;
 }
@@ -1815,7 +1833,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         // Consent belongs to the source chat's person, never to a copy's.
         fromCreator: undefined,
         textAuthor: undefined,
-        deliveryId: undefined,
+        deliveryId: payload.deliveryId,
         place:
           payload.place === undefined
             ? undefined

@@ -25,6 +25,7 @@ import type {
   ExternalReplyStamp,
   ToolCallPersonReaction,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { AnswersEvent } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   ChatActiveTurn,
   ChatApprovalState,
@@ -406,10 +407,15 @@ function blockContentVersion(block: OpenContentBlock): number {
   // — this signature runs once per block per render during streaming.
   switch (block.type) {
     case "text":
-      return externalReplyVersion(
-        textBlockContentVersion(block),
-        block.externalReply,
+      return answersEventVersion(
+        externalReplyVersion(
+          textBlockContentVersion(block),
+          block.externalReply,
+        ),
+        block.answersEvent,
       );
+    case "interview":
+      return answersEventVersion(0, block.answersEvent);
     case "reasoning":
       return block.content.length;
     case "error":
@@ -437,6 +443,15 @@ function externalReplyVersion(
 ): number {
   if (stamp === undefined) return previous;
   return hashStringField(hashStringField(previous, stamp.sendId), stamp.status);
+}
+
+function answersEventVersion(
+  previous: number,
+  stamp: AnswersEvent | undefined,
+): number {
+  return stamp === undefined
+    ? previous
+    : hashStringField(previous, stamp.messageId);
 }
 
 /** A request stamp lands, and settles, without a status change. */
@@ -6169,10 +6184,13 @@ const BLOCK_HANDLERS: {
       markdown: block.text,
       ...(block.externalReply === undefined
         ? {}
-        : {
-            externalReply: block.externalReply,
-            sentAt: block.timestamp,
-          }),
+        : { externalReply: block.externalReply }),
+      ...(block.answersEvent === undefined
+        ? {}
+        : { answersEvent: block.answersEvent }),
+      ...((block.externalReply ?? block.answersEvent) === undefined
+        ? {}
+        : { sentAt: block.timestamp }),
       ...(block.browserSession === undefined
         ? {}
         : { browserSession: block.browserSession }),
@@ -6347,6 +6365,9 @@ const BLOCK_HANDLERS: {
     error: block.error,
     delivery: block.delivery,
     forkedWithoutAnswer: block.metadata?.["forkedWithoutAnswer"] === true,
+    ...(block.answersEvent === undefined
+      ? {}
+      : { answersEvent: block.answersEvent }),
   }),
   // Artifact-operation cards render top-level regardless of the authoring agent
   // (main or subagent) and are intentionally NOT folded into a subagent's

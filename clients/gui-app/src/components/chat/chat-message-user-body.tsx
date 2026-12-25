@@ -56,6 +56,7 @@ import {
 } from "react";
 import type { KeyboardEvent } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   ComposerPromptEditor,
   type ComposerPromptEditorHandle,
@@ -127,14 +128,12 @@ import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
 import {
-  drawnExternalNote,
   externalHeadDetail,
   externalNoteSentence,
   externalSenderName,
   isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
-  type DrawnExternalNote,
 } from "@/components/chat/external-sender-label";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
@@ -376,7 +375,7 @@ function ExternalMessageDisplayView(props: {
   const { message, external } = props;
   // A bot's conversation draws the time inside the bubble instead.
   const courierSkin = useCourierSkin();
-  const note = drawnExternalNote(external);
+  const { note } = external;
   const senderUnitId = chatFindMessageSenderUnitId(message.id);
   const line = isExternalNoteLine(message);
   return (
@@ -388,7 +387,7 @@ function ExternalMessageDisplayView(props: {
         )}
       >
         <ExternalProviderMark provider={external.sender.provider} />
-        {note === null ? (
+        {note === undefined ? (
           <span
             data-chat-find-unit={senderUnitId}
             className={cn("min-w-0 truncate", !courierSkin && "flex-1")}
@@ -430,7 +429,7 @@ function ExternalWriter(props: { readonly name: string }): ReactNode {
 /** A note's sentence. Find reads who did it, not the words around them. */
 function ExternalNoteWords(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
-  readonly note: DrawnExternalNote;
+  readonly note: ExternalMessageNote;
   readonly content: string;
   readonly findUnitId: string;
 }): ReactNode {

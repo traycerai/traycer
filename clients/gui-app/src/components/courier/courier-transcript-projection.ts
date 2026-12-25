@@ -49,6 +49,10 @@ import {
   joinedSkillChanges,
   markCourierSkillChanges,
 } from "@/components/courier/courier-skills";
+import {
+  stampedEvent,
+  unpostedOutsideTexts,
+} from "@/components/courier/outside-events";
 import type {
   ApprovalSegment,
   ArtifactOperationSegment,
@@ -89,6 +93,8 @@ export interface CourierTranscriptInput {
  * - each message the agent or one of its subagents posted into a service
  *   outside, whatever became of it, as a text segment under the call's own id
  *   carrying its stamp;
+ * - its last words on a message from outside it is done with and posted
+ *   nothing for, which nobody there got (`unpostedOutsideTexts`);
  * - each place outside the agent gave to a worker or a thread, as a quiet line
  *   (`courierPlaceOf`);
  * - each send the agent made to a bot or a thread of the task that went out
@@ -140,7 +146,7 @@ export interface CourierTranscriptInput {
  * notice of its own: the bot's empty start is drawn in its place, and the
  * error stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
- * Dropped: everything else, including plain text with no external reply stamp,
+ * Dropped: everything else, including the rest of the agent's plain text,
  * reasoning, subagent cards, every other tool call, a question or an approval
  * still open (the lower surface draws those), an approval still with the
  * judge, and messages workers and Traycer sent this chat. An assistant row left with
@@ -161,15 +167,19 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
 ) => {
   const { exchangePeers } = input;
   const judging = input.judgingApprovalIds;
+  const unpostedTexts = unpostedOutsideTexts(input.messages);
   const projectedRows = projectedRowsFor(exchangePeers);
   const projected: ChatMessage[] = [];
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
-    const decisionKey = rowDecisionKey(row, judging);
+    const decisionKey = rowDecisionKey(row, judging, unpostedTexts);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
-      entry = { row: projectRow(row, { judging, exchangePeers }), decisionKey };
+      entry = {
+        row: projectRow(row, { judging, exchangePeers, unpostedTexts }),
+        decisionKey,
+      };
       projectedRows.set(row, entry);
     }
     if (entry.row === null) continue;
@@ -693,12 +703,14 @@ export function courierHidesUnloadedRow(
 interface RowDecision {
   readonly judging: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
+  readonly unpostedTexts: ReadonlySet<string>;
 }
 
 /**
  * Rendered rows are immutable and an unchanged row keeps its identity across
  * renders. A row's projection reads that row, which of its approvals the
- * judge holds, and the chats its sends' lines name, so it is decided once
+ * judge holds, which of its texts an outside message was left with, and the
+ * chats its sends' lines name, so it is decided once
  * per row, decision and set of chats: each set of chats has its cache, kept
  * while that set is, so a reader with none (a thread's reply count) and the
  * list never evict each other's rows. A streamed token then re-projects only
@@ -728,10 +740,17 @@ function projectedRowsFor(
 function rowDecisionKey(
   row: ChatMessage,
   judging: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<string>,
 ): string {
-  if (judging.size === 0 || row.role !== "assistant") return "";
+  if (judging.size + unpostedTexts.size === 0 || row.role !== "assistant") {
+    return "";
+  }
   const held = row.segments
-    .filter((segment) => segment.kind === "approval" && judging.has(segment.id))
+    .filter(
+      ({ kind, id }) =>
+        (kind === "approval" && judging.has(id)) ||
+        (kind === "text" && unpostedTexts.has(id)),
+    )
     .map((segment) => segment.id);
   return held.length === 0 ? "" : JSON.stringify(held);
 }
@@ -820,7 +839,7 @@ function projectRow(
     skillLines(
       documentLines(
         row.segments.flatMap((segment) =>
-          projectSegment(segment, row, decision.exchangePeers),
+          projectSegment(segment, row, decision),
         ),
       ),
     ),
@@ -970,17 +989,17 @@ function skillLines(
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
-  exchangePeers: CourierExchangePeers,
+  decision: RowDecision,
 ): ReadonlyArray<MessageSegment> {
   switch (segment.kind) {
     case "tool":
-      return projectToolSegment(segment, exchangePeers);
+      return projectToolSegment(segment, decision.exchangePeers);
     case "artifact_operation":
       return [segment];
     case "subagent":
       return nestedKeptCalls(segment.children, segment.id);
     case "text":
-      return projectStampedRecoveryText(segment);
+      return projectText(segment, decision.unpostedTexts);
     case "interview":
       return isSettledQuestion(segment) ? [segment] : [];
     case "approval":
@@ -1015,13 +1034,17 @@ function isDecidedApproval(segment: ApprovalSegment): boolean {
 }
 
 /**
- * The agent's own prose stays out of Courier. A recovery stamp stays, at the
- * block's own time, so a later status does not move the bubble.
+ * The agent's own prose stays out of Courier, but for a recovery stamp and the
+ * words an outside message was left with. Each stands at the block's own time,
+ * so a later status does not move the bubble.
  */
-function projectStampedRecoveryText(
+function projectText(
   segment: TextSegment,
+  unpostedTexts: ReadonlySet<string>,
 ): ReadonlyArray<MessageSegment> {
-  if (segment.externalReply === undefined) return [];
+  if (segment.externalReply === undefined && !unpostedTexts.has(segment.id)) {
+    return [];
+  }
   return segment.sentAt === undefined
     ? [segment]
     : [timed(segment, segment.sentAt)];
@@ -1312,23 +1335,6 @@ const answeredEvents = new WeakMap<MessageSegment, string>();
 /** The id of the outside message a segment answers, or `null` when it names none. */
 export function courierAnsweredEvent(segment: MessageSegment): string | null {
   return answeredEvents.get(segment) ?? stampedEvent(segment);
-}
-
-function stampedEvent(segment: MessageSegment): string | null {
-  switch (segment.kind) {
-    case "tool":
-      return (
-        segment.answersEvent?.messageId ??
-        segment.request?.answersEvent?.messageId ??
-        null
-      );
-    case "approval":
-      return segment.request?.answersEvent?.messageId ?? null;
-    case "file_change":
-      return segment.request?.stamp.answersEvent?.messageId ?? null;
-    default:
-      return null;
-  }
 }
 
 function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
