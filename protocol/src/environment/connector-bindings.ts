@@ -169,8 +169,8 @@ export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
 
 /**
  * Sent on the usage read by a caller that reads what each bot listens to:
- * `triggers`, `lastEvent`, `canEdit` and `connectedBy`. The answer is strict,
- * so the server leaves them out for any other caller.
+ * `triggers`, `lastEvent`, `canEdit`, `connectedBy` and `moreBots`. The
+ * answer is strict, so the server leaves them out for any other caller.
  */
 export const CONNECTOR_USAGE_TRIGGERS_CAPABILITY = "connector-usage-triggers";
 
@@ -194,8 +194,13 @@ const usageInstall = lazySchema(() => {
     // A new account can reuse the same direct install key. Managed GitHub
     // accounts and older replies do not carry an ownership generation.
     ownershipGeneration: identifier.optional(),
-    /** Who connected it. Null when that person is no longer known. */
-    connectedBy: z.string().min(1).max(1_000).nullable().optional(),
+    /**
+     * The account ID of who connected it, which the app turns into a name.
+     * Null when it is no longer known.
+     */
+    connectedBy: identifier.nullable().optional(),
+    /** There are bots here that this reader may not see. */
+    moreBots: z.literal(true).optional(),
   };
   const bot = connectorBindingSchema
     .pick({ taskId: true, botOwnerKey: true, botChatId: true })
