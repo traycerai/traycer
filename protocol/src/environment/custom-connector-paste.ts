@@ -1268,15 +1268,14 @@ function tomlValue(text: string): unknown {
   }
 }
 
-/** The lines of a TOML text, an array written over several of them as one. */
+/** The lines of a TOML text without comments, an array written over several
+ * of them as one. */
 function tomlLines(text: string): readonly string[] {
   const lines: string[] = [];
   let open = 0;
   for (const line of text.split(/\r?\n/)) {
     const array = open > 0 || /^\s*"?[\w-]+"?\s*=\s*\[/.test(line);
-    const code = array
-      ? line.replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*/g, "$1")
-      : line;
+    const code = line.replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*/g, "$1");
     if (open > 0) lines[lines.length - 1] += ` ${code.trim()}`;
     else lines.push(code);
     const bare = array ? code.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "") : "";

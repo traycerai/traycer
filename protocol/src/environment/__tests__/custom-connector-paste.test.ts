@@ -147,6 +147,21 @@ describe("reading a settings file", () => {
     expect(servers(toml)).toEqual([["npx", "-y", "acme-mcp", "a]#b"]]);
   });
 
+  it("leaves out a TOML comment after a value, and keeps a quoted `#`", () => {
+    const toml = [
+      "[mcp_servers.acme]",
+      'command = "npx" # Run connector',
+      'args = ["-y", "acme-mcp"]',
+      "[mcp_servers.other]",
+      "command = 'npx' # its own",
+      'args = ["say #1"] # last',
+    ].join("\n");
+    expect(servers(toml)).toEqual([
+      ["npx", "-y", "acme-mcp"],
+      ["npx", "say #1"],
+    ]);
+  });
+
   it("reads a TOML array of single-quoted strings, on one line or several", () => {
     const toml = [
       "[mcp_servers.acme]",
