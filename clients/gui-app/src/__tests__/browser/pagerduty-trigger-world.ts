@@ -8,7 +8,9 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
 /**
  * The answers of a bot's PagerDuty triggers for `?settings-triggers=<scene>`:
  * `pagerduty` (none yet), `pagerduty-stored`, `pagerduty-high` (two services,
- * high urgency), `pagerduty-priorities` (P1 and P2), `pagerduty-differ` (two
+ * high urgency), `pagerduty-incident` (its answers go to a note, and an
+ * incident came at 14:22), `pagerduty-paused` (the same, switched off),
+ * `pagerduty-priorities` (P1 and P2), `pagerduty-differ` (two
  * events with lists of their own), `pagerduty-unread` (a priority filter whose
  * names can't be read), `pagerduty-gone` (one of its services was deleted),
  * `pagerduty-loading`, `pagerduty-load-failed`, `pagerduty-saving` (a save
@@ -72,6 +74,8 @@ const STORED: Readonly<Record<string, Triggers>> = {
     ),
   }),
   "pagerduty-high": TWO_SERVICES,
+  "pagerduty-incident": TWO_SERVICES,
+  "pagerduty-paused": TWO_SERVICES,
   "pagerduty-saving": TWO_SERVICES,
   "pagerduty-save-failed": TWO_SERVICES,
   "pagerduty-priorities": triggered({ priorityIds: ["PRIO1", "PRIO2"] }),
@@ -105,8 +109,10 @@ export function pagerDutyTriggerAnswers(input: {
   readonly viewerId: string;
 }) {
   const { scene } = input;
+  const used = scene === "pagerduty-incident" || scene === "pagerduty-paused";
   const details = {
-    paused: false,
+    ...(used && { answers: "a note on the incident" }),
+    paused: scene === "pagerduty-paused",
     origin: "manual" as const,
     createdByUserId: input.viewerId,
     createdAt: STAMP,
@@ -183,6 +189,39 @@ export function pagerDutyTriggerAnswers(input: {
             op: request.op,
             bindings: [...bindings],
             supportsPause: true,
+          },
+        });
+      case "usage.list":
+        return Promise.resolve({
+          kind: "ok",
+          answer: {
+            op: request.op,
+            usage: {
+              environmentId: request.environmentId,
+              installs: [
+                {
+                  provider: "pagerduty",
+                  installKey: INSTALL_KEY,
+                  ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+                  complete: true,
+                  total: 1,
+                  bots: [
+                    {
+                      ...input.botKey,
+                      title: "Incident triage",
+                      lastEvent: used
+                        ? {
+                            at: new Date(
+                              new Date().setHours(14, 22, 0, 0),
+                            ).toISOString(),
+                            deliveryId: "delivery-1",
+                          }
+                        : null,
+                    },
+                  ],
+                },
+              ],
+            },
           },
         });
       case "options.list":

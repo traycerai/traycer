@@ -1,3 +1,4 @@
+import { ChevronLeft } from "lucide-react";
 import { useState, type Ref } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import {
@@ -88,7 +89,7 @@ export function TriggerForm(props: {
   readonly onClose: () => void;
 }) {
   const { rootRef, ...rest } = props;
-  const { controller, onRemove, service, source } = rest;
+  const { controller, service, source } = rest;
   const value: TriggerFormValue = {
     scopeKey: rest.value.scopeKey,
     triggers: withKnownChoices(service.provider, rest.value.triggers),
@@ -107,32 +108,39 @@ export function TriggerForm(props: {
       tabIndex={-1}
       className="flex flex-col gap-3 outline-none"
     >
-      <div className="flex items-center gap-2">
-        <FormTitle service={service} />
-        {shared === undefined ? null : (
-          <WeekCount source={source} value={value} />
-        )}
-        {onRemove === null ? null : (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="ml-auto pointer-coarse:min-h-11"
-            disabled={disabled}
-            data-testid={`bot-trigger-remove-${rest.idPrefix}`}
-            onClick={onRemove}
-          >
-            Remove
-          </Button>
-        )}
-      </div>
+      {shared === undefined ? (
+        <div className="flex items-center gap-2">
+          <FormTitle service={service} />
+          {rest.onRemove === null ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="ml-auto pointer-coarse:min-h-11"
+              disabled={disabled}
+              data-testid={`bot-trigger-remove-${rest.idPrefix}`}
+              onClick={rest.onRemove}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+      ) : (
+        <>
+          <BackToTriggers disabled={controller.saving} onBack={rest.onClose} />
+          <div className="flex items-center gap-2">
+            <FormTitle service={service} />
+            <WeekCount source={source} value={value} />
+          </div>
+        </>
+      )}
       {shared === undefined ? (
         <>
           <PlacePicker
             provider={service.provider}
             kind={placeKind(descriptor)}
             scopeKey={value.scopeKey}
-            saved={onRemove !== null}
+            saved={rest.onRemove !== null}
             missing={value.triggers.length > 0 && value.scopeKey === null}
             scope={rest.scope}
             places={rest.places}
@@ -201,6 +209,28 @@ export function TriggerForm(props: {
           ) : null}
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** Out of the form, as its Cancel is. */
+function BackToTriggers(props: {
+  readonly disabled: boolean;
+  readonly onBack: () => void;
+}) {
+  return (
+    <div className="flex text-muted-foreground">
+      <Button
+        type="button"
+        size="inline"
+        variant="plain-link"
+        className="pointer-coarse:min-h-11"
+        disabled={props.disabled}
+        onClick={props.onBack}
+      >
+        <ChevronLeft aria-hidden />
+        Event triggers
+      </Button>
     </div>
   );
 }

@@ -8,6 +8,7 @@ import {
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -292,14 +293,17 @@ async function openBot(connector: string): Promise<HTMLElement> {
   return item;
 }
 
-/** Picks the one bot in the picker of "Add to a bot". */
-async function addToBot(): Promise<void> {
+/** Opens "Add to a bot" and returns the one bot in it. */
+async function botToPick(row: "option" | "menuitem"): Promise<HTMLElement> {
   await userEvent.click(
     await screen.findByRole("button", { name: "Add to a bot" }),
   );
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: /Build bot/u }),
-  );
+  return screen.findByRole(row, { name: /Build bot/u });
+}
+
+/** Picks the one bot in PagerDuty's "Add to a bot". */
+async function addToBot(): Promise<void> {
+  await userEvent.click(await botToPick("option"));
 }
 
 afterEach(() => {
@@ -834,22 +838,32 @@ describe("adding PagerDuty to a bot", () => {
     ).toEqual(says);
   });
 
-  it.each([
-    { to: "a bot that already uses it", provider: "pagerduty" as const },
-    { to: "any bot, for Sentry", provider: "sentry" as const },
-  ])("opens the triggers when added to $to", async ({ provider }) => {
-    const { server } = await draw(
-      { provider, bots: provider === "pagerduty" ? [listening({})] : [] },
-      null,
-    );
-    if (provider === "pagerduty") await openBot("PagerDuty");
+  it("ticks a bot that already uses it, with nothing to press", async () => {
+    const { server } = await draw({ bots: [listening({})] }, null);
+    await openBot("PagerDuty");
 
-    await addToBot();
+    const bot = await botToPick("option");
+    fireEvent.click(bot);
+
+    expect(within(bot).getByText("Added")).toBeTruthy();
+    expect(bot.getAttribute("aria-disabled")).toBe("true");
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    expect(server.sent("bindings.create")).toEqual([]);
+  });
+
+  it("opens the triggers when Sentry is added to a bot", async () => {
+    const { server } = await draw({ provider: "sentry" }, null);
+
+    await userEvent.click(await botToPick("menuitem"));
 
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       botChatId: BOT.botChatId,
       initialTab: "triggers",
-      triggersOn: { kind: "new", provider, installKey: EVENTS_INSTALL_KEY },
+      triggersOn: {
+        kind: "new",
+        provider: "sentry",
+        installKey: EVENTS_INSTALL_KEY,
+      },
     });
     expect(server.sent("bindings.create")).toEqual([]);
   });

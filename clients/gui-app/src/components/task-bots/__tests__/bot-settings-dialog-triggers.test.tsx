@@ -839,7 +839,7 @@ describe("adding a PagerDuty trigger at once", () => {
     expect(
       screen.getByRole("button", { name: /^Add PagerDuty/ }),
     ).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Add by hand" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
       "disabled",
       true,
     );

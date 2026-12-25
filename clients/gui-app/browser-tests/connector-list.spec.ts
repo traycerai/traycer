@@ -584,3 +584,44 @@ test("a bot picked for a connector leaves focus off the page body", async ({
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.locator("body")).not.toBeFocused();
 });
+
+for (const { surface, width, row, search: field } of [
+  { surface: "popover", width: 1280, row: "option", search: "combobox" },
+  { surface: "sheet", width: 390, row: "button", search: "searchbox" },
+] as const)
+  test(`PagerDuty's ${surface} of bots has a search, a tick and New bot`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyBots");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    const has = picker.getByRole(row, { name: /^Incident triage/u });
+    const newBot = picker.getByRole(row, { name: "New bot" });
+
+    await expect(has).toBeDisabled();
+    await expect(has).toContainText("On-call");
+    await expect(picker.getByRole(row, { name: /Added$/u })).toHaveCount(1);
+    await expect(newBot).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath(`bots-${surface}.png`) });
+
+    await picker.getByRole(field, { name: "Search bots" }).fill("check");
+    await expect(has).toHaveCount(0);
+    await expect(
+      picker.getByRole(row, { name: /^Code review/u }),
+    ).toBeVisible();
+    await picker.getByRole(field, { name: "Search bots" }).fill("zebra");
+    await expect(picker.getByText("No bots match “zebra”")).toBeVisible();
+    await page.screenshot({
+      path: info.outputPath(`bots-none-${surface}.png`),
+    });
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+
+    await newBot.click();
+
+    await expect(
+      page.getByRole("dialog", { name: "New bot: choose a task" }),
+    ).toBeVisible();
+    await expect(picker).toHaveCount(0);
+  });

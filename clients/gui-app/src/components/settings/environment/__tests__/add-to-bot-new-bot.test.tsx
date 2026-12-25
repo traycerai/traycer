@@ -285,6 +285,45 @@ describe("making a new bot from Add to a bot", () => {
     expect(firstMessage().value).toBe("");
   });
 
+  it("still opens NewBotWindow when every bot has PagerDuty already, and gives the focus back", async () => {
+    await draw([EDITABLE_BOT], () => (
+      <NewBotWindowHost>
+        <ConnectorBotList
+          usedBy={usedBy("env-pagerduty", [USING_BOT])}
+          catalogueId="pagerduty"
+          canEdit
+          adding={null}
+        />
+      </NewBotWindowHost>
+    ));
+    const button = addButton();
+    await userEvent.click(button);
+    const picker = within(
+      screen.getByRole("dialog", { name: "Add PagerDuty to a bot" }),
+    );
+    expect(
+      picker
+        .getByRole("option", { name: /Build bot.*Added/u })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await userEvent.click(picker.getByRole("option", { name: "New bot" }));
+
+    const dialog = screen.getByRole("dialog", {
+      name: "New bot: choose a task",
+    });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(lastEnvironmentIds()).toEqual(["env-pagerduty"]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Ship the release" }),
+    );
+    expect(firstMessage().value).toBe("Look into every new PagerDuty incident");
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
   it("skips the picker and opens NewBotWindow immediately when the environment has no editable bots", async () => {
     const { server } = await draw([], () => (
       <NewBotWindowHost>

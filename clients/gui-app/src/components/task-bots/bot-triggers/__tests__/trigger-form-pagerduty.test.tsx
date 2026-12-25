@@ -70,7 +70,9 @@ describe("adding a trigger", () => {
       scopeKey: "all",
       triggers: [{ kind: "incident.triggered", parameters: {} }],
     });
-    expect(await screen.findByText("All services")).toBeDefined();
+    expect(
+      await screen.findByText("All services · Incident triggered"),
+    ).toBeDefined();
     expect(screen.getByText("High and low urgency")).toBeDefined();
     expect(screen.queryByRole("list", { name: "Services" })).toBeNull();
     expect(document.activeElement).toBe(
@@ -113,6 +115,29 @@ describe("adding a trigger", () => {
     expect(await screen.findByRole("group", { name: /^New / })).toBeDefined();
     expect(screen.queryByText("Couldn't save")).toBeNull();
     expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+});
+
+describe("the way out of the form", () => {
+  it("is back to the list, with no Remove beside it, and saves nothing", async () => {
+    const server = pagerDutyServer({
+      bindings: [
+        pagerDutyRow("p1", "all", [
+          { kind: "incident.triggered", parameters: {} },
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    const form = within(await openEdit(user, "All services"));
+    expect(form.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    await tick(user, "Incident resolved");
+
+    await user.click(form.getByRole("button", { name: "Event triggers" }));
+
+    expect(screen.queryByRole("group", { name: /^Edit / })).toBeNull();
+    expect(screen.getByText("All services · Incident triggered")).toBeDefined();
+    expect(only(server, "bindings.update")).toHaveLength(0);
   });
 });
 
@@ -654,12 +679,17 @@ describe("two triggers a bot made with different filters", () => {
     });
     mountPagerDuty(server);
 
-    await screen.findByRole("button", { name: "Edit search" });
+    const last =
+      "Edit PagerDuty, search · Incident triggered, High and low urgency";
+    await screen.findByRole("button", { name: last });
     expect(
       screen
         .getAllByRole("button", { name: /^Edit / })
         .map((button) => button.getAttribute("aria-label")),
-    ).toStrictEqual(["Edit checkout-api", "Edit search"]);
+    ).toStrictEqual([
+      "Edit PagerDuty, checkout-api · Incident triggered, High urgency",
+      last,
+    ]);
     expect(screen.getByText("High urgency")).toBeDefined();
     expect(screen.getByText("High and low urgency")).toBeDefined();
   });

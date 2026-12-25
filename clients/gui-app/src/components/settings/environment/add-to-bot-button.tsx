@@ -99,6 +99,7 @@ export function AddToBotButton(props: {
       open={open}
       onOpenChange={(next) => setOpen(next && !busy)}
       bots={bots}
+      taken={addsAtOnce(triggersOn) ? new Set(using.map(usageBotKey)) : null}
       onPick={pick}
       onNewBot={
         newBot === null
@@ -129,6 +130,13 @@ export function AddToBotButton(props: {
         ) : null}
       </Button>
     </AddToBotPicker>
+  );
+}
+
+/** Whether a pick adds the service with no form, which a bot takes once. */
+function addsAtOnce(triggersOn: TriggersOpening | null): boolean {
+  return (
+    triggersOn?.kind === "new" && triggersAtOnce(triggersOn.provider) !== null
   );
 }
 

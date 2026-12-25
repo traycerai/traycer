@@ -30,6 +30,8 @@ import { cn } from "@/lib/utils";
 
 interface TriggerRowProps {
   readonly bot: ConnectorBotKey;
+  /** The bot's computer. */
+  readonly hostId: string;
   readonly item: ListedTrigger;
   readonly service: BotTriggerServiceAdvertisement;
   /** Whether it can be paused and edited, not only removed. */
@@ -56,11 +58,12 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
   const { bot, item, service, live, stacked } = props;
   const { binding, removed } = item;
   const { provider, account, serviceName } = serviceLabels(service);
+  const read = live && props.shown;
   const { lines, gone } = useTriggerText({
     bot,
     binding,
     descriptor: service.descriptor,
-    read: live && props.shown,
+    read,
   });
   const webhook = binding.provider === "webhook";
   const row = useRef<HTMLLIElement>(null);
@@ -107,7 +110,11 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
               </span>
             ))}
         {binding.provider === "pagerduty" && !removed ? (
-          <PagerDutyTriggerLines binding={binding} />
+          <PagerDutyTriggerLines
+            binding={binding}
+            hostId={props.hostId}
+            read={read}
+          />
         ) : null}
         {props.projectOff && !removed ? (
           <span className="text-ui-xs text-muted-foreground">
@@ -251,6 +258,8 @@ function standingOf(
 ): string {
   if (removed) return "Removed";
   if (binding.paused) return "Paused";
+  // Its row says when an incident last came instead.
+  if (binding.provider === "pagerduty") return "";
   const origin = binding.origin === "chat" ? "From chat" : "By hand";
   return author === null ? origin : `${origin} · ${author}`;
 }

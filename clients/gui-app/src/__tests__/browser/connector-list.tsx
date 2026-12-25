@@ -208,6 +208,15 @@ const SCENES: Readonly<Record<string, () => void>> = {
     world.connect("pagerduty", "acme", 1);
     world.change("pagerduty", { reason: "webhook_off" });
   },
+  pagerDutyBots: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.firstBotName = "Incident triage";
+    world.editable = [
+      ["Incident triage", "On-call"],
+      ["Code review", "Checkout"],
+      ["Release notes", "Releases"],
+    ];
+  },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);
     world.countsBots = false;

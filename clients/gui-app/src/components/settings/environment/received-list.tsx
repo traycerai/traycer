@@ -1,10 +1,11 @@
-import { useState, type ReactElement, type ReactNode } from "react";
+import { use, useState, type ReactElement, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import type { ConnectorReceivedEvent } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
+import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -86,6 +87,7 @@ function ReceivedRows(props: {
 }): ReactNode {
   const { taskId, botOwnerKey, botChatId } = props.bot;
   const { openDelivery } = useUsageBotLinks();
+  const leave = use(LeaveBotSettingsContext);
   const now = useSampledNow();
   const read = useConnectorReceived(
     { taskId, botOwnerKey, botChatId },
@@ -108,7 +110,7 @@ function ReceivedRows(props: {
               time={formatTimeOrDay(Date.parse(event.at), now)}
               onOpen={(chatId) => {
                 props.onOpened();
-                openDelivery(taskId, chatId, event.deliveryId);
+                leave(() => openDelivery(taskId, chatId, event.deliveryId));
               }}
             />
           ))}

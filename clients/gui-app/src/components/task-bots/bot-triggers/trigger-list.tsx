@@ -95,6 +95,7 @@ export function TriggerList(props: {
           <TriggerRow
             key={item.binding.id}
             bot={props.bot}
+            hostId={props.hostId}
             item={item}
             service={service}
             live={!sandboxRemoved && !accessEnded(service)}

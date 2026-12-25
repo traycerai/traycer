@@ -5,6 +5,7 @@ import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useConnectorCounts } from "@/hooks/bot-connectors/use-connector-counts-query";
+import type { ConnectorReceivedFrom } from "@/hooks/bot-connectors/use-connector-received-query";
 import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useTriggerChanges } from "@/hooks/bot-triggers/use-trigger-changes";
 import {
@@ -56,20 +57,34 @@ export function PagerDutyActivity(props: {
   if (off !== null) return off;
   if (bot.lastEvent)
     return installKey === null ? null : (
-      <ReceivedList
+      <LastIncident
         bot={bot}
+        at={bot.lastEvent.at}
         from={{ environmentId, provider: "pagerduty", installKey }}
-      >
-        <Button type="button" variant="plain-link" size="inline">
-          Last incident <MessageTime at={Date.parse(bot.lastEvent.at)} />
-          <ChevronRight aria-hidden />
-        </Button>
-      </ReceivedList>
+        size="inline"
+      />
     );
   // An older server says nothing of the last event, not that there was none.
   return bot.lastEvent === null ? (
     <PagerDutyTestLine environmentId={environmentId} canEdit={props.canEdit} />
   ) : null;
+}
+
+/** When the last incident came, on the list of what the connection sent. */
+export function LastIncident(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly at: string;
+  readonly from: ConnectorReceivedFrom;
+  readonly size: "inline" | "inline-xs";
+}): ReactNode {
+  return (
+    <ReceivedList bot={props.bot} from={props.from}>
+      <Button type="button" variant="plain-link" size={props.size}>
+        Last incident <MessageTime at={Date.parse(props.at)} />
+        <ChevronRight aria-hidden />
+      </Button>
+    </ReceivedList>
+  );
 }
 
 function botComputerOff({ computer }: ConnectorUsageBot): ReactNode {
@@ -90,7 +105,7 @@ export function ComputerOff(props: {
   );
 }
 
-function MessageTime(props: { readonly at: number }): ReactNode {
+export function MessageTime(props: { readonly at: number }): ReactNode {
   return useMessageTime(props.at);
 }
 
