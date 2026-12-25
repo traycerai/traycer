@@ -448,6 +448,9 @@ class TouchGesturesVmHarness {
           readonly touchCount?: number;
           readonly target?: FakeNode;
           readonly path?: readonly FakeNode[];
+          readonly detail?: number;
+          readonly pointerType?: "touch" | "mouse";
+          readonly isTrusted?: boolean;
         }
       | undefined,
   ): {
@@ -461,6 +464,9 @@ class TouchGesturesVmHarness {
         readonly touchCount: number;
         readonly target: FakeNode;
         readonly path: readonly FakeNode[];
+        readonly detail: number;
+        readonly pointerType: "touch" | "mouse";
+        readonly isTrusted: boolean;
       },
     ) => {
       readonly preventDefault: () => void;
@@ -474,6 +480,10 @@ class TouchGesturesVmHarness {
         this.body,
         this.html,
       ],
+      detail: options?.detail ?? 0,
+      // A click of this page is the one a finger's tap makes.
+      pointerType: options?.pointerType ?? "touch",
+      isTrusted: options?.isTrusted ?? true,
     });
   }
 
@@ -906,14 +916,17 @@ class TouchGesturesVmHarness {
           readonly touchCount: number;
           readonly target: FakeNode;
           readonly path: readonly FakeNode[];
+          readonly detail: number;
+          readonly pointerType: "touch" | "mouse";
+          readonly isTrusted: boolean;
         },
       ) => {
         let prevented = false;
         const ev = {
           type: evType,
-          isTrusted: true,
-          // A click of this page is the one a finger's tap makes.
-          pointerType: "touch",
+          isTrusted: opts.isTrusted,
+          detail: opts.detail,
+          pointerType: opts.pointerType,
           stopImmediatePropagation: () => undefined,
           touches: { length: opts.touchCount },
           target: opts.target,
@@ -4708,4 +4721,127 @@ describe("DesktopTouchGestures", () => {
       release();
     },
   );
+
+  describe("a touch double tap's menu", () => {
+    it("reports one editable menu and a selection, and both again after Clear selection", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      harness.input.focus();
+      const target = harness.input;
+      const tap = async () => {
+        await dispatchTouch(harness.session, "touchStart", [
+          { id: 1, x: 84, y: 115 },
+        ]);
+        await dispatchTouch(harness.session, "touchEnd", []);
+      };
+      const doubleTap = async () => {
+        await tap();
+        harness.emitGuestEvent("mousedown", { target, detail: 1 });
+        harness.input.setSelectionRange(6, 6, "forward");
+        harness.emitGuestEvent("selectionchange", undefined);
+        harness.emitGuestEvent("click", { target, detail: 1 });
+        await tap();
+        harness.emitGuestEvent("mousedown", { target, detail: 2 });
+        harness.input.setSelectionRange(6, 10, "forward");
+        harness.emitGuestEvent("selectionchange", undefined);
+        harness.emitGuestEvent("contextmenu", { target });
+        harness.emitGuestEvent("click", { target, detail: 2 });
+        // Past the menu's own timer, and a selection report held for a frame.
+        await vi.advanceTimersByTimeAsync(100);
+      };
+      const open = expect.objectContaining({ target: "editable" });
+      const selected = {
+        kind: "touchSelection",
+        selection: expect.objectContaining({ editable: true }),
+      };
+
+      await doubleTap();
+      expect(menuReports(harness)).toEqual([open]);
+      expect(harness.gestureEvents).toContainEqual(selected);
+
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "clearSelection",
+        text: null,
+      });
+      const afterClear = harness.gestureEvents.length;
+      await doubleTap();
+
+      expect(menuReports(harness)).toEqual([open, open]);
+      expect(harness.gestureEvents.slice(afterClear)).toContainEqual(selected);
+      release();
+    });
+
+    it.each([
+      "a single tap",
+      "a mouse's double click",
+      "an untrusted click",
+      "a cancelled click",
+      "a cancelled second mousedown",
+      "a cancelled contextmenu after the lift",
+      "a selection the double tap didn't change",
+      "no selection at all",
+      "a new touch right after the click",
+    ] as const)("reports no menu for %s", async (scenario) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      harness.input.focus();
+      if (scenario === "a selection the double tap didn't change") {
+        harness.input.setSelectionRange(6, 10, "forward");
+      }
+      const target = harness.input;
+      const pointerType =
+        scenario === "a mouse's double click" ? "mouse" : "touch";
+      const tap = async () => {
+        await dispatchTouch(harness.session, "touchStart", [
+          { id: 1, x: 84, y: 115 },
+        ]);
+        await dispatchTouch(harness.session, "touchEnd", []);
+      };
+
+      await tap();
+      if (scenario !== "a single tap") {
+        harness.emitGuestEvent("mousedown", { target, detail: 1 });
+        if (scenario !== "a selection the double tap didn't change") {
+          harness.input.setSelectionRange(6, 6, "forward");
+          harness.emitGuestEvent("selectionchange", undefined);
+        }
+        harness.emitGuestEvent("click", { target, detail: 1, pointerType });
+        await tap();
+      }
+      const detail = scenario === "a single tap" ? 1 : 2;
+      const press = harness.emitGuestEvent("mousedown", { target, detail });
+      if (scenario === "a cancelled second mousedown") press.preventDefault();
+      if (
+        scenario !== "a selection the double tap didn't change" &&
+        scenario !== "no selection at all"
+      ) {
+        harness.input.setSelectionRange(6, 10, "forward");
+        harness.emitGuestEvent("selectionchange", undefined);
+      }
+      const menu = harness.emitGuestEvent("contextmenu", { target });
+      if (scenario === "a cancelled contextmenu after the lift") {
+        menu.preventDefault();
+      }
+      const click = harness.emitGuestEvent("click", {
+        target,
+        detail,
+        pointerType,
+        isTrusted: scenario !== "an untrusted click",
+      });
+      if (scenario === "a cancelled click") click.preventDefault();
+      if (scenario === "a new touch right after the click") {
+        await dispatchTouch(harness.session, "touchStart", [
+          { id: 1, x: 84, y: 115 },
+        ]);
+      }
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(menuReports(harness)).toEqual([]);
+      release();
+    });
+  });
 });

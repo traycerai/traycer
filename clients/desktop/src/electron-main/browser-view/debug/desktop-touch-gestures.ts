@@ -647,25 +647,24 @@ function desktopTouchGestureSource(): string {
   const url = (value) => typeof value === "string" && value !== "" && value.length <= ${MAX_URL_LENGTH} ? value : null;
   let menuId = 0;
   const menuLinks = new Map();
-  addEventListener("contextmenu", trusted((event) => {
-    if (!touching) return;
+  // The menu at what the event pressed, once the page's own handlers have run,
+  // unless they cancelled it or wanted() says no by then.
+  const raiseMenu = (event, link, image, wanted) => {
     const pressedContact = contact;
     const path = event.composedPath();
-    const elements = path.filter((node) => node.nodeType === 1);
-    const link = elements.find((element) => (element.localName === "a" || element.localName === "area") && element.hasAttribute("href"));
-    const image = elements.find((element) => element.localName === "img");
+    const element = path.find((node) => node.nodeType === 1);
     const field = editableElement(path[0]);
     setTimeout(() => {
       if (link || image) restoreSelectionBeforeLinkPress();
       else selectionBeforeLinkPress = null;
-      if (pressedContact !== contact || event.defaultPrevented) return;
+      if (pressedContact !== contact || event.defaultPrevented || !wanted()) return;
       const id = ++menuId;
       if (link) {
         menuLinks.set(id, link);
         for (const old of menuLinks.keys()) if (menuLinks.size > 4) menuLinks.delete(old);
       }
       const target = image ? "image" : link ? "link" : field ? "editable" : "text";
-      const pressed = image || link || field || elements[0] || document.documentElement;
+      const pressed = image || link || field || element || document.documentElement;
       let box = pressed.getBoundingClientRect();
       const selection = getSelection();
       if (target === "text" && selection && selection.rangeCount > 0 && !selection.isCollapsed) box = selection.getRangeAt(0).getBoundingClientRect();
@@ -683,6 +682,34 @@ function desktopTouchGestureSource(): string {
       reported = null;
       reportSelection();
     }, 0);
+  };
+  // The second press of a double tap, and what was selected before it.
+  let secondPress = null;
+  addEventListener("contextmenu", trusted((event) => {
+    if (!touching) {
+      if (secondPress) secondPress.menu = event;
+      return;
+    }
+    const elements = event.composedPath().filter((node) => node.nodeType === 1);
+    const link = elements.find((element) => (element.localName === "a" || element.localName === "area") && element.hasAttribute("href"));
+    const image = elements.find((element) => element.localName === "img");
+    raiseMenu(event, link, image, () => true);
+  }), true);
+  // A double tap selects a word once the finger has lifted, so the second click
+  // raises its menu. The page can cancel that press, or Chrome's own
+  // contextmenu for it, which comes before the click. A selection the press did
+  // not change was there before, or the page kept Chrome from making one.
+  addEventListener("mousedown", trusted((event) => {
+    secondPress = event.detail === 2 ? { event, menu: null, before: JSON.stringify(readSelection()) } : null;
+  }), true);
+  addEventListener("click", trusted((event) => {
+    const press = secondPress;
+    if (!press || event.detail !== 2 || event.pointerType !== "touch") return;
+    raiseMenu(event, null, null, () => {
+      if (press.event.defaultPrevented || press.menu?.defaultPrevented) return false;
+      const selection = readSelection();
+      return selection !== null && JSON.stringify(selection) !== press.before;
+    });
   }), true);
   const selectedText = () => {
     const active = deepActive();
