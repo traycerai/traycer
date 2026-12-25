@@ -117,7 +117,7 @@ describe("reading an environment's waiting bots", () => {
   };
 
   it("drops the fields it does not know, and only the bots it cannot read", () => {
-    const unreadable = { ...WAITING, for: "organisation" };
+    const unreadable = { ...WAITING, provider: "matrix" };
 
     expect(
       waitingBotsResponseReaderSchema.parse({
@@ -125,6 +125,14 @@ describe("reading an environment's waiting bots", () => {
         bots: [unreadable, { ...WAITING, later: 1 }],
       }),
     ).toEqual({ bots: [WAITING] });
+  });
+
+  it("keeps a bot whose reason to wait it does not know, away from the workspace's", () => {
+    const { bots } = waitingBotsResponseReaderSchema.parse({
+      bots: [{ ...WAITING, for: "organisation" }],
+    });
+
+    expect(bots).toEqual([{ ...WAITING, for: "bot" }]);
   });
 });
 

@@ -157,6 +157,9 @@ const waitingBotSchema = lazySchema(() =>
   }),
 );
 export type WaitingBot = z.infer<typeof waitingBotSchema>;
+const waitingBotReaderSchema = lazySchema(() =>
+  waitingBotSchema.strip().extend({ for: waitingFor.catch("bot") }),
+);
 
 /**
  * The same route with `environmentId` alone: every bot of the environment that
@@ -167,12 +170,16 @@ export const waitingBotsResponseSchema = lazySchema(() =>
   z.strictObject({ bots: z.array(waitingBotSchema) }),
 );
 
-/** Strips additive fields, and leaves out a bot this app cannot read. */
+/**
+ * Strips additive fields, and leaves out a bot this app cannot read. One that
+ * waits for something this app does not know stays, as waiting for itself: it
+ * is still named, and ending the workspace's wait does not touch it.
+ */
 export const waitingBotsResponseReaderSchema = lazySchema(() =>
   z.object({
     bots: z.array(z.unknown()).transform((bots) =>
       bots.flatMap((bot) => {
-        const parsed = waitingBotSchema.strip().safeParse(bot);
+        const parsed = waitingBotReaderSchema.safeParse(bot);
         return parsed.success ? [parsed.data] : [];
       }),
     ),
