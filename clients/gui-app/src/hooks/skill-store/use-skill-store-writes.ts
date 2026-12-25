@@ -86,7 +86,7 @@ export type SkillWriteResult =
     }
   | { readonly kind: "stale" };
 
-/** A listed skill as a change left it. */
+/** A skill of the environment's list as a change left it. */
 type LeavesSkill = (skill: ListedSkill) => ListedSkill;
 
 interface SkillWrite {
@@ -99,9 +99,10 @@ interface SkillWrite {
   readonly notice: (answer: SkillWritten) => string | null;
   readonly settles?: readonly string[];
   /**
-   * What the answer says the change left of the skill, when that is all a skill
-   * list shows of it. The lists held are changed by it and the write ends with
-   * its answer. Null, or left out, when only their next read can say.
+   * What the answer says the change left of the skill, when that is all the
+   * environment's list shows of it. The list held is changed by it and the
+   * write ends with its answer. Null, or left out, when only the next read can
+   * say.
    */
   readonly leaves?: (answer: SkillWritten) => LeavesSkill | null;
 }
@@ -192,9 +193,12 @@ function useSkillStoreWrite<TVariables>(
         );
       }
       const leaves = result?.kind === "written" ? result.leaves : null;
+      // In this environment's list alone: in another's, the same skill can be
+      // on another version and apply elsewhere.
       if (leaves !== null)
-        changeSkillListsLocally(queryClient, userId, (list) =>
-          withSkillLeft(list, skillId, leaves),
+        queryClient.setQueryData<SkillListAnswer>(
+          skillStoreQueryKeys.list(userId, environmentId),
+          (list) => withSkillLeft(list, skillId, leaves),
         );
       const changing = skillStoreQueryKeys.changing(userId, environmentId);
       const reread = Promise.all([
@@ -832,6 +836,7 @@ export interface SkillAppliesToWrite {
  * shown when the person opened the panel.
  */
 export function useSkillAppliesTo(
+  pageEnvironmentId: string,
   environment: { readonly environmentId: string; readonly name: string },
   skill: { readonly skillId: string; readonly name: string },
 ): UseMutationResult<SkillWriteResult, Error, SkillAppliesToWrite> {
@@ -851,14 +856,12 @@ export function useSkillAppliesTo(
         },
         notice: liveOrSentNotice("Applied"),
         leaves: (answer) => {
-          // Everywhere is told by the lists of other environments too.
-          const everywhere =
-            appliesTo.kind === "all_users" ||
-            places.some((place) => place.kind === "all_users");
+          // Personal lists a team's skill too, and only the next read can say
+          // what is left of it there.
           if (
             answer.outcome !== "live" ||
             answer.version === null ||
-            everywhere
+            environment.environmentId !== pageEnvironmentId
           )
             return null;
           const { version } = answer;

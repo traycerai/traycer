@@ -4,10 +4,12 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { notifyManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { skillListQueryOptions } from "@/hooks/skill-store/use-skill-store-reads";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
+  PERSONAL_ENVIRONMENT_ID,
   SIGNED_IN_USER,
   WHOLE_ENVIRONMENT,
   answered,
@@ -15,6 +17,7 @@ import {
   botRow,
   chooseSkillMode,
   environmentRow,
+  findListRow,
   findNotice,
   modeLabelOf,
   modeSelectOf,
@@ -56,8 +59,11 @@ const RELEASE_BOT: Place = {
  * with its answer has ended by then, and one that waits for this read has not,
  * so the same moment tells the two apart.
  */
-async function rereadAsked(harness: TeamPageHarness): Promise<void> {
-  const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+async function rereadAsked(
+  harness: TeamPageHarness,
+  pageEnvironmentId: string,
+): Promise<void> {
+  const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, pageEnvironmentId);
   await act(async () => {
     await whenQueryState(
       harness,
@@ -130,13 +136,13 @@ describe("a mode change whose answer says what it left", () => {
 
     chooseSkillMode(dialog, "supervised");
     await findNotice("Set to Supervised.");
-    await rereadAsked(harness);
+    await rereadAsked(harness, ENVIRONMENT_ID);
 
     expect(modeLabelOf(dialog)).toBe("Supervised");
     expect(isModeOff(dialog)).toBe(false);
     chooseSkillMode(dialog, "frozen");
     await findNotice("Set to Frozen.");
-    await rereadAsked(harness);
+    await rereadAsked(harness, ENVIRONMENT_ID);
     expect(modeLabelOf(dialog)).toBe("Frozen");
     expect(shell.writes()).toHaveLength(2);
   });
@@ -220,7 +226,7 @@ describe("a mode change whose answer says what it left", () => {
 
       chooseSkillMode(dialog, chosen);
       await findNotice(notice);
-      await rereadAsked(harness);
+      await rereadAsked(harness, ENVIRONMENT_ID);
 
       expect(isModeOff(dialog)).toBe(true);
       answerTheList();
@@ -249,7 +255,7 @@ describe("an Applies to change whose answer says what it left", () => {
       narrows: true,
     });
     await findNotice("Applied");
-    await rereadAsked(harness);
+    await rereadAsked(harness, ENVIRONMENT_ID);
 
     expect(isAppliesToOff(dialog, "Only Release bot")).toBe(false);
     await applyTo(user, dialog, {
@@ -259,6 +265,129 @@ describe("an Applies to change whose answer says what it left", () => {
     });
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
     expect(shell.writes().map((write) => write.base)).toEqual(["v1", "v2"]);
+  });
+
+  it("changes the list of the environment it was made in alone, and has another's read again", async () => {
+    const shell = shellAppliedTo([WHOLE_ENVIRONMENT]);
+    // The same skill in Personal, on a version and a place of its own.
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+      notesAt(
+        [{ kind: "factory", taskId: "task-journal", name: "Journal" }],
+        "v3",
+      ),
+    ]);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    shell.environmentId = null;
+    const personalKey = skillStoreQueryKeys.list(
+      SIGNED_IN_USER,
+      PERSONAL_ENVIRONMENT_ID,
+    );
+    // Held with nothing on the page showing it.
+    harness.queryClient.setQueryDefaults(personalKey, {
+      gcTime: Number.POSITIVE_INFINITY,
+    });
+    const held = await harness.queryClient.fetchQuery(
+      skillListQueryOptions(
+        harness.auth,
+        SIGNED_IN_USER,
+        PERSONAL_ENVIRONMENT_ID,
+      ),
+    );
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+    shell.hold("list");
+
+    await applyTo(user, dialog, {
+      reach: "All of Acme",
+      box: "Release bot",
+      narrows: true,
+    });
+    await findNotice("Applied");
+    await rereadAsked(harness, ENVIRONMENT_ID);
+
+    expect(isAppliesToOff(dialog, "Only Release bot")).toBe(false);
+    expect(harness.queryClient.getQueryData(personalKey)).toEqual(held);
+    expect(harness.queryClient.getQueryState(personalKey)?.isInvalidated).toBe(
+      true,
+    );
+  });
+
+  it.each<{
+    readonly where: string;
+    readonly before: Place;
+    readonly reach: string;
+    readonly box: string;
+    readonly narrows: boolean;
+    readonly reachAfter: string;
+  }>([
+    {
+      where: "it goes to everyone",
+      before: WHOLE_ENVIRONMENT,
+      reach: "All of Acme",
+      box: "Everywhere",
+      narrows: false,
+      reachAfter: "Everywhere",
+    },
+    {
+      where: "it was on everyone",
+      before: { kind: "all_users" },
+      reach: "Everywhere",
+      box: "All of Acme",
+      narrows: true,
+      reachAfter: "All of Acme",
+    },
+  ])("says the new places at once where $where", async (change) => {
+    const shell = shellAppliedTo([change.before]);
+    shell.onWrite = () =>
+      answered({ outcome: "live", skillId: "notes", version: "v2" });
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+    shell.hold("list");
+
+    await applyTo(user, dialog, change);
+    await findNotice("Applied");
+    await rereadAsked(harness, ENVIRONMENT_ID);
+
+    expect(isAppliesToOff(dialog, change.reachAfter)).toBe(false);
+  });
+
+  it("keeps Applies to off until Personal's list is read, for a team's skill changed from the Personal page", async () => {
+    const teamNotes = (places: readonly Place[], version: string) => ({
+      ...notesAt(places, version),
+      owner: {
+        kind: "team" as const,
+        name: "Acme",
+        environmentId: ENVIRONMENT_ID,
+      },
+    });
+    const shell = shellAppliedTo([WHOLE_ENVIRONMENT]);
+    shell.skills = [teamNotes([WHOLE_ENVIRONMENT], "v1")];
+    shell.onWrite = () => {
+      shell.skills = [teamNotes([RELEASE_BOT], "v2")];
+      return answered({ outcome: "live", skillId: "notes", version: "v2" });
+    };
+    const { harness } = mountSkillsPage(shell, "personal", "owner");
+    // The change is written to the team's environment, not the page's.
+    shell.environmentId = null;
+    const user = userEvent.setup();
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    const answerTheList = shell.hold("list");
+
+    await applyTo(user, dialog, {
+      reach: "All of Acme",
+      box: "Release bot",
+      narrows: true,
+    });
+    await findNotice("Applied");
+    await rereadAsked(harness, PERSONAL_ENVIRONMENT_ID);
+
+    expect(isAppliesToOff(dialog, "All of Acme")).toBe(true);
+    answerTheList();
+    await waitFor(() =>
+      expect(isAppliesToOff(dialog, "Only Release bot")).toBe(false),
+    );
   });
 
   it.each<{
@@ -272,28 +401,6 @@ describe("an Applies to change whose answer says what it left", () => {
     readonly after: Place;
     readonly reachAfter: string;
   }>([
-    {
-      where: "it goes to everyone",
-      before: WHOLE_ENVIRONMENT,
-      reach: "All of Acme",
-      box: "Everywhere",
-      narrows: false,
-      answer: { outcome: "live", version: "v2" },
-      notice: "Applied",
-      after: { kind: "all_users" },
-      reachAfter: "Everywhere",
-    },
-    {
-      where: "it was on everyone",
-      before: { kind: "all_users" },
-      reach: "Everywhere",
-      box: "All of Acme",
-      narrows: true,
-      answer: { outcome: "live", version: "v2" },
-      notice: "Applied",
-      after: WHOLE_ENVIRONMENT,
-      reachAfter: "All of Acme",
-    },
     {
       where: "no version is named",
       before: RELEASE_BOT,
@@ -331,7 +438,7 @@ describe("an Applies to change whose answer says what it left", () => {
 
       await applyTo(user, dialog, change);
       await findNotice(change.notice);
-      await rereadAsked(harness);
+      await rereadAsked(harness, ENVIRONMENT_ID);
 
       expect(isAppliesToOff(dialog, change.reach)).toBe(true);
       answerTheList();
