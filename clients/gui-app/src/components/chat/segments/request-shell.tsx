@@ -32,11 +32,12 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
+  | "Resume trigger"
   | "Connector"
   | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector" | "Dashboard";
+  readonly kind: "Trigger" | "Resume trigger" | "Connector" | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
@@ -48,6 +49,7 @@ interface ProposalRequest {
 
 const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
   Trigger: "Proposed trigger",
+  "Resume trigger": "Proposed trigger",
   Connector: "Proposed connector",
   Dashboard: "Dashboard request",
 };
@@ -268,7 +270,9 @@ function SettledShell(props: {
             className={cn(
               "shrink-0 font-medium whitespace-nowrap transition-colors",
               // The trigger notice spells out the verdict below the toggle.
-              props.kind === "Trigger" && settled.notice !== null && "sr-only",
+              (props.kind === "Trigger" || props.kind === "Resume trigger") &&
+                settled.notice !== null &&
+                "sr-only",
               open
                 ? "text-foreground"
                 : "text-foreground/80 group-hover/settled:text-foreground group-focus-within/settled:text-foreground",

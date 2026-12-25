@@ -50,5 +50,7 @@ export const REQUEST_TARGET = "@max-md:min-h-11 @max-md:flex-1";
  */
 export const REQUEST_END_TARGET =
   "ml-auto @max-md:min-h-11 @max-md:flex-none @max-md:px-4";
+/** A proposal's action: as wide as its label, 44px tall on a narrow column. */
+export const REQUEST_PROPOSAL_TARGET = "@max-md:min-h-11";
 /** The primary action: first, and the whole row on a narrow column. */
 export const REQUEST_PRIMARY_TARGET = "@max-md:min-h-11 @max-md:basis-full";

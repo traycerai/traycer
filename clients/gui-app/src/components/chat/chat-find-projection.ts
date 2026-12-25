@@ -103,6 +103,12 @@ import {
   THREAD_OPENING_FIND_ID,
 } from "@/components/courier/courier-find-units";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import {
+  connectorLineText,
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
@@ -350,6 +356,11 @@ export function chatFindNextStepsUnitId(segmentId: string): string {
 
 export function chatFindSegmentUnitId(segmentId: string): string {
   return `segment:${segmentId}`;
+}
+
+/** The line a call draws about one of the bot's services. */
+export function chatFindConnectorLineUnitId(segmentId: string): string {
+  return `segment:${segmentId}:connector-line`;
 }
 
 /** The command a background command's card folds away. */
@@ -603,6 +614,12 @@ function courierLineUnits(
       ...compactUnits([lineUnit(documentsNamedIn(rows).map(ofDocument))]),
       ...foldingCardUnits(card, reading, []),
     ];
+  }
+  const connectorLine = courierConnectorLineOf(item);
+  if (connectorLine !== null) {
+    return compactUnits([
+      connectorLineSearchUnit(item.id, connectorLine, reading, []),
+    ]);
   }
   const skillChanges = courierSkillChangesOf(item);
   return skillChanges === null
@@ -1211,6 +1228,12 @@ function segmentSearchUnits(
         owningChain: parentChain,
       }),
       genericToolImageGallerySearchUnit(segment, parentChain),
+      connectorLineSearchUnit(
+        segment.id,
+        drawnConnectorLine(segment.connectorLine),
+        reading,
+        parentChain,
+      ),
     ]);
   }
 
@@ -1222,6 +1245,22 @@ function segmentSearchUnits(
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
   ]);
+}
+
+/** What a call says about one of the bot's services (`CourierConnectorLine`). */
+function connectorLineSearchUnit(
+  segmentId: string,
+  line: DrawnConnectorLine | null,
+  reading: ChatFindUnitReading,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ChatFindUnit | null {
+  return line === null
+    ? null
+    : chatFindUnit({
+        unitId: chatFindConnectorLineUnitId(segmentId),
+        text: connectorLineText(line, reading.courierNames.botName),
+        owningChain,
+      });
 }
 
 /** A decided approval's line, and the reason under it, which a match opens. */
