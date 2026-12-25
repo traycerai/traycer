@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { dashboardRequestIdsInContent } from "../dashboard-request-mention";
+import { extractPlainTextFromComposerJSONContent } from "../composer-plain-text";
 import { ContextType, jsonContentToMarkdown } from "../json-content-serializer";
 import type { JsonContent } from "../registry";
 
@@ -43,6 +44,12 @@ describe("a dashboard request on a message", () => {
         copyOf: "usage",
       }),
     ).toBe("@dashboard-request:New tab [requestId=request-1 copyOf=usage]");
+  });
+
+  it("copies as one token without spaces, whatever the chip reads", () => {
+    expect(
+      extractPlainTextFromComposerJSONContent(mentionDoc(REQUEST_ATTRS)),
+    ).toBe("@dashboard-request:request-1");
   });
 
   it("names each request once, in reading order, and no other mention", () => {

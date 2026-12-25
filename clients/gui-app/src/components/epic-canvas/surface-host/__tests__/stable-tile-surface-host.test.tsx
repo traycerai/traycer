@@ -1,5 +1,13 @@
 import { StrictMode, use, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
@@ -22,6 +30,7 @@ import {
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
+  holdTileSurfaceLiveFrame,
   holdTileSurfacePaint,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
@@ -37,6 +46,7 @@ import {
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
+import { setMobileApp } from "@/lib/mobile-app";
 import {
   buildSyntheticTileSurfaceEnvironment,
   createSyntheticTileSurfaceBodyRenderer,
@@ -94,11 +104,13 @@ function resizeEntry(target: Element): ResizeObserverEntry {
   };
 }
 
-/** Delivers one observer batch reporting exactly `targets`, as the browser does. */
+/** Delivers `targets` to each observer that watches one of them, as the browser does. */
 function deliverResize(...targets: ReadonlyArray<Element>): void {
-  const entries = targets.map(resizeEntry);
   for (const instance of controllableResizeObserverInstances) {
-    instance.callback(entries, instance);
+    const watched = targets.filter((target) => instance.observed.has(target));
+    if (watched.length > 0) {
+      instance.callback(watched.map(resizeEntry), instance);
+    }
   }
 }
 
@@ -527,7 +539,7 @@ describe("StableTileSurfaceHost presentation contract (design-review F1)", () =>
     expect(record.classList.contains("opacity-0")).toBe(false);
   });
 
-  it("a top-level-hidden record is aria-hidden, inert, AND non-painted", () => {
+  it("a top-level-hidden record is aria-hidden AND at rest", () => {
     seedOneChat();
     render(<StableTileSurfaceHost renderRecordBody={() => null} />);
     act(() => {
@@ -539,15 +551,11 @@ describe("StableTileSurfaceHost presentation contract (design-review F1)", () =>
     });
     const record = screen.getByTestId("stable-tile-surface-record-chat-1");
     expect(record.getAttribute("aria-hidden")).toBe("true");
-    expect(record.hasAttribute("inert")).toBe(true);
-    // The gap: aria-hidden/inert alone do not stop painting - only real
-    // non-paint rules do. Opacity also flushes independently composited child
-    // layers that Electron can otherwise retain after visibility changes.
-    expect(record.classList.contains("invisible")).toBe(true);
-    expect(record.classList.contains("opacity-0")).toBe(true);
+    // The gap: aria-hidden alone does not stop painting - only the rest does.
+    expect(record.hasAttribute("data-resting")).toBe(true);
   });
 
-  it("a retained-but-deselected record is aria-hidden, inert, AND non-painted even though its top level is visible", () => {
+  it("a retained-but-deselected record is aria-hidden AND at rest even though its top level is visible", () => {
     // Retention keeps a chat's record alive while another tab holds the
     // pane's foreground. Every record of a pane is positioned on that same
     // pane rect, so a retained one that kept painting would sit exactly on
@@ -565,9 +573,7 @@ describe("StableTileSurfaceHost presentation contract (design-review F1)", () =>
     });
     const record = screen.getByTestId("stable-tile-surface-record-chat-1");
     expect(record.getAttribute("aria-hidden")).toBe("true");
-    expect(record.hasAttribute("inert")).toBe(true);
-    expect(record.classList.contains("invisible")).toBe(true);
-    expect(record.classList.contains("opacity-0")).toBe(true);
+    expect(record.hasAttribute("data-resting")).toBe(true);
 
     // Re-selecting the tab paints it again - the record follows the freshly
     // published `tabSelected`, with no remount and no geometry re-measure.
@@ -580,8 +586,7 @@ describe("StableTileSurfaceHost presentation contract (design-review F1)", () =>
       );
     });
     expect(record.getAttribute("aria-hidden")).toBe("false");
-    expect(record.hasAttribute("inert")).toBe(false);
-    expect(record.classList.contains("invisible")).toBe(false);
+    expect(record.hasAttribute("data-resting")).toBe(false);
   });
 
   it("pins the pointer-event split, overflow clipping, and no positive record z-index", () => {
@@ -602,6 +607,89 @@ describe("StableTileSurfaceHost presentation contract (design-review F1)", () =>
     expect(
       [...record.classList].some((className) => /^z-[1-9]/.test(className)),
     ).toBe(false);
+  });
+
+  function publishChat(topLevelVisible: boolean, readOnly: boolean): void {
+    act(() => {
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment("chat-1", {
+          presentation: { topLevelVisible, topLevelFocused: false, readOnly },
+        }),
+      );
+    });
+  }
+
+  function mountChatWithFrame(): {
+    readonly record: HTMLElement;
+    readonly frame: HTMLElement;
+  } {
+    seedOneChat();
+    render(
+      <StableTileSurfaceHost
+        renderRecordBody={() => <iframe title="A page in the chat" />}
+      />,
+    );
+    publishChat(true, false);
+    return {
+      record: screen.getByTestId("stable-tile-surface-record-chat-1"),
+      frame: screen.getByTitle("A page in the chat"),
+    };
+  }
+
+  /** How a record that may not rest hides. */
+  function expectHiddenWithoutRest(record: HTMLElement): void {
+    expect(record.hasAttribute("data-resting")).toBe(false);
+    expect(record.hasAttribute("inert")).toBe(true);
+    expect(record.classList.contains("invisible")).toBe(true);
+    expect(record.classList.contains("opacity-0")).toBe(true);
+    expect(record.classList.contains("pointer-events-auto")).toBe(false);
+  }
+
+  it("goes to rest and returns with its classes unchanged and never inert", () => {
+    const { record } = mountChatWithFrame();
+    const shown = record.className;
+
+    publishChat(false, false);
+    expect(record.hasAttribute("data-resting")).toBe(true);
+    expect(record.className).toBe(shown);
+    expect(record.hasAttribute("inert")).toBe(false);
+
+    publishChat(true, false);
+    expect(record.hasAttribute("data-resting")).toBe(false);
+    expect(record.className).toBe(shown);
+  });
+
+  it("keeps a read-only record inert while it rests", () => {
+    const { record } = mountChatWithFrame();
+    publishChat(true, true);
+    expect(record.hasAttribute("inert")).toBe(true);
+    publishChat(false, true);
+    expect(record.hasAttribute("data-resting")).toBe(true);
+    expect(record.hasAttribute("inert")).toBe(true);
+  });
+
+  it("does not rest a hidden record while it holds a live frame, also one that arrives there", () => {
+    const { record, frame } = mountChatWithFrame();
+    const releaseFirst = holdTileSurfaceLiveFrame(frame);
+    publishChat(false, false);
+    expectHiddenWithoutRest(record);
+
+    act(() => releaseFirst());
+    expect(record.hasAttribute("data-resting")).toBe(true);
+    expect(record.classList.contains("invisible")).toBe(false);
+
+    act(() => {
+      holdTileSurfaceLiveFrame(frame);
+    });
+    expectHiddenWithoutRest(record);
+  });
+
+  it("hides without a rest in the phone app", () => {
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    const { record } = mountChatWithFrame();
+    publishChat(false, false);
+    expectHiddenWithoutRest(record);
   });
 });
 
@@ -1053,6 +1141,21 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
     slot.remove();
   });
 
+  it("a record at rest takes its slot's new size", () => {
+    seedOneChat();
+    const slot = document.body.appendChild(document.createElement("div"));
+    onTestFinished(() => slot.remove());
+    stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+    const record = mountVisibleThenHide(slot);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 500, height: 200 });
+      deliverResize(slot);
+    });
+    expect(record.hasAttribute("data-resting")).toBe(true);
+    expect(record.style.width).toBe("500px");
+  });
+
   it("a slot that stays 0x0 while hidden and is shown still 0x0 gets 0x0 applied once the pass's delivery runs", () => {
     seedOneChat();
     const slot = document.createElement("div");
@@ -1445,14 +1548,12 @@ describe("StableTileSurfaceHost paint hold", () => {
       release = holdTileSurfacePaint("chat-1");
     });
     expect(record.getAttribute("data-paint-held")).toBe("true");
-    expect(record.classList.contains("invisible")).toBe(true);
-    expect(record.classList.contains("opacity-0")).toBe(true);
     expect(record.getAttribute("aria-hidden")).toBe("true");
-    expect(record.hasAttribute("inert")).toBe(true);
+    expect(record.hasAttribute("data-resting")).toBe(true);
 
     act(() => release());
     expect(record.hasAttribute("data-paint-held")).toBe(false);
-    expect(record.classList.contains("invisible")).toBe(true);
+    expect(record.hasAttribute("data-resting")).toBe(true);
   });
 
   it("taking and releasing a hold does not render the record's body again", () => {

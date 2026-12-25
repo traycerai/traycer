@@ -140,9 +140,9 @@ describe("usageCompletenessAbsentNote", () => {
   it("names the excluded turn count, singular and plural", () => {
     expect(
       usageCompletenessAbsentNote({ measured: 5, partial: 0, absent: 1 }),
-    ).toBe("Excludes 1 turn with no usage reported.");
+    ).toBe("Leaves out 1 turn with no usage reported.");
     expect(
       usageCompletenessAbsentNote({ measured: 5, partial: 0, absent: 3 }),
-    ).toBe("Excludes 3 turns with no usage reported.");
+    ).toBe("Leaves out 3 turns with no usage reported.");
   });
 });
