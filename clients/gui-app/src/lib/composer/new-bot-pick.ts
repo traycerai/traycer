@@ -97,6 +97,26 @@ export function dropDeliveredNewBotPin(epicId: string, hostId: string): void {
 }
 
 /**
+ * The pins a press has read, by surface key, each until it changes. The host
+ * alone does not tell: it may be picked again after another one. Presses that
+ * read the same pin share its entry, so one that never ends leaves nothing.
+ */
+const readPins = new Map<string, symbol>();
+
+function readPin(pinKey: string, hostId: string): symbol {
+  const known = readPins.get(pinKey);
+  if (known !== undefined) return known;
+  const pin = Symbol(pinKey);
+  readPins.set(pinKey, pin);
+  const stop = useSurfaceHostSelectionStore.subscribe(({ selections }) => {
+    if (selections[pinKey] === hostId) return;
+    readPins.delete(pinKey);
+    stop();
+  });
+  return pin;
+}
+
+/**
  * Read at the press that makes a bot, called once the host accepted it: the
  * pin the task had at the press has done its work, and one set since belongs
  * to the next bot.
@@ -105,16 +125,9 @@ export function capturedTaskPin(epicId: string): () => void {
   const pinKey = newBotSurfaceKey(epicId);
   const used = useSurfaceHostSelectionStore.getState().selections[pinKey];
   if (used === undefined) return () => undefined;
-  // The host alone does not tell: it may be picked again after another one.
-  let changed = false;
-  const stop = useSurfaceHostSelectionStore.subscribe(({ selections }) => {
-    if (selections[pinKey] === used) return;
-    changed = true;
-    stop();
-  });
+  const pin = readPin(pinKey, used);
   return () => {
-    stop();
-    if (!changed) dropDeliveredNewBotPin(epicId, used);
+    if (readPins.get(pinKey) === pin) dropDeliveredNewBotPin(epicId, used);
   };
 }
 
