@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -32,6 +33,11 @@ import {
   type SharedTaskCollaborators,
 } from "@/hooks/epic/task-shared-reads-context";
 import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import {
+  UNRESOLVED_MEMBERS,
+  type MemberResolver,
+} from "@/lib/identity/member-directory";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -41,6 +47,8 @@ import {
   BASE,
   BOT,
   BOT_HOST,
+  GITHUB,
+  GITHUB_ROW,
   LINEAR,
   LINEAR_DISCONNECTED,
   MAIN_ONLY,
@@ -48,12 +56,14 @@ import {
   SECOND,
   SENTRY,
   SENTRY_PROJECT_DESCRIPTOR,
+  bindingsKey,
   botComputer,
   controlDisabled,
   createServer,
   deferred,
   endTriggersTest,
   only,
+  renderTriggers,
   single,
   startTriggersTest,
   stored,
@@ -125,15 +135,47 @@ const PEOPLE: SharedTaskCollaborators = {
   },
 };
 
+const TEAM_ONLY: SharedTaskCollaborators = {
+  epicId: BOT.taskId,
+  collaborators: {
+    directUsers: [],
+    teams: [],
+    ownerTeam: {
+      key: "team:team-1",
+      teamId: "team-1",
+      teamName: "Acme",
+      role: "owner",
+      members: [],
+    },
+    flatRows: [],
+  },
+};
+
+const TEAM_MEMBERS = new Map([
+  ["user-sam", "Sam Rivera"],
+  ["user-email", "someone@example.com"],
+]);
+
 function mountSection(server: Server, options: MountOptions): QueryClient {
+  return mountSectionWith(server, options, PEOPLE, UNRESOLVED_MEMBERS);
+}
+
+function mountSectionWith(
+  server: Server,
+  options: MountOptions,
+  people: SharedTaskCollaborators,
+  resolveMember: MemberResolver,
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
     },
   });
   render(
-    <SharedTaskCollaboratorsContext value={PEOPLE}>
-      {triggerTree(queryClient, server, options)}
+    <SharedTaskCollaboratorsContext value={people}>
+      <PersonMembersContext value={resolveMember}>
+        {triggerTree(queryClient, server, options)}
+      </PersonMembersContext>
     </SharedTaskCollaboratorsContext>,
   );
   return queryClient;
@@ -322,6 +364,74 @@ describe("Trigger list remove and undo", () => {
       ...BOT,
       bindingId: "b2",
     });
+  });
+
+  it("keeps a trigger brought back with Undo in its old place while the list is still being read again", async () => {
+    const { server } = createRestorableServer([MAIN_ONLY, SECOND, THIRD]);
+    const user = userEvent.setup();
+    const queryClient = mountSection(server, BASE);
+    const inOrder = [
+      "Repo One · Push [By hand]",
+      "Repo Two · Push [By hand]",
+      "Repo Three · Push [By hand]",
+    ];
+
+    await screen.findByText("Repo One · Push");
+    await user.click(screen.getByTestId("bot-trigger-remove-b1"));
+    const undo = await screen.findByRole("button", {
+      name: /^Undo: Linear, Repo One/,
+    });
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    const reread = deferred();
+    server.state.listHold = reread.promise;
+    const readsBefore = only(server, "bindings.list").length;
+
+    await user.click(undo);
+    await screen.findByTestId("bot-trigger-remove-b1");
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(readsBefore + 1);
+    });
+    expect(queryClient.isFetching()).toBe(1);
+    expect(rowSummaries()).toEqual(inOrder);
+
+    reread.resolve();
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(rowSummaries()).toEqual(inOrder);
+  });
+
+  it("keeps the triggers of a service together when one is added after Undo", async () => {
+    const { server } = createRestorableServer([MAIN_ONLY, SECOND, GITHUB_ROW]);
+    const user = userEvent.setup();
+    const queryClient = mountSection(server, {
+      ...BASE,
+      services: [LINEAR, GITHUB],
+    });
+
+    await user.click(await screen.findByTestId("bot-trigger-remove-g1"));
+    await user.click(
+      await screen.findByRole("button", { name: /^Undo: GitHub/ }),
+    );
+    await screen.findByTestId("bot-trigger-remove-g1");
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    server.state.bindings = [...server.state.bindings, THIRD];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+
+    await screen.findByText("Repo Three · Push");
+    expect(rowSummaries()).toEqual([
+      "Repo One · Push [By hand]",
+      "Repo Two · Push [By hand]",
+      "Repo Three · Push [By hand]",
+      "Repo One · Push [By hand]",
+    ]);
   });
 
   it("shows Couldn't save on that row and leaves it active when Remove is refused", async () => {
@@ -556,6 +666,37 @@ describe("Trigger list mentions and author names", () => {
     ]);
     expect(document.body.textContent).not.toContain("someone@example.com");
   });
+
+  it("names a team's member on a task whose people list has the team and no members", async () => {
+    const madeBy = (
+      row: ConnectorBindingDetails,
+      createdByUserId: string,
+      origin: "manual" | "chat",
+    ): ConnectorBindingDetails => ({ ...row, createdByUserId, origin });
+    const server = createServer({
+      bindings: [
+        madeBy(MAIN_ONLY, "user-sam", "manual"),
+        madeBy(SECOND, "user-sam", "chat"),
+        madeBy(THIRD, "user-email", "manual"),
+      ],
+      options: OPTIONS,
+    });
+    mountSectionWith(server, BASE, TEAM_ONLY, (userId) => {
+      const displayName = TEAM_MEMBERS.get(userId);
+      return displayName === undefined
+        ? null
+        : { displayName, avatarUrl: null };
+    });
+
+    await screen.findByText("Repo Three · Push");
+
+    expect(rowSummaries()).toEqual([
+      "Repo One · Push [By hand · Sam Rivera]",
+      "Repo Two · Push [From chat · Sam Rivera]",
+      "Repo Three · Push [By hand]",
+    ]);
+    expect(document.body.textContent).not.toContain("someone@example.com");
+  });
 });
 
 describe("Trigger list access ended and layout", () => {
@@ -669,6 +810,26 @@ describe("Trigger list access ended and layout", () => {
     }
   });
 
+  it("moves keyboard focus from Add by hand to Back, and from Back to Add by hand", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mountSection(server, BASE);
+
+    await screen.findByRole("list", { name: "Event triggers" });
+    screen.getByRole("button", { name: "Add by hand" }).focus();
+    await user.keyboard("{Enter}");
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Back" }),
+    );
+
+    await user.keyboard("{Enter}");
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Add by hand" }),
+    );
+  });
+
   it("shows No triggers with a filled Ask in chat button when empty, and marks a gone rule and worker receiver", async () => {
     const emptyServer = createServer({ bindings: [] });
     mountSection(emptyServer, { ...BASE, onAsk: () => undefined });
@@ -740,5 +901,78 @@ describe("Trigger list access ended and layout", () => {
     expect((await within(list).findByRole("alert")).textContent).toBe(
       "Rule no longer in Sentry",
     );
+  });
+});
+
+describe("Trigger list place names", () => {
+  it("asks whether a row's rule is still there only once the section is shown", async () => {
+    const server = createServer({
+      bindings: [
+        sentryRow("project:123", [
+          {
+            kind: "alert.triggered",
+            parameters: { rules: ["id:99:Old rule"] },
+          },
+        ]),
+      ],
+      options: PROJECTS,
+      intercept: answerRules(() =>
+        Promise.resolve(rulesAnswer([{ key: "1", label: "Checkout spike" }])),
+      ),
+    });
+    const hidden = { ...BASE, services: [SENTRY_FORM], shown: false };
+    const ruleReads = () =>
+      only(server, "options.list").filter(
+        ({ query }) => query.scopeKind === "alert",
+      );
+    const { queryClient, rerender } = renderTriggers(server, hidden);
+
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(ruleReads()).toHaveLength(0);
+
+    rerender({ ...hidden, shown: true });
+
+    expect((await within(list).findByRole("alert")).textContent).toBe(
+      "Rule no longer in Sentry",
+    );
+    expect(ruleReads()).toHaveLength(1);
+  });
+
+  it("reads the later pages of places only for a trigger with no stored name", async () => {
+    const named: ConnectorBindingDetails = {
+      ...stored({
+        id: "b8",
+        provider: "linear",
+        installKey: "L1",
+        scopeKey: "repo:8",
+        triggers: [{ kind: "push", parameters: { branch: "main" } }],
+      }),
+      scopeName: "acme/web",
+    };
+    const unnamed = stored({
+      id: "b9",
+      provider: "linear",
+      installKey: "L1",
+      scopeKey: "repo:9",
+      triggers: [{ kind: "push", parameters: { branch: "dev" } }],
+    });
+    const server = createServer({
+      bindings: [named, unnamed],
+      optionsCursor: "page-2",
+      laterOptions: [{ key: "repo:9", label: "Repo Nine" }],
+    });
+    mountSection(server, BASE);
+
+    expect(await screen.findByText("Repo Nine · Push")).toBeTruthy();
+    expect(screen.getByText("acme/web · Push")).toBeTruthy();
+    expect(
+      only(server, "options.list").filter(
+        ({ query }) => query.cursor !== undefined,
+      ),
+    ).toHaveLength(1);
   });
 });

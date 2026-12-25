@@ -691,6 +691,37 @@ describe("messages from outside, in a bot's thread", () => {
     expect(document.querySelector("[data-courier-author]")).toBeNull();
   });
 
+  it("gives nobody a face and starts on the left for an event without event details", async () => {
+    const withoutDetails: OpenMessage = {
+      role: "user",
+      messageId: "older-event",
+      sender: { type: "user", userId: VIEWER_ID },
+      message: {
+        kind: "external",
+        content: CONTENT,
+        sender: { displayName: null, provider: "sentry", standing: "app" },
+        replyable: false,
+        late: false,
+      },
+      timestamp: 120,
+      sessionAnchor: null,
+    };
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([withoutDetails]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("older-event").textContent).toContain("Sentry · Event");
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    const column = displayColumnOf("older-event");
+    expect(column.classList.contains("items-start")).toBe(true);
+    expect(column.classList.contains("items-end")).toBe(false);
+  });
+
   it.each(["env_team", VIEWER_ID])(
     "names the writer in a reply's quote where the chat's owner is %s",
     (ownerUserId) => {

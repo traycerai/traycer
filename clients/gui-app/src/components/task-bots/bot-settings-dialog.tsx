@@ -40,6 +40,7 @@ import {
   type BotSettingsFieldWrite as FieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
+import { HostTeamPeopleProvider } from "@/hooks/identity/use-host-team-people";
 import {
   useBotTriggers,
   type BotTriggersController,
@@ -619,30 +620,34 @@ function ConnectorSections(props: {
         forceMount
         className="min-w-0 data-[state=inactive]:hidden"
       >
-        <BotTriggersSection
-          {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
-          controller={{
-            ...triggers,
-            saving: props.busy,
-            canEdit: triggers.canEdit && !props.busy,
-          }}
-          hostId={props.hostId}
-          bot={channels.bot}
-          sandboxRemoved={sandboxRemoved}
-          projectOff={(binding) =>
-            props.connectors.mentions.services.some(
-              (service) =>
-                service.provider === binding.provider &&
-                isProjectOff(service, binding),
-            )
-          }
-          onConnectors={(provider) =>
-            connect(provider, () =>
-              triggers.setAdding({ provider, installKey: null }),
-            )
-          }
-          onReconnect={(provider) => connect(provider, () => undefined)}
-        />
+        {/* A trigger names who made it, on a team's task one of its members. */}
+        <HostTeamPeopleProvider hostId={props.hostId}>
+          <BotTriggersSection
+            {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
+            controller={{
+              ...triggers,
+              saving: props.busy,
+              canEdit: triggers.canEdit && !props.busy,
+            }}
+            hostId={props.hostId}
+            bot={channels.bot}
+            sandboxRemoved={sandboxRemoved}
+            shown={props.tab === "triggers"}
+            projectOff={(binding) =>
+              props.connectors.mentions.services.some(
+                (service) =>
+                  service.provider === binding.provider &&
+                  isProjectOff(service, binding),
+              )
+            }
+            onConnectors={(provider) =>
+              connect(provider, () =>
+                triggers.setAdding({ provider, installKey: null }),
+              )
+            }
+            onReconnect={(provider) => connect(provider, () => undefined)}
+          />
+        </HostTeamPeopleProvider>
       </TabsContent>
       {visit !== null && visitAllowed ? (
         <Suspense

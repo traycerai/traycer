@@ -551,30 +551,26 @@ describe("Triggers page, save, and conflict races", () => {
     expect(screen.queryByText("Couldn't save")).toBeNull();
   });
 
-  it("forgets an edit once a settled conflict reload shows its row gone", async () => {
+  it("keeps the edit of a removed trigger apart from its row once that is back, because it is a new trigger by then", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
     const queryClient = mount(server, BASE);
     await openEdit(user, "Repo One");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     server.state.bindings = [];
-    server.state.writeFailure = { kind: "stale" };
-
     await user.click(saveButton());
+    await screen.findByRole("group", { name: "New Linear trigger" });
 
-    await waitFor(() => {
-      expect(only(server, "bindings.list")).toHaveLength(2);
-      expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
-    });
     server.state.bindings = [MAIN_ONLY];
-    server.state.writeFailure = null;
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
     });
 
-    await waitFor(() => {
-      expect(branchInput().value).toBe("main");
-    });
+    expect(cachedTriggers(queryClient, server)).toEqual(MAIN_ONLY.triggers);
+    expect(branchInput().value).toBe("release");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await openEdit(user, "Repo One");
+    expect(branchInput().value).toBe("main");
     expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(1);
     expect(only(server, "bindings.create")).toHaveLength(0);

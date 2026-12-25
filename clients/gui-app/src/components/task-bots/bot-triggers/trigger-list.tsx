@@ -27,6 +27,8 @@ export function TriggerList(props: {
   readonly hostId: string;
   readonly controller: BotTriggersController;
   readonly triggers: readonly ListedTrigger[];
+  /** Whether the list is on the screen. */
+  readonly shown: boolean;
   /** Only removing still works once the bot's sandbox is gone. */
   readonly sandboxRemoved: boolean;
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
@@ -96,6 +98,7 @@ export function TriggerList(props: {
             item={item}
             service={service}
             live={!sandboxRemoved && !accessEnded(service)}
+            shown={props.shown}
             supportsPause={controller.supportsPause}
             projectOff={props.projectOff(item.binding)}
             disabled={disabled}

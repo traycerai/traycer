@@ -111,6 +111,7 @@ import {
   connectorLineText,
   courierConnectorLineOf,
   drawnConnectorLine,
+  isTriggerConnectorLineOnly,
   type DrawnConnectorLine,
 } from "@/components/courier/courier-connector-lines";
 import { drawnPlaceLine } from "@/components/courier/courier-places";
@@ -1243,6 +1244,12 @@ function segmentSearchUnits(
               ],
       }),
       nextStepsSearchUnit(segment, parentChain),
+      connectorLineSearchUnit(
+        segment.id,
+        drawnConnectorLine(segment.connectorLine),
+        reading,
+        parentChain,
+      ),
     ]);
   }
   const card = requestCard(segment, reading) ?? textCard(segment, reading);
@@ -1510,6 +1517,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   if (dashboardPreviewRequestId(segment) !== null) return [];
   // A place given to an agent names what others wrote or are called.
   if (drawnPlaceLine(segment.connectorLine) !== null) return [];
+  // A trigger's quiet line draws no tool card of its own; `connectorLineSearchUnit` counts the line.
+  if (isTriggerConnectorLineOnly(segment)) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

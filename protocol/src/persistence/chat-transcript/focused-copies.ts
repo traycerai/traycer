@@ -469,6 +469,7 @@ function requestChangeCopy(
     subject: change.subject,
     url: change.url,
     always,
+    acceptsAlways: change.acceptsAlways,
   };
 }
 

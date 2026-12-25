@@ -63,9 +63,11 @@ import {
   bindingWrite,
   createBindingWrite,
   draftFromBinding,
+  eventBindings,
   installReady,
   isBotKey,
   isIdentifier,
+  isMention,
   touchFromEdit,
   sameTriggers,
   selectionComplete,
@@ -140,6 +142,8 @@ export type BotTriggersController = {
   /** Whether a service lost its approval, as advertised or as it last answered. */
   readonly accessEnded: (service: BotTriggerServiceAdvertisement) => boolean;
   readonly bindings: readonly ConnectorBindingDetails[];
+  /** Whether `bindings` is what the server last answered, with no read due. */
+  readonly bindingsSettled: boolean;
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly saving: boolean;
   readonly webhookPending: boolean;
@@ -180,8 +184,10 @@ export function serviceDraftKey(provider: string, installKey: string): string {
   return `${provider}\u0000${installKey}`;
 }
 
-type HeldTouch = BindingTouch &
-  Pick<ConnectorBindingDetails, "provider" | "installKey">;
+type HeldTouch = BindingTouch & {
+  /** The stored trigger as it was when it was last edited. */
+  readonly row: ConnectorBindingDetails;
+};
 
 type Held = {
   readonly adding: AddingTrigger;
@@ -387,6 +393,7 @@ export function useBotTriggers(input: {
     accessEnded: (service) =>
       servicesForWrites([service], closed).some(({ connected }) => !connected),
     bindings: read.owned,
+    bindingsSettled: settled,
     newDrafts: read.phase === "ready" ? draft.newDrafts : {},
     saving,
     webhookPending,
@@ -659,16 +666,16 @@ function reconcileHeld(
 ): Held {
   const owned = ownsHeld(held, context.stamp, context.client);
   const settled = context.settled && !context.descriptorsFetching;
-  const newDrafts = settleNewDrafts(
-    owned.newDrafts,
-    read.visible,
-    read.phase,
-    settled,
-  );
   const confirmed =
     owned.staleConfirm && settled && read.phase === "ready"
       ? pruneConfirmed(owned, read.owned, context.planned)
       : owned;
+  const newDrafts = settleNewDrafts(
+    confirmed.newDrafts,
+    read.visible,
+    read.phase,
+    settled,
+  );
   if (confirmed === held && newDrafts === held.newDrafts) return held;
   return { ...confirmed, newDrafts };
 }
@@ -812,21 +819,53 @@ function withoutId<T>(
   return next;
 }
 
-/** An absent row confirms deletion only while its own card is connected. */
+/**
+ * An absent row confirms deletion only while its own card is connected. A
+ * trigger removed in another window can leave its mentions behind in the row.
+ */
 function pruneConfirmed(
   held: Held,
   owned: readonly ConnectorBindingDetails[],
   services: readonly BotTriggerServiceAdvertisement[],
 ): Held {
-  const touches: Record<string, HeldTouch> = { ...held.touches };
-  const pruned: Record<string, true> = { ...held.pruned };
+  let next: Held = { ...held, staleConfirm: false };
   for (const [id, touch] of Object.entries(held.touches)) {
-    if (owned.some((binding) => binding.id === id)) continue;
-    if (connectedService(services, touch) === undefined) continue;
-    delete touches[id];
-    pruned[id] = true;
+    const service = connectedService(services, touch.row);
+    if (service === undefined) continue;
+    if (eventBindings([service], owned).some((row) => row.id === id)) continue;
+    next = {
+      ...dropTouch(next, id),
+      pruned: { ...next.pruned, [id]: true },
+    };
+    if (next.editing === id) next = asNewTrigger(next, touch, service);
   }
-  return { ...held, touches, pruned, staleConfirm: false };
+  return next;
+}
+
+/** What the person set in the form of a trigger that is gone makes a new one. */
+function asNewTrigger(
+  held: Held,
+  touch: HeldTouch,
+  { provider, installKey, descriptor }: BotTriggerServiceAdvertisement,
+): Held {
+  if (installKey === null) return held;
+  const { scopeKey, triggers } = applyBindingTouch(touch.row, touch);
+  const draft: NewTriggerDraft = {
+    provider,
+    installKey,
+    scopeKey,
+    triggers: triggers.filter(({ kind }) => !isMention(descriptor, kind)),
+    start: [],
+  };
+  return {
+    ...held,
+    adding: { provider, installKey },
+    editing: null,
+    newDrafts: {
+      ...held.newDrafts,
+      [serviceDraftKey(provider, installKey)]: draft,
+    },
+  };
 }
 
 function activeTouch(
@@ -1022,10 +1061,10 @@ function withExistingTouch(
   }
   const touch = touchFromEdit(draftFromBinding(binding), shown, next);
   if (touch === null) return dropTouch(current, next.bindingId);
-  const { id, provider, installKey } = binding;
+  const { id } = binding;
   return {
     ...current,
-    touches: { ...current.touches, [id]: { ...touch, provider, installKey } },
+    touches: { ...current.touches, [id]: { ...touch, row: binding } },
     pruned: withoutId(current.pruned, id),
   };
 }
@@ -1314,7 +1353,7 @@ async function rereadGitlabProjects(
   newDrafts: Held["newDrafts"],
 ): Promise<void> {
   const changed = [
-    ...Object.values(touches),
+    ...Object.values(touches).map(({ row }) => row),
     ...Object.values(newDrafts).filter(hasNewDraftEdit),
   ];
   if (!changed.some(({ provider }) => provider === "gitlab")) return;
