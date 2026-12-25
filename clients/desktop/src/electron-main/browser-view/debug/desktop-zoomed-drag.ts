@@ -4,11 +4,12 @@ import { LONG_PRESS_DELAY_MS } from "./desktop-touch-gestures";
 import { DragLine } from "./drag-line";
 import { REST_MS } from "./embed-scroll";
 import { SCROLL_ROOM, sureWay, type SureWay } from "./page-scroll-room";
-import type {
-  DesktopTouchInput,
-  DesktopTouchPlan,
-  DesktopTouchPoint,
-  DesktopTouchViewportMetrics,
+import {
+  wheelScaleOf,
+  type DesktopTouchInput,
+  type DesktopTouchPlan,
+  type DesktopTouchPoint,
+  type DesktopTouchViewportMetrics,
 } from "./desktop-touch-frames";
 
 const DRAG_WORLD = "traycerDesktopZoomedDrag";
@@ -94,7 +95,7 @@ interface WheelAim {
   /** Outside the page, so neither the page nor a list in it hears the wheel. */
   readonly x: number;
   readonly y: number;
-  readonly guestScale: number;
+  readonly wheelScale: number;
   /** The way a `touch-action` under the finger keeps the page from going. */
   readonly locked: "x" | "y" | null;
 }
@@ -120,6 +121,8 @@ interface ZoomedDrag {
   readonly stopsGlide: boolean;
   isOnSlider: boolean;
   velocity: FingerVelocity | null;
+  /** The page has answered for the landing: `aim` and `shownScale` are known. */
+  readonly landed: PromiseWithResolvers<void>;
   readonly judged: PromiseWithResolvers<void>;
   phase: DragPhase;
   /** The step it was judged at. The one before may be answered after that. */
@@ -401,6 +404,7 @@ export class DesktopZoomedDrag {
       // Under the phone's layout `densityScale` is divided by the tab's zoom.
       drag.shownScale = guestScale * densityScale * layoutZoom;
       drag.velocity = { since: at, at, ...drag.start, perMsX: 0, perMsY: 0 };
+      drag.landed.resolve();
       return;
     }
     if (input.type === "touchMove") {
@@ -456,6 +460,7 @@ export class DesktopZoomedDrag {
       stopsGlide,
       isOnSlider: false,
       velocity: null,
+      landed: Promise.withResolvers<void>(),
       judged: Promise.withResolvers<void>(),
       phase: "watching",
       judgedAt: null,
@@ -492,20 +497,26 @@ export class DesktopZoomedDrag {
     )
       return input;
     const { under } = drag;
-    if (
-      under === null ||
-      drag.aim === null ||
-      !(drag.shownScale > 0) ||
-      drag.aim.guestScale >= FULL_SIZE ||
-      // Held this long, Chromium selects or drags with it.
-      heldMs >= LONG_PRESS_DELAY_MS
-    ) {
+    if (under === null || this.isLongPress(drag)) {
       drag.phase = "page";
       return input;
     }
     drag.phase = "judging";
     drag.judgedAt = point;
     drag.answerBy = this.port.now() + ANSWER_LIMIT_MS;
+    // A finger on another site's embed isn't held back.
+    if (under.sessionId === undefined)
+      await this.inTime(drag, drag.landed.promise);
+    if (!this.isJudging(drag)) return input;
+    if (
+      drag.aim === null ||
+      !(drag.shownScale > 0) ||
+      drag.aim.wheelScale >= FULL_SIZE ||
+      this.isLongPress(drag)
+    ) {
+      this.leaveWithPage(drag);
+      return input;
+    }
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
     drag.line.moveTo(finger);
     const isHandedOn = await this.inTime(
@@ -576,6 +587,11 @@ export class DesktopZoomedDrag {
       : this.port.cancelTouch(sessionId);
     // An embedded page whose process is busy answers only when it yields.
     if (sessionId === undefined) await ended;
+  }
+
+  /** Held this long, Chromium selects or drags with it. */
+  private isLongPress(drag: ZoomedDrag): boolean {
+    return this.port.now() - drag.startMs >= LONG_PRESS_DELAY_MS;
   }
 
   private isJudging(drag: ZoomedDrag): boolean {
@@ -759,8 +775,8 @@ export class DesktopZoomedDrag {
 
   private scrollBy(aim: WheelAim, travel: Point): void {
     this.owed = {
-      x: aim.locked === "x" ? 0 : this.owed.x + travel.x * aim.guestScale,
-      y: aim.locked === "y" ? 0 : this.owed.y + travel.y * aim.guestScale,
+      x: aim.locked === "x" ? 0 : this.owed.x + travel.x * aim.wheelScale,
+      y: aim.locked === "y" ? 0 : this.owed.y + travel.y * aim.wheelScale,
     };
     if (!this.isSending) void this.sendOwed(aim);
   }
@@ -906,7 +922,7 @@ function wheelAim(
   return {
     x: outside(viewport.clientWidth),
     y: outside(viewport.clientHeight),
-    guestScale,
+    wheelScale: wheelScaleOf(guestScale),
     locked: null,
   };
 }
