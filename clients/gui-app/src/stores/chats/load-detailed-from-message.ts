@@ -33,11 +33,14 @@ export function loadDetailedFromMessage(
   messageId: string,
   onUnanswerable: () => void,
 ): () => void {
-  let found: {
+  views.open("detailed");
+  let store = views.storeOf("detailed");
+  /** The rows asked of `store`, and the viewport they took the place of. */
+  let asked: {
+    readonly rows: OrdinalRange;
     readonly epoch: number;
-    readonly range: OrdinalRange | null;
+    readonly found: OrdinalRange | null;
   } | null = null;
-  let asked: OrdinalRange | null = null;
   let read: TranscriptWindow | null = null;
   let gaveUp = false;
   let timer: number | null = null;
@@ -52,9 +55,18 @@ export function loadDetailedFromMessage(
     gaveUp = true;
     onUnanswerable();
   };
+  const putBackViewport = (): void => {
+    if (asked === null) return;
+    const { epoch, found } = asked;
+    asked = null;
+    const detailed = store.getState();
+    detailed.reportVisibleTranscriptRange(
+      detailed.transcriptWindow.epoch === epoch ? found : null,
+    );
+  };
 
   const load = (): void => {
-    const detailed = views.storeOf("detailed").getState();
+    const detailed = store.getState();
     const { transcriptWindow } = detailed;
     if (transcriptWindow === read) return;
     read = transcriptWindow;
@@ -76,9 +88,12 @@ export function loadDetailedFromMessage(
       return;
     }
     const rows = { fromOrdinal, toOrdinal: transcriptWindow.rowCount };
+    // A window keeps its viewport when its rows are renumbered, so one without
+    // any is a new window that was asked for nothing.
+    if (transcriptWindow.visibleOrdinals === null) asked = null;
     if (
-      asked?.fromOrdinal === rows.fromOrdinal &&
-      asked.toOrdinal === rows.toOrdinal
+      asked?.rows.fromOrdinal === rows.fromOrdinal &&
+      asked.rows.toOrdinal === rows.toOrdinal
     ) {
       return;
     }
@@ -86,21 +101,20 @@ export function loadDetailedFromMessage(
       if (!held) giveUp();
       return;
     }
-    found ??= {
+    const before = asked ?? {
       epoch: transcriptWindow.epoch,
-      range: transcriptWindow.visibleOrdinals,
+      found: transcriptWindow.visibleOrdinals,
     };
-    asked = rows;
+    asked = { ...before, rows };
     detailed.reportVisibleTranscriptRange(rows);
   };
 
-  views.open("detailed");
-  let store = views.storeOf("detailed");
   let stopStore = store.subscribe(load);
   const stopViews = views.subscribe(() => {
     const next = views.storeOf("detailed");
     if (next !== store) {
       stopStore();
+      putBackViewport();
       store = next;
       stopStore = store.subscribe(load);
     }
@@ -112,10 +126,6 @@ export function loadDetailedFromMessage(
     stopWaiting();
     stopViews();
     stopStore();
-    if (found === null) return;
-    const detailed = store.getState();
-    detailed.reportVisibleTranscriptRange(
-      detailed.transcriptWindow.epoch === found.epoch ? found.range : null,
-    );
+    putBackViewport();
   };
 }
