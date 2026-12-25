@@ -8,6 +8,7 @@ import {
 import {
   ArrowUpRight,
   ChevronRight,
+  Clock,
   MoreHorizontal,
   type LucideIcon,
 } from "lucide-react";
@@ -30,7 +31,10 @@ import type { ChannelRowMenu, ChannelService } from "./channel-row";
 /** The line under a service's name: the bot's name there, or how it stands. */
 export interface ServiceRowStatus {
   readonly text: string;
-  readonly tone: "plain" | "waiting" | "failed";
+  /** Said on the same line after the name in `text`, which is cut first. */
+  readonly detail?: string;
+  /** `asked` waits for somebody in the service, not for the service. */
+  readonly tone: "plain" | "waiting" | "asked" | "failed";
 }
 
 /**
@@ -45,6 +49,8 @@ export function ServiceRow(props: {
   /** Null while there is nothing to open. */
   readonly menu: ChannelRowMenu | null;
   readonly children: ReactNode;
+  /** Under the line: a form, or buttons that a phone has no room for beside it. */
+  readonly below?: ReactNode;
 }): ReactNode {
   const { menu, provider, status } = props;
   const statusId = useId();
@@ -101,10 +107,27 @@ export function ServiceRow(props: {
             variant={undefined}
           />
         ) : null}
-        <span className="min-w-0 wrap-anywhere">{status.text}</span>
+        {status.tone === "asked" ? (
+          <Clock aria-hidden className="size-3.5 shrink-0" />
+        ) : null}
+        {status.detail === undefined ? (
+          <span className="min-w-0 wrap-anywhere">{status.text}</span>
+        ) : (
+          <span className="flex min-w-0">
+            <span className="min-w-10 shrink-3 truncate text-foreground">
+              {status.text}
+            </span>
+            <span className="min-w-0 truncate whitespace-pre">
+              {status.detail}
+            </span>
+          </span>
+        )}
       </span>
       <div className="relative col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3">
         {props.children}
+      </div>
+      <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
+        {props.below}
       </div>
     </div>
   );
@@ -134,7 +157,7 @@ export function ServiceRowButton({
 }
 
 export interface ServiceRowAction {
-  readonly icon: LucideIcon;
+  readonly icon: LucideIcon | null;
   readonly label: string;
   /** Opens another app or the browser. */
   readonly external: boolean;
@@ -181,7 +204,7 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
               disabled={action.disabled}
               onSelect={action.onSelect}
             >
-              <Icon aria-hidden />
+              {Icon === null ? null : <Icon aria-hidden />}
               {action.label}
               {action.external ? <ArrowUpRight aria-hidden /> : null}
             </DropdownMenuItem>
@@ -243,7 +266,7 @@ function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
                   action.onSelect();
                 }}
               >
-                <Icon aria-hidden />
+                {Icon === null ? null : <Icon aria-hidden />}
                 {action.label}
               </Button>
             ))}

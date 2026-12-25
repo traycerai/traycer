@@ -134,6 +134,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  chatServices: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "chat-services",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   /** Every service's audience, which an older server answers as one. */
   audiences: (
     scope: BotConnectorReadScope,
@@ -256,6 +265,11 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.slackApp",
       hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
+    ] as const,
+  writeChatService: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.writeChatService",
+      hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
     ] as const,
   saveAudience: (
     scope: BotConnectorReadScope,

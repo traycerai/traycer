@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { bindingDirty } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
+  hasNewDraftEdit,
   serviceDraftKey,
   type BotTriggersController,
   type PickedTriggerService,
@@ -43,6 +44,8 @@ export function BotTriggersSection(props: {
       (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
     ),
   );
+  const onlyAdding =
+    !changed && Object.values(controller.newDrafts).some(hasNewDraftEdit);
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -116,7 +119,7 @@ export function BotTriggersSection(props: {
         : null}
       {controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
-          Couldn't save Triggers. Save again to retry.
+          Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
         </p>
       ) : null}
       {changed ? (

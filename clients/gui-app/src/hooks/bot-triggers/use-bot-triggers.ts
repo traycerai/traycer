@@ -121,6 +121,8 @@ export type BotTriggersController = {
   readonly saving: boolean;
   readonly webhookPending: boolean;
   readonly setWebhookAwaitingDisplay: (waiting: boolean) => void;
+  /** An edit has not been sent, whether or not it can be yet. */
+  readonly held: boolean;
   readonly canSave: boolean;
   /**
    * Webhook issuance has not finished, or an edit is incomplete or waiting on
@@ -361,6 +363,7 @@ export function useBotTriggers(input: {
     saving,
     webhookPending,
     setWebhookAwaitingDisplay,
+    held: holdsEdit(draft, read.owned),
     canSave,
     saveBlocked,
     discardUnavailableEdits,
@@ -834,18 +837,24 @@ function sectionSaveState(input: {
   ) {
     return { canSave: !input.saving, saveBlocked: false };
   }
-  // A failed options read can hide a checked event before a scope was chosen.
-  const saveBlocked =
+  return { canSave: false, saveBlocked: holdsEdit(held, ready ? owned : []) };
+}
+
+/** A row that is not listed may still take its edit, so the edit counts. */
+function holdsEdit(
+  held: Held,
+  listed: readonly ConnectorBindingDetails[],
+): boolean {
+  return (
     Object.values(held.newDrafts).some(hasNewDraftEdit) ||
     Object.entries(held.touches).some(([id, touch]) => {
-      if (!ready) return true;
-      const binding = owned.find((row) => row.id === id);
+      const binding = listed.find((row) => row.id === id);
       return (
         binding === undefined ||
         bindingDirty(applyBindingTouch(binding, touch), binding)
       );
-    });
-  return { canSave: false, saveBlocked };
+    })
+  );
 }
 
 function unavailableRecovery(input: {
@@ -1225,10 +1234,7 @@ async function settleWritten(
   mine: () => boolean,
 ): Promise<void> {
   const landed = outcome === "saved" || outcome === "partial";
-  if (mine()) {
-    if (landed) input.setSaveFailed(false);
-    else if (outcome !== "idle") input.setSaveFailed(true);
-  }
+  if (mine() && outcome !== "idle") input.setSaveFailed(outcome !== "saved");
   if ((landed && mine()) || target.cacheBehind.current) {
     await refreshBindings(target);
   }

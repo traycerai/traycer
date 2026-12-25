@@ -99,6 +99,8 @@ export interface MentionNames {
   readonly accept: () => Promise<boolean>;
   readonly save: () => Promise<boolean>;
   readonly discardUnavailable: () => void;
+  /** Drops the accepted names; the one being edited stays. */
+  readonly revert: () => void;
   readonly discardProvider: (provider: MentionProvider) => void;
 }
 
@@ -416,6 +418,7 @@ export function useMentionNames(input: {
     save,
     discardUnavailable: () =>
       retain((edit) => targetService(edit, services) !== undefined),
+    revert: () => update((current) => ({ ...current, accepted: new Map() })),
     discardProvider: (provider) => retain((edit) => edit.provider !== provider),
   };
 }
