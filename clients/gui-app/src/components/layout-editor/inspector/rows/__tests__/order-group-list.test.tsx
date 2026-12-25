@@ -87,6 +87,7 @@ function formContext(
       soundtrackRecordingOffered: false,
       soundtrackSetPiecesOffered: false,
       soundtrackOn: false,
+      tracyOn: false,
       ...shell,
     },
     facts: { voiceInputEnabled: true },

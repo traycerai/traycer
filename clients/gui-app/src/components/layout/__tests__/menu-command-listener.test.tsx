@@ -426,11 +426,12 @@ function renderMenuWithAnchoredDraft(menu: FakeDesktopMenu): void {
             artifactId={COMMENT_ARTIFACT_ID}
             tileId={COMMENT_TILE_ID}
             hostClient={null}
+            isOnPage={(target) => target.closest("[data-page]") !== null}
             onCreated={() => undefined}
             onClosed={() => undefined}
             sendToChat={null}
           />
-          <button type="button">Outside comment</button>
+          <p data-page>The page commented on</p>
         </>
       </RunnerHostProvider>
     </QueryClientProvider>,
@@ -633,7 +634,8 @@ describe("<MenuCommandListener />", () => {
         draftStored: true,
       });
 
-      await user.click(screen.getByRole("button", { name: "Outside comment" }));
+      // The box asks about a press on the page again once the question is gone.
+      await user.click(screen.getByText("The page commented on"));
 
       expect(confirm).toHaveBeenCalledOnce();
       expect(composerEditorAt(0).getText()).toBe("Keep this comment draft");

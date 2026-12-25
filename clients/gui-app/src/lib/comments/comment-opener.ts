@@ -9,14 +9,3 @@
 export const COMMENT_OPENER_ATTRIBUTE = "data-comment-opener";
 
 export const COMMENT_OPENER = { [COMMENT_OPENER_ATTRIBUTE]: "" } as const;
-
-/**
- * Marks a control that takes nothing from an open comment draft, wherever it
- * is drawn: a running call's End and Mute. The draft's box leaves a press on
- * one alone, so it acts at once and the draft stays.
- */
-export const KEEPS_COMMENT_DRAFT_ATTRIBUTE = "data-keeps-comment-draft";
-
-export const KEEPS_COMMENT_DRAFT = {
-  [KEEPS_COMMENT_DRAFT_ATTRIBUTE]: "",
-} as const;

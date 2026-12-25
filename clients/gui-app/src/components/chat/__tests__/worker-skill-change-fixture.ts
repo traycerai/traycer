@@ -34,5 +34,6 @@ export function laidInto(
   return withWorkerSkillChanges(
     rows,
     workerSkillChangesByTurn(changes, rows, window),
+    window,
   );
 }

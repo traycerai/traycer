@@ -76,6 +76,8 @@ export function GeneralSettingsPanel() {
   const setAskBeforeEndingTurn = useSettingsStore(
     (s) => s.setAskBeforeEndingTurn,
   );
+  const tracyEnabled = useSettingsStore((s) => s.tracyEnabled);
+  const setTracyEnabled = useSettingsStore((s) => s.setTracyEnabled);
   const defaultDetailedView = useDefaultDetailedView();
   const compact = useSettingsDensity() === "compact";
   const featureSettings = useRunnerFeatureSettingsQuery();
@@ -210,6 +212,28 @@ export function GeneralSettingsPanel() {
             />
           ) : null}
           <ChatAutoArchiveSettingsRow />
+        </SettingsGroup>
+
+        <SettingsGroup
+          group={GENERAL.definitions.beta}
+          showTitle
+          tone="default"
+          dataTestId={undefined}
+          fill={false}
+        >
+          <SettingsRow
+            row={GENERAL.definitions.tracy}
+            control={
+              <Switch
+                checked={tracyEnabled}
+                onCheckedChange={(value) => {
+                  trackGeneralSetting("tracyEnabled");
+                  setTracyEnabled(value);
+                }}
+                aria-label="Tracy"
+              />
+            }
+          />
         </SettingsGroup>
 
         <DangerZoneSection />

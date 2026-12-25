@@ -1113,18 +1113,15 @@ describe("a first comment whose stamp moves the artifact past the page on show",
   });
 });
 
-describe("a running call's controls over an expanded artifact's typed draft", () => {
-  const end = vi.fn();
-  const setMuted = vi.fn();
-
+describe("a running call over an expanded artifact's typed draft", () => {
   afterEach(() => {
-    end.mockReset();
-    setMuted.mockReset();
     route.mockReset();
     useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   });
 
-  function expandWithDraftDuringCall(): HTMLElement {
+  it("lowers the artifact on Return, asking nothing and keeping the words", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
     startDraft();
     const dialog = expand();
     openDraft();
@@ -1136,56 +1133,14 @@ describe("a running call's controls over an expanded artifact's typed draft", ()
           { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
           "CI bot",
         );
-      useVoiceSessionStore.setState({
-        phase: "live",
-        driver: { start: vi.fn(), end, setMuted },
-      });
     });
-    return dialog;
-  }
-
-  function expectDraftKept(): void {
-    expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
-      "draft-1",
-    );
-    expect(composerEditorAt(0).getText()).toBe("unsent words");
-  }
-
-  it("ends the call on a press of End without asking about the draft", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    const user = userEvent.setup();
-    const dialog = expandWithDraftDuringCall();
-
-    await user.click(within(dialog).getByTestId("header-call-end"));
-
-    expect(end).toHaveBeenCalledExactlyOnceWith("ended");
-    expect(confirm).not.toHaveBeenCalled();
-    expectDraftKept();
-  });
-
-  it("mutes on a press of Mute without asking about the draft", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    const user = userEvent.setup();
-    const dialog = expandWithDraftDuringCall();
-
-    await user.click(within(dialog).getByTestId("header-call-mute"));
-
-    expect(setMuted).toHaveBeenCalledExactlyOnceWith(true);
-    expect(confirm).not.toHaveBeenCalled();
-    expectDraftKept();
-  });
-
-  it("asks before Return leaves the draft, and stays when the reader says no", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    const user = userEvent.setup();
-    const dialog = expandWithDraftDuringCall();
 
     await user.click(within(dialog).getByTestId("header-call-return"));
 
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(route).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "Site" })).toBe(dialog);
-    expectDraftKept();
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Site" })).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(composerEditorAt(0).getText()).toBe("unsent words");
   });
 });
 

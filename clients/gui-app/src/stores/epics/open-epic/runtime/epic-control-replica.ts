@@ -1,4 +1,7 @@
-import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
+import type {
+  EpicArtifactSync,
+  EpicConversionLoss,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudFreshness,
@@ -302,6 +305,7 @@ export function createEpicControlReplica(
   let liveUpdatesDelayed = false;
   let outboundSyncBlocked = false;
   let refusedChanges = NO_REFUSED_CHANGES;
+  let conversionLoss: EpicConversionLoss | null = null;
   let durabilityLegsNegotiated = false;
   let durabilityStatusNegotiated = false;
   /**
@@ -413,6 +417,7 @@ export function createEpicControlReplica(
     | "liveUpdatesDelayed"
     | "outboundSyncBlocked"
     | "refusedChanges"
+    | "conversionLoss"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -435,6 +440,7 @@ export function createEpicControlReplica(
       liveUpdatesDelayed,
       outboundSyncBlocked,
       refusedChanges,
+      conversionLoss,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,
@@ -719,6 +725,7 @@ export function createEpicControlReplica(
     liveUpdatesDelayed = durable.liveUpdatesDelayed === true;
     outboundSyncBlocked = durable.outboundSyncBlocked === true;
     refusedChanges = durable.refusedChanges ?? NO_REFUSED_CHANGES;
+    conversionLoss = durable.conversionLoss ?? null;
     // Recorded from the SAME frame the legs came on, so the reading "this
     // peer omitted a leg it speaks" is made against the peer that actually
     // omitted it rather than against whatever the handshake looks like by the
@@ -902,6 +909,7 @@ export function createEpicControlReplica(
       liveUpdatesDelayed = false;
       outboundSyncBlocked = false;
       refusedChanges = NO_REFUSED_CHANGES;
+      conversionLoss = null;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       retainedDurabilityStatus = null;
@@ -974,6 +982,7 @@ export function createEpicControlReplica(
       liveUpdatesDelayed = false;
       outboundSyncBlocked = false;
       refusedChanges = NO_REFUSED_CHANGES;
+      conversionLoss = null;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       // Cleared HERE and not on an ordinary cycle reset: a re-subscribe is

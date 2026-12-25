@@ -183,8 +183,8 @@ function acknowledgementStart(
   return parts[start]?.began ?? null;
 }
 
-/** A text's letters and digits, lowercased: how a sentence is held to a line. */
-function spokenLetters(text: string): string {
+/** A text's letters and digits, lowercased: how what the voice says is held to a text. */
+export function spokenLetters(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 

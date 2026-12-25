@@ -91,6 +91,7 @@ const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
   pendingInterview: false,
   unreadDone: true,
   unreadCount: 1,
+  unreadWorthReading: true,
 };
 
 // A row's status sources. Live activity is the real agent-activity store,
@@ -215,6 +216,7 @@ vi.mock(
                     pendingFork: false,
                     unreadDone: false,
                     unreadCount: 1,
+                    unreadWorthReading: false,
                   },
                 ]),
             ),
@@ -257,6 +259,7 @@ vi.mock("@/hooks/home/use-history-query", () => ({
       isFetching: false,
       error: null,
       refetch,
+      refetchOnScreen: () => Promise.resolve(),
       refetchTasks: () => Promise.resolve(),
       fetchNextPage,
       hasNextPage: testState.hasNextPage,
@@ -1831,6 +1834,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: true,
           unreadCount: 1,
+          unreadWorthReading: true,
         },
         "task-5": {
           unreadFailure: true,
@@ -1839,6 +1843,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
         "task-6": {
           unreadFailure: true,
@@ -1847,6 +1852,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       useCloudNotificationsStore.getState().applySnapshot({
@@ -1947,6 +1953,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 0,
+          unreadWorthReading: false,
         },
       };
       warmEpic("task-hidden", [
@@ -2004,6 +2011,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 0,
+          unreadWorthReading: false,
         },
       };
 
@@ -2122,6 +2130,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2189,6 +2198,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2211,6 +2221,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2257,6 +2268,7 @@ describe("MobileNavDrawer", () => {
         pendingInterview: false,
         unreadDone: false,
         unreadCount: 1,
+        unreadWorthReading: false,
       };
       testState.indicators = { a: pending };
       testState.chatIndicators = {
@@ -2332,6 +2344,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2389,6 +2402,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2427,6 +2441,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2484,6 +2499,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [

@@ -66,6 +66,7 @@ const testState = vi.hoisted(() => {
     tasks,
     response,
     isFetching: false,
+    isRefreshing: false,
     isPlaceholderData: false,
     hasNextPage: false,
     worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
@@ -181,6 +182,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
             ? testState.response
             : { tasks, hasMore: false, facets: testState.response.facets },
         isPending: testState.queryIsPending,
+        isLoading: testState.queryIsPending && testState.isFetching,
         isFetching: testState.isFetching,
         isPlaceholderData: testState.isPlaceholderData,
         error: null,
@@ -188,6 +190,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       },
       refetch: testState.refetch,
       refetchKeepingPages: testState.refetchKeepingPages,
+      refetchOnScreen: () => Promise.resolve(),
+      isRefreshing: testState.isRefreshing,
       fetchNextPage: testState.fetchNextPage,
       fetchAllPages: testState.fetchAllPages,
       hasNextPage: testState.hasNextPage,
@@ -306,6 +310,7 @@ describe("useHistoryQuery", () => {
     ];
     testState.response = { tasks: testState.tasks, hasMore: false };
     testState.isFetching = false;
+    testState.isRefreshing = false;
     testState.isPlaceholderData = false;
     testState.hasNextPage = false;
     testState.worktreesByEpicId = new Map();
@@ -1155,6 +1160,15 @@ describe("useHistoryQuery", () => {
     });
   });
 
+  it("reports fetching while the person's own refresh is in flight", () => {
+    testState.isFetching = true;
+    testState.isRefreshing = true;
+
+    render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
+
+    expect(screen.getByTestId("fetching").textContent).toBe("true");
+  });
+
   describe("count pending", () => {
     const countPending = (): string =>
       screen.getByTestId("count-pending").textContent;
@@ -1198,7 +1212,7 @@ describe("useHistoryQuery", () => {
 
       render(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
 
-      expect(screen.getByTestId("fetching").textContent).toBe("true");
+      expect(screen.getByTestId("fetching").textContent).toBe("false");
       expect(countPending()).toBe("false");
     });
 
@@ -1285,7 +1299,7 @@ describe("useHistoryQuery", () => {
 
       render(<HistoryQueryHarness search={search} />);
 
-      expect(screen.getByTestId("fetching").textContent).toBe("true");
+      expect(screen.getByTestId("fetching").textContent).toBe("false");
       expect(searching()).toBe("false");
     });
 

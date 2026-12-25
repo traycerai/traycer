@@ -94,6 +94,7 @@ Two rules for a stacked page:
 - **A group holds at least two rows.** A heading and a border around one row
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
+  Beta is another, because its heading is what marks the row as unfinished.
   So are the Skills page's Settings tab's groups, whose rows come and go with
   the repositories, and whose "Traycer's skills" says its count in its heading.
 - **Detail appears when a setting is being changed.** A long choice is a
@@ -1442,8 +1443,12 @@ Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing tha
 happened in the period, a change to a skill, a change an admin accepted or
 declined, or a pull request raised, merged or closed, newest first by time only
 (`whatHappened`). Saves one bot or person made of one skill in a row on one day
-are one row. A dot marks what is new to the person and moves nothing. A decision
-names the admin, and muted behind its words whose change it was.
+are one row. While something is new to the person, the headings "New since you
+last looked" and "Earlier" part the rows by time; the person's own changes stand
+with the new ones but call for no heading. A row is one button: it opens what
+changed, or its pull request on GitHub. One with nothing to compare opens
+nothing. A decision names the admin, and muted behind its words whose change it
+was.
 Every row of a pull request names who proposed it, since nobody knows who merged
 or closed it. Needs approval (`skill-store/needs-approval.tsx`) holds no heading
 or count of its own: its tab says both.
@@ -2329,6 +2334,13 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       its in-flight save. The client never schedules archiving: the
       host's sweep does, and a task nothing holds open is swept when a host
       next opens it, which is why the copy makes no wall-clock promise.
+  - **Beta** (anchor `general-beta`): one row, **Tracy** (anchor
+    `general-tracy`, `tracyEnabled` in `useSettingsStore`, per device, off by
+    default). Off, her row is drawn only while a tab of hers is open
+    (`useTracyDrawn`), and the layout form, its search, Find and its previews
+    leave the `tracyTab` region out (`isTracyTabRowAvailable`) while keeping the
+    choice made for it. Turning it off closes her open tab in every window
+    (`TracyTabCloser`).
   - **Danger Zone** (`DangerZoneSection`, `SettingsGroup` with `tone:
 "danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
     only** (reset tabs/layout/drafts/settings/view prefs + reload) - the one
@@ -2569,8 +2581,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
 - `Customization` (`panels/appearance-settings-panel.tsx`, `/settings/appearance`)
   has three tabs and a master-detail section list (`settings-master-detail.tsx`).
   Look holds Theme, Text and size, Motion and pointer, and Icon colors;
-  Layout holds Layout presets, Task tabs, Sidebar, Conversation, Composer, and
-  Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
+  Layout holds Layout presets, Task tabs, Sidebar, Conversation, Agent, Composer,
+  and Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
   and Worker office. Each list item and tab has a second line. The card's width
   controls when the list becomes a select and the tab details hide; below `md`
   the pane scrolls as one page. Visited tabs stay mounted; an unvisited tab's
@@ -2910,6 +2922,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
+    Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
+    Important only leaves out a message its bot marked skippable; a message whose computer cannot say counts as important. `notificationIndicatorStateOf` alone applies it, so a reader takes `unreadDone` as it is. Questions, approvals, failures, the bell, popups and sounds are the same in both.
     Composer opens with **`Toolbar style`** (`model.toolbarStyle`, Flat or Bordered, drawn as the real buttons): it styles every toolbar button, so it is an area row rather than a detail of the Model region it is stored on (C3).
     Usage and resources opens with **`Status bar on small screens`** where the phone layout is drawn (see Responsive Behavior).
     The docked inspector draws the same rows; both write one recorded gesture and revert against the shipped arrangement.
@@ -3211,11 +3225,12 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       A HIDDEN panel drops out of its stack for display only - the rest stand
       as a smaller stack, or alone, on the rail and in the body, and showing the
       panel again puts it back.
-      A member joining a stack opens with its section showing: the collapse
-      flag outlives the stack, and a panel standing alone draws no chevron that
-      could clear it (L-170).
-      The last expanded member can never be collapsed, because a collapse hands
-      its space to the members still open.
+      A member joining a stack opens with its section showing, whatever its
+      collapse flag said before the join (L-170).
+      Every section can be collapsed, the last open one and a panel standing
+      alone too. A collapse hands its space to the members still open; with
+      none open the column is headers over empty space, and each header's
+      chevron opens its section again.
       `railDisplayEntries` (`lib/layout/rail.ts`) is what every rail SURFACE
       walks - the icon column, the sample scene's copy and the preset card's
       miniature - so the capsule rule and the hidden-member rule are written

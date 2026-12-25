@@ -17,7 +17,6 @@ import {
 import { VoiceOutcomeLine } from "@/components/layout/voice/voice-ended-line";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { KEEPS_COMMENT_DRAFT } from "@/lib/comments/comment-opener";
 import { cn } from "@/lib/utils";
 import { captionSpeaker } from "@/lib/voice/call";
 import { callStateWord } from "@/lib/voice/call-state-word";
@@ -142,7 +141,6 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
       size="sm"
       data-testid="composer-call-end"
       {...SWIPE_NAV_EXCLUDE_PROPS}
-      {...KEEPS_COMMENT_DRAFT}
       disabled={driver === null}
       onClick={() => driver?.end("ended")}
     >
@@ -177,7 +175,6 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
           aria-label="Mute"
           aria-pressed={state.muted}
           data-testid="composer-call-mute"
-          {...KEEPS_COMMENT_DRAFT}
           disabled={driver === null || state.phase !== "live"}
           onClick={() => driver?.setMuted(!state.muted)}
         >

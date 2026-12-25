@@ -1,4 +1,6 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
+import type { ReactNode } from "react";
+import { PrewarmedChatSession } from "./prewarmed-chat-session";
 import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
 import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -230,6 +232,7 @@ function createChatHarness(): {
             accessPublicationProtocolSupported: () =>
               hostState.accessPublicationSupported,
             draftBlobBridgeSupported: () => true,
+            spokenSendProtocolSupported: () => hostState.spokenSendSupported,
             requestTranscriptRange: (request) => {
               rangeRequests.push(request);
             },
@@ -290,6 +293,8 @@ export const hostState: {
   queuePaused: boolean;
   /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
   accessPublicationSupported: boolean;
+  /** Whether the chat's connection takes messages marked spoken. */
+  spokenSendSupported: boolean;
   /** How long the chat's host takes to send its first snapshot. */
   firstSnapshotAfterMs: number;
 } = {
@@ -302,6 +307,7 @@ export const hostState: {
   begunQueuedMessageIds: [],
   queuePaused: false,
   accessPublicationSupported: true,
+  spokenSendSupported: false,
   firstSnapshotAfterMs: 0,
 };
 
@@ -574,6 +580,7 @@ export function resetQueueEditTileTest(): void {
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
   hostState.accessPublicationSupported = true;
+  hostState.spokenSendSupported = false;
   hostState.firstSnapshotAfterMs = 0;
   classicChat.forced = false;
   useWorktreeIntentStagingStore.getState().resetForTests();
@@ -612,7 +619,24 @@ export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
 ): RenderedChatTile {
-  return renderChatTileIn(ownerUserId, session, null);
+  return renderChatTileIn(ownerUserId, session, null, null);
+}
+
+/**
+ * The tile of a chat the canvas remembers from before: the session opens with
+ * the task, ahead of the tile, which waits for the chat's row.
+ */
+export function renderChatTileOverPrewarm(): RenderedChatTile {
+  return renderChatTileIn(
+    undefined,
+    null,
+    null,
+    <PrewarmedChatSession
+      epicId={EPIC_ID}
+      chatId={CHAT_ARTIFACT.id}
+      hostId={CHAT_ARTIFACT.hostId}
+    />,
+  );
 }
 
 /** The tile drawn as a new task's opening chat. */
@@ -620,13 +644,14 @@ export function renderChatTileOpening(
   opening: OpeningBot,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
 ): RenderedChatTile {
-  return renderChatTileIn(undefined, session, opening);
+  return renderChatTileIn(undefined, session, opening, null);
 }
 
 function renderChatTileIn(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
+  prewarm: ReactNode,
 ): RenderedChatTile {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -665,6 +690,7 @@ function renderChatTileIn(
           <TooltipProvider>
             {session === null ? (
               <TestEpicSessionWrapper epicId={EPIC_ID}>
+                {prewarm}
                 {tile()}
                 <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
               </TestEpicSessionWrapper>

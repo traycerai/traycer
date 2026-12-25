@@ -6,7 +6,6 @@ import {
   connectorAddress,
 } from "@traycer/protocol/environment/connector-list";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
@@ -17,7 +16,9 @@ import {
   canToggleConnector,
   connectorBots,
   disconnectRemovesServer,
+  listingWithEnabled,
   serverActionOffered,
+  serverWithEnabled,
   type ConnectorListing,
   type RenderedConnectorRows,
 } from "./connector-list-model";
@@ -38,6 +39,7 @@ import type {
 } from "./environment-host-controls-model";
 import { GitlabProjects } from "./gitlab-projects";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { focusConnectorMenu } from "./use-connector-focus";
 import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
@@ -121,6 +123,7 @@ function SettledService(props: SettledRowProps): ReactNode {
     <SettledRow
       {...props}
       toolsServer={null}
+      rowBusy={false}
       turnOn={null}
       pending={page.disconnectingKey === listing.key}
       items={
@@ -215,24 +218,30 @@ function SettledServer(
     fence: renderedFence(listing.service, page.rows),
     onIssue: page.onIssue,
   };
-  const { switching, setServerEnabled } = useServerSwitch(writes);
+  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
+  const rowBusy = switching || removing;
+  const effectiveServer = serverWithEnabled(server, shown);
+  const effectiveListing = listingWithEnabled(listing, effectiveServer);
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
     readonly disconnects: boolean;
     readonly opener: HTMLElement;
   } | null>(null);
-  const can = serverAbilities(listing, serverActionOffered(listing), page);
+  const can = serverAbilities(
+    effectiveListing,
+    serverActionOffered(effectiveListing),
+    page,
+  );
   // Reads that agree again must not bring back a question they took away.
   if (removal !== null && !can.editable) setRemoval(null);
-  const togglable = canToggleConnector(server, page.held);
-  const enabled = server.item !== null;
+  const togglable = canToggleConnector(effectiveServer, page.held);
   const { ending } = can;
   const items = serverMenu(
-    { ...can, togglable, enabled, managed: listing.managed },
+    { ...can, togglable, enabled: shown, managed: effectiveListing.managed },
     {
       edit: (menu) => page.onEdit(server, menu),
-      toggle: () => setServerEnabled(!enabled),
+      toggle: () => setServerEnabled(!shown),
       disconnect: (menu) => {
         if (can.removes) setRemoval({ disconnects: true, opener: menu });
         else if (ending !== undefined) page.onDisconnect(ending, menu);
@@ -245,22 +254,18 @@ function SettledServer(
     <>
       <SettledRow
         {...props}
+        listing={effectiveListing}
         toolsServer={server}
+        rowBusy={rowBusy}
         turnOn={
           can.turnsOn
             ? {
-                pending: switching,
-                disabled: page.held || !togglable || removing,
+                disabled: page.held || !togglable || rowBusy,
                 press: () => setServerEnabled(true),
               }
             : null
         }
-        pending={
-          // "Turn on" shows its own progress.
-          (switching && !can.turnsOn) ||
-          removing ||
-          page.disconnectingKey === listing.key
-        }
+        pending={switching || removing || page.disconnectingKey === listing.key}
         items={items}
       />
       {removal !== null ? (
@@ -296,19 +301,19 @@ function renderedFence(
 }
 
 interface TurnOn {
-  readonly pending: boolean;
   readonly disabled: boolean;
   readonly press: () => void;
 }
 
 /** Someone who may only read the tools there has nothing a write could hold. */
-function menuHeld(page: ConnectorListPage, turnOn: TurnOn | null): boolean {
-  return page.canEdit && (page.held || turnOn?.pending === true);
+function menuHeld(page: ConnectorListPage): boolean {
+  return page.canEdit && page.held;
 }
 
 function SettledRow(
   props: SettledRowProps & {
     readonly toolsServer: ConfigurationConnectorServer | null;
+    readonly rowBusy: boolean;
     readonly turnOn: TurnOn | null;
     readonly items: readonly ConnectorMenuItem[];
     readonly pending: boolean;
@@ -321,7 +326,9 @@ function SettledRow(
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
-  const editable = page.canEdit && listing.standing !== "unsure";
+  const canEditTools =
+    page.canEdit && listing.standing !== "unsure" && !props.rowBusy;
+  const held = page.held || props.rowBusy;
   return (
     <>
       <ConnectorRowHead
@@ -353,7 +360,7 @@ function SettledRow(
             {addToTeam === undefined ? null : (
               <AddToTeamButton
                 url={addToTeam}
-                disabled={page.held}
+                disabled={held}
                 size="default"
                 variant={
                   listing.standing === "connected" ? "outline" : "default"
@@ -366,6 +373,7 @@ function SettledRow(
             <ConnectButton
               listing={listing}
               page={page}
+              held={held}
               // Adding a team doesn't repair a lapsed Microsoft sign-in, which
               // reads the same as no team yet.
               variant={addToTeam === undefined ? "default" : "outline"}
@@ -378,7 +386,7 @@ function SettledRow(
                   : props.items
               }
               pending={props.pending}
-              held={menuHeld(page, props.turnOn)}
+              held={menuHeld(page)}
             />
           </>
         }
@@ -388,7 +396,7 @@ function SettledRow(
           service={service}
           environmentId={page.environmentId}
           canEdit={page.canEdit}
-          held={page.held}
+          held={held}
         />
         {open === "bots" && Array.isArray(bots) ? (
           <ConnectorBotList bots={bots} catalogueId={catalogueId} />
@@ -400,7 +408,7 @@ function SettledRow(
             name={name}
             server={toolsServer}
             providers={page.providers}
-            canEdit={editable}
+            canEdit={canEditTools}
             onIssue={page.onIssue}
             onClose={() => setOpen(null)}
           />
@@ -472,18 +480,23 @@ function TurnOnButton(props: {
       type="button"
       variant="outline"
       aria-label={`${COPY.turnOn} ${name}`}
-      disabled={turnOn.disabled || turnOn.pending}
-      onClick={turnOn.press}
+      disabled={turnOn.disabled}
+      onClick={(event) => {
+        focusConnectorMenu(event.currentTarget);
+        turnOn.press();
+      }}
     >
       {COPY.turnOn}
-      {turnOn.pending ? <MutedAgentSpinner /> : null}
     </Button>
   );
 }
 
 /** Finishes a connection, or signs in to somebody's own connector. */
 function ConnectButton(
-  props: SettledRowProps & { readonly variant: "default" | "outline" },
+  props: SettledRowProps & {
+    readonly variant: "default" | "outline";
+    readonly held: boolean;
+  },
 ): ReactNode {
   const { listing, page } = props;
   const { standing } = listing;
@@ -500,7 +513,7 @@ function ConnectButton(
     <Button
       type="button"
       variant={props.variant}
-      disabled={page.held || listing.blocked}
+      disabled={props.held || listing.blocked}
       onClick={(event) => page.onPress(listing, event.currentTarget)}
     >
       {standing === "unfinished" ? COPY.reconnect : COPY.connect}

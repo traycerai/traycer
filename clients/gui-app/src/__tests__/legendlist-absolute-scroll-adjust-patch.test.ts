@@ -1092,6 +1092,23 @@ function sliceObject(source: string, name: string): string {
   return source.slice(start, end + 3);
 }
 
+/** The installed `sortDOMElements`: puts the row elements into data order. */
+function loadSortDOMElements(
+  source: string,
+): (container: Element, indexByElement: Map<Element, number>) => void {
+  const body = ["sortDOMElements", "findLIS"]
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
+  const sort: unknown = runInNewContext(
+    `(function () { ${body}\n return sortDOMElements; })()`,
+    {},
+  );
+  if (typeof sort !== "function") throw new Error("no sortDOMElements");
+  return (container, indexByElement) => {
+    Reflect.apply(sort, undefined, [container, indexByElement]);
+  };
+}
+
 /**
  * The installed build's own `recheckReaderAnchor` handle method, projection
  * publication, hold, scheduler and reporter, run over a one-row list. What the
@@ -7333,6 +7350,50 @@ recheckReaderAnchor(ctx);`,
       expect(fixture.ctx.values.get("scrollAdjustPending")).toBe(0);
       expect(fixture.ctx.state.scroll).toBe(4500);
     });
+
+    // Chrome scrolls an element that holds the focus into view when it is
+    // moved with `moveBefore`, and any other move takes the focus from it.
+    it.each([
+      { data: "4 0 1 2 3", focus: "4" },
+      { data: "1 2 3 4 0", focus: "0" },
+      { data: "4 3 2 1 0", focus: "1" },
+      { data: "4 0 1 2 3", focus: null },
+    ])(
+      `${file} sorts the rows into $data and leaves the row with the focus ($focus) in place`,
+      ({ data, focus }) => {
+        const sort = loadSortDOMElements(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const container = document.createElement("div");
+        container.innerHTML = [..."01234"]
+          .map((row) => `<div><button>${row}</button></div>`)
+          .join("");
+        document.body.replaceChildren(container);
+        const order = data.split(" ");
+        const button = Array.from(container.querySelectorAll("button")).find(
+          (node) => node.textContent === focus,
+        );
+        button?.focus();
+        const lost = vi.fn();
+        container.addEventListener("focusout", lost);
+
+        sort(
+          container,
+          new Map(
+            Array.from(container.children, (row) => [
+              row,
+              order.indexOf(row.textContent),
+            ]),
+          ),
+        );
+
+        expect(
+          Array.from(container.children, (row) => row.textContent),
+        ).toEqual(order);
+        expect(document.activeElement).toBe(button ?? document.body);
+        expect(lost).not.toHaveBeenCalled();
+      },
+    );
 
     // The scroller shim is where the touch scroll is known, and its behaviour
     // (touch input, scroll reports, the quiet timer, the commit at rest and

@@ -118,6 +118,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   poolCopyRefusal: true,
   poolStreamHandshake: true,
   snapshotLoaded: "boolean included in the fixed store charge",
+  transcriptReadsSettled: "boolean included in the fixed store charge",
   poolSnapshotSubscriptionId: "short key included in the fixed store charge",
   poolChatIdentityMismatch: "boolean included in the fixed store charge",
   preSnapshotRetries: true,

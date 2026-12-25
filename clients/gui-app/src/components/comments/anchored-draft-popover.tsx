@@ -1,8 +1,5 @@
 import { FrameCommentPortalContext } from "./frame-comment-surface-context";
-import {
-  COMMENT_OPENER_ATTRIBUTE,
-  KEEPS_COMMENT_DRAFT_ATTRIBUTE,
-} from "@/lib/comments/comment-opener";
+import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
 import type { ElementStamper } from "@/lib/comments/element-stamp";
 import { savePendingComment } from "@/lib/comments/pending-comment-sender";
 import {
@@ -50,10 +47,14 @@ import {
   usePaneFocused,
   usePanePortalContainer,
 } from "@/components/epic-tabs/pane-visibility-context";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
+import { takesEscape } from "@/stores/active-tile-owner";
 import {
+  confirmDraftDiscard,
   registerOpenDraftBox,
   ownsAnchoredDraft,
   useAnchoredDraftStore,
@@ -163,11 +164,24 @@ function isFrameCommentPending(
   return createPending || editPending || draft?.submitting === true;
 }
 
+/** Whether the box stays mounted, with what it holds, but out of sight. */
+function useBoxConcealed(): boolean {
+  // Send to screenshots the app window around the element, and the box sits
+  // right beside it. The send in flight lives in the box's footer.
+  const capturing = useCanvasSelectionStore((state) => state.capturing);
+  // A document's box hangs in the task's pane rather than in its own tab, so
+  // another tab brought to the front would leave it over that one.
+  const tabSelected = useTabBodySelected();
+  return capturing || !tabSelected;
+}
+
 export function AnchoredDraftPopover(
   props: AnchoredDraftOwner & {
     readonly epicId: string;
     readonly artifactId: string;
     readonly hostClient: HostClient<HostRpcRegistry> | null;
+    /** Whether that is part of the page commented on, in this view of it. */
+    readonly isOnPage: (target: Element) => boolean;
     readonly onCreated: (threadId: string) => void;
     /** `yielded` when the box closed for an opener, not by the reader's hand. */
     readonly onClosed: (yielded: boolean) => void;
@@ -221,10 +235,7 @@ export function AnchoredDraftPopover(
   const savingComment = pending && !sendingToChat;
   const close = (yielded: boolean): boolean => {
     if (draft === null || pending) return false;
-    if (
-      composer.current?.isDirty() &&
-      !window.confirm("Discard this comment draft? Unsaved text will be lost.")
-    ) {
+    if (composer.current?.isDirty() && !confirmDraftDiscard()) {
       // Kept to be written on: the press that asked, in any pane, took the
       // keyboard with it.
       composer.current.focus();
@@ -237,6 +248,15 @@ export function AnchoredDraftPopover(
   const dismiss = (): boolean => close(false);
   const keyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
+    // The box stays open while the reader works elsewhere, and an Escape in
+    // another pane, or in a field, is not for it. Its own field answers its
+    // own Escape.
+    if (
+      draft === null ||
+      !takesEscape(draft.tileId) ||
+      isEditableEventTarget(event.target)
+    )
+      return;
     event.preventDefault();
     const anchor = props.anchorElement;
     if (dismiss() && anchor?.isConnected) anchor.focus({ preventScroll: true });
@@ -258,6 +278,21 @@ export function AnchoredDraftPopover(
       trigger !== null && (floatingRef.current?.contains(trigger) ?? false)
     );
   };
+  /**
+   * Whether a press outside the box lets go of what the comment is on: one on
+   * the page, but not on a button there, such as another comment's pin. The
+   * draft keeps its words through any other press, also through one that takes
+   * the box off screen, and what closes the box's tile asks for itself
+   * (`mayCloseTiles`).
+   */
+  const letsGoOfPage = (event: PointerEvent): boolean => {
+    const [target] = event.composedPath();
+    return (
+      target instanceof Element &&
+      target.closest("button") === null &&
+      props.isOnPage(target)
+    );
+  };
   /** The reader was asked at the last press outside, and keeps the draft. */
   const keptAtPress = useRef(false);
   // A press on a control that opens a comment (a frame or canvas taking
@@ -276,11 +311,11 @@ export function AnchoredDraftPopover(
           (target) =>
             target instanceof Element &&
             (target.getAttribute("data-slot") === "mention-suggestion" ||
-              target.hasAttribute(COMMENT_OPENER_ATTRIBUTE) ||
-              target.hasAttribute(KEEPS_COMMENT_DRAFT_ATTRIBUTE)),
+              target.hasAttribute(COMMENT_OPENER_ATTRIBUTE)),
         )
     )
       return;
+    if (!pending && composer.current?.isDirty() && !letsGoOfPage(event)) return;
     if (!dismiss()) {
       // While a comment is being saved nothing was asked, so the click acts.
       keptAtPress.current = !pending;
@@ -288,9 +323,8 @@ export function AnchoredDraftPopover(
       event.stopImmediatePropagation();
     }
   });
-  // Stopping the press leaves its click, which could still open another
-  // artifact in this one's place and take the text with it. A click from the
-  // keyboard or a script has no press, and its `detail` is 0.
+  // Stopping the press leaves its click, which would still act on the page. A
+  // click from the keyboard or a script has no press, and its `detail` is 0.
   const clickOfPress = useEffectEvent((event: MouseEvent) => {
     if (!keptAtPress.current || event.detail === 0) return;
     keptAtPress.current = false;
@@ -597,10 +631,7 @@ export function AnchoredDraftPopover(
           .updateDraft(epicId, draft.draftId, { submitting: false });
       });
   };
-  // Send to screenshots the app window around the element, and this box
-  // sits right beside it. Invisible rather than unmounted for that frame: the
-  // send in flight lives in this box's footer.
-  const capturing = useCanvasSelectionStore((state) => state.capturing);
+  const concealed = useBoxConcealed();
   if (draft === null) return null;
   let label = draft.artifactType === "canvas" ? "Whole canvas" : "Whole page";
   if (draft.anchor.kind !== "artifact") label = draft.anchor.label;
@@ -611,7 +642,7 @@ export function AnchoredDraftPopover(
       open
       aria-label="New comment"
       data-slot="anchored-draft-popover"
-      className={cn(box.className, capturing && "invisible")}
+      className={cn(box.className, concealed && "invisible")}
       // A press on a part of the box that is no control, such as its title,
       // focuses the box itself, where typing goes nowhere.
       onFocus={(event) => {

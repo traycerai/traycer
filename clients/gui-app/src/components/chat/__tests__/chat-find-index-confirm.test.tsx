@@ -375,6 +375,8 @@ interface ControllerHandle {
   // The read for a candidate could not be placed (locate answered
   // `found: false`, errored, or ran past its TTL).
   readonly onIndexReadFailed: (messageId: string) => void;
+  /** Focused draws no row of the candidate being read. */
+  readonly onIndexReadHidden: (messageId: string) => void;
 }
 
 function renderFind(input: {
@@ -1454,6 +1456,90 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     // Every older candidate failed: the walk wraps all the way back to the
     // one loaded match.
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
+  });
+
+  it("drops a candidate Focused draws no row of, out of the may-match note, and reads the next older one", async () => {
+    const host = hostFixture(
+      fakeFind([
+        {
+          messageId: "a-cancel-near",
+          createdAt: 20,
+          text: CANCELLATION_INDEX_TEXT,
+        },
+        {
+          messageId: "a-cancel-far",
+          createdAt: 10,
+          text: CANCELLATION_INDEX_TEXT,
+        },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
+      ]),
+    );
+    const find = renderFind({
+      initial: transcriptOf(
+        [
+          {
+            rowId: "assistant:t-cancel-far",
+            createdAt: 10,
+            role: "assistant",
+            records: [assistantRecord("a-cancel-far", "t-cancel-far", 10)],
+            model: null,
+          },
+          {
+            rowId: "assistant:t-cancel-near",
+            createdAt: 20,
+            role: "assistant",
+            records: [assistantRecord("a-cancel-near", "t-cancel-near", 20)],
+            model: null,
+          },
+          userSpec("u-new", 100, NEW_TEXT, true),
+        ],
+        null,
+      ),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+      support: null,
+    });
+    const adapter = find.getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+    });
+    await waitFor(() => {
+      expect(adapter.getSnapshot().coverageMessage).toBe(
+        CAVEAT_MAY_MATCH_MANY(2),
+      );
+    });
+
+    act(() => {
+      void adapter.previous();
+    });
+    expect(requestIndexRead).toHaveBeenLastCalledWith({
+      messageId: "a-cancel-near",
+      target: "a-cancel-near",
+    });
+
+    act(() => {
+      find.getController().onIndexReadHidden("a-cancel-near");
+    });
+    expect(requestIndexRead).toHaveBeenLastCalledWith({
+      messageId: "a-cancel-far",
+      target: "a-cancel-far",
+    });
+
+    act(() => {
+      find.getController().onIndexReadHidden("a-cancel-far");
+    });
+    expect(requestIndexRead).toHaveBeenLastCalledWith(null);
+    // Neither is counted, and neither is left in the note as a possible match.
+    expect(adapter.getSnapshot()).toMatchObject({
+      status: "ready",
+      current: 1,
+      total: 1,
+      coverageMessage: "2 older messages are not loaded.",
+    });
   });
 
   function twoOlderHits() {

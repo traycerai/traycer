@@ -12,6 +12,7 @@ import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subs
 import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
@@ -32,6 +33,7 @@ import {
   CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR,
   CHAT_SUBSCRIBE_REQUEST_MINOR,
   CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
   normalizeV16BrowserPayloadsInFrame,
   normalizeV16InterviewFieldsInFrame,
@@ -336,6 +338,18 @@ export interface ChatStreamCallbacks {
    * `skeletonChunk` of that connection - is where the offer is spent.
    */
   readonly readSkeletonResume: () => ChatSkeletonResume | null;
+
+  /**
+   * The Focused index this chat's transcript is to be counted in, or `null` for
+   * the full one. Read with {@link readSkeletonResume}, under the same rules,
+   * on a line that carries the ask. OPTIONAL: absent asks for the full index.
+   */
+  readonly readFocusedIndex?: () => ChatFocusedIndexAsk | null;
+}
+
+/** Which rule's Focused index a chat is opened in. */
+export interface ChatFocusedIndexAsk {
+  readonly ruleVersion: number;
 }
 
 /**
@@ -362,6 +376,21 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
     (version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_SKELETON_RESUME_MINOR)
   );
+}
+
+/** What an open says of the Focused index: nothing, unless it asks for one. */
+function focusedIndexAsk(
+  version: SchemaVersion | null,
+  callbacks: ChatStreamCallbacks,
+): { readonly focused?: ChatFocusedIndexAsk } {
+  if (
+    version !== null &&
+    (version.major !== 1 || version.minor < CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR)
+  ) {
+    return {};
+  }
+  const focused = callbacks.readFocusedIndex?.() ?? null;
+  return focused === null ? {} : { focused };
 }
 
 /**
@@ -509,6 +538,7 @@ export class ChatStreamClient {
       resume: carriesSkeletonResume(onWireVersion)
         ? this.callbacks.readSkeletonResume()
         : null,
+      ...focusedIndexAsk(onWireVersion, this.callbacks),
       expected: expectation.expected,
     });
     const { pinned } = expectation;
@@ -612,6 +642,16 @@ export class ChatStreamClient {
   steerWithOtherSettingsEndsTurn(): boolean {
     return chatSubscribeSteerWithOtherSettingsEndsTurn(
       this.session.getNegotiatedSchemaVersion(),
+    );
+  }
+
+  /** Whether THIS session's line can say a message was spoken on a call. */
+  spokenSendProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR
     );
   }
 
@@ -764,6 +804,19 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_HISTORY_FACT_MINOR
+    );
+  }
+
+  /**
+   * Whether THIS session's negotiated line lets a subscribe ask for the Focused
+   * index ({@link CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR}).
+   */
+  focusedIndexProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR
     );
   }
 

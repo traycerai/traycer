@@ -356,7 +356,7 @@ describe("the pushJarToHosts coordination member handed to createLoginImportServ
     fixture.captureShouldReject = true;
     await registerBridge();
 
-    const result = await requireCoordination().pushJarToHosts();
+    const result = await requireCoordination().pushJarToHosts([]);
 
     expect(result).toBe(0);
     expect(fixture.captureCalls).toBe(1);
@@ -366,7 +366,7 @@ describe("the pushJarToHosts coordination member handed to createLoginImportServ
     fixture.captureResolvedHosts = 3;
     await registerBridge();
 
-    const result = await requireCoordination().pushJarToHosts();
+    const result = await requireCoordination().pushJarToHosts([]);
 
     expect(result).toBe(3);
     expect(fixture.captureCalls).toBe(1);

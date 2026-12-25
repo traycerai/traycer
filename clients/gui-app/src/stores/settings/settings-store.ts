@@ -323,6 +323,8 @@ export interface SettingsState {
    * the chat composer as a blockquote.
    */
   quoteReplyEnabled: boolean;
+  /** Whether Tracy, a Beta feature, has its place beside the person's tasks. */
+  tracyEnabled: boolean;
   mobileSwipeHistory: boolean;
   /** Where app-rendered http(s) links open: default plus per-kind overrides. */
   linkOpen: LinkOpenSettings;
@@ -446,6 +448,7 @@ export interface SettingsState {
   setCallVoice: (value: string | null) => void;
   setWorktreeBranchPrefix: (value: string) => void;
   setQuoteReplyEnabled: (value: boolean) => void;
+  setTracyEnabled: (value: boolean) => void;
   setMobileSwipeHistory: (value: boolean) => void;
   setLinkOpen: (patch: Partial<LinkOpenSettings>) => void;
   setBrowserSearchEngine: (engine: BrowserSearchEngine) => void;
@@ -508,6 +511,7 @@ type PersistedSettingsState = Pick<
   | "callVoice"
   | "worktreeBranchPrefix"
   | "quoteReplyEnabled"
+  | "tracyEnabled"
   | "mobileSwipeHistory"
   | "linkOpen"
   | "browserSearchEngine"
@@ -601,6 +605,7 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
     callVoice: state.callVoice,
     worktreeBranchPrefix: state.worktreeBranchPrefix,
     quoteReplyEnabled: state.quoteReplyEnabled,
+    tracyEnabled: state.tracyEnabled,
     mobileSwipeHistory: state.mobileSwipeHistory,
     linkOpen: state.linkOpen,
     browserSearchEngine: state.browserSearchEngine,
@@ -660,6 +665,7 @@ export const useSettingsStore = create<SettingsState>()(
       callVoice: null,
       worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
       quoteReplyEnabled: true,
+      tracyEnabled: false,
       mobileSwipeHistory: false,
       linkOpen: DEFAULT_LINK_OPEN_SETTINGS,
       browserSearchEngine: "google",
@@ -757,6 +763,7 @@ export const useSettingsStore = create<SettingsState>()(
       setCallVoice: makeSetter(set, "callVoice"),
       setWorktreeBranchPrefix: makeSetter(set, "worktreeBranchPrefix"),
       setQuoteReplyEnabled: makeSetter(set, "quoteReplyEnabled"),
+      setTracyEnabled: makeSetter(set, "tracyEnabled"),
       setMobileSwipeHistory: makeSetter(set, "mobileSwipeHistory"),
       setBrowserSearchEngine: (browserSearchEngine) =>
         set({ browserSearchEngine }),
@@ -978,6 +985,7 @@ export const useSettingsStore = create<SettingsState>()(
           notificationNotify: resolvePersistedNotificationNotify(
             persisted.notificationNotify,
           ),
+          tracyEnabled: persisted.tracyEnabled === true,
           soundtrackEnabled: persisted.soundtrackEnabled === true,
           soundtrackDirector: isMixDirectorId(persisted.soundtrackDirector)
             ? persisted.soundtrackDirector

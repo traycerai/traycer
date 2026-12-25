@@ -217,12 +217,15 @@ export function CallController(): ReactNode {
   // them again as it starts, under its own account.
   const availability = useVoiceAvailabilityQuery(true);
   const available = availability.data?.available;
+  const availabilityReadAt = availability.dataUpdatedAt;
+  // Every read counts, also one that says what the last did: a dormant mint
+  // has hidden Call in between.
   useEffect(() => {
     if (available === undefined) return;
     useVoiceSessionStore
       .getState()
       .setAvailability(available ? "live" : "dormant");
-  }, [available]);
+  }, [available, availabilityReadAt]);
 
   const phase = useVoiceSessionStore((state) => state.phase);
   const focus = useVoiceSessionStore((state) => state.focus);
@@ -237,13 +240,16 @@ export function CallController(): ReactNode {
     const created = createSpeechScheduler({
       append: (text, delegationId) => {
         const attempt = attemptRef.current;
-        if (attempt === null || attempt.cancelled || !attempt.started) return;
+        if (attempt === null || attempt.cancelled || !attempt.started) {
+          return null;
+        }
         try {
-          attempt.engine.appendCommentary(text, delegationId);
+          return attempt.engine.appendCommentary(text, delegationId);
         } catch (error) {
           appLogger.warn("[voice] append failed", {
             error: describeLogError(error),
           });
+          return null;
         }
       },
       now: Date.now,
@@ -291,6 +297,9 @@ export function CallController(): ReactNode {
     },
     [ensureSpeech],
   );
+  const sayFailure = useCallback((): void => {
+    sayLine("failed", callFailureLine(calledName()), null);
+  }, [sayLine]);
   const sayReply = useCallback(
     (reply: CallReply): void => {
       const text = spokenReply(reply.text);
@@ -306,10 +315,11 @@ export function CallController(): ReactNode {
           text,
         }),
         onDelivered: null,
-        onGivenUp: null,
+        // A reply the voice cannot be brought to say is never passed over.
+        onGivenUp: sayFailure,
       });
     },
-    [ensureSpeech],
+    [ensureSpeech, sayFailure],
   );
 
   /** What the person waits on now; one wait for as long as there is any. */
@@ -452,14 +462,12 @@ export function CallController(): ReactNode {
       onReply: sayReply,
       onWaiting: (waiting) =>
         followWait("reply", waiting && !closingRef.current),
-      onTurnFailed: () => {
-        sayLine("failed", callFailureLine(calledName()), null);
-      },
+      onTurnFailed: sayFailure,
       onUnreachable: () => unreachableRef.current(),
     });
     conversationRef.current = opened;
     setConversation(opened);
-  }, [followWait, sayLine, sayReply]);
+  }, [followWait, sayFailure, sayReply]);
 
   // ---- Call lifecycle --------------------------------------------------- //
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -796,6 +804,15 @@ export function CallController(): ReactNode {
           "PEER_FAILED",
           "The voice session was ended before it started.",
         );
+      const mint = async (offerSdp: string, plan: CallVoicePlan) => {
+        const result = await mintAsync({
+          request: { offerSdp, input: "", ...callVoiceRequest(plan) },
+          authority,
+        });
+        // What refused a dial that is over says nothing about the call now.
+        if (result.kind !== "ok" && !owns()) throw closedBeforeStart();
+        return result;
+      };
       /**
        * The attempt failed before it started: it is taken away and settled.
        * The first opening never was a call, so nothing ended. A replacement
@@ -823,10 +840,7 @@ export function CallController(): ReactNode {
             if (!owns()) throw closedBeforeStart();
             // The plan the request asks under is the one its answer is held to.
             const plan = voicePlanRef.current;
-            const result = await mintAsync({
-              request: { offerSdp, input: "", ...callVoiceRequest(plan) },
-              authority,
-            });
+            const result = await mint(offerSdp, plan);
             switch (result.kind) {
               case "ok": {
                 // Owned from this moment: an End during the rest of the
@@ -983,6 +997,9 @@ export function CallController(): ReactNode {
             // The persona never needs a delegation answered, and the app
             // never answers one: replies are appended under none.
             onDelegationCreated: () => undefined,
+            onAppendRefused: (appendId) => {
+              if (owns()) speechRef.current?.noteAppendRefused(appendId);
+            },
             onUsage: (usage) => {
               // Usage before the session started replaces nothing: a
               // replacement must retire a session that ran.

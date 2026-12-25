@@ -108,7 +108,6 @@ vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
   useRegisterTileFindAdapter: () => undefined,
 }));
 vi.mock("@/components/chat/chat-messages", () => ({
-  COURIER_KEY_PREFIX: "courier:",
   ChatMessages: (props: { readonly messages: ReadonlyArray<ChatMessage> }) => {
     conversationRows.current = props.messages;
     return null;

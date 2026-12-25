@@ -152,6 +152,58 @@ describe("the skill changes of a bot's workers in its chat", () => {
     expect(skillsLine()).toBe("Updated 2 skills");
   });
 
+  it("stands between two messages in Focused, whose index names no silent turn", async () => {
+    const rows = [
+      userRow(0, "When will it land?", MORNING + 10_000),
+      bubbleRow(1, "All eight checks passed.", MORNING + 20_000, false),
+      userRow(2, "Tidy the skills", MORNING + 30_000),
+      userRow(3, "Thanks", MORNING + 60_000),
+      bubbleRow(4, "You are welcome.", MORNING + 70_000, false),
+    ];
+    const part = partOf(rows, () => true);
+    if (part.transcriptWindow === null) throw new Error("expected a window");
+    const mounted = mount({
+      ...scene(null, rows),
+      ...part,
+      transcriptWindow: {
+        ...part.transcriptWindow,
+        focused: { ruleVersion: 1 },
+      },
+    });
+    await settle();
+    expect(skillsLine()).toBeNull();
+
+    act(() => {
+      mounted.update({
+        workerSkillChanges: [
+          workerChange("notes", MORNING + 40_000),
+          workerChange("drafts", MORNING + 41_000),
+        ],
+      });
+    });
+    await settle();
+
+    expect(skillsLine()).toBe("Updated 2 skills");
+    expect(loadingRows()).toEqual([]);
+    // The list draws a row by its place, wherever its element stands.
+    const drawn = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-row-key]"),
+      (row) => ({
+        top: row.getBoundingClientRect().top,
+        shows:
+          row.querySelector("[data-courier-skill-line]") === null
+            ? row.dataset.messageId
+            : "the skills line",
+      }),
+    ).sort((left, right) => left.top - right.top);
+    expect(drawn.map(({ shows }) => shows)).toEqual([
+      ...rows.slice(0, 3).map(({ id }) => id),
+      "the skills line",
+      ...rows.slice(3).map(({ id }) => id),
+    ]);
+    expect(new Set(drawn.map(({ top }) => top)).size).toBe(drawn.length);
+  });
+
   it("is one sentence with the bot's own changes beside it, and names no worker", async () => {
     const own: ToolSegment = {
       ...sendTool("own-change", ""),

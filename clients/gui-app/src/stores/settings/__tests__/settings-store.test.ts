@@ -54,6 +54,7 @@ function resetSettingsStore(): void {
     soundtrackEnabled: false,
     soundtrackPlaybackControls: false,
     soundtrackPaused: false,
+    tracyEnabled: false,
   });
 }
 
@@ -1269,6 +1270,33 @@ describe("useSettingsStore", () => {
 
     // Still false: the mismatched-key event must not have triggered a rehydrate.
     expect(useSettingsStore.getState().pointerCursors).toBe(false);
+  });
+});
+
+describe("the Tracy switch", () => {
+  beforeEach(resetSettingsStore);
+  afterEach(resetSettingsStore);
+
+  it("starts off and keeps the choice through a restart", async () => {
+    expect(useSettingsStore.getInitialState().tracyEnabled).toBe(false);
+    useSettingsStore.getState().setTracyEnabled(true);
+    const stored = window.localStorage.getItem("traycer-gui-app:settings");
+    useSettingsStore.setState(useSettingsStore.getInitialState(), true);
+    if (stored === null) throw new Error("settings were not persisted");
+    window.localStorage.setItem("traycer-gui-app:settings", stored);
+
+    await useSettingsStore.persist.rehydrate();
+
+    expect(useSettingsStore.getState().tracyEnabled).toBe(true);
+  });
+
+  it.each([
+    ["a string", "true"],
+    ["a number", 1],
+  ])("reads a persisted choice of %s as off", async (_label, stored) => {
+    useSettingsStore.setState({ tracyEnabled: true });
+    await rehydrateFrom({ tracyEnabled: stored });
+    expect(useSettingsStore.getState().tracyEnabled).toBe(false);
   });
 });
 

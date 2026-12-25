@@ -32,14 +32,18 @@ import {
   whenQueryState,
 } from "./skill-store-test-support";
 import {
+  EARLIER_WORDS,
+  NEW_WORDS,
   clock,
   answerPeriod,
   openActivity,
   rowsOf,
+  outlineOf,
   happenedIn,
+  partsOf,
   readRow,
   rowSaying,
-  viewRow,
+  openRow,
   closeDialog,
 } from "./skill-activity-test-support";
 
@@ -196,38 +200,37 @@ describe("Activity's runs of saves", () => {
     ]);
   });
 
-  it("gives a run one dot when any of its saves is new to the reader", async () => {
+  it("calls a run new when any of its saves is new to the reader", async () => {
     const shell = new SkillStoreShell();
-    const saves = (skillId: string, hour: number, newestMine: boolean) =>
-      activitySkill({
-        skillId,
-        changes: [
-          activityChange({
-            at: today(hour, 30),
-            by: scribe,
-            mine: newestMine,
-          }),
-          activityChange({ at: today(hour, 10), by: scribe }),
-        ],
-      });
     answerPeriod(shell, {
       readAt: Date.now(),
       seenUpTo: today(10, 0),
-      // Only the older save of `half` is new to the reader.
-      skills: [saves("half", 11, true), saves("seen", 9, false)],
+      skills: [
+        activitySkill({
+          skillId: "half",
+          changes: [
+            activityChange({ at: today(11, 30), by: scribe, mine: true }),
+            activityChange({ at: today(11, 10), by: scribe }),
+          ],
+        }),
+        activitySkill({
+          skillId: "seen",
+          changes: [activityChange({ at: today(9, 30), by: scribe })],
+        }),
+      ],
       pullRequests: [],
     });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
     const table = await openActivity(userEvent.setup());
 
-    expect(
-      rowsOf(table)
-        .map(readRow)
-        .map(({ name, happened, isNew }) => [name, happened, isNew]),
-    ).toEqual([
-      ["half", "Edited 2 times", true],
-      ["seen", "Edited 2 times", false],
+    // Only the older save of `half` is new, which is enough for the headings.
+    expect(happenedIn(table)).toEqual(["Edited 2 times", "Edited"]);
+    expect(outlineOf(table)).toEqual([
+      NEW_WORDS,
+      "half",
+      EARLIER_WORDS,
+      "seen",
     ]);
   });
 
@@ -259,7 +262,7 @@ describe("Activity's runs of saves", () => {
     const user = userEvent.setup();
     const table = await openActivity(user);
 
-    const dialog = await viewRow(user, rowSaying(table, "Edited 3 times"));
+    const dialog = await openRow(user, rowSaying(table, "Edited 3 times"));
 
     await waitFor(() => {
       expect(diffLines()).toEqual({
@@ -509,9 +512,7 @@ describe("who Activity says made a thread's or a worker's change", () => {
       ["decided", "Change accepted from Scribe", "Ada"],
       ["proposed", "Pull request #7 raised", "Proposed by Scribe"],
     ]);
-    const [worker, loose] = rows.map(
-      (each) => within(each).getAllByRole("cell")[2],
-    );
+    const [worker, loose] = rows.map((each) => partsOf(each)[2]);
     expect(spriteIn(worker, "chat-release")).toBe(
       mascotMarkup("chat-release", OWN_LOOK, "xs"),
     );
@@ -721,7 +722,7 @@ describe("Activity's rows for what admins decided", () => {
     const table = await openActivity(user);
     const [accepted, declined, removed, kept] = rowsOf(table);
 
-    const change = await viewRow(user, accepted);
+    const change = await openRow(user, accepted);
     await waitFor(() => {
       expect(diffLines()).toEqual({
         removed: ["old notes"],
@@ -732,7 +733,7 @@ describe("Activity's rows for what admins decided", () => {
     expect(within(change).getByText("This version")).toBeTruthy();
     await closeDialog(user, change);
 
-    const refused = await viewRow(user, declined);
+    const refused = await openRow(user, declined);
     await waitFor(() => {
       expect(diffLines()).toEqual({
         removed: ["kept guide"],
@@ -746,27 +747,27 @@ describe("Activity's rows for what admins decided", () => {
     ).toBeTruthy();
     await closeDialog(user, refused);
 
-    const gone = await viewRow(user, removed);
+    const gone = await openRow(user, removed);
     expect(await within(gone).findByText("the steps")).toBeTruthy();
     expect(within(gone).getByText("All of Acme")).toBeTruthy();
     expect(within(gone).queryByTestId("diff-patch")).toBeNull();
     await closeDialog(user, gone);
 
-    expect(within(kept).queryByRole("button", { name: "View" })).toBeNull();
+    expect(within(kept).queryByRole("button")).toBeNull();
   });
 
   it.each([
-    { whose: "their own", mine: true, isNew: false },
-    { whose: "somebody else's", mine: false, isNew: true },
+    { whose: "their own", mine: true, outline: ["notes"] },
+    { whose: "somebody else's", mine: false, outline: [NEW_WORDS, "notes"] },
   ])(
-    "dots a decision only when it is not the reader's: $whose, on its row and on the label",
-    async ({ mine, isNew }) => {
+    "calls a decision new only when it is not the reader's: $whose, on the label and over its row",
+    async ({ mine, outline }) => {
       const shell = new SkillStoreShell();
       const { readAt, at } = clock();
       answerPeriod(shell, {
         readAt,
         seenUpTo: at(60),
-        // The reader made the change by hand, so its own row would have no dot.
+        // The reader made the change by hand, so it is not new to them.
         skills: [
           activitySkill({
             skillId: "notes",
@@ -804,15 +805,12 @@ describe("Activity's rows for what admins decided", () => {
       });
       expect(
         screen.queryByText("New changes since you last looked") !== null,
-      ).toBe(isNew);
+      ).toBe(!mine);
 
       const table = await openActivity(userEvent.setup());
 
-      expect(
-        rowsOf(table)
-          .map(readRow)
-          .map((row) => [row.happened, row.isNew]),
-      ).toEqual([["Change accepted from Scout", isNew]]);
+      expect(happenedIn(table)).toEqual(["Change accepted from Scout"]);
+      expect(outlineOf(table)).toEqual(outline);
     },
   );
 
@@ -892,7 +890,7 @@ describe("Activity's rows for what admins decided", () => {
       "Change accepted from Scout",
       "Change declined from Scout",
     ]);
-    const dialog = await viewRow(
+    const dialog = await openRow(
       user,
       rowSaying(table, "Change declined from Scout"),
     );

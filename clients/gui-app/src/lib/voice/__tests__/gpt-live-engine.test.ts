@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   VoiceEngineError,
+  type VoiceEngine,
   type VoiceEngineConnectInput,
   type VoiceEngineEvents,
 } from "../engine";
@@ -27,6 +28,7 @@ function setup() {
     readyState: "open",
     send: vi.fn<(data: string) => void>(),
     onmessage: null,
+    onclose: null,
   };
   const peer: FakePeer = {
     iceGatheringState: "complete",
@@ -49,6 +51,7 @@ function setup() {
     onOutputTranscriptDelta:
       vi.fn<VoiceEngineEvents["onOutputTranscriptDelta"]>(),
     onDelegationCreated: vi.fn<VoiceEngineEvents["onDelegationCreated"]>(),
+    onAppendRefused: vi.fn<VoiceEngineEvents["onAppendRefused"]>(),
     onUsage: vi.fn<VoiceEngineEvents["onUsage"]>(),
     onClosed: vi.fn<VoiceEngineEvents["onClosed"]>(),
   };
@@ -115,17 +118,44 @@ describe("createGptLiveEngine", () => {
     });
   });
 
-  it("sends commentary under the delegation id", async () => {
+  it("sends commentary to be read word for word, under the delegation id and an id of its own", async () => {
     const { engine, channel, connect } = setup();
     await connect();
 
-    engine.appendCommentary("it is done", "d-1");
+    const first = engine.appendCommentary("it is done", "d-1");
+    const second = engine.appendCommentary("and tested", null);
 
-    expect(JSON.parse(channel.send.mock.calls[0]?.[0] ?? "")).toEqual({
-      type: "session.commentary.append",
-      delegation_id: "d-1",
-      content: "it is done",
+    expect(second).not.toBe(first);
+    expect(
+      channel.send.mock.calls.map(([data]): unknown => JSON.parse(data)),
+    ).toEqual([
+      {
+        type: "session.commentary.append",
+        event_id: first,
+        delegation_id: "d-1",
+        content: "Read aloud, word for word: it is done",
+      },
+      {
+        type: "session.commentary.append",
+        event_id: second,
+        delegation_id: null,
+        content: "Read aloud, word for word: and tested",
+      },
+    ]);
+  });
+
+  it("reports an error that names an append as that append refused, and no other error", async () => {
+    const { events, push, connect } = setup();
+    await connect();
+
+    push({ type: "error", error: { code: "too_long" } });
+    expect(events.onAppendRefused).not.toHaveBeenCalled();
+    push({
+      type: "error",
+      error: { code: "too_long", client_event_id: "append_7" },
     });
+
+    expect(events.onAppendRefused.mock.calls).toEqual([["append_7"]]);
   });
 
   it("close sends session.close and reports the app close once on session.closed", async () => {
@@ -145,6 +175,23 @@ describe("createGptLiveEngine", () => {
     expect(events.onClosed).toHaveBeenCalledWith("app");
     expect(peer.close).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { when: "under a live peer", closing: false, reason: "connection" },
+    { when: "during the app's own close", closing: true, reason: "app" },
+  ])(
+    "reports $reason and closes the peer when the channel closes $when",
+    async ({ closing, reason }) => {
+      const { engine, channel, peer, events, connect } = setup();
+      await connect();
+      if (closing) void engine.close();
+
+      channel.onclose?.(new Event("close"));
+
+      expect(events.onClosed.mock.calls).toEqual([[reason]]);
+      expect(peer.close).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("reports a vendor-initiated close as vendor", async () => {
     const { events, push, connect } = setup();
@@ -170,6 +217,14 @@ describe("createGptLiveEngine", () => {
     expect(events.onClosed).toHaveBeenCalledWith("failed");
   });
 });
+
+/** What a held step and its ending need of {@link setup}. */
+interface Setup {
+  readonly engine: VoiceEngine;
+  readonly channel: FakeChannel;
+  readonly peer: FakePeer;
+  readonly exchangeSdp: (offer: string) => Promise<string>;
+}
 
 /** Lets every already-settled promise continuation run. */
 async function flush(): Promise<void> {
@@ -242,44 +297,121 @@ describe("createGptLiveEngine lifecycle", () => {
     expect(t.events.onClosed).toHaveBeenCalledWith("app");
   });
 
-  it("rejects connect when the app closes during the exchange, without an unhandled rejection", async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on("unhandledRejection", onUnhandled);
-    try {
-      const t = setup();
-      t.channel.readyState = "connecting";
-      let answer: (sdp: string) => void = () => undefined;
-      const exchange = vi.fn<(offer: string) => Promise<string>>(
-        () =>
-          new Promise<string>((resolve) => {
-            answer = resolve;
-          }),
-      );
-      const outcome = t.engine.connect(connectInput(t.events, exchange)).then(
+  it("does not start a session whose session.started comes after its close was sent", async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    const outcome = t.engine
+      .connect(connectInput(t.events, t.exchangeSdp))
+      .then(
         () => "resolved",
         (error: unknown) => error,
       );
-      await vi.waitFor(() => {
-        expect(exchange).toHaveBeenCalled();
-      });
+    await flush();
+    expect(t.peer.setRemoteDescription).toHaveBeenCalled();
 
-      await t.engine.close();
-      answer("late-answer");
-      const result = await outcome;
+    const closing = t.engine.close();
+    t.push({ type: "session.started" });
+    // A session that had started would have resolved `connect` by now.
+    await flush();
+    t.push({ type: "session.closed" });
+    await closing;
 
-      expect(result).toBeInstanceOf(Error);
-      expect(t.events.onClosed).toHaveBeenCalledTimes(1);
-      expect(t.events.onClosed).toHaveBeenCalledWith("app");
-      expect(t.peer.setRemoteDescription).not.toHaveBeenCalled();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-    }
+    expect(await outcome).toBeInstanceOf(VoiceEngineError);
+    expect(t.events.onClosed.mock.calls).toEqual([["app"]]);
   });
+
+  /** A handshake step held out, and what it does once the engine is gone. */
+  interface HeldStep {
+    readonly exchange: (offer: string) => Promise<string>;
+    readonly settleLate: () => void;
+  }
+
+  it.each([
+    {
+      step: "createOffer",
+      ending: "the peer fails",
+      reason: "failed",
+      hold: (t: Setup, reached: () => void): HeldStep => {
+        const held = Promise.withResolvers<RTCSessionDescriptionInit>();
+        t.peer.createOffer = () => {
+          reached();
+          return held.promise;
+        };
+        return {
+          exchange: t.exchangeSdp,
+          settleLate: () => held.reject(new Error("the offer failed late")),
+        };
+      },
+      end: (t: Setup): void => {
+        t.peer.connectionState = "failed";
+        t.peer.onconnectionstatechange?.(new Event("connectionstatechange"));
+      },
+    },
+    {
+      step: "exchangeSdp",
+      ending: "the app closes",
+      reason: "app",
+      hold: (t: Setup, reached: () => void): HeldStep => {
+        // With the channel not open yet, a close has nothing to wait for.
+        t.channel.readyState = "connecting";
+        const held = Promise.withResolvers<string>();
+        return {
+          exchange: () => {
+            reached();
+            return held.promise;
+          },
+          settleLate: () => held.resolve("late-answer"),
+        };
+      },
+      end: (t: Setup): void => {
+        void t.engine.close();
+      },
+    },
+  ])(
+    "rejects connect at once when $ending with $step still out, and the step changes nothing later",
+    async ({ hold, end, reason }) => {
+      const unhandled: unknown[] = [];
+      const own = new Error("the test's own rejection");
+      const ownArrived = Promise.withResolvers<void>();
+      const onUnhandled = (rejection: unknown): void => {
+        unhandled.push(rejection);
+        if (rejection === own) ownArrived.resolve();
+      };
+      // The runner's own listeners would fail the run on the rejection below.
+      const runnersListeners = process.listeners("unhandledRejection");
+      process.removeAllListeners("unhandledRejection");
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const t = setup();
+        const reached = Promise.withResolvers<void>();
+        const held = hold(t, () => reached.resolve());
+        const outcome = t.engine
+          .connect(connectInput(t.events, held.exchange))
+          .then(
+            () => "resolved",
+            (error: unknown) => error,
+          );
+        await reached.promise;
+
+        end(t);
+        expect(await outcome).toBeInstanceOf(VoiceEngineError);
+        held.settleLate();
+        // Rejections are reported in order: with this one here, any the engine
+        // left has arrived.
+        void Promise.reject(own);
+        await ownArrived.promise;
+
+        expect(unhandled).toEqual([own]);
+        expect(t.events.onClosed.mock.calls).toEqual([[reason]]);
+        expect(t.peer.setRemoteDescription).not.toHaveBeenCalled();
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        for (const listener of runnersListeners) {
+          process.on("unhandledRejection", listener);
+        }
+      }
+    },
+  );
 
   it("rejects connect and reports failed when session.started never arrives", async () => {
     vi.useFakeTimers();

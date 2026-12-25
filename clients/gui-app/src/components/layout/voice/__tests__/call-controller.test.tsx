@@ -20,6 +20,7 @@ import {
   okMint,
   phase,
   readAll,
+  refuseLastLine,
   spoken,
   openChat,
   openWindowed,
@@ -60,7 +61,10 @@ import {
   callFailureLine,
   callUnreachableLine,
 } from "@/lib/voice/call";
-import { CONFIRM_WINDOW_MS } from "@/lib/voice/scheduler";
+import {
+  CONFIRM_WINDOW_MS,
+  MAX_DELIVERY_ATTEMPTS,
+} from "@/lib/voice/scheduler";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
@@ -465,6 +469,38 @@ describe("holding the floor while the bot's turn runs", () => {
     publish(server);
 
     expect(await spoken()).toEqual([FAILURE]);
+  });
+
+  it("hands a reply refused once over again in full", async () => {
+    const server = await askedAndRunning();
+    botSays(server, "refused", "Green across the board");
+    await untilQuiet();
+
+    refuseLastLine();
+    await readAll();
+
+    expect(appendedTexts()).toEqual([
+      "Green across the board",
+      "Green across the board",
+    ]);
+  });
+
+  it("says the failure line for a reply refused on every attempt", async () => {
+    const server = await askedAndRunning();
+    botSays(server, "refused", "Green across the board");
+    await untilQuiet();
+
+    for (let attempt = 0; attempt < MAX_DELIVERY_ATTEMPTS; attempt += 1) {
+      refuseLastLine();
+    }
+
+    expect(appendedTexts()).toEqual([
+      ...Array.from(
+        { length: MAX_DELIVERY_ATTEMPTS },
+        () => "Green across the board",
+      ),
+      FAILURE,
+    ]);
   });
 
   it("says no failure line when a reply came before the error", async () => {

@@ -255,6 +255,25 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: alwaysAvailable,
     keywords: ["archive", "idle", "inactive", "auto", "cleanup", "timer"],
   },
+  beta: {
+    kind: "group",
+    search: { anchor: "general-beta" },
+    label: "Beta",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["experimental", "preview", "early access"],
+  },
+  tracy: {
+    kind: "row",
+    group: "beta",
+    search: { anchor: "general-tracy" },
+    label: "Tracy",
+    description:
+      "An assistant that starts tasks for you and follows them up, with its own place beside your tasks.",
+    availableWhen: alwaysAvailable,
+    keywords: ["assistant", "bot", "sidebar", "tab"],
+  },
   dangerZone: {
     kind: "group",
     search: { anchor: "general-danger-zone" },

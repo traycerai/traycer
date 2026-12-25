@@ -8,6 +8,7 @@ import {
   type EpicActivityStatus,
 } from "@/hooks/epic/use-epic-activity-status";
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   notificationIndicatorStateOf,
@@ -46,7 +47,10 @@ export function useTracyRowState(epicId: string): TracyRowState {
     useShallow((state) => selectUnreadLocalFailures(state, { epicId }, null)),
   );
   const indicator = withWaitingIndicator(
-    notificationIndicatorStateOf(localFailures, { epicId }, null, indicators),
+    notificationIndicatorStateOf(localFailures, { epicId }, null, {
+      indicators,
+      highlightUnread: useArrangementValue("highlightUnread"),
+    }),
     useEpicWaitingReason(epicId),
   );
   const activityStatus = useEpicActivityStatus(epicId);

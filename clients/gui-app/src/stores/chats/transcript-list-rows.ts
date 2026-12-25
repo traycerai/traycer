@@ -17,7 +17,9 @@ import {
   assistantRowTurnKey,
   assistantSliceRowId,
   projectTranscriptRows,
+  queueSteerRowId,
   type TranscriptRowDescriptor,
+  type TranscriptRowSource,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import {
@@ -25,6 +27,9 @@ import {
   personReactionOfRow,
 } from "@/lib/chat/person-reaction-rows";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { rowBeforeRowBetweenTurns } from "@/components/chat/worker-skill-changes";
+import { shouldSuppressSegment } from "@/components/chat/chat-pinned-todos";
+import { segmentInOwnRow } from "@/stores/chats/rendered-messages";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   isOldHistoryRow,
@@ -88,9 +93,10 @@ const NO_PART_CUTS: readonly string[] = [];
  * live tail. Projected assistant rows are eligible only when their
  * `persistentMessageId` names a live record; that includes split slices from
  * the same delivered assistant record without treating projection alone as
- * proof that a body is held. A person's message whose own record the window
- * holds seats the same way, because that record is its whole body
- * ({@link holdsPersonRecord}).
+ * proof that a body is held. A row whose whole body the window holds without
+ * drawing it seats the same way ({@link heldRowLookup}): a person's message by
+ * its own record, and a slice or a steer without a message record by the
+ * records of its turn.
  *
  * ## What lands after the last ordinal
  *
@@ -994,19 +1000,18 @@ function carriedSendOrdinal(
 }
 
 function displacedSendLookup(window: TranscriptWindow) {
-  const holdsSlice = heldSliceLookup(window);
+  const holdsRow = heldRowLookup(window);
   return (model: ChatMessageModel): boolean => {
     if (window.rowCount === 0) return false;
+    // No index names it either: it is seated after the row it follows.
+    if (rowBeforeRowBetweenTurns(model.id) !== null) return true;
     if (
       model.role === "user" &&
       window.snapshotProvisionalMessageIds.includes(model.id)
     )
       return true;
     const ordinal = carriedSendOrdinal(window, model);
-    if (ordinal === undefined) return false;
-    return model.role === "assistant"
-      ? holdsSlice(model, ordinal)
-      : holdsPersonRecord(window, model);
+    return ordinal !== undefined && holdsRow(model, ordinal);
   };
 }
 
@@ -1110,7 +1115,7 @@ function seatCarriedRows(input: StaleRowSeats): void {
     window.interruptedSendOrdinals === null
   )
     return;
-  const holdsSlice = heldSliceLookup(window);
+  const holdsRow = heldRowLookup(window);
 
   for (const model of input.rendered) {
     if (input.placedRowIds.has(model.id)) continue;
@@ -1125,13 +1130,7 @@ function seatCarriedRows(input: StaleRowSeats): void {
       input.suppressedOrdinals.has(ordinal)
     )
       continue;
-    if (
-      !input.isLiveBacked(model) &&
-      (model.role === "assistant"
-        ? !holdsSlice(model, ordinal)
-        : !holdsPersonRecord(window, model))
-    )
-      continue;
+    if (!input.isLiveBacked(model) && !holdsRow(model, ordinal)) continue;
     input.modelByOrdinal.set(ordinal, model);
     input.placedRowIds.add(model.id);
   }
@@ -1329,82 +1328,234 @@ function liveTailStart(input: {
  */
 function holdsPersonRecord(
   window: TranscriptWindow,
-  model: ChatMessageModel,
+  row: RowIdentity,
 ): boolean {
   return (
-    model.role === "user" &&
-    window.records.messages.get(model.id)?.record.role === "user"
+    row.role === "user" &&
+    window.records.messages.get(row.id)?.record.role === "user"
   );
 }
 
-function matchesAvailableSlice(
+/** What the held-row rule reads of a row, rendered or only projected. */
+type RowIdentity = Pick<ChatMessageModel, "id" | "role" | "createdAt">;
+
+function matchesAvailableRow(
   window: TranscriptWindow,
-  model: ChatMessageModel,
+  row: RowIdentity,
   ordinal: number,
 ): boolean {
   if (
     window.unavailableRowOrdinals.includes(ordinal) ||
-    window.unavailableRowIds.includes(model.id)
+    window.unavailableRowIds.includes(row.id)
   )
     return false;
   const entry =
-    window.skeleton[ordinal]?.rowId === model.id
+    window.skeleton[ordinal]?.rowId === row.id
       ? window.skeleton[ordinal]
       : window.carriedSkeleton[ordinal];
-  if (entry?.rowId === model.id)
-    return entry.role === "assistant" && entry.createdAt === model.createdAt;
-  const interrupted = window.interruptedSendOrdinals?.get(model.id);
+  if (entry?.rowId === row.id)
+    return entry.role === row.role && entry.createdAt === row.createdAt;
+  const interrupted = window.interruptedSendOrdinals?.get(row.id);
   // A named inline tail proves its own identities without an index time.
   return (
     interrupted?.ordinal === ordinal &&
-    (interrupted.createdAt === null ||
-      interrupted.createdAt === model.createdAt)
+    (interrupted.createdAt === null || interrupted.createdAt === row.createdAt)
   );
 }
 
-// A range serving one assistant slice, or the turn before a steer split it,
-// carries the durable records for the entire turn. A running turn still needs
-// its own range for each visible slice. Draw the held copy during that wait,
-// including while an update has demoted the serving span. Neither span coverage
-// nor edit authority changes.
-function heldSliceLookup(window: TranscriptWindow) {
-  const held = new Map<string, boolean>();
-  return (model: ChatMessageModel, ordinal: number): boolean => {
-    if (
-      model.role !== "assistant" ||
-      model.segments.length === 0 ||
-      model.persistentMessageId === null ||
-      !matchesAvailableSlice(window, model, ordinal)
-    )
+/** A turn, and the assistant records its rows are drawn from. */
+interface TurnRecords {
+  readonly key: string;
+  readonly messageIds: readonly string[];
+}
+
+function sliceTurn(model: ChatMessageModel): TurnRecords | null {
+  if (model.segments.length === 0 || model.persistentMessageId === null)
+    return null;
+  const key = assistantRowTurnKey(model.id);
+  if (key === null || model.id === assistantRowId(key) || model.turnId !== key)
+    return null;
+  return {
+    key,
+    messageIds: model.turnMessageIds ?? [model.persistentMessageId],
+  };
+}
+
+/**
+ * The turn of each steer, by the id its row takes when the steer has no
+ * message record. That row is drawn from the steer block alone, and the block
+ * is in one of the turn's assistant records.
+ */
+function steerBlockTurns(
+  window: TranscriptWindow,
+): ReadonlyMap<string, TurnRecords> {
+  const messageIdsByTurn = new Map<string, string[]>();
+  const turnByRowId = new Map<string, TurnRecords>();
+  const addRecord = (record: OpenMessage): void => {
+    if (record.role !== "assistant") return;
+    const key = assistantTurnKey(record);
+    const messageIds = messageIdsByTurn.get(key) ?? [];
+    messageIds.push(record.messageId);
+    messageIdsByTurn.set(key, messageIds);
+    for (const block of record.blocks) {
+      if (block.type === "steer")
+        turnByRowId.set(queueSteerRowId(block.queueItemId), {
+          key,
+          messageIds,
+        });
+    }
+  };
+  for (const { record } of window.records.messages.values()) addRecord(record);
+  window.liveMessages.forEach(addRecord);
+  return turnByRowId;
+}
+
+/**
+ * Whether the window holds all a row is drawn from, though no span draws it.
+ *
+ * A person's message is its own record. A range serving one assistant slice,
+ * or the turn before a steer split it, carries the durable records for the
+ * entire turn: the other slices, and the steers that have no message record.
+ * A running turn still needs its own range for each visible row. Draw the held
+ * copy during that wait, including while an update has demoted the serving
+ * span. Neither span coverage nor edit authority changes.
+ */
+function heldTurnRule(window: TranscriptWindow) {
+  const served = new Map<string, boolean>();
+  const servesTurn = (
+    span: TranscriptWindow["spans"][number],
+    turn: TurnRecords,
+  ): boolean => {
+    if (!span.rowIds.some((id) => assistantRowTurnKey(id) === turn.key))
       return false;
-    const key = assistantRowTurnKey(model.id);
-    if (
-      key === null ||
-      model.id === assistantRowId(key) ||
-      model.turnId !== key
-    )
-      return false;
-    const known = held.get(key);
+    const records = new Set(span.messageIds);
+    return turn.messageIds.every((id) => {
+      const record = window.records.messages.get(id)?.record;
+      return (
+        records.has(id) &&
+        !isTransientLiveAssistantMessageId(id) &&
+        record?.role === "assistant" &&
+        assistantTurnKey(record) === turn.key
+      );
+    });
+  };
+  return (
+    row: RowIdentity,
+    ordinal: number,
+    turnOf: () => TurnRecords | null,
+  ): boolean => {
+    if (holdsPersonRecord(window, row)) return true;
+    if (!matchesAvailableRow(window, row, ordinal)) return false;
+    const turn = turnOf();
+    if (turn === null) return false;
+    const known = served.get(turn.key);
     if (known !== undefined) return known;
-    const ids = model.turnMessageIds ?? [model.persistentMessageId];
-    const servesTurn = (span: TranscriptWindow["spans"][number]): boolean => {
-      if (!span.rowIds.some((id) => assistantRowTurnKey(id) === key))
-        return false;
-      const records = new Set(span.messageIds);
-      return ids.every((id) => {
-        const record = window.records.messages.get(id)?.record;
-        return (
-          records.has(id) &&
-          !isTransientLiveAssistantMessageId(id) &&
-          record?.role === "assistant" &&
-          assistantTurnKey(record) === key
-        );
-      });
-    };
-    const served =
-      window.spans.some(servesTurn) || window.staleSpans.some(servesTurn);
-    held.set(key, served);
-    return served;
+    const held =
+      window.spans.some((span) => servesTurn(span, turn)) ||
+      window.staleSpans.some((span) => servesTurn(span, turn));
+    served.set(turn.key, held);
+    return held;
+  };
+}
+
+/** {@link heldTurnRule}, asked of a rendered row. */
+function heldRowLookup(window: TranscriptWindow) {
+  const holds = heldTurnRule(window);
+  let steerTurns: ReadonlyMap<string, TurnRecords> | null = null;
+  const turnOf = (model: ChatMessageModel): TurnRecords | null => {
+    if (model.role === "assistant") return sliceTurn(model);
+    if (model.persistentMessageId !== null) return null;
+    steerTurns ??= steerBlockTurns(window);
+    return steerTurns.get(model.id) ?? null;
+  };
+  return (model: ChatMessageModel, ordinal: number): boolean =>
+    holds(model, ordinal, () => turnOf(model));
+}
+
+/** A row the held records project to, before anything is rendered. */
+interface ProjectedHeldRow extends RowIdentity {
+  /** The record its rendered row would name as `persistentMessageId`. */
+  readonly recordId: string | null;
+  readonly turn: TurnRecords | null;
+}
+
+/**
+ * Whether one of a slice's own blocks is sure to draw. Without one the renderer
+ * may hide the slice, and the list then keeps its placeholder.
+ */
+function drawsOwnBlock(
+  window: TranscriptWindow,
+  slice: Extract<TranscriptRowSource, { kind: "assistant-slice" }>,
+): boolean {
+  const own = new Set(slice.blockIds);
+  return slice.messageIds.some((id) => {
+    const record =
+      window.records.messages.get(id)?.record ??
+      window.liveMessages.find(({ messageId }) => messageId === id);
+    if (record?.role !== "assistant") return false;
+    return record.blocks.some((block) => {
+      const segment = own.has(block.blockId) ? segmentInOwnRow(block) : null;
+      return segment !== null && !shouldSuppressSegment(segment, true);
+    });
+  });
+}
+
+/** Null for a row that only its own span, or the rendered row, can answer for. */
+function projectedHeldRow(
+  window: TranscriptWindow,
+  { rowId: id, createdAt, source }: TranscriptRowDescriptor,
+): ProjectedHeldRow | null {
+  if (source.kind === "user")
+    return { id, createdAt, role: "user", recordId: id, turn: null };
+  if (source.kind === "steer") {
+    const { turnKey: key, messageIds, steeredMessageId: recordId } = source;
+    const turn = recordId === null ? { key, messageIds } : null;
+    return { id, createdAt, role: "user", recordId, turn };
+  }
+  if (source.kind !== "assistant-slice" || !drawsOwnBlock(window, source))
+    return null;
+  const { turnKey: key, messageIds, split } = source;
+  return {
+    id,
+    createdAt,
+    role: "assistant",
+    recordId: messageIds.at(-1) ?? null,
+    turn: split ? { key, messageIds } : null,
+  };
+}
+
+/**
+ * Whether the list draws the row at this ordinal from records it holds, though
+ * no span serves the row: what {@link seatLiveRecords} seats, asked before the
+ * view is rendered. It reads the index alone, so an ordinal the index does not
+ * name is not held, and says no wherever only a rendered row could tell. The
+ * list seats no such row while its index is void.
+ *
+ * The first question projects the held records, in {@link projectedRowsFor}'s
+ * cache.
+ */
+export function heldOrdinalLookup(
+  window: TranscriptWindow,
+): (ordinal: number) => boolean {
+  if (window.invalidated) return () => false;
+  const holds = heldTurnRule(window);
+  let projected: ReadonlyMap<string, TranscriptRowDescriptor> | null = null;
+  let live: ReadonlySet<string> | null = null;
+  return (ordinal) => {
+    const rowId = window.skeleton[ordinal]?.rowId;
+    if (rowId === undefined) return false;
+    projected ??= new Map(
+      projectedRowsFor(window).map((row) => [row.rowId, row]),
+    );
+    const descriptor = projected.get(rowId);
+    if (descriptor === undefined) return false;
+    const row = projectedHeldRow(window, descriptor);
+    if (row === null) return false;
+    live ??= liveRecordRowIds(window);
+    return (
+      (row.recordId !== null && live.has(row.recordId)) ||
+      holds(row, ordinal, () => row.turn)
+    );
   };
 }
 
@@ -1437,7 +1588,7 @@ function seatLiveRecords(input: {
   readonly suppressedOrdinals: ReadonlySet<number>;
   readonly heldPreSplitRows: ReadonlyMap<string, number>;
 }): void {
-  const holdsSlice = heldSliceLookup(input.window);
+  const holdsRow = heldRowLookup(input.window);
   for (const model of input.rendered) {
     if (input.placedRowIds.has(model.id)) continue;
     if (input.heldPreSplitRows.has(model.id)) continue;
@@ -1449,12 +1600,7 @@ function seatLiveRecords(input: {
     ) {
       continue;
     }
-    if (
-      !input.isLiveBacked(model) &&
-      !holdsPersonRecord(input.window, model) &&
-      !holdsSlice(model, ordinal)
-    )
-      continue;
+    if (!input.isLiveBacked(model) && !holdsRow(model, ordinal)) continue;
     input.modelByOrdinal.set(ordinal, model);
     input.placedRowIds.add(model.id);
   }
@@ -1862,8 +2008,8 @@ function unfoldedTranscriptListRows(
   // one copy of the body this client has. What the user sees is a message they
   // just sent turning into a skeleton placeholder until the range lands.
   //
-  // Live rows, held user records and indexed slices backed by a served
-  // turn can draw before their own range lands. A projected row alone is
+  // Live rows, held user records, and the slices and steers of a served turn
+  // can draw before their own range lands. A projected row alone is
   // insufficient: it may be transient, incomplete or from another index.
   //
   // Written into `modelByOrdinal` rather than checked inside the `rowCount`
@@ -2166,6 +2312,8 @@ function appendRowsWithoutOrdinals(
       row: TranscriptListRow,
     ): boolean => {
       if (row.kind !== "placeholder" && row.kind !== "hydrated") return false;
+      const before = rowBeforeRowBetweenTurns(send.id);
+      if (before !== null) return standsAfter(window, row, before);
       const time =
         row.kind === "placeholder" ? row.entry?.createdAt : row.model.createdAt;
       if (time !== undefined && send.createdAt !== time)
@@ -2193,6 +2341,22 @@ function appendRowsWithoutOrdinals(
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
   for (const model of unplaced) appendWithoutOrdinal(model);
+}
+
+/**
+ * Whether `row` stands anywhere after the row `rowId` of the index, as every
+ * row does when `rowId` is empty.
+ */
+function standsAfter(
+  window: TranscriptWindow,
+  row: Extract<TranscriptListRow, { kind: "placeholder" | "hydrated" }>,
+  rowId: string,
+): boolean {
+  if (rowId === "") return true;
+  const ordinal =
+    skeletonOrdinalByRowId(window.skeleton).get(rowId) ??
+    skeletonOrdinalByRowId(window.carriedSkeleton).get(rowId);
+  return ordinal !== undefined && row.ordinal !== null && row.ordinal > ordinal;
 }
 
 // Two seats in the same outgoing index order a sibling the same way whether

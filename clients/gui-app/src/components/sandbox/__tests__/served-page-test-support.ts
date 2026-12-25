@@ -4,6 +4,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type * as ArtifactServing from "@/lib/sandbox/artifact-serving";
+import type { ArtifactManifestEntry } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import type { CanvasScroll } from "@/lib/sandbox/canvas-bridge";
 
 const artifactServerCalls: ArtifactServing.ArtifactServerOptions[] = [];
@@ -127,6 +128,10 @@ export interface ServedPage {
   readonly answer: () => PageRequest[];
   readonly follow: (answered: readonly PageRequest[]) => void;
   readonly crash: () => void;
+  /** The mount could not deliver this file to the page. */
+  readonly miss: (path: string) => void;
+  /** The same, for a file that the saved canvas lists. */
+  readonly missListed: (path: string, entry: ArtifactManifestEntry) => void;
   readonly serve: () => Promise<void>;
   /**
    * Where the page says it is scrolled to, the top until set. `null` leaves
@@ -139,7 +144,8 @@ export interface ServedPage {
 
 /** Plays the newest mount's document in `iframe`. */
 export function pageIn(iframe: HTMLIFrameElement): ServedPage {
-  const nonce = artifactServerCalls.at(-1)?.document.nonce;
+  const mount = artifactServerCalls.at(-1);
+  const nonce = mount?.document.nonce;
   const frameWindow = iframe.contentWindow;
   if (nonce === undefined || frameWindow === null)
     throw new Error("the served frame never mounted");
@@ -220,6 +226,12 @@ export function pageIn(iframe: HTMLIFrameElement): ServedPage {
     crash: (): void => {
       notify("traycer/notifications/early-error", {});
       documentReady(0);
+    },
+    miss: (path: string): void => {
+      act(() => mount?.onFileUnavailable?.(path, null));
+    },
+    missListed: (path, entry): void => {
+      act(() => mount?.onFileUnavailable?.(path, entry));
     },
     scrolledTo: (position): void => {
       scrolled = position;

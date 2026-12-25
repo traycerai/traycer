@@ -378,6 +378,7 @@ export function publishedChatSessionState(
     steerProtocolSupported: false,
     queuedSteerRestartConfirmationSupported: () => false,
     steerWithOtherSettingsEndsTurn: () => false,
+    takesSpokenMessages: () => false,
     // A published transcript has no live session at all, so it cannot say -
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
@@ -419,6 +420,7 @@ export function publishedChatSessionState(
     requestFindReadOrdinal: () => undefined,
     heldReadOrdinals: [],
     holdTranscriptOrdinal: () => () => undefined,
+    holdTranscriptOrdinals: () => () => undefined,
     readerHeldOrdinals: [],
     holdReaderTranscriptOrdinal: () => () => undefined,
     accumulatedFileChangeSummaries: [],
@@ -505,6 +507,9 @@ export function publishedChatSessionState(
     // A published copy is complete: every ordinal is hydrated by construction,
     // so a viewport report has nothing to request.
     reportVisibleTranscriptRange: () => undefined,
+    askAgainForMissingRows: () => undefined,
+    readOlderFocusedRows: () => "done",
+    transcriptReadsSettled: true,
     sendMessage: () => null,
     keepSpokenMessage: () => undefined,
     retryUnsentMessage: () => false,

@@ -470,6 +470,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (!Number.isSafeInteger(marker) || marker <= params.at) continue;
       element.setAttribute("data-traycer-pos", String(marker + params.delta));
     }
+    drawImageWordsSoon();
     return { shifted: true };
   };
   const stampTid = (params: Record<string, unknown>) => {
@@ -547,6 +548,351 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     }
     return {};
   };
+
+  // Pictures that failed. Their words are rules in a style sheet of our own:
+  // the board's elements stay as they are, so nothing is copied or saved.
+  const failedImages = new Set<HTMLImageElement>();
+  const imageWords = new Map<string, string>();
+  /** For files that are there: said only if the browser can't draw them. */
+  const wordsIfBroken = new Map<string, string>();
+  /** Per file that is there, the images that asked for it once more. */
+  const askedAgain = new Map<string, WeakSet<HTMLImageElement>>();
+  const wordsSheet =
+    page || !("adoptedStyleSheets" in document) ? null : new CSSStyleSheet();
+  if (wordsSheet !== null)
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, wordsSheet];
+  /** Without query and hash, as the file server names a file. */
+  const addressOf = (url: string, base: string): string => {
+    try {
+      const { href } = new URL(url, base);
+      return decodeURIComponent(href.replace(/[?#].*$/, ""));
+    } catch {
+      return url;
+    }
+  };
+  const imageAddress = (image: HTMLImageElement): string =>
+    addressOf(image.currentSrc || image.src, document.baseURI);
+  const wordsRule = (
+    image: HTMLImageElement,
+    display: string,
+    [width, height]: readonly [number, number],
+    words: string,
+  ): string => {
+    const text = words.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;height:100%;align-items:center;justify-content:center;text-align:center;font:13px/18px system-ui,sans-serif;color:${getComputedStyle(image).color}">${text}</div></foreignObject></svg>`;
+    const source = image.hasAttribute("src") ? "src" : "srcset";
+    return `${selectorOf(image)}[${source}="${CSS.escape(image.getAttribute(source) ?? "")}"]{${display}content:url("data:image/svg+xml,${encodeURIComponent(svg)}")!important}`;
+  };
+  const drawImageWords = (): void => {
+    if (wordsSheet === null) return;
+    wordsSheet.replaceSync("");
+    const shown = Array.from(failedImages).flatMap((image) => {
+      const words = imageWords.get(imageAddress(image));
+      if (
+        words === undefined ||
+        !image.isConnected ||
+        !(image.hasAttribute("src") || image.hasAttribute("srcset"))
+      )
+        return [];
+      // A failed picture in a line of text drops the size it declares.
+      const display =
+        getComputedStyle(image).display === "inline"
+          ? "display:inline-block!important;"
+          : "";
+      return [{ image, words, display }];
+    });
+    wordsSheet.replaceSync(
+      shown
+        .map(({ image, display }) => wordsRule(image, display, [0, 0], ""))
+        .join(""),
+    );
+    const rules = shown.flatMap(({ image, words, display }) => {
+      const style = getComputedStyle(image);
+      const width = Math.floor(parseFloat(style.width));
+      const height = Math.floor(parseFloat(style.height));
+      // Without a size of its own the place stays as the browser left it.
+      if (!(width > 0 && height > 0)) return [];
+      const lines = Math.ceil((words.length * 7) / width);
+      const fits = width >= 100 && lines * 18 <= height;
+      // So does one that is too small for the words and has its own text.
+      if (!fits && image.alt !== "") return [];
+      return [wordsRule(image, display, [width, height], fits ? words : "")];
+    });
+    wordsSheet.replaceSync(rules.join(""));
+  };
+  /** Once per frame, however many pictures fail in it. */
+  let isDrawingDue = false;
+  const drawImageWordsSoon = (): void => {
+    if (isDrawingDue) return;
+    isDrawingDue = true;
+    requestAnimationFrame(() => {
+      isDrawingDue = false;
+      drawImageWords();
+    });
+  };
+  // A style asks again for a file it did not get only when it is set anew. Set
+  // to what it was, it leaves no trace: the page's HTML stays the same.
+  const arrived = new Set<string>();
+  let restyled = Promise.resolve();
+  // A style set again while a request for its file is on its way takes that
+  // request's answer, a failure too, and nothing says so. An image that asks
+  // for the same address does say, and the styles are then set once more.
+  const watched = new Set<string>();
+  const watch = (address: string, file: string): void => {
+    if (watched.has(address)) return;
+    watched.add(address);
+    // A board's script may have an `Image` of its own.
+    const image = document.createElement("img");
+    image.onerror = () => {
+      arrived.add(file);
+      restyled = restyled.then(setStylesAgain, setStylesAgain);
+    };
+    image.src = address;
+  };
+  /** Watches each address it finds that names one of the files. */
+  const holds = (text: string, base: string, files: Set<string>): boolean => {
+    let found = false;
+    for (const match of text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)) {
+      const file = addressOf(match[2], base);
+      if (!files.has(file)) continue;
+      found = true;
+      watch(new URL(match[2], base).href, file);
+    }
+    return found;
+  };
+  /** Null for a file of another origin, which every linked one is here. */
+  const rulesOf = (sheet: CSSStyleSheet): CSSRule[] | null => {
+    try {
+      return Array.from(sheet.cssRules);
+    } catch {
+      return null;
+    }
+  };
+  /**
+   * Sets only what names a file, each in its place. The rule's whole text will
+   * not do: it leaves out a shorthand with a variable once a part of it is also
+   * set by itself.
+   */
+  const setAgain = (
+    style: CSSStyleDeclaration,
+    base: string,
+    files: Set<string>,
+  ): boolean => {
+    const names = Array.from(style, (part) => {
+      let name = part;
+      // With a variable in it, only the shorthand itself has a value.
+      while (style.getPropertyValue(name) === "" && name.includes("-", 1))
+        name = name.slice(0, name.lastIndexOf("-"));
+      return name;
+    });
+    const naming = Array.from(new Set(names)).filter((name) =>
+      holds(style.getPropertyValue(name), base, files),
+    );
+    for (const name of naming) {
+      const value = style.getPropertyValue(name);
+      const priority = style.getPropertyPriority(name);
+      style.setProperty(name, "initial", priority);
+      style.setProperty(name, value, priority);
+    }
+    return naming.length > 0;
+  };
+  const setRulesAgain = (sheet: CSSStyleSheet, files: Set<string>) => {
+    const seen = { file: false, unreadable: false };
+    const inRules = (rules: readonly CSSRule[], base: string): void => {
+      for (const rule of rules) {
+        if (rule instanceof CSSImportRule && rule.styleSheet !== null)
+          inSheet(rule.styleSheet);
+        if (
+          "style" in rule &&
+          rule.style instanceof CSSStyleDeclaration &&
+          setAgain(rule.style, base, files)
+        )
+          seen.file = true;
+        if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList)
+          inRules(Array.from(rule.cssRules), base);
+      }
+    };
+    const inSheet = (current: CSSStyleSheet): void => {
+      const rules = rulesOf(current);
+      if (rules === null) seen.unreadable = true;
+      else inRules(rules, current.href ?? document.baseURI);
+    };
+    inSheet(sheet);
+    return seen;
+  };
+  /** False as well once a script takes the node out: it would never load. */
+  const loaded = (node: Element): Promise<boolean> =>
+    new Promise((resolve) => {
+      const done = (isLoaded: boolean): void => {
+        removals.disconnect();
+        resolve(isLoaded);
+      };
+      const removals = new MutationObserver(() => {
+        if (!node.isConnected) done(false);
+      });
+      removals.observe(document, { childList: true, subtree: true });
+      node.addEventListener("load", () => done(true), { once: true });
+      node.addEventListener("error", () => done(false), { once: true });
+    });
+  /** No script changed the rules. It cannot change those it may not read. */
+  const isAsWritten = (sheet: CSSStyleSheet, written: CSSStyleSheet) => {
+    // Only a sheet that belongs to an element has its imports.
+    const hasImports = written.ownerNode !== null;
+    const [now, first] = [sheet, written].map((one) =>
+      rulesOf(one)
+        ?.filter((rule) => hasImports || !(rule instanceof CSSImportRule))
+        .map((rule) => rule.cssText)
+        .join(),
+    );
+    return now === undefined || now === first;
+  };
+  /** No script switched the sheet off or to another medium. */
+  const isInUse = (
+    sheet: CSSStyleSheet,
+    { media }: HTMLLinkElement | HTMLStyleElement,
+  ): boolean =>
+    !sheet.disabled &&
+    sheet.media.mediaText === new CSSStyleSheet({ media }).media.mediaText;
+  const mayLoadAgain = async (
+    sheet: CSSStyleSheet,
+    node: HTMLLinkElement | HTMLStyleElement,
+    files: Set<string>,
+  ): Promise<boolean> => {
+    if (!isInUse(sheet, node)) return false;
+    if (node instanceof HTMLStyleElement) {
+      const written = new CSSStyleSheet();
+      written.replaceSync(node.textContent);
+      return isAsWritten(sheet, written);
+    }
+    // Asked for this way, the page may read the file, though not its imports.
+    const probe = document.createElement("link");
+    probe.rel = "stylesheet";
+    probe.crossOrigin = "anonymous";
+    probe.media = "not all";
+    probe.href = node.href;
+    const isLoaded = loaded(probe);
+    document.head.append(probe);
+    const written = (await isLoaded) ? probe.sheet : null;
+    let may = false;
+    if (written !== null) {
+      const seen = setRulesAgain(written, files);
+      may = (seen.file || seen.unreadable) && isAsWritten(sheet, written);
+    }
+    probe.remove();
+    return may;
+  };
+  /** Taken out alone, it would show the page unstyled: a copy stands in. */
+  const loadAgain = async (
+    sheet: CSSStyleSheet,
+    node: HTMLLinkElement | HTMLStyleElement,
+  ): Promise<void> => {
+    if (sheet.ownerNode !== node) return;
+    const copy = document.importNode(node, true);
+    const isCopyLoaded = loaded(copy);
+    node.after(copy);
+    // The board's scripts went on meanwhile, and what they did stays.
+    const mayReplace =
+      (await isCopyLoaded) &&
+      copy.isConnected &&
+      copy.sheet !== null &&
+      sheet.ownerNode === node &&
+      isInUse(sheet, node) &&
+      isAsWritten(sheet, copy.sheet);
+    if (!mayReplace) {
+      copy.remove();
+      return;
+    }
+    const isLoaded = loaded(node);
+    node.remove();
+    copy.before(node);
+    ((await isLoaded) || !node.isConnected ? copy : node).remove();
+  };
+  const setStylesAgain = async (): Promise<void> => {
+    const files = new Set(arrived);
+    arrived.clear();
+    if (files.size === 0 || wordsSheet === null) return;
+    // A sheet the page may not read names its files out of sight.
+    for (const file of files) watch(file, file);
+    for (const element of document.querySelectorAll("[style]")) {
+      const text = element.getAttribute("style") ?? "";
+      if (!holds(text, document.baseURI, files)) continue;
+      element.removeAttribute("style");
+      element.setAttribute("style", text);
+    }
+    const sheets = [...document.styleSheets, ...document.adoptedStyleSheets];
+    for (const sheet of sheets) {
+      const { unreadable } = setRulesAgain(sheet, files);
+      const node = sheet.ownerNode;
+      const isFromElement =
+        node instanceof HTMLStyleElement || node instanceof HTMLLinkElement;
+      if (!unreadable || !isFromElement) continue;
+      if (await mayLoadAgain(sheet, node, files)) await loadAgain(sheet, node);
+    }
+  };
+  /** The same address again: the browser asks for it once more. */
+  const askAgain = (image: HTMLImageElement, src: string): boolean => {
+    const asked = askedAgain.get(src);
+    if (asked === undefined || asked.has(image)) return false;
+    asked.add(image);
+    for (const name of ["src", "srcset"]) {
+      const value = image.getAttribute(name);
+      if (value !== null) image.setAttribute(name, value);
+    }
+    return true;
+  };
+  const showImages = (params: Record<string, unknown>) => {
+    if (!Array.isArray(params.images)) return null;
+    for (const image of params.images) {
+      if (
+        !record(image) ||
+        typeof image.src !== "string" ||
+        typeof image.words !== "string"
+      )
+        continue;
+      const src = addressOf(image.src, document.baseURI);
+      if (image.isThere !== true) {
+        imageWords.set(src, image.words);
+        wordsIfBroken.delete(src);
+        askedAgain.delete(src);
+        continue;
+      }
+      wordsIfBroken.set(src, image.words);
+      askedAgain.set(src, new WeakSet());
+      for (const failed of failedImages)
+        if (imageAddress(failed) === src) askAgain(failed, src);
+      arrived.add(src);
+    }
+    drawImageWordsSoon();
+    watched.clear();
+    restyled = restyled.then(setStylesAgain, setStylesAgain);
+    return {};
+  };
+  if (!page) {
+    document.addEventListener(
+      "error",
+      ({ target }) => {
+        if (!(target instanceof HTMLImageElement)) return;
+        failedImages.add(target);
+        const src = imageAddress(target);
+        // The browser can report the first failure after the file has come.
+        const words = askAgain(target, src)
+          ? undefined
+          : wordsIfBroken.get(src);
+        if (words !== undefined) imageWords.set(src, words);
+        drawImageWordsSoon();
+      },
+      true,
+    );
+    document.addEventListener(
+      "load",
+      ({ target }) => {
+        if (target instanceof HTMLImageElement && failedImages.delete(target))
+          drawImageWordsSoon();
+      },
+      true,
+    );
+    window.addEventListener("resize", drawImageWordsSoon);
+  }
 
   // The lists inside the board that were scrolled. The page's own scroll has
   // the document as its target, and is not one of them.
@@ -633,6 +979,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/unstamp-tid": unstampTid,
     "traycer/canvas/set-text": setText,
     "traycer/canvas/shift-markers": shiftMarkers,
+    "traycer/canvas/show-images": showImages,
     "traycer/canvas/navigate": navigate,
     "traycer/canvas/set-mode": (params) => {
       if (params.mode !== "edit" && params.mode !== "play") return null;

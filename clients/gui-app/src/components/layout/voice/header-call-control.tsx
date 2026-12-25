@@ -7,7 +7,6 @@ import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
 import { useReturnToCall } from "@/components/layout/voice/use-return-to-call";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { KEEPS_COMMENT_DRAFT } from "@/lib/comments/comment-opener";
 import { cn } from "@/lib/utils";
 import { callStateWord } from "@/lib/voice/call-state-word";
 import {
@@ -160,7 +159,6 @@ function CallControl(props: { readonly place: CallPlace }): ReactNode {
           aria-label="Mute"
           aria-pressed={muted}
           data-testid="header-call-mute"
-          {...KEEPS_COMMENT_DRAFT}
           disabled={driver === null || phase !== "live"}
           onClick={() => driver?.setMuted(!muted)}
         >
@@ -172,7 +170,6 @@ function CallControl(props: { readonly place: CallPlace }): ReactNode {
         variant="outline"
         size={size.text}
         data-testid="header-call-end"
-        {...KEEPS_COMMENT_DRAFT}
         disabled={driver === null}
         onClick={() => driver?.end("ended")}
       >
