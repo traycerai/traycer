@@ -153,6 +153,7 @@ import {
   MuxMessageSizeError,
   QosClass,
   SESSION_CONTROL_STREAM_ID,
+  negotiatesPacedCredits,
   SESSION_CAPABILITY_BODY_COMPRESSION,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
@@ -1738,6 +1739,8 @@ export class RemoteSession<
    * the session, with every multiplexed stream inheriting it.
    */
   private openFrameCloudAuthorized: boolean | undefined = undefined;
+  /** What the last `open` advertised; its `openAck` is read against it. */
+  private openFrameCapabilities: readonly string[] = [];
   /**
    * Bounds the rare "valid-but-rejected" loop: authn keeps accepting the
    * bearer (revalidation returns "rotated") yet the host keeps FATAL-ing the
@@ -4763,43 +4766,45 @@ export class RemoteSession<
     // needed push because the two reads happened to agree.
     const sentCloudAuthorized = this.options.cloudAuthorized?.();
     this.openFrameCloudAuthorized = sentCloudAuthorized;
+    // Advertised UNCONDITIONALLY: every entry describes what this client can
+    // COPE with, never what it demands, so a host that has never heard of
+    // one simply strips the key (zod objects are non-strict) and keeps
+    // behaving exactly as it does today. There is deliberately no version
+    // branch here — a capability the peer ignores must be indistinguishable
+    // from one it never received.
+    const capabilities: string[] = [
+      SESSION_CAPABILITY_BODY_COMPRESSION,
+      SESSION_CAPABILITY_FINE_CREDITS,
+      SESSION_CAPABILITY_PACED_CREDITS,
+      SESSION_CAPABILITY_RESUME,
+      CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
+      ...(this.dial.kind === "relay" && this.evidence !== null
+        ? [CLIENT_CAPABILITY_FINAL_STOP]
+        : []),
+      ...(this.options.showsNobodySignedIn
+        ? [CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]
+        : []),
+      ...(this.options.showsLocalRecordStalled === true
+        ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
+        : []),
+      ...(this.options.takesOwnDeleteVerdict === true
+        ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]
+        : []),
+      ...(this.options.readsProfileRefusalCodes === true
+        ? [CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1]
+        : []),
+      ...(this.options.readsTaskUnavailable === true
+        ? [CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]
+        : []),
+    ];
+    this.openFrameCapabilities = capabilities;
     const open: SessionOpenPayload = {
       muxVersion: CURRENT_MUX_VERSION,
       bearer: openAuth.bearer,
       manifest: this.clientManifests,
       authz: openAuth.authz,
       resume: null,
-      // Advertised UNCONDITIONALLY: every entry describes what this client can
-      // COPE with, never what it demands, so a host that has never heard of
-      // one simply strips the key (zod objects are non-strict) and keeps
-      // behaving exactly as it does today. There is deliberately no version
-      // branch here — a capability the peer ignores must be indistinguishable
-      // from one it never received.
-      capabilities: [
-        SESSION_CAPABILITY_BODY_COMPRESSION,
-        SESSION_CAPABILITY_FINE_CREDITS,
-        SESSION_CAPABILITY_PACED_CREDITS,
-        SESSION_CAPABILITY_RESUME,
-        CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
-        ...(this.dial.kind === "relay" && this.evidence !== null
-          ? [CLIENT_CAPABILITY_FINAL_STOP]
-          : []),
-        ...(this.options.showsNobodySignedIn
-          ? [CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]
-          : []),
-        ...(this.options.showsLocalRecordStalled === true
-          ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
-          : []),
-        ...(this.options.takesOwnDeleteVerdict === true
-          ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]
-          : []),
-        ...(this.options.readsProfileRefusalCodes === true
-          ? [CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1]
-          : []),
-        ...(this.options.readsTaskUnavailable === true
-          ? [CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]
-          : []),
-      ],
+      capabilities,
       clientIdentity: this.clientIdentity,
       windowLineageId: this.options.windowLineageId?.(),
       // Read HERE, per handshake, not captured at construction: this session
@@ -5273,7 +5278,10 @@ export class RemoteSession<
     }
     if (
       this.dial.kind !== "local" &&
-      parsed.data.capabilities.includes(SESSION_CAPABILITY_PACED_CREDITS)
+      negotiatesPacedCredits(
+        this.openFrameCapabilities,
+        parsed.data.capabilities,
+      )
     ) {
       connection.scheduler.paceBulk();
       connection.inboundCredits.grantPaced();

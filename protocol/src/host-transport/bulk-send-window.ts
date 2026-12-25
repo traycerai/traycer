@@ -50,7 +50,7 @@ interface SentFrame {
  * the link in both directions. Credits still cap it, so it never exceeds the
  * window an unpaced session has.
  *
- * Only for a peer that advertised `SESSION_CAPABILITY_PACED_CREDITS`. The
+ * Only once the handshake negotiated it (`negotiatesPacedCredits`). The
  * floor is a frame count against that peer's grant batch, also a frame count,
  * so no disagreement about frame sizes can stop a transfer.
  */
@@ -79,10 +79,14 @@ export class BulkSendWindow {
   }
 
   noteSent(bytes: number): void {
+    const now = this.now();
+    // The base delay ages only while bulk keeps flowing: an idle session has
+    // no queue of its own to drain, so idle time must not shrink the window.
+    if (this.inFlight.length === 0) this.baseMeasuredAt = now;
     this.inFlightBytes += bytes;
     this.inFlight.push({
       index: this.nextIndex++,
-      at: this.now(),
+      at: now,
       bytes,
       grantedBytesAtSend: this.grantedBytes,
       windowUsed: this.inFlightBytes >= this.windowBytes / 2,

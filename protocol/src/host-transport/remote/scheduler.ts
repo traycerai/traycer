@@ -172,8 +172,8 @@ export class PriorityScheduler {
   }
 
   /**
-   * Sizes the ungranted bulk from the measured link, once the peer's `openAck`
-   * proved it grants often enough (`SESSION_CAPABILITY_PACED_CREDITS`).
+   * Sizes the ungranted bulk from the measured link, once the handshake
+   * negotiated it (`negotiatesPacedCredits`).
    */
   paceBulk(): void {
     this.bulkWindow = new BulkSendWindow(this.now);
@@ -602,7 +602,7 @@ export class InboundCreditTracker {
   private consumed = 0;
   private batch = FINE_INBOUND_CREDIT_GRANT_BATCH;
 
-  /** The peer advertised `SESSION_CAPABILITY_PACED_CREDITS`. */
+  /** The handshake negotiated pacing (`negotiatesPacedCredits`). */
   grantPaced(): void {
     this.batch = PACED_INBOUND_CREDIT_GRANT_BATCH;
   }

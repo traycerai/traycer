@@ -639,6 +639,22 @@ export const SESSION_CAPABILITY_FINE_CREDITS = "flowControl.fineCredits";
 export const SESSION_CAPABILITY_PACED_CREDITS = "flowControl.pacedCredits";
 
 /**
+ * Whether this side paces its bulk and grants every
+ * {@link PACED_INBOUND_CREDIT_GRANT_BATCH} frames: only when it sent
+ * {@link SESSION_CAPABILITY_PACED_CREDITS} AND the peer did, in this handshake.
+ * Pacing against a peer that was never told to grant that often stalls for good.
+ */
+export function negotiatesPacedCredits(
+  sent: readonly string[],
+  received: readonly string[],
+): boolean {
+  return (
+    sent.includes(SESSION_CAPABILITY_PACED_CREDITS) &&
+    received.includes(SESSION_CAPABILITY_PACED_CREDITS)
+  );
+}
+
+/**
  * Both peers advertise this in OPEN / OPEN_ACK to keep a session through a
  * relay-leg loss; otherwise the session behaves as before. The ledger starts
  * before negotiation, at the first transport mux frame, and is dropped if the
