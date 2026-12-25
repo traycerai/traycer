@@ -2,7 +2,7 @@ import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-c
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import {
   act,
   cleanup,
@@ -24,7 +24,6 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -43,11 +42,13 @@ import {
 } from "@traycer/protocol/host/index";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   installLegendListTestClock,
   installLegendListViewportMetrics,
+  settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { setHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
 import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
@@ -58,7 +59,6 @@ import {
 } from "@/components/share-on-x/sent-messages";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
-import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import {
   __getChatSessionRegistryForTests,
@@ -82,6 +82,8 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useListedSandboxStatesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import { useWokenSandboxStore } from "@/stores/sandboxes/woken-sandbox-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
@@ -101,6 +103,7 @@ import {
   hostDirectoryTestState,
   hydrateBoundary,
   layoutPhaseProbe,
+  type RunningSandbox,
 } from "./chat-tile-evicted-send-mock-state";
 
 export const EPIC_ID = "epic-evicted-send";
@@ -594,41 +597,6 @@ function chatStarterRecord(
   };
 }
 
-export function cloudChatSummary(input: {
-  readonly taskId: string;
-  readonly chatId: string;
-  readonly ownerUserId: string;
-  readonly ownerHostId: string;
-  readonly creatorUserId: string | null | undefined;
-}): CloudChatSummary {
-  const summary = {
-    identity: {
-      taskId: input.taskId,
-      chatId: input.chatId,
-      ownerUserId: input.ownerUserId,
-    },
-    ownerHostId: input.ownerHostId,
-    createdAt: 1,
-    visibility:
-      input.ownerUserId === SAVED_CREATOR_USER_ID
-        ? ("private" as const)
-        : ("task" as const),
-    title: CHAT_ARTIFACT.name,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: 1,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer: input.ownerUserId === SAVED_CREATOR_USER_ID,
-  } satisfies Omit<CloudChatSummary, "creatorUserId">;
-  return input.creatorUserId === undefined
-    ? summary
-    : { ...summary, creatorUserId: input.creatorUserId };
-}
-
 const AT_REST: ChatServing = {
   ownerHostId: HOST_ID,
   state: "at-rest",
@@ -650,13 +618,26 @@ function mountListedTile(input: {
   /** The tile's node already names the chat's owner. */
   readonly tagged: boolean;
   readonly frameTile: (tile: ReactNode) => ReactNode;
+  /** The app's own computer, which serves it; `null` leaves the chat's host to. */
+  readonly ownComputer: string | null;
 }): Mounted {
-  const { source, tabHostId, evicted, tagged, frameTile } = input;
+  const { source, tabHostId, evicted, tagged, frameTile, ownComputer } = input;
   const authority = mountTestSelectionAuthority({
     hosts: [
       { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+      ...(ownComputer === null
+        ? []
+        : [
+            {
+              hostId: ownComputer,
+              kind: "local" as const,
+              teamOwned: false,
+              route: "direct" as const,
+            },
+          ]),
     ],
-    readyComputers: [HOST_ID],
+    localHostId: ownComputer,
+    readyComputers: ownComputer === null ? [HOST_ID] : [ownComputer, HOST_ID],
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -752,6 +733,7 @@ export async function mountRestoredOnThePool(
         {tile}
       </RestoredChatComposerOwner>
     ),
+    ownComputer: null,
   });
   const box = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(streams).toHaveLength(1));
@@ -776,6 +758,7 @@ export async function mountOnThePoolUnanswered(
     evicted: true,
     tagged: false,
     frameTile: unframed,
+    ownComputer: null,
   });
   await openFirstStream(access, source);
   return mounted;
@@ -792,10 +775,66 @@ export async function mountOnItsHost(
     evicted: false,
     tagged: false,
     frameTile: unframed,
+    ownComputer: null,
   });
   await openFirstStream(access, source);
   expect(sessionPeers()).toEqual([HOST_ID]);
   return mounted;
+}
+
+/** The chat asked for on its own host, which has not answered yet. */
+export async function mountAskingItsHost(
+  source: ChatSourceFixture,
+  ownComputer: string | null,
+): Promise<Mounted> {
+  const mounted = mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: false,
+    tagged: true,
+    frameTile: unframed,
+    ownComputer,
+  });
+  await waitFor(() => {
+    expect(streams).toHaveLength(1);
+  });
+  expect(sessionPeers()).toEqual([HOST_ID]);
+  return mounted;
+}
+
+/** The host cannot open the chat now; the session goes on asking it. */
+export function refuseForNow(stream: ChatStream, code: string): void {
+  act(() => {
+    stream.callbacks.onConnectionStatus(
+      "reconnecting",
+      null,
+      {
+        code,
+        reason: `${code}: test host refusal`,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+      null,
+    );
+  });
+}
+
+/** The task's list says that the chat's host has dropped it, or no longer. */
+export async function listSaysDropped(dropped: boolean): Promise<void> {
+  const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (task === null) throw new Error("expected the open task");
+  act(() => {
+    task.store
+      .getState()
+      .applyChatRecordEvictions([
+        { chatId: CHAT_ARTIFACT.id, evicted: dropped },
+      ]);
+  });
+  await settleLegendList();
+  expect(task.store.getState().evictedChatIds.has(CHAT_ARTIFACT.id)).toBe(
+    dropped,
+  );
 }
 
 async function openFirstStream(
@@ -853,6 +892,7 @@ export async function mountOnThePoolBoundTo(
       evicted: true,
       tagged: false,
       frameTile: unframed,
+      ownComputer: null,
     }),
     { tabHostId, access, source },
   );
@@ -874,6 +914,7 @@ export function mountTaggedOnThePool(
       evicted: true,
       tagged: true,
       frameTile: unframed,
+      ownComputer: null,
     }),
     { tabHostId: HOST_ID, access, source },
   );
@@ -1051,23 +1092,6 @@ export function textInContent(content: JsonContent): string {
   return content.content?.map(textInContent).join("") ?? "";
 }
 
-/** The pool's arm for the chats of the viewer's team, which has not answered. */
-export function publishTeamChatArm(): PoolArmClient {
-  const client = new PoolArmClient();
-  publishEnvironmentArmScope(
-    {
-      poolHostId: poolEntry.hostId,
-      client,
-      viewerId: SAVED_CREATOR_USER_ID,
-      environmentIds: [TEAM_ENVIRONMENT_OWNER_ID],
-      environmentIdByTeamId: new Map([["team-1", TEAM_ENVIRONMENT_OWNER_ID]]),
-      supported: new Set(["environment.chats.subscribe"]),
-    },
-    false,
-  );
-  return client;
-}
-
 export function settleEvictedSendHostTier(): void {
   settleProcessHostRpcTierPlan(poolEntry);
 }
@@ -1105,6 +1129,7 @@ export function resetEvictedSendFixture(): void {
   cloudChatListTestState.requestCount = 0;
   hostDirectoryTestState.teamSandboxForCurrentChat = false;
   hostDirectoryTestState.runningSandbox = null;
+  hostDirectoryTestState.listAnswers = false;
   useListedSandboxStatesStore.setState({ byHostId: null });
   useComposerDraftStore.setState({ drafts: {} });
   useComposerRunSettingsStore.getState().resetForTests();
@@ -1141,4 +1166,176 @@ export function teardownEvictedSendFixture(): void {
   resetFocusedComposerControlsForTests();
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, []);
   hydrateBoundary.client = null;
+}
+
+export interface HostCase {
+  readonly host: string;
+  readonly sandbox: RunningSandbox | null;
+  readonly source: ChatSourceFixture;
+}
+
+export const COMPUTER: HostCase = {
+  host: "computer",
+  sandbox: null,
+  source: TEAM_CREATOR_CHAT_SOURCE,
+};
+export const PERSONAL_SANDBOX: HostCase = {
+  host: "personal sandbox",
+  sandbox: "personal",
+  source: {
+    ownerUserId: SAVED_CREATOR_USER_ID,
+    starterUserId: SAVED_CREATOR_USER_ID,
+  },
+};
+export const TEAM_SANDBOX: HostCase = {
+  host: "team's sandbox",
+  sandbox: "team",
+  source: TEAM_CREATOR_CHAT_SOURCE,
+};
+export const SANDBOXES: readonly HostCase[] = [PERSONAL_SANDBOX, TEAM_SANDBOX];
+export const HOSTS: readonly HostCase[] = [COMPUTER, ...SANDBOXES];
+
+export function runsOn({ sandbox }: HostCase): void {
+  hostDirectoryTestState.runningSandbox = sandbox;
+  hostDirectoryTestState.teamSandboxForCurrentChat = sandbox === "team";
+}
+
+/** The app's list of sandboxes has the one it saw waking. */
+export function justWoke(): void {
+  hostDirectoryTestState.teamSandboxForCurrentChat = true;
+  useWokenSandboxStore.setState({
+    byHostId: { [HOST_ID]: { awakeAt: Date.now(), reached: true } },
+  });
+  onTestFinished(() => {
+    useWokenSandboxStore.setState({ byHostId: {} });
+  });
+}
+
+export const HOST_ONLY_TEXT = "Only the host has this";
+/** A message in the host's copy of the chat and not in the cloud's. */
+export const HOST_ONLY_MESSAGE: SnapshotMessage = {
+  role: "user",
+  messageId: "message-host-only",
+  sender: { type: "user", userId: SAVED_CREATOR_USER_ID },
+  message: {
+    kind: "user",
+    content: textOnlyDraftOf(HOST_ONLY_TEXT),
+    browserAnnotations: [],
+  },
+  timestamp: 2,
+  sessionAnchor: null,
+};
+
+/**
+ * A message held over the copy, and the host's session for it just opened:
+ * the host has brought the chat's records back and has sent no snapshot.
+ */
+export async function holdUntilTheHostsSessionOpens(
+  hostCase: HostCase,
+  mount: typeof mountOnThePoolUnanswered,
+): Promise<Mounted> {
+  runsOn(hostCase);
+  const mounted = await mount(POOL_VIEWER_ACCESS, hostCase.source);
+  putInComposer(FIRST_TEXT);
+  clickSend();
+  await waitFor(() => {
+    expect(pendingRows()).toHaveLength(1);
+  });
+  await answerHydrate(0);
+  await waitFor(() => {
+    expect(streams).toHaveLength(2);
+  });
+  return mounted;
+}
+
+const SEND_FAILED = "Couldn't send this message.";
+
+/** The message is back in the draft, said once, and never went out. */
+export async function expectHandedBack(): Promise<void> {
+  await waitFor(() => {
+    expect(pendingRows()).toHaveLength(0);
+    expect(toast.getToasts().length).toBeGreaterThan(0);
+  });
+  await settleLegendList();
+  expect(
+    toast.getToasts().map((shown) => ("title" in shown ? shown.title : null)),
+  ).toEqual([SEND_FAILED]);
+  expect(
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+      ?.content,
+  ).toEqual(draftOf(FIRST_TEXT));
+  expect(streams.flatMap(sendFramesOf)).toEqual([]);
+}
+
+export function expectOpenBox(): void {
+  expect(screen.getAllByTestId("composer-editor")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+}
+
+/** The host refuses the chat, and the cloud's copy of it is on screen. */
+export async function mountRefused(
+  source: ChatSourceFixture,
+  ownComputer: string | null,
+): Promise<void> {
+  await mountAskingItsHost(source, ownComputer);
+  refuseForNow(streams[0], "CHAT_OPEN_FAILED");
+  await waitFor(() => expect(streams).toHaveLength(2));
+  openStream(
+    streams[1],
+    { ...POOL_VIEWER_ACCESS, ownerUserId: source.ownerUserId },
+    undefined,
+    source.ownerUserId,
+  );
+  await settleLegendList();
+  expect(screen.getByText("An earlier message")).not.toBeNull();
+}
+
+/** The person writes FIRST_TEXT and presses Send. */
+export async function sendFirstText(): Promise<void> {
+  putInComposer(FIRST_TEXT);
+  await settleLegendList();
+  clickSend();
+}
+
+/** One message waits for the host: not sent, not given back. */
+export async function expectMessageHeld(): Promise<void> {
+  await settleLegendList();
+  expect(pendingRows()).toHaveLength(1);
+  expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
+  expect(toast.getToasts()).toHaveLength(0);
+  expect(streams.flatMap(sendFramesOf)).toEqual([]);
+}
+
+/** The host refuses the chat, and drops its records after. */
+async function refusedThenDropped(source: ChatSourceFixture): Promise<void> {
+  await mountRefused(source, null);
+  refuseForNow(streams[0], "CHAT_EVICTED_UNREACHABLE");
+  await listSaysDropped(true);
+  await sendFirstText();
+}
+
+/** The message waits for the host, which refuses the chat meanwhile. */
+async function refusedWhileAsked(source: ChatSourceFixture): Promise<void> {
+  await mountTaggedOnThePool(POOL_VIEWER_ACCESS, source);
+  await sendFirstText();
+  await listSaysDropped(false);
+  await waitFor(() => expect(streams).toHaveLength(2));
+  refuseForNow(streams[1], "CHAT_EVICTED_UNREACHABLE");
+}
+
+/** Every host, refusing the chat before the send and before the hydrate. */
+export const REFUSALS_BEFORE_A_NEW_ATTEMPT = HOSTS.flatMap((hostCase) => [
+  { ...hostCase, order: "before the send", refuse: refusedThenDropped },
+  { ...hostCase, order: "before the hydrate", refuse: refusedWhileAsked },
+]);
+
+/** The host has the chat again, and the message waits for the new attempt. */
+export async function holdForANewAttempt(
+  hostCase: (typeof REFUSALS_BEFORE_A_NEW_ATTEMPT)[number],
+): Promise<void> {
+  runsOn(hostCase);
+  await hostCase.refuse(hostCase.source);
+  await answerHydrate(0);
+  await waitFor(() => expect(streams).toHaveLength(3));
+  await expectMessageHeld();
 }

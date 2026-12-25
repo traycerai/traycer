@@ -1,6 +1,6 @@
 /**
- * What leads the phone shell's open tabs: the bell, in the strip's own row or
- * in the header beside the sidebar button, New Task and the Tasks label.
+ * What leads the phone shell's task history: the bell, in the strip's own row or
+ * in the header beside the sidebar button, and New Task.
  * Mounted through the real `SideTabStrip`, so the popover store and the
  * host-notifications pipeline are what production wires.
  */
@@ -11,7 +11,6 @@ import {
   fireEvent,
   render,
   screen,
-  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -29,7 +28,6 @@ import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-fo
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
-import { visibleSpinnerFrames } from "@/components/ui/__tests__/visible-spinner-frames";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -182,7 +180,6 @@ function signIn(): void {
   );
 }
 
-/** Vertical and expanded: the arrangement `useLiveAgentsInStrip` admits. */
 function openEpicTabs(names: ReadonlyArray<string>): void {
   const refs = names.map((name): TabRef => {
     const id = `e-${name.toLowerCase().replaceAll(" ", "-")}`;
@@ -225,7 +222,7 @@ describe("the phone shell's top row", () => {
     resetSharedState();
   });
 
-  it("starts with the toggle, the bell and History, over Home, New Task and the Tasks label", async () => {
+  it("starts with the toggle and the bell, with no History button, over Home and New Task", async () => {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
     openEpicTabs(["Alpha", "Beta"]);
     renderStrip("expanded");
@@ -234,18 +231,15 @@ describe("the phone shell's top row", () => {
     const order = [
       "side-tab-strip-collapse",
       "notifications-bell",
-      "history-button",
       "tab-home",
       "side-strip-new-task",
-      "side-strip-tasks-label",
+      "sidebar-task-history",
     ];
     const drawn = [...strip.querySelectorAll("[data-testid]")]
       .map((element) => element.getAttribute("data-testid") ?? "")
       .filter((id) => order.includes(id));
     expect(drawn).toEqual(order);
-    expect(screen.getByTestId("side-strip-tasks-label").textContent).toBe(
-      "Tasks2",
-    );
+    expect(screen.queryByTestId("history-button")).toBeNull();
   });
 
   it("draws the hidden sidebar's one bell in the header until the sidebar slides over it", async () => {
@@ -315,7 +309,7 @@ describe("the phone shell's top row", () => {
     await screen.findByTestId("side-tab-strip");
 
     expect(screen.queryByTestId("notifications-bell")).toBeNull();
-    expect(screen.getByTestId("history-button")).toBeTruthy();
+    expect(screen.getByTestId("side-tab-strip-collapse")).toBeTruthy();
   });
 });
 
@@ -434,30 +428,10 @@ describe("SideStripNewTask (always primary)", () => {
 });
 
 /**
- * `AgentSpinningDots`' default ("dots") frames: the ten braille cells a
- * running agent shows everywhere. Written out, not imported, because the claim
- * is that the strip draws THESE and not some other preset.
- */
-const RUNNING_DOTS_FRAMES: ReadonlyArray<string> = [
-  "⠋",
-  "⠙",
-  "⠹",
-  "⠸",
-  "⠼",
-  "⠴",
-  "⠦",
-  "⠧",
-  "⠇",
-  "⠏",
-];
-
-/**
- * Running work on the strip's own rows, read off the real
- * `SideTabStrip` with the host's activity plane seeded rather than the row's
- * props written by hand: the expanded row draws a running turn as the shared
- * spinning dots, and the collapsed tile draws it as the meter's turn pips and
- * carries no spinner. The dots' own motion and reduced-motion behaviour are
- * `tab-leading-icon.test.tsx`'s.
+ * Running work on the rail's tiles, read off the real `SideTabStrip` with the
+ * host's activity plane seeded rather than the tile's props written by hand:
+ * the collapsed tile draws a running turn as the meter's turn pips and carries
+ * no spinner.
  */
 describe("SideTabStrip rows: running work (F3, D5)", () => {
   beforeEach(() => {
@@ -489,37 +463,6 @@ describe("SideTabStrip rows: running work (F3, D5)", () => {
       "connected",
     );
   }
-
-  describe("in the phone shell's expanded strip", () => {
-    it("expanded: a running task's row draws AgentSpinningDots' default dots inside a named status, and an idle task's row draws none", async () => {
-      openEpicTabs(["Alpha", "Beta"]);
-      seedRunningAlpha();
-      renderStrip("expanded");
-      await screen.findByTestId("side-tab-strip");
-
-      const alpha = within(screen.getByTestId("tab-epic-e-alpha"));
-      const glyph = alpha
-        .getByTestId("side-tab-trailing")
-        .querySelector('[data-status-glyph="running"]');
-      if (!(glyph instanceof HTMLElement))
-        throw new Error("expected the running task's row to draw a glyph");
-
-      expect(glyph.querySelector("svg")).toBeNull();
-      const shown = visibleSpinnerFrames(glyph);
-      expect(shown).toHaveLength(1);
-      expect(RUNNING_DOTS_FRAMES).toContain(shown[0]);
-      expect(glyph.closest('[role="status"]')?.getAttribute("aria-label")).toBe(
-        "Task activity in progress",
-      );
-      // The control: Beta has nothing running and draws no spinner, so the glyph
-      // above follows its own task's activity rather than every row's.
-      expect(
-        screen
-          .getByTestId("tab-epic-e-beta")
-          .querySelector('[data-status-glyph="running"]'),
-      ).toBeNull();
-    });
-  });
 
   describe("on the desktop's rail", () => {
     it("collapsed: a running task's tile shows its running agents as turn pips and draws no spinner", async () => {

@@ -279,13 +279,15 @@ function SessionTabSpecimen(): ReactNode {
 /**
  * Why a region has no node on this canvas, one line each.
  *
- * All three are shell chrome the app column draws OUTSIDE the sample tab, and
- * each resolves a runtime this fixture has no host for. The driver prints them
+ * All but the rail's are shell chrome the app column draws OUTSIDE the sample
+ * tab, and each resolves a runtime this fixture has no host for. The driver prints them
  * rather than counting them as covered.
  */
 const NO_CANVAS_NODE: Readonly<Partial<Record<RegionId, string>>> = {
   homeTab:
     "at the top placement this fixture's header is a specimen with no tab strip; the real Home is measured in the side-strip variants, where the real SideTabStrip draws it",
+  tracyTab:
+    "Tracy's row needs a signed-in person, whom only the account variants have",
   usageLimits:
     "the status bar's usage cluster resolves the watched host's rate-limit subscription, which needs a live host",
   resourceMonitor:

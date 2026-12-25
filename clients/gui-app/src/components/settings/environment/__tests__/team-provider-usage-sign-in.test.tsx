@@ -124,6 +124,7 @@ function seedLocalSignInProfileRecords(harness: TeamBoundaryPageHarness): void {
   harness.queryClient.setQueryDefaults(queryKey, { staleTime: Infinity });
   harness.queryClient.setQueryData<EnvironmentProfileRecords>(queryKey, {
     profileSyncEnabled: true,
+    environmentRevision: null,
     providers: [
       {
         providerId: "antigravity",

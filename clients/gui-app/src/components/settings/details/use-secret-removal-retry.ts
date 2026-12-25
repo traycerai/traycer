@@ -7,7 +7,7 @@ import type { DetailsItemRetry } from "@/components/settings/details/details-dra
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   invalidateEnvironmentReads,
-  useAwaitedEnvironmentHandOver,
+  useHandOverAwaitingBoth,
 } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
@@ -81,7 +81,7 @@ function hasKnownCleanupFailure(
 export function useSecretRemovalRetry(): DetailsItemRetry {
   const queryClient = useQueryClient();
   const mayWriteNow = useSecretsMayWriteNow();
-  const handOver = useAwaitedEnvironmentHandOver();
+  const handOver = useHandOverAwaitingBoth();
   // One mutation keeps the reads and destroy in sequence, with a shared
   // pending/refusal state.
   const retry = useSecretsOperationMutation<string | null, DetailsSubject>({

@@ -19,6 +19,7 @@ import {
   readTerminalRequest,
   swapTerminalRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -5914,41 +5915,56 @@ describe("handOff for a New bot dialog whose draft was moved", () => {
     content: [{ type: "paragraph" as const }],
   };
 
-  it("keeps the draft on the computer a person picked while a New bot create ran, sets no pin, and clears the stage", async () => {
-    const epicId = "epic-handoff-picked";
-    surfaceKey = newConversationSurfaceKey(epicId);
-    onTestFinished(() =>
-      useNewConversationModalStore.getState().resetForTests(),
-    );
-    const { deps } = harness(
-      {
-        createSandbox: () => {
-          const drafts = useNewConversationModalStore.getState();
-          drafts.setContent(epicId, TEXT_DOC);
-          drafts.setPlacedHost(epicId, {
-            hostId: "computer-a",
-            chosenBy: "person",
-          });
-          return created;
+  it.each([
+    {
+      holding: "text",
+      fill: (epicId: string) =>
+        useNewConversationModalStore.getState().setContent(epicId, TEXT_DOC),
+    },
+    {
+      holding: "only a model",
+      fill: (epicId: string) =>
+        useNewConversationModalStore
+          .getState()
+          .setSettings(epicId, PICKED_SETTINGS),
+    },
+  ])(
+    "keeps a draft with $holding on the computer a person picked while a New bot create ran, sets no pin, and clears the stage",
+    async ({ fill }) => {
+      const epicId = "epic-handoff-picked";
+      surfaceKey = newConversationSurfaceKey(epicId);
+      onTestFinished(() =>
+        useNewConversationModalStore.getState().resetForTests(),
+      );
+      const { deps } = harness(
+        {
+          createSandbox: () => {
+            fill(epicId);
+            useNewConversationModalStore.getState().setPlacedHost(epicId, {
+              hostId: "computer-a",
+              chosenBy: "person",
+            });
+            return created;
+          },
         },
-      },
-      true,
-    );
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+        true,
+      );
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
 
-    await run(false, deps);
+      await run(false, deps);
 
-    expect(
-      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
-        ?.placedHost,
-    ).toEqual({ hostId: "computer-a", chosenBy: "person" });
-    expect(
-      useSurfaceHostSelectionStore.getState().selections[
-        newBotSurfaceKey(epicId)
-      ],
-    ).toBeUndefined();
-    expect(readStagedSandbox(surfaceKey)).toBeNull();
-  });
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+          ?.placedHost,
+      ).toEqual({ hostId: "computer-a", chosenBy: "person" });
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newBotSurfaceKey(epicId)
+        ],
+      ).toBeUndefined();
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+    },
+  );
 
   it("takes the sandbox as usual when the draft is empty even though its host was picked", async () => {
     const epicId = "epic-handoff-empty";

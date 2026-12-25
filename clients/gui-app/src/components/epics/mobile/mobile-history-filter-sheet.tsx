@@ -20,7 +20,7 @@ import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 const SHORT_COUNT: Readonly<Record<HistoryFilterGroup, number>> = {
   label: 5,
   owner: Infinity,
-  environment: Infinity,
+  environment: 3,
   host: 3,
   repo: 3,
   folder: 0,

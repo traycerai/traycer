@@ -104,7 +104,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 function renderPage(
-  section: "mcp-servers" | "skills" | "sandboxes" | "storage",
+  section: "secrets" | "mcp-servers" | "skills" | "sandboxes" | "storage",
   status: EnvironmentStatusResponseV14,
 ): void {
   const { client } = buildEnvironmentClient({
@@ -155,6 +155,12 @@ afterEach(() => {
 
 describe("LocalMovePageOr", () => {
   it.each([
+    [
+      "secrets",
+      "Secrets",
+      "Secrets are kept in an environment, not on a computer.",
+      "Move Old laptop to Personal to see Personal's secrets here.",
+    ],
     [
       "sandboxes",
       "Sandboxes",
