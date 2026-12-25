@@ -18,15 +18,19 @@ import {
 } from "@/stores/home/task-entrance";
 
 class ControlledAnimation extends EventTarget implements Animation {
-  effect: KeyframeEffect | null = null;
+  effect: AnimationEffect | null = null;
   timeline: AnimationTimeline | null = null;
   currentTime: CSSNumberish | null = 0;
   startTime: CSSNumberish | null = null;
+  id = "controlled-animation";
   playbackRate = 1;
   playState: AnimationPlayState = "running";
   replaceState: AnimationReplaceState = "active";
-  oncancel: ((this: Animation, ev: Event) => unknown) | null = null;
-  onfinish: ((this: Animation, ev: Event) => unknown) | null = null;
+  overallProgress: number | null = 0;
+  pending = false;
+  oncancel: Animation["oncancel"] = null;
+  onfinish: Animation["onfinish"] = null;
+  onremove: Animation["onremove"] = null;
   readonly finished: Promise<Animation>;
   readonly ready: Promise<Animation>;
   private resolveFinished: ((animation: Animation) => void) | null = null;

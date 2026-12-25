@@ -9,17 +9,6 @@ type CapturedAnimation = {
 declare global {
   interface Window {
     __taskEntranceAnimations?: CapturedAnimation[];
-    __instantTaskSend?: {
-      readonly failCreate: () => void;
-      readonly reservation: () => {
-        readonly draftId: string;
-        readonly tabId: string;
-      } | null;
-    };
-    __newDraftShortcut?: {
-      readonly activeSurface: () => string | null;
-      readonly createRequests: () => number;
-    };
   }
 }
 
@@ -372,7 +361,8 @@ test("refused create restores its exact draft text without starting a return ent
     window.__instantTaskSend?.reservation(),
   );
   expect(reservation).not.toBeNull();
-  if (reservation === null) throw new Error("expected the Send's reservation");
+  if (reservation === null || reservation === undefined)
+    throw new Error("expected the Send's reservation");
   await page.evaluate(() => window.__instantTaskSend?.failCreate());
   const draftSurface = `draft:${reservation.draftId}`;
   await expect(
