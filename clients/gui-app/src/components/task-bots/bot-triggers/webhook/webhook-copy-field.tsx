@@ -7,10 +7,10 @@ import {
   shownAddress,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-mask";
 import {
+  toolHasValues,
   useWebhookPressStore,
   type WebhookCopyPart,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
-import { isAfter } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -114,7 +114,7 @@ export function WebhookAddressAndKey(props: {
   const { bindingId, address } = webhook;
   const toCopy = useWebhookPressStore((state) => state.toCopy[bindingId]);
   const next =
-    toCopy === undefined || isAfter(webhook.lastDelivered, toCopy.since)
+    toCopy === undefined || toolHasValues(toCopy, webhook.lastDelivered)
       ? undefined
       : toCopy.parts[0];
   const markCopied = useWebhookPressStore((state) => state.markCopied);

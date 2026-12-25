@@ -1,7 +1,11 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import {
+  wasMade,
+  type LostReplacement,
+} from "@/components/task-bots/bot-triggers/webhook/use-lost-replacement";
 import type {
   WebhookActions,
   WebhookOutcome,
@@ -61,6 +65,17 @@ export function useWebhookActions(
   const { mutateAsync } = useBotWebhookWriteMutation(bot);
   const { mutateAsync: sendTest } = useBotWebhookWriteMutation(bot);
   const reveal = useRevealBotWebhookKey(bot);
+  // Kept here rather than in the window that asked, which may close first.
+  const [lost, setLost] = useState<ReadonlyArray<LostReplacement>>([]);
+  const offered = useRef(new Set<LostReplacement>());
+  useEffect(() => {
+    for (const replacement of lost) {
+      if (offered.current.has(replacement)) continue;
+      if (!wasMade(replacement, webhook)) continue;
+      offered.current.add(replacement);
+      offerReplaced(replacement.what, webhook);
+    }
+  }, [lost, webhook, offerReplaced]);
 
   const pressed = (result: WebhookPressResult, offline: boolean): void =>
     recordPress(bindingId, {
@@ -74,17 +89,23 @@ export function useWebhookActions(
     request: BotWebhookWrite,
   ): Promise<WebhookOutcome> => {
     if (!mayWrite()) return Promise.resolve("refused");
+    const what = replacedBy(request);
     return by(request).then(
       (after) => {
-        const what = replacedBy(request);
         if (what !== null && after !== null) offerReplaced(what, after);
         return "done";
       },
-      (error: unknown) =>
+      (error: unknown) => {
         // Someone else removed it first.
-        request.op === "webhooks.remove" && isBotConnectorNotFound(error)
-          ? "done"
-          : webhookOutcomeOf(error),
+        if (request.op === "webhooks.remove" && isBotConnectorNotFound(error)) {
+          return "done";
+        }
+        const outcome = webhookOutcomeOf(error);
+        if (what !== null && outcome === "offline") {
+          setLost((earlier) => [...earlier, { what, before: webhook }]);
+        }
+        return outcome;
+      },
     );
   };
   const write = (

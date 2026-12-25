@@ -13,12 +13,17 @@ export type WebhookKnown =
   | { readonly kind: "unknown" }
   | { readonly kind: "unread" }
   | { readonly kind: "gone" }
-  | { readonly kind: "found"; readonly webhook: ConnectorWebhook };
+  | {
+      readonly kind: "found";
+      readonly webhook: ConnectorWebhook;
+      /** Whether the list was read since the card last changed. */
+      readonly current: boolean;
+    };
 
 export type WebhookCardBody =
   /** Waits for a person's Allow. Without a key each one is asked for. */
   | { readonly kind: "ask"; readonly always: boolean }
-  /** Its webhook is null until the list has it: resuming needs its version. */
+  /** Its webhook is null until a current list has it: resuming needs its version. */
   | { readonly kind: "ask-resume"; readonly webhook: ConnectorWebhook | null }
   | { readonly kind: "adding" }
   | { readonly kind: "failed"; readonly reason: string | null }
@@ -90,7 +95,8 @@ function resumeBody(stamp: WebhookStamp, known: WebhookKnown): WebhookCardBody {
   if (stamp.state === "dismissed") return { kind: "dismissed" };
   if (stamp.state === "done") return { kind: "resumed" };
   if (known.kind === "gone") return { kind: "removed" };
-  const webhook = known.kind === "found" ? known.webhook : null;
+  const webhook =
+    known.kind === "found" && known.current ? known.webhook : null;
   return webhook?.state === "active"
     ? { kind: "resumed" }
     : { kind: "ask-resume", webhook };

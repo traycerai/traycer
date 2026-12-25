@@ -31,11 +31,23 @@ export type WebhookReplaced = ConnectorWebhookKeyKind | "address";
 export interface WebhookToCopy {
   /** In the order to copy them. */
   readonly parts: ReadonlyArray<WebhookCopyPart>;
-  /**
-   * When the server made them, or null for those a webhook began with. A
-   * request delivered later came with them, so its tool has them.
-   */
+  /** When the server made them, or null for those a webhook began with. */
   readonly since: string | null;
+}
+
+/** How long after a Replace the server may still take the old value. */
+const OLD_VALUE_TAKEN_MS = 2_000;
+
+/** Whether a request came with these values, so the tool has them already. */
+export function toolHasValues(
+  { since }: WebhookToCopy,
+  lastDelivered: string | null,
+): boolean {
+  if (lastDelivered === null) return false;
+  return (
+    since === null ||
+    Date.parse(lastDelivered) - Date.parse(since) > OLD_VALUE_TAKEN_MS
+  );
 }
 
 const NEW_WEBHOOK: WebhookToCopy = { parts: ["address", "key"], since: null };
@@ -54,7 +66,10 @@ interface WebhookPressState {
   readonly recordPress: (bindingId: string, press: WebhookPress | null) => void;
   /** Offers a new webhook's values to copy. */
   readonly offerNew: (bindingId: string) => void;
-  /** Offers what a Replace made; `webhook` is as read after it. */
+  /**
+   * Offers what a Replace made, then the values from before it that the tool
+   * still lacks; `webhook` is as read after it.
+   */
   readonly offerReplaced: (
     what: WebhookReplaced,
     webhook: ConnectorWebhook,
@@ -76,13 +91,22 @@ export const useWebhookPressStore = create<WebhookPressState>()((set) => ({
     })),
   offerNew: (bindingId) =>
     set((state) => ({ toCopy: { ...state.toCopy, [bindingId]: NEW_WEBHOOK } })),
-  offerReplaced: (what, { bindingId, changed }) =>
-    set((state) => ({
-      toCopy: {
-        ...state.toCopy,
-        [bindingId]: { parts: NEW_PARTS[what], since: changed?.at ?? null },
-      },
-    })),
+  offerReplaced: (what, webhook) =>
+    set(({ toCopy }) => {
+      const { bindingId, changed, keyKind, lastDelivered } = webhook;
+      const earlier = toCopy[bindingId];
+      const lacking =
+        earlier === undefined || toolHasValues(earlier, lastDelivered)
+          ? []
+          : earlier.parts;
+      const parts = new Set<WebhookCopyPart>([...NEW_PARTS[what], ...lacking]);
+      if (keyKind !== "key") parts.delete("key");
+      // A request with the old value, taken right after, clears `changed`.
+      const since = changed?.at ?? lastDelivered;
+      return {
+        toCopy: { ...toCopy, [bindingId]: { parts: [...parts], since } },
+      };
+    }),
   markCopied: (bindingId, part) =>
     set(({ presses, toCopy }) => {
       const offered = toCopy[bindingId];

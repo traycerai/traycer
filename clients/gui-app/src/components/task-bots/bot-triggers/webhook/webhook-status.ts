@@ -51,7 +51,7 @@ export function webhookRequestCount(count: number): string {
   return `${count} ${count === 1 ? "request" : "requests"}`;
 }
 
-export function isAfter(at: string | null, other: string | null): boolean {
+function isAfter(at: string | null, other: string | null): boolean {
   if (at === null) return false;
   return other === null || Date.parse(at) > Date.parse(other);
 }

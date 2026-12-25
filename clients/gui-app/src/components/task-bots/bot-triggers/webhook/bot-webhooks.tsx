@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { ChevronRight, Webhook } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
@@ -13,6 +13,7 @@ import {
   WebhookViewerRow,
   type WebhookReceiver,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-row";
+import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { WebhookWords } from "@/components/task-bots/bot-triggers/webhook/webhook-status-line";
 import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -22,6 +23,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import {
   useBotWebhookRequestsQuery,
   useSendBotWebhookRequestMutation,
+  type AwaitedWebhookRequest,
 } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { computerNameFromLabel } from "@/lib/host/host-name";
@@ -147,7 +149,11 @@ export function BotWebhookRequests(props: {
   const { form, webhook } = props;
   const { bot } = form;
   const { bindingId } = webhook;
-  const requests = useBotWebhookRequestsQuery(bot, bindingId, true);
+  const [sent, setSent] = useState<AwaitedWebhookRequest | null>(null);
+  const press = useWebhookPressStore((state) => state.presses[bindingId]);
+  const tested =
+    press?.result === "test-arrived" ? { id: null, since: press.at } : null;
+  const requests = useBotWebhookRequestsQuery(bot, bindingId, sent ?? tested);
   const { mutateAsync: send } = useSendBotWebhookRequestMutation(
     bot,
     bindingId,
@@ -170,7 +176,9 @@ export function BotWebhookRequests(props: {
       onBack={form.hideRequests}
       onOpenLanding={openLanding}
       send={(requestId) =>
-        send(requestId).then(() => "done" as const, webhookOutcomeOf)
+        send(requestId)
+          .then(() => "done" as const, webhookOutcomeOf)
+          .finally(() => setSent({ id: requestId, since: Date.now() }))
       }
     />
   );
