@@ -158,7 +158,7 @@ describe("the device's notes of where a kept edit is placed", () => {
     ]);
   });
 
-  it("A second try in the same document waits for its own note", async () => {
+  it("A second try in the same document waits only when it goes there as other bytes", async () => {
     const { notes, begin } = await keepOneEdit();
     const firstWay = { docGuid: "second", as: new Uint8Array([1]) };
     const secondWay = { docGuid: "second", as: new Uint8Array([2]) };
@@ -167,8 +167,17 @@ describe("the device's notes of where a kept edit is placed", () => {
     await heldBodyJournal.flush();
     expect(await placesInWords()).toEqual([["second: 1"]]);
 
+    // The document is given the same bytes again, which the device has.
+    expect(begin("second")).toBeNull();
+    notes.add({ docGuid: "second", as: new Uint8Array([1]) });
+    await heldBodyJournal.flush();
+    expect(await placesInWords()).toEqual([["second: 1"]]);
+
+    // The server refused those bytes: other ones go there next.
     faultyDevice().arm(() => false);
     const slow = faultyDevice().holdNextWrite();
+    notes.add({ docGuid: "second", as: "announced" });
+    expect(notes.areLost()).toBe(true);
     const noted = begin("second");
     await slow.whenParked;
     expect(noted).not.toBeNull();

@@ -35,6 +35,8 @@ export const line = (...words: readonly string[]): readonly string[] => [
 
 export interface WorldOptions {
   readonly startsOnPool?: true;
+  /** The document the pool opens on, at the copy it has published. */
+  readonly serves?: { readonly guid: string; readonly position: number };
   /** The servers serve other documents than those of the run before. */
   readonly afterRestart?: true;
   readonly name: string;
@@ -134,6 +136,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       ...(options.startsOnPool === true ? { startsOnPool: true } : {}),
       ...(options.afterRestart === true ? { afterRestart: true } : {}),
       userId: options.userId,
+      ...(options.serves === undefined ? {} : { serves: options.serves }),
       ...(options.makeBody === undefined ? {} : { makeBody: options.makeBody }),
       ...(options.sessionRecords === undefined
         ? {}
