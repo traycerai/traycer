@@ -479,6 +479,33 @@ function reactedOutside(displayName: string, at: number): OpenMessage {
   };
 }
 
+/** A webhook request as the host stores it: external, with its own drawing. */
+function webhookOutside(name: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId: "webhook-req-1",
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName: null, provider: "webhook" },
+      replyable: false,
+      late: false,
+      webhook: {
+        bindingId: "11111111-1111-4111-8111-111111111111",
+        name,
+        title: "Deploy failed",
+        fields: [],
+        raw: "deploy failed",
+        cut: false,
+        test: false,
+      },
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
 /** The rows the app makes of `messages` for the viewer. */
 function rowsOf(
   messages: ReadonlyArray<OpenMessage>,
@@ -646,6 +673,37 @@ describe("messages from outside, in a bot's thread", () => {
       ).toBe("Dan Kim");
     },
   );
+
+  it("keeps a webhook request out of group-chat avatars and quotes its webhook name", async () => {
+    const webhookRows = rowsOf([webhookOutside("Alerts", 120)]);
+    const rows: ReadonlyArray<ChatMessage> = [
+      userRow(0, "Is the deploy green?", 100),
+      bubbleRow(1, "Yes, it is green.", 110, false),
+      ...webhookRows,
+    ];
+    mount(scene(null, rows));
+    await settle();
+
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    expect(document.querySelector(MASCOT)).toBeNull();
+    expect(screen.queryByTestId("person-avatar")).toBeNull();
+    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
+
+    expect(
+      buildReplyQuoteIndex(webhookRows, null).personAuthors.get(
+        "webhook-req-1",
+      ),
+    ).toBe("Alerts");
+    const withoutSenderLabel: ChatMessage = {
+      ...webhookRows[0],
+      senderLabel: null,
+    };
+    expect(
+      buildReplyQuoteIndex([withoutSenderLabel], null).personAuthors.get(
+        "webhook-req-1",
+      ),
+    ).toBe("Alerts");
+  });
 });
 
 describe("an answer to the bot's request, in a chat the viewer does not own", () => {

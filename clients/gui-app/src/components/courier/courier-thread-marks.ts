@@ -440,6 +440,7 @@ function isOtherPersonRow(
     row.kind === "hydrated" &&
     row.model.role === "user" &&
     !isExternalNoteLine(row.model) &&
+    row.model.externalMessage?.webhook === undefined &&
     personSide(row.model, authorship) !== "you"
   );
 }
@@ -623,6 +624,10 @@ function walkMessage(
     return;
   }
   if (isSeen(walk.unseen, at)) marks.unreadMore = false;
+  if (message.externalMessage?.webhook !== undefined) {
+    endRun(walk, marks);
+    return;
+  }
   const side = marks.group ? personSide(message, authorship) : "you";
   walkPersonRow(walk, { key: row.key, at, messageId: message.id, side }, marks);
   if (isPersonBubble(message)) {
