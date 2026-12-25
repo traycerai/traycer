@@ -1,7 +1,7 @@
 /**
- * A chip for an agent whose live tile is mounted in the visible header but has
- * no current baseline (loading or reconnecting) selects that tile at once, and
- * judges what it then shows against the agent the chip named.
+ * A chip for an agent whose tile is open in the visible header but shows no
+ * current baseline (loading, reconnecting, or not mounted) selects that tile at
+ * once, and judges what it then shows against the agent the chip named.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
@@ -556,12 +556,14 @@ export function chatTiles(): Array<[string, string | undefined]> {
   );
 }
 
-type TileState = "loaded" | "loading" | "reconnecting";
+type TileState = "loaded" | "loading" | "reconnecting" | "unmounted";
 
 /**
  * The chat's tile mounted live in `TARGET`, in the state asked for, then hidden:
- * behind a spec in the same pane, or in a header retained behind another. The
- * chip is rendered beside it. The host answers no lookup unless `answers`.
+ * behind a spec in the same pane, or in a header retained behind another. An
+ * `unmounted` tile was behind the spec from the start, as in a canvas the app
+ * restored. The chip is rendered beside it. The host answers no lookup unless
+ * `answers`.
  */
 export async function mountHiddenTile(input: {
   readonly state: TileState;
@@ -594,6 +596,7 @@ export async function mountHiddenTile(input: {
   });
   openHeader(TARGET, TASK);
   tile();
+  if (input.state === "unmounted") showSpec();
 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -653,9 +656,11 @@ export async function mountHiddenTile(input: {
     });
   });
   listAs(handle, AGENT_ID);
-  await waitFor(() => expect(chatStreams).toHaveLength(1));
+  if (input.state !== "unmounted")
+    await waitFor(() => expect(chatStreams).toHaveLength(1));
   const stream = chatStreams[0];
-  if (input.state === "loading") expect(readOwner()).toBeNull();
+  if (input.state === "loading" || input.state === "unmounted")
+    expect(readOwner()).toBeNull();
   else await waitFor(() => expect(readOwner()).toBe(OWNER));
   if (input.behind === "pane") {
     showSpec();
