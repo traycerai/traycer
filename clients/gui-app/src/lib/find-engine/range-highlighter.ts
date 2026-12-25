@@ -71,7 +71,11 @@ export class RangeHighlighter {
     this.ensureStyle(root);
     const others = ranges.filter((range) => range !== active);
     if (others.length > 0) {
-      registry.set(this.matchName, new Highlight(...others));
+      // Added one by one: a long document has more hits than a call takes
+      // arguments.
+      const highlight = new Highlight();
+      for (const range of others) highlight.add(range);
+      registry.set(this.matchName, highlight);
     } else {
       registry.delete(this.matchName);
     }

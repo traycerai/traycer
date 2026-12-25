@@ -20,10 +20,14 @@ import {
 } from "@/lib/find-engine/find-blocks";
 
 class TestHighlight {
-  readonly ranges: ReadonlyArray<Range>;
+  readonly ranges: Range[];
 
-  constructor(...ranges: ReadonlyArray<Range>) {
+  constructor(...ranges: Range[]) {
     this.ranges = ranges;
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 

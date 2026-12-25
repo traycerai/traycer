@@ -1513,6 +1513,8 @@ function makeTranscriptWithOrdinaryFallbackNeedle(): ReadonlyArray<ChatMessageMo
 
 class TestHighlight {
   constructor(..._ranges: ReadonlyArray<Range>) {}
+
+  add(): void {}
 }
 
 function installMockHighlights(): () => void {

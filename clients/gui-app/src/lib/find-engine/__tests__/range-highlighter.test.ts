@@ -2,9 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RangeHighlighter, THEME_HIGHLIGHT } from "../range-highlighter";
 
 class FakeHighlight {
-  readonly ranges: readonly Range[];
-  constructor(...ranges: readonly Range[]) {
+  readonly ranges: Range[];
+  constructor(...ranges: Range[]) {
     this.ranges = ranges;
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 
