@@ -3609,6 +3609,18 @@ describe("a finger on a tab whose next page is loading", () => {
     },
   );
 
+  it("refuses a move whose touch was dropped while its embedded page was looked for, and leaves the next touch alone", async () => {
+    const tab = await loadUnderFinger();
+    tab.harness.session.notifyTouchScrollStarted();
+
+    await expect(moveOfDroppedTouch(tab)).resolves.toEqual(DROPPED);
+
+    expect(tab.touches()).toMatchObject([
+      { type: "touchStart" },
+      { type: "touchMove" },
+    ]);
+  });
+
   it("sends two fingers that were down as the load began to their last places without waiting", async () => {
     const tab = await twoEmbedScene();
     const fingers = [EMBEDDED, { id: 2, x: 150, y: 300 }];
