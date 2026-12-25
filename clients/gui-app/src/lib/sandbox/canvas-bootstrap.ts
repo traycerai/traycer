@@ -634,10 +634,31 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // to what it was, it leaves no trace: the page's HTML stays the same.
   const arrived = new Set<string>();
   let restyled = Promise.resolve();
-  const holds = (text: string, base: string, files: Set<string>): boolean =>
-    Array.from(text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)).some((match) =>
-      files.has(addressOf(match[2], base)),
-    );
+  // A style set again while a request for its file is on its way takes that
+  // request's answer, a failure too, and nothing says so. An image that asks
+  // for the same address does say, and the styles are then set once more.
+  const watched = new Set<string>();
+  const watch = (address: string, file: string): void => {
+    if (watched.has(address)) return;
+    watched.add(address);
+    const image = new Image();
+    image.onerror = () => {
+      arrived.add(file);
+      restyled = restyled.then(setStylesAgain, setStylesAgain);
+    };
+    image.src = address;
+  };
+  /** Watches each address it finds that names one of the files. */
+  const holds = (text: string, base: string, files: Set<string>): boolean => {
+    let found = false;
+    for (const match of text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)) {
+      const file = addressOf(match[2], base);
+      if (!files.has(file)) continue;
+      found = true;
+      watch(new URL(match[2], base).href, file);
+    }
+    return found;
+  };
   /** Null for a file of another origin, which every linked one is here. */
   const rulesOf = (sheet: CSSStyleSheet): CSSRule[] | null => {
     try {
@@ -789,6 +810,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     const files = new Set(arrived);
     arrived.clear();
     if (files.size === 0 || wordsSheet === null) return;
+    // A sheet the page may not read names its files out of sight.
+    for (const file of files) watch(file, file);
     for (const element of document.querySelectorAll("[style]")) {
       const text = element.getAttribute("style") ?? "";
       if (!holds(text, document.baseURI, files)) continue;
@@ -839,6 +862,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       arrived.add(src);
     }
     drawImageWordsSoon();
+    watched.clear();
     restyled = restyled.then(setStylesAgain, setStylesAgain);
     return {};
   };
