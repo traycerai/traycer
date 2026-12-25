@@ -279,12 +279,6 @@ describe("Settings return evidence for a trigger proposal", () => {
       />,
       { wrapper: harness.Wrapper },
     );
-    const press = await screen.findByRole("button", {
-      name: "Continue in browser",
-    });
-    await waitFor(() => expect(press).toHaveProperty("disabled", false));
-
-    await userEvent.click(press);
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
     const attemptId = wire.prepares()[0]?.attemptId;
     if (typeof attemptId !== "string") throw new Error("no attempt prepared");
@@ -367,6 +361,7 @@ describe("Settings return evidence for a trigger proposal", () => {
         visit={{
           environmentId: "env-a",
           catalogueId: "sentry",
+          claimStart: () => false,
           onReturn,
         }}
       />,

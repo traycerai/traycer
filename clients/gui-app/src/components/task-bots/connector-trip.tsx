@@ -71,8 +71,6 @@ export interface ConnectorTripLine {
 export interface ConnectorTripEnd {
   readonly connected: boolean;
   readonly line: ConnectorTripLine | null;
-  /** The row has a message to send, so Settings stays open on it. */
-  readonly staysOnRow: boolean;
 }
 
 function failed(text: string): ConnectorTripLine {
@@ -134,6 +132,11 @@ export function ConnectorTrip(props: {
   readonly provider: ConnectorProviderId;
   /** An attempt is under way, and `row` shows it. */
   readonly onUnderWay: (row: ConnectorRow) => void;
+  /**
+   * The person's role was refused, or null once they try again. True where the
+   * trip goes on, on the row that has a message to send.
+   */
+  readonly onRoleRefused: (line: ConnectorTripLine | null) => boolean;
   /** Told once. */
   readonly onEnd: (end: ConnectorTripEnd) => void;
 }): null {
@@ -161,35 +164,39 @@ export function ConnectorTrip(props: {
   /** Only the service's row was shown: no press of the trip's is under way. */
   const rowOnly = useRef(false);
   const told = useRef(false);
-  const tell = (how: ConnectorTripEnd): void => {
+  const end = (connected: boolean, line: ConnectorTripLine | null): void => {
     if (told.current) return;
     told.current = true;
-    props.onEnd(how);
+    props.onEnd({ connected, line });
   };
-  const end = (connected: boolean, line: ConnectorTripLine | null): void =>
-    tell({ connected, line, staysOnRow: false });
   const [approving, setApproving] = useState(false);
   /** The failed attempt that the row already showed. This one replaces it. */
   const earlier = useRef<number | null>(null);
   const underWay = useRef(false);
+  /** What the refused role's row still says, until it is tried again. */
+  const refusal = useRef<ConnectorTripLine | null>(null);
 
   /** Follows the attempt, whose window can also start it again or give it up. */
   const follow = useEffectEvent((row: ConnectorRow): void => {
     const view = returnView(connectorKey(row.environmentId, catalogueId, null));
     if (view === null) {
       // Of a row it only showed, the service itself says how it went.
-      if (underWay.current && !rowOnly.current) end(false, null);
+      if (underWay.current && !rowOnly.current) end(false, refusal.current);
     } else if (view.state.kind !== "failed") {
+      if (refusal.current !== null) {
+        refusal.current = null;
+        props.onRoleRefused(null);
+      }
       if (underWay.current) return;
       underWay.current = true;
       props.onUnderWay(row);
     } else if (view.phase !== earlier.current) {
-      const { line, waitsForSomeone } = attemptFailure(view, connector);
-      tell({
-        connected: false,
-        line: { text: line, waits: waitsForSomeone },
-        staysOnRow: roleRefused(view.failure),
-      });
+      const failure = attemptFailure(view, connector);
+      const line = { text: failure.line, waits: failure.waitsForSomeone };
+      if (roleRefused(view.failure) && props.onRoleRefused(line)) {
+        earlier.current = view.phase;
+        refusal.current = line;
+      } else end(false, line);
     }
   });
   /**
@@ -351,16 +358,16 @@ function useVisitStayedPut(
 /**
  * Shows a connector's row in Settings while the bot's window, opened from its
  * task, is aside, and says when the person is back at the task. Once the trip
- * is `over` it takes them there, unless they have gone somewhere else.
+ * has `ended` it takes them there, unless they have gone somewhere else.
  */
 export function SettingsOverTask(props: {
   readonly row: ConnectorRow;
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly over: boolean;
+  readonly ended: boolean;
   readonly onBack: () => void;
 }): null {
-  const { row, epicId, viewTabId, over } = props;
+  const { row, epicId, viewTabId, ended } = props;
   const navigate = useNavigate();
   const taskShown = usePaneVisible();
   const inSettings = useSettingsPresence() === "shown";
@@ -395,7 +402,7 @@ export function SettingsOverTask(props: {
       { replace: true },
     );
   });
-  const leaving = arrived && over && inSettings;
+  const leaving = arrived && ended && inSettings;
   useEffect(() => {
     if (leaving) leave();
   }, [leaving]);

@@ -151,6 +151,29 @@ for (const size of SIZES) {
       });
     });
 
+    test("Try again after a refused role brings the window back connected", async ({
+      page,
+    }) => {
+      await connectFromTask(page);
+      await expectWaiting(page);
+      await page.evaluate("window.__editBotOverSettings.refuseSentryRole()");
+      await sentryRow(page).getByRole("button", { name: "Try again" }).click();
+      await expect(
+        sentryRow(page).getByText("Waiting for Sentry").first(),
+      ).toBeVisible();
+
+      await page.evaluate("window.__editBotOverSettings.connectSentry()");
+
+      await expectBackAtTask(page);
+      await expect(
+        botWindow(page).getByRole("group", { name: "New Sentry trigger" }),
+      ).toBeVisible();
+      await expect(
+        botWindow(page).getByText("Your Sentry role can't add apps"),
+      ).toHaveCount(0);
+      await expectName(page);
+    });
+
     test("a refusal brings the window back with the new name and the reason on Triggers", async ({
       page,
     }, testInfo) => {

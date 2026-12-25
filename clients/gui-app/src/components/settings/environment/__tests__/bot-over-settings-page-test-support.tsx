@@ -156,6 +156,7 @@ export async function mountBotPage(initial: PageState) {
           visit={{
             catalogueId: "slack",
             environmentId: "env-a",
+            claimStart: () => false,
             onReturn: state.visit.onReturn,
           }}
         />

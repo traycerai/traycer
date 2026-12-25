@@ -492,7 +492,7 @@ function browserReturns(bot: OpenedBot, ending: Ending): void {
   sentryRows.answer = ending;
   act(() => {
     bot.runtime.receive({
-      attemptId: bot.wire.prepares()[0].attemptId ?? "",
+      attemptId: bot.wire.prepares().at(-1)?.attemptId ?? "",
       receipt: "A".repeat(43),
     });
   });
@@ -657,6 +657,55 @@ describe("Connect for Sentry in a bot's window", () => {
       act(() => settings.setState({ open: false }));
       await waitFor(() => expect(windowShown()).toBe(true));
       expect(screen.getByText("Your Sentry role can't add apps")).toBeTruthy();
+    },
+  );
+
+  it("comes back connected, without the refusal, when Try again connects after a refused role", async () => {
+    const bot = await openBot(DISABLED_SLACK);
+    await toSentry(bot.user);
+    await bot.user.click(await connectButton());
+    await waitForSentryPage();
+    browserReturns(bot, "sentry_admin_required");
+    await bot.user.click(
+      await within(sentryRow()).findByRole("button", { name: "Try again" }),
+    );
+    await waitForSentryPage();
+
+    browserReturns(bot, "connected");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(settings.getState().open).toBe(false);
+    expect(screen.queryByText("Your Sentry role can't add apps")).toBeNull();
+    expect(
+      await screen.findByRole("group", { name: "New Sentry trigger" }),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    { button: "Dismiss", says: true },
+    { button: "Cancel", says: false },
+  ])(
+    "comes back from a refused role on the row's $button",
+    async ({ button, says }) => {
+      const bot = await connectFromBot();
+      browserReturns(bot, "sentry_admin_required");
+      const again = await within(sentryRow()).findByRole("button", {
+        name: "Try again",
+      });
+      if (button === "Cancel") {
+        await bot.user.click(again);
+        await waitForSentryPage();
+      }
+
+      await bot.user.click(
+        within(sentryRow()).getByRole("button", { name: button }),
+      );
+
+      await waitFor(() => expect(windowShown()).toBe(true));
+      expect(settings.getState().open).toBe(false);
+      expect(
+        screen.queryByText("Your Sentry role can't add apps") !== null,
+      ).toBe(says);
     },
   );
 

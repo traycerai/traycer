@@ -2033,6 +2033,7 @@ function TripUnderWay(props: {
           hostId={props.hostId}
           provider={provider}
           onUnderWay={trip.underWay}
+          onRoleRefused={trip.roleRefused}
           onEnd={trip.end}
         />
       )}
@@ -2041,7 +2042,7 @@ function TripUnderWay(props: {
           row={rowOverTask}
           epicId={props.epicId}
           viewTabId={props.viewTabId}
-          over={trip.over}
+          ended={trip.ended}
           onBack={trip.comeBack}
         />
       )}

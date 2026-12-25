@@ -28,6 +28,7 @@ type ServicePageAsk = Pick<
 interface ServicePageTrip {
   /** Reads the service as it stands when its page opens. */
   readonly ask: (service: EnvironmentConnectorSummary) => ServicePageAsk;
+  /** Told once, and again for each time a failed attempt is tried again. */
   readonly onEnd: (end: ServicePageEnd) => void;
 }
 
@@ -83,7 +84,8 @@ export function useServicePage(
     let told = false;
     const tell = (end: ServicePageEnd): void => {
       if (told) return;
-      told = true;
+      // Its row can try it again, for this same press.
+      told = end !== "attempt_failed";
       onEnd(end);
     };
     void connectFromSettings({
