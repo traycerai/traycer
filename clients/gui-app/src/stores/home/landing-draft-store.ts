@@ -161,6 +161,7 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { startPageTextWaits } from "@/stores/sandboxes/opening-send-store";
+import { landingDraftHeldBySend } from "@/lib/sandboxes/pending-landing-source-ref";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
@@ -5472,6 +5473,10 @@ function landingHostDocumentIsStale(
   existing: LandingDraftTab | undefined,
   admitted: ReadonlySet<string> | null,
 ): boolean {
+  // The host's copy of a draft whose row a Send took is that Send's message
+  // until the Send ends: main retires the draft only once the task has it.
+  if (existing === undefined && landingDraftHeldBySend(document.draftId))
+    return true;
   if (
     !(
       admitted?.has(document.draftId) ??

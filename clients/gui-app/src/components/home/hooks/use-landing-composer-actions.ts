@@ -3619,6 +3619,11 @@ export function useLandingComposerActions(
           desktop !== undefined &&
           draftRuntimeRegistry.hasRuntime(desktop.draftId),
       });
+      /** A stop that leaves the send to its driver: the person is told it is held. */
+      const skipSettle = (step: string): void => {
+        logLandingSendStop("settle-skipped", launchChecks(step));
+        if (desktop !== undefined) reportHeld("settle-skipped");
+      };
       const toastSavedInDrafts = (draftId: string): void => {
         toast(returnedSandboxMessageLine(true), {
           action: {
@@ -3751,7 +3756,7 @@ export function useLandingComposerActions(
           args.stagedRecoveryCurrent?.() !== true ||
           !currentDesktopIssue()
         ) {
-          logLandingSendStop("settle-skipped", launchChecks("return-unissued"));
+          skipSettle("return-unissued");
           return;
         }
         let draftId: string | null = null;
@@ -3768,14 +3773,14 @@ export function useLandingComposerActions(
         createdOwner: EpicCreateOwner | null,
       ): Promise<void> => {
         if (desktop !== undefined && !currentDesktopIssue()) {
-          logLandingSendStop("settle-skipped", launchChecks("created"));
+          skipSettle("created");
           return;
         }
         markEpicCreatedThisSession(epicId, hostId);
         if (
           desktop === undefined ? !handed.isCurrent() : !currentDesktopIssue()
         ) {
-          logLandingSendStop("settle-skipped", launchChecks("created-marked"));
+          skipSettle("created-marked");
           return;
         }
         // The task stays on its placement, with its chosen owner. Its team
@@ -3802,7 +3807,7 @@ export function useLandingComposerActions(
         }
         if (desktop !== undefined) {
           if (!currentDesktopIssue()) {
-            logLandingSendStop("settle-skipped", launchChecks("confirm"));
+            skipSettle("confirm");
             return;
           }
           if (!(await desktop.confirmAccepted())) {
