@@ -3550,6 +3550,27 @@ describe("a finger on a tab whose next page is loading", () => {
     },
   );
 
+  it.each(unplaced)(
+    "sends a second finger that lands once a scroll began, and the moves of both, to the last place, when $when",
+    async ({ answer }) => {
+      const tab = await loadUnderFinger();
+      tab.harness.tellPlace(answer);
+      tab.harness.session.notifyTouchScrollStarted();
+      const fingers = [EMBEDDED, { id: 2, x: 150, y: 300 }];
+
+      await expect(tab.step("touchStart", fingers)).resolves.toEqual(OK);
+      await expect(tab.step("touchMove", fingers)).resolves.toEqual(OK);
+
+      expect(tab.touches().at(-1)).toMatchObject({
+        type: "touchMove",
+        touchPoints: [
+          { x: 70, y: 50 },
+          { x: 120, y: 90 },
+        ],
+      });
+    },
+  );
+
   it("sends two fingers that were down as the load began to their last places without waiting", async () => {
     const tab = await twoEmbedScene();
     const fingers = [EMBEDDED, { id: 2, x: 150, y: 300 }];

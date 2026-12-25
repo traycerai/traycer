@@ -501,7 +501,11 @@ export class DesktopTouchFrames {
             pageScale = refreshed.pageScale ?? pageScale;
           } else if (
             !isLift(input.type) &&
-            (isFound || (rootMetrics === null && this.fingers.scrollsTab()))
+            (isFound ||
+              // A second finger that lands doesn't end the first one's touch.
+              (input.type === "touchMove" &&
+                rootMetrics === null &&
+                this.fingers.scrollsTab()))
           ) {
             // Sent to its last place, the finger would chase the page around it.
             void this.cancelActiveTouch();
