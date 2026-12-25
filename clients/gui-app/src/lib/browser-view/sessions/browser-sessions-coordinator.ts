@@ -604,7 +604,6 @@ export function acquireBrowserSessionsCoordinator(args: {
  */
 function retryFailedCoordinators(): void {
   for (const coordinator of [...browserSessionsCoordinators.values()]) {
-    coordinator.askMainAgain();
     if (coordinator.state.lifecycle !== "failed") continue;
     if (coordinator.sweptSinceFailure) continue;
     // Set BEFORE the retry: `retry()` restarts a stream and is free to publish
@@ -612,6 +611,17 @@ function retryFailedCoordinators(): void {
     // recorded itself would be eligible all over again.
     coordinator.sweptSinceFailure = true;
     coordinator.state.retry();
+  }
+  askMainAgainForAll();
+}
+
+/**
+ * Offers main each stream this renderer holds itself. After the retries: a
+ * failed coordinator shows nothing, so it has first claim on a freed place.
+ */
+function askMainAgainForAll(): void {
+  for (const coordinator of [...browserSessionsCoordinators.values()]) {
+    coordinator.askMainAgain();
   }
 }
 
@@ -642,13 +652,13 @@ function retryCapRefusedCoordinators(): void {
   // Materialized first: `retry()` restarts a stream, and a restart is free to
   // publish synchronously into whatever this iteration would visit next.
   for (const coordinator of [...browserSessionsCoordinators.values()]) {
-    coordinator.askMainAgain();
     if (coordinator.state.lifecycle !== "failed") continue;
     if (!isBrowserSessionsWindowCapRefusal(coordinator.state.errorMessage)) {
       continue;
     }
     coordinator.state.retry();
   }
+  askMainAgainForAll();
 }
 
 export function subscribeToBrowserSessionsCoordinator(
@@ -862,9 +872,9 @@ function createBrowserSessionsCoordinator(args: {
 
   /**
    * Republishes the Electron capability after `runtime` was swapped. A
-   * `browserView` swap restarts the stream and republishes it anyway, but a
-   * `localHostId` that only resolves later does not - and that is the ordinary
-   * case on a cold desktop start.
+   * restart republishes it anyway, but not every change of `localHostId`
+   * restarts the stream (see `runtimeChanged`): an own host that is no longer
+   * published keeps its session.
    */
   const publishElectronCapability = (): void => {
     const capable = canMaterializeElectronTab(

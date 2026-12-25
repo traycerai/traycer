@@ -2247,6 +2247,59 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
     expect(opensOfCapped()).toBe(2);
   });
 
+  // The refused machine was opened first, so asking in the order opened would
+  // hand it the place it just gave back.
+  it("gives a freed place to the cap-refused coordinator before the machine that was refused", () => {
+    const bridge = new FakeBrowserViewBridge(undefined);
+    const harness = createTransportHarness();
+    const remote = acquireOwnOrRemote({
+      bridge,
+      epicId: "epic-2",
+      hostId: "host-2",
+      localHostId: "host-1",
+      consumerId: Symbol("remote"),
+      openTransport: harness.openTransport,
+    });
+    onTestFinished(remote.release);
+    const own = acquireOwnOrRemote({
+      bridge,
+      epicId: "epic-1",
+      hostId: "host-1",
+      localHostId: "host-1",
+      consumerId: Symbol("own"),
+      openTransport: harness.openTransport,
+    });
+    onTestFinished(own.release);
+    emitFailed(bridge, "epic-1", "host-1", BROWSER_SESSIONS_WINDOW_CAP_MESSAGE);
+    const opensBefore = bridge.openSessionsStreamCalls.length;
+
+    emitFailed(
+      bridge,
+      "epic-2",
+      "host-2",
+      BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE,
+    );
+
+    // Main has the one freed place: the first ask takes it.
+    const asked = bridge.openSessionsStreamCalls.slice(opensBefore);
+    expect(asked).toHaveLength(2);
+    asked.forEach((key, index) => {
+      bridge.emitSessionsStreamEvent({
+        key,
+        event: {
+          kind: "status",
+          lifecycle: index === 0 ? "live" : "failed",
+          errorMessage:
+            index === 0 ? null : BROWSER_SESSIONS_WINDOW_CAP_MESSAGE,
+          continuity: null,
+          remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: false,
+        },
+      });
+    });
+    expect(browserSessionsCoordinatorState(own.key)?.lifecycle).toBe("live");
+  });
+
   it("projects remoteDesktopLifecycleAcceptance into canMaterializeElectron only when browserView is present", () => {
     const bridge = new FakeBrowserViewBridge(undefined);
     const { key, streamKey, release } = acquireWithBridge(bridge, "remote-1");
