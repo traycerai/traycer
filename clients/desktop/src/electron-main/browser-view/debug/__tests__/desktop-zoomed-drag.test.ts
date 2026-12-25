@@ -448,17 +448,21 @@ class DragPage {
       !("shadowRoot" in element)
     )
       throw new Error("expected an element");
-    const hasRoot =
-      element.localName === "details" ||
-      element.shadowRoot !== null ||
-      this.closedHosts.has(element);
+    let rootType: "closed" | "user-agent" | "open" | null = null;
+    if (this.closedHosts.has(element)) rootType = "closed";
+    else if (element.localName === "details") rootType = "user-agent";
+    else if (element.shadowRoot !== null) rootType = "open";
     // Of a root element it also names the frame.
     const frame = [...this.frameIds].find(
       ([page]) => page.documentElement === element,
     );
     return Promise.resolve({
       node: {
-        ...(hasRoot ? { shadowRoots: [{}] } : {}),
+        ...(rootType === null
+          ? {}
+          : {
+              shadowRoots: [{ backendNodeId: 9, shadowRootType: rootType }],
+            }),
         ...(frame === undefined ? {} : { frameId: frame[1] }),
       },
     });

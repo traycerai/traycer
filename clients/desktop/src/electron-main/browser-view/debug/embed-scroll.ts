@@ -4,7 +4,7 @@ import type {
   DesktopTouchEventType,
   DesktopTouchPoint,
 } from "./desktop-touch-frames";
-import { SCROLL_ROOM, sureWay } from "./page-scroll-room";
+import { SCROLL_ROOM, wayOutward } from "./page-scroll-room";
 
 const EMBED_SCROLL_WORLD = "traycerEmbedScroll";
 const EMBED_SCROLL_BINDING = "traycerEmbedScrollReport";
@@ -34,7 +34,6 @@ const REPORT_DUE_MS = 100;
 const EMBED_SCROLL_SOURCE = `(() => {
   const report = globalThis.${EMBED_SCROLL_BINDING};
   if (typeof report !== "function" || globalThis.${EMBED_SCROLL_WORLD}) return;
-  globalThis.${EMBED_SCROLL_WORLD} = true;
   const options = { capture: true, passive: true };
   const placeOf = (node) =>
     node === document
@@ -44,6 +43,8 @@ const EMBED_SCROLL_SOURCE = `(() => {
     node instanceof Element &&
     !/auto|manipulation|pinch-zoom/.test(getComputedStyle(node).touchAction);
   let finger = null;
+  // What is around it in closed shadow roots, which no event names.
+  let closedPlaces = new Map();
   let told = false;
   let isKept = false;
   const tell = (what) => { report(finger === null ? what : what + " " + finger.stamp); };
@@ -70,7 +71,7 @@ const EMBED_SCROLL_SOURCE = `(() => {
       return node === document
         ? globalThis.length > 0
         : node.querySelector("iframe, frame") !== null;
-    const from = finger.places.get(node);
+    const from = finger.places.get(node) ?? closedPlaces.get(node);
     if (from === undefined) return false;
     const at = placeOf(node);
     const isAgainst = (way) => {
@@ -98,6 +99,18 @@ const EMBED_SCROLL_SOURCE = `(() => {
     root.addEventListener("scrollend", ended, options);
   };
   watch(globalThis);
+  globalThis.${EMBED_SCROLL_WORLD} = (under, closedRoots) => {
+    closedPlaces = new Map();
+    const slotOf = (node) => {
+      const root = closedRoots.find(({ host }) => host === node.parentNode);
+      return [...(root?.querySelectorAll("slot") ?? [])]
+        .find((slot) => slot.assignedNodes().includes(node));
+    };
+    for (let node = under; node; node = node.assignedSlot ?? slotOf(node) ?? node.parentNode ?? node.host) {
+      if (node instanceof ShadowRoot) watch(node);
+      else if (node instanceof Element) closedPlaces.set(node, placeOf(node));
+    }
+  };
   addEventListener("touchstart", (event) => {
     if (!event.isTrusted) return;
     isKept = false;
@@ -141,7 +154,9 @@ const EMBED_SCROLL_SOURCE = `(() => {
     } else if (!finger.isKept) ifRefused(event, tellFingerKept);
   }, options);
   const left = (event) => {
-    if (event.isTrusted && event.touches.length === 0) finger = null;
+    if (!event.isTrusted || event.touches.length > 0) return;
+    finger = null;
+    closedPlaces = new Map();
   };
   addEventListener("touchend", left, options);
   addEventListener("touchcancel", left, options);
@@ -155,10 +170,13 @@ const EMBED_SCROLL_SOURCE = `(() => {
 
 /**
  * The ways of a finger on which it is certain that something under it scrolls.
- * None when a box around it is turned or could be hidden.
+ * None when a box around it is turned or could be hidden. It also lets the
+ * page's script hear the scrolls in closed shadow roots around the finger.
  */
-const OPEN_WAYS = String.raw`function (sureHosts) {
+const OPEN_WAYS = String.raw`function (isSure, sureHosts, ...closedRoots) {
   ${SCROLL_ROOM}
+  globalThis.${EMBED_SCROLL_WORLD}(this, closedRoots);
+  if (!isSure) return [];
   if (isFrame(this)) return [];
   const boxes = [];
   for (let node = this; node; node = outOf(node)) {
@@ -356,7 +374,7 @@ export class EmbedScroll {
     );
     const executionContextId = world?.["executionContextId"];
     if (typeof executionContextId !== "number") return;
-    const way = await sureWay(
+    const way = await wayOutward(
       this.ask,
       { backendNodeId, executionContextId },
       sessionId,
@@ -365,13 +383,31 @@ export class EmbedScroll {
       EMBED_SCROLL_WORLD,
     );
     if (way === null) return;
+    const closedRoots = await Promise.all(
+      way.closedRoots.map(async (id) => {
+        const root = await this.ask(
+          "DOM.resolveNode",
+          {
+            backendNodeId: id,
+            executionContextId,
+            objectGroup: EMBED_SCROLL_WORLD,
+          },
+          sessionId,
+        );
+        return recordValue(root?.["object"]);
+      }),
+    );
     const answer = openWaysSchema.safeParse(
       await this.ask(
         "Runtime.callFunctionOn",
         {
           objectId: way.nodeId,
           functionDeclaration: OPEN_WAYS,
-          arguments: [{ objectId: way.hostsId }],
+          arguments: [
+            { value: way.isSure },
+            { objectId: way.hostsId },
+            ...closedRoots.map((root) => ({ objectId: root?.["objectId"] })),
+          ],
           returnByValue: true,
         },
         sessionId,

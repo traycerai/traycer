@@ -431,7 +431,14 @@ class Listeners {
   }
 }
 
-class FakeShadowRoot extends Listeners {}
+class FakeShadowRoot extends Listeners {
+  host: object | null = null;
+  slots: readonly object[] = [];
+
+  querySelectorAll(): readonly object[] {
+    return this.slots;
+  }
+}
 
 class FakeElement {
   scrollLeft = 100;
@@ -439,6 +446,7 @@ class FakeElement {
   overflowX = "auto";
   overflowY = "auto";
   touchAction = "auto";
+  parentNode: object | null = null;
 
   constructor(private readonly holdsFrame: boolean) {}
 
@@ -448,6 +456,22 @@ class FakeElement {
 }
 
 const box = () => new FakeElement(false);
+
+function boxIn(parentNode: object): FakeElement {
+  const element = box();
+  element.parentNode = parentNode;
+  return element;
+}
+
+class FakeSlot extends FakeElement {
+  constructor(private readonly assigned: readonly object[]) {
+    super(false);
+  }
+
+  assignedNodes(): readonly object[] {
+    return this.assigned;
+  }
+}
 
 function boxWithTouchAction(touchAction: string): FakeElement {
   const element = box();
@@ -528,7 +552,27 @@ function embeddedPage(frames: number, runs: number) {
   const nest = (): void => {
     context.parent = {};
   };
-  return { reports, document, emit, turn, finger, swipe, join, scroll, nest };
+  /** What the app tells the script of the finger's node, once it looked. */
+  const lookedUp = (
+    under: object,
+    closedRoots: readonly FakeShadowRoot[],
+  ): void => {
+    const hear: unknown = runInNewContext("traycerEmbedScroll", context);
+    if (typeof hear !== "function") throw new Error("expected a function");
+    Reflect.apply(hear, undefined, [under, closedRoots]);
+  };
+  return {
+    reports,
+    document,
+    emit,
+    turn,
+    finger,
+    swipe,
+    join,
+    scroll,
+    nest,
+    lookedUp,
+  };
 }
 
 /** A report of the finger that landed at the events' time. */
@@ -922,6 +966,70 @@ describe("the script of an embedded page", () => {
     expect(page.reports).toEqual([LANDED, SCROLL]);
   });
 
+  /**
+   * A closed root around a finger: no event path names what is in it, and no
+   * scroll in it is heard outside.
+   */
+  function closedRoot() {
+    const host = box();
+    const root = new FakeShadowRoot();
+    root.host = host;
+    return { host, root };
+  }
+
+  /** A finger on a box in the root itself. */
+  function onOwnContent() {
+    const { host, root } = closedRoot();
+    const list = boxIn(root);
+    return { host, root, list, under: boxIn(list), closedRoots: [] };
+  }
+
+  /** A finger on text of the host, which a list in the root shows. */
+  function onSlottedText() {
+    const { host, root } = closedRoot();
+    const list = boxIn(root);
+    const under = { parentNode: host };
+    const slot = new FakeSlot([under]);
+    slot.parentNode = list;
+    root.slots = [slot];
+    return { host, root, list, under, closedRoots: [root] };
+  }
+
+  it.each([
+    { on: "content of the root", arrange: onOwnContent },
+    { on: "text slotted into a list in the root", arrange: onSlottedText },
+  ])(
+    "hears a scroll inside a closed root under a finger on $on, once it was told the node",
+    ({ arrange }) => {
+      const scrolledUnder = (isLookedUp: boolean): string[] => {
+        const page = embeddedPage(0, 1);
+        const { host, root, list, under, closedRoots } = arrange();
+        page.swipe([host, page.document], UP);
+        if (isLookedUp) page.lookedUp(under, closedRoots);
+        list.scrollTop += ON.y;
+        root.emit("scroll", { ...EVENT, target: list });
+        return page.reports;
+      };
+
+      expect(scrolledUnder(false)).toEqual([LANDED]);
+      expect(scrolledUnder(true)).toEqual([LANDED, SCROLL]);
+    },
+  );
+
+  it("counts no scroll in a closed root for the finger after the one there lifted", () => {
+    const page = embeddedPage(0, 1);
+    const { host, root, list, under, closedRoots } = onSlottedText();
+    page.swipe([host, page.document], UP);
+    page.lookedUp(under, closedRoots);
+    page.emit("touchend", { touches: [] });
+    page.swipe([box(), page.document], UP);
+
+    list.scrollTop += ON.y;
+    root.emit("scroll", { ...EVENT, target: list });
+
+    expect(page.reports).toEqual([LANDED, LANDED]);
+  });
+
   it("listens once when it runs twice in a document", () => {
     const page = embeddedPage(0, 2);
 
@@ -969,32 +1077,60 @@ interface Looked {
   readonly listed: () => void;
 }
 
+/** A shadow root no script is shown, of which the debugger tells. */
+interface HiddenRoot {
+  readonly type: "closed" | "user-agent";
+  readonly root: object;
+}
+
 /**
  * The debugger of a page, which runs the app's page scripts for real. It tells
- * of the shadow roots of `closed`, which no script is shown.
+ * of the shadow roots of `hidden`, by their host, and notes in `handed` what the
+ * embedded page's script is given.
  */
-function pageDebugger(looked: Looked, closed: ReadonlySet<object>) {
+function pageDebugger(
+  looked: Looked,
+  hidden: ReadonlyMap<object, HiddenRoot>,
+  handed: unknown[][],
+) {
   const objects: unknown[] = [];
   const keep = (value: unknown) => ({
     objectId: String(objects.push(value) - 1),
   });
   const object = (id: unknown): unknown => objects[Number(id)];
+  /** The finger's node is 1, and the roots follow. */
+  const roots = () => [...hidden.values()].map(({ root }) => root);
+  const traycerEmbedScroll = (
+    _under: unknown,
+    closedRoots: readonly unknown[],
+  ): void => {
+    handed.push([...closedRoots]);
+  };
   const answer = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
       case "Page.createIsolatedWorld":
         return { executionContextId: 3 };
-      case "DOM.resolveNode":
-        return { object: keep(looked.under) };
+      case "DOM.resolveNode": {
+        const id = Number(params["backendNodeId"]);
+        return { object: keep(id === 1 ? looked.under : roots()[id - 2]) };
+      }
       case "Runtime.callFunctionOn": {
         const run: unknown = runInNewContext(
           `(${String(params["functionDeclaration"])})`,
+          { traycerEmbedScroll },
         );
         if (typeof run !== "function") throw new Error("expected a function");
         const args = params["arguments"];
         if (!Array.isArray(args))
           return { result: keep(Reflect.apply(run, looked.under, [])) };
-        const values = args.map((argument: { readonly objectId: string }) =>
-          object(argument.objectId),
+        const values = args.map(
+          (argument: {
+            readonly value: unknown;
+            readonly objectId: string | undefined;
+          }) =>
+            argument.objectId === undefined
+              ? argument.value
+              : object(argument.objectId),
         );
         const value: unknown = Reflect.apply(run, looked.under, values);
         return { result: { value } };
@@ -1012,14 +1148,15 @@ function pageDebugger(looked: Looked, closed: ReadonlySet<object>) {
       }
       case "DOM.describeNode": {
         const element = object(params["objectId"]);
-        const hasRoot =
-          typeof element === "object" &&
-          element !== null &&
-          closed.has(element);
+        const shadowRoots = [...hidden].flatMap(([host, { type }], index) =>
+          host === element
+            ? [{ backendNodeId: index + 2, shadowRootType: type }]
+            : [],
+        );
         // Of a root element the debugger also names the frame.
         return {
           node: {
-            ...(hasRoot ? { shadowRoots: [{}] } : {}),
+            ...(shadowRoots.length === 0 ? {} : { shadowRoots }),
             ...(element === document.documentElement
               ? { frameId: "sub-frame" }
               : {}),
@@ -1034,9 +1171,23 @@ function pageDebugger(looked: Looked, closed: ReadonlySet<object>) {
     Promise.resolve(answer(method, params));
 }
 
+/** A finger lands on the looked up node, and the app learns the ways there. */
+async function landedOver(
+  looked: Looked,
+  hidden: ReadonlyMap<object, HiddenRoot>,
+  handed: unknown[][],
+): Promise<EmbedScroll> {
+  const scroll = new EmbedScroll(pageDebugger(looked, hidden, handed), "linux");
+  scroll.begin(PAGE, { backendNodeId: 1, frameId: "frame" });
+  scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
+  report(scroll, ["landed 1000 0"]);
+  await vi.advanceTimersByTimeAsync(0);
+  return scroll;
+}
+
 /** The ways on which the app sends a finger's place ahead over that node. */
 async function openWaysOver(
-  arrange: (closed: Set<object>) => Looked,
+  arrange: (hidden: Map<object, HiddenRoot>) => Looked,
 ): Promise<string[]> {
   const open: string[] = [];
   for (const [way, x, y] of [
@@ -1046,15 +1197,8 @@ async function openWaysOver(
     ["right", 30, 0],
   ] as const) {
     document.body.innerHTML = "";
-    const closed = new Set<object>();
-    const scroll = new EmbedScroll(
-      pageDebugger(arrange(closed), closed),
-      "linux",
-    );
-    scroll.begin(PAGE, { backendNodeId: 1, frameId: "frame" });
-    scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
-    report(scroll, ["landed 1000 0"]);
-    await vi.advanceTimersByTimeAsync(0);
+    const hidden = new Map<object, HiddenRoot>();
+    const scroll = await landedOver(arrange(hidden), hidden, []);
     if (scroll.shareAhead(x, y, 30, 0) !== null) open.push(way);
   }
   return open;
@@ -1139,12 +1283,11 @@ describe("the ways an embedded page is asked about", () => {
     {
       where: "text slotted into a closed root in a list",
       open: [],
-      arrange: (closed: Set<object>) => {
+      arrange: (hidden: Map<object, HiddenRoot>) => {
         const host = child(scroller(document.body, "", 100));
-        host
-          .attachShadow({ mode: "closed" })
-          .appendChild(document.createElement("slot"));
-        closed.add(host);
+        const root = host.attachShadow({ mode: "closed" });
+        root.appendChild(document.createElement("slot"));
+        hidden.set(host, { type: "closed", root });
         return still(host.appendChild(document.createTextNode("words")));
       },
     },
@@ -1216,4 +1359,22 @@ describe("the ways an embedded page is asked about", () => {
   ])("are $open over $where", async ({ arrange, open }) => {
     await expect(openWaysOver(arrange)).resolves.toEqual(open);
   });
+
+  it.each([
+    { type: "closed", isHanded: true },
+    { type: "user-agent", isHanded: false },
+  ] as const)(
+    "hands the page's script a $type root around the finger: $isHanded",
+    async ({ type, isHanded }) => {
+      const host = child(document.body);
+      // A stand-in: no script can make a root of Chromium's own.
+      const root = host.attachShadow({ mode: "closed" });
+      const under = host.appendChild(document.createTextNode("words"));
+      const handed: unknown[][] = [];
+
+      await landedOver(still(under), new Map([[host, { type, root }]]), handed);
+
+      expect(handed).toEqual([isHanded ? [root] : []]);
+    },
+  );
 });
