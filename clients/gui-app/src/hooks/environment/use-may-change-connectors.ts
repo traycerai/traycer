@@ -15,9 +15,13 @@ export function useMayChangeConnectors(
   enabled: boolean,
 ): boolean {
   const client = useHostClientForHostId(hostId);
-  const { environmentId } = useHostOwnEnvironment(client, hostId, enabled);
+  const { environmentId } = useHostOwnEnvironment(
+    client,
+    hostId,
+    enabled ? "at-once" : false,
+  );
   const environments = useEnvironmentListQuery(
-    enabled && environmentId !== null,
+    enabled && environmentId !== null ? "at-once" : false,
   );
   const environment = environments.data?.environments.find(
     (entry) => entry.environmentId === environmentId,
