@@ -10503,6 +10503,72 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
   });
 
   it.each([
+    { first: { x: 103, y: 200 }, second: { x: 210, y: 215 } },
+    { first: { x: 100, y: 200 }, second: { x: 215, y: 210 } },
+    { first: { x: 90, y: 490 }, second: { x: 230, y: 500 } },
+    { first: { x: 390, y: 180 }, second: { x: 500, y: 190 } },
+  ])(
+    "lands and swipes a second gesture where its own fingers are, $first and $second",
+    async ({ first, second }) => {
+      const { step, land } = await drawnTab(true);
+      await land();
+      await step("touchMove", pair(100, 190, 200, 190));
+      await step("touchEnd", pair(100, 190, 200, 190));
+
+      const sent = [
+        ...(await step("touchStart", [{ id: 1, ...first }])),
+        ...(await step(
+          "touchStart",
+          pair(first.x, first.y, second.x, second.y),
+        )),
+        ...(await step(
+          "touchMove",
+          pair(first.x, first.y - 10, second.x, second.y - 10),
+        )),
+      ];
+
+      expect(sent).toEqual([
+        [{ id: 0, ...first }],
+        [
+          { id: 0, ...first },
+          {
+            id: 1,
+            x: nearer(first.x, second.x),
+            y: nearer(first.y, second.y),
+          },
+        ],
+        [
+          { id: 0, x: first.x, y: first.y - 10 },
+          {
+            id: 1,
+            x: nearer(first.x, second.x),
+            y: nearer(first.y - 10, second.y - 10),
+          },
+        ],
+      ]);
+    },
+  );
+
+  it.each([
+    { x: 210, y: 300 },
+    { x: 300, y: 210 },
+  ])(
+    "lands the second finger at ($x, $y) when it lifts and lands again while the first stays",
+    async ({ x, y }) => {
+      const { step, land } = await drawnTab(true);
+      await land();
+      await step("touchEnd", [{ id: 2, x: 200, y: 200 }]);
+
+      expect(await step("touchStart", pair(100, 200, x, y))).toEqual([
+        [
+          { id: 0, x: 100, y: 200 },
+          { id: 1, x: nearer(100, x), y: nearer(200, y) },
+        ],
+      ]);
+    },
+  );
+
+  it.each([
     {
       way: "up",
       second: { x: 200.3, y: 190 },

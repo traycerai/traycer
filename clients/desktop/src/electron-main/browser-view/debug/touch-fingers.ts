@@ -46,7 +46,7 @@ export class TouchFingers {
   private readonly kept = new Map<TouchPage, number>();
   /** By number, the fingers that are down. */
   private down: ReadonlyMap<number, Finger> = new Map();
-  /** By number, where each finger landed. */
+  /** By number, where each finger that is down landed. */
   private landed: ReadonlyMap<number, DesktopTouchPoint> = new Map();
   /** In the window, the longest way a finger has gone from its landing. */
   private farthest = 0;
@@ -229,6 +229,8 @@ export class TouchFingers {
       fingers.some(({ place, told }) => !isNear(place, told));
     const lifted = isMisplaced ? fingers.map(({ place }) => place) : points;
     this.down = next;
+    // The next finger with its number lands somewhere else.
+    this.landed = new Map([...this.landed].filter(([id]) => next.has(id)));
     if (next.size === 0) this.farthest = 0;
     return { type, touchPoints: nearer(lifted, scale) };
   }
