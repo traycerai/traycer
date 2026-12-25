@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { canCarryDeferredTrigger } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  canCarryDeferredTrigger,
+  type ConnectorLine,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   InterviewErroredEvent,
   InterviewResolvedEvent,
@@ -18,6 +21,7 @@ import type {
   PlanStep,
   ToolInputDetail,
   TodoItem,
+  ToolCallAnswersEvent,
   ToolCallQuotedPersonMessage,
   ToolCallPersonReaction,
   ToolCallNextSteps,
@@ -248,6 +252,20 @@ function withSkillChange(change: ToolCallSkillChange | undefined): {
   skillChange?: ToolCallSkillChange;
 } {
   return change === undefined ? {} : { skillChange: change };
+}
+
+/** The block's `connectorLine` key: present only when there is one. */
+function withConnectorLine(line: ConnectorLine | undefined): {
+  connectorLine?: ConnectorLine;
+} {
+  return line === undefined ? {} : { connectorLine: line };
+}
+
+/** The block's `answersEvent` key: present only when there is one. */
+function withAnswersEvent(answers: ToolCallAnswersEvent | undefined): {
+  answersEvent?: ToolCallAnswersEvent;
+} {
+  return answers === undefined ? {} : { answersEvent: answers };
 }
 
 // THE single rule for how a turn's terminal outcome maps to the status its
@@ -938,6 +956,27 @@ function reduceEvent(
       return next;
     }
 
+    case "connector_line.stamped": {
+      const at = blocks.findIndex(
+        (block) =>
+          block.type === event.blockType && block.blockId === event.blockId,
+      );
+      const block = blocks[at];
+      if (
+        event.connectorLine === undefined ||
+        block === undefined ||
+        (block.type !== "tool_call" && block.type !== "approval") ||
+        (block.type === "tool_call" &&
+          block.deferredTriggerProposal !== undefined) ||
+        block.connectorLine !== undefined
+      ) {
+        return blocks;
+      }
+      const next = [...blocks];
+      next[at] = { ...block, connectorLine: event.connectorLine };
+      return next;
+    }
+
     case "steer.submitted":
       return [
         ...blocks,
@@ -1238,6 +1277,8 @@ function reduceEvent(
           ),
           ...withNextSteps(event.nextSteps ?? existing.nextSteps),
           ...withSkillChange(event.skillChange ?? existing.skillChange),
+          ...withConnectorLine(existing.connectorLine ?? event.connectorLine),
+          ...withAnswersEvent(event.answersEvent ?? existing.answersEvent),
           ...(event.externalReply === undefined
             ? {}
             : {
@@ -1298,6 +1339,8 @@ function reduceEvent(
           ...withPersonReaction(event.personReaction),
           ...withNextSteps(event.nextSteps),
           ...withSkillChange(event.skillChange),
+          ...withConnectorLine(event.connectorLine),
+          ...withAnswersEvent(event.answersEvent),
           ...(event.externalReply === undefined
             ? {}
             : { externalReply: event.externalReply }),
