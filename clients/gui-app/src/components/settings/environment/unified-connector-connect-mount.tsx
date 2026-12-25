@@ -31,6 +31,7 @@ import {
 import {
   closeAnsweredGithubLists,
   githubInView,
+  noteGithubReturn,
   openGithubAccountList,
   retireGithubAccounts,
   wantGithubPage,
@@ -96,6 +97,7 @@ export function UnifiedConnectorConnectMount(): null {
         showGithub(environmentId);
       },
       showGithub,
+      githubReturned: noteGithubReturn,
       refresh: async (environmentId, connected, githubChanged, fresh) => {
         if (githubChanged) {
           const grants = { queryKey: ["auth", "sandbox-grants"] };

@@ -97,7 +97,12 @@ function SettingsPage(props: Page): ReactNode {
       {props.shown ? (
         <>
           <ul>
-            <ConnectorRow connector="sentry" connecting={false} connected>
+            <ConnectorRow
+              connector="sentry"
+              connecting={false}
+              connected
+              onLit={null}
+            >
               <ConnectorBotList
                 usedBy={{
                   environmentId: "env-a",

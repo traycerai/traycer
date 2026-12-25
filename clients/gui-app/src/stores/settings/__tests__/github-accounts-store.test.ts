@@ -121,6 +121,21 @@ describe("GitHub accounts store", () => {
     ]);
   });
 
+  it("lets a sign-in that is over write nothing over the next one's entry", () => {
+    const ended = signIn();
+    const lasting = signIn();
+    openGithubAccountList("env-a", lasting.cloud, []);
+    ended.end();
+    const { result } = renderHook(() => useGithubEnvironment("env-a"));
+
+    act(() => {
+      noteGithubConnect("env-a", ended.cloud, connect("111"));
+    });
+
+    expect(result.current.listOpen).toBe(true);
+    expect(result.current.connects).toEqual([]);
+  });
+
   it("lets the view in front alone ask, and the one behind asks again when it closes", () => {
     const first = renderHook(() => useGithubView("env-a"));
     expect(first.result.current).toBe(true);

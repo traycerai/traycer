@@ -253,6 +253,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,
   "gui-app/src/components/settings/controls/chord-capture-core.tsx": 2,
+  // Arrows, Home, End and the page keys open a part of the Connectors list:
+  // named navigation keys, not registered chords.
+  "gui-app/src/components/settings/environment/connector-list.tsx": 1,
   // Type-to-search needs the actual character the layout produced. Right
   // Arrow, Page Up/Down, Escape, Tab and Enter control inspection, dismissal
   // and selection within the picker. None resolve a registered binding.

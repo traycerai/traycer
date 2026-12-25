@@ -40,6 +40,7 @@ import {
   githubConnecting,
   githubInView,
   githubListAskers,
+  noteGithubTakeOver,
   openGithubAccountListOverTrip,
   useGithubEnvironment,
   type GithubAccountToConnect,
@@ -80,6 +81,25 @@ async function refreshAfterRefusal(
   // An explicit access denial applies to the original read even after unmount.
   if (denied || read.query.isActive())
     await retireUnreplacedConnectorRead(read);
+}
+
+/**
+ * Ends `trip`, and starts in its place when no account came of it. GitHub
+ * counts as being connected throughout.
+ */
+async function startInPlaceOf(
+  trip: ReturnView,
+  { environmentId, cloud }: GithubOperationScope,
+  start: () => Promise<void>,
+): Promise<void> {
+  noteGithubTakeOver(environmentId, cloud, true);
+  let started: Promise<void> | null = null;
+  try {
+    if (await returnActions(trip).giveWay()) started = start();
+  } finally {
+    noteGithubTakeOver(environmentId, cloud, false);
+  }
+  await started;
 }
 
 /** What a press can begin. */
@@ -295,15 +315,11 @@ export function useGithubConnect(
     return { row, read: rendered };
   }
 
-  /**
-   * Starts at once, or in place of the trip that the list stands over, when
-   * that has ended without an account.
-   */
+  /** Starts at once, or in place of the trip that the list stands over. */
   function takeOver(start: () => Promise<void>): Promise<void> {
-    if (!waiting) return start();
-    return returnActions(attempt)
-      .giveWay()
-      .then((free) => (free ? start() : undefined));
+    return waiting && rendered
+      ? startInPlaceOf(attempt, rendered, start)
+      : start();
   }
 
   /**

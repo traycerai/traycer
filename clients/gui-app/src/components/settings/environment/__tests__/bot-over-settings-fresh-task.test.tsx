@@ -53,7 +53,12 @@ function renderPage(): void {
   render(
     <>
       <ul>
-        <ConnectorRow connector="sentry" connecting={false} connected>
+        <ConnectorRow
+          connector="sentry"
+          connecting={false}
+          connected
+          onLit={null}
+        >
           <ConnectorBotList
             usedBy={{
               environmentId: "env-a",

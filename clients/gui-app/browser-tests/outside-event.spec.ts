@@ -471,6 +471,7 @@ for (const width of WIDTHS) {
           page,
           reference === READ ? card : page.getByText(`${READ}, paragraph 24.`),
         );
+        await expect(card).toBeInViewport();
         const wheel = { deltaX: 0, deltaY: Math.round((await top(card)) - 5) };
         await wheelsDelivered(page, [wheel], 0);
         await nextFrames(page, 4);

@@ -1323,14 +1323,29 @@ The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
 list in two parts (`environment-connector-list.tsx`), with search and **Add
 custom** beside its title. **Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
-for every other service, filtered by category; a search looks through both parts
-and every category. The words and the order of the services are the dashboard's
+for every other service, filtered by category. A switch that stays in sight
+shows one part at a time, with each part's whole count. Where only one part
+holds anything, that part shows under its heading and there is no switch. A
+search looks through both parts and every category, and shows both under their
+headings. The words and the order of the services are the dashboard's
 too, so they live in `protocol/src/environment/connector-list.ts`.
+The switch opens on **Your connectors** when there is one. After that the person
+moves it, or a connector they are busy with does (`connector-list-parts.ts`):
+connecting or saving one opens **Your connectors**, and one that is cancelled or
+dismissed back into a tile opens **Add a connector**. Coming back from GitHub
+opens the part with its row, also over a part the person opened meanwhile.
+GitHub has a row for as long as it holds an account, in whatever state, or its
+list of accounts is open. Both parts stay mounted.
+Each service's mark, its size and what it sits on come from the one table in
+`connector-mark.tsx`, wherever a mark is drawn.
 A row is a mark, a name, one line on how it stands, and what can be done now; the
 rest is in its ⋯ menu, which is absent where it would hold nothing. Rows that
 need the person come first (`connector-list-model.ts`). Pressing a tile connects:
 the service becomes a row, and focus goes with it (`use-connector-focus.ts`) and
-back when it is cancelled, dismissed or disconnected.
+back when it is cancelled or dismissed. A connector that is disconnected or
+removed leaves focus on the open tab, or on its tile where it was the last.
+Moving focus never scrolls by itself: only what a press of the person's (Done,
+Cancel, Dismiss, a tile) moved focus to is brought into view.
 A row being connected (`connector-attempt.tsx`) says so under the name, beside
 **Having trouble?** (Open again, Copy link, Enter return code) and Cancel. Open
 again and Copy link give a new link for the same attempt. The row follows the

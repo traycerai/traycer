@@ -37,7 +37,8 @@ export function GithubFeedback({
         (document.activeElement === document.body ||
           target.contains(document.activeElement))
       )
-        opener.focus();
+        // The sign-in may end by itself, with the person elsewhere.
+        opener.focus({ preventScroll: true });
     };
   }, [connection.waiting, connection.opener]);
   if (!connection.attempt && !connection.message) return null;

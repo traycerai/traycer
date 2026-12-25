@@ -54,7 +54,7 @@ import { GithubAvatar } from "./github-avatar";
 import { OnGithub } from "./github-dialog";
 import { GithubUnlinkQuestion } from "./github-questions";
 import { RemoveServerDialog } from "./remove-server-dialog";
-import { useRowPanel } from "./use-row-panel";
+import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
 interface GithubRowProps {
@@ -184,7 +184,7 @@ function GithubHead(props: GithubHeadProps): ReactNode {
 function GithubSettledHead(props: GithubHeadProps): ReactNode {
   const { page, connection } = props;
   const { disconnecting } = connection;
-  const usedBy = connectorBots(connection.row, page.usage);
+  const usedBy = connectorBots(connection.row, useLastUsage(page.usage));
   const [open, setOpen] = useRowPanel(usedBy);
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;

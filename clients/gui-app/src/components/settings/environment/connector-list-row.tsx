@@ -43,9 +43,11 @@ export function ConnectorRow(props: {
   /** An attempt to connect it is open. */
   readonly connecting: boolean;
   readonly connected: boolean;
+  /** Lights the row up all the same, until this is called. */
+  readonly onLit: (() => void) | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const { connecting } = props;
+  const { connecting, onLit } = props;
   const [wasConnecting, setWasConnecting] = useState(connecting);
   const [fresh, setFresh] = useState(false);
   if (wasConnecting !== connecting) {
@@ -57,7 +59,16 @@ export function ConnectorRow(props: {
       data-connector={props.connector}
       data-settings-anchor={connectorAnchor(props.connector)}
       tabIndex={-1}
-      className={cn("min-w-0 outline-none", fresh && "connector-row-connected")}
+      className={cn(
+        "min-w-0 outline-none",
+        (fresh || onLit !== null) && "connector-row-connected",
+      )}
+      // Left on, it would play again each time the row's part is opened.
+      onAnimationEnd={(event) => {
+        if (event.target !== event.currentTarget) return;
+        setFresh(false);
+        onLit?.();
+      }}
     >
       {props.children}
     </li>

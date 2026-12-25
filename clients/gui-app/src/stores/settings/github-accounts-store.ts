@@ -39,6 +39,10 @@ interface GithubEnvironment {
   /** Who waits for the list's account, until it closes without a Connect. */
   readonly askers: readonly GithubListAsker[];
   readonly connects: readonly GithubDirectConnect[];
+  /** A trip is being ended for what the person pressed in the list over it. */
+  readonly takingOver: boolean;
+  /** How often the person has come back from GitHub. */
+  readonly returns: number;
 }
 
 interface GithubAccountsState {
@@ -57,6 +61,8 @@ const NOTHING: Omit<GithubEnvironment, "cloud"> = {
   overTrip: false,
   askers: [],
   connects: [],
+  takingOver: false,
+  returns: 0,
 };
 
 /** What GitHub's row is busy with beyond a browser trip, per environment. */
@@ -73,6 +79,8 @@ function change(
 ): void {
   useGithubAccountsStore.setState((state) => {
     const kept = state.environments.get(environmentId);
+    // What a sign-in that is over still has to say is not for the next one.
+    if (kept && kept.cloud !== cloud && !cloud.onOriginSignIn()) return state;
     const now = kept?.cloud.onOriginSignIn() === true ? kept : NOTHING;
     return {
       environments: new Map(state.environments).set(environmentId, {
@@ -96,17 +104,38 @@ export function openGithubAccountList(
   }));
 }
 
-/** The same over a trip that goes on, for whoever waits for its account. */
+/**
+ * The same over a trip that goes on, for whoever waits for its account. The
+ * person has come back from GitHub without an answer.
+ */
 export function openGithubAccountListOverTrip(
   environmentId: string,
   cloud: EnvironmentCloud,
   askers: readonly GithubListAsker[],
 ): void {
-  change(environmentId, cloud, () => ({
+  change(environmentId, cloud, ({ returns }) => ({
     listOpen: true,
     overTrip: true,
     askers,
+    returns: returns + 1,
   }));
+}
+
+/** Notes that a trip is being ended for a press, or that this is over. */
+export function noteGithubTakeOver(
+  environmentId: string,
+  cloud: EnvironmentCloud,
+  takingOver: boolean,
+): void {
+  change(environmentId, cloud, () => ({ takingOver }));
+}
+
+/** Notes that the person has come back from GitHub with an answer. */
+export function noteGithubReturn(
+  environmentId: string,
+  cloud: EnvironmentCloud,
+): void {
+  change(environmentId, cloud, ({ returns }) => ({ returns: returns + 1 }));
 }
 
 export function closeGithubAccountList(
@@ -242,7 +271,7 @@ export function retireGithubAccounts(): void {
 /** What GitHub's row is busy with in an environment, for the present sign-in. */
 export function useGithubEnvironment(
   environmentId: string | null,
-): Pick<GithubEnvironment, "listOpen" | "askers" | "connects"> {
+): Omit<GithubEnvironment, "cloud" | "overTrip"> {
   const kept = useGithubAccountsStore(({ environments }) =>
     environmentId === null ? undefined : environments.get(environmentId),
   );

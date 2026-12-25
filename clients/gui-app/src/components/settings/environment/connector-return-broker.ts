@@ -109,6 +109,11 @@ export interface ConnectorRuntime {
   ) => void;
   /** Brings GitHub's row into sight, unless something of it already is. */
   readonly showGithub: (environmentId: string) => void;
+  /** The person is back from GitHub, with an answer. */
+  readonly githubReturned: (
+    environmentId: string,
+    cloud: EnvironmentCloud,
+  ) => void;
 }
 
 interface GithubTarget {
@@ -828,6 +833,22 @@ function relaunches(action: Claim): boolean {
   return action.kind === "copy" || action.kind === "open";
 }
 
+/** Whether this is an answer that GitHub sends the person back with. */
+function bringsBack(result: ConnectorReturnResult): boolean {
+  switch (result.kind) {
+    case "refused":
+      // A trip that ran out ends wherever the person is.
+      return result.code !== "connector_state_expired";
+    case "github-accounts":
+    case "github-switch":
+    case "connected":
+    case "awaiting_approval":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Refusals of a claim that no other claim of the attempt can get past. */
 const END_CODES = new Set([
   "connector_app_update_required",
@@ -852,6 +873,16 @@ function claimDecided(action: Claim, error: unknown): boolean {
     error instanceof ConnectorReturnRefusal &&
     error.kind !== "unavailable" &&
     error.code !== "connector_return_limited"
+  );
+}
+
+/** Whether the person came back in time with a claim that is refused. */
+function refusedReturn(action: Claim, error: unknown): boolean {
+  return (
+    action.kind === "receipt" &&
+    claimDecided(action, error) &&
+    error instanceof ConnectorReturnRefusal &&
+    error.code !== "connector_state_expired"
   );
 }
 
@@ -909,6 +940,8 @@ class Connection {
   private askedForEvents = false;
   /** The attempt whose question about another GitHub user stands. */
   private askedToSwitch: Attempt | null = null;
+  /** The person is known to be back from where the browser last opened. */
+  private back = false;
   /** The GitHub account this attempt is for, for its refusal. */
   private boundLogin: string | null = null;
   /** What claimed this tools attempt. The second approval of its trip takes the same. */
@@ -1784,6 +1817,7 @@ class Connection {
     }
 
     this.launched = true;
+    this.back = false;
     const copying = typeof source === "object";
     if (!copying) this.browserFailed = false;
     this.update(
@@ -1850,6 +1884,7 @@ class Connection {
         return;
     }
     const { result } = envelope;
+    if (source !== "start" && bringsBack(result)) this.tellReturn();
     if (this.github && result.kind === "connected") {
       this.update({ kind: "pending" }, "connecting", null);
       await this.verifyGithub(attempt, result);
@@ -1870,6 +1905,13 @@ class Connection {
       return;
     }
     await this.applyResult(attempt, envelope, source, samePhase);
+  }
+
+  /** Tells once for each time the browser opened that the person is back. */
+  private tellReturn(): void {
+    if (this.github === null || this.cancelling || this.back) return;
+    this.back = true;
+    this.app.githubReturned(this.environmentId, this.cloud);
   }
 
   /**
@@ -2380,6 +2422,7 @@ class Connection {
       } catch (error) {
         if (!current()) return;
         if (claimDecided(action, error)) this.clearInherited();
+        if (refusedReturn(action, error)) this.tellReturn();
         if (
           error instanceof ConnectorReturnRefusal &&
           (await this.claimRefused(attempt, state, action, error))

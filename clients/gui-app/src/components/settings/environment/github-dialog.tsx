@@ -52,6 +52,7 @@ export function GithubDialog(props: {
           aria-describedby={undefined}
           onCloseAutoFocus={(event) => {
             if (!returnFocusTo?.isConnected) return;
+            if (returnFocusTo.closest("[hidden]") !== null) return;
             event.preventDefault();
             returnFocusTo.focus({ preventScroll: true });
           }}

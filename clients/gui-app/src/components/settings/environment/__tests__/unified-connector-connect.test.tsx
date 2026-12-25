@@ -589,6 +589,8 @@ interface Harness {
     readonly environmentId: string;
     readonly askers: unknown;
   }>;
+  /** Each time the broker said the person is back from GitHub. */
+  readonly returned: readonly string[];
   readonly store: MemoryStore;
   readonly runtime: ConnectorRuntime;
   readonly press: ConnectorPress;
@@ -600,6 +602,7 @@ function harness(options: Partial<HarnessOptions>): Harness {
   const requests: RequestRecord[] = [];
   const writes: string[] = [];
   const lists: Harness["lists"] = [];
+  const returned: string[] = [];
   const store = new MemoryStore();
   const live = { value: true };
   liveStates.push(live);
@@ -664,6 +667,9 @@ function harness(options: Partial<HarnessOptions>): Harness {
     showGithub: (environmentId) => {
       writes.push(`show:${environmentId}`);
     },
+    githubReturned: (environmentId) => {
+      returned.push(environmentId);
+    },
   };
   const press: ConnectorPress = {
     environmentId: ENVIRONMENT_ID,
@@ -679,6 +685,7 @@ function harness(options: Partial<HarnessOptions>): Harness {
     requests,
     writes,
     lists,
+    returned,
     store,
     runtime,
     press,
@@ -3680,6 +3687,168 @@ describe("GitHub through the unified return broker", () => {
     expect(posts(test, "/status")).toHaveLength(reads);
     expect(posts(test, "/redeem")).toHaveLength(1);
     expect(test.store.records.size).toBe(0);
+  });
+
+  it.each([
+    { title: "the account list", result: { kind: "github-accounts" } },
+    { title: "a connection", result: githubConnectedResult(COMMITTED) },
+    { title: "a request sent to an owner", result: GITHUB_AWAITING_RESULT },
+    {
+      title: "a refusal",
+      result: {
+        kind: "refused",
+        code: "connector_access_denied",
+        reason: null,
+      },
+    },
+    { title: "the question about another user", result: SWITCH_QUESTION },
+  ])("says once that the person is back, with $title", async ({ result }) => {
+    const test = githubHarness({
+      redeemResult: result,
+      readbackRow: githubRow([githubAccount(1, {}), COMMITTED], false),
+    });
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+    expect(test.returned).toEqual([]);
+
+    await hasRedeemed(test);
+
+    await vi.waitFor(() => expect(test.returned).toEqual([ENVIRONMENT_ID]));
+  });
+
+  it("says nobody is back when the trip ran out", async () => {
+    const test = githubHarness({
+      redeemResult: {
+        kind: "refused",
+        code: "connector_state_expired",
+        reason: null,
+      },
+    });
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+
+    await hasRedeemed(test);
+
+    await vi.waitFor(() =>
+      expect(returnView(INSTALL_KEY)?.state.kind).toBe("failed"),
+    );
+    expect(test.returned).toEqual([]);
+  });
+
+  it("says nobody is back for the person's own cancel, though it finds the account connected", async () => {
+    const test = githubHarness({
+      cancelResult: githubConnectedResult(COMMITTED),
+      readbackRow: githubRow([githubAccount(1, {}), COMMITTED], false),
+    });
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+    const view = returnView(INSTALL_KEY);
+    if (view === null) throw new Error("The press owns no view.");
+
+    returnActions(view).cancel();
+
+    await vi.waitFor(() => expect(returnView(INSTALL_KEY)).toBeNull());
+    expect(test.writes).toContain("refresh:true");
+    expect(test.returned).toEqual([]);
+  });
+
+  it("says once that the person is back, also for an answer in a new phase", async () => {
+    let phaseId = PHASE_ID;
+    // Not `githubHarness`, whose copy of the options would read the phase once.
+    const test = harness({
+      row: OWN_ROW,
+      capabilities: GITHUB_CAPABILITIES,
+      lostRedeem: true,
+      statusResult: SWITCH_QUESTION,
+      get statusPhaseId() {
+        return phaseId;
+      },
+    });
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+    await hasRedeemed(test);
+    await vi.waitFor(() =>
+      expect(returnView(INSTALL_KEY)?.state).toEqual(SWITCH_QUESTION),
+    );
+
+    await readStatus(test, 3);
+    expect(test.returned).toEqual([ENVIRONMENT_ID]);
+
+    phaseId = "55555555-5555-4555-8555-555555555555";
+    await readStatus(test, 3);
+
+    expect(test.returned).toEqual([ENVIRONMENT_ID]);
+  });
+
+  it("says the person is back again once the browser was opened again", async () => {
+    const test = githubHarness({
+      redeemRefusal: { statusCode: 409, code: "connector_return_invalid" },
+    });
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+    await hasRedeemed(test);
+    await vi.waitFor(() => expect(posts(test, "/status")).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(returnView(INSTALL_KEY)).toMatchObject({
+        busy: false,
+        state: { kind: "waiting" },
+      }),
+    );
+    expect(test.returned).toEqual([ENVIRONMENT_ID]);
+    const view = returnView(INSTALL_KEY);
+    if (view === null) throw new Error("The press owns no view.");
+
+    returnActions(view).submit({ kind: "open" });
+    await vi.waitFor(() => expect(test.writes).toHaveLength(2));
+    await vi.waitFor(() => expect(returnView(INSTALL_KEY)?.busy).toBe(false));
+    deliverConnectorReturn({
+      attemptId: ownedAttempts().at(0) ?? "",
+      receipt: "I".repeat(43),
+    });
+
+    await vi.waitFor(() =>
+      expect(test.returned).toEqual([ENVIRONMENT_ID, ENVIRONMENT_ID]),
+    );
+  });
+
+  it.each([
+    { title: "gets no answer", options: { lostRedeem: true } },
+    {
+      title: "is refused as expired",
+      options: {
+        redeemRefusal: { statusCode: 409, code: "connector_state_expired" },
+      },
+    },
+  ])("says nobody is back for a claim that $title", async ({ options }) => {
+    const test = githubHarness(options);
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+
+    await hasRedeemed(test);
+    await readStatus(test, 2);
+
+    expect(test.returned).toEqual([]);
+  });
+
+  it.each([
+    "connector_app_update_required",
+    "github_connect_required",
+    "connector_callback_forbidden",
+  ])("counts a return for a claim that is refused with %s", async (code) => {
+    const test = githubHarness({
+      redeemRefusal: { statusCode: 409, code },
+    });
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+
+    await hasRedeemed(test);
+
+    await vi.waitFor(() => expect(test.returned).toEqual([ENVIRONMENT_ID]));
+  });
+
+  it("says nobody is back for an answer to the start itself", async () => {
+    const test = githubHarness({
+      startResult: githubConnectedResult(COMMITTED),
+      readbackRow: githubRow([githubAccount(1, {}), COMMITTED], false),
+    });
+
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+
+    expect(test.writes).toContain("refresh:true");
+    expect(test.returned).toEqual([]);
   });
 
   describe("a refused GitHub install claim", () => {

@@ -124,6 +124,7 @@ import {
   catalogueLabel,
   connectorDisplayName,
   connectorListings,
+  matchesSearch,
   githubServerRows,
   listedConnectorModel,
   offeredServices,
@@ -144,6 +145,7 @@ import type { ConnectorRowPage } from "./connector-settled-row";
 import {
   EnvironmentConnectorList,
   GithubAlone,
+  type GithubListing,
 } from "./environment-connector-list";
 import {
   AddConnectorDialog,
@@ -615,6 +617,62 @@ interface ServiceDisconnect {
   readonly send: () => void;
 }
 
+/** What one of the page's own forms last saved. */
+interface SavedByForm {
+  /** How many saves there have been. */
+  readonly count: number;
+  readonly target:
+    | { readonly key: string }
+    | { readonly serverId: string; readonly name: string }
+    | null;
+}
+
+const NOTHING_SAVED: SavedByForm = { count: 0, target: null };
+
+/** The listing of what was saved, once it reads as it was saved. */
+function savedIn(
+  listings: readonly ConnectorListing[],
+  target: SavedByForm["target"],
+): ConnectorListing | undefined {
+  if (target === null) return undefined;
+  if ("key" in target) return listings.find(({ key }) => key === target.key);
+  return listings.find(
+    ({ server }) =>
+      server?.serverId === target.serverId && server.name === target.name,
+  );
+}
+
+/**
+ * What was last saved, and the key of its row once it is read. A search that
+ * would hide the row is cleared at once.
+ */
+function useSavedRow(
+  listings: readonly ConnectorListing[],
+  search: string,
+  setSearch: (value: string) => void,
+): {
+  readonly count: number;
+  readonly connector: string | null;
+  readonly note: (
+    target: SavedByForm["target"],
+    words: readonly string[] | null,
+  ) => void;
+} {
+  const [saved, setSaved] = useState<SavedByForm>(NOTHING_SAVED);
+  const note = (
+    target: SavedByForm["target"],
+    words: readonly string[] | null,
+  ): void => {
+    setSaved(({ count }) => ({ count: count + 1, target }));
+    if (words !== null && !matchesSearch(search, words)) setSearch("");
+  };
+  return {
+    count: saved.count,
+    connector: savedIn(listings, saved.target)?.key ?? null,
+    note,
+  };
+}
+
 /** What the page says of a connector that was saved but not switched on. */
 function stillOffIssue(
   switchedOn: McpServerEnableOutcome,
@@ -629,6 +687,11 @@ function stillOffIssue(
 function EditingDialog(props: {
   readonly editing: ExistingTokenConnector;
   readonly fence: GuardedConnectorFence | "pending" | null;
+  readonly onFormSaved: (
+    serverId: string,
+    name: string,
+    address: string,
+  ) => void;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -645,14 +708,15 @@ function EditingDialog(props: {
       <EditConnectorDialog
         {...dialog}
         server={server}
-        onSaved={(switchedOn, name) =>
+        onSaved={(switchedOn, name, _id, address) => {
+          props.onFormSaved(server.serverId, name, address);
           onIssue(
             stillOffIssue(switchedOn, {
               refused: `Saved. ${name} is off. Try turning it on again.`,
               unknown: `Saved. Couldn't confirm whether ${name} is on. Refresh and check.`,
             }),
-          )
-        }
+          );
+        }}
       />
     );
   const service = connectorDisplayName(server);
@@ -682,11 +746,18 @@ function ConnectorWriteDialogs(props: {
   /** The services the form offers in place of a custom connector. */
   readonly offered: readonly string[];
   readonly onConnect: (target: ConnectorFormTarget) => void;
-  readonly onAdded: (switchedOn: McpServerEnableOutcome, name: string) => void;
+  readonly onAdded: (
+    switchedOn: McpServerEnableOutcome,
+    name: string,
+    serverId: string,
+    address: string,
+  ) => void;
+  readonly onEdited: (serverId: string, name: string, address: string) => void;
   readonly onCloseAdding: () => void;
   readonly fallback: NewTokenConnector | null;
   readonly combined: RenderedConnectorRows;
   readonly listed: readonly ConfigurationConnectorServer[];
+  readonly onTokenSaved: () => void;
   readonly onCloseFallback: () => void;
   readonly editingToken: ExistingTokenConnector | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
@@ -721,7 +792,7 @@ function ConnectorWriteDialogs(props: {
           returnFocusTo={props.fallback.opener}
           notice={props.fallback.failed?.line ?? null}
           fence={renderedAbsenceFence(props.combined, props.fallback.entry.id)}
-          onSaved={() => props.onIssue(null)}
+          onSaved={props.onTokenSaved}
           onClose={props.onCloseFallback}
         />
       ) : null}
@@ -733,6 +804,7 @@ function ConnectorWriteDialogs(props: {
             editing.server,
             props.listed,
           )}
+          onFormSaved={props.onEdited}
           onIssue={props.onIssue}
           onClose={props.onCloseEditing}
         />
@@ -972,11 +1044,12 @@ function EnvironmentMcpServers({
   );
   const usage = useConnectorUsageQuery(usageEnvId, services.isAwaited);
   const slack = useSlackServiceQuery(usageEnvId);
+  const [justConnected, setJustConnected] = useState<GithubChoice | null>(null);
   const github = useGithubConnect(
     services,
     canEdit,
     "settings",
-    () => undefined,
+    setJustConnected,
   );
   const rows = connectorServiceRows(services);
   const { listed, genericServers, githubServers } = githubServerRows(
@@ -1001,7 +1074,12 @@ function EnvironmentMcpServers({
     differences,
     onIssue: setIssue,
   };
-  const githubListing = { connection: github, ...githubServers };
+  const githubListing: GithubListing = {
+    connection: github,
+    ...githubServers,
+    justConnected,
+    onLit: () => setJustConnected(null),
+  };
   const { combinedUnavailable, servicesNotice } = connectorServicesReadState(
     environmentId,
     services,
@@ -1014,6 +1092,7 @@ function EnvironmentMcpServers({
     environmentId,
     combinedUnavailable,
   });
+  const savedRow = useSavedRow(listings, search, setSearch);
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
@@ -1030,7 +1109,7 @@ function EnvironmentMcpServers({
         visit === undefined
           ? {
               row: (
-                <ConnectorList>
+                <ConnectorList settled saved={null}>
                   <GithubMessage message={github.message} />
                   <GithubAlone page={rowPage} github={githubListing} />
                 </ConnectorList>
@@ -1104,6 +1183,9 @@ function EnvironmentMcpServers({
   const run = (next: Parameters<typeof action.mutate>[0]): void => {
     setIssue(null);
     startPress();
+    // A service that takes no sign-in can be added before its attempt is ever
+    // drawn, and its row must be in sight all the same.
+    savedRow.note(null, null);
     action.mutate(next, { onSuccess: () => void refetchConnectorServices() });
   };
   const begin = (
@@ -1491,19 +1573,29 @@ function EnvironmentMcpServers({
       adding={adding}
       offered={offeredServices(listings, github, githubServers.legacy.length)}
       onConnect={connectFromForm}
-      onAdded={(switchedOn, name) => {
+      onAdded={(switchedOn, name, serverId, address) => {
         setIssue(
           stillOffIssue(switchedOn, {
             refused: `Saved. ${name} is off. Try turning it on again.`,
             unknown: `Saved. Couldn't confirm whether ${name} is on. Refresh and check.`,
           }),
         );
-        setSearch("");
+        savedRow.note({ serverId, name }, [name, address]);
       }}
+      onEdited={(serverId, name, address) =>
+        savedRow.note({ serverId, name }, [name, address])
+      }
       onCloseAdding={() => setAdding(null)}
       fallback={dialogs.fallback}
       combined={combined}
       listed={query.data}
+      onTokenSaved={() => {
+        setIssue(null);
+        savedRow.note(
+          fallback === null ? null : { key: fallback.entry.id },
+          null,
+        );
+      }}
       onCloseFallback={() => {
         setFallback(null);
         setConnectRefusal(null);
@@ -1613,7 +1705,10 @@ function EnvironmentMcpServers({
         />
       }
     >
-      <ConnectorList>
+      <ConnectorList
+        settled={connectorListSettled(writing, services, query)}
+        saved={savedRow}
+      >
         {connectFeedback}
         <ConfigurationWriteFeedback issue={issue} />
         <GithubMessage message={github.message} />
@@ -1632,6 +1727,7 @@ function EnvironmentMcpServers({
           github={githubListing}
           addingKey={addingKey}
           offersServices={!combinedUnavailable}
+          saved={savedRow.count}
           search={search}
           onSearch={setSearch}
           onAddCustom={onAddCustom}
@@ -1639,6 +1735,18 @@ function EnvironmentMcpServers({
         {writeDialogs}
       </ConnectorList>
     </McpPage>
+  );
+}
+
+function connectorListSettled(
+  writing: boolean,
+  services: Pick<ConnectorServicesResult, "fetchStatus">,
+  serverList: Pick<UseQueryResult, "fetchStatus">,
+): boolean {
+  return (
+    !writing &&
+    services.fetchStatus === "idle" &&
+    serverList.fetchStatus === "idle"
   );
 }
 
