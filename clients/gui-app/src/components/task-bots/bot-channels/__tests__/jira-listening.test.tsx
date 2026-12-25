@@ -585,7 +585,8 @@ describe("where it answers", () => {
     server.state.canEditMentions = false;
     const panel = await openPanel(server, userEvent.setup(), EDITABLE);
 
-    await within(panel).findByText("Support");
+    // The projects' names are refused too, and the stored choice keeps none.
+    await within(panel).findByText("A project");
 
     expect(
       within(panel).queryByRole("button", { name: /^Where:/u }),

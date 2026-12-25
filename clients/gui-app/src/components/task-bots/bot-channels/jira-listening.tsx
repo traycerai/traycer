@@ -606,8 +606,8 @@ export function JiraListening(props: {
   const installKey = useJiraAppInstallKey(bot);
   return (
     <div className="-m-3 flex min-w-0 flex-col divide-y divide-border/60">
-      <div className="flex min-w-0 flex-col px-3.5 py-3 has-[>div:empty]:hidden">
-        <div className="flex min-w-0 flex-col gap-2 [&>section]:-mx-3.5 [&>section]:border-t-0">
+      <div className="flex min-w-0 flex-col px-3.5 py-0.5 has-[>div:empty]:hidden">
+        <div className="flex min-w-0 flex-col [&>section]:border-t-0">
           <BotServiceAudience bot={bot} provider="jira" />
           <BotKnownPeople bot={bot} provider="jira" />
         </div>

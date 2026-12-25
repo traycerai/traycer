@@ -65,6 +65,34 @@ import { SlackChatServer } from "./slack-chat-server";
 
 const openLink = vi.hoisted(() => vi.fn());
 const openSettings = vi.hoisted(() => vi.fn());
+/** The tab computer's `providers.list`, or nothing while it is unread. */
+const listed = vi.hoisted(
+  (): {
+    providers: ReadonlyArray<unknown> | null;
+    removedProfiles: ReadonlyArray<unknown>;
+  } => ({ providers: null, removedProfiles: [] }),
+);
+const openPicker = vi.hoisted(() => vi.fn(() => true));
+
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/hooks/providers/use-providers-list-query", async (original) => ({
+  ...(await original<object>()),
+  useProvidersListForClient: () => ({
+    data:
+      listed.providers === null
+        ? undefined
+        : {
+            providers: listed.providers,
+            removedProfiles: listed.removedProfiles,
+          },
+  }),
+}));
+vi.mock("@/lib/commands/active-model-picker-registry", async (original) => ({
+  ...(await original<object>()),
+  openActiveModelPickerForHarness: openPicker,
+}));
 
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 vi.mock(
@@ -100,6 +128,9 @@ afterEach(() => {
   useHostNotificationsStore.getState().reset();
   openLink.mockReset();
   openSettings.mockReset();
+  openPicker.mockClear();
+  listed.providers = null;
+  listed.removedProfiles = [];
 });
 
 describe("BotServiceLines", () => {
@@ -185,6 +216,78 @@ describe("BotServiceLines", () => {
       ]);
     },
   );
+
+  const ON_PROFILE: Stop = {
+    ...SIGN_IN,
+    providerId: "claude-code",
+    profileId: "profile-1",
+  };
+
+  it("offers to turn on an account that is switched off", () => {
+    listed.providers = [
+      { providerId: "claude-code", enabled: false, profiles: [] },
+    ];
+    file(BOT, ON_PROFILE, 10);
+    mountLines();
+
+    expect(screen.getByText("Priya’s Account is switched off")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Turn it on" }));
+
+    expect(useProvidersFocusStore.getState()).toMatchObject({
+      focusProfileId: "profile-1",
+      startSignIn: false,
+    });
+    expect(openSettings.mock.calls).toEqual([
+      [expect.objectContaining({ section: "providers" })],
+    ]);
+  });
+
+  it("offers another account for one that was removed", () => {
+    listed.providers = [
+      { providerId: "claude-code", enabled: true, profiles: [] },
+    ];
+    listed.removedProfiles = [
+      { providerId: "claude-code", profileId: "profile-1", aliases: [] },
+    ];
+    file(BOT, ON_PROFILE, 10);
+    mountLines();
+
+    expect(screen.getByText("Priya’s Account was removed")).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Pick another account" }),
+    );
+
+    expect(openPicker.mock.calls).toEqual([["claude", null]]);
+    expect(openSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      names: "the row that lists a folded id among its aliases",
+      stop: ON_PROFILE,
+      row: {
+        kind: "managed",
+        profileId: "profile-2",
+        aliases: ["profile-1"],
+        enabled: true,
+      },
+      line: "Sign-in to Priya’s Account ran out",
+    },
+    {
+      names: "the local sign-in's own switch",
+      stop: { ...SIGN_IN, providerId: "claude-code" },
+      row: { kind: "ambient", profileId: "ambient", enabled: false },
+      line: "Priya’s Account is switched off",
+    },
+  ])("reads $names", ({ stop, row, line }) => {
+    listed.providers = [
+      { providerId: "claude-code", enabled: true, profiles: [row] },
+    ];
+    file(BOT, stop, 10);
+    mountLines();
+
+    expect(screen.getByText(line)).toBeDefined();
+  });
 
   it("draws nothing for another chat of the task", () => {
     file("chat-other", CREDITS, 10);

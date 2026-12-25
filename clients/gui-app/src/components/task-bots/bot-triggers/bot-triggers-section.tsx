@@ -1,3 +1,4 @@
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import {
   useLayoutEffect,
   useRef,
@@ -53,6 +54,10 @@ interface SectionProps {
   readonly hostId: string;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
+  /** The server says this person may not change what the bot is connected to. */
+  readonly noRight?: boolean;
+  /** Whether that is still unread. */
+  readonly rightUnread?: boolean;
   /** Whether the section is on the screen. */
   readonly shown: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
@@ -110,6 +115,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   const listening = useListeningTriggers(bot, "slack");
   const empty = readNothing(props) && triggers.length === 0 && listening.none;
   const offers = offersTriggers(props);
+  const right = triggerRight(props, listening, triggers.length);
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -120,9 +126,8 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
     choosing || !offers ? null : (
       <AddButtons
         buttonRef={addButton}
-        onAsk={props.onAsk}
+        onAsk={askOverTyped(props)}
         controller={controller}
-        typing={isTyping(webhooks)}
         first={empty}
         wide={phone}
       />
@@ -145,6 +150,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         listening={listening}
         sandboxRemoved={sandboxRemoved}
         loading={isLoading(props)}
+        noRight={props.noRight === true}
       />
       {choosing ? (
         <ServiceChooser
@@ -166,6 +172,8 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           controller={controller}
           triggers={triggers}
           shown={props.shown}
+          readOnly={right.readOnly}
+          readsHeld={right.readsHeld}
           sandboxRemoved={sandboxRemoved}
           projectOff={props.projectOff}
           stacked={phone}
@@ -185,15 +193,20 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           controller={controller}
           sandboxRemoved={sandboxRemoved}
           choosing={choosing}
+          readOnly={right.readOnly}
+          readsHeld={right.readsHeld}
           listKey={listKey}
           formRef={formRoot}
           onChange={(binding, pressed) => void change(binding, pressed)}
           onConnectors={props.onConnectors}
         />
       ))}
-      <div hidden={listHidden} className="contents">
-        <StandingList bot={bot} disabled={!controller.canEdit} />
-      </div>
+      {right.readOnly ? null : (
+        <div hidden={listHidden} className="contents">
+          <StandingList bot={bot} disabled={!controller.canEdit} />
+        </div>
+      )}
+      <AskAdminLine shown={right.asksAdmin} className={undefined} />
     </div>
   );
 }
@@ -212,9 +225,48 @@ function readNothing(props: SectionProps): boolean {
   );
 }
 
-/** Whether text of a webhook's open row isn't saved. */
-function isTyping(webhooks: BotWebhooksForm | null): boolean {
-  return webhooks !== null && webhooks.draft !== null;
+/** How the tab stands for a person the server refuses every change. */
+function triggerRight(
+  props: SectionProps,
+  listening: ListeningTriggersRead,
+  listed: number,
+) {
+  const { controller } = props;
+  const readOnly = props.noRight === true || controller.refused;
+  // A refused list has nothing in it; otherwise it is empty once read.
+  const nothingListed =
+    controller.refused && !controller.loadFailed
+      ? listening.rows.length === 0
+      : listening.none &&
+        controller.phase !== "loading" &&
+        !controller.loadFailed &&
+        listed === 0;
+  return {
+    readOnly,
+    // Place names are refused to a person without the right.
+    readsHeld: readOnly || props.rightUnread === true,
+    asksAdmin: readOnly && nothingListed && noWebhook(props.webhooks),
+  };
+}
+
+/** No webhook to show, to wait for or to add. */
+function noWebhook(webhooks: BotWebhooksForm | null): boolean {
+  if (webhooks === null) return true;
+  return (
+    !webhooks.loading &&
+    !webhooks.failed &&
+    !webhooks.offered &&
+    webhooks.webhooks.length === 0
+  );
+}
+
+/** Ask in chat closes the settings, so what is typed in a webhook is asked about first. */
+function askOverTyped({
+  onAsk,
+  webhooks,
+}: SectionProps): (() => void) | null | undefined {
+  if (!onAsk || webhooks === null) return onAsk;
+  return () => webhooks.leave(onAsk, null);
 }
 
 /** Whether the person can add a trigger here: a webhook, or another service's. */
@@ -233,6 +285,7 @@ function SectionNotices(props: {
   readonly listening: ListeningTriggersRead;
   readonly sandboxRemoved: boolean;
   readonly loading: boolean;
+  readonly noRight: boolean;
 }) {
   const { controller } = props;
   return (
@@ -242,6 +295,7 @@ function SectionNotices(props: {
         controller={controller}
         webhooks={props.webhooks}
         listening={props.listening}
+        noRight={props.noRight}
       />
       {props.loading ? (
         <AgentSpinningDots
@@ -266,11 +320,7 @@ function ServiceChooser(props: {
   return (
     <TriggerServiceList
       first={
-        <WebhookServiceRow
-          form={props.webhooks}
-          disabled={controller.saving}
-          onAdded={() => controller.setAdding(null)}
-        />
+        <WebhookServiceRow form={props.webhooks} disabled={controller.saving} />
       }
       services={controller.canEdit ? controller.services : []}
       disabled={controller.saving}
@@ -406,21 +456,39 @@ function UnavailableEdits(props: {
   );
 }
 
+/** Which of the tab's reads failed, among those this person makes. */
+function failedReads(props: {
+  readonly controller: BotTriggersController;
+  readonly webhooks: BotWebhooksForm | null;
+  readonly listening: ListeningTriggersRead;
+  readonly noRight: boolean;
+}) {
+  const { controller, webhooks, listening } = props;
+  // Someone who can only look at the bot is refused the other services'
+  // triggers. An owner without the connector right still reads them.
+  const readsServices = webhooks?.canEdit !== false || props.noRight;
+  // A refused list says it all, unless something else is also out.
+  const listeningSays = controller.loadFailed || !controller.refused;
+  return {
+    servicesFailed: controller.loadFailed && readsServices,
+    webhooksFailed: webhooks?.failed === true,
+    listeningFailed: listening.failed && readsServices && listeningSays,
+  };
+}
+
 function LoadFailed(props: {
   readonly controller: BotTriggersController;
   readonly webhooks: BotWebhooksForm | null;
   readonly listening: ListeningTriggersRead;
+  readonly noRight: boolean;
 }) {
   const { controller, webhooks, listening } = props;
-  const webhooksFailed = webhooks?.failed === true;
-  // Someone who can only look is refused the other services' triggers.
-  const readsServices = webhooks?.canEdit !== false;
-  const servicesFailed = controller.loadFailed && readsServices;
-  const listeningFailed = listening.failed && readsServices;
+  const { servicesFailed, webhooksFailed, listeningFailed } =
+    failedReads(props);
   if (!servicesFailed && !webhooksFailed && !listeningFailed) return null;
   const fetching =
     (servicesFailed && controller.loadFetching) ||
-    (webhooksFailed && webhooks.fetching) ||
+    (webhooksFailed && webhooks?.fetching === true) ||
     (listeningFailed && listening.fetching);
   return (
     <div className="flex items-center gap-2">
@@ -434,7 +502,7 @@ function LoadFailed(props: {
         disabled={fetching}
         onClick={() => {
           if (servicesFailed) controller.retryLoad();
-          if (webhooksFailed) webhooks.retry();
+          if (webhooksFailed) webhooks?.retry();
           if (listeningFailed) listening.retry();
         }}
       >
@@ -455,14 +523,12 @@ function AddButtons(props: {
   readonly buttonRef: Ref<HTMLButtonElement>;
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
-  /** What is typed in a webhook's open row comes first. */
-  readonly typing: boolean;
   /** Whether the bot has no trigger yet. */
   readonly first: boolean;
   /** Each as wide as the other, across the whole width. */
   readonly wide: boolean;
 }) {
-  const { buttonRef, onAsk, controller, typing, first, wide } = props;
+  const { buttonRef, onAsk, controller, first, wide } = props;
   const grow = wide ? "min-h-11 flex-1" : undefined;
   return (
     <div className={cn("flex flex-wrap gap-2", wide && "w-full")}>
@@ -472,7 +538,7 @@ function AddButtons(props: {
           size="sm"
           variant={first ? "default" : "outline"}
           className={grow}
-          disabled={onAsk === null || controller.saving || typing}
+          disabled={onAsk === null || controller.saving}
           onClick={onAsk ?? undefined}
         >
           <MessageSquare aria-hidden /> Ask in chat
@@ -484,7 +550,6 @@ function AddButtons(props: {
         size="sm"
         variant="outline"
         className={grow}
-        disabled={typing}
         onClick={() => controller.setAdding("choose")}
       >
         <Plus aria-hidden /> Add by hand

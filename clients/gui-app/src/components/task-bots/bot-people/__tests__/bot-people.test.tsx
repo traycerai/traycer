@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
   BOT,
@@ -9,7 +9,6 @@ import {
   LEE,
   STAMP,
   createServer,
-  isChecked,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -64,24 +63,31 @@ function mountPeople(server: Server): void {
   );
 }
 
-function choice(name: string): HTMLElement {
-  return screen.getByRole("radio", { name });
+function control(): HTMLElement {
+  return screen.getByRole("combobox", { name: "Who can message" });
 }
 
-/** The choices drawn, once the read has answered. */
-async function choices(): Promise<ReadonlyArray<string | undefined>> {
-  await screen.findByRole("radiogroup", { name: "Who can message" });
-  return screen
-    .getAllByRole("radio")
-    .map((radio) => radio.closest("label")?.textContent);
+async function pick(user: UserEvent, name: string): Promise<void> {
+  await user.click(control());
+  await user.click(await screen.findByRole("option", { name }));
+}
+
+/** The choices offered, once the read has answered. */
+async function choices(user: UserEvent): Promise<ReadonlyArray<string | null>> {
+  await user.click(
+    await screen.findByRole("combobox", { name: "Who can message" }),
+  );
+  const offered = (await screen.findAllByRole("option")).map(
+    (option) => option.textContent,
+  );
+  await user.keyboard("{Escape}");
+  return offered;
 }
 
 async function settledOn(name: string): Promise<void> {
   await waitFor(() => {
-    expect(screen.getByRole("radiogroup").getAttribute("aria-busy")).toBe(
-      "false",
-    );
-    expect(isChecked(choice(name))).toBe(true);
+    expect(control().getAttribute("aria-busy")).toBe("false");
+    expect(control().textContent).toBe(name);
   });
 }
 
@@ -94,13 +100,13 @@ describe("who can message the bot in one service", () => {
     });
     const user = userEvent.setup();
     mountPeople(server);
-    expect(await choices()).toEqual([ANYONE, APPROVED]);
-    expect(isChecked(choice(ANYONE))).toBe(true);
+    expect(await choices(user)).toEqual([ANYONE, APPROVED]);
+    expect(control().textContent).toBe(ANYONE);
 
-    await user.click(choice(APPROVED));
-    expect(isChecked(choice(APPROVED))).toBe(true);
-    await user.click(choice(ANYONE));
-    await user.click(choice(APPROVED));
+    await pick(user, APPROVED);
+    expect(control().textContent).toBe(APPROVED);
+    await user.click(control());
+    expect(screen.queryByRole("option")).toBeNull();
     act(() => gate.resolve());
 
     await settledOn(APPROVED);
@@ -118,23 +124,38 @@ describe("who can message the bot in one service", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("saves nothing for a letter typed on the closed control", async () => {
+    const server = createServer({
+      serviceAudience: { audience: "approved", updatedAt: STAMP },
+    });
+    const user = userEvent.setup();
+    mountPeople(server);
+    await screen.findByRole("combobox", { name: "Who can message" });
+
+    control().focus();
+    await user.keyboard("a");
+
+    expect(control().textContent).toBe(APPROVED);
+    expect(opsOf(server, "service-audience.update")).toEqual([]);
+  });
+
   it("puts the old choice back when the save fails, and says so until one lands", async () => {
     const server = createServer({
       audienceUpdateFailure: { kind: "unavailable" },
     });
     const user = userEvent.setup();
     mountPeople(server);
-    await choices();
+    await screen.findByRole("combobox", { name: "Who can message" });
 
-    await user.click(choice(APPROVED));
+    await pick(user, APPROVED);
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn’t save. Try again.",
     );
-    expect(isChecked(choice(ANYONE))).toBe(true);
+    expect(control().textContent).toBe(ANYONE);
 
     server.state.audienceUpdateFailure = null;
-    await user.click(choice(APPROVED));
+    await pick(user, APPROVED);
 
     await settledOn(APPROVED);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -178,9 +199,9 @@ describe("who can message the bot on an older server", () => {
       });
       const user = userEvent.setup();
       mountPeople(server);
-      expect(await choices()).toEqual(offered);
+      expect(await choices(user)).toEqual(offered);
 
-      await user.click(choice(ENVIRONMENT));
+      await pick(user, ENVIRONMENT);
 
       await settledOn(ENVIRONMENT);
       expect(opsOf(server, "audience.update")).toEqual([
@@ -197,11 +218,11 @@ describe("who can message the bot on an older server", () => {
     const server = createServer({ serviceAudience: null });
     const user = userEvent.setup();
     mountPeople(server);
-    await choices();
+    await screen.findByRole("combobox", { name: "Who can message" });
     // That server keeps both under one version.
     server.state.audience = { ...server.state.audience, updatedAt: LATER };
 
-    await user.click(choice(ENVIRONMENT));
+    await pick(user, ENVIRONMENT);
 
     await settledOn(ENVIRONMENT);
     expect(server.state.audience.audience).toBe("environment");
@@ -219,7 +240,7 @@ describe("who can message the bot on an older server", () => {
     });
     const user = userEvent.setup();
     mountPeople(server);
-    await choices();
+    await screen.findByRole("combobox", { name: "Who can message" });
     const theirs = {
       audience: "environment",
       whoCanMessage: "anyone",
@@ -227,7 +248,7 @@ describe("who can message the bot on an older server", () => {
     } as const;
     server.state.audience = theirs;
 
-    await user.click(choice(ENVIRONMENT));
+    await pick(user, ENVIRONMENT);
 
     await settledOn(OLD_ANYONE);
     expect(screen.getByRole("alert").textContent).toBe(
@@ -329,7 +350,7 @@ describe("the people the bot's team answered about", () => {
     const server = createServer({ people });
     mountPeople(server);
 
-    await choices();
+    await screen.findByRole("combobox", { name: "Who can message" });
     await waitFor(() => expect(opsOf(server, "people.list")).toHaveLength(1));
     await act(async () => Promise.resolve());
 

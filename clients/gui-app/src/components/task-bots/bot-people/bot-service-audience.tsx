@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { ConnectorServiceAudienceQuery } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
+import { ignoreTypedLetter } from "@/components/task-bots/ignore-typed-letter";
 import { ReadFailed } from "@/components/task-bots/bot-people/read-failed";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Select,
   SelectContent,
@@ -18,6 +18,7 @@ import {
   useBotServiceAudienceSave,
   type BotAudience,
 } from "@/hooks/bot-connectors/use-bot-service-audience";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -48,9 +49,8 @@ function choicesOf(audience: BotAudience, teamBot: boolean): ChoiceLabels {
 }
 
 /**
- * Who can message the bot in one service, saved when pressed. A refused read
- * (no edit access, no sandbox) draws nothing. Its rows reach the edges of
- * whatever holds it, which brings the frame and the title.
+ * Who can message the bot in one service, saved when picked. A refused read
+ * (no edit access, no sandbox) draws nothing, its title with it.
  */
 export function BotServiceAudience(props: {
   readonly bot: ConnectorBotKey;
@@ -61,6 +61,8 @@ export function BotServiceAudience(props: {
   const save = useBotServiceAudienceSave(bot, provider);
   // Holds the choice being saved, which is drawn until its save has settled.
   const slot = useWriteSlot<BotAudience["choice"]>();
+  const phone = useBotEditorSheet();
+  const [open, setOpen] = useState(false);
   const hostId = useMaybeEpicStore(
     (state) => state.chats.byId[bot.botChatId]?.hostId ?? null,
     null,
@@ -78,7 +80,7 @@ export function BotServiceAudience(props: {
       );
     return read.isLoading ? (
       <AgentSpinningDots
-        className="mx-3.5 my-3 self-start"
+        className="my-3 self-start"
         testId={undefined}
         variant={undefined}
         tone="muted"
@@ -97,73 +99,50 @@ export function BotServiceAudience(props: {
       .catch(() => undefined)
       .finally(release);
   }
-  const failed =
-    save.isError &&
-    saving === null &&
-    save.variables.choice !== audience.choice;
-  // Jira's panel names the choice on one line and picks from a list.
-  if (provider === "jira")
-    return (
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <span className="text-ui-sm text-foreground">
-            {BOT_CONNECTION_COPY.audience}
-          </span>
-          <Select value={saving ?? audience.choice} onValueChange={pick}>
-            <SelectTrigger
-              size="sm"
-              aria-label={BOT_CONNECTION_COPY.audience}
-              aria-busy={saving !== null}
-              className="max-w-full pointer-coarse:min-h-11"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              {choices.map(([choice, label]) => (
-                <SelectItem key={choice} value={choice}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        {failed ? (
-          <p role="alert" className="text-ui-xs text-destructive">
-            Couldn’t save. Try again.
-          </p>
-        ) : null}
-      </div>
-    );
   return (
-    <div className="flex min-w-0 flex-col">
-      <RadioGroup
-        aria-label={BOT_CONNECTION_COPY.audience}
-        aria-busy={saving !== null}
-        value={saving ?? audience.choice}
-        onValueChange={pick}
-      >
-        <div className="flex min-w-0 flex-col divide-y">
-          {choices.map(([choice, label]) => (
-            <label
-              key={choice}
-              className="flex min-w-0 items-center gap-2.5 px-3.5 py-3 text-ui-sm text-foreground"
-            >
-              <RadioGroupItem value={choice} />
-              <span className="min-w-0 flex-1">{label}</span>
-              {choice === saving ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId={undefined}
-                  variant={undefined}
-                  tone="muted"
-                />
-              ) : null}
-            </label>
-          ))}
-        </div>
-      </RadioGroup>
-      {failed ? (
-        <p role="alert" className="px-3.5 pb-2.5 text-ui-xs text-destructive">
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 py-2.5">
+      <h3 className="text-ui-sm text-foreground">
+        {BOT_CONNECTION_COPY.audience}
+      </h3>
+      <div className="flex min-w-0 items-center gap-2">
+        {saving === null ? null : (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+            tone="muted"
+          />
+        )}
+        <Select
+          value={saving ?? audience.choice}
+          open={open}
+          onOpenChange={(next) => setOpen(next && saving === null)}
+          onValueChange={pick}
+        >
+          <SelectTrigger
+            size={phone ? "sm" : "xs"}
+            aria-label={BOT_CONNECTION_COPY.audience}
+            // Not `disabled`, which would drop the focus of whoever just picked.
+            aria-disabled={saving !== null}
+            aria-busy={saving !== null}
+            className="min-w-0 pointer-coarse:min-h-11"
+            onKeyDown={ignoreTypedLetter}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            {choices.map(([choice, label]) => (
+              <SelectItem key={choice} value={choice}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      {save.isError &&
+      saving === null &&
+      save.variables.choice !== audience.choice ? (
+        <p role="alert" className="basis-full text-ui-xs text-destructive">
           Couldn’t save. Try again.
         </p>
       ) : null}

@@ -14,6 +14,8 @@ import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/tri
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
+import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -407,6 +409,18 @@ function proposalVerdict(view: ProposalView) {
     : null;
 }
 
+/** Whether the request's own button would add the trigger, or lead to it. */
+function adds(view: ProposalView) {
+  return view.action === "allow" || view.action === "connect";
+}
+
+/** The view its buttons follow: one that adds nothing without the right. */
+function offeredView(view: ProposalView, mayAdd: boolean): ProposalView {
+  return mayAdd || !adds(view)
+    ? view
+    : { action: "none", status: "Unavailable" };
+}
+
 function dismissible(view: ProposalView) {
   return (
     view.action === "allow" ||
@@ -420,6 +434,17 @@ function selectedAccount(view: ProposalView, selection: string) {
   return view.accounts.length === 1 && !view.requireChoice
     ? view.accounts[0]
     : view.accounts.find((row) => row.installKey === selection);
+}
+
+/** Whether the person may add, and what the buttons offer by it. */
+function useOfferedView(bot: ConnectorBotKey, view: ProposalView) {
+  const right = useBotConnectorRight(bot);
+  const mayAdd = right === "may";
+  return {
+    mayAdd,
+    offered: offeredView(view, mayAdd),
+    askAdmin: right === "may_not" && adds(view),
+  };
 }
 
 function EditableCard(props: EditableProps) {
@@ -451,6 +476,7 @@ function EditableCard(props: EditableProps) {
   );
   const allowLater = useAlwaysAllow(bot, proposal);
   const [selection, select] = useState("");
+  const { mayAdd, offered, askAdmin } = useOfferedView(bot, view);
   if (dismissed) {
     return (
       <TriggerProposalCard
@@ -468,6 +494,7 @@ function EditableCard(props: EditableProps) {
   const chosen = selectedAccount(view, selection);
   function approve(always: (() => Promise<void>) | null) {
     if (!canPress || !mayWrite() || !chosen || scopeGone || inFlight()) return;
+    if (!mayAdd) return;
     const release = slot.take("allow");
     if (release) void add(chosen.installKey, always).finally(release);
   }
@@ -525,7 +552,8 @@ function EditableCard(props: EditableProps) {
       actions={
         <ProposalActions
           focused={props.renderRequest !== undefined}
-          view={view}
+          view={offered}
+          askAdmin={askAdmin}
           chosen={chosen?.installKey}
           select={select}
           canPress={canPress}
@@ -596,6 +624,7 @@ function AllowButtons(props: {
 function ProposalActions({
   focused,
   view,
+  askAdmin,
   chosen,
   select,
   canPress,
@@ -608,6 +637,7 @@ function ProposalActions({
 }: {
   readonly focused: boolean;
   readonly view: ProposalView;
+  readonly askAdmin: boolean;
   readonly chosen: string | undefined;
   readonly select: (key: string) => void;
   readonly canPress: boolean;
@@ -621,6 +651,7 @@ function ProposalActions({
   const target = focused ? REQUEST_PROPOSAL_TARGET : undefined;
   return (
     <>
+      <AskAdminLine shown={askAdmin} className="mr-auto" />
       <ProposalAccount
         view={view}
         chosen={chosen}
@@ -702,7 +733,7 @@ function ProposalAccount({
       <SelectContent>
         {view.accounts.map((row) => (
           <SelectItem key={row.installKey} value={row.installKey}>
-            {row.accountDisplayName ?? row.installKey}
+            {row.accountDisplayName ?? "1 account"}
           </SelectItem>
         ))}
       </SelectContent>

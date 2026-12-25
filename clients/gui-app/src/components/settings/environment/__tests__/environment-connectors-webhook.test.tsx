@@ -85,7 +85,7 @@ vi.mock("@/lib/bots-in-tasks/start-thread", async (importOriginal) => ({
 const TASK = "webhook-task";
 const ASSISTANT_TASK = assistantTaskIdFor(TEAM_TEST_VIEWER);
 const HOSTS_PATH = "/api/v3/environments/env-a/hosts";
-const HOSTS_UNREAD = "Couldn’t load the hosts.";
+const HOSTS_UNREAD = "Couldn’t load the computers.";
 const closeSettings = vi.fn();
 
 interface HostRow {
