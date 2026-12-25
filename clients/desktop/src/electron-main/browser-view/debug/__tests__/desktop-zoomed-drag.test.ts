@@ -804,14 +804,23 @@ describe("a finger that drags a zoomed page", () => {
 
   it("takes the drag when what is under the finger is answered after the landing went out", async () => {
     const page = new DragPage();
+    const world = new FingerWorld();
+    page.world = world;
+    // An earlier finger leaves the page watching.
+    await page.start(300);
+    await page.lift();
     page.silent.add("node");
     const pressed = page.start(300);
     await vi.advanceTimersByTimeAsync(100);
     await pressed;
-    expect(page.sentTypes()).toEqual(["touchStart"]);
+    expect(page.sentTypes()).toEqual(["touchStart", "touchEnd", "touchStart"]);
+    await world.hear("touchstart", false);
 
     page.answer({ frameId: "frame", backendNodeId: 1 });
-    await page.move(280);
+    const moved = page.move(280);
+    await page.refusalAsked.promise;
+    await world.hear("touchmove", false);
+    await moved;
 
     expect(page.cancels).toEqual([undefined]);
   });
