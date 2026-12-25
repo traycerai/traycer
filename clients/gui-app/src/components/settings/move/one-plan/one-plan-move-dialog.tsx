@@ -110,6 +110,7 @@ import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   environmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import {
   moveDirectionOf,
   useMoveHost,
@@ -1623,7 +1624,7 @@ function useComputerPlacement(
     () => environments.map((env) => env.environmentId),
     [environments],
   );
-  const lists = useEnvironmentHostLists(ids, enabled && listAnswered);
+  const lists = useEnvironmentHostLists(ids, enabled && listAnswered, "listed");
   const hostListHashes = useMemo(
     () =>
       ids.map(
@@ -1633,7 +1634,7 @@ function useComputerPlacement(
               "environment.host.list",
               { environmentId },
               viewerId,
-              [],
+              hostListKeyIdentity("listed"),
             ).queryKey,
           }).queryHash,
       ),

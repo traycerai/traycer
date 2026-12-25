@@ -1740,6 +1740,138 @@ describe("DraftMirrorSession", () => {
     ).toEqual([]);
   });
 
+  it("does not publish a draft sent while its images upload", async () => {
+    const pendingDeletes = new Set<string>();
+    const uploading = Promise.withResolvers<void>();
+    const uploaded = Promise.withResolvers<void>();
+    const sink = createSink({
+      dirty: new Set(["live", "sent"]),
+      writes: [
+        { write: landingWrite("live", 0), generation: 1 },
+        { write: landingWrite("sent", 0), generation: 1 },
+      ],
+      pendingDeletes,
+      prepareWrite: async (_hostId, write) => {
+        if (write.draftId === "sent") {
+          uploading.resolve();
+          await uploaded.promise;
+        }
+        return write;
+      },
+    });
+    const stream = createStreamHarness();
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 1, EMPTY_LIST_TOMBSTONES)),
+        upsert: (write) =>
+          Promise.resolve({
+            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+          }),
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: stream.client,
+      sink,
+      timing: { debounceMs: 60_000, maxWaitMs: 60_000 },
+      now: () => 0,
+    });
+    session.start();
+    await vi.waitFor(() => {
+      expect(stream.subscribeCalls.count).toBe(1);
+    });
+    session.noteDirty("live");
+    session.noteDirty("sent");
+
+    const saved = session.flush(null);
+    await uploading.promise;
+    pendingDeletes.add("sent");
+    uploaded.resolve();
+    await saved;
+
+    expect(stream.sent).toEqual([{ kind: "flush", draftIds: ["live"] }]);
+    session.close();
+  });
+
+  it("does not write back a draft whose delete settles after an edit", async () => {
+    vi.useFakeTimers();
+    const pendingDeletes = new Set(["d1"]);
+    const upserted: string[] = [];
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 1, EMPTY_LIST_TOMBSTONES)),
+        upsert: (write) => {
+          upserted.push(write.draftId);
+          return Promise.resolve({
+            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+          });
+        },
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: createStreamHarness().client,
+      sink: {
+        ...createSink({
+          dirty: new Set(["d1", "d2"]),
+          writes: [
+            { write: landingWrite("d1", 0), generation: 1 },
+            { write: landingWrite("d2", 0), generation: 1 },
+          ],
+          pendingDeletes,
+        }),
+        composerReceipt: (draftId) =>
+          pendingDeletes.has(draftId)
+            ? { hostId: HOST_ID, retract: false }
+            : null,
+      },
+      timing: { debounceMs: 500, maxWaitMs: 2_000 },
+      now: () => 0,
+    });
+    session.noteDirty("d1");
+    session.noteDirty("d2");
+    pendingDeletes.delete("d1");
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(upserted).toEqual(["d2"]);
+    session.close();
+  });
+
+  it("saves with the next flush an edit main could not answer for", async () => {
+    vi.useFakeTimers();
+    const writes: DraftDirtyWrite[] = [];
+    const upserted: string[] = [];
+    const sink = createSink({ dirty: new Set(["d1"]), writes });
+    const stream = createStreamHarness();
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 1, EMPTY_LIST_TOMBSTONES)),
+        upsert: (write) => {
+          upserted.push(write.draftId);
+          return Promise.resolve({
+            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+          });
+        },
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: stream.client,
+      sink,
+      timing: { debounceMs: 500, maxWaitMs: 2_000 },
+      now: () => 0,
+    });
+    writes.push({ write: landingWrite("d1", 0), generation: 1 });
+    const unanswered = vi.spyOn(sink, "isDeletePending").mockReturnValue(true);
+    session.noteDirty("d1");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(unanswered).toHaveBeenCalled();
+    expect(upserted).toEqual([]);
+
+    unanswered.mockRestore();
+    await session.flush(null);
+
+    expect(upserted).toEqual(["d1"]);
+    session.close();
+  });
+
   it("re-arms a bounded retry after a failed upsert", async () => {
     let attempts = 0;
     let listed = false;
@@ -4018,6 +4150,87 @@ describe("DraftMirrorSession", () => {
 
       expect(sink.deletes).toEqual([]);
       session.close();
+    },
+  );
+
+  it.each([
+    { label: "delete frame", listedTombstone: false },
+    { label: "listed tombstone", listedTombstone: true },
+  ])(
+    "deletes after a throwing editor flush for a $label without an unhandled rejection",
+    async ({ listedTombstone }) => {
+      const id = "delete-with-full-storage";
+      let deleted = false;
+      const sink = createSink({
+        dirty: new Set(),
+        writes: [],
+        heldDraftIds: () => (deleted ? new Set() : new Set([id])),
+      });
+      Object.defineProperty(sink, "flushEdit", {
+        value: () => {
+          throw new DOMException(
+            "storage quota exceeded",
+            "QuotaExceededError",
+          );
+        },
+      });
+      Object.defineProperty(sink, "applyDelete", {
+        value: (draftId: string) => {
+          sink.deletes.push(draftId);
+          deleted = true;
+        },
+      });
+      let listCalls = 0;
+      const stream = createStreamHarness();
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () => {
+            listCalls += 1;
+            return Promise.resolve(
+              listResponse(
+                [],
+                41,
+                listedTombstone ? [{ draftId: id, revision: 2 }] : [],
+              ),
+            );
+          },
+          upsert: (write) =>
+            Promise.resolve({
+              draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+            }),
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: stream.client,
+        sink,
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+        now: () => 0,
+      });
+      const unhandled = captureUnhandledRejections();
+      try {
+        session.start();
+        await session.refresh();
+        if (!listedTombstone) {
+          stream.emit({
+            kind: "delete",
+            hasBinaryPayload: false,
+            storeSeq: 42,
+            draftId: id,
+            revision: 2,
+          });
+        }
+        await drainRejections();
+
+        expect(sink.deletes).toEqual([id]);
+        expect(unhandled.seen).toEqual([]);
+        if (listedTombstone) {
+          expect(listCalls).toBe(2);
+          expect(stream.subscribeCalls.count).toBe(1);
+        }
+      } finally {
+        unhandled.stop();
+        session.close();
+      }
     },
   );
 

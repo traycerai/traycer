@@ -108,6 +108,14 @@ vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
+// An open secret card asks where the secret will be saved.
+vi.mock("@/hooks/environment/team/use-requested-secret", () => ({
+  useRequestedSecretPlace: () => ({
+    place: { kind: "this_machine" },
+    retry: () => undefined,
+    reread: () => undefined,
+  }),
+}));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
 }));
@@ -433,11 +441,20 @@ describe("a permission card's counted words and its drawn ones", () => {
 });
 
 describe("a secret card's counted words and its drawn ones", () => {
+  const live: ChatRequest = {
+    id: "request-1",
+    blockId: "tool-1",
+    kind: "secret",
+    responders: "owner",
+    settlement: null,
+    payload: { name: "STRIPE_KEY" },
+  };
+
   it.each([
-    ["open", null],
-    ["saved", settlement({ outcome: "provided" })],
-  ])("agree on the name and the reason, %s", (_state, settled) => {
-    seatRequests(session, OWNER_ACCESS, []);
+    ["open", null, "Saved to Settings › Secrets."],
+    ["saved", settlement({ outcome: "provided" }), "Saved"],
+  ])("agree on the name and the reason, %s", (_state, settled, said) => {
+    seatRequests(session, OWNER_ACCESS, settled === null ? [live] : []);
     const message = assistant([
       tool({
         request: {
@@ -455,8 +472,9 @@ describe("a secret card's counted words and its drawn ones", () => {
     expectUnits(
       units,
       { [asked]: "STRIPE_KEY", [details]: "to read invoices" },
-      ["The agent needs", "Saved"],
+      ["The agent needs", said],
     );
+    expect(screen.queryAllByText(said)).not.toHaveLength(0);
   });
 });
 

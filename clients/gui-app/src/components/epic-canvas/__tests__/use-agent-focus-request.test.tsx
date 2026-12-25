@@ -39,6 +39,8 @@ import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/ag
 import {
   artifactProjection,
   chatProjection,
+  listedRefRow,
+  streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
@@ -56,6 +58,7 @@ import {
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -116,7 +119,32 @@ const serving = vi.hoisted(
     entry: HostDirectoryEntry | null;
     pool: boolean;
     witness: PoolChatServingWitness | null;
-  } => ({ entry: null, pool: false, witness: null }),
+    /** Whether the directory has concluded discovery: until then no host reads as away. */
+    discovered: boolean;
+    /** Whether the pool holds a ready session: without one no host reads as connecting. */
+    poolOpen: boolean;
+  } => ({
+    entry: null,
+    pool: false,
+    witness: null,
+    discovered: false,
+    poolOpen: false,
+  }),
+);
+
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote")
+      >();
+    return {
+      ...actual,
+      hasReadyRemoteSession: (hostId: string) =>
+        hostId === "pool" ? serving.poolOpen : false,
+    };
+  },
 );
 
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
@@ -136,7 +164,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   // the witness is rebuilt when the directory it reads changes.
   const binding = {
     directory: {
-      hasConcludedDiscovery: () => false,
+      hasConcludedDiscovery: () => serving.discovered,
       hasFailedDiscovery: () => false,
       onChange: () => ({ dispose: () => undefined }),
       findById: (hostId: string) =>
@@ -555,6 +583,8 @@ afterEach(() => {
   serving.witness = null;
   serving.entry = null;
   serving.pool = false;
+  serving.discovered = false;
+  serving.poolOpen = false;
   canvasHost.id = HOST_ID;
   useAddHostDialogStore.getState().closeDialog();
   mocks.request.mockReset();
@@ -2727,4 +2757,159 @@ describe("publishing an answer the viewer may no longer use", () => {
       ).toBeNull();
     },
   );
+});
+
+describe("a route that names an agent whose computer is away", () => {
+  const OTHER_LIST_HOST = "host-list";
+
+  /** Where the open task's list comes from, and what it says of the chat. */
+  interface ListedForAway {
+    readonly holds: boolean;
+    readonly published: boolean;
+    readonly listHostId: string;
+  }
+
+  const NO_COPY: ListedForAway = {
+    holds: true,
+    published: false,
+    listHostId: OTHER_LIST_HOST,
+  };
+
+  /** The chat's computer is away, and the pool states the line a tile needs. */
+  function ownerAway(away: "offline" | "connecting"): void {
+    serving.entry = remoteEntry(HOST_ID, null);
+    serving.pool = true;
+    serving.discovered = true;
+    serving.poolOpen = away === "connecting";
+    serving.witness = new PoolChatServingWitness();
+    serving.witness.setStreamClient(new FakeStreamClient(true), null);
+    recordNegotiatedStreamMethodVersions(
+      POOL_HOST_ID,
+      new Map([
+        [
+          "chat.subscribe",
+          { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+        ],
+      ]),
+    );
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+    });
+    if (away === "offline") authority.goCold(HOST_ID);
+  }
+
+  function openRoute(listed: ListedForAway): void {
+    canvasHost.id = listed.listHostId;
+    recordNegotiatedHostMethods(listed.listHostId, ["agent.resolveReference"]);
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    mountWith(
+      {
+        focusArtifactId: undefined,
+        focusAgentPublicId: PUBLIC_ID,
+        active: null,
+      },
+      (handle) => {
+        if (listed.holds) {
+          handle.store.getState().applyChatRecordRefs(
+            [
+              {
+                ...listedRefRow({
+                  chatId: CHAT_ID,
+                  ownerUserId: OWNER_KEY,
+                  publicId: PUBLIC_ID,
+                  title: "Fix the build",
+                }),
+                originHostId: HOST_ID,
+              },
+            ],
+            null,
+            true,
+            "user-test",
+          );
+        }
+        if (listed.published) {
+          handle.store.getState().applyChatRecords(
+            [
+              {
+                ...streamedChatRecord(CHAT_ID, OWNER_KEY, "Fix the build"),
+                originHostId: HOST_ID,
+                docResident: false,
+                evicted: false,
+                head: {
+                  headSha256: "a".repeat(64),
+                  throughRecordSeq: 3,
+                  publishedAt: 100,
+                },
+              },
+            ],
+            null,
+          );
+        }
+      },
+    );
+  }
+
+  async function opened(): Promise<RouteFocusRequest> {
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    return latestRequest();
+  }
+
+  it.each([
+    { away: "offline", line: "not known" },
+    { away: "connecting", line: "not known" },
+    { away: "offline", line: "known from an earlier connection" },
+  ] as const)(
+    "opens a chat the list holds without a published copy on its host, which is $away, its line $line",
+    async ({ away, line }) => {
+      ownerAway(away);
+      // A computer that is away answers no attempt, so none records its line.
+      mocks.settleAttempt.mockImplementation(() => Promise.resolve("settled"));
+      if (line !== "not known") {
+        recordNegotiatedStreamMethodVersions(
+          HOST_ID,
+          new Map([
+            [
+              "chat.subscribe",
+              { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+            ],
+          ]),
+        );
+      }
+
+      openRoute(NO_COPY);
+      const request = await opened();
+
+      expect(request.agentTarget).toMatchObject({
+        id: CHAT_ID,
+        hostId: HOST_ID,
+      });
+      expect(request.agentAnswer?.expected ?? null).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      list: "holds it with a published copy",
+      listed: { ...NO_COPY, published: true },
+    },
+    { list: "does not hold it", listed: { ...NO_COPY, holds: false } },
+    {
+      list: "is its own computer's",
+      listed: { ...NO_COPY, listHostId: HOST_ID },
+    },
+  ])("reads the chat from the pool when the list $list", async ({ listed }) => {
+    ownerAway("offline");
+
+    openRoute(listed);
+    const request = await opened();
+
+    expect(request.agentAnswer?.expected).toMatchObject({
+      ownerUserId: OWNER_KEY,
+    });
+  });
 });
