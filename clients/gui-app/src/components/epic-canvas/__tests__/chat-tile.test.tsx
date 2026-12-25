@@ -24004,6 +24004,29 @@ describe("<ChatTile />", () => {
       });
     }
 
+    /**
+     * A viewer whose sandbox starts are sent and stay unanswered. The sign-in
+     * is the case's own, so it joins no start an earlier case left open.
+     */
+    function signInWithStartsHeldOpen(): void {
+      const { chosenSignIn, signInCurrent, runSandboxVerb } =
+        poolComposerActionsTestState.auth;
+      const signIn = {
+        identityGeneration: 0,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "owner-1",
+      };
+      chosenSignIn.mockReturnValue(signIn);
+      signInCurrent.mockImplementation((asked) => asked === signIn);
+      runSandboxVerb.mockImplementation(() => new Promise(() => undefined));
+      onTestFinished(() => {
+        chosenSignIn.mockReset();
+        signInCurrent.mockReset();
+        runSandboxVerb.mockReset();
+      });
+    }
+
     /** The viewer's own sandbox under the live chat, as the list first says it. */
     async function mountOverSandbox(first: SandboxSummary) {
       poolChatRoutingTestState.directoryEnabled = true;
@@ -25564,14 +25587,7 @@ describe("<ChatTile />", () => {
       // An earlier team case leaves its message waiting.
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.getState().clearAll();
-      const { chosenSignIn, signInCurrent } = poolComposerActionsTestState.auth;
-      chosenSignIn.mockReturnValue({
-        identityGeneration: 0,
-        accountGeneration: 0,
-        sessionFamily: null,
-        userId: "owner-1",
-      });
-      signInCurrent.mockReturnValue(true);
+      signInWithStartsHeldOpen();
       const { listSandboxes } = poolComposerActionsTestState.auth;
       listSandboxes.mockImplementation(() =>
         Promise.resolve({
@@ -25580,8 +25596,6 @@ describe("<ChatTile />", () => {
         }),
       );
       onTestFinished(() => {
-        chosenSignIn.mockReset();
-        signInCurrent.mockReset();
         listSandboxes.mockReset();
       });
       attachesFilesOver({ id: "team-1", name: "Team" });
