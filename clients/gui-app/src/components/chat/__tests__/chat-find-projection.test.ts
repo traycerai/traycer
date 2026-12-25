@@ -52,6 +52,7 @@ import { makeMessage } from "./chat-message-fixtures";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { markCourierExchange } from "@/components/courier/courier-bot-exchanges";
+import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
@@ -352,7 +353,7 @@ describe("chat find projection", () => {
     expect(rowSearchText(row)).toContain("Which region?");
   });
 
-  it("projects nothing for a line in a bot's conversation", () => {
+  it("projects the names on a line in a bot's conversation", () => {
     const sent = markCourierExchange(sendTool("sent", "Check the build"), {
       direction: "sent",
       peers: ["thread-1"],
@@ -381,10 +382,22 @@ describe("chat find projection", () => {
       [assistant, received],
       TILE_INSTANCE_ID,
       new Set(),
-      { ...PLAIN_FIND_RENDERING, isBotConversationRow: () => true },
+      {
+        ...PLAIN_FIND_RENDERING,
+        isBotConversationRow: () => true,
+        courierNames: {
+          ...PLAIN_FIND_RENDERING.courierNames,
+          ofChat: () => "Release helper",
+        },
+      },
     );
 
-    expect(rows.flatMap((row) => row.units)).toEqual([]);
+    expect(
+      rows.flatMap((row) => row.units).map((unit) => [unit.unitId, unit.text]),
+    ).toEqual([
+      [courierLineFindUnitId("sent"), "Release helper"],
+      [courierLineFindUnitId(received.id), "Release helper"],
+    ]);
   });
 
   it("projects what a skills line not drawn yet will say, and the skills it only counts", () => {
