@@ -28,6 +28,7 @@ import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-stag
 import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
@@ -281,6 +282,23 @@ export function useRetiredSentDraft(
   useEffect(() => {
     if (draftId !== null) closeSentDraft(draftId);
   }, [draftId]);
+}
+
+/**
+ * This window's own previews of the first message's pictures, which an opening
+ * keeps drawing while the chat's list acquires its own.
+ */
+export function openingPreviews(message: OpeningUserRow): {
+  readonly messageId: string;
+  readonly urls: ReadonlyMap<string, string>;
+} | null {
+  const urls = new Map<string, string>();
+  for (const item of message.attachments) {
+    if (item.kind !== "image" || item.hash === null) continue;
+    const url = sessionObjectUrl(item.hash);
+    if (url !== null) urls.set(item.hash, url);
+  }
+  return urls.size === 0 ? null : { messageId: message.messageId, urls };
 }
 
 const neverChanges = () => () => undefined;

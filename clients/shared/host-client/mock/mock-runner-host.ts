@@ -1218,6 +1218,10 @@ export class MockRunnerHost implements IRunnerHost {
     return { dispose: () => undefined };
   }
 
+  onConnectorLink(): Disposable {
+    return { dispose: () => undefined };
+  }
+
   onAuthCallback(handler: () => void): Disposable {
     this.authCallbackHandlers.add(handler);
     return {

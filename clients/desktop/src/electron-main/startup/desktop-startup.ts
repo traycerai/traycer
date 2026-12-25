@@ -1,4 +1,5 @@
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
+import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -40,6 +41,7 @@ import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
+import { ConnectorLinkInbox } from "../ipc/connector-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
@@ -402,12 +404,16 @@ export async function runDesktopStartup(): Promise<void> {
 
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
+  readonly connectorLinks: ConnectorLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
   // drained once the window phase exposes a renderer. Coalesced - the signal is
   // a payload-free nudge, so repeated cold-start arrivals collapse.
   pendingAuthReturnSignal: boolean;
+  /** The newest chat link that arrived before `openChatLink` was set. */
+  pendingChatLink: ChatLink | null;
+  openChatLink: ((link: ChatLink) => void) | null;
   bridge: RunnerIpcBridge | null;
 }
 
@@ -492,7 +498,10 @@ async function runTestStartupPhases(
     ),
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
     pendingAuthReturnSignal: false,
+    pendingChatLink: null,
+    openChatLink: null,
     bridge: null,
   };
   testHooks.runPreReady();
@@ -516,7 +525,10 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     ),
     config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
     pendingAuthReturnSignal: false,
+    pendingChatLink: null,
+    openChatLink: null,
     bridge: null,
   };
 
@@ -685,6 +697,11 @@ export function runPreReady(state: BootState): void {
   registerDeepLinkHandling(
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
+    (link) => state.connectorLinks.receive(link),
+    (link) => {
+      if (state.openChatLink === null) state.pendingChatLink = link;
+      else state.openChatLink(link);
+    },
   );
 }
 
@@ -1998,22 +2015,32 @@ function wireAppLifecycle(
   services: LifecycleServices,
   authorizeWindowTeardown: () => void,
 ): void {
-  state.connectorReturns.install(
-    services.bridge,
-    services.windowRegistry,
-    () => {
-      if (services.quitState.isQuitting()) return;
-      if (services.windowRegistry.records().length === 0) {
-        openWindowWithoutLiveWindow(services);
-      } else {
-        // Dead renderers still occupy their saved window IDs.
-        void services.windowRegistry.create({
-          initialRoute: null,
-          beforeLoad: null,
-        });
-      }
-    },
-  );
+  const reopenWindow = (): void => {
+    if (services.quitState.isQuitting()) return;
+    if (services.windowRegistry.records().length === 0) {
+      openWindowWithoutLiveWindow(services);
+    } else {
+      // Dead renderers still occupy their saved window IDs.
+      void services.windowRegistry.create({
+        initialRoute: null,
+        beforeLoad: null,
+      });
+    }
+  };
+  const { bridge, windowRegistry } = services;
+  state.connectorReturns.install(bridge, windowRegistry, reopenWindow);
+  state.connectorLinks.install(bridge, windowRegistry, reopenWindow);
+  const openChatLink = (link: ChatLink): void => {
+    bridge.deliverChatLink(link);
+    if (windowRegistry.windowIdsByRecency().length === 0) {
+      reopenWindow();
+    }
+  };
+  state.openChatLink = openChatLink;
+  if (state.pendingChatLink !== null) {
+    openChatLink(state.pendingChatLink);
+    state.pendingChatLink = null;
+  }
 
   app.on("window-all-closed", () => {
     // macOS: keep the app alive so the dock / tray stays responsive.

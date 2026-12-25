@@ -10,6 +10,7 @@ import {
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import { useGitlabAccountsIn } from "@/hooks/environment/use-gitlab-projects";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
 import {
@@ -78,7 +79,11 @@ import {
   githubAccountStart,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
-import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import {
+  gitlabAccountsStay,
+  gitlabBotsStop,
+  CONNECTOR_LIST_COPY,
+} from "@traycer/protocol/environment/connector-list";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -103,6 +108,7 @@ import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
 import {
+  botsStopping,
   attemptFailure,
   availableConnectorName,
   catalogueEntry,
@@ -523,6 +529,8 @@ interface ServiceDisconnect {
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
+  /** What it costs, in the service's own words. Null: the usual words. */
+  readonly effect: string | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -699,6 +707,19 @@ function disconnectName(
   );
 }
 
+/** The bots that stop, then their accounts that a Disconnect leaves at GitLab. */
+function gitlabDisconnectEffect(
+  bots: number | null,
+  accountsIn: readonly string[],
+  place: string | null,
+): string {
+  const stops =
+    gitlabBotsStop(bots, place) ??
+    disconnectReach(place === null, place ?? "", "GitLab");
+  const stays = gitlabAccountsStay(bots, accountsIn);
+  return stays === null ? stops : `${stops} ${stays}`;
+}
+
 function DisconnectServiceDialog(props: {
   readonly disconnect: ServiceDisconnect;
   readonly onClose: () => void;
@@ -716,6 +737,7 @@ function DisconnectServiceDialog(props: {
         server={disconnect.server}
         displayName={disconnect.name}
         disconnects
+        effect={disconnect.effect}
         pending={false}
         returnFocusTo={disconnect.opener}
         onOpenChange={props.onClose}
@@ -727,7 +749,9 @@ function DisconnectServiceDialog(props: {
       open
       onOpenChange={props.onClose}
       title={disconnectTitle(disconnect.name)}
-      description={disconnectReach(personal, name, disconnect.name)}
+      description={
+        disconnect.effect ?? disconnectReach(personal, name, disconnect.name)
+      }
       cascadeSummary={null}
       actionLabel="Disconnect"
       isPending={false}
@@ -788,6 +812,7 @@ function EnvironmentMcpServers({
   const query = useConfigurationMcpServersQuery(false);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
+  const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
   const source = useConfigurationSource();
   const cloudSource = useEnvironmentCloud();
@@ -871,6 +896,17 @@ function EnvironmentMcpServers({
     environmentId,
   );
   const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const gitlabAccountsIn = useGitlabAccountsIn(usageEnvId);
+  const disconnectEffect = (
+    service: EnvironmentConnectorSummary,
+  ): string | null =>
+    service.catalogueId === "gitlab"
+      ? gitlabDisconnectEffect(
+          botsStopping(service, usage)?.length ?? null,
+          gitlabAccountsIn(),
+          personal ? null : name,
+        )
+      : null;
   const github = useGithubConnect(
     services,
     canEdit,
@@ -1154,6 +1190,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
+        effect: disconnectEffect(service),
         opener,
         send,
       });
@@ -1166,6 +1203,7 @@ function EnvironmentMcpServers({
       ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
+      effect: null,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1295,6 +1333,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
+        effect: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");

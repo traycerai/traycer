@@ -50,6 +50,7 @@ import {
 import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
+import { MobileConnectorLinks } from "../connector-links";
 import { MobileConnectorReturns } from "../connector-returns";
 import { readPackagedIapKey } from "../iap-key";
 import { MobileRunnerHost } from "../mobile-runner-host";
@@ -58,6 +59,7 @@ import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
+import { MobileChatLinks } from "../chat-links";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
 import { MobileStatusBarTap } from "../status-bar-tap";
@@ -331,11 +333,25 @@ function bootstrap(): void {
   const connectorReturns = Capacitor.isNativePlatform()
     ? new MobileConnectorReturns(config)
     : null;
-  linkLoginDeepLinks?.start(connectorReturns);
+  const connectorLinks = Capacitor.isNativePlatform()
+    ? new MobileConnectorLinks(config.returnScheme)
+    : null;
+  const chatLinks =
+    pushRegistration === null
+      ? null
+      : new MobileChatLinks(config.returnScheme, (link) =>
+          pushRegistration.emitClick(link),
+        );
+  linkLoginDeepLinks?.start(connectorReturns, connectorLinks, chatLinks);
   // The probe gates connector returns only. Sign-in and mounting the GUI
   // must still work if the native bridge never answers.
   void connectorReturns?.checkRegistration(AuthSession);
-  void mount({ pushRegistration, linkLoginDeepLinks, connectorReturns });
+  void mount({
+    pushRegistration,
+    linkLoginDeepLinks,
+    connectorReturns,
+    connectorLinks,
+  });
 }
 
 /**
@@ -352,6 +368,7 @@ async function mount(input: {
   readonly pushRegistration: MobilePushRegistration | null;
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly connectorLinks: MobileConnectorLinks | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
   // The stylesheet that matches `setPhoneLayoutOnly` above: the installed
@@ -421,6 +438,7 @@ async function mount(input: {
       : null,
     linkLoginDeepLinks,
     connectorReturns: input.connectorReturns,
+    connectorLinks: input.connectorLinks,
     // Native-only, like the two above: the share sheet is the OS surface a
     // phone user saves through, and neither plugin has a web implementation
     // worth preferring over the browser save APIs gui-app already falls back

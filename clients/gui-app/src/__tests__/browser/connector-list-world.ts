@@ -8,10 +8,12 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
+import { GitlabConnection } from "./gitlab-connection";
 
 export const ENVIRONMENT_ID = "env-a";
 export const HOST_ID = "connector-list-host";
 const ENVIRONMENT_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/`;
+const GITLAB_ROUTE = "connector-services/gitlab/";
 const GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PHASE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb";
 const HOUR = 3_600_000;
@@ -35,6 +37,8 @@ interface ServiceState {
   tools: "connected" | "disconnected" | null;
   events: "connected" | "awaiting_approval" | "disconnected" | null;
   account: string | null;
+  /** The service ended the sign-in, and what is set up works on. */
+  ended: boolean;
   /** Its tools server is saved, whether or not it is signed in. */
   saved: boolean;
   on: boolean;
@@ -105,6 +109,7 @@ export class ConnectorListWorld {
   private readonly ended = new Map<string, Readonly<Record<string, unknown>>>();
   private phase = 1;
   accounts: GithubConnectorAccount[] = [];
+  readonly gitlab = new GitlabConnection();
   countsBots = true;
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
@@ -119,6 +124,7 @@ export class ConnectorListWorld {
         tools: offersTools ? "disconnected" : null,
         events: id in EVENTS ? "disconnected" : null,
         account: null,
+        ended: false,
         saved: false,
         on: true,
       });
@@ -199,13 +205,21 @@ export class ConnectorListWorld {
   respond(
     request: EnvironmentTransportRequest,
   ): EnvironmentTransportAnswer | null | Promise<EnvironmentTransportAnswer> {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     if (!pathname.startsWith(ENVIRONMENT_PATH)) return null;
     const route = pathname.slice(ENVIRONMENT_PATH.length);
     if (route.startsWith("connector-returns/"))
       return this.respondToReturn(route.split("/").slice(1), request);
+    if (request.method !== "GET")
+      this.requests.push(`${request.method} ${route}`);
+    if (route.startsWith(GITLAB_ROUTE))
+      return this.gitlab.respond(
+        request.method,
+        route.slice(GITLAB_ROUTE.length),
+        searchParams,
+        request.body,
+      );
     if (request.method === "GET") return this.read(route);
-    this.requests.push(`${request.method} ${route}`);
     if (route === "mcp-servers") return this.saveServer(request.body);
     if (route === "items/mcp_server")
       return jsonEnvironmentAnswer({
@@ -249,8 +263,6 @@ export class ConnectorListWorld {
             ),
           ],
         });
-      case "connector-services/gitlab/projects":
-        return jsonEnvironmentAnswer({ all: false, count: 3 });
       case "mcp-servers":
         return jsonEnvironmentAnswer({
           servers: [
@@ -389,6 +401,7 @@ export class ConnectorListWorld {
                         botAddress: null,
                         status: service.events,
                         statusReason: null,
+                        ...(service.ended && { access: "ended" }),
                       },
                     ],
             },

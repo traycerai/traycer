@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONNECTOR_LIST_COPY,
+  connectedWithBots,
   connectorAddress,
   connectorFailureLine,
+  connectorTileParts,
+  gitlabAccountsStay,
+  gitlabBotsStop,
   shownCommandLine,
   type ConnectorFailure,
   type ConnectorFailureLine,
@@ -341,6 +346,15 @@ const CASES: ReadonlyArray<
   [failure("a_code_added_later", {}), SLACK, retriable(UNKNOWN)],
 ];
 
+describe("the line of a connector whose access ended", () => {
+  it.each([
+    ["acme", "GitLab ended the access · acme"],
+    [null, "GitLab ended the access"],
+  ])("names the service, with the place %s", (place, line) => {
+    expect(CONNECTOR_LIST_COPY.accessEnded("GitLab", place)).toBe(line);
+  });
+});
+
 describe("connectorFailureLine", () => {
   it.each(CASES)("%o for %o", (refused, connector, expected) => {
     expect(connectorFailureLine(refused, connector)).toEqual(expected);
@@ -402,6 +416,7 @@ describe("connectorAddress", () => {
     ["acme-mcp", ["-p", "hunter2"], "acme-mcp -p ••••"],
     ["acme-mcp", ["-phunter2"], "acme-mcp -p••••"],
     ["acme-mcp", ["-p=hunter2"], "acme-mcp -p=••••"],
+    ["acme-mcp", ["-p=-hunter2"], "acme-mcp -p=••••"],
     ["acme-mcp", ["-P", "letmein"], "acme-mcp -P ••••"],
     ["acme-mcp", ["-p", "open the door"], "acme-mcp -p ••••door"],
     ["redis-cli", ["-a", "hunter2"], "redis-cli -a ••••"],
@@ -549,5 +564,85 @@ describe("connectorAddress", () => {
 
   it("is empty for a server with no address", () => {
     expect(http(null)).toBe("");
+  });
+});
+
+describe("connectedWithBots", () => {
+  it.each([
+    ["sam-acme", 0, "Connected · sam-acme"],
+    ["sam-acme", 1, "Connected · sam-acme · 1 bot"],
+    ["sam-acme", 3, "Connected · sam-acme · 3 bots"],
+    [null, 3, "Connected · 3 bots"],
+  ])("reads for %s with %i bots", (account, bots, line) => {
+    expect(connectedWithBots(account, bots)).toBe(line);
+  });
+});
+
+describe("gitlabAccountsStay", () => {
+  it.each([
+    {
+      title: "one bot",
+      bots: 1,
+      groups: ["acme"],
+      line: "Its account stays in acme on GitLab, so old answers keep its name.",
+    },
+    {
+      title: "bots in two root groups",
+      bots: 3,
+      groups: ["acme", "beta"],
+      line: "Their accounts stay in acme and beta on GitLab, so old answers keep their names.",
+    },
+    {
+      title: "bots in more than two root groups",
+      bots: 3,
+      groups: ["acme", "beta", "gamma"],
+      line: "Their accounts stay on GitLab, so old answers keep their names.",
+    },
+    {
+      title: "an unknown number of bots",
+      bots: null,
+      groups: ["acme"],
+      line: "Their accounts stay in acme on GitLab, so old answers keep their names.",
+    },
+  ])("says what stays of $title", ({ bots, groups, line }) => {
+    expect(gitlabAccountsStay(bots, groups)).toBe(line);
+  });
+
+  it.each([
+    { title: "there is no bot", bots: 0, groups: ["acme"] },
+    { title: "no group holds an account", bots: 3, groups: [] },
+  ])("says nothing where $title", ({ bots, groups }) => {
+    expect(gitlabAccountsStay(bots, groups)).toBeNull();
+  });
+});
+
+describe("gitlabBotsStop", () => {
+  it.each([
+    [3, "Acme", "3 bots in Acme stop working with GitLab."],
+    [1, "Acme", "1 bot in Acme stops working with GitLab."],
+    [3, null, "3 bots stop working with GitLab."],
+    [1, null, "1 bot stops working with GitLab."],
+  ])("says %s bot(s), in %s", (bots, place, line) => {
+    expect(gitlabBotsStop(bots, place)).toBe(line);
+  });
+
+  it.each([0, null])("says nothing for %s bots", (bots) => {
+    expect(gitlabBotsStop(bots, "Acme")).toBeNull();
+    expect(gitlabBotsStop(bots, null)).toBeNull();
+  });
+});
+
+describe("connectorTileParts", () => {
+  it("says which GitLab connects", () => {
+    expect(connectorTileParts("gitlab", "GitLab")).toEqual({
+      name: "GitLab",
+      detail: "gitlab.com",
+    });
+  });
+
+  it("splits any other connector's name", () => {
+    expect(
+      connectorTileParts("atlassian", "Atlassian (Jira, Confluence)"),
+    ).toEqual({ name: "Atlassian", detail: "Jira, Confluence" });
   });
 });

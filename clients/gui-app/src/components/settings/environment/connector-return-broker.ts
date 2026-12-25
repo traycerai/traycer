@@ -845,7 +845,7 @@ class Connection {
   private withdrawn: string | null = null;
   private retirement: number | undefined;
   private recheck: number | undefined;
-  /** When the server first left this attempt's status undecided. */
+  /** When the attempt came to stand as it does, waiting or undecided. */
   private undecidedSince: number | null = null;
   private queuedReceipt: string | null = null;
   private claimingReceipt: string | null = null;
@@ -933,6 +933,7 @@ class Connection {
   }
   private update(state: State, doing: Doing | null, line: string | null): void {
     if (!this.live()) return;
+    if (state.kind !== this.view.state.kind) this.undecidedSince = null;
     this.view = {
       ...this.view,
       state,
@@ -951,8 +952,10 @@ class Connection {
     if (doing === null) this.readEnd();
   }
   /**
-   * Reads an undecided status again with no press until it changes: every
-   * few seconds while the attempt lasts, then for a while after its deadline.
+   * Reads the status again with no press until it changes, while the attempt
+   * waits for the browser or the server has yet to decide: every few seconds
+   * while the attempt lasts, then for a while after its deadline. The page an
+   * approval was refused on doesn't open the app, so nothing else tells it.
    * Returns whether a read is due now.
    */
   private watch(): boolean {
@@ -960,8 +963,9 @@ class Connection {
     this.recheck = undefined;
     const now = Date.now();
     const deadline = this.attempt?.expiresAtMs;
+    const { kind } = this.view.state;
     if (
-      this.view.state.kind !== "pending" ||
+      (kind !== "pending" && kind !== "waiting") ||
       this.view.busy ||
       deadline === undefined ||
       now > deadline + EXPIRED_RECHECK_FOR_MS ||
@@ -1613,7 +1617,10 @@ class Connection {
     const { result, phaseId, expiresAtMs } = envelope;
     const samePhase = attempt.phaseId === phaseId;
     if (!samePhase) {
-      this.view = { ...this.view, phase: ++sequence };
+      // A browser that went on to its next approval takes no code field from
+      // the person who has it open.
+      if (result.kind !== "waiting" || !this.standsWaiting(expiresAtMs))
+        this.view = { ...this.view, phase: ++sequence };
       attempt.phaseId = phaseId;
     }
     const deadlineMoved = attempt.expiresAtMs !== expiresAtMs;
@@ -1695,19 +1702,30 @@ class Connection {
     this.drainReceipt();
   }
 
+  /** Whether the person sees a wait that is still on, with nothing under way. */
+  private standsWaiting(expiresAtMs: number): boolean {
+    return (
+      this.view.state.kind === "waiting" &&
+      !this.view.busy &&
+      expiresAtMs > Date.now()
+    );
+  }
+
   private showWaiting(samePhase: boolean, expiresAtMs: number): void {
     if (!this.cancelling && expiresAtMs > Date.now()) {
-      this.update(
-        {
-          kind: "waiting",
-          copied:
-            samePhase &&
-            this.view.state.kind === "waiting" &&
-            this.view.state.copied,
-        },
-        null,
-        this.view.exhausted ? EXHAUSTED : null,
-      );
+      // What was said since the last read, such as a refused code, stays.
+      if (!this.standsWaiting(expiresAtMs))
+        this.update(
+          {
+            kind: "waiting",
+            copied:
+              samePhase &&
+              this.view.state.kind === "waiting" &&
+              this.view.state.copied,
+          },
+          null,
+          this.view.exhausted ? EXHAUSTED : null,
+        );
       this.drainReceipt();
       return;
     }
@@ -1819,24 +1837,30 @@ class Connection {
     } catch (error) {
       if (!this.live() || epoch !== this.epoch || this.attempt !== attempt)
         return;
-      if (
-        error instanceof ConnectorReturnRefusal &&
-        [
-          "connector_callback_forbidden",
-          "connector_app_update_required",
-          "github_connect_required",
-        ].includes(error.code)
-      ) {
-        this.fail(error.code, null);
-      } else {
-        this.update({ kind: "pending" }, null, null);
-      }
+      this.readFailed(attempt, error);
     } finally {
       if (this.checking === epoch) {
         this.checking = null;
         this.resend = false;
       }
     }
+  }
+
+  private readFailed(attempt: Attempt, error: unknown): void {
+    if (
+      error instanceof ConnectorReturnRefusal &&
+      [
+        "connector_callback_forbidden",
+        "connector_app_update_required",
+        "github_connect_required",
+      ].includes(error.code)
+    ) {
+      this.fail(error.code, null);
+      return;
+    }
+    // The person's own Refresh says that it failed. The app's doesn't.
+    if (!this.resend && this.standsWaiting(attempt.expiresAtMs)) return;
+    this.update({ kind: "pending" }, null, null);
   }
 
   /** The person's own Refresh. An automatic read never sends a claim again. */

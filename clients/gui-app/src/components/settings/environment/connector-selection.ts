@@ -70,6 +70,16 @@ export function connectorShownAccount(
   );
 }
 
+/**
+ * The service ended the connection's sign-in. What is set up works on, and
+ * only a Reconnect lets anything change.
+ */
+export function connectorAccessEnded(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return service?.events?.installs[0]?.access === "ended";
+}
+
 export function isManagedElsewhere(
   events: EnvironmentConnectorSummary["events"],
 ): boolean {
@@ -85,7 +95,10 @@ function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
 function directProvider(
   service: EnvironmentConnectorSummary,
 ): DirectProvider | null {
-  if (!hasDirectEvents(service) || service.events?.status === "connected")
+  if (
+    !hasDirectEvents(service) ||
+    (service.events?.status === "connected" && !connectorAccessEnded(service))
+  )
     return null;
   const provider = connectorCatalogueProvider(service.catalogueId);
   return provider !== null &&
@@ -108,6 +121,7 @@ export function unifiedConnectStep(
   }
   if (
     connectorServiceConnection(service) === "connected" &&
+    !connectorAccessEnded(service) &&
     (ownedCatalogueId(service.catalogueId) !== null || service.tools !== null)
   ) {
     return { kind: "done" };
@@ -116,6 +130,9 @@ export function unifiedConnectStep(
     return { kind: "start", provider: "slack" };
   }
   const provider = directProvider(service);
+  // The bots wait for this sign-in, and the tools' trip can't ask for it.
+  if (connectorAccessEnded(service) && provider !== null)
+    return { kind: "start", provider };
 
   if (service.tools !== null && service.tools.status === "disconnected") {
     return { kind: "tools" };

@@ -1,27 +1,36 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight, Sparkles } from "lucide-react";
+import { ChatMessageTimestamp } from "@/components/chat/chat-message-timestamp";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { FIND_BLOCK_ATTR } from "@/lib/find-engine/find-blocks";
+import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { cn } from "@/lib/utils";
-import { FindMirror } from "@/markdown/components/find-mirror";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import {
   changedSkills,
-  skillsSentence,
+  madeChanges,
+  skillsLineWords,
   type ChangedSkill,
 } from "./changed-skills";
 import { ChangedSkillsMenu } from "./changed-skills-menu";
-import { countedSkillNames, useKeepDrawnText } from "./skills-line-find";
-import type { AgentSkillChange, SkillHome } from "./skill-change-standing";
+import { SkillWorkerLink, WorkerChangesButton } from "./skill-workers";
+import { namesOnLine, useKeepDrawnNames } from "./skills-line-find";
+import type {
+  AgentSkillChange,
+  SkillChangeStanding,
+  SkillHome,
+} from "./skill-change-standing";
+import { useOpenAfterMenu } from "./use-open-after-menu";
 import {
   skillOpener,
   useSkillChangeStandings,
   useSkillHome,
 } from "./use-skill-change-standings";
+import { workersBehind } from "./worker-skills";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
@@ -34,58 +43,71 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * on touch. While something waits that the person may decide, Review stands
  * there in place of the caret and does the same. A decision changes the
  * sentence by itself. The row never wraps: its words shorten instead.
+ *
+ * Where the changes say which workers made them, the sentence starts with
+ * them: a single one by name, which opens its chat, or how many, which opens
+ * each of their changes, by whom and when.
  */
 export function SkillsLine(props: {
+  /** The line's segment id, which stays as later changes join the line. */
+  readonly lineId: string;
   /** In order, and all made in one environment. */
   readonly changes: readonly AgentSkillChange[];
-  readonly findUnitId: string;
 }): ReactNode {
   const home = useSkillHome(props.changes);
   return (
     <SkillsLineAt
       key={home?.environment.environmentId}
+      lineId={props.lineId}
       changes={props.changes}
       home={home}
-      findUnitId={props.findUnitId}
     />
   );
 }
 
 function SkillsLineAt(props: {
+  readonly lineId: string;
   readonly changes: readonly AgentSkillChange[];
   readonly home: SkillHome | null;
-  readonly findUnitId: string;
 }): ReactNode {
-  const { changes, home } = props;
+  const { lineId, changes, home } = props;
   const [menuOpen, setMenuOpen] = useState(false);
-  const skills = changedSkills(useSkillChangeStandings(changes, home));
-  useKeepDrawnText(changes, skills);
+  const made = madeChanges(useSkillChangeStandings(changes, home));
+  const skills = changedSkills(made);
+  const found = namesOnLine(made, skills);
+  useKeepDrawnNames(changes, found);
+  const find = useCardFind(lineId);
+  const findUnitId = chatFindSegmentUnitId(lineId);
   const counts = skills.length > 1;
+  const byWorkers = workersBehind(made).length > 0;
   const open = counts ? () => setMenuOpen(true) : skillOpener(home, skills[0]);
   return (
     <div
-      data-courier-skill-line=""
+      data-courier-skill-line={byWorkers ? undefined : ""}
+      data-worker-skills-line={byWorkers ? "" : undefined}
       // On touch Review gets a finger-sized hit area, the row's height
       // unchanged.
       data-mobile-shell-touch-scope=""
       // On touch Review's taller hit area reaches past the row into the
       // bubble drawn after it, so the row stands above that bubble there.
-      className="relative flex w-full justify-start py-0.5 pointer-coarse:z-10"
+      className={cn(
+        "relative flex w-full flex-col items-start py-0.5 pointer-coarse:z-10",
+        // Its time gives way first where the row is narrow.
+        byWorkers ? "@container" : null,
+      )}
     >
       {/* What a reader's place holds on to when the row is at the top of the
           view: its own box, with no words, since its words change with a
           decision and as the run grows. */}
       <span aria-hidden className="pointer-events-none absolute inset-0" />
       <div
-        data-chat-find-unit={props.findUnitId}
-        // A match on a skill the row only counts marks the whole row.
-        {...{ [FIND_BLOCK_ATTR]: "skills" }}
-        // The mark stays inside the row, which clips what is drawn further out.
-        className="group/skills relative flex max-w-full min-w-0 rounded-sm data-find-hit:bg-primary/9 data-[find-hit=active]:bg-primary/16 data-[find-hit=active]:outline-2 data-[find-hit=active]:outline-primary/75"
+        data-chat-find-unit={found.counts ? undefined : findUnitId}
+        className="group/skills relative flex max-w-full min-w-0"
       >
         {counts ? (
           <SkillsMenuButton
             skills={skills}
+            made={made}
             home={home}
             open={menuOpen}
             onOpenChange={setMenuOpen}
@@ -101,9 +123,28 @@ function SkillsLineAt(props: {
             className="absolute inset-0"
           />
         )}
-        <SkillsLineWords skills={skills} onOpen={open} />
-        <FindMirror text={countedSkillNames(skills)} />
+        <SkillsLineWords
+          made={made}
+          skills={skills}
+          who={
+            byWorkers ? (
+              <SkillsLineWorkers made={made} namesSkills={counts} home={home} />
+            ) : null
+          }
+          onOpen={open}
+          instanceId={findUnitId}
+        />
       </div>
+      {/* Where a match on a name the row only counts can be read. The menus
+          would take the keyboard from the find bar. */}
+      {found.counts && find?.forcedOpen === true ? (
+        <p
+          data-chat-find-unit={findUnitId}
+          className="m-0 max-w-full px-1 text-ui-sm text-foreground/75"
+        >
+          {found.names.join(", ")}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -111,15 +152,18 @@ function SkillsLineAt(props: {
 /** The button a row that counts its skills is, behind its words: a menu of them. */
 function SkillsMenuButton(props: {
   readonly skills: readonly ChangedSkill[];
+  readonly made: readonly SkillChangeStanding[];
   readonly home: SkillHome | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const { skills, open, onOpenChange } = props;
+  const { triggerRef, openAfterMenu, onCloseAutoFocus } = useOpenAfterMenu();
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="muted"
           size="activity-row"
@@ -137,9 +181,15 @@ function SkillsMenuButton(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="w-max max-w-[min(90vw,28rem)] min-w-(--radix-dropdown-menu-trigger-width)"
+        onCloseAutoFocus={onCloseAutoFocus}
+        className="w-max max-w-[min(90vw,36rem)] min-w-(--radix-dropdown-menu-trigger-width)"
       >
-        <ChangedSkillsMenu skills={skills} home={props.home} />
+        <ChangedSkillsMenu
+          skills={skills}
+          made={props.made}
+          home={props.home}
+          openAfterMenu={openAfterMenu}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -147,11 +197,16 @@ function SkillsMenuButton(props: {
 
 /** What the row says, over the button it is. */
 function SkillsLineWords(props: {
+  readonly made: readonly SkillChangeStanding[];
   readonly skills: readonly ChangedSkill[];
+  /** Who made the changes, where the sentence starts with it, or `null`. */
+  readonly who: ReactNode;
   readonly onOpen: (() => void) | null;
+  readonly instanceId: string;
 }): ReactNode {
-  const { skills, onOpen } = props;
-  const { verb, skills: named, rest } = skillsSentence(skills);
+  const { made, skills, who, onOpen } = props;
+  const { verb, skills: named, rest } = skillsLineWords(made, skills);
+  const last = made[made.length - 1].change.by;
   return (
     <p
       className={cn(
@@ -161,24 +216,54 @@ function SkillsLineWords(props: {
         onOpen !== null && "pointer-events-none",
       )}
     >
-      <span className="shrink-0">{verb}</span>
-      <Sparkles className="size-3.5 shrink-0" aria-hidden />
-      <span className="flex min-w-0">
-        <span
-          className={cn(
-            "text-foreground/75",
-            skills.length === 1
-              ? // A long name gives way before the words after it do.
-                "max-w-80 min-w-8 shrink-99 truncate"
-              : "shrink-0 underline decoration-foreground/30 underline-offset-2",
-          )}
-        >
-          {named}
+      {/* The mark leads a sentence that starts with who did it, and otherwise
+          stands with what the sentence is about. */}
+      {who === null ? null : (
+        <>
+          <Sparkles className="mr-1 size-3.5 shrink-0" aria-hidden />
+          {who}
+        </>
+      )}
+      {/* The names give way before the words between them do. */}
+      <span data-find-skip="" className="min-w-0 truncate">
+        {verb}
+      </span>
+      {who === null ? (
+        <Sparkles className="size-3.5 shrink-0" aria-hidden />
+      ) : null}
+      {skills.length === 1 ? (
+        <span className="flex min-w-8 shrink-9999">
+          {/* A long name gives way before the words after it do. */}
+          <span className="max-w-80 min-w-8 shrink-99 truncate text-foreground/75">
+            {named}
+          </span>
+          <span
+            data-find-skip=""
+            className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+          >
+            {rest}
+          </span>
         </span>
-        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+      ) : (
+        <span data-find-skip="" className="min-w-4 shrink-9999 truncate">
+          <span className="text-foreground/75 underline decoration-foreground/30 underline-offset-2">
+            {named}
+          </span>
           {rest}
         </span>
-      </span>
+      )}
+      {last === null || skills.length > 1 ? null : (
+        <span
+          data-find-skip=""
+          className="pointer-events-auto relative hidden shrink-0 @lg:inline"
+        >
+          <ChatMessageTimestamp
+            timestamp={last.changedAt}
+            separated
+            instanceId={props.instanceId}
+          />
+        </span>
+      )}
       {onOpen === null ? null : (
         <SkillsLineEnd
           reviewable={skills.some(({ reviewable }) => reviewable)}
@@ -186,6 +271,20 @@ function SkillsLineWords(props: {
         />
       )}
     </p>
+  );
+}
+
+/** Who made the changes: one worker by name, or how many. */
+function SkillsLineWorkers(props: {
+  readonly made: readonly SkillChangeStanding[];
+  readonly namesSkills: boolean;
+  readonly home: SkillHome | null;
+}): ReactNode {
+  const workers = workersBehind(props.made);
+  return workers.length === 1 ? (
+    <SkillWorkerLink worker={workers[0].worker} />
+  ) : (
+    <WorkerChangesButton {...props} />
   );
 }
 

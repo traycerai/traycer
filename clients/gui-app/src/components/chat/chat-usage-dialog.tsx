@@ -19,10 +19,8 @@ import {
 import { servedByScopeNote } from "@/lib/usage-analytics/cost-format";
 import { UsageCostFigure } from "@/components/usage-analytics/usage-cost-figure";
 import { UsageTurnDrilldown } from "@/components/usage-analytics/usage-turn-drilldown";
-import {
-  UsageDialogFrame,
-  USAGE_DIALOG_SHEET_CLASSES,
-} from "@/components/usage-analytics/usage-dialog-frame";
+import { UsageDialogFrame } from "@/components/usage-analytics/usage-dialog-frame";
+import { PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import {
   UsageDialogEmpty,
   UsageDialogErrorState,
@@ -107,7 +105,7 @@ export function ChatUsageDialog(): ReactNode {
       <DialogContent
         className={cn(
           "flex h-[min(80dvh,34rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
-          USAGE_DIALOG_SHEET_CLASSES,
+          PHONE_SHEET_CLASSES,
         )}
         data-phone-sheet=""
         // On touch its 28px controls and close get a finger-sized hit area.
@@ -153,7 +151,7 @@ function ChatUsageDialogBody(props: {
           <span className="min-w-0 truncate">Usage — {target.chatTitle}</span>
         </span>
       }
-      description={`Cost and token usage for this ${noun}'s full history.`}
+      description={usageDescription(noun, target.workersLeftOut ?? 0)}
       headerControls={null}
       footer={null}
     >
@@ -166,6 +164,13 @@ function ChatUsageDialogBody(props: {
       />
     </UsageDialogFrame>
   );
+}
+
+function usageDescription(noun: string, workersLeftOut: number): string {
+  const own = `Cost and token usage for this ${noun}'s full history.`;
+  if (workersLeftOut === 0) return own;
+  const workers = workersLeftOut === 1 ? "worker's" : "workers'";
+  return `${own} Its ${workers} usage is not included.`;
 }
 
 function ChatUsageDialogContent(props: {

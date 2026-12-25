@@ -1,4 +1,12 @@
 import {
+  parseChatLink,
+  type ChatLink,
+} from "@traycer-clients/shared/platform/chat-link";
+import {
+  parseConnectorLink,
+  type ConnectorLink,
+} from "@traycer-clients/shared/platform/connector-link";
+import {
   parseConnectorReturn,
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
@@ -96,11 +104,14 @@ export function connectorReturnScheme(): string | null {
  * The protocol registration is unchanged from the redirect era; only the
  * handler is demoted. A `traycer://auth/callback` deep link fires the
  * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
- * payload and drives no exchange. Connector returns use a separate handler.
+ * payload and drives no exchange. Connector returns, links that open a
+ * connector and chat links each use a separate handler.
  */
 export function registerDeepLinkHandling(
   handler: AuthReturnSignalHandler,
   onConnectorReturn: (delivery: ConnectorReturnDelivery) => void,
+  onConnectorLink: (link: ConnectorLink) => void,
+  onChatLink: (link: ChatLink) => void,
 ): void {
   if (process.defaultApp) {
     if (process.argv.length >= 2) {
@@ -118,8 +129,18 @@ export function registerDeepLinkHandling(
       handler();
       return;
     }
+    const chatLink = parseChatLink(uri, PROTOCOL_SCHEME);
+    if (chatLink !== null) {
+      onChatLink(chatLink);
+      return;
+    }
     const delivery = parseConnectorReturn(uri, connectorReturnScheme());
-    if (delivery !== null) onConnectorReturn(delivery);
+    if (delivery !== null) {
+      onConnectorReturn(delivery);
+      return;
+    }
+    const connectorLink = parseConnectorLink(uri, PROTOCOL_SCHEME);
+    if (connectorLink !== null) onConnectorLink(connectorLink);
   };
 
   app.on("open-url", (event, url) => {

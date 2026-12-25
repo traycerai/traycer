@@ -160,6 +160,9 @@ export const RunnerHostInvoke = {
   openFullDiskAccessSettings: "runnerHost:openFullDiskAccessSettings",
   notificationOpenSystemSettings: "runnerHost:notifications:openSystemSettings",
   notificationShow: "runnerHost:notifications:show",
+  // PRELOAD-INTERNAL: whether this window's GUI hears `notificationClick`, so
+  // main can hold a chat link until a window it started or reopened does.
+  notificationClickListening: "runnerHost:notifications:clickListening",
   traySetEpics: "runnerHost:tray:setEpics",
   traySetIndicator: "runnerHost:tray:setIndicator",
   workspaceFoldersPick: "runnerHost:workspaceFolders:pick",
@@ -550,6 +553,7 @@ export const RunnerHostEvent = {
   sandboxArtifactRequest: "runnerHost:event:sandboxArtifact:request",
   authCallback: "runnerHost:event:authCallback",
   connectorReturnAvailable: "runnerHost:event:connectorReturnAvailable",
+  connectorLinkAvailable: "runnerHost:event:connectorLinkAvailable",
   // Credentials-file change broadcast (tech plan §3/§4). Fired by the main
   // `FileTokenStore`'s owned watcher on every observed change (external writes
   // AND self-writes) so each renderer's reconcile worker re-reads the file. The
@@ -745,6 +749,7 @@ export const RunnerHostSync = {
   connectorReturnScheme: "runnerHost:sync:connectorReturnScheme",
   connectorReturnOwners: "runnerHost:sync:connectorReturnOwners",
   takeConnectorReturn: "runnerHost:sync:takeConnectorReturn",
+  takeConnectorLink: "runnerHost:sync:takeConnectorLink",
   windowId: "runnerHost:sync:windowId",
   initialRoute: "runnerHost:sync:initialRoute",
   sentryRendererDsn: "runnerHost:sync:sentryRendererDsn",

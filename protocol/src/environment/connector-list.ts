@@ -96,7 +96,15 @@ export const CONNECTOR_LIST_COPY = {
   turnOn: "Turn on",
   turnOff: "Turn off",
   disconnect: "Disconnect",
+  disconnectFor: (environment: string) => `Disconnect for ${environment}`,
   remove: "Remove",
+  /** `whose` is the person's own account there, or the service's name. */
+  unlink: (whose: string) => `Unlink ${whose}`,
+  unlinkTitle: (name: string) => `Unlink ${name}?`,
+  unlinkEffect: (name: string) =>
+    `Bots in this environment will no longer recognize you on ${name}.`,
+  unlinkAction: "Unlink",
+  unlinkFailed: "Couldn't unlink. Try again.",
   ownerApproved: "Approved on GitHub",
   ownerMustFinish: (login: string | null) =>
     `An owner of ${login ?? "this GitHub account"} can finish connecting`,
@@ -104,6 +112,51 @@ export const CONNECTOR_LIST_COPY = {
 
 function withPlace(line: string, place: string | null): string {
   return place === null ? line : `${line} · ${place}`;
+}
+
+/** A connected service's line where the row names its bots' number too. */
+export function connectedWithBots(
+  account: string | null,
+  bots: number,
+): string {
+  const line = CONNECTOR_LIST_COPY.connected(account);
+  return bots === 0
+    ? line
+    : `${line} · ${bots === 1 ? "1 bot" : `${bots} bots`}`;
+}
+
+/**
+ * How many bots a Disconnect of GitLab stops, and where: `place` is null for
+ * the person's own environment. Null where there is no number to say.
+ */
+export function gitlabBotsStop(
+  bots: number | null,
+  place: string | null,
+): string | null {
+  if (bots === null || bots === 0) return null;
+  const where = place === null ? "" : ` in ${place}`;
+  return bots === 1
+    ? `1 bot${where} stops working with GitLab.`
+    : `${bots} bots${where} stop working with GitLab.`;
+}
+
+/**
+ * What a Disconnect of GitLab leaves there: the bots' accounts, in the root
+ * groups `accountsIn` names. Null where no bot has one. `bots` is null while
+ * nobody knows how many there are.
+ */
+export function gitlabAccountsStay(
+  bots: number | null,
+  accountsIn: readonly string[],
+): string | null {
+  if (bots === 0 || accountsIn.length === 0) return null;
+  const place =
+    accountsIn.length > 2
+      ? "on GitLab"
+      : `in ${accountsIn.join(" and ")} on GitLab`;
+  return bots === 1
+    ? `Its account stays ${place}, so old answers keep its name.`
+    : `Their accounts stay ${place}, so old answers keep their names.`;
 }
 
 /** A catalogue name as a tile splits it: "Atlassian" and "Jira, Confluence". */
@@ -118,6 +171,16 @@ export function connectorNameParts(name: string): {
     name: short,
     detail: detail.charAt(0).toUpperCase() + detail.slice(1),
   };
+}
+
+/** The two lines of a tile. GitLab's says which GitLab: only gitlab.com connects. */
+export function connectorTileParts(
+  catalogueId: string,
+  name: string,
+): { readonly name: string; readonly detail: string | null } {
+  return catalogueId === "gitlab"
+    ? { name, detail: "gitlab.com" }
+    : connectorNameParts(name);
 }
 
 /** A connector as a sentence names it. Atlassian's login and events are Jira's. */
@@ -241,12 +304,14 @@ const RELATIVE_PATH = /^[A-Z]?[a-z][a-z.-]*(?:\/[A-Z]?[a-z][a-z\d._-]*)+\/?$/;
 
 /**
  * Whether a one-letter option is followed by a password. Nearly anything can be
- * one after `-p`. The other letters often stand before a plain name.
+ * one after `-p`. The other letters often stand before a plain name. A separate
+ * word that starts with `-` is the next option; one in the option's own word,
+ * `-p=-x`, is its value.
  */
-function isPasswordOf(option: string, value: string): boolean {
+function isPasswordOf(option: string, value: string, inline: boolean): boolean {
   if (
     value === "" ||
-    value.startsWith("-") ||
+    (!inline && value.startsWith("-")) ||
     NOT_A_PASSWORD.test(value) ||
     RELATIVE_PATH.test(value) ||
     isPath(value)
@@ -257,9 +322,14 @@ function isPasswordOf(option: string, value: string): boolean {
   );
 }
 
-function shownValue(option: string, value: string, hide: Hide): string {
+function shownValue(
+  option: string,
+  value: string,
+  hide: Hide,
+  inline: boolean,
+): string {
   const bare = value.replace(/^["']|["']$/g, "");
-  return isPasswordOf(option, bare) ? hide(bare) : value;
+  return isPasswordOf(option, bare, inline) ? hide(bare) : value;
 }
 
 /** `npx --call=<script>`, the script in the option's own word. */
@@ -279,8 +349,8 @@ function shownWord(before: string, word: string, hide: Hide): string {
   const [, option = "", value = ""] =
     /^(-[akpPsw]=|-[pP](?![a-z-]+(?:=|$)))(.+)$/s.exec(word) ?? [];
   return option === ""
-    ? shownValue(before, word, hide)
-    : option + shownValue(option.slice(0, 2), value, hide);
+    ? shownValue(before, word, hide, false)
+    : option + shownValue(option.slice(0, 2), value, hide, true);
 }
 
 /** A shell's script, which is one word of the command and holds several. */
