@@ -25,6 +25,7 @@ function renderCard(props: {
       connected={props.connected}
       dismissed={props.dismissed}
       showConnect={props.showConnect}
+      showDismiss
       reconnect={false}
       connectDisabled={props.connectDisabled}
       dismissDisabled={props.dismissDisabled}
@@ -52,6 +53,7 @@ function renderTitled(props: {
       connected={false}
       dismissed={false}
       showConnect={!props.readOnly}
+      showDismiss
       reconnect={props.reconnect}
       connectDisabled={false}
       dismissDisabled={false}

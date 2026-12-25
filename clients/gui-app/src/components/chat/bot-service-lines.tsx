@@ -7,7 +7,10 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowUpRight, CircleAlert, X } from "lucide-react";
-import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
+import {
+  providerIdSchema,
+  type ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
@@ -18,15 +21,23 @@ import type {
 } from "@/components/chat/service-rows/service-row-view";
 import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
+import {
+  profileCommitId,
+  removedProfilesForProvider,
+  resolveProfilePin,
+} from "@/components/providers/provider-profile-model";
 import { ServiceRowButton } from "@/components/task-bots/bot-channels/service-row";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { Button } from "@/components/ui/button";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
+import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import { useOpenLink } from "@/lib/links/open-link";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { cn } from "@/lib/utils";
@@ -115,7 +126,7 @@ function BotChatServiceLines(props: {
           {payload.cause === "credits" ? (
             <OutOfCredits />
           ) : (
-            <SignInRanOut payload={payload} hostId={hostId} />
+            <AccountStopped payload={payload} hostId={hostId} />
           )}
         </ServiceLine>
       ))}
@@ -330,7 +341,54 @@ function OutOfCredits(): ReactNode {
   );
 }
 
-function SignInRanOut({
+/** Why the bot's AI account needs a person, as its computer lists it now. */
+type AccountStop = "signed_out" | "switched_off" | "removed";
+
+/**
+ * An account nobody has listed yet, or an id the list cannot place, reads as
+ * signed out. `profileId` is the id Settings opens the account by.
+ */
+function accountStopOf(
+  list: ProvidersListResponse | undefined,
+  payload: HostNotificationBotServicePayload,
+): { readonly stop: AccountStop; readonly profileId: string | null } {
+  const pinned = payload.profileId ?? null;
+  const asPinned = { stop: "signed_out", profileId: pinned } as const;
+  const provider = list?.providers.find(
+    (entry) => entry.providerId === payload.providerId,
+  );
+  if (provider === undefined) return asPinned;
+  const pin = resolveProfilePin(
+    provider.profiles,
+    removedProfilesForProvider(list, provider.providerId),
+    pinned,
+  );
+  if (pin.kind === "removed") return { stop: "removed", profileId: null };
+  const row = pin.kind === "row" ? pin.profile : null;
+  const profileId = row === null ? pinned : profileCommitId(row);
+  if (!provider.enabled || row?.enabled === false)
+    return { stop: "switched_off", profileId };
+  return { stop: "signed_out", profileId };
+}
+
+const ACCOUNT_STOPS: Readonly<
+  Record<
+    AccountStop,
+    { readonly text: (account: string | null) => string; readonly way: string }
+  >
+> = {
+  signed_out: { text: signInRanOut, way: "Sign in again" },
+  switched_off: {
+    text: (account) => `${account ?? "Its AI account"} is switched off`,
+    way: "Turn it on",
+  },
+  removed: {
+    text: (account) => `${account ?? "Its AI account"} was removed`,
+    way: "Pick another account",
+  },
+};
+
+function AccountStopped({
   payload,
   hostId,
 }: {
@@ -338,12 +396,23 @@ function SignInRanOut({
   readonly hostId: string;
 }): ReactNode {
   const { openSettings } = useSystemTabModalActions();
-  const signInAgain = (): void => {
+  const providers = useProvidersListForClient(useTabHostClient(), {
+    enabled: true,
+    subscribed: true,
+  });
+  const { stop, profileId } = accountStopOf(providers.data, payload);
+  const { text, way } = ACCOUNT_STOPS[stop];
+  const leaveStop = (): void => {
     const provider = providerIdSchema.safeParse(payload.providerId);
     if (provider.success) {
       const harnessId = providerIdToGuiHarnessId(provider.data);
+      // Another account is chosen in the chat's model picker.
+      if (
+        stop === "removed" &&
+        openActiveModelPickerForHarness(harnessId, null)
+      )
+        return;
       const focus = useProvidersFocusStore.getState();
-      const profileId = payload.profileId ?? null;
       if (profileId === null) {
         focus.setHostHarnessFocus({ harnessId, hostId });
       } else {
@@ -351,7 +420,7 @@ function SignInRanOut({
           harnessId,
           hostId,
           profileId,
-          startSignIn: true,
+          startSignIn: stop === "signed_out",
         });
       }
     }
@@ -365,9 +434,9 @@ function SignInRanOut({
   };
   return (
     <>
-      <span className="min-w-0 truncate">{signInRanOut(payload.account)}</span>
-      <ServiceRowButton quiet={false} onClick={signInAgain}>
-        Sign in again
+      <span className="min-w-0 truncate">{text(payload.account)}</span>
+      <ServiceRowButton quiet={false} onClick={leaveStop}>
+        {way}
       </ServiceRowButton>
     </>
   );

@@ -147,22 +147,31 @@ function needs() {
 describe("BotServiceNeeds", () => {
   it.each<{
     readonly when: string;
-    readonly answer: Pick<ChatService, "removed" | "permissions">;
+    readonly answer: Pick<ChatService, "removed" | "permissions" | "canEdit">;
     readonly reason: "removed" | "permissions";
   }>([
     {
       when: "the bot was removed there",
-      answer: { removed: true, permissions: null },
+      answer: { removed: true, permissions: null, canEdit: undefined },
+      reason: "removed",
+    },
+    {
+      when: "the bot was removed there and this person may not change it",
+      answer: { removed: true, permissions: null, canEdit: false },
       reason: "removed",
     },
     {
       when: "the service refused its permissions",
-      answer: { removed: false, permissions: "refused" },
+      answer: { removed: false, permissions: "refused", canEdit: undefined },
       reason: "permissions",
     },
     {
       when: "its permissions have to be asked for",
-      answer: { removed: false, permissions: "needs_request" },
+      answer: {
+        removed: false,
+        permissions: "needs_request",
+        canEdit: undefined,
+      },
       reason: "permissions",
     },
   ])("has the task wait on a person when $when", async (row) => {
@@ -185,18 +194,40 @@ describe("BotServiceNeeds", () => {
     readonly when: string;
     readonly status: number;
     readonly permissions: ChatService["permissions"];
+    readonly canEdit: ChatService["canEdit"];
   }>([
     {
       when: "the new permissions are already asked for",
       status: 200,
       permissions: "requested",
+      canEdit: undefined,
     },
-    { when: "the service wants nothing", status: 200, permissions: null },
+    {
+      when: "the service wants nothing",
+      status: 200,
+      permissions: null,
+      canEdit: undefined,
+    },
     // The body would name a need, were the status not read first.
-    { when: "the server has no route", status: 404, permissions: "refused" },
+    {
+      when: "the server has no route",
+      status: 404,
+      permissions: "refused",
+      canEdit: undefined,
+    },
+    {
+      when: "this person may not ask for the permissions",
+      status: 200,
+      permissions: "needs_request",
+      canEdit: false,
+    },
   ])("leaves the task alone when $when", async (row) => {
     server.status = row.status;
-    server.service = { ...SLACK_SERVICE, permissions: row.permissions };
+    server.service = {
+      ...SLACK_SERVICE,
+      permissions: row.permissions,
+      canEdit: row.canEdit,
+    };
     const { result } = openTask();
     await answered();
 

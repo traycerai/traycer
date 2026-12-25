@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  botWindowUp,
   useBotSettingsDialogStore,
   type TriggersOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -11,6 +12,7 @@ import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query"
 import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
 import { AddToBotPicker, type PickableBots } from "./add-to-bot-picker";
 import { newBotMessage } from "./connector-list-model";
+import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { useNewBotWindow } from "./new-bot-context";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
@@ -36,7 +38,7 @@ export function AddToBotButton(props: {
     // A pick does nothing while a bot is open, as the button is off then, and
     // the New bot window would be under the choice.
     if (
-      useBotSettingsDialogStore.getState().target === null &&
+      botWindowUp(useBotSettingsDialogStore.getState().target) === null &&
       newBot?.opened !== true
     )
       setOpen(true);
@@ -74,7 +76,7 @@ export function AddToBotButton(props: {
         aria-disabled={editing || undefined}
         className="aria-disabled:opacity-50"
       >
-        Add to a bot
+        {ADD_TO_A_BOT}
         {pickedFrom !== null && opened?.opener === pickedFrom ? (
           <AgentSpinningDots
             className={undefined}

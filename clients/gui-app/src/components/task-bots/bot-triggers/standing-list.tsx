@@ -1,10 +1,10 @@
-import { useState } from "react";
 import type {
   ConnectorBotKey,
   ConnectorStandingRow,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
+import { createWindowKept } from "@/components/task-bots/window-kept";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +21,9 @@ interface DrawnRow {
   readonly ended: boolean;
 }
 
+const useKeptEnded = createWindowKept<readonly DrawnRow[]>([]);
+const useKeptFailed = createWindowKept<ReadonlyMap<string, boolean>>(new Map());
+
 /**
  * What a bot may do without asking. A press works at once. A row ended here
  * stays in its place, with Undo, for as long as the list is open.
@@ -30,9 +33,9 @@ export function StandingList(props: {
   readonly disabled: boolean;
 }) {
   const standing = useBotStanding(props.bot);
-  const [kept, setKept] = useState<readonly DrawnRow[]>([]);
+  const [kept, setKept] = useKeptEnded();
   // What the last failed press on a row wanted: whether the bot may do it.
-  const [failed, setFailed] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [failed, setFailed] = useKeptFailed();
   if (standing.status === "loading" || standing.status === "unsupported")
     return null;
   const drawn = drawnRows(standing.rows, kept);
@@ -41,7 +44,7 @@ export function StandingList(props: {
     const key = standingKey(row);
     const wanted = !allowed;
     if (allowed)
-      setKept(
+      setKept(() =>
         drawn.map((item) =>
           standingKey(item.row) === key ? { ...item, ended: true } : item,
         ),

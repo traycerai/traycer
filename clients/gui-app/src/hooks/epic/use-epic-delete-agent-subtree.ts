@@ -49,6 +49,8 @@ export interface SubtreeDeleteResult {
    * partway: confirmed, or accepted and not confirmed yet.
    */
   readonly deletedIds: ReadonlySet<string>;
+  /** Why it stopped; null when it didn't, or when another run is going. */
+  readonly error: Error | null;
 }
 
 const DELETE_METHOD = "epic.deleteChat";
@@ -186,13 +188,13 @@ export function useEpicDeleteAgentSubtree() {
   ): Promise<SubtreeDeleteResult> => {
     const deletedIds = new Set<string>();
     if (running.current)
-      return Promise.resolve({ complete: false, deletedIds });
+      return Promise.resolve({ complete: false, deletedIds, error: null });
     running.current = true;
     return mutation
       .mutateAsync({ nodeId, confirmedIds, recheck, deletedIds })
       .then(
-        () => ({ complete: true, deletedIds }),
-        () => ({ complete: false, deletedIds }),
+        () => ({ complete: true, deletedIds, error: null }),
+        (error: Error) => ({ complete: false, deletedIds, error }),
       )
       .finally(() => {
         running.current = false;

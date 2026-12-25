@@ -49,3 +49,16 @@ export function useCanEditProposals(): boolean {
   const viewer = useContext(ChatViewerContext);
   return editable && !viewer;
 }
+
+/** False unless the chat's own page says that messages can be written in it. */
+export const ProposalWriteContext = createContext(false);
+
+/**
+ * Whether the person may write in the chat. In a team bot's chat every member
+ * of its environment may; its cards are answered by the chat's owner alone.
+ */
+export function useCanWriteBesideProposals(): boolean {
+  const writable = useContext(ProposalWriteContext);
+  const viewer = useContext(ChatViewerContext);
+  return writable && !viewer;
+}
