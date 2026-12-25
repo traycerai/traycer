@@ -86,6 +86,12 @@ const TILE_SCHEMAS: TileSchemaRegistry = {
   "deleted-artifacts": deletedArtifactsTileSchema,
   "published-chat": publishedChatTileSchema,
   "agent-conversation": agentConversationTileSchema,
+  // Drawn from this window's memory, so no copy of the canvas may name one.
+  "chat-opening": {
+    parse: () => null,
+    serialize: () => null,
+    isRecordBacked: false,
+  },
   "pr-detail": prDetailTileSchema,
   "pr-diff": prDiffTileSchema,
   simulator: simulatorTileSchema,

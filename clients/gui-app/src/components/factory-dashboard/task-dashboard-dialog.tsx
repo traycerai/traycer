@@ -156,7 +156,17 @@ function DashboardVisit(props: TaskDashboardDialogProps): ReactNode {
   const title = useRegisteredEpicTitle(epicId);
   const [tabId, setTabId] = useState(props.initialTabId);
   const selection = useDashboardSelection({ open: props.open });
-  const leave = (): void => onOpenChange(false);
+  const ended = useRef(false);
+  useEffect(() => {
+    ended.current = false;
+    return () => {
+      ended.current = true;
+    };
+  }, []);
+  // What this visit still waits for, such as an artifact, closes no later one.
+  const leave = (): void => {
+    if (!ended.current) onOpenChange(false);
+  };
   return (
     <Dialog open={props.open} onOpenChange={onOpenChange}>
       <DialogContent

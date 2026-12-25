@@ -133,6 +133,9 @@ export interface HostSwitcherComposerMode {
   readonly onPickNew: (configurationKey: string) => void | boolean;
   /** A New row's gear, or the staged chip's gear: the shape sheet. */
   readonly onOpenShape: (configurationKey: string) => void;
+  /** A button elsewhere asked for this list. It is open until it is closed. */
+  readonly listAsked?: boolean;
+  readonly onListClosed?: () => void;
   readonly onManage: () => void;
 }
 
@@ -340,7 +343,13 @@ interface HostSwitcherProps {
 }
 
 export function HostSwitcher(props: HostSwitcherProps): ReactNode {
-  const [open, setOpen] = useState(false);
+  const [pressedOpen, setPressedOpen] = useState(false);
+  const { composer } = props;
+  const open = pressedOpen || composer?.listAsked === true;
+  const setOpen = (next: boolean): void => {
+    setPressedOpen(next);
+    if (!next) composer?.onListClosed?.();
+  };
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   useRefreshHostDirectoryOnOpen(open);
