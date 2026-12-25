@@ -132,10 +132,14 @@ export function focusedEncodedBytes(value: unknown): number {
 const NEUTRAL_TOOL_NAME = "tool";
 
 /**
- * Tool names the app reads for the call's place, kept as they are: an image
- * generation is never nested in a card (`isSubagentChildSegment`).
+ * Tool names the app reads, kept as they are: an image generation is never
+ * nested in a card (`isSubagentChildSegment`), and a settling of what waited
+ * on a skill is no change of its own, which its stamp does not say.
  */
-const STRUCTURAL_TOOL_NAMES = new Set(["image_generation"]);
+const STRUCTURAL_TOOL_NAMES = new Set([
+  "image_generation",
+  "traycer_reconcile_skill",
+]);
 
 /**
  * A tool call with nothing of the call but its identity, status and timing:
