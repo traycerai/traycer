@@ -392,47 +392,65 @@ describe("a team's bot the task has a record of", () => {
     await settleLegendList();
     expect(drawn()).toBe("conversation");
   });
+});
+
+describe("a chat the viewer starts on a team's computer, once its record goes", () => {
+  /**
+   * Opens a tab that names `tabOwner` on a chat the viewer starts, under the
+   * bot `parentChatId` or as one of its own. The record is held until the
+   * team's own list names the chat, and the list with its kind is `answer`'s.
+   */
+  async function openStarted(
+    tabOwner: string | undefined,
+    parentChatId: string | null,
+  ) {
+    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    hostState.sessionOwnerUserId = TEAM;
+    chatHarness.install("owner", []);
+    serveTaskFrom("task-computer", () => answer.promise);
+    renderChatTileForOwner(tabOwner);
+    await settleLegendList();
+    act(() => {
+      beginPendingChatCreation(EPIC_ID, {
+        chatId: CHAT_ARTIFACT.id,
+        hostId: CHAT_ARTIFACT.hostId,
+        parentChatId,
+        title: CHAT_ARTIFACT.name,
+        ownerUserId: VIEWER,
+      });
+    });
+    await settleLegendList();
+    return answer;
+  }
+
+  async function endHeldRecord(): Promise<void> {
+    const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (task === null) throw new Error("the task is not open");
+    const { getState } = task.store;
+    expect(getState().chats.allIds).toEqual([CHAT_ARTIFACT.id]);
+    teamList.chats = listed(TEAM, NO_KIND).chats;
+    act(() => {
+      getState().expirePendingChatCreationForCloudRow({
+        chatId: CHAT_ARTIFACT.id,
+        ownerHostId: CHAT_ARTIFACT.hostId,
+      });
+    });
+    expect(getState().chats.allIds).toEqual([]);
+    await settleLegendList();
+  }
 
   it.each<readonly [string, string | undefined]>([
     ["the team", TEAM],
     ["the viewer", VIEWER],
     ["nobody", undefined],
   ])(
-    "stays the conversation the viewer started when that record goes, in a tab that names %s",
+    "keeps the conversation of a bot in a tab that names %s",
     async (_whom, tabOwner) => {
-      const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
-      hostState.sessionOwnerUserId = TEAM;
-      chatHarness.install("owner", []);
-      serveTaskFrom("task-computer", () => answer.promise);
-      renderChatTileForOwner(tabOwner);
-      await settleLegendList();
-      act(() => {
-        beginPendingChatCreation(EPIC_ID, {
-          chatId: CHAT_ARTIFACT.id,
-          hostId: CHAT_ARTIFACT.hostId,
-          parentChatId: null,
-          title: CHAT_ARTIFACT.name,
-          ownerUserId: VIEWER,
-        });
-      });
-      await settleLegendList();
+      const answer = await openStarted(tabOwner, null);
       expect(drawn()).toBe("conversation");
       const list = transcriptList();
 
-      // The team's own list names the chat, which is what ends the record.
-      teamList.chats = listed(TEAM, NO_KIND).chats;
-      const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-      if (task === null) throw new Error("the task is not open");
-      const { getState } = task.store;
-      expect(getState().chats.allIds).toEqual([CHAT_ARTIFACT.id]);
-      act(() => {
-        getState().expirePendingChatCreationForCloudRow({
-          chatId: CHAT_ARTIFACT.id,
-          ownerHostId: CHAT_ARTIFACT.hostId,
-        });
-      });
-      expect(getState().chats.allIds).toEqual([]);
-      await settleLegendList();
+      await endHeldRecord();
       expect(transcriptList()).toBe(list);
       expect(drawn()).toBe("conversation");
 
@@ -440,6 +458,22 @@ describe("a team's bot the task has a record of", () => {
       await settleLegendList();
       expect(transcriptList()).toBe(list);
       expect(drawn()).toBe("conversation");
+    },
+  );
+
+  it.each<readonly [string, string | undefined]>([
+    ["the team", TEAM],
+    ["nobody", undefined],
+  ])(
+    "keeps the transcript of a bot's agent, with no loading screen, in a tab that names %s",
+    async (_whom, tabOwner) => {
+      await openStarted(tabOwner, "chat-parent-bot");
+      expect(drawn()).toBe("transcript");
+      const list = transcriptList();
+
+      await endHeldRecord();
+      expect(drawn()).toBe("transcript");
+      expect(transcriptList()).toBe(list);
     },
   );
 });
