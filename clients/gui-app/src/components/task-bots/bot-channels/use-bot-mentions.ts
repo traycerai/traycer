@@ -109,6 +109,25 @@ function factsOf(
   };
 }
 
+type BotConnectorRight = "unread" | "may" | "may_not";
+
+/** A read that failed refuses nothing: the server still does, on the write. */
+function connectorRight(
+  unread: boolean,
+  listing: MentionListing | undefined,
+): BotConnectorRight {
+  if (unread) return "unread";
+  return factsOf(listing).canEdit ? "may" : "may_not";
+}
+
+/**
+ * Whether the person may change what the bot is connected to, as Edit bot
+ * reads it, for a surface that offers nothing until that has answered.
+ */
+export function useBotConnectorRight(bot: ConnectorBotKey): BotConnectorRight {
+  return useMentionReads(bot).right;
+}
+
 /** The mentions read follows the services', so both are waited for. */
 function rightUnread(
   services: { readonly isPending: boolean; readonly isSuccess: boolean },
@@ -160,6 +179,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)
       : [];
+  const unread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const live = rows ?? [];
   const failed =
@@ -174,10 +194,8 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    facts: {
-      ...factsOf(mentions.data),
-      canEditUnread: rightUnread(descriptors, mentions),
-    },
+    right: connectorRight(unread, mentions.data),
+    facts: { ...factsOf(mentions.data), canEditUnread: unread },
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
     live:

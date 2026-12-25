@@ -808,18 +808,15 @@ describe("the bot settings dialog's Triggers section", () => {
       expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
       expect(dialogState.queryClient.isFetching()).toBe(0);
     });
-    for (const [provider, row] of [
-      ["linear", "1 repository"],
-      ["jira", "All repositories"],
-    ]) {
-      const card = await region.findByTestId(`bot-trigger-service-${provider}`);
-      expect(within(card).getByText(row)).toBeTruthy();
-    }
+    const list = await region.findByRole("list", { name: "Event triggers" });
+    expect(within(list).getByText(/1 repository/)).toBeTruthy();
+    expect(within(list).getByText(/All repositories/)).toBeTruthy();
+    expect(within(list).queryByText(/repo:1/)).toBeNull();
     const webhook = await region.findByRole("region", { name: "Alerts" });
     expect(within(webhook).queryAllByRole("button")).toEqual([]);
     expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
     expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
-    expect(region.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(region.queryByRole("button", { name: /^Edit/ })).toBeNull();
     expect(region.queryByRole("button", { name: "Connect Jira" })).toBeNull();
     expect(region.queryByRole("switch")).toBeNull();
     expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
