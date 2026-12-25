@@ -1406,7 +1406,9 @@ import {
   hostNotificationsListUpgradeV25ToV26,
   hostNotificationsListV27,
   hostNotificationsListUpgradeV26ToV27,
-  hostNotificationsListDowngradeV27ToV10,
+  hostNotificationsListV28,
+  hostNotificationsListUpgradeV27ToV28,
+  hostNotificationsListDowngradeV28ToV10,
   hostNotificationsMarkAllRead,
   hostNotificationsMarkAllReadUpgradeV10ToV11,
   hostNotificationsMarkAllReadV11,
@@ -1424,6 +1426,7 @@ import {
   hostNotificationsFeedSubscribeV19,
   hostNotificationsFeedSubscribeV110,
   hostNotificationsFeedSubscribeV111,
+  hostNotificationsFeedSubscribeV112,
   hostNotificationsCloudFeedSubscribeV10,
   hostNotificationsCloudFeedSubscribeV11,
   hostNotificationsCloudFeedSubscribeV12,
@@ -1439,6 +1442,7 @@ import {
   hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsCloudFeedSubscribeV113,
   hostNotificationsCloudFeedSubscribeV114,
+  hostNotificationsCloudFeedSubscribeV115,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -13648,7 +13652,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: hostNotificationsListV20,
@@ -13710,9 +13714,15 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV26ToV27,
           responseGrowthProjectionGated: true,
         },
+        // 2.8 adds `bot.told` under the same projection gate.
+        8: {
+          contract: hostNotificationsListV28,
+          upgradeFromPreviousVersion: hostNotificationsListUpgradeV27ToV28,
+          responseGrowthProjectionGated: true,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostNotificationsListDowngradeV27ToV10,
+        1: hostNotificationsListDowngradeV28ToV10,
       },
     },
   },
@@ -16568,7 +16578,7 @@ type HostRpcNotificationMethodMap = {
       readonly downgradePathsFromLatest: Record<never, never>;
     };
     readonly 2: {
-      readonly latestMinor: 7;
+      readonly latestMinor: 8;
       readonly versions: {
         readonly 0: {
           readonly contract: typeof hostNotificationsListV20;
@@ -16607,9 +16617,14 @@ type HostRpcNotificationMethodMap = {
           readonly upgradeFromPreviousVersion: typeof hostNotificationsListUpgradeV26ToV27;
           readonly responseGrowthProjectionGated: true;
         };
+        readonly 8: {
+          readonly contract: typeof hostNotificationsListV28;
+          readonly upgradeFromPreviousVersion: typeof hostNotificationsListUpgradeV27ToV28;
+          readonly responseGrowthProjectionGated: true;
+        };
       };
       readonly downgradePathsFromLatest: {
-        readonly 1: typeof hostNotificationsListDowngradeV27ToV10;
+        readonly 1: typeof hostNotificationsListDowngradeV28ToV10;
       };
     };
   };
@@ -16876,64 +16891,115 @@ const HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION = {
 } as const;
 
 /**
- * `host.notifications.feed.subscribe` on its own, for the TS7056
- * declaration-emit reason given on `HOST_RPC_PROVIDERS_REGISTRY_DEFINITION`:
- * eleven minors of full frame unions are more than the notifications literal
- * can hold under the ceiling beside its neighbours.
+ * Each slot named by hand, as `HostRpcNotificationMethodMap` is: the frame
+ * unions of this many minors are past TS7056's ceiling when written out. Every
+ * slot keeps its exact contract.
  */
-const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
-  // `@1.2` shipped in cli-v1.3.0 and is frozen there. The `partitionSnapshot`
-  // frame this branch adds therefore lives at `@1.3`: a frame KIND is the one
-  // growth a released peer cannot absorb, since it strict-decodes the server
-  // union and fails closed on a kind it does not know. The host gates emission
-  // on the negotiated minor rather than assuming tolerance.
-  "host.notifications.feed.subscribe": {
-    1: {
-      latestMinor: 11,
-      versions: {
-        0: {
-          contract: hostNotificationsFeedSubscribeV10,
+type HostStreamNotificationsFeedMethodMap = {
+  readonly "host.notifications.feed.subscribe": {
+    readonly 1: {
+      readonly latestMinor: 12;
+      readonly versions: {
+        readonly 0: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV10;
+        };
+        readonly 1: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV11;
+        };
+        readonly 2: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV12;
+        };
+        readonly 3: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV13;
+        };
+        readonly 4: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV14;
+        };
+        readonly 5: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV15;
+        };
+        readonly 6: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV16;
+        };
+        readonly 7: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV17;
+        };
+        readonly 8: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV18;
+        };
+        readonly 9: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV19;
+        };
+        readonly 10: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV110;
+        };
+        readonly 11: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV111;
+        };
+        readonly 12: {
+          readonly contract: typeof hostNotificationsFeedSubscribeV112;
+        };
+      };
+    };
+  };
+};
+
+const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION: HostStreamNotificationsFeedMethodMap =
+  {
+    // `@1.2` shipped in cli-v1.3.0 and is frozen there. The `partitionSnapshot`
+    // frame this branch adds therefore lives at `@1.3`: a frame KIND is the one
+    // growth a released peer cannot absorb, since it strict-decodes the server
+    // union and fails closed on a kind it does not know. The host gates emission
+    // on the negotiated minor rather than assuming tolerance.
+    "host.notifications.feed.subscribe": {
+      1: {
+        latestMinor: 12,
+        versions: {
+          0: {
+            contract: hostNotificationsFeedSubscribeV10,
+          },
+          1: {
+            contract: hostNotificationsFeedSubscribeV11,
+          },
+          2: {
+            contract: hostNotificationsFeedSubscribeV12,
+          },
+          3: {
+            contract: hostNotificationsFeedSubscribeV13,
+          },
+          // `@1.3` has shipped (`host-v1.5.1`), so the two secrets arms of the
+          // entry union ride `@1.4`. The host gates which rows a subscriber
+          // sees on the negotiated minor (`visibleHostNotificationKinds`).
+          4: {
+            contract: hostNotificationsFeedSubscribeV14,
+          },
+          // `@1.4` has shipped, so the `cloudLanePresence` client frame rides
+          // `@1.5`: negotiated, so a client never sends it to an older host.
+          5: {
+            contract: hostNotificationsFeedSubscribeV15,
+          },
+          // `@1.4` and `@1.5` are on staging hosts, so the five
+          // environments-redesign arms ride `@1.6`, gated the same way.
+          6: {
+            contract: hostNotificationsFeedSubscribeV16,
+          },
+          7: { contract: hostNotificationsFeedSubscribeV17 },
+          8: { contract: hostNotificationsFeedSubscribeV18 },
+          // `@1.8` is on staging hosts, so the `copyDelta` frame kind and
+          // `cloudLanePresence.copyVersion` ride `@1.9`. The host emits
+          // `copyDelta` only at or above `HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR`.
+          9: { contract: hostNotificationsFeedSubscribeV19 },
+          // `bySeverity` on every summary rides `@1.10`, gated on
+          // `HOST_NOTIFICATIONS_FEED_SEVERITY_SUMMARY_MINOR`.
+          10: { contract: hostNotificationsFeedSubscribeV110 },
+          // @1.11 widens the entry union with `request.opened`.
+          11: { contract: hostNotificationsFeedSubscribeV111 },
+          // @1.12 widens the entry union with `bot.told`.
+          12: { contract: hostNotificationsFeedSubscribeV112 },
         },
-        1: {
-          contract: hostNotificationsFeedSubscribeV11,
-        },
-        2: {
-          contract: hostNotificationsFeedSubscribeV12,
-        },
-        3: {
-          contract: hostNotificationsFeedSubscribeV13,
-        },
-        // `@1.3` has shipped (`host-v1.5.1`), so the two secrets arms of the
-        // entry union ride `@1.4`. The host gates which rows a subscriber
-        // sees on the negotiated minor (`visibleHostNotificationKinds`).
-        4: {
-          contract: hostNotificationsFeedSubscribeV14,
-        },
-        // `@1.4` has shipped, so the `cloudLanePresence` client frame rides
-        // `@1.5`: negotiated, so a client never sends it to an older host.
-        5: {
-          contract: hostNotificationsFeedSubscribeV15,
-        },
-        // `@1.4` and `@1.5` are on staging hosts, so the five
-        // environments-redesign arms ride `@1.6`, gated the same way.
-        6: {
-          contract: hostNotificationsFeedSubscribeV16,
-        },
-        7: { contract: hostNotificationsFeedSubscribeV17 },
-        8: { contract: hostNotificationsFeedSubscribeV18 },
-        // `@1.8` is on staging hosts, so the `copyDelta` frame kind and
-        // `cloudLanePresence.copyVersion` ride `@1.9`. The host emits
-        // `copyDelta` only at or above `HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR`.
-        9: { contract: hostNotificationsFeedSubscribeV19 },
-        // `bySeverity` on every summary rides `@1.10`, gated on
-        // `HOST_NOTIFICATIONS_FEED_SEVERITY_SUMMARY_MINOR`.
-        10: { contract: hostNotificationsFeedSubscribeV110 },
-        // @1.11 widens the entry union with `request.opened`.
-        11: { contract: hostNotificationsFeedSubscribeV111 },
       },
     },
-  },
-} as const;
+  };
 
 const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   "notifications.subscribe": {
@@ -16965,7 +17031,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 14,
+      latestMinor: 15,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -17004,6 +17070,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         13: { contract: hostNotificationsCloudFeedSubscribeV113 },
         // `@1.14`: `setup.image.failed` and `setup.proposal.sent`.
         14: { contract: hostNotificationsCloudFeedSubscribeV114 },
+        // `@1.15`: `bot.told` and `connector.approved`.
+        15: { contract: hostNotificationsCloudFeedSubscribeV115 },
       },
     },
   },

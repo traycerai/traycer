@@ -27,6 +27,10 @@ function holdsBots(
  * server supplies the complete account set together or withholds it. For
  * direct installs a stale answer from before reconnect must never match. A
  * waiting or lost install has no connection for the answer to be stale about.
+ *
+ * Null means that the bots are not known. The server answers for a waiting and
+ * a lost install as it does for a connected one, so there too a missing row is
+ * an answer that couldn't be read, never "no bots".
  */
 export function connectorUsageBots(
   service: EnvironmentConnectorSummary,
