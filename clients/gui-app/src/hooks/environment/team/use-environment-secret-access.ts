@@ -587,7 +587,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
               );
             }
             if (effect === "wrote" || effect === "listed") {
-              void handOver(envId).catch(ignoreError);
+              handOver(envId);
             }
           }
         },

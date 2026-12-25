@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { releasedManagedProfileValue } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type {
@@ -56,6 +56,9 @@ import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { retireTeamProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import { configurationProviderItemsKey } from "@/hooks/environment/team/use-provider-items-query";
+import { useCloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
+import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import type { AccountProfileRow } from "./account-profile-rows";
 import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
 import {
@@ -83,16 +86,14 @@ export function ConfigurationProfiles(props: {
   ) => void;
 }): ReactNode {
   const canEdit = useCanEditConfiguration();
-  const enablement = useConfigurationProfileEnablement(
-    props.profiles,
-    props.onOutcome,
-  );
+  const { rows, onSaved } = useRowsAsSaved(props.profiles);
+  const enablement = useConfigurationProfileEnablement(rows, props.onOutcome);
   const [pickedKey, setPickedKey] = useState<string | null>(
     props.focusProfileKey,
   );
   const [editOpen, setEditOpen] = useState(false);
   const [editSession, setEditSession] = useState(0);
-  const selected = useShownConfigurationProfile(props.profiles, pickedKey);
+  const selected = useShownConfigurationProfile(rows, pickedKey);
   const startProfileSignIn = props.onProfileSignIn;
   const addProfile =
     startProfileSignIn === undefined ? null : () => startProfileSignIn(null);
@@ -116,7 +117,7 @@ export function ConfigurationProfiles(props: {
       </>
     );
   const selectedItem = selected.item;
-  const profiles = props.profiles.map((row) => configurationProfile(row.item));
+  const profiles = rows.map((row) => enablement.profileOf(row.item));
   const value = configurationProfileValueSchema.parse(selectedItem.value);
   const liveProfile = props.matchedHostProfile(selectedItem.key);
   return (
@@ -135,13 +136,13 @@ export function ConfigurationProfiles(props: {
         createProfileDisabled={false}
         createProfileDisabledReason={undefined}
         shortcutHintForIndex={() => null}
-        profileEnablementPending={() => enablement.pending}
+        profileEnablementPending={() => false}
         contentContainer={null}
         onCloseAutoFocus={null}
         usagePresentation={null}
         eligibilityControls={{
           offered: () => true,
-          pending: () => enablement.pending,
+          pending: () => false,
           disabledReason: () => enablement.disabledReason,
           onSetEnabled: enablement.setEnabled,
         }}
@@ -191,12 +192,13 @@ export function ConfigurationProfiles(props: {
           key={`${selectedItem.key}:${editSession}`}
           providerId={props.providerId}
           environmentName={props.environmentName}
-          item={selectedItem}
+          item={enablement.savedItem(selectedItem)}
           recordProfileId={selected.recordProfileId}
           profiles={profiles}
           open={editOpen}
           onOpenChange={setEditOpen}
           onOutcome={props.onOutcome}
+          onSaved={onSaved}
           enablement={enablement}
           onSwitchAccount={addProfile}
           launchCommand={props.renderLaunchCommand(selectedItem.key)}
@@ -265,6 +267,62 @@ function renderConfigurationIdentity(
   );
 }
 
+/** The list's rows, the item the editor saved last in place of its row until the list has it. */
+function useRowsAsSaved(
+  listed: readonly AccountProfileRow<ConfigurationItem>[],
+): {
+  readonly rows: readonly AccountProfileRow<ConfigurationItem>[];
+  readonly onSaved: (item: ConfigurationItem) => void;
+} {
+  const [saved, setSaved] = useState<ConfigurationItem | null>(null);
+  if (saved === null) return { rows: listed, onSaved: setSaved };
+  const row = listed.find((one) => one.item.key === saved.key);
+  if (row === undefined || row.item.revision >= saved.revision) {
+    setSaved(null);
+    return { rows: listed, onSaved: setSaved };
+  }
+  return {
+    rows: listed.map((one) => (one === row ? { ...row, item: saved } : one)),
+    onSaved: setSaved,
+  };
+}
+
+/**
+ * Waits until the page draws the two lists an account is in as a remove leaves
+ * them, or as they were when either can't be read. The remove has already
+ * asked for both, along with reads nothing here waits for.
+ */
+function useAccountListsAfterRemove(): () => Promise<void> {
+  const queries = useQueryClient();
+  const { environmentId, viewerId, identityGeneration } =
+    useCloudProviderKeyScope();
+  return async () => {
+    const reading = [
+      configurationProviderItemsKey(environmentId, viewerId),
+      cloudProviderKeyKeys.records(viewerId, identityGeneration, environmentId),
+    ].map((queryKey) => ({
+      queryKey,
+      exact: true,
+      type: "active" as const,
+      fetchStatus: "fetching" as const,
+    }));
+    const nextTurn = () =>
+      new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    // Another refresh can replace a read this waits on, so wait until none is left.
+    do {
+      await Promise.all(
+        reading.map((list) =>
+          queries.refetchQueries(list, { cancelRefetch: false }),
+        ),
+      );
+      // A refresh that cancels first asks again a moment later.
+      await nextTurn();
+    } while (reading.some((list) => queries.isFetching(list) > 0));
+    // The page is told of an answer in a later turn, so this waits behind it.
+    await nextTurn();
+  };
+}
+
 /**
  * The profile the picker shows: the person's pick, else the one it first showed, kept until it is
  * gone, so a profile that arrives ahead of it in the list never takes the switch or Manage from
@@ -326,7 +384,7 @@ function useConfigurationProfileRecordRemove(canEditNow: () => boolean) {
           if (result.kind !== "ok") throw new Error(result.message);
           const onOriginSignIn = !pressedSignInEnded(pressed);
           if (onOriginSignIn) {
-            await handOver(request.environmentId);
+            handOver(request.environmentId);
           }
           return onOriginSignIn;
         },
@@ -427,9 +485,9 @@ function ConfigurationProfileAccountSection(props: {
   return (
     <>
       <ProfileEligibilityEditor
-        profile={configurationProfile(props.item)}
+        profile={props.enablement.profileOf(props.item)}
         available
-        pending={props.held || props.enablement.pending}
+        pending={props.held}
         disabledReason={props.enablement.disabledReason}
         onSetEnabled={(enabled) =>
           props.enablement.setEnabled(props.item.key, enabled)
@@ -459,6 +517,7 @@ function ConfigurationProfileEditor(props: {
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
+  readonly onSaved: (item: ConfigurationItem) => void;
   readonly enablement: ConfigurationProfileEnablement;
   /** Null where this page starts no sign-in. */
   readonly onSwitchAccount: (() => void) | null;
@@ -469,6 +528,7 @@ function ConfigurationProfileEditor(props: {
   const canEditNow = useCanEditConfigurationNow();
   const { put, remove } = useConfigurationItemMutations();
   const removeRecord = useConfigurationProfileRecordRemove(canEditNow);
+  const listsAfterRemove = useAccountListsAfterRemove();
   const writeSlot = useWriteSlot<"save" | "remove">();
   // The fields and this person's edits are one snapshot: a save names the baseline's
   // revision, so an edit over a teammate's change is refused. A picked color is never
@@ -495,37 +555,39 @@ function ConfigurationProfileEditor(props: {
     writeSlot.holder === "remove" || remove.isPending || removeRecord.isPending;
   const busy = writeSlot.holder !== null || put.isPending || removePending;
   // The switch writes the same item, so a save waits for its revision.
-  const saveHeld = invalid || props.enablement.pending;
-  const onSuccess = (
+  const saveHeld = invalid || props.enablement.saving(props.item.key);
+  const onAnswer = (
     result: EnvironmentConfigurationItemWriteResponse,
   ): void => {
     props.onOutcome(result);
     if (result.outcome === "conflict") setAdoptNext(true);
-    if (result.outcome !== "saved") return;
-    props.onOpenChange(false);
-    setConfirmRemoveOpen(false);
   };
   const save = (): void => {
     if (source.kind !== "pool" || busy || saveHeld || !changed) return;
     const release = writeSlot.take("save");
     if (release === null) return;
+    const value = {
+      ...releasedManagedProfileValue(baseline.value),
+      ...(labelOverride === null ? {} : { name: trimmedLabel }),
+      ...(accentColorOverride === null ? {} : { color: accentColorOverride }),
+    };
     void put
       .mutateAsync({
         environmentId: source.environmentId,
         kind: "managed_profile",
         key: baseline.key,
         os: null,
-        value: {
-          ...releasedManagedProfileValue(baseline.value),
-          ...(labelOverride === null ? {} : { name: trimmedLabel }),
-          ...(accentColorOverride === null
-            ? {}
-            : { color: accentColorOverride }),
-        },
+        value,
         revision: baseline.revision,
         from: null,
       })
-      .then(onSuccess)
+      .then((result) => {
+        onAnswer(result);
+        if (result.outcome !== "saved") return;
+        props.onOpenChange(false);
+        if (result.revision !== null)
+          props.onSaved({ ...baseline, value, revision: result.revision });
+      })
       .catch(() => undefined)
       .finally(release);
   };
@@ -540,8 +602,9 @@ function ConfigurationProfileEditor(props: {
           providerId: props.providerId,
           profileId: props.recordProfileId,
         })
-        .then((onOriginSignIn) => {
+        .then(async (onOriginSignIn) => {
           if (!onOriginSignIn) return;
+          await listsAfterRemove();
           setConfirmRemoveOpen(false);
         })
         .catch(() => undefined)
@@ -556,7 +619,12 @@ function ConfigurationProfileEditor(props: {
         os: null,
         revision: baseline.revision,
       })
-      .then(onSuccess)
+      .then(async (result) => {
+        onAnswer(result);
+        if (result.outcome !== "saved") return;
+        await listsAfterRemove();
+        setConfirmRemoveOpen(false);
+      })
       .catch(() => undefined)
       .finally(release);
   };

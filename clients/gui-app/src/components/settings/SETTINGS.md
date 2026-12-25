@@ -1577,8 +1577,9 @@ unseen. The released form still reads every row's versions.
 
 A write's re-read starts at the server's answer, and the form or
 panel moves on at that answer too, refused or not: the hand-over to the
-computers is started beside it and never waited for. Only Retry cleanup waits
-for it, since the computers' own copies are what it clears. A Remove or an Add whose
+computers is started beside it and never waited for. Only a Retry cleanup that
+went through waits for it, since the computers' own copies are what it clears. A
+Remove or an Add whose
 answer was lost asks the list once (`useSecretsListNow`) and goes by the newest
 list the page then has: reads are ordered by when they were asked, so an earlier
 one never replaces a later one, whichever answers last. A key gone from it, or
