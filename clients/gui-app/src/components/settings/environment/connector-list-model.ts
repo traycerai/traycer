@@ -665,6 +665,16 @@ export function connectorBots(
   return bots.length === 0 ? null : bots;
 }
 
+/** The bots that stop with a service. Null where the read can't tell. */
+export function botsStopping(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] | null {
+  return service === undefined || usage === "loading"
+    ? null
+    : connectorUsageBots(service, usage);
+}
+
 /** Whether a GitHub account's tools can be listed and switched. */
 export function hasGithubTools(server: ConfigurationConnectorServer): boolean {
   const { item, managedGithub } = server;

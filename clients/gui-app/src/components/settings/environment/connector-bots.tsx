@@ -68,6 +68,25 @@ function UsageBotMascot(props: { readonly bot: ConnectorUsageBot }): ReactNode {
   );
 }
 
+/** The bots a Disconnect stops, by name, under its question's first line. */
+export function StoppingBots(props: {
+  readonly bots: readonly ConnectorUsageBot[];
+}): ReactNode {
+  return (
+    <ul className="flex min-w-0 flex-col gap-2 px-5 pb-5 text-ui-sm">
+      {props.bots.map((bot) => (
+        <li
+          key={usageBotKey(bot)}
+          className="flex min-w-0 items-center gap-2.5"
+        >
+          <UsageBotMascot bot={bot} />
+          <span className="min-w-0 wrap-anywhere">{bot.title}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** The bots that use a connector, each with the way to its settings. */
 export function ConnectorBotList(props: {
   readonly bots: readonly ConnectorUsageBot[];

@@ -11,6 +11,9 @@ import {
 import { describe, expect, it } from "vitest";
 import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   ConfigurationSourceContext,
   type ConfigurationSource,
@@ -50,6 +53,10 @@ import {
   mountDiscord,
   moreOf,
   offersDisconnect,
+  BUILD_BOT,
+  RELEASE_BOT,
+  usageClient,
+  usageOf,
 } from "./environment-connectors-plain-row-fixtures";
 
 /** A connector added by hand, signed in through the browser or holding only a leftover sign-in. */
@@ -113,6 +120,22 @@ async function renderReady(harness: TeamPageHarness, row: string) {
   await settled(harness);
 }
 
+/** The ready page, its bots read answering what `read` says. */
+async function renderWithUsage(
+  harness: TeamPageHarness,
+  row: string,
+  read: () => ConnectorUsageResponse | null,
+) {
+  render(
+    <BotConnectorSettingsClientContext value={usageClient(read)}>
+      <EnvironmentMcpServersPage />
+    </BotConnectorSettingsClientContext>,
+    { wrapper: harness.Wrapper },
+  );
+  await offersDisconnect(row);
+  await settled(harness);
+}
+
 /** The page under a source the case can change while the question is open. */
 async function renderAs(harness: TeamPageHarness, row: string) {
   const page = (source: ConfigurationSource) => (
@@ -131,6 +154,56 @@ async function renderAs(harness: TeamPageHarness, row: string) {
 }
 
 const PASTED_SECRET_ID = "77777777-7777-4777-8777-777777777777";
+
+/** PagerDuty whose pasted token is a secret the person added themselves. */
+function mountPagerDutyWithSecret() {
+  const { harness } = mountPastedPagerDuty({
+    serverName: "pagerduty",
+    toolsNamed: true,
+    answered: Promise.resolve(),
+  });
+  const declaration = declaredServer({
+    serverId: SELECTED_TOOLS_SERVER_ID,
+    name: "pagerduty",
+    url: catalogueEntryById("pagerduty").url,
+    item: { key: "pagerduty", revision: 1, toolToggles: {}, offFor: [] },
+    credential: {
+      kind: "secret",
+      secretId: PASTED_SECRET_ID,
+      secretName: "Pager token",
+      owned: false,
+    },
+  });
+  const pasted = pastedTokenServer(declaration);
+  answerWith(harness, `GET ${MCP_SERVERS_PATH}`, {
+    status: 200,
+    text: JSON.stringify({
+      servers: [
+        {
+          ...pasted,
+          credentials: {
+            ...pasted.credentials,
+            pat: { present: true, secretId: PASTED_SECRET_ID },
+          },
+        },
+      ],
+    }),
+  });
+  harness.cloudResponses.set("GET /api/v3/environments/env-a/secrets", () => ({
+    status: 200,
+    text: JSON.stringify({
+      secrets: [
+        {
+          id: PASTED_SECRET_ID,
+          name: "Pager token",
+          kind: "secret",
+          hosts: [],
+        },
+      ],
+    }),
+  }));
+  return harness;
+}
 
 describe("Disconnect asks before it sends", () => {
   it.each(ASKED_PRESSES)(
@@ -266,54 +339,7 @@ describe("Disconnect asks before it sends", () => {
   });
 
   it("asks once about a service with a pasted token, saying both what stops and what becomes of the secret", async () => {
-    const { harness } = mountPastedPagerDuty({
-      serverName: "pagerduty",
-      toolsNamed: true,
-      answered: Promise.resolve(),
-    });
-    const declaration = declaredServer({
-      serverId: SELECTED_TOOLS_SERVER_ID,
-      name: "pagerduty",
-      url: catalogueEntryById("pagerduty").url,
-      item: { key: "pagerduty", revision: 1, toolToggles: {}, offFor: [] },
-      credential: {
-        kind: "secret",
-        secretId: PASTED_SECRET_ID,
-        secretName: "Pager token",
-        owned: false,
-      },
-    });
-    const pasted = pastedTokenServer(declaration);
-    answerWith(harness, `GET ${MCP_SERVERS_PATH}`, {
-      status: 200,
-      text: JSON.stringify({
-        servers: [
-          {
-            ...pasted,
-            credentials: {
-              ...pasted.credentials,
-              pat: { present: true, secretId: PASTED_SECRET_ID },
-            },
-          },
-        ],
-      }),
-    });
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/secrets",
-      () => ({
-        status: 200,
-        text: JSON.stringify({
-          secrets: [
-            {
-              id: PASTED_SECRET_ID,
-              name: "Pager token",
-              kind: "secret",
-              hosts: [],
-            },
-          ],
-        }),
-      }),
-    );
+    const harness = mountPagerDutyWithSecret();
     await renderReady(harness, "PagerDuty");
 
     await press("PagerDuty", "Disconnect");
@@ -338,6 +364,91 @@ describe("Disconnect asks before it sends", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(authnWritesSince(harness, 0)).toHaveLength(1);
   });
+
+  it.each([
+    {
+      read: "one bot",
+      usage: usageOf("discord", [BUILD_BOT]),
+      says: "1 bot stops working with Discord.Build bot",
+      lists: 1,
+    },
+    {
+      read: "two bots",
+      usage: usageOf("discord", [BUILD_BOT, RELEASE_BOT]),
+      says: "2 bots stop working with Discord.Build botRelease bot",
+      lists: 1,
+    },
+    { read: "no bot", usage: usageOf("discord", []), says: "", lists: 0 },
+    {
+      read: "a failed read",
+      usage: null,
+      says: "Bots in Acme stop working with Discord.",
+      lists: 0,
+    },
+  ])(
+    "says how many bots stop and names them, given $read",
+    async ({ usage, says, lists }) => {
+      const harness = mountDiscord(Promise.resolve());
+      await renderWithUsage(harness, "Discord", () => usage);
+
+      await press("Discord", "Disconnect");
+
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.textContent).toBe(
+        `Disconnect Discord?${says}CancelDisconnect`,
+      );
+      expect(within(dialog).queryAllByRole("list")).toHaveLength(lists);
+    },
+  );
+
+  it("keeps the bots as they stood at the press, though the read answers differently under the question", async () => {
+    const harness = mountDiscord(Promise.resolve());
+    let usage = usageOf("discord", [BUILD_BOT]);
+    let reads = 0;
+    await renderWithUsage(harness, "Discord", () => {
+      reads += 1;
+      return usage;
+    });
+    await press("Discord", "Disconnect");
+    const asked = screen.getByRole("dialog").textContent;
+    const readsAtPress = reads;
+
+    usage = usageOf("discord", [BUILD_BOT, RELEASE_BOT]);
+    await act(() => refreshConnectorUsage(harness.queryClient));
+    await settled(harness);
+
+    expect(reads).toBeGreaterThan(readsAtPress);
+    expect(asked).toContain("1 bot stops working with Discord.Build bot");
+    expect(screen.getByRole("dialog").textContent).toBe(asked);
+  });
+
+  it.each([
+    {
+      read: "one bot",
+      bots: [BUILD_BOT],
+      says: "1 bot stops working with PagerDuty.Build bot",
+    },
+    { read: "no bot", bots: [], says: "" },
+  ])(
+    "keeps the pasted secret's line beside the bots, given $read",
+    async ({ bots, says }) => {
+      const harness = mountPagerDutyWithSecret();
+      await renderWithUsage(harness, "PagerDuty", () =>
+        usageOf("pagerduty", bots),
+      );
+
+      await press("PagerDuty", "Disconnect");
+
+      const dialog = screen.getByRole("dialog");
+      await within(dialog).findByText(
+        "Its secret, Pager token, stays on Secrets.",
+      );
+      await settled(harness);
+      expect(dialog.textContent).toBe(
+        `Disconnect PagerDuty?${says}Its secret, Pager token, stays on Secrets.CancelDisconnect`,
+      );
+    },
+  );
 
   it("closes the question without sending when the right to edit is lost, and leaves it closed when it returns", async () => {
     const harness = mountDiscord(Promise.resolve());

@@ -5,6 +5,7 @@ import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
 } from "@traycer/protocol/environment/connector-list";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,7 @@ import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
+  botsStopping,
   canToggleConnector,
   connectorBots,
   disconnectRemovesServer,
@@ -220,6 +222,7 @@ function SettledServer(
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
     readonly disconnects: boolean;
+    readonly bots: readonly ConnectorUsageBot[] | null;
     readonly opener: HTMLElement;
   } | null>(null);
   const can = serverAbilities(listing, serverActionOffered(listing), page);
@@ -234,11 +237,17 @@ function SettledServer(
       edit: (menu) => page.onEdit(server, menu),
       toggle: () => setServerEnabled(!enabled),
       disconnect: (menu) => {
-        if (can.removes) setRemoval({ disconnects: true, opener: menu });
+        if (can.removes)
+          setRemoval({
+            disconnects: true,
+            bots: botsStopping(ending, page.usage),
+            opener: menu,
+          });
         else if (ending !== undefined) page.onDisconnect(ending, menu);
         else page.onPress(listing, menu);
       },
-      remove: (menu) => setRemoval({ disconnects: false, opener: menu }),
+      remove: (menu) =>
+        setRemoval({ disconnects: false, bots: null, opener: menu }),
     },
   );
   return (
@@ -268,6 +277,7 @@ function SettledServer(
           server={server}
           displayName={listing.name}
           disconnects={removal.disconnects}
+          bots={removal.bots}
           pending={removing}
           returnFocusTo={removal.opener}
           onOpenChange={() => setRemoval(null)}
