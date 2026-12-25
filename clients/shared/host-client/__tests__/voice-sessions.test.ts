@@ -729,7 +729,7 @@ describe("voiceSessionsAnswerViaHttp", () => {
     expect((await answer(ANSWER_REQUEST)).kind).toBe("network-error");
   });
 
-  it("gives up after ten seconds on a request that never completes", async () => {
+  it("gives up after fifteen seconds on a request that never completes", async () => {
     vi.useFakeTimers();
     try {
       stubFetch(() => new Promise<Response>(() => undefined));
@@ -739,12 +739,38 @@ describe("voiceSessionsAnswerViaHttp", () => {
         settled = true;
       });
 
-      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(14_999);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
 
       expect(settled).toBe(true);
       expect((await pending).kind).toBe("network-error");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The server allows itself 12 seconds for an answer.
+  it("takes an answer that arrives after twelve seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      stubFetch(
+        () =>
+          new Promise<Response>((resolve) => {
+            setTimeout(
+              () => resolve(jsonResponse(200, { outcome: "other" })),
+              12_000,
+            );
+          }),
+      );
+      const pending = answer(ANSWER_REQUEST);
+
+      await vi.advanceTimersByTimeAsync(12_000);
+
+      expect(await pending).toEqual({
+        kind: "ok",
+        answer: { outcome: "other" },
+      });
     } finally {
       vi.useRealTimers();
     }

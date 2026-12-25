@@ -26,6 +26,9 @@
  * `briefing`.
  */
 
+import { SPEAKING_HANGOVER_MS } from "@/lib/voice/audio-level";
+import { withLettersApart } from "@/lib/voice/said-words";
+
 export type SpeechPriority = "ask" | "focused" | "elsewhere" | "briefing";
 
 const PRIORITY_ORDER: ReadonlyArray<SpeechPriority> = [
@@ -63,18 +66,19 @@ export interface SpeechItem {
 }
 
 /**
- * The words an item's text closes with, for one that counts as delivered only
- * once it was heard to its end: the output has said them as often as the text
- * does, and has then fallen quiet. An utterance that stops before them was
- * cut short, and is an attempt spent.
+ * For an item that counts as delivered only once it was heard whole: the
+ * output has said its own words, then the words it closes with, and has then
+ * fallen quiet after as much sound as they need, where a trusted detector can
+ * tell. An utterance that stops short of that is an attempt spent.
  */
 export interface SpeechEnding {
-  readonly words: string;
   /**
-   * Runs once in each attempt that says them, ahead of the delivery: the
-   * transcript runs ahead of the sound, so the last of it can still be playing.
+   * What the item says before its closing, in parts that must each be heard,
+   * in this order. One with no word in it can never be.
    */
-  readonly onSaid: () => void;
+  readonly own: ReadonlyArray<string>;
+  /** The words its text closes with. */
+  readonly words: string;
 }
 
 /** The three facts, as the call bar and the store read them. */
@@ -189,6 +193,22 @@ const SPEECH_MS_PER_WORD = 300;
 export function estimateSpeechMs(text: string): number {
   return SPEECH_LEAD_MS + wordsOf(text).length * SPEECH_MS_PER_WORD;
 }
+
+/**
+ * The least sound a letter of a text takes when all of it is said. In the probe
+ * a line of 30 letters or more took 52 ms a letter at the fastest, and one that
+ * lost its closing question 33 to 37, though the transcript could still hold it.
+ */
+const LEAST_SOUND_MS_PER_LETTER = 45;
+/** How long the sound of an item may stay away once the transcript has it whole. */
+const SOUND_WAIT_MS = 2_000;
+
+/** The sound without which `text` cannot have been said to its end. */
+function leastSoundMs(text: string): number {
+  const letters = text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
+  return letters * LEAST_SOUND_MS_PER_LETTER;
+}
+
 /**
  * The model's automatic acknowledgement starts about half a second after a
  * delegation and is a few words long. One that never comes (a request the
@@ -215,8 +235,12 @@ interface QueuedItem {
 interface InFlight {
   readonly queued: QueuedItem;
   transcript: string;
-  /** Its {@link SpeechEnding} was said; the rest is waiting for quiet. */
+  /** It was said to its {@link SpeechEnding}; the rest is waiting for quiet. */
   endSaid: boolean;
+  /** How long it has sounded; `null` while no trusted detector can tell. */
+  soundMs: number | null;
+  /** When the sound it is making now began. */
+  soundingSince: number | null;
   timer: unknown;
   /**
    * Taken back after its append: it confirms nothing and is not retried,
@@ -360,9 +384,14 @@ export function createSpeechScheduler(
     }
     const { item } = inFlight.queued;
     if (item.ending !== null) {
-      // Its own words began and stopped short of its end. Anything else said
+      // Some of it was said, and it was not said whole. Anything else said
       // meanwhile (an acknowledgement) is not this item's utterance.
-      if (!inFlight.endSaid && confirmedByContent(inFlight.transcript, item)) {
+      const { transcript } = inFlight;
+      if (
+        !inFlight.endSaid &&
+        (confirmedByContent(transcript, item) ||
+          saysClosing(comparedWords(transcript), item.ending))
+      ) {
         settleInFlight(false);
       }
       return;
@@ -406,6 +435,8 @@ export function createSpeechScheduler(
       queued: next,
       transcript: "",
       endSaid: false,
+      soundMs: levelDetection ? 0 : null,
+      soundingSince: null,
       withdrawn: false,
       timer: null,
     };
@@ -431,18 +462,40 @@ export function createSpeechScheduler(
     }, ms);
   };
 
-  /** The end of an item was said: it is delivered once the voice is quiet. */
+  /** An item said to its end is delivered once the voice is quiet. */
   const noteEndSaid = (current: InFlight, ending: SpeechEnding): void => {
-    if (current.endSaid) return;
-    if (!holdsEnding(current.transcript, current.queued.item.text, ending)) {
+    if (current.endSaid || !isSaidWhole(current.transcript, ending)) return;
+    current.endSaid = true;
+    if (current.timer === null) return;
+    deps.clearTimer(current.timer);
+    current.timer = null;
+  };
+
+  /** Adds up an item's sound, without the hangover its end is reported after. */
+  const noteSound = (current: InFlight, playing: boolean): void => {
+    if (playing) {
+      current.soundingSince = deps.now();
       return;
     }
-    current.endSaid = true;
-    if (current.timer !== null) {
-      deps.clearTimer(current.timer);
+    if (current.soundingSince === null || current.soundMs === null) return;
+    current.soundMs += Math.max(
+      0,
+      deps.now() - current.soundingSince - SPEAKING_HANGOVER_MS,
+    );
+    current.soundingSince = null;
+  };
+
+  /**
+   * The transcript holds an item whole, and it did not sound for long enough:
+   * the rest may still come, and is otherwise taken as never said.
+   */
+  const awaitSound = (current: InFlight): void => {
+    current.timer = deps.setTimer(() => {
+      if (inFlight !== current) return;
       current.timer = null;
-    }
-    ending.onSaid();
+      if (!outputPlaying()) settleInFlight(false);
+      onFactsChanged();
+    }, SOUND_WAIT_MS);
   };
 
   /** Holds the floor for `ms`; its end is a fact change the next item waits on. */
@@ -462,7 +515,12 @@ export function createSpeechScheduler(
       !inFlight.withdrawn &&
       !outputPlaying()
     ) {
-      settleInFlight(true);
+      const { soundMs, queued, timer } = inFlight;
+      if (soundMs === null || soundMs >= leastSoundMs(queued.item.text)) {
+        settleInFlight(true);
+      } else if (timer === null) {
+        awaitSound(inFlight);
+      }
     }
     notify();
     dispatch();
@@ -535,6 +593,7 @@ export function createSpeechScheduler(
     noteOutputLevel(playing) {
       if (outputLevelPlaying === playing) return;
       outputLevelPlaying = playing;
+      if (inFlight !== null) noteSound(inFlight, playing);
       if (playing && ackPending) ackHeardSpeech = true;
       if (!playing && ackPending && ackHeardSpeech) clearAck();
       // The transcript fell quiet first; playback stopping completes the
@@ -549,6 +608,10 @@ export function createSpeechScheduler(
       if (levelDetection === available) return;
       levelDetection = available;
       if (!available) outputLevelPlaying = false;
+      if (inFlight !== null) {
+        inFlight.soundMs = available ? 0 : null;
+        inFlight.soundingSince = null;
+      }
       // The quiet deadline follows the rule in force: lost health moves it
       // to the longer hangover from the last delta (never a judgement now,
       // and no level event to wait for); regained health moves it back to
@@ -1082,31 +1145,141 @@ function isWholeAnswer(item: SpeechItem, phrase: string): boolean {
   return before === "" || /[\s"'“‘(]/u.test(before);
 }
 
-/** Whether the output says the ending as often as the item's whole text does. */
-function holdsEnding(
-  transcript: string,
-  text: string,
+/** Whether the output has said each of the item's own parts in turn, and then its closing. */
+function isSaidWhole(transcript: string, ending: SpeechEnding): boolean {
+  const spoken = comparedWords(transcript);
+  let at = 0;
+  for (const part of ending.own) {
+    const end = endOfPart(spoken, wordsDue(part), at);
+    if (end === null) return false;
+    at = end;
+  }
+  return saysClosing(spoken.slice(at), ending);
+}
+
+function saysClosing(
+  spoken: ReadonlyArray<string>,
   ending: SpeechEnding,
 ): boolean {
-  const needle = wordsOf(ending.words).map(canonicalWord);
-  const due = timesHeld(wordsOf(text).map(canonicalWord), needle);
-  return (
-    due > 0 && timesHeld(wordsOf(transcript).map(canonicalWord), needle) >= due
+  return holdsWords(spoken, comparedWords(ending.words), false);
+}
+
+/**
+ * One in this many of a part's words may be missing from the output: a name
+ * can come out spelled another way. A part with fewer words is held to all of
+ * them, which a decision and most choices are.
+ */
+const PART_WORDS_PER_MISS = 5;
+
+/**
+ * Where `part` has been said, reading `spoken` on from `start`: after the word
+ * that brings enough of its words in their order. `null` when it has not been.
+ */
+function endOfPart(
+  spoken: ReadonlyArray<string>,
+  part: ReadonlyArray<string>,
+  start: number,
+): number | null {
+  if (part.length === 0) return null;
+  const due = part.length - Math.floor(part.length / PART_WORDS_PER_MISS);
+  // At each index, the most of the part's words up to there that were said in
+  // order.
+  let inOrder: ReadonlyArray<number> = [0, ...part.map(() => 0)];
+  for (let at = start; at < spoken.length; at += 1) {
+    const next = [0];
+    for (const [index, word] of part.entries()) {
+      next.push(
+        spoken[at] === word
+          ? inOrder[index] + 1
+          : Math.max(inOrder[index + 1], next[index]),
+      );
+    }
+    inOrder = next;
+    if (inOrder[part.length] >= due) return at + 1;
+  }
+  return null;
+}
+
+/** What the voice may say for a sign, and the transcript may write as one. */
+const SIGN_NAMES: ReadonlySet<string> = new Set([
+  "ampersand",
+  "asterisk",
+  "at",
+  "backslash",
+  "colon",
+  "comma",
+  "dash",
+  "dot",
+  "equals",
+  "hash",
+  "hyphen",
+  "minus",
+  "percent",
+  "period",
+  "pipe",
+  "plus",
+  "point",
+  "semicolon",
+  "slash",
+  "star",
+  "tilde",
+  "underscore",
+]);
+
+/**
+ * The words of a part that the output must hold: not the names of signs, which
+ * the transcript writes as signs, spells out or leaves out as it likes. A part
+ * that is nothing else, such as a choice called "Plus", is held to them.
+ */
+function wordsDue(part: string): ReadonlyArray<string> {
+  const words = comparedWords(part);
+  const due = words.filter((word) => !SIGN_NAMES.has(word));
+  return due.length > 0 ? due : words;
+}
+
+const GROUPING_COMMA_RE = /(?<=\d),(?=\d{3})/gu;
+
+/**
+ * A text's words as two texts are compared by them, without its signs: a whole
+ * number in words, since either may write it in digits, and a word with a
+ * hyphen or a digit in it in its parts.
+ */
+function comparedWords(text: string): ReadonlyArray<string> {
+  const plain = text.replaceAll(GROUPING_COMMA_RE, "").replaceAll("’", "'");
+  return wordsOf(withLettersApart(plain))
+    .flatMap((word) => word.match(/\d+|[^\d-]+/gu) ?? [])
+    .flatMap((word) =>
+      /^\d{1,6}$/u.test(word)
+        ? integerWords(Number(word))
+        : [canonicalWord(word)],
+    );
+}
+
+/** A whole number below a million, a word to an entry. */
+function integerWords(value: number): ReadonlyArray<string> {
+  for (const [size, name] of [
+    [1_000, "thousand"],
+    [100, "hundred"],
+  ] as const) {
+    if (value < size) continue;
+    const rest = value % size;
+    return [
+      ...integerWords(Math.floor(value / size)),
+      name,
+      ...(rest === 0 ? [] : integerWords(rest)),
+    ];
+  }
+  return spokenInteger(value).flatMap((spelling) =>
+    spelling.includes("-") ? [] : spelling.split(" "),
   );
 }
 
-/** How often `needle` stands in `spoken` as adjacent words. */
-function timesHeld(
-  spoken: ReadonlyArray<string>,
-  needle: ReadonlyArray<string>,
-): number {
-  return spoken.filter((_, start) =>
-    needle.every((word, offset) => spoken[start + offset] === word),
-  ).length;
-}
-
 /** Spellings the transcriber chooses between for one word. */
-const WORD_ALIASES: ReadonlyMap<string, string> = new Map([["ok", "okay"]]);
+const WORD_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["ok", "okay"],
+  ["src", "source"],
+  ["v", "version"],
+]);
 
 function canonicalWord(word: string): string {
   return WORD_ALIASES.get(word) ?? word;

@@ -48,7 +48,10 @@ import {
   disposeAllChatSessions,
 } from "@/lib/registries/chat-session-registry";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
-import { OUTPUT_HANGOVER_WITHOUT_LEVEL_MS } from "@/lib/voice/scheduler";
+import {
+  OUTPUT_HANGOVER_WITHOUT_LEVEL_MS,
+  estimateSpeechMs,
+} from "@/lib/voice/scheduler";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -148,7 +151,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => {
   };
   return { useDurableStreamTransportFactory: () => open };
 });
-vi.mock("@/lib/voice/audio-level", () => ({
+vi.mock("@/lib/voice/audio-level", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   watchAudioLevel: (
     _remote: object,
     speaking: (speaking: boolean) => void,
@@ -357,6 +361,27 @@ export function answerRange(server: ChatServer, row: ChatRow): void {
         reachedEnd: false,
       },
     }),
+  );
+}
+
+/** The chat's stream closes, and it can never be read again. */
+export function closeForGood(server: ChatServer): void {
+  act(() =>
+    callbacksOf(server).onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_INVALID",
+          reason: "The chat could not be read.",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    ),
   );
 }
 
@@ -740,6 +765,30 @@ export interface CallWorld {
 }
 
 let current: CallWorld | null = null;
+let restoreTimers = (): void => undefined;
+
+/**
+ * A browser's timers answer with a number, which is all the speech scheduler
+ * cancels; the fake ones here answer with an object, so none of its timers
+ * would ever be cancelled.
+ */
+function numberTimers(): void {
+  const faked = window.setTimeout;
+  const numbered = (run: () => void, ms: number): number =>
+    Number(faked(run, ms));
+  Object.defineProperty(window, "setTimeout", {
+    configurable: true,
+    writable: true,
+    value: numbered,
+  });
+  restoreTimers = () => {
+    Object.defineProperty(window, "setTimeout", {
+      configurable: true,
+      writable: true,
+      value: faked,
+    });
+  };
+}
 
 export function world(): CallWorld {
   if (current === null) throw new Error("setUpCall did not run");
@@ -757,6 +806,7 @@ export async function signInAs(userId: string, token: string): Promise<void> {
 /** Signs the window in and mounts the controller, on fake timers. */
 export async function setUpCall(): Promise<void> {
   vi.useFakeTimers();
+  numberTimers();
   chats.clear();
   fake.engines.length = 0;
   fake.level = null;
@@ -866,6 +916,7 @@ export function tearDownCall(): void {
   world().auth.dispose();
   current = null;
   useAuthStore.getState().setSignedOut();
+  restoreTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -925,13 +976,15 @@ export function events(): VoiceEngineEvents {
 /** The person says `deltas`; nothing closes the utterance yet. */
 export function speak(...deltas: ReadonlyArray<string>): void {
   act(() => {
-    for (const delta of deltas) events().onInputTranscriptDelta(delta);
+    for (const delta of deltas) {
+      events().onInputTranscriptDelta(delta, null);
+    }
   });
 }
 
 /** The voice says `words` aloud. */
 export function voiceSays(words: string): void {
-  act(() => events().onOutputTranscriptDelta(words));
+  act(() => events().onOutputTranscriptDelta(words, null));
 }
 
 /** The person says `deltas` and the voice acknowledges them: one utterance. */
@@ -965,6 +1018,21 @@ export function remoteSpeaking(speaking: boolean): void {
   const level = fake.level;
   if (level === null) throw new Error("no level watch was started");
   act(() => level.speaking(speaking));
+}
+
+/**
+ * The voice says `line` aloud to its end. Where a level detector listens, it
+ * also sounds for as long as a line of that length takes.
+ */
+export async function voiceReads(line: string): Promise<void> {
+  if (fake.level === null) {
+    voiceSays(line);
+    return;
+  }
+  remoteSpeaking(true);
+  voiceSays(line);
+  await advance(estimateSpeechMs(line));
+  remoteSpeaking(false);
 }
 
 export function phase(): string {

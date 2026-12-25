@@ -92,6 +92,9 @@ import {
   type VoiceRefusal,
 } from "@/stores/voice/voice-session-store";
 
+/** What the person on a call can be waiting for. */
+type CallWait = "reply" | "chat" | "card";
+
 /**
  * One vendor session attempt: the engine and what the mint said about it.
  * Every engine event and every async stage checks that the attempt is still
@@ -318,7 +321,7 @@ export function CallController(): ReactNode {
   );
 
   /** What the person waits on now; one wait for as long as there is any. */
-  const waitsRef = useRef(new Set<"reply" | "chat">());
+  const waitsRef = useRef(new Set<CallWait>());
   /** The chat has a card open, so a turn that runs waits on the person. */
   const cardOpenRef = useRef(false);
   /** Whether a wait goes on, as the hold line was last told. */
@@ -333,7 +336,9 @@ export function CallController(): ReactNode {
   const followHold = useCallback((): void => {
     const waits = waitsRef.current;
     const waiting =
-      waits.has("chat") || (waits.has("reply") && !cardOpenRef.current);
+      waits.has("chat") ||
+      waits.has("card") ||
+      (waits.has("reply") && !cardOpenRef.current);
     if (waiting === isWaitingRef.current) return;
     isWaitingRef.current = waiting;
     if (holdTimerRef.current !== null) {
@@ -351,11 +356,11 @@ export function CallController(): ReactNode {
     }, CALL_HOLD_DELAY_MS);
   }, [sayLine]);
   /**
-   * The person began or stopped waiting: for the reply of a turn that runs, or
-   * for a chat that is away to take their words.
+   * The person began or stopped waiting: for the reply of a turn that runs, for
+   * a chat that is away to take their words, or for a card to take them.
    */
   const followWait = useCallback(
-    (on: "reply" | "chat", began: boolean): void => {
+    (on: CallWait, began: boolean): void => {
       if (began) waitsRef.current.add(on);
       else waitsRef.current.delete(on);
       followHold();
@@ -521,6 +526,7 @@ export function CallController(): ReactNode {
       speech: ensureSpeech,
       inputHeard: () => useVoiceSessionStore.getState().inputHeard,
       route: routeCardAnswer,
+      onRouting: (routing) => followWait("card", routing),
       toBot: sendToBot,
       onCardOpen: followCardOpen,
     });
@@ -1026,15 +1032,17 @@ export function CallController(): ReactNode {
             );
           },
           events: {
-            onInputTranscriptDelta: (text) => {
+            onInputTranscriptDelta: (text, beganAt) => {
               if (!owns()) return;
               const current = useVoiceSessionStore.getState();
               current.appendInput(text);
+              cardsRef.current?.noteInput(beganAt);
               current.pushCaptionLine({ direction: "input", text });
               ensureSpeech().noteInputTranscript();
             },
-            onOutputTranscriptDelta: (text) => {
+            onOutputTranscriptDelta: (text, endedAt) => {
               if (!owns()) return;
+              cardsRef.current?.noteOutput(endedAt);
               const current = useVoiceSessionStore.getState();
               // The utterance boundary is the voice's acknowledgement after
               // what the person said, one of the lines the mint named. The

@@ -69,13 +69,24 @@ const PADDING: ReadonlySet<string> = new Set([
   "thanks",
 ]);
 
-/**
- * A whole reply to "is that right?", by fixed forms: a yes or a no with
- * nothing else in it but padding. `null` for a question and for anything
- * that is neither.
- */
-export function yesOrNo(said: string): "yes" | "no" | null {
-  if (said.includes("?")) return null;
+/** What asks for the last thing said again. */
+const AGAIN_FORMS: ReadonlySet<string> = new Set([
+  "say that again",
+  "say it again",
+  "repeat that",
+  "can you repeat that",
+]);
+/** What asks for a card's choices again. */
+const CHOICES_FORMS: ReadonlySet<string> = new Set(
+  ["are", "were"].flatMap((verb) =>
+    ["my", "the"].flatMap((whose) =>
+      ["choices", "options"].map((what) => `what ${verb} ${whose} ${what}`),
+    ),
+  ),
+);
+
+/** The words of a reply, without what it carries at either end. */
+function coreWords(said: string): ReadonlyArray<string> {
   const words = said
     .toLowerCase()
     .replaceAll("’", "'")
@@ -83,10 +94,17 @@ export function yesOrNo(said: string): "yes" | "no" | null {
     .split(/[^\p{L}\p{N}']+/u)
     .filter((word) => word.length > 0);
   const isSaid = (word: string): boolean => !PADDING.has(word);
-  const core = words.slice(
-    words.findIndex(isSaid),
-    words.findLastIndex(isSaid) + 1,
-  );
+  return words.slice(words.findIndex(isSaid), words.findLastIndex(isSaid) + 1);
+}
+
+/**
+ * A whole reply to "is that right?", by fixed forms: a yes or a no with
+ * nothing else in it but padding. `null` for a question and for anything
+ * that is neither.
+ */
+export function yesOrNo(said: string): "yes" | "no" | null {
+  if (said.includes("?")) return null;
+  const core = coreWords(said);
   if (
     core.some((word) => NO_WORDS.has(word)) &&
     core.every((word) => NO_WORDS.has(word) || NO_COMPANIONS.has(word))
@@ -94,4 +112,14 @@ export function yesOrNo(said: string): "yes" | "no" | null {
     return "no";
   }
   return YES_FORMS.has(core.join(" ")) ? "yes" : null;
+}
+
+/**
+ * What a whole reply asks to hear once more, by fixed forms: the last thing
+ * said, or the card with its choices. `null` for anything else.
+ */
+export function askedToHear(said: string): "last" | "choices" | null {
+  const core = coreWords(said).join(" ");
+  if (AGAIN_FORMS.has(core)) return "last";
+  return CHOICES_FORMS.has(core) ? "choices" : null;
 }

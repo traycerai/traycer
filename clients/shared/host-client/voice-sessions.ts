@@ -24,8 +24,8 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
  */
 const VOICE_MINT_FETCH_TIMEOUT_MS = 20_000;
 const VOICE_END_FETCH_TIMEOUT_MS = 10_000;
-/** Longer than the 8 seconds the server allows itself for an answer. */
-const VOICE_ANSWER_FETCH_TIMEOUT_MS = 10_000;
+/** Longer than the 12 seconds the server allows itself for an answer. */
+const VOICE_ANSWER_FETCH_TIMEOUT_MS = 15_000;
 const VOICE_AVAILABILITY_FETCH_TIMEOUT_MS = 10_000;
 
 const VOICE_CREDITS_EXHAUSTED = "VOICE_CREDITS_EXHAUSTED";

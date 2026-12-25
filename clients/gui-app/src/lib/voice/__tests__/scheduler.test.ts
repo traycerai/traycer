@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   ACK_TIMEOUT_MS,
   CHUNK_MAX_CHARS,
@@ -1212,45 +1212,56 @@ describe("confirmationWords", () => {
 
 describe("an item with an ending", () => {
   const READING = "Deploy to staging. Allow or deny?";
+  const OWN = ["Deploy to staging"];
 
-  function reading(text: string, words: string) {
-    const onSaid = vi.fn();
+  function reading(
+    own: ReadonlyArray<string>,
+    words: string,
+    text: string,
+  ): { readonly onDelivered: Mock; readonly onGivenUp: Mock } {
     const onDelivered = vi.fn();
     const onGivenUp = vi.fn();
     scheduler.enqueue(
       item("a", {
         text,
         confirmWords: ["deploy", "staging"],
-        ending: { words, onSaid },
+        ending: { own, words },
         onDelivered,
         onGivenUp,
       }),
     );
-    return { onSaid, onDelivered, onGivenUp };
+    return { onDelivered, onGivenUp };
+  }
+
+  /**
+   * The voice says `output` to its end and falls quiet, having sounded for as
+   * long as a line like `text` takes.
+   */
+  function says(output: string, text: string): void {
+    scheduler.noteOutputLevel(true);
+    scheduler.noteOutputTranscript(output);
+    clock.advance(estimateSpeechMs(text));
+    scheduler.noteOutputLevel(false);
+    clock.advance(OUTPUT_HANGOVER_MS);
   }
 
   it.each([
     ["with", true],
     ["without", false],
   ])(
-    "is said at its closing words and delivered once the voice is quiet, %s sound-level detection",
+    "is delivered once it was said whole and the voice is quiet, %s sound-level detection",
     (_name, detection) => {
       scheduler.setLevelDetection(detection);
-      const { onSaid, onDelivered } = reading(READING, "allow or deny");
+      const { onDelivered } = reading(OWN, "allow or deny", READING);
       scheduler.noteOutputLevel(detection);
 
       scheduler.noteOutputTranscript("Deploy to staging.");
-      expect(onSaid).not.toHaveBeenCalled();
-      expect(onDelivered).not.toHaveBeenCalled();
-
       scheduler.noteOutputTranscript(" Allow or deny?");
-      expect(onSaid).toHaveBeenCalledTimes(1);
       scheduler.noteOutputTranscript(" Mm.");
-      expect(onSaid).toHaveBeenCalledTimes(1);
       expect(onDelivered).not.toHaveBeenCalled();
 
       if (detection) {
-        clock.advance(OUTPUT_HANGOVER_MS);
+        clock.advance(estimateSpeechMs(READING));
         expect(onDelivered).not.toHaveBeenCalled();
         scheduler.noteOutputLevel(false);
       } else {
@@ -1263,27 +1274,26 @@ describe("an item with an ending", () => {
     },
   );
 
-  it("spends an attempt on an utterance that stops before the closing words", () => {
-    const { onSaid, onDelivered, onGivenUp } = reading(
-      READING,
-      "allow or deny",
-    );
+  it.each([
+    { stops: "before the closing words", output: "Deploy to staging." },
+    { stops: "with nothing but the closing", output: "Allow or deny?" },
+  ])("spends an attempt at once on an utterance $stops", ({ output }) => {
+    const { onDelivered, onGivenUp } = reading(OWN, "allow or deny", READING);
 
     for (let attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt += 1) {
       expect(appended).toHaveLength(attempt);
       expect(onGivenUp).not.toHaveBeenCalled();
-      scheduler.noteOutputTranscript("Deploy to staging.");
+      scheduler.noteOutputTranscript(output);
       clock.advance(OUTPUT_HANGOVER_MS);
     }
 
     expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
     expect(onGivenUp).toHaveBeenCalledTimes(1);
-    expect(onSaid).not.toHaveBeenCalled();
     expect(onDelivered).not.toHaveBeenCalled();
   });
 
   it("spends none on an utterance that is not its own", () => {
-    reading(READING, "allow or deny");
+    reading(OWN, "allow or deny", READING);
 
     scheduler.noteOutputTranscript("Mm-hmm.");
     clock.advance(OUTPUT_HANGOVER_MS);
@@ -1291,20 +1301,176 @@ describe("an item with an ending", () => {
     expect(appended).toHaveLength(1);
   });
 
-  it("needs the closing words as often as the text holds them", () => {
-    const { onSaid } = reading(
-      "Deploy it, yes or no? Then tag it, yes or no?",
+  const FIVE = "alpha bravo charlie delta echo";
+  const PUSH = "git push dash dash force";
+
+  it.each([
+    {
+      name: "every part in order, then the closing",
+      own: ["Force the branch", "The command is", PUSH],
+      output: `Force the branch. The command is ${PUSH}. Allow or deny?`,
+      heard: true,
+    },
+    {
+      name: "a part left out",
+      own: ["Force the branch", "The command is", PUSH],
+      output: `Force the branch. ${PUSH}. Allow or deny?`,
+      heard: false,
+    },
+    {
+      name: "the parts out of order",
+      own: ["Force the branch", "The command is"],
+      output: "The command is. Force the branch. Allow or deny?",
+      heard: false,
+    },
+    {
+      name: "the parts after the closing",
+      own: ["Force the branch"],
+      output: "Allow or deny? Force the branch.",
+      heard: false,
+    },
+    {
+      name: "five words with one missing",
+      own: [FIVE],
+      output: "alpha bravo delta echo. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "five words with two missing",
+      own: [FIVE],
+      output: "alpha delta echo. Allow or deny?",
+      heard: false,
+    },
+    {
+      name: "four words with one missing",
+      own: ["alpha bravo charlie delta"],
+      output: "alpha bravo delta. Allow or deny?",
+      heard: false,
+    },
+    {
+      name: "digits said as words",
+      own: ["42 files", "5,000 rows"],
+      output: "forty-two files, five thousand rows. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "words written as digits",
+      own: ["forty two files", "five thousand rows"],
+      output: "42 files, 5,000 rows. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "a source folder spelled out",
+      own: ["open src"],
+      output: "open source. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "a sign for its name",
+      own: [PUSH],
+      output: "git push --force. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "a flag without the names of its signs",
+      own: [PUSH],
+      output: "git push force. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "no name of any sign",
+      own: [
+        "alpha ampersand asterisk at backslash colon comma dash dot equals hash hyphen minus percent period pipe plus point semicolon slash star tilde underscore bravo",
+      ],
+      output: "alpha bravo. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "a path said sign by sign",
+      own: ["src/lib/voice/call.ts"],
+      output: "src slash lib slash voice slash call dot ts. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "a path written as it is",
+      own: ["src/lib/voice/call.ts"],
+      output: "src/lib/voice/call.ts. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "a path with no sign said",
+      own: ["src/lib/voice/call.ts"],
+      output: "src lib voice call ts. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "a path with two words missing",
+      own: ["src/lib/voice/call.ts"],
+      output: "src lib call. Allow or deny?",
+      heard: false,
+    },
+    {
+      name: "a version in a path, said in words",
+      own: ["release/2.4.1"],
+      output: "release slash two point four point one. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "v2 said in words",
+      own: ["v2"],
+      output: "version two. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "another version than v2",
+      own: ["v2"],
+      output: "version three. Allow or deny?",
+      heard: false,
+    },
+    {
+      name: "a choice named for a sign",
+      own: ["Pick one", "Plus"],
+      output: "Pick one. Plus. Allow or deny?",
+      heard: true,
+    },
+    {
+      name: "a choice named for a sign left out",
+      own: ["Pick one", "Plus"],
+      output: "Pick one. Allow or deny?",
+      heard: false,
+    },
+    {
+      name: "a part with no word in it",
+      own: ["\u2014"],
+      output: "\u2014. Allow or deny?",
+      heard: false,
+    },
+  ])("hears $name: $heard", ({ own, output, heard }) => {
+    const { onDelivered } = reading(own, "allow or deny", READING);
+
+    says(output, READING);
+
+    expect(onDelivered).toHaveBeenCalledTimes(heard ? 1 : 0);
+  });
+
+  it("does not take the closing words inside a part for the closing", () => {
+    const { onDelivered } = reading(
+      ["Deploy it, yes or no?", "Then tag it"],
       "yes or no",
+      "Deploy it, yes or no? Then tag it, yes or no?",
     );
 
-    scheduler.noteOutputTranscript("Deploy it, yes or no?");
-    expect(onSaid).not.toHaveBeenCalled();
-    scheduler.noteOutputTranscript(" Then tag it, yes or no?");
-    expect(onSaid).toHaveBeenCalledTimes(1);
+    const text = "Deploy it, yes or no? Then tag it, yes or no?";
+
+    says("Deploy it, yes or no? Then tag it,", text);
+    expect(onDelivered).not.toHaveBeenCalled();
+
+    says(text, text);
+    expect(onDelivered).toHaveBeenCalledTimes(1);
   });
 
   it("is not timed out while a reading longer than the confirm window still plays", () => {
-    const { onDelivered } = reading(READING, "allow or deny");
+    const { onDelivered } = reading(OWN, "allow or deny", READING);
     scheduler.noteOutputLevel(true);
     scheduler.noteOutputTranscript("Deploy to staging.");
 
@@ -1318,25 +1484,155 @@ describe("an item with an ending", () => {
     expect(appended).toHaveLength(1);
   });
 
-  it("runs neither callback again when withdrawn after its end was said and before quiet", () => {
-    const { onSaid, onDelivered, onGivenUp } = reading(
-      READING,
-      "allow or deny",
-    );
+  it("runs neither callback when withdrawn after it was said whole and before quiet", () => {
+    const { onDelivered, onGivenUp } = reading(OWN, "allow or deny", READING);
     scheduler.noteOutputLevel(true);
     scheduler.noteOutputTranscript(READING);
-    expect(onSaid).toHaveBeenCalledTimes(1);
 
     expect(scheduler.withdraw("a")).toBe("appended");
     scheduler.noteOutputTranscript(" Allow or deny?");
-    clock.advance(OUTPUT_HANGOVER_MS);
+    clock.advance(estimateSpeechMs(READING));
     scheduler.noteOutputLevel(false);
     clock.advance(CONFIRM_WINDOW_MS * MAX_DELIVERY_ATTEMPTS);
 
-    expect(onSaid).toHaveBeenCalledTimes(1);
     expect(onDelivered).not.toHaveBeenCalled();
     expect(onGivenUp).not.toHaveBeenCalled();
     expect(scheduler.pendingCount()).toBe(0);
+  });
+});
+
+describe("an item with an ending, and its sound", () => {
+  // 17 letters and digits, at 45 ms each.
+  const TEXT = "File 42. Allow or deny?";
+  const ENOUGH_MS = 765;
+  /** How long after its sound ends a detector says so. */
+  const HANGOVER_MS = 500;
+
+  function reading(): Mock {
+    const onDelivered = vi.fn();
+    scheduler.enqueue(
+      item("a", {
+        text: TEXT,
+        confirmWords: ["file"],
+        ending: { own: ["File 42"], words: "allow or deny" },
+        onDelivered,
+      }),
+    );
+    return onDelivered;
+  }
+
+  /** One stretch of `ms` of sound, as the detector reports it. */
+  function sounds(ms: number): void {
+    scheduler.noteOutputLevel(true);
+    clock.advance(ms + HANGOVER_MS);
+    scheduler.noteOutputLevel(false);
+  }
+
+  /** The transcript has it whole, and has been quiet since. */
+  function transcribed(): void {
+    scheduler.noteOutputTranscript(TEXT);
+    clock.advance(OUTPUT_HANGOVER_MS);
+  }
+
+  it("gives it again two seconds after it sounded too short to have been said", () => {
+    const onDelivered = reading();
+
+    sounds(300);
+    transcribed();
+    clock.advance(2_000 - OUTPUT_HANGOVER_MS - 1);
+    expect(appended).toHaveLength(1);
+    clock.advance(OUTPUT_HANGOVER_MS + 1);
+
+    expect(appended).toHaveLength(2);
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
+  it("delivers it when the rest of the sound comes within the two seconds", () => {
+    const onDelivered = reading();
+
+    sounds(300);
+    transcribed();
+    sounds(ENOUGH_MS - 300);
+    clock.advance(CONFIRM_WINDOW_MS);
+
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+    expect(appended).toHaveLength(1);
+  });
+
+  it("does not give up on sound that is still going when the two seconds pass", () => {
+    const onDelivered = reading();
+    sounds(300);
+    transcribed();
+
+    sounds(3_000);
+
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+    expect(appended).toHaveLength(1);
+  });
+
+  it("waits the two seconds again from when the sound last stopped", () => {
+    reading();
+    sounds(100);
+    transcribed();
+
+    // It sounds again as the first wait ends, and is still short.
+    clock.advance(1_700);
+    sounds(100);
+    clock.advance(1_999);
+    expect(appended).toHaveLength(1);
+    clock.advance(1);
+    expect(appended).toHaveLength(2);
+  });
+
+  it.each([
+    { stretches: [ENOUGH_MS], delivered: 1 },
+    { stretches: [ENOUGH_MS - 45], delivered: 0 },
+    { stretches: [400, ENOUGH_MS - 400], delivered: 1 },
+    { stretches: [400, ENOUGH_MS - 401], delivered: 0 },
+    // A stretch shorter than the detector's delay takes nothing from the rest.
+    { stretches: [-400, ENOUGH_MS], delivered: 1 },
+  ])(
+    "counts stretches of $stretches ms as enough: $delivered",
+    ({ stretches, delivered }) => {
+      const onDelivered = reading();
+
+      for (const stretch of stretches) sounds(stretch);
+      transcribed();
+
+      expect(onDelivered).toHaveBeenCalledTimes(delivered);
+    },
+  );
+
+  it("asks nothing about sound without a detector", () => {
+    scheduler.setLevelDetection(false);
+    const onDelivered = reading();
+
+    scheduler.noteOutputTranscript(TEXT);
+    clock.advance(OUTPUT_HANGOVER_WITHOUT_LEVEL_MS);
+
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing about sound once the detector is lost", () => {
+    const onDelivered = reading();
+
+    scheduler.setLevelDetection(false);
+    scheduler.noteOutputTranscript(TEXT);
+    clock.advance(OUTPUT_HANGOVER_WITHOUT_LEVEL_MS);
+
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts only what sounded since a lost detector came back", () => {
+    const onDelivered = reading();
+    sounds(ENOUGH_MS);
+
+    scheduler.setLevelDetection(false);
+    scheduler.setLevelDetection(true);
+    sounds(300);
+    transcribed();
+
+    expect(onDelivered).not.toHaveBeenCalled();
   });
 });
 
