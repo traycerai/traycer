@@ -79,6 +79,10 @@ import { TelegramChannel } from "./telegram-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import type { SlackRow } from "./use-slack-row";
 import { teamsRowShown, useTeamsRow } from "./use-teams-row";
+import {
+  settleBotTeamsList,
+  useBotSettingsDialogStore,
+} from "../bot-settings-dialog-store";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
 
@@ -731,6 +735,12 @@ function ChannelList(
     disabled: props.disabled,
     locked,
   });
+  const listsTeams = useBotSettingsDialogStore(
+    (state) => state.target?.pickTeams === true,
+  );
+  useEffect(() => {
+    if (listsTeams) settleBotTeamsList();
+  }, [listsTeams]);
   const teams = useTeamsRow({
     teamsApp: form.teamsApp,
     bot: form.bot,
@@ -738,11 +748,14 @@ function ChannelList(
     canEdit: form.canEdit,
     removalsOnly: sandboxRemoved,
     everythingIn: chatListening.teams.everythingIn,
+    answered: false,
+    openedPanel: listsTeams ? "add" : null,
     onOpenPanel: () =>
       mentions.leave(() => {
         form.setPanel(null);
         chatListening.close();
       }),
+    onPick: null,
     onRename: props.onRename,
   });
   function setPanel(next: BotChannelProvider | null) {
@@ -909,7 +922,7 @@ function ChannelList(
     if (!teamsRowShown(teams))
       return teams.add === null
         ? null
-        : addable("teams", ownAppLocked, teams.add);
+        : addable("teams", ownAppLocked || !teams.canAdd, teams.add);
     return {
       provider: "teams",
       row: (

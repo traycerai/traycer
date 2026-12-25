@@ -55,9 +55,15 @@ async function open(page: Page, state: string): Promise<void> {
 
 function linesOf(text: Locator): Promise<number> {
   return text.evaluate((node) => {
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    return new Set([...range.getClientRects()].map(({ top }) => top)).size;
+    const tops = new Set<number>();
+    // The boxes around the words start above them, so only words count.
+    const words = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    while (words.nextNode() !== null) {
+      const range = document.createRange();
+      range.selectNodeContents(words.currentNode);
+      for (const { top } of range.getClientRects()) tops.add(top);
+    }
+    return tops.size;
   });
 }
 
@@ -217,6 +223,39 @@ test("a long team name is cut before its channels' names", async ({ page }) => {
   );
   expect(furthest).toBeLessThanOrEqual(right);
 });
+
+for (const { name, detail, cut } of [
+  {
+    name: "listening-set",
+    detail: "· everything in Engineering › Alerts",
+    cut: false,
+  },
+  { name: "soon", detail: "· Teams can take hours to show it", cut: false },
+  { name: "long-line", detail: "· everything in Customer support", cut: true },
+])
+  for (const width of [1440, PHONE.width])
+    test(`${name} keeps its line to one at ${String(width)} px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, name);
+      if (name === "listening-set" && width === PHONE.width)
+        await page
+          .getByRole("dialog", { name: "Listening in Teams" })
+          .getByRole("button", { name: "Close" })
+          .click();
+      const status = page.locator("[data-service=teams]").getByRole("status");
+      await expect(status).toContainText(detail);
+      await page.waitForFunction("document.getAnimations().length === 0");
+
+      expect(await linesOf(status)).toBe(1);
+      const ends = await status
+        .getByText(detail)
+        .last()
+        .evaluate((node) => node.scrollWidth > node.clientWidth);
+      // A phone has no room for the shorter ones either.
+      if (width === 1440) expect(ends).toBe(cut);
+    });
 
 test("listening-set shows the channel on the Teams row and in the panel", async ({
   page,

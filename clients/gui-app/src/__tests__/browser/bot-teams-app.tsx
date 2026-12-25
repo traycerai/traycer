@@ -175,6 +175,7 @@ function useTeamsControl(onOpenPanel: () => void): TeamsRowControl {
       canEdit: CAN_EDIT,
       removalsOnly: false,
       adding: true,
+      answered: false,
       pending,
       failed: null,
       refusalSeen: false,
@@ -188,8 +189,10 @@ function useTeamsControl(onOpenPanel: () => void): TeamsRowControl {
     dismissTrip: () => undefined,
     unread: null,
     add: null,
+    canAdd: true,
     run: (step) => {
       if (step.kind === "pick") openPanel("add");
+      return Promise.resolve(true);
     },
     busy: false,
     pending,

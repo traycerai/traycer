@@ -41,7 +41,7 @@ export function TeamsPanel(props: {
   const [ticked, setTicked] = useState<readonly string[]>([]);
   const installKey = app?.installKey ?? null;
   const change = (add: readonly string[], remove: readonly string[]) =>
-    teams.run({
+    void teams.run({
       kind: "write",
       write: { op: "teams", installKey, add: [...add], remove: [...remove] },
     });

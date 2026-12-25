@@ -1,4 +1,9 @@
-import { act, render, screen } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  type MatcherFunction,
+} from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { createElement, Fragment, type ReactNode } from "react";
@@ -1592,6 +1597,12 @@ export const EDITABLE: HarnessOptions = {
 export async function sectionLoaded(): Promise<HTMLElement> {
   await screen.findByText("channels loaded");
   return screen.getByRole("region", { name: "Channels" });
+}
+
+/** Finds a service's line, whose name and the rest are drawn apart. */
+export function statusLine(line: string): MatcherFunction {
+  return (_, element) =>
+    element?.getAttribute("role") === "status" && element.textContent === line;
 }
 
 export function pendingFields(): string | null {

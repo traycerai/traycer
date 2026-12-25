@@ -10,9 +10,10 @@ import {
 } from "@/stores/task-bots/bot-service-needs-store";
 
 /**
- * Reads which bots of the task on screen a chat service keeps out: removed
- * there, or without the permissions it needs. The server says so, also while
- * a bot's computer is off, so no notification does.
+ * Reads which bots of the task on screen a chat service keeps out until a
+ * person goes on: removed there, without the permissions it needs, or approved
+ * or turned down by an administrator. The server says so, also while a bot's
+ * computer is off, so no notification does.
  */
 export function BotServiceNeeds(props: { readonly epicId: string }): null {
   const { epicId } = props;
@@ -40,8 +41,11 @@ function needsOf(
 
 function needOf(service: ChatService): BotServiceNeed["reason"] | null {
   if (service.removed) return "removed";
-  return service.permissions === "refused" ||
+  if (
+    service.permissions === "refused" ||
     service.permissions === "needs_request"
-    ? "permissions"
-    : null;
+  )
+    return "permissions";
+  if (service.waiting?.turnedDown === true) return "turned_down";
+  return (service.approved ?? null) === null ? null : "approved";
 }

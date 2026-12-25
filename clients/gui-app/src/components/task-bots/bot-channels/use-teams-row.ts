@@ -56,10 +56,13 @@ export interface TeamsRowControl {
   readonly unread: { readonly retry: () => void } | null;
   /**
    * Adds the bot to Teams, or tells somebody who may not add it whom to ask.
-   * Null where a press could do nothing.
+   * Null while the server says nothing of an app for this bot alone.
    */
   readonly add: (() => void) | null;
-  readonly run: (step: TeamsRowStep) => void;
+  /** Whether `add` leads on: the person may add the bot, or can ask somebody. */
+  readonly canAdd: boolean;
+  /** Does what a press asks for, and tells whether it went through. */
+  readonly run: (step: TeamsRowStep) => Promise<boolean>;
   /** Something the row asked for hasn't answered. */
   readonly busy: boolean;
   /** Writes under way, oldest first. */
@@ -84,7 +87,16 @@ type TeamsRowControlArgs = {
   readonly removalsOnly: boolean;
   /** Channels where the bot hears everything, for the connected status line. */
   readonly everythingIn: readonly string[];
+  /**
+   * An administrator has answered for the bot, so it has a row even where
+   * nobody pressed Teams for it in this app.
+   */
+  readonly answered: boolean;
+  /** The list of teams that is open from the start. */
+  readonly openedPanel: TeamsPanelKind | null;
   readonly onOpenPanel: () => void;
+  /** Shows the list of teams to add the bot with elsewhere. Null: here. */
+  readonly onPick: (() => void) | null;
   readonly onRename: () => void;
 };
 
@@ -173,11 +185,13 @@ function useRowWithTeams(args: {
   readonly bot: ConnectorBotKey;
   readonly trip: ReturnView | null;
   readonly opened: TeamsPanelKind | null;
+  /** The list of teams is shown here. */
+  readonly listed: boolean;
 }) {
-  const { app, about } = args;
+  const { app, about, listed } = args;
   const rowWith = (noTeams: TeamsRowInput["noTeams"]) =>
     app === null ? null : teamsRow({ ...about, app, noTeams });
-  const picks = args.trip === null && picksTeams(rowWith(null));
+  const picks = listed && args.trip === null && picksTeams(rowWith(null));
   const choices = useBotTeamsChoicesQuery(
     args.bot,
     picks || args.opened !== null,
@@ -270,8 +284,8 @@ function useAddingGoesOn(args: {
   };
 }
 
-/** Dispatches one press on a Teams row to its handler. */
-function runTeamsStep(
+/** Dispatches one press on a Teams row. */
+async function runTeamsStep(
   step: TeamsRowStep,
   actions: {
     readonly startTrip: (
@@ -280,32 +294,31 @@ function runTeamsStep(
     readonly pick: () => void;
     readonly rename: () => void;
     readonly open: (url: string) => void;
-    readonly write: (write: TeamsAppWrite) => void;
+    readonly write: (write: TeamsAppWrite) => Promise<boolean>;
     readonly leave: () => void;
-    readonly cancelConnection: () => void;
+    readonly cancelConnection: () => Promise<boolean>;
   },
-): void {
+): Promise<boolean> {
   switch (step.kind) {
     case "trip":
       actions.startTrip(step.approval);
-      return;
+      return true;
     case "pick":
       actions.pick();
-      return;
+      return true;
     case "rename":
       actions.rename();
-      return;
+      return true;
     case "open":
       actions.open(step.url);
-      return;
+      return true;
     case "write":
-      actions.write(step.write);
-      return;
+      return actions.write(step.write);
     case "leave":
       actions.leave();
-      return;
+      return true;
     case "cancel-connection":
-      actions.cancelConnection();
+      return actions.cancelConnection();
   }
 }
 
@@ -334,7 +347,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   const [refusalSeen, setRefusalSeen] = useState(false);
   // Not kept as `adding` is, which adds the bot once this person may.
   const [asking, setAsking] = useState(false);
-  const [opened, setOpened] = useState<TeamsPanelKind | null>(null);
+  const [opened, setOpened] = useState<TeamsPanelKind | null>(args.openedPanel);
 
   const trip = adding && mayAdd ? connect.view : null;
   const about: TeamsRowAbout = {
@@ -343,6 +356,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     canEdit,
     removalsOnly,
     adding: adding || (asking && !mayAdd),
+    answered: args.answered,
     pending,
     failed,
     refusalSeen,
@@ -354,19 +368,20 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     bot,
     trip,
     opened,
+    listed: args.onPick === null,
   });
 
-  const write = (wanted: TeamsAppWrite) => {
+  const write = async (wanted: TeamsAppWrite): Promise<boolean> => {
     setRefusalSeen(false);
     // The list of teams to add closes with Add; the one to change stays open.
     setOpened((kind) =>
       kind === "add" || wanted.op === "disconnect" ? null : kind,
     );
     if (wanted.op === "disconnect") leave();
-    void teamsApp.send(wanted).then((sent) => {
-      // Without an app the row itself says that adding the bot failed.
-      if (!sent && hasApp(app)) toast.error(COPY.changeFailed);
-    });
+    const sent = await teamsApp.send(wanted);
+    // Without an app the row itself says that adding the bot failed.
+    if (!sent && hasApp(app)) toast.error(COPY.changeFailed);
+    return sent;
   };
   const { again } = useAddingGoesOn({
     app,
@@ -376,7 +391,10 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     adding,
     mayAdd,
     trip,
-    submit: () => write({ op: "submit" }),
+    // The bot's row in Edit bot and the one in its chat both go on here.
+    submit: () => {
+      if (!teamsApp.sending()) void write({ op: "submit" });
+    },
     leave,
   });
   const leaveUnconnected = () => {
@@ -399,10 +417,34 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     if (app?.state === "not_connected" && app.askName === null)
       connect.start("full");
   };
+  const cancelConnection = async (): Promise<boolean> => {
+    if (environmentId === null) return false;
+    try {
+      await change.mutateAsync({
+        environmentId,
+        change: { action: "cancel" },
+      });
+      return true;
+    } catch {
+      toast.error(COPY.changeFailed);
+      return false;
+    }
+  };
   const run = (step: TeamsRowStep) =>
     runTeamsStep(step, {
-      startTrip: (approval) => connect.start(approval),
-      pick: () => openPanel("add"),
+      startTrip: (approval) => {
+        begin?.();
+        connect.start(approval);
+      },
+      pick: () => {
+        if (args.onPick === null) {
+          openPanel("add");
+          return;
+        }
+        // Edit bot has a row only for a bot that somebody is adding.
+        if (!hasApp(app)) begin?.();
+        args.onPick();
+      },
       rename: args.onRename,
       open: (url) => void openLink(url, "app", null),
       write,
@@ -410,13 +452,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
         setAsking(false);
         leave();
       },
-      cancelConnection: () => {
-        if (environmentId !== null)
-          change.mutate(
-            { environmentId, change: { action: "cancel" } },
-            { onError: () => toast.error(COPY.changeFailed) },
-          );
-      },
+      cancelConnection,
     });
 
   return {
@@ -430,10 +466,8 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
       leaveUnconnected();
     },
     unread: unreadOf(app, query),
-    add:
-      begin !== null && app !== null && (mayAdd || tellsWhomToAsk(app, about))
-        ? add
-        : null,
+    add: begin !== null && app !== null ? add : null,
+    canAdd: mayAdd || (app !== null && tellsWhomToAsk(app, about)),
     run,
     pending,
     busy: pending.length > 0 || change.isPending,

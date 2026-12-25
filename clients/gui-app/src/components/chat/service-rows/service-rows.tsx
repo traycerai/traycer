@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { openBotTab } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ServiceRowProps } from "./service-row-view";
 import { SlackRowInChat } from "./slack-service-row";
+import { TeamsRowInChat } from "./teams-service-row";
 
 /**
  * Where a chat service hands over its own row, by its id in the catalogue: for
@@ -15,6 +16,8 @@ export function ServiceRowFor(
   switch (catalogueId) {
     case "slack":
       return <SlackRowInChat {...row} />;
+    case "teams":
+      return <TeamsRowInChat {...row} />;
     default:
       return <ChannelsServiceRow {...row} />;
   }
