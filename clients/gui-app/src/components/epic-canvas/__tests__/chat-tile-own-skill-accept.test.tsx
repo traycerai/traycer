@@ -10,6 +10,7 @@ import {
   change,
   saidBy,
 } from "@/components/chat/segments/__tests__/skill-change-test-support";
+import { listedCloneComputer } from "@/components/epic-canvas/renderers/__tests__/listed-clone-wire-test-support";
 import {
   byAgent,
   historyVersion,
@@ -19,6 +20,7 @@ import {
   type Author,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
   cleanUpQueueEditTileTest,
@@ -34,19 +36,22 @@ import {
 import { readCall } from "./chat-tile-windowed-test-support";
 
 /** What the tile's calls to the skill store reach. */
-const store = vi.hoisted(
-  (): { shell: { readonly request: unknown } | null } => ({ shell: null }),
-);
-
-vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importActual) => ({
-  ...(await importActual<
-    typeof import("@/hooks/skill-store/use-skill-store-reads")
-  >()),
-  useSkillStoreViewer: () => ({
-    auth: { skillsRequest: store.shell?.request },
-    userId: "owner-1",
-  }),
+const store = vi.hoisted((): { shell: SkillStoreShell | null } => ({
+  shell: null,
 }));
+
+vi.mock("./chat-tile-queue-edit-captures", async (importActual) => {
+  const captures =
+    await importActual<typeof import("./chat-tile-queue-edit-captures")>();
+  return {
+    ...captures,
+    NO_CONNECTOR_ACCOUNT: {
+      ...captures.NO_CONNECTOR_ACCOUNT,
+      skillsRequest: (...call: Parameters<SkillStoreShell["request"]>) =>
+        store.shell?.request(...call),
+    },
+  };
+});
 
 vi.mock(
   "@/hooks/environment/use-environment-list-query",
@@ -75,10 +80,17 @@ beforeEach(() => {
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
   shell = new SkillStoreShell();
   store.shell = shell;
+  // A computer that serves the task, with which the person is signed in.
+  liveCloneFixture.current = {
+    hostId: CHAT_ARTIFACT.hostId,
+    ...listedCloneComputer(CHAT_ARTIFACT.hostId, "owner-1"),
+  };
 });
 
 afterEach(() => {
   cleanUpQueueEditTileTest();
+  liveCloneFixture.current?.spine.dispose();
+  liveCloneFixture.current = null;
 });
 
 const PROPOSAL = change({
@@ -289,11 +301,11 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
       expect(skillsLines()).toEqual([
         [
           "assistant:turn-message-send",
-          expect.stringMatching(/^Reword steps updated notes · /),
+          expect.stringMatching(/^Reword steps updated notes\s+· /),
         ],
         [
           "assistant:turn-later",
-          expect.stringMatching(/^Tidy folders updated notes · /),
+          expect.stringMatching(/^Tidy folders updated notes\s+· /),
         ],
       ]),
     );
