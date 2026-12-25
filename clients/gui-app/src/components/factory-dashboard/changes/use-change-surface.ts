@@ -20,6 +20,8 @@ export interface ChangeSurface {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly client: HostClient<HostRpcRegistry> | null;
+  /** Whether the dashboard is on screen; it reads nothing while it is not. */
+  readonly shown: boolean;
   /** The dashboard as saved, with what waits. */
   readonly dashboard: FactoryDashboardV2;
   readonly open: DashboardRowTab;

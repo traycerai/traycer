@@ -216,6 +216,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
     epicId,
     viewTabId: props.viewTabId,
     client: props.client,
+    shown: props.open,
     dashboard,
     open,
     selection,

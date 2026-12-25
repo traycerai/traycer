@@ -63,6 +63,7 @@ export function TaskDashboardTile(props: {
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (field.current === null) return;
+      if (closesItself(event.target, field.current)) return;
       event.preventDefault();
       event.stopPropagation();
       cancel();
@@ -102,6 +103,20 @@ export function TaskDashboardTile(props: {
       />
     </div>
   );
+}
+
+/**
+ * A field open in the dashboard, such as a tab's name or a label, closes
+ * itself on Escape, and nothing else closes with it. The form that asks for a
+ * change is closed for its own field.
+ */
+function closesItself(
+  target: EventTarget | null,
+  formField: HTMLTextAreaElement | null,
+): boolean {
+  if (target instanceof HTMLInputElement) return true;
+  const form = target instanceof Element ? target.closest("form") : null;
+  return form !== null && form !== formField?.form;
 }
 
 interface TaskDashboardDialogProps {
@@ -155,9 +170,12 @@ function DashboardVisit(props: TaskDashboardDialogProps): ReactNode {
         data-mobile-shell-touch-scope=""
         data-testid="task-dashboard-dialog"
         onEscapeKeyDown={(event) => {
-          // A field open in the dashboard closes itself first.
-          if (event.target instanceof HTMLInputElement) event.preventDefault();
-          if (selection.field.current === null) return;
+          const { current: field } = selection.field;
+          if (closesItself(event.target, field)) {
+            event.preventDefault();
+            return;
+          }
+          if (field === null) return;
           event.preventDefault();
           selection.cancel();
         }}

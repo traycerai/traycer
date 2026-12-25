@@ -231,7 +231,7 @@ function FailedActions(props: {
 /** Where the request stands, read again while the agent has it. */
 function useRequestPhase(props: RequestBarProps): RequestPhase | null {
   const { drafted, request, surface } = props;
-  const { client, epicId } = surface;
+  const { client, epicId, shown } = surface;
   const { agentId } = request;
   const sent = request.state === "sent";
   const now = useNowMs(WAITING_READ_MS, sent);
@@ -261,14 +261,14 @@ function useRequestPhase(props: RequestBarProps): RequestPhase | null {
   });
   const read = useEffectEvent(() => void refetch());
   useEffect(() => {
-    if (!sent) return;
+    if (!sent || !shown) return;
     read();
     return startVisibleInterval({
       tick: read,
       intervalMs: WAITING_READ_MS,
       fireOnShow: true,
     });
-  }, [sent, working]);
+  }, [sent, shown, working]);
   if (!own && drafted === null) return null;
   return requestPhase(request, {
     inDraft: drafted !== null,
