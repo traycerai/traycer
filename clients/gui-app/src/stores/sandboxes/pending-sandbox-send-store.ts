@@ -192,6 +192,12 @@ export interface PendingSandboxSend {
   /** The message as plain text, for the pending bubble and the fallback name. */
   readonly text: string;
   readonly settings: ChatRunSettings;
+  /**
+   * No account was chosen in the message box at Send: delivery applies the
+   * box's default-account rule once the target computer's account list arrives,
+   * and a return keeps the draft following that rule.
+   */
+  readonly accountFollowsDefault?: true;
   readonly createdAt: number;
   /**
    * The task exists: the create or wake may start. `false` from a landing

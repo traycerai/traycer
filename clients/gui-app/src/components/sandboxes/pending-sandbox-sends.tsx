@@ -229,6 +229,7 @@ import {
   type SendableContent,
 } from "@/lib/composer/message-files";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
+import { useDeferredDefaultProfileId } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
@@ -1553,6 +1554,7 @@ function PendingSendDelivery(
         }),
       requested: {
         readiness: requested.readiness,
+        profileId: requested.profileId,
         profiles: requested.profiles,
         removedProfiles: requested.removedProfiles,
       },
@@ -1565,6 +1567,7 @@ function PendingSendDelivery(
     model.model,
     refetchModel,
     runner,
+    requested.profileId,
     requested.profiles,
     requested.readiness,
     requested.removedProfiles,
@@ -1726,7 +1729,7 @@ function executePendingReadiness(input: {
   readonly supplyFiles: SupplyHeldFiles;
   readonly requested: Pick<
     PendingAgentReadiness,
-    "readiness" | "profiles" | "removedProfiles"
+    "readiness" | "profileId" | "profiles" | "removedProfiles"
   >;
   readonly model: Pick<SandboxDefaultModel, "model" | "refetch">;
 }): void {
@@ -1755,6 +1758,7 @@ function executePendingReadiness(input: {
     prepareFixFile: input.prepareFixFile,
     supplyFiles: input.supplyFiles,
     model: model.model,
+    profileId: requested.profileId,
     profiles: requested.profiles,
     removedProfiles: requested.removedProfiles,
     opencodeLine: requested.readiness.opencodeLine,
@@ -1770,6 +1774,7 @@ function preparePendingReadySend(input: {
   readonly prepareFixFile: PrepareSetupFixFile;
   readonly supplyFiles: SupplyHeldFiles;
   readonly model: string | null;
+  readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly opencodeLine: OpencodeLine | null;
@@ -1780,7 +1785,7 @@ function preparePendingReadySend(input: {
     model: input.model ?? send.settings.model,
     profileId:
       send.request.kind === "chat"
-        ? send.settings.profileId
+        ? input.profileId
         : resolveSeededProfileId(
             send.settings.profileId,
             input.profiles,
@@ -1816,6 +1821,7 @@ function preparePendingReadySend(input: {
 
 interface PendingAgentReadiness {
   readonly readiness: RequestedAgentReadiness | null;
+  readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly refetch: () => void;
@@ -1833,25 +1839,27 @@ function usePendingDeliveryReadiness(
   readonly model: SandboxDefaultModel;
   readonly environment: PendingSendFacts;
 } {
-  const client = useHostClientForHostId(stage?.createdHostId ?? null);
+  const hostId = stage?.createdHostId ?? null;
+  const client = useHostClientForHostId(hostId);
   const opencodeLine = useChatOpencodeLine();
   const active =
     stage?.phase === "handoff" &&
     send.request.kind !== "terminal" &&
     chatLineReady;
-  const requested = useRequestedAgentOnHost(
-    active ? client : null,
+  const requested = useRequestedAgentOnHost({
+    client: active ? client : null,
+    hostId,
     active,
     send,
     opencodeLine,
-  );
+  });
   const needsModel = send.settings.model.length === 0;
   const model = useSandboxDefaultModel({
     client: active && needsModel ? client : null,
-    hostId: stage?.createdHostId ?? null,
+    hostId,
     requestId: send.id,
     harnessId: send.settings.harnessId,
-    profileId: send.request.kind === "chat" ? send.settings.profileId : null,
+    profileId: send.request.kind === "chat" ? requested.profileId : null,
     automatic: false,
   });
   const environment = useMemo<PendingSendFacts>(
@@ -1881,12 +1889,14 @@ function usePendingDeliveryReadiness(
  * The agent's setup readiness on the sandbox. Requests with an inherited
  * profile also resolve it here. Requests start once the sandbox is active.
  */
-function useRequestedAgentOnHost(
-  client: HostClient<HostRpcRegistry> | null,
-  active: boolean,
-  send: PendingSandboxSend,
-  opencodeLine: OpencodeLine | null,
-): PendingAgentReadiness {
+function useRequestedAgentOnHost(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string | null;
+  readonly active: boolean;
+  readonly send: PendingSandboxSend;
+  readonly opencodeLine: OpencodeLine | null;
+}): PendingAgentReadiness {
+  const { client, hostId, active, send, opencodeLine } = input;
   const { harnessId } = send.settings;
   const activity = { enabled: active, subscribed: active };
   const harnesses = useGuiHarnessesQueryForClient(client, activity);
@@ -1896,7 +1906,7 @@ function useRequestedAgentOnHost(
   const launchReadiness = isNewChat
     ? stagedChatAgentReadiness
     : requestedAgentReadiness;
-  const readiness = active
+  const baseReadiness = active
     ? launchReadiness(
         harnessId,
         harnesses.data?.harnesses,
@@ -1904,6 +1914,20 @@ function useRequestedAgentOnHost(
         opencodeLine,
       )
     : null;
+  const defaultAccount = useDeferredDefaultProfileId({
+    active: active && isNewChat && baseReadiness?.kind === "ready",
+    hostId,
+    harnessId,
+    profileId: send.settings.profileId,
+    accountFollowsDefault: send.accountFollowsDefault === true,
+    providers: providers.data,
+    providerUpdatedAt: providers.dataUpdatedAt,
+    harnesses: harnesses.data?.harnesses,
+    catalogUpdatedAt: harnesses.dataUpdatedAt,
+  });
+  const readiness: RequestedAgentReadiness | null = defaultAccount.waiting
+    ? { kind: "waiting" }
+    : baseReadiness;
   const providerId = isNewChat ? null : guiHarnessIdToProviderId(harnessId);
   const profiles = useMemo(
     () =>
@@ -1923,7 +1947,13 @@ function useRequestedAgentOnHost(
     void refetchHarnesses();
     void refetchProviders();
   }, [refetchHarnesses, refetchProviders]);
-  return { readiness, profiles, removedProfiles, refetch };
+  return {
+    readiness,
+    profileId: defaultAccount.profileId,
+    profiles,
+    removedProfiles,
+    refetch,
+  };
 }
 
 /**

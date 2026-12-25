@@ -380,6 +380,8 @@ export interface PendingSandboxSendInput {
   readonly text: string;
   /** The person's pick, captured as it stands: never re-resolved on the sandbox. */
   readonly settings: ChatRunSettings;
+  /** As {@link PendingSandboxSend.accountFollowsDefault}. */
+  readonly accountFollowsDefault?: PendingSandboxSend["accountFollowsDefault"];
   /** Whether the task already exists (`PendingSandboxSend.epicConfirmed`). */
   readonly epicConfirmed: boolean;
   readonly now: number;
@@ -756,6 +758,9 @@ function handedSendRecord(context: HandContext): PendingSandboxSend {
     ...context.draftSource,
     text: input.text,
     settings: input.settings,
+    ...(input.accountFollowsDefault === true
+      ? { accountFollowsDefault: true as const }
+      : {}),
     createdAt: input.now,
     epicConfirmed: input.epicConfirmed,
     delivery: null,
@@ -3733,6 +3738,9 @@ async function installPhoneReturn(
         draftId,
         content: send.restoreContent ?? send.content,
         settings: send.settings,
+        ...(send.accountFollowsDefault === true
+          ? { accountFollowsDefault: true as const }
+          : {}),
         picked: current,
         destination: placementPickedSince(
           newConversationSurfaceKey(epicId),
@@ -3978,6 +3986,9 @@ function installReturnedLandingDraft(
     selection: null,
     lastTouchedAt: Date.now(),
     settings: send.settings,
+    ...(send.accountFollowsDefault === true
+      ? { accountFollowsDefault: true as const }
+      : {}),
     // The task's sandbox started empty: the message named no folder here.
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
@@ -4154,13 +4165,19 @@ function restorePendingModal(
  * where the person has not picked another in that box since the Send.
  */
 export function addMessageChoices(
-  message: Pick<PendingSandboxSend, "epicId" | "createdAt" | "settings">,
+  message: Pick<
+    PendingSandboxSend,
+    "epicId" | "createdAt" | "settings" | "accountFollowsDefault"
+  >,
   destination: ReturnedSandbox | null,
 ): void {
   const { epicId, createdAt, settings } = message;
   const modal = useNewConversationModalStore.getState();
-  if ((modal.draftPatchesByEpicId[epicId]?.settings ?? null) === null)
+  if ((modal.draftPatchesByEpicId[epicId]?.settings ?? null) === null) {
     modal.setSettings(epicId, settings);
+    if (message.accountFollowsDefault === true)
+      modal.setAccountFollowsDefault(epicId, true);
+  }
   modal.clearSelection(epicId);
   if (!placementPickedSince(newConversationSurfaceKey(epicId), createdAt))
     modal.setReturnedSandbox(epicId, destination);

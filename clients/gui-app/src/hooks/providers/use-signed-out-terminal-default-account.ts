@@ -1,11 +1,14 @@
-import { useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type {
   GuiHarnessId,
   GuiHarnessOption,
 } from "@traycer/protocol/host/index";
-import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
+import {
+  isProfileEnabled,
+  type ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   firstUsableNamedProfileId,
@@ -30,6 +33,29 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
 export const ACCOUNTS_LOADING_HINT = "Loading accounts";
+
+/**
+ * Maximum time a deferred first message waits for a computer's account list
+ * and sign-ins to settle before sending without a picked profile.
+ */
+export const DEFAULT_ACCOUNT_SETTLE_WAIT_MS = 5_000;
+
+export interface DeferredDefaultProfileInput {
+  readonly active: boolean;
+  readonly hostId: string | null;
+  readonly harnessId: GuiHarnessId;
+  readonly profileId: string | null;
+  readonly accountFollowsDefault: boolean;
+  readonly providers: ProvidersListResponse | undefined;
+  readonly providerUpdatedAt: number;
+  readonly harnesses: readonly GuiHarnessOption[] | undefined;
+  readonly catalogUpdatedAt: number;
+}
+
+export interface DeferredDefaultProfileResult {
+  readonly profileId: string | null;
+  readonly waiting: boolean;
+}
 
 function keepsExplicitLocalPin(
   provider: ProvidersListResponse["providers"][number],
@@ -276,4 +302,120 @@ function defaultAccountForComposer(input: {
     isProviderAmbientAuthenticated(provider)
     ? null
     : undefined;
+}
+
+function hasPendingRememberedProfile(
+  provider: ProvidersListResponse["providers"][number],
+  candidateId: string | null | undefined,
+): boolean {
+  if (candidateId === null || candidateId === undefined) return false;
+  return provider.profiles.some(
+    (profile) =>
+      profile.kind === "managed" &&
+      isProfileEnabled(profile) &&
+      (profile.profileId === candidateId ||
+        profile.aliases?.includes(candidateId) === true) &&
+      (profile.presence?.kind === "no-home" ||
+        !isDefinitiveProviderAuthStatus(profile.auth.status)),
+  );
+}
+
+function providerDefaultStillSettling(input: {
+  readonly provider: ProvidersListResponse["providers"][number];
+  readonly catalogSignedOut: boolean;
+  readonly local: string | null;
+  readonly explicit: string | null | undefined;
+}): boolean {
+  const { provider, catalogSignedOut, local, explicit } = input;
+  if (explicit === null && keepsExplicitLocalPin(provider)) return false;
+  if (provider.authPending) return true;
+  const signedOut =
+    isProviderAmbientSignedOut(provider) ||
+    (catalogSignedOut && provider.localSignIn?.status !== "disabled");
+  if (signedOut) return true;
+  return (
+    hasPendingRememberedProfile(provider, explicit) ||
+    (explicit !== null && hasPendingRememberedProfile(provider, local))
+  );
+}
+
+/**
+ * Applies the composer's default-account rule once a computer's account list
+ * arrives for a deferred first message that had no account chosen at Send.
+ * Waits up to {@link DEFAULT_ACCOUNT_SETTLE_WAIT_MS} while the list or its
+ * sign-ins are still arriving, then proceeds with `null`.
+ */
+export function useDeferredDefaultProfileId(
+  input: DeferredDefaultProfileInput,
+): DeferredDefaultProfileResult {
+  const {
+    active,
+    hostId,
+    harnessId,
+    profileId,
+    accountFollowsDefault,
+    providers,
+    providerUpdatedAt,
+    harnesses,
+    catalogUpdatedAt,
+  } = input;
+  const providerId = providerCliIdForHarness(harnessId);
+  const needsDefault =
+    active &&
+    hostId !== null &&
+    profileId === null &&
+    accountFollowsDefault &&
+    providerId !== null;
+  const provider =
+    needsDefault && providers !== undefined
+      ? providers.providers.find((entry) => entry.providerId === providerId)
+      : undefined;
+  const evidence: AccountCatalogEvidence = {
+    harnesses,
+    catalogUpdatedAt,
+    providerUpdatedAt,
+  };
+  const resolved = useComposerDefaultProfileId(
+    hostId,
+    harnessId,
+    { provider, evidence },
+    null,
+  );
+  const { local, explicit } = useComposerHarnessMemoryStore(
+    useShallow((state) => ({
+      local: state.resolveLastProfile(hostId, harnessId),
+      explicit: state.lastExplicitProfileByHarness[harnessId],
+    })),
+  );
+  const needsWait =
+    needsDefault &&
+    resolved === null &&
+    (providers === undefined ||
+      (provider !== undefined &&
+        providerDefaultStillSettling({
+          provider,
+          catalogSignedOut: newerCatalogReportsLocalSignOut(
+            evidence,
+            harnessId,
+          ),
+          local,
+          explicit,
+        })));
+  const activeKey = needsDefault ? `${hostId}\0${harnessId}` : null;
+  const [expiredKey, setExpiredKey] = useState<string | null>(null);
+  const waitingKey =
+    activeKey !== null && needsWait && expiredKey !== activeKey
+      ? activeKey
+      : null;
+  useEffect(() => {
+    if (waitingKey === null) return;
+    const timer = window.setTimeout(() => {
+      setExpiredKey(waitingKey);
+    }, DEFAULT_ACCOUNT_SETTLE_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [waitingKey]);
+  return {
+    profileId: needsDefault ? resolved : profileId,
+    waiting: waitingKey !== null,
+  };
 }
