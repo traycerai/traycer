@@ -79,6 +79,7 @@ function makeRig(): Rig {
     },
     route: {
       target: targetFor(freshHostId("landing-host")),
+      awaitsUpload: true,
       put,
       settleDraft: () => undefined,
     },

@@ -363,11 +363,82 @@ describe("closing a bot draft that has folders picked", () => {
   });
 });
 
+describe("who chose a bot draft's computer", () => {
+  it("lets the rule and a hold move it, and a person's pick end both", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(
+      { ...TARGET, hostChosenBy: "rule" },
+      null,
+    );
+
+    await store.setChatDraftHost(draft, "host-2", "rule");
+    await store.setChatDraftHost(draft, "host-3", "hold");
+    const held = await store.readChatDraft(USER, draft.id);
+    await store.setChatDraftHost(draft, "host-4", "rule");
+    const letGo = await store.readChatDraft(USER, draft.id);
+
+    expect(held).toMatchObject({ hostId: "host-3", hostChosenBy: "hold" });
+    expect(letGo).toMatchObject({ hostId: "host-4", hostChosenBy: "rule" });
+  });
+
+  it("never lets an automatic host replace a person's", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(
+      { ...TARGET, hostChosenBy: "rule" },
+      null,
+    );
+    await store.setChatDraftHost(draft, "host-2", "person");
+
+    await store.setChatDraftHost(draft, "host-3", "rule");
+    await store.setChatDraftHost(draft, "host-4", "hold");
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      hostChosenBy: "person",
+    });
+  });
+
+  it("never moves a draft saved by an earlier app, which has no chooser, except by a person", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    expect(draft.hostChosenBy).toBeUndefined();
+
+    await store.setChatDraftHost(draft, "host-2", "rule");
+    await store.setChatDraftHost(draft, "host-3", "hold");
+    const unmoved = await store.readChatDraft(USER, draft.id);
+    await store.setChatDraftHost(draft, "host-4", "person");
+
+    expect(unmoved).toMatchObject({ hostId: TARGET.hostId });
+    expect(unmoved?.hostChosenBy).toBeUndefined();
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-4",
+      hostChosenBy: "person",
+    });
+  });
+
+  it("holds the host it already has without dropping what was chosen on it", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(
+      { ...TARGET, hostChosenBy: "rule" },
+      null,
+    );
+    await store.setChatDraftWorkspace(draft, TARGET.hostId, PICKED);
+
+    await store.setChatDraftHost(draft, TARGET.hostId, "hold");
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: TARGET.hostId,
+      hostChosenBy: "hold",
+      workspace: PICKED,
+    });
+  });
+});
+
 describe("a bot draft's computer and settings", () => {
   it("can be picked again until its send is frozen, and not after", async () => {
     const store = await loadStore();
     const draft = await store.createChatDraft(TARGET, null);
-    await store.setChatDraftHost(draft, "host-2");
+    await store.setChatDraftHost(draft, "host-2", "person");
     await store.recordDraftPick(draft, {}, SETTINGS);
     const picked = await store.readChatDraft(USER, draft.id);
     expect(picked).toMatchObject({ hostId: "host-2", settings: SETTINGS });
@@ -376,7 +447,7 @@ describe("a bot draft's computer and settings", () => {
       submission: frozenSubmission(current),
     }));
 
-    await store.setChatDraftHost(draft, "host-3");
+    await store.setChatDraftHost(draft, "host-3", "person");
     await store.recordDraftPick(
       draft,
       {},
@@ -491,7 +562,7 @@ describe("a draft's task folders", () => {
     );
     expect(picked?.workspace).toEqual(PICKED);
 
-    await store.setChatDraftHost(draft, "host-2");
+    await store.setChatDraftHost(draft, "host-2", "person");
 
     expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
       hostId: "host-2",

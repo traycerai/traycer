@@ -9,7 +9,10 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatReadOnlyReason } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
 import { RestoredComposerContext } from "../restored-chat-composer-context";
-import { RestoredChatLiveVerdict } from "../restored-chat-composer";
+import {
+  RestoredChatLiveVerdict,
+  type RestoredChatVerdict,
+} from "../restored-chat-composer";
 import { HostedChatSurfaceContextBridge } from "@/components/epic-canvas/surface-host/hosted-chat-surface-context-bridge";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
@@ -60,6 +63,8 @@ const NODE = {
 };
 const HostChat = createContext<{
   handle: ChatSessionStoreHandle;
+  draftHostId: string | undefined;
+  droppedChatBox: RestoredChatVerdict | null;
   isCopy: boolean;
   readOnlyReason: ChatReadOnlyReason | null;
   messageInput: boolean;
@@ -192,14 +197,22 @@ function createHostedVerdictTree(isCopy: boolean) {
   return (
     handle: ChatSessionStoreHandle,
     reason: ChatReadOnlyReason | null,
+    dropped: {
+      readonly box: RestoredChatVerdict;
+      readonly draftHostId: string;
+      readonly inputClosed: boolean;
+    } | null,
   ) => (
     <SelectedRestoredChatDraftContext value={binding}>
       <HostChat
         value={{
           handle,
+          draftHostId:
+            dropped === null ? handle.servingHostId : dropped.draftHostId,
+          droppedChatBox: dropped === null ? null : dropped.box,
           isCopy,
           readOnlyReason: reason,
-          messageInput: reason === null,
+          messageInput: reason === null && dropped?.inputClosed !== true,
         }}
       >
         <StableTileSurfaceHost
@@ -271,7 +284,7 @@ it.each([
                 : TEST_HOST_ID,
           };
     try {
-      const view = render(tree(firstHandle, temporaryReason));
+      const view = render(tree(firstHandle, temporaryReason, null));
       const verdict = await screen.findByTestId("hosted-verdict");
       const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
       fireEvent.input(editor, { target: { value: "before the snapshot" } });
@@ -288,7 +301,7 @@ it.each([
         expect(confirmDraft).not.toHaveBeenCalled();
         expect(screen.getByRole("textbox")).toBe(editor);
         expect(editor.value).toBe("before the snapshot");
-        view.rerender(tree(local, null));
+        view.rerender(tree(local, null, null));
       }
       expect(confirmDraft).toHaveBeenCalledTimes(isCopy ? 0 : 1);
       expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe(
@@ -313,7 +326,7 @@ async function mountReconnectedAllowedSession(
   expect(chat.handle.store.getState().transcriptBaselineEpoch).toBeLessThan(
     chat.handle.store.getState().connectionEpoch,
   );
-  render(tree(local, null));
+  render(tree(local, null, null));
   const verdict = await screen.findByTestId("hosted-verdict");
   const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
   fireEvent.input(editor, { target: { value: "before epoch 2 verdict" } });
@@ -384,3 +397,105 @@ it("keeps a pre-snapshot temporary refusal pending during reconnect until the ne
     chat.handle.dispose();
   }
 });
+
+it.each([
+  {
+    does: "takes",
+    box: "writable",
+    draftHostId: TEST_HOST_ID,
+    confirmed: 1,
+    refused: false,
+  },
+  {
+    does: "refuses",
+    box: "refused",
+    draftHostId: TEST_HOST_ID,
+    confirmed: 0,
+    refused: true,
+  },
+  {
+    does: "does not settle",
+    box: "pending",
+    draftHostId: TEST_HOST_ID,
+    confirmed: 0,
+    refused: false,
+  },
+  {
+    does: "does not settle, for another host's chat,",
+    box: "writable",
+    draftHostId: "another-host",
+    confirmed: 0,
+    refused: false,
+  },
+] as const)(
+  "$does the draft of a chat its host dropped, on the cloud's current copy, with a box that is $box",
+  async ({ box, draftHostId, confirmed, refused }) => {
+    const chat = createLegacyChatSessionHarness(IDENTITY);
+    const copy = { ...chat.handle, servingHostId: "provisional-cloud" };
+    const tree = createHostedVerdictTree(false);
+    try {
+      render(tree(copy, null, { box, draftHostId, inputClosed: false }));
+      const verdict = await screen.findByTestId("hosted-verdict");
+      expect(confirmDraft).not.toHaveBeenCalled();
+      expect(verdict.dataset.refused).toBe("false");
+
+      act(() =>
+        emitLegacySnapshot(chat.callbacks(), IDENTITY, {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+          accessVerdict: { kind: "refused", code: "read-only-pool" },
+        }),
+      );
+
+      expect(confirmDraft).toHaveBeenCalledTimes(confirmed);
+      expect(verdict.dataset.refused).toBe(String(refused));
+    } finally {
+      chat.handle.dispose();
+    }
+  },
+);
+
+it.each([
+  { ...TEMPORARY_SNAPSHOT_ACCESS.updating, says: "updating", refused: false },
+  {
+    ...TEMPORARY_SNAPSHOT_ACCESS["access-unconfirmed"],
+    says: "task-role-unconfirmed",
+    refused: false,
+  },
+  {
+    accessVerdict: { kind: "refused", code: "agent" },
+    reason: null,
+    says: "agent",
+    refused: true,
+  },
+] as const)(
+  "never takes the draft of a dropped chat whose box is closed with $says, refused: $refused",
+  async ({ accessVerdict, reason, refused }) => {
+    const chat = createLegacyChatSessionHarness(IDENTITY);
+    const copy = { ...chat.handle, servingHostId: "provisional-cloud" };
+    const tree = createHostedVerdictTree(false);
+    try {
+      render(
+        tree(copy, reason, {
+          box: "writable",
+          draftHostId: TEST_HOST_ID,
+          inputClosed: true,
+        }),
+      );
+      const verdict = await screen.findByTestId("hosted-verdict");
+
+      act(() =>
+        emitLegacySnapshot(chat.callbacks(), IDENTITY, {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+          accessVerdict,
+        }),
+      );
+
+      expect(confirmDraft).not.toHaveBeenCalled();
+      expect(verdict.dataset.refused).toBe(String(refused));
+    } finally {
+      chat.handle.dispose();
+    }
+  },
+);
