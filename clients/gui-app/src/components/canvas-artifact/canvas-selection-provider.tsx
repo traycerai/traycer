@@ -532,10 +532,14 @@ export function CanvasSelectionProvider(
           {...owner}
           hostClient={hostClient}
           onCreated={() => undefined}
-          onClosed={() => {
-            // On a phone the box is not beside the element, so an outline
-            // left after it would mark nothing.
-            if (docked && registry.view?.commenting === true && holdsElement())
+          onClosed={(yielded) => {
+            // The outline shows what the box is about, so it goes with it. A
+            // box that yields to another pick leaves that pick its outline.
+            if (
+              !yielded &&
+              registry.view?.commenting === true &&
+              holdsElement()
+            )
               dropElement();
           }}
           onTidInserted={adoptInsertedTid}
@@ -799,7 +803,6 @@ export function CanvasSelectionProvider(
       scope,
       selectionOwner,
       commentsEnabled,
-      docked,
       epicId,
       owner,
       openComment,

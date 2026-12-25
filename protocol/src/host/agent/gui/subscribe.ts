@@ -10,6 +10,7 @@ import {
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
@@ -9069,6 +9070,15 @@ const queuedPromptWorktreeIntentFields = {
   worktreeIntent: lazySchema(() => worktreeIntentSchema.nullable().optional()),
 };
 
+/**
+ * `chat.subscribe@1.71`: the queued prompt's words were spoken on a call, so
+ * the user row its turn writes says so too. `1.70` and every older line bind a
+ * prompt item without it (`CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR`).
+ */
+const queuedPromptSpokenFields = {
+  spoken: lazySchema(() => z.literal(true).optional()),
+};
+
 // 1.41 carries the per-chat request. Earlier lines keep settings, queues,
 // fallback views and message tails exactly as their contracts defined them.
 // 1.43 adds the `slack` user payload to the live prompt item; the open queue
@@ -9078,6 +9088,7 @@ export const chatQueuedPromptItemSchema = lazySchema(() =>
     settings: chatRunSettingsSchema,
     message: userMessagePayloadSchema,
     ...queuedPromptWorktreeIntentFields,
+    ...queuedPromptSpokenFields,
   }),
 );
 const openChatQueuedPromptItemSchemaPreSlack = lazySchema(() =>
@@ -9095,11 +9106,15 @@ const openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent = lazySchema(() =>
     message: userMessagePayloadSchemaPreExternal,
   }),
 );
-export const openChatQueuedPromptItemSchema = lazySchema(() =>
+/** The open prompt item `chat.subscribe` lines through `1.70` ship: no `spoken`. */
+const openChatQueuedPromptItemSchemaPreSpoken = lazySchema(() =>
   openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent.extend({
     ...queuedPromptWorktreeIntentFields,
     message: userMessagePayloadSchema,
   }),
+);
+export const openChatQueuedPromptItemSchema = lazySchema(() =>
+  openChatQueuedPromptItemSchemaPreSpoken.extend(queuedPromptSpokenFields),
 );
 const openChatQueuedPromptItemSchemaPreExternal = lazySchema(() =>
   openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent.extend(
@@ -9142,6 +9157,18 @@ const openChatQueuedItemSchemaPreQueuedWorktreeIntent = lazySchema(() =>
     openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent,
   ]),
 );
+const openChatQueuedItemSchemaPreSpoken = lazySchema(() =>
+  z.union([
+    chatQueuedManagedCommandItemSchema,
+    chatQueuedPortForwardItemSchema,
+    chatQueuedConversationMessageItemSchema,
+    chatQueuedTaskCheckinItemSchema,
+    chatQueuedTaskOverdueItemSchema,
+    chatQueuedMemoryCurationItemSchema,
+    chatQueuedNotificationDigestItemSchema,
+    openChatQueuedPromptItemSchemaPreSpoken,
+  ]),
+);
 export const openChatQueuedItemSchema = lazySchema(() =>
   z.union([
     chatQueuedManagedCommandItemSchema,
@@ -9181,6 +9208,12 @@ const openChatQueueStateSchemaPreSlack = lazySchema(() =>
 const openChatQueueStateSchemaPreQueuedWorktreeIntent = lazySchema(() =>
   openChatQueueStateSchemaPreUltracode.extend({
     items: z.array(openChatQueuedItemSchemaPreQueuedWorktreeIntent),
+  }),
+);
+/** The open queue `chat.subscribe` lines through `1.70` ship: prompt items without `spoken`. */
+const openChatQueueStateSchemaPreSpoken = lazySchema(() =>
+  openChatQueueStateSchemaPreUltracode.extend({
+    items: z.array(openChatQueuedItemSchemaPreSpoken),
   }),
 );
 export const openChatQueueStateSchema = lazySchema(() =>
@@ -9546,7 +9579,7 @@ const openChatWindowedSnapshotSchemaPreAccessPublication = lazySchema(() =>
     chat: chatRecordSchemaLive,
     tail: openChatTranscriptWindowSchema,
     derived: chatTranscriptDerivedSchema,
-    queue: openChatQueueStateSchema,
+    queue: openChatQueueStateSchemaPreSpoken,
     managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...personWriteFieldsV152,
     ...retirementHoldFieldsV155,
@@ -9554,6 +9587,7 @@ const openChatWindowedSnapshotSchemaPreAccessPublication = lazySchema(() =>
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+    queue: openChatQueueStateSchema,
     ...deliverySenderFieldsV169,
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
@@ -9751,12 +9785,14 @@ function openCommonFrames<
     | typeof chatActionSchemaV154ToV167
     | typeof chatActionSchemaV168ToV169
     | typeof chatActionSchema,
->(action: Action) {
+  // Not a union of the two queues: that infers the frame's `queue` as `unknown`.
+  Queue extends z.ZodType,
+>(action: Action, queue: Queue) {
   return [
     ...buildChatSubscribeCommonServerFrameSchemas({
       ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
       message: openUserMessageSchema,
-      queue: openChatQueueStateSchema,
+      queue,
       event: openChatEventSchema,
       action,
     }),
@@ -9765,12 +9801,21 @@ function openCommonFrames<
 }
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV155 = openCommonFrames(
   chatActionSchemaV154ToV167,
+  openChatQueueStateSchemaPreSpoken,
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV168 = openCommonFrames(
   chatActionSchemaV168ToV169,
+  openChatQueueStateSchemaPreSpoken,
 );
-const chatSubscribeCommonServerFrameSchemasOpenHarnessV170 =
-  openCommonFrames(chatActionSchema);
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV170 = openCommonFrames(
+  chatActionSchema,
+  openChatQueueStateSchemaPreSpoken,
+);
+// 1.71: `queueChanged` carries prompt items that may say `spoken`.
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV171 = openCommonFrames(
+  chatActionSchema,
+  openChatQueueStateSchema,
+);
 const chatSubscribeRangeServerFrameSchemaOpenHarnessV143 = lazySchema(() =>
   z.object({
     kind: z.literal("range"),
@@ -9891,7 +9936,8 @@ function composeOpenChatWindowedServerFrameSchema<
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV154
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV155
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV168
-    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV170,
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV170
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
   SkeletonChunk extends
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV119
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV153,
@@ -10561,12 +10607,53 @@ const openChatSubscribeWindowedServerFrameSchemaV170 = lazySchema(() =>
   ]),
 );
 
-/** The open server frame `chat.subscribe@1.71` ships: 1.70's frames, whose tool calls carry a post, a quiet line and the message they answer, or a webhook card. */
+/** The open server frame `chat.subscribe@1.71` ships: 1.70's frames, whose queued prompts may say `spoken`. */
 const openChatSubscribeWindowedServerFrameSchemaV171 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
+        queue: openChatQueueStateSchema,
+        tail: openChatTranscriptWindowSchemaPreOutsideConversations,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...activeTurnFieldsV165,
+        ...portForwardsFieldsV166,
+        ...codexGoalFieldsV167,
+        ...deliverySenderFieldsV169,
+        ...environmentSecretsFieldsV170,
+      }),
+      turnState:
+        chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
+          activeTurnFieldsV165,
+        ),
+      range: openChatRangeResponseSchemaPreOutsideConversations,
+      runtimeEvent: openRuntimeEventSchemaPreOutsideConversations,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+      portForwardsChanged:
+        chatSubscribePortForwardsChangedServerFrameSchemaV166,
+      messageDeliveryChanged: messageDeliveryChangedServerFrameSchemaV169,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
+    waitingTriggerStatusServerFrameSchema,
+  ]),
+);
+
+/** The open server frame `chat.subscribe@1.72` ships: 1.71's frames, whose tool calls carry a post, a quiet line and the message they answer, or a webhook card. */
+const openChatSubscribeWindowedServerFrameSchemaV172 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        queue: openChatQueueStateSchema,
         tail: openChatTranscriptWindowSchema,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
@@ -10585,7 +10672,7 @@ const openChatSubscribeWindowedServerFrameSchemaV171 = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV170,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
       portForwardsChanged:
@@ -10612,7 +10699,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV170,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
       portForwardsChanged:
@@ -10926,8 +11013,24 @@ const chatSubscribeClientFrameSchemaOptionsV170 = [
   requestSecretSavedClientFrameSchema,
 ] as const;
 
+/**
+ * `1.71`: `spoken` says the message's words were said aloud on a call. A typed
+ * message leaves it out. The host stores it on the user row, whichever way the
+ * message reaches a turn, and tells the agent.
+ */
+const [sendV170, ...afterSendV170] = chatSubscribeClientFrameSchemaOptionsV170;
+const chatSubscribeClientFrameSchemaOptionsV171 = [
+  lazySchema(() =>
+    z.object({
+      ...sendV170.shape,
+      spoken: z.literal(true).optional(),
+    }),
+  ),
+  ...afterSendV170,
+] as const;
+
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV170),
+  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV171),
 );
 /** The windowed client union `chat.subscribe@1.54` through `@1.59` ship. */
 export const chatSubscribeWindowedClientFrameSchemaPreHeldRecords = lazySchema(
@@ -10961,9 +11064,16 @@ const chatSubscribeWindowedClientFrameSchemaV168 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
-export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+const chatSubscribeWindowedClientFrameSchemaV170 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV170,
+    loadRangeClientFrameSchema,
+    resnapshotClientFrameSchema,
+  ]),
+);
+export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV171,
     loadRangeClientFrameSchema,
     resnapshotClientFrameSchema,
   ]),
@@ -11470,30 +11580,50 @@ export const chatSubscribeV170 = defineStreamRpcContract({
   } as const,
   openRequestSchema: chatSubscribeV169.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV170,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV170,
 });
 
 /**
- * 1.71: conversations outside Traycer in a bot's own chat. A tool call carries
- * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
- * message it answers (`answersEvent`), which a text and a question carry too.
- * A tool call the host writes may also be the card of a webhook (`webhook`).
- * The open request and the client frames are 1.70's.
+ * 1.71: a `send` may say its words were spoken on a call (`spoken`), and a
+ * queued prompt carries the mark on the snapshot's queue and on `queueChanged`.
+ * The open request is 1.70's.
  *
- * `1.70` and every older line are sent the blocks without the three keys, and
- * no webhook card (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). What else
- * 1.71 names sits on objects those lines read while dropping the keys they do
- * not know.
+ * `1.70` and every older line send no such mark and are sent queued prompts
+ * without it (`CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR`). The stored user row has had
+ * the key since 1.43.
  */
 export const chatSubscribeV171 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: {
     major: 1,
-    minor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+    minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   } as const,
   openRequestSchema: chatSubscribeV170.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV171,
-  clientFrameSchema: chatSubscribeV170.clientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
+/**
+ * 1.72: conversations outside Traycer in a bot's own chat. A tool call carries
+ * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
+ * message it answers (`answersEvent`), which a text and a question carry too.
+ * A tool call the host writes may also be the card of a webhook (`webhook`).
+ * The open request and the client frames are 1.71's.
+ *
+ * `1.71` and every older line are sent the blocks without the three keys, and
+ * no webhook card (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). What else
+ * 1.72 names sits on objects those lines read while dropping the keys they do
+ * not know.
+ */
+export const chatSubscribeV172 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV171.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV172,
+  clientFrameSchema: chatSubscribeV171.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasLive = [

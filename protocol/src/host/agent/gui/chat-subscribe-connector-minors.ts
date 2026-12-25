@@ -62,6 +62,12 @@ export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;
 export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
 
 /**
+ * A `send` may say its words were spoken on a call (`spoken`), and a queued
+ * prompt carries the mark until its turn starts.
+ */
+export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;
+
+/**
  * Conversations outside Traycer in a bot's own chat. A message from one names
  * its place, and its thread where the service has a short name for it, says what happened there (`note`), carries what a trigger brought
  * (`event`), whether the work on it is over (`ended`) and what is known of the
@@ -80,4 +86,4 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
  * (`webhook`). The host writes it on a block of its own, so a line below is
  * sent no such block.
  */
-export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 71;
+export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 72;

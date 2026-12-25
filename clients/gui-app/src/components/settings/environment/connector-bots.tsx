@@ -66,6 +66,8 @@ export function AddToFirstBotButton(props: {
   readonly catalogueId: string | null;
   /** Whether this person may give the connector to a bot from here. */
   readonly canEdit: boolean;
+  /** While the row is being written. */
+  readonly held: boolean;
 }): ReactNode {
   const { usedBy, catalogueId } = props;
   const title = props.canEdit ? addToBotTitle(catalogueId) : null;
@@ -77,6 +79,7 @@ export function AddToFirstBotButton(props: {
       triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
       variant="default"
       size="default"
+      held={props.held}
     />
   );
 }
@@ -204,6 +207,7 @@ function BotsByTrigger(props: BotListProps): ReactNode {
               triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
               variant="outline"
               size="sm"
+              held={false}
             />
           )}
         </div>

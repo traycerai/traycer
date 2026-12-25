@@ -347,12 +347,17 @@ describe("words kept on the device and restored where they were typed", () => {
       const sessionsBefore = world.rig.transportSpy.sessions.length;
       const fatal = world.rig.workerFatals.at(-1);
       if (fatal === undefined) throw new Error("expected the window's worker");
-      act(() => fatal());
+      // The page is open to typing from here, so the wait for Retry does not
+      // count towards the time the edits may keep it closed.
+      await act(async () => {
+        fatal();
+        await Promise.resolve();
+      });
       clock += RESTORE_HOLD_MS + 1_000;
       act(() => world.retryTask());
       await world.rig.replacementPoolSeeds(sessionsBefore, line(), undefined);
-      // The replacement's placement holds a full, fresh deadline and no
-      // withdrawal is waiting to run.
+      // The replacement's placement still has all of its time and no withdrawal
+      // is waiting to run.
       await waitFor(() =>
         expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
       );

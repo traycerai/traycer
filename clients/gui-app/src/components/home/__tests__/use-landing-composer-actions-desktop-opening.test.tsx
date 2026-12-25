@@ -308,6 +308,29 @@ describe("a desktop Send opens the new task on its first message", () => {
     expect(taskCanvas()?.tiles).toEqual([]);
   });
 
+  it("says it couldn't finish when the source row is back by the time the task is created", async ({
+    signal,
+  }) => {
+    const {
+      desktop,
+      refuse: created,
+      pressed,
+    } = await sendWhileCreating(signal, { before: [], after: [] });
+    act(() => {
+      useLandingDraftStore.getState().createDraftWithId(SOURCE_DRAFT_ID, null);
+    });
+
+    await act(async () => {
+      created.resolve({ roomInfo: null });
+      await pressed.done;
+    });
+
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't finish sending this message.",
+    );
+    expect(desktop.confirmAccepted).not.toHaveBeenCalled();
+  });
+
   describe("when the host refuses the task's create", () => {
     const BESIDE: EpicCanvasTileRef = {
       type: "spec",

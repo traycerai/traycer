@@ -96,10 +96,18 @@ class FakeNode {
     whiteSpace: "pre-wrap",
     paddingLeft: "0px",
     paddingRight: "0px",
+    paddingTop: "0px",
+    paddingBottom: "0px",
     borderLeftWidth: "0px",
+    borderTopWidth: "0px",
+    borderBottomWidth: "0px",
     textAlign: "start",
     unicodeBidi: "normal",
     webkitTextSecurity: "none",
+    lineHeight: `${ROW_HEIGHT}px`,
+    letterSpacing: "normal",
+    boxSizing: "content-box",
+    height: "auto",
   };
   rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
   href = "";
@@ -319,7 +327,11 @@ class TouchGesturesVmHarness {
       isPageChanging: () => this.pageChanging,
     });
     Object.defineProperty(this.webContents, "mainFrame", {
-      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+      value: {
+        processId: 1,
+        isDestroyed: () => false,
+        framesInSubtree: [{ processId: 1, isDestroyed: () => false }],
+      },
     });
     const sink: DesktopTouchGesturesObserverSink = {
       touchGesture: (report) => {
@@ -436,6 +448,9 @@ class TouchGesturesVmHarness {
           readonly touchCount?: number;
           readonly target?: FakeNode;
           readonly path?: readonly FakeNode[];
+          readonly detail?: number;
+          readonly pointerType?: "touch" | "mouse";
+          readonly isTrusted?: boolean;
         }
       | undefined,
   ): {
@@ -449,6 +464,9 @@ class TouchGesturesVmHarness {
         readonly touchCount: number;
         readonly target: FakeNode;
         readonly path: readonly FakeNode[];
+        readonly detail: number;
+        readonly pointerType: "touch" | "mouse";
+        readonly isTrusted: boolean;
       },
     ) => {
       readonly preventDefault: () => void;
@@ -462,6 +480,10 @@ class TouchGesturesVmHarness {
         this.body,
         this.html,
       ],
+      detail: options?.detail ?? 0,
+      // A click of this page is the one a finger's tap makes.
+      pointerType: options?.pointerType ?? "touch",
+      isTrusted: options?.isTrusted ?? true,
     });
   }
 
@@ -748,16 +770,21 @@ class TouchGesturesVmHarness {
         fontSize: "16px",
         fontFamily: "sans-serif",
         paddingLeft: el.style.paddingLeft,
-        paddingTop: "0px",
+        paddingTop: el.style.paddingTop,
         paddingRight: el.style.paddingRight,
-        paddingBottom: "0px",
+        paddingBottom: el.style.paddingBottom,
         borderLeftWidth: el.style.borderLeftWidth,
-        lineHeight: "20px",
+        borderTopWidth: el.style.borderTopWidth,
+        borderBottomWidth: el.style.borderBottomWidth,
+        lineHeight: el.style.lineHeight,
         whiteSpace: el.style.whiteSpace,
         direction: el.rightToLeft ? "rtl" : "ltr",
         textAlign: el.style.textAlign,
         unicodeBidi: el.style.unicodeBidi,
         webkitTextSecurity: el.style.webkitTextSecurity,
+        letterSpacing: el.style.letterSpacing,
+        boxSizing: el.style.boxSizing,
+        height: el.style.height,
       }),
       addEventListener: (
         type: string,
@@ -889,14 +916,17 @@ class TouchGesturesVmHarness {
           readonly touchCount: number;
           readonly target: FakeNode;
           readonly path: readonly FakeNode[];
+          readonly detail: number;
+          readonly pointerType: "touch" | "mouse";
+          readonly isTrusted: boolean;
         },
       ) => {
         let prevented = false;
         const ev = {
           type: evType,
-          isTrusted: true,
-          // A click of this page is the one a finger's tap makes.
-          pointerType: "touch",
+          isTrusted: opts.isTrusted,
+          detail: opts.detail,
+          pointerType: opts.pointerType,
           stopImmediatePropagation: () => undefined,
           touches: { length: opts.touchCount },
           target: opts.target,
@@ -1215,16 +1245,17 @@ function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
   return { entry, webContents, viewport, debugSessions };
 }
 
-function dispatchTouch(
-  session: BrowserDebugSession,
-  type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+type TouchCommand = Parameters<BrowserDebugSession["touchArrived"]>[0];
+
+function touchCommand(
+  type: TouchCommand["type"],
   touchPoints: ReadonlyArray<{
     readonly id: number;
     readonly x: number;
     readonly y: number;
   }>,
-) {
-  const command: Parameters<BrowserDebugSession["touchArrived"]>[0] = {
+): TouchCommand {
+  return {
     kind: "cdpDispatchTouchEvent",
     type,
     touchPoints: [...touchPoints],
@@ -1232,7 +1263,16 @@ function dispatchTouch(
     timestamp: null,
     frameDocument: null,
   };
-  session.touchArrived(command);
+}
+
+/** One step that has its turn as soon as it arrives. */
+function dispatchTouch(
+  session: BrowserDebugSession,
+  type: TouchCommand["type"],
+  touchPoints: Parameters<typeof touchCommand>[1],
+) {
+  const command = touchCommand(type, touchPoints);
+  session.touchArrived(command, false);
   return session.dispatch(ROOT_TARGET, command);
 }
 
@@ -1353,6 +1393,624 @@ describe("DesktopTouchGestures", () => {
     release();
   });
 
+  const LINK_POINT = { id: 1, x: 40, y: 170 };
+
+  /** Sends one step the tab accepts, and returns the types the page got. */
+  function pageGets(
+    harness: TouchGesturesVmHarness,
+    type: "touchStart" | "touchMove" | "touchEnd",
+    touchPoints: Parameters<typeof touchCommand>[1],
+  ): Promise<unknown[]> {
+    return pageGetsAt(harness, type, touchPoints, null);
+  }
+
+  /** The same for a step with the finger's own time, in seconds. */
+  async function pageGetsAt(
+    harness: TouchGesturesVmHarness,
+    type: "touchStart" | "touchMove" | "touchEnd",
+    touchPoints: Parameters<typeof touchCommand>[1],
+    timestamp: number | null,
+  ): Promise<unknown[]> {
+    const before = harness.touchEventsSent().length;
+    const command = { ...touchCommand(type, touchPoints), timestamp };
+    harness.session.touchArrived(command, false);
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, command),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    return harness
+      .touchEventsSent()
+      .slice(before)
+      .map((sent) => sent.params["type"]);
+  }
+
+  it.each([
+    { target: "link", point: LINK_POINT },
+    { target: "image", point: { id: 1, x: 40, y: 250 } },
+  ])(
+    "takes a finger that moves on from the page once a $target menu is open",
+    async ({ target, point }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [point]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({ target }),
+      });
+
+      const moved = { ...point, y: point.y - 40 };
+      expect(await pageGets(harness, "touchMove", [moved])).toEqual([
+        "touchCancel",
+      ]);
+      expect(
+        await pageGets(harness, "touchMove", [{ ...moved, y: moved.y - 40 }]),
+      ).toEqual([]);
+      expect(await pageGets(harness, "touchEnd", [])).toEqual([]);
+      expect(
+        await pageGets(harness, "touchStart", [{ ...point, id: 2 }]),
+      ).toEqual(["touchStart"]);
+      release();
+    },
+  );
+
+  const WORD_POINT = { id: 1, x: 40, y: 55 };
+  const FIELD_POINT = { id: 1, x: 40, y: 115 };
+
+  /** Every report since `from`, as its menu's target, or null for no menu. */
+  function menusSince(
+    harness: TouchGesturesVmHarness,
+    from: number,
+  ): (string | null)[] {
+    return harness.gestureEvents
+      .slice(from)
+      .flatMap((event) =>
+        event.kind === "touchContextMenu" ? [event.menu?.target ?? null] : [],
+      );
+  }
+
+  it("marks on with a finger that moves before the viewer has heard of the marked text", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [WORD_POINT]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(harness.selectionEnds()).toMatchObject({
+      anchorOffset: 0,
+      focusOffset: 5,
+    });
+    const from = harness.gestureEvents.length;
+
+    // As far as the viewer can take it before it drags a handle itself.
+    expect(
+      await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 48 }]),
+    ).toEqual(["touchMove"]);
+    expect(
+      await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 80 }]),
+    ).toEqual(["touchCancel"]);
+    await vi.advanceTimersByTimeAsync(1);
+    // 40 px on from the end of "hello", 8 px a letter.
+    expect(harness.selectionEnds()).toMatchObject({
+      anchorOffset: 0,
+      focusOffset: 10,
+    });
+    expect(
+      await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 104 }]),
+    ).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.selectionEnds()).toMatchObject({
+      anchorOffset: 0,
+      focusOffset: 13,
+    });
+    expect(menusSince(harness, from)).toEqual([null]);
+
+    expect(await pageGets(harness, "touchEnd", [])).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(menusSince(harness, from)).toEqual([null, "text"]);
+    expect(harness.selectionEnds()).toMatchObject({
+      anchorOffset: 0,
+      focusOffset: 13,
+    });
+    release();
+  });
+
+  it.each([
+    { field: "without focus", focused: false, page: ["touchCancel"], end: 10 },
+    { field: "that has the focus", focused: true, page: ["touchMove"], end: 5 },
+  ])(
+    "leaves a finger held in a field $field as a phone does",
+    async ({ focused, page, end }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      if (focused) harness.activeElement = harness.input;
+      await dispatchTouch(harness.session, "touchStart", [FIELD_POINT]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(harness.input.selectionEnd).toBe(5);
+
+      expect(
+        await pageGets(harness, "touchMove", [{ ...FIELD_POINT, x: 80 }]),
+      ).toEqual(page);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.input.selectionStart).toBe(0);
+      expect(harness.input.selectionEnd).toBe(end);
+      release();
+    },
+  );
+
+  it.each([
+    { focus: "without focus", focused: false, page: ["touchCancel"], end: 10 },
+    { focus: "that has the focus", focused: true, page: ["touchMove"], end: 5 },
+  ])(
+    "leaves a finger held on a paragraph of an editor $focus as a phone does",
+    async ({ focused, page, end }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      const editor = new FakeNode();
+      editor.isContentEditable = true;
+      editor.parentElement = harness.body;
+      harness.paragraph.isContentEditable = true;
+      harness.paragraph.parentElement = editor;
+      if (focused) harness.activeElement = editor;
+      await dispatchTouch(harness.session, "touchStart", [WORD_POINT]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(harness.selectionEnds()).toMatchObject({
+        anchorOffset: 0,
+        focusOffset: 5,
+      });
+
+      expect(
+        await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 80 }]),
+      ).toEqual(page);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.selectionEnds()).toMatchObject({
+        anchorOffset: 0,
+        focusOffset: end,
+      });
+      release();
+    },
+  );
+
+  const FLICK_STEPS = [16, 32, 48];
+
+  it.each([
+    { on: "a link", point: LINK_POINT, menus: ["link", null] },
+    { on: "text", point: WORD_POINT, menus: ["text"] },
+    { on: "a field", point: FIELD_POINT, menus: ["editable"] },
+  ])(
+    "leaves the page a flick on $on that comes after its menu",
+    async ({ point, menus }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await pageGetsAt(harness, "touchStart", [point], 100);
+      const from = harness.gestureEvents.length;
+      await vi.advanceTimersByTimeAsync(501);
+
+      // Its finger rested 0.3 s; the steps come in 0.25 s late.
+      const got: unknown[] = [];
+      for (const ms of FLICK_STEPS) {
+        await vi.advanceTimersByTimeAsync(16);
+        const step = { ...point, y: point.y - ms * 2 };
+        got.push(
+          ...(await pageGetsAt(
+            harness,
+            "touchMove",
+            [step],
+            100.3 + ms / 1000,
+          )),
+        );
+      }
+      got.push(...(await pageGetsAt(harness, "touchEnd", [], 100.35)));
+      expect(got).toEqual(["touchMove", "touchMove", "touchMove", "touchEnd"]);
+      expect(menusSince(harness, from)).toEqual(menus);
+      release();
+    },
+  );
+
+  it.each([
+    { on: "a link", point: LINK_POINT, slip: 10 },
+    { on: "text", point: WORD_POINT, slip: 6 },
+  ])(
+    "leaves the page a tap on $on whose finger slipped a little, all of it late",
+    async ({ point, slip }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await pageGetsAt(harness, "touchStart", [point], 100);
+      const landed = harness.touchEventsSent().at(-1)?.params["touchPoints"];
+      await vi.advanceTimersByTimeAsync(501);
+      const slipped = { ...point, y: point.y - slip };
+      expect(await pageGetsAt(harness, "touchMove", [slipped], 100.3)).toEqual([
+        "touchMove",
+      ]);
+      // It stands where it landed: a zoomed page would scroll and tap nothing.
+      expect(harness.touchEventsSent().at(-1)?.params["touchPoints"]).toEqual(
+        landed,
+      );
+      expect(await pageGetsAt(harness, "touchEnd", [], 100.32)).toEqual([
+        "touchEnd",
+      ]);
+      expect(menusSince(harness, 0).at(-1)).toBeNull();
+      release();
+    },
+  );
+
+  it("takes a finger that rested on a link though a slip of it came late", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await pageGetsAt(harness, "touchStart", [LINK_POINT], 100);
+    await vi.advanceTimersByTimeAsync(501);
+    // On time, a finger that slips so little still gets its menu.
+    expect(
+      await pageGetsAt(
+        harness,
+        "touchMove",
+        [{ ...LINK_POINT, y: LINK_POINT.y - 10 }],
+        100.4,
+      ),
+    ).toEqual(["touchMove"]);
+    expect(
+      await pageGetsAt(
+        harness,
+        "touchMove",
+        [{ ...LINK_POINT, y: LINK_POINT.y - 30 }],
+        100.7,
+      ),
+    ).toEqual(["touchCancel"]);
+    release();
+  });
+
+  it.each([
+    { on: "a link", point: LINK_POINT, target: "link" },
+    { on: "text", point: WORD_POINT, target: "text" },
+  ])(
+    "leaves the page a tap on $on whose lift comes after its menu",
+    async ({ point, target }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await pageGetsAt(harness, "touchStart", [point], 100);
+      const from = harness.gestureEvents.length;
+      await vi.advanceTimersByTimeAsync(501);
+      expect(await pageGetsAt(harness, "touchEnd", [], 100.2)).toEqual([
+        "touchEnd",
+      ]);
+      expect(menusSince(harness, from)).toEqual([target, null]);
+      release();
+    },
+  );
+
+  it("leaves the page a finger that crept past the viewer's slop before the menu came", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [WORD_POINT]);
+    await vi.advanceTimersByTimeAsync(480);
+    await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 50 }]);
+    await vi.advanceTimersByTimeAsync(21);
+    expect(menusSince(harness, 0)).toEqual(["text"]);
+    expect(
+      await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 80 }]),
+    ).toEqual(["touchMove"]);
+    release();
+  });
+
+  it("leaves the page a finger that was already scrolling it when the menu came", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const prepared = harness.holdEvaluationAnswer("?.prepareLongPress(");
+    await dispatchTouch(harness.session, "touchStart", [WORD_POINT]);
+    await vi.advanceTimersByTimeAsync(500);
+    await prepared.reached;
+    expect(
+      await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 80 }]),
+    ).toEqual(["touchMove"]);
+    prepared.release();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(
+      await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 104 }]),
+    ).toEqual(["touchMove"]);
+    release();
+  });
+
+  it.each([
+    {
+      change: "the tab was handed back",
+      stop: async (session: BrowserDebugSession) => {
+        await session.resetTouchViewport();
+        await session.setTouchEmulation(true);
+      },
+    },
+    {
+      change: "the viewer lost its hold on the handles",
+      stop: (session: BrowserDebugSession) =>
+        session.dispatch(ROOT_TARGET, { kind: "cdpDropTouchSelectionHandle" }),
+    },
+  ])("marks no more and shows no menu once $change", async ({ stop }) => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [WORD_POINT]);
+    await vi.advanceTimersByTimeAsync(501);
+    await dispatchTouch(harness.session, "touchMove", [
+      { ...WORD_POINT, x: 80 },
+    ]);
+    await vi.advanceTimersByTimeAsync(1);
+    const marked = harness.selectionEnds();
+    const from = harness.gestureEvents.length;
+
+    await stop(harness.session);
+    await dispatchTouch(harness.session, "touchMove", [
+      { ...WORD_POINT, x: 104 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.selectionEnds()).toEqual(marked);
+    expect(menusSince(harness, from)).not.toContain("text");
+    release();
+  });
+
+  it.each([
+    {
+      after: "moves again",
+      steps: [
+        {
+          type: "touchMove" as const,
+          points: [{ id: 1, x: 40, y: 90 }],
+          expected: ["touchCancel"],
+        },
+        {
+          type: "touchMove" as const,
+          points: [{ id: 1, x: 40, y: 50 }],
+          expected: [],
+        },
+        { type: "touchEnd" as const, points: [], expected: [] },
+      ],
+    },
+    {
+      after: "lifts right away and the next finger taps",
+      steps: [
+        { type: "touchEnd" as const, points: [], expected: ["touchCancel"] },
+        {
+          type: "touchStart" as const,
+          points: [{ id: 2, x: 40, y: 170 }],
+          expected: ["touchStart"],
+        },
+        { type: "touchEnd" as const, points: [], expected: ["touchEnd"] },
+      ],
+    },
+  ])(
+    "retries taking the finger from the page after a failed cancel when it $after",
+    async ({ steps }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [LINK_POINT]);
+      await vi.advanceTimersByTimeAsync(501);
+      const send = harness.webContents.debugger.sendCommand;
+      let failCancel = true;
+      harness.webContents.debugger.sendCommand = async (
+        method,
+        params,
+        sessionId,
+      ) => {
+        if (
+          failCancel &&
+          method === "Input.dispatchTouchEvent" &&
+          params["type"] === "touchCancel"
+        ) {
+          failCancel = false;
+          throw new Error("cdp fault");
+        }
+        return send(method, params, sessionId);
+      };
+      const afterStart = harness.touchEventsSent().length;
+
+      await expect(
+        dispatchTouch(harness.session, "touchMove", [
+          { ...LINK_POINT, y: 130 },
+        ]),
+      ).resolves.toMatchObject({ ok: false });
+      expect(harness.touchEventsSent().slice(afterStart)).toEqual([]);
+
+      for (const { type, points, expected } of steps)
+        expect(await pageGets(harness, type, points)).toEqual(expected);
+      release();
+    },
+  );
+
+  it("keeps an ordinary lift as touchEnd after an earlier move failed without a menu", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [LINK_POINT]);
+    const send = harness.webContents.debugger.sendCommand;
+    let failMove = true;
+    harness.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      if (
+        failMove &&
+        method === "Input.dispatchTouchEvent" &&
+        params["type"] === "touchMove"
+      ) {
+        failMove = false;
+        throw new Error("cdp fault");
+      }
+      return send(method, params, sessionId);
+    };
+
+    await expect(
+      dispatchTouch(harness.session, "touchMove", [{ ...LINK_POINT, y: 168 }]),
+    ).resolves.toMatchObject({ ok: false });
+
+    expect(await pageGets(harness, "touchEnd", [])).toEqual(["touchEnd"]);
+    release();
+  });
+
+  it.each([
+    { marked: "nothing marked", isMarked: false, x: 200, y: 340 },
+    { marked: "a word still marked above it", isMarked: true, x: 40, y: 340 },
+    { marked: "a word still marked beside it", isMarked: true, x: 200, y: 55 },
+  ])(
+    "leaves a moving finger to the page under the menu of a long press on an empty spot, with $marked",
+    async ({ isMarked, x, y }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      harness.caretUnderPoint = null;
+      const release = await harness.ready();
+      if (isMarked) harness.setRangeSelection(0, 5);
+      const point = { id: 1, x, y };
+      await dispatchTouch(harness.session, "touchStart", [point]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({ target: "text" }),
+      });
+
+      expect(
+        await pageGets(harness, "touchMove", [{ ...point, y: y - 30 }]),
+      ).toEqual(["touchMove"]);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      cancel: "the page takes the cancel",
+      isRefusedOnce: false,
+      expected: [
+        { ok: true, page: ["touchCancel"] },
+        { ok: true, page: [] },
+        { ok: true, page: ["touchStart"] },
+      ],
+    },
+    {
+      cancel: "the page refuses the cancel once",
+      isRefusedOnce: true,
+      expected: [
+        { ok: false, page: [] },
+        { ok: true, page: ["touchCancel"] },
+        { ok: true, page: ["touchStart"] },
+      ],
+    },
+  ])(
+    "keeps a finger's late move under a link's menu from the page when the next finger has landed, and that one taps: $cancel",
+    async ({ isRefusedOnce, expected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [LINK_POINT]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({ target: "link" }),
+      });
+      const send = harness.webContents.debugger.sendCommand;
+      let failCancel = isRefusedOnce;
+      harness.webContents.debugger.sendCommand = async (
+        method,
+        params,
+        sessionId,
+      ) => {
+        if (
+          failCancel &&
+          method === "Input.dispatchTouchEvent" &&
+          params["type"] === "touchCancel"
+        ) {
+          failCancel = false;
+          throw new Error("cdp fault");
+        }
+        return send(method, params, sessionId);
+      };
+
+      // All three arrive before the page is done with the first.
+      const waiting = [
+        touchCommand("touchMove", [{ ...LINK_POINT, y: 130 }]),
+        touchCommand("touchEnd", []),
+        touchCommand("touchStart", [{ ...LINK_POINT, id: 2 }]),
+      ];
+      for (const command of waiting)
+        harness.session.touchArrived(command, false);
+      const got: unknown[] = [];
+      for (const command of waiting) {
+        const before = harness.touchEventsSent().length;
+        const { ok } = await harness.session.dispatch(ROOT_TARGET, command);
+        const sent = harness.touchEventsSent().slice(before);
+        got.push({ ok, page: sent.map(({ params }) => params["type"]) });
+      }
+      expect(got).toEqual(expected);
+      expect(await pageGets(harness, "touchEnd", [])).toEqual(["touchEnd"]);
+      release();
+    },
+  );
+
+  it.each([
+    { scale: 1, movedTo: 130 },
+    // 8 px of this page are 16 on the tile, past the slop.
+    { scale: 2, movedTo: 162 },
+  ])(
+    "goes on scrolling a finger that had moved past the slop when a link's menu came, at page scale $scale",
+    async ({ scale, movedTo }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const answer = harness.webContents.debugger.sendCommand.bind(
+        harness.webContents.debugger,
+      );
+      harness.webContents.debugger.sendCommand = async (
+        method,
+        params,
+        sessionId,
+      ) => {
+        const sent = await answer(method, params, sessionId);
+        return method === "Page.getLayoutMetrics"
+          ? {
+              cssVisualViewport: {
+                pageX: 0,
+                pageY: 0,
+                offsetX: 0,
+                offsetY: 0,
+                scale,
+                clientWidth: 390,
+                clientHeight: 844,
+              },
+              cssContentSize: { width: 390, height: 844 },
+            }
+          : sent;
+      };
+      const release = await harness.ready();
+      // The page answers the context click only after the finger has moved.
+      harness.session.setLongPressContextMenuDispatcher(() =>
+        Promise.resolve(),
+      );
+      await dispatchTouch(harness.session, "touchStart", [LINK_POINT]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchMove", [
+        { ...LINK_POINT, y: movedTo },
+      ]);
+      harness.emitGuestEvent("contextmenu", { target: harness.link });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({ target: "link" }),
+      });
+
+      expect(
+        await pageGets(harness, "touchMove", [
+          { ...LINK_POINT, y: movedTo - 40 },
+        ]),
+      ).toEqual(["touchMove"]);
+      release();
+    },
+  );
+
   it("ends a pinch joined to a long press, so that a later pan is not pulled back", async () => {
     vi.useFakeTimers();
     const harness = new TouchGesturesVmHarness();
@@ -1379,7 +2037,9 @@ describe("DesktopTouchGestures", () => {
       const expression = String(params["expression"]);
       if (expression.includes("?.pinchPolicy(")) {
         return {
-          result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+          result: {
+            value: { allowed: true, isKept: false, minScale: 1, maxScale: 5 },
+          },
         };
       }
       return expression.includes("?.settledVisualOffset()")
@@ -2761,8 +3421,38 @@ describe("DesktopTouchGestures", () => {
    */
   type Drawing = readonly (readonly (number | readonly number[] | null)[])[];
 
+  /**
+   * How far a letter's top lies below its row's, how high it is, and how far
+   * apart the rows are drawn.
+   */
+  interface LetterSize {
+    readonly below: number;
+    readonly height: number;
+    readonly pitch: number;
+  }
+
+  /** Half the spare room of a 20 px row, on a screen with 3 pixels to the px. */
+  const LETTERS_OF_A_3X_SCREEN = {
+    below: 7 / 3,
+    height: 46 / 3,
+    pitch: ROW_HEIGHT,
+  };
+
   /** Gives `box` the ranges over its value that a newer Chrome has. */
   function drawLetters(box: FakeNode, drawing: Drawing) {
+    // Lower than its row, as a font's letters are.
+    return drawLettersOfSize(box, drawing, {
+      below: 1,
+      height: 17,
+      pitch: ROW_HEIGHT,
+    });
+  }
+
+  function drawLettersOfSize(
+    box: FakeNode,
+    drawing: Drawing,
+    { below, height, pitch }: LetterSize,
+  ) {
     let drawn = drawing;
     let asked = 0;
     let open = 0;
@@ -2781,9 +3471,8 @@ describe("DesktopTouchGestures", () => {
               );
             if (!here) return [];
             const left = box.rect.left + 8 * column;
-            // Lower than its row, as a font's letters are.
-            const top = box.rect.top + ROW_HEIGHT * line + 1;
-            return [{ left, right: left + 8, top, width: 8, height: 17 }];
+            const top = box.rect.top - box.scrollTop + pitch * line + below;
+            return [{ left, right: left + 8, top, width: 8, height }];
           }),
         );
         return {
@@ -3235,7 +3924,56 @@ describe("DesktopTouchGestures", () => {
     },
   );
 
-  describe("selection handles in a text box with right-to-left text, by its letters", () => {
+  it("puts the handles of a one-line field exactly on its row on a 3x screen", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    drawTextarea(harness, { rows: ["hello"], width: 120, height: 20 });
+    harness.input.localName = "input";
+    drawLettersOfSize(harness.input, [[0, 1, 2, 3, 4]], LETTERS_OF_A_3X_SCREEN);
+
+    const release = await pressSelection(harness, [0, 5], { x: 24, y: 110 });
+
+    expect(selections(harness).at(-1)).toEqual(handles(20, 100, 60, 100));
+    release();
+  });
+
+  it("puts the handles of a one-line field on its row past a border of 1.5 px and uneven padding", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    drawTextarea(harness, { rows: ["hello"], width: 120, height: 40 });
+    const field = harness.input;
+    field.localName = "input";
+    Object.assign(field.style, {
+      borderTopWidth: "1.5px",
+      paddingTop: "3.3px",
+      paddingBottom: "9.7px",
+      lineHeight: "22.4px",
+    });
+    // Chrome tells these in whole pixels.
+    field.clientTop = 2;
+    field.clientHeight = 38;
+    // The row is in the middle of the room inside the padding, and Chrome
+    // rounds the room above its letters down to a third of a pixel.
+    const row = 1.5 + 3.3 + (40 - 1.5 - 3.3 - 9.7 - 22.4) / 2;
+    const height = 46 / 3;
+    const above = Math.floor(((22.4 - height) / 2) * 3) / 3;
+    drawLettersOfSize(field, [[0, 1, 2, 3, 4]], {
+      below: row + above,
+      height,
+      pitch: ROW_HEIGHT,
+    });
+
+    const release = await pressSelection(harness, [0, 5], { x: 24, y: 110 });
+
+    const y = expect.closeTo(100 + row, 1);
+    expect(selections(harness).at(-1)).toMatchObject({
+      start: { y },
+      end: { y },
+    });
+    release();
+  });
+
+  describe("selection handles in a text box, by its letters", () => {
     /** The harness's text box, and a point on the first unit selected. */
     function textBox(
       value: string,
@@ -3616,15 +4354,15 @@ describe("DesktopTouchGestures", () => {
       release();
     });
 
-    it("asks for no letters of left-to-right English text", async () => {
+    it("reads left-to-right English text off its letters", async () => {
       vi.useFakeTimers();
       const { harness, box, press } = textBox("alpha beta", false, [6, 10]);
       const letters = drawLetters(box, [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]);
 
       const release = await pressSelection(harness, [6, 10], press);
 
-      expect(selections(harness).at(-1)).toEqual(handles(78, 100, 110, 100));
-      expect(letters.asked()).toBe(0);
+      expect(selections(harness).at(-1)).toEqual(handles(68, 100, 100, 100));
+      expect(letters.asked()).toBeGreaterThan(0);
       release();
     });
 
@@ -3690,10 +4428,13 @@ describe("DesktopTouchGestures", () => {
 
       expect(computed).toBeDefined();
       expect(selections(harness).at(-1)?.start).toEqual(computed?.start);
-      // Each read of the start handle begins at the first unit, and the end
-      // handle's one letter is among those counted.
-      expect(letters.askedFor(0)).toBeGreaterThan(0);
-      expect(letters.asked()).toBeLessThanOrEqual(15 * letters.askedFor(0));
+      // Only a read of the start handle gets as far as the third unit, and it
+      // asks 13 times at most. A read of the end handle asks for its one letter
+      // and the first two signs.
+      expect(letters.askedFor(2)).toBeGreaterThan(0);
+      expect(letters.asked()).toBeLessThanOrEqual(
+        13 * letters.askedFor(2) + 3 * letters.askedFor(61),
+      );
       release();
     });
 
@@ -3703,11 +4444,11 @@ describe("DesktopTouchGestures", () => {
       const { harness, box, press } = textBox(value, true, [0, 62]);
       const letters = drawLetters(box, [[61, 60]]);
       const release = await pressSelection(harness, [0, 62], press);
-      const asked = { start: letters.askedFor(0), end: letters.askedFor(61) };
+      const asked = { start: letters.askedFor(2), end: letters.askedFor(61) };
 
       await readAgain(harness);
       expect(letters.askedFor(61)).toBeGreaterThan(asked.end);
-      expect(letters.askedFor(0)).toBe(asked.start);
+      expect(letters.askedFor(2)).toBe(asked.start);
 
       box.setSelectionRange(60, 62, "forward");
       await readAgain(harness);
@@ -3828,10 +4569,10 @@ describe("DesktopTouchGestures", () => {
       {
         name: "shows dots",
         change: { webkitTextSecurity: "disc" },
-        value: "abc",
-        drawing: [[0, 1, 2]],
-        usual: handles(30, 100, 54, 100),
-        changed: handles(20, 100, 44, 100),
+        value: "\u05d0\u05d1\u05d2",
+        drawing: [[2, 1, 0]],
+        usual: handles(44, 100, 20, 100),
+        changed: handles(36, 100, 28, 100),
       },
     ] as const)(
       "follows a selected box that $name, and back",
@@ -3853,6 +4594,381 @@ describe("DesktopTouchGestures", () => {
         release();
       },
     );
+
+    it.each([
+      {
+        row: "the first row",
+        value: "\u05d0\u05d1\u05d2",
+        selected: [0, 3],
+        drawing: [[2, 1, 0]],
+        expected: handles(44, 100, 20, 100),
+      },
+      {
+        row: "a later row",
+        value: "\u05d0\u05d1 \u05d2\u05d3",
+        selected: [3, 5],
+        drawing: [
+          [1, 0],
+          [4, 3],
+        ],
+        expected: handles(36, 120, 20, 120),
+      },
+    ] as const)(
+      "has them exactly on $row on a 3x screen",
+      async ({ value, selected, drawing, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, true, selected);
+        drawLettersOfSize(box, drawing, LETTERS_OF_A_3X_SCREEN);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it("puts the handles of a far row where it is drawn, above its multiple of the line height", async () => {
+      vi.useFakeTimers();
+      const value = `\u05d0${"\n".repeat(100)}\u05d0\u05d1`;
+      const { harness, box, press } = textBox(value, true, [101, 103]);
+      // Scrolled so that row 100 is the box's second.
+      box.scrollTop = 99 * ROW_HEIGHT;
+      drawLettersOfSize(box, [[0], ...Array(99).fill([]), [102, 101]], {
+        ...LETTERS_OF_A_3X_SCREEN,
+        pitch: ROW_HEIGHT - 0.004,
+      });
+
+      const release = await pressSelection(harness, [101, 103], {
+        x: press.x,
+        y: 130,
+      });
+
+      const y = expect.closeTo(119.6, 5);
+      expect(selections(harness).at(-1)).toEqual(handles(36, y, 20, y));
+      release();
+    });
+
+    it("takes the letters' own top and height where the line height is normal", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        true,
+        [0, 3],
+      );
+      box.style.lineHeight = "normal";
+      drawLettersOfSize(box, [[2, 1, 0]], {
+        below: 5 / 3,
+        height: 16,
+        pitch: ROW_HEIGHT,
+      });
+
+      const release = await pressSelection(harness, [0, 3], press);
+
+      const handle = {
+        y: expect.closeTo(100 + 5 / 3, 5),
+        height: expect.closeTo(16, 5),
+      };
+      expect(selections(harness).at(-1)).toMatchObject({
+        start: handle,
+        end: handle,
+      });
+      release();
+    });
+
+    it("puts the handles of left-to-right text at its letters, not where counting puts them", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox("hello", false, [0, 5]);
+      box.style.textAlign = "center";
+      drawLetters(box, [[null, null, null, null, null, 0, 1, 2, 3, 4]]);
+
+      const release = await pressSelection(harness, [0, 5], press);
+
+      expect(selections(harness).at(-1)).toEqual(handles(60, 100, 100, 100));
+      release();
+    });
+
+    it("puts the handles of a far left-to-right row where it is drawn", async () => {
+      vi.useFakeTimers();
+      const value = `a${"\n".repeat(100)}ab`;
+      const { harness, box, press } = textBox(value, false, [101, 103]);
+      // Scrolled so that row 100 is the box's second.
+      box.scrollTop = 99 * ROW_HEIGHT;
+      drawLettersOfSize(box, [[0], ...Array(99).fill([]), [101, 102]], {
+        ...LETTERS_OF_A_3X_SCREEN,
+        pitch: ROW_HEIGHT - 0.004,
+      });
+
+      const release = await pressSelection(harness, [101, 103], {
+        x: press.x,
+        y: 130,
+      });
+
+      const y = expect.closeTo(119.6, 5);
+      expect(selections(harness).at(-1)).toEqual(handles(20, y, 36, y));
+      release();
+    });
+
+    it.each([
+      {
+        name: "a space past the last letter",
+        value: "ab\ncd",
+        selected: [0, 3],
+        drawing: [
+          [0, 1],
+          [3, 4],
+        ],
+        style: {},
+        expected: handles(20, 100, 44, 100),
+      },
+      {
+        name: "a space and its letter spacing past the last letter",
+        value: "ab\ncd",
+        selected: [0, 3],
+        drawing: [
+          [0, 1],
+          [3, 4],
+        ],
+        style: { letterSpacing: "3px" },
+        expected: handles(20, 100, 47, 100),
+      },
+      {
+        name: "no further than the box's edge",
+        value: "ab\ncd",
+        selected: [0, 3],
+        // The last letter ends 2 px short of the edge.
+        drawing: [
+          [...Array<null>(23).fill(null), 0, 1],
+          [3, 4],
+        ],
+        style: {},
+        expected: handles(204, 100, 222, 100),
+      },
+      {
+        name: "a space past where an empty row begins",
+        value: "ab\n\ncd",
+        selected: [0, 4],
+        drawing: [[0, 1], [], [4, 5]],
+        style: {},
+        expected: handles(20, 100, 38, 120),
+      },
+      {
+        name: "no space for the start handle",
+        value: "ab\ncd",
+        selected: [2, 5],
+        drawing: [
+          [0, 1],
+          [3, 4],
+        ],
+        style: {},
+        expected: handles(36, 100, 36, 120),
+      },
+      {
+        name: "no space in a box with right-to-left letters",
+        value: "\u05d0\u05d1\n\u05d2\u05d3",
+        selected: [0, 3],
+        drawing: [
+          [1, 0],
+          [4, 3],
+        ],
+        style: {},
+        expected: handles(36, 100, 20, 100),
+      },
+    ] as const)(
+      "ends a selected line break with $name",
+      async ({ value, selected, drawing, style, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, false, selected);
+        Object.assign(box.style, style);
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    /** A field 23.5 px high, which `offsetHeight` rounds to 24, drawn `by` times as large. */
+    function unevenField(
+      sizing: { readonly boxSizing: string; readonly height: string },
+      by: number,
+    ) {
+      const page = textBox("abc", false, [0, 3]);
+      page.box.localName = "input";
+      Object.assign(page.box.style, sizing, {
+        borderTopWidth: "1px",
+        paddingTop: "2px",
+        paddingBottom: "2px",
+        borderBottomWidth: "1px",
+        lineHeight: "16px",
+      });
+      page.box.rect = { ...page.box.rect, height: 23.5 * by };
+      page.box.offsetHeight = 24;
+      return page;
+    }
+
+    it.each([
+      { boxSizing: "border-box", height: "23.5px", by: 1 },
+      { boxSizing: "content-box", height: "17.5px", by: 1 },
+      { boxSizing: "border-box", height: "23.5px", by: 1.2 },
+      { boxSizing: "content-box", height: "17.5px", by: 1.2 },
+    ])(
+      "gives the handles of a $boxSizing field of 23.5 px, drawn $by times as large, their exact top and height",
+      async ({ boxSizing, height, by }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = unevenField({ boxSizing, height }, by);
+        drawLettersOfSize(box, [[0, 1, 2]], {
+          below: 4.75 * by,
+          height: 14 * by,
+          pitch: ROW_HEIGHT,
+        });
+
+        const release = await pressSelection(harness, [0, 3], press);
+
+        const handle = {
+          y: expect.closeTo(100 + 3.75 * by, 5),
+          height: expect.closeTo(16 * by, 5),
+        };
+        expect(selections(harness).at(-1)).toMatchObject({
+          start: handle,
+          end: handle,
+        });
+        release();
+      },
+    );
+
+    it("gives the counted handles of a field of 23.5 px their exact height", async () => {
+      vi.useFakeTimers();
+      const { harness, press } = unevenField(
+        { boxSizing: "border-box", height: "23.5px" },
+        1,
+      );
+
+      const release = await pressSelection(harness, [0, 3], press);
+
+      const handle = { height: expect.closeTo(16, 5) };
+      expect(selections(harness).at(-1)).toMatchObject({
+        start: handle,
+        end: handle,
+      });
+      release();
+    });
+
+    it.each([
+      {
+        name: "holds a selected space that ends past the right edge at that edge",
+        value: "ab cd",
+        rightToLeft: false,
+        selected: [0, 3],
+        style: {},
+        // The space ends 13 px past the edge.
+        inner: { clientLeft: 2, clientWidth: 193 },
+        drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
+        expected: handles(204, 100, 215, 100),
+      },
+      {
+        name: "holds a selected space that ends past the left edge of a right-to-left box",
+        value: "\u05d0\u05d1 \u05d2\u05d3",
+        rightToLeft: true,
+        selected: [0, 3],
+        style: {},
+        inner: { clientLeft: 13, clientWidth: 200 },
+        drawing: [[2, 1, 0]],
+        expected: handles(44, 100, 33, 100),
+      },
+      {
+        name: "leaves a selected space past the edge of a box that doesn't wrap",
+        value: "ab cd",
+        rightToLeft: false,
+        selected: [0, 3],
+        style: { whiteSpace: "pre" },
+        inner: { clientLeft: 2, clientWidth: 193 },
+        drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
+        expected: handles(204, 100, 228, 100),
+      },
+      {
+        name: "leaves a letter that isn't a space past the edge",
+        value: "abc",
+        rightToLeft: false,
+        selected: [0, 3],
+        style: {},
+        inner: { clientLeft: 2, clientWidth: 193 },
+        drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
+        expected: handles(204, 100, 228, 100),
+      },
+      {
+        name: "doesn't pull a selected break back to the edge from a line that ends past it",
+        value: "ab\ncd",
+        rightToLeft: false,
+        selected: [0, 3],
+        style: { whiteSpace: "pre" },
+        inner: { clientLeft: 2, clientWidth: 200 },
+        drawing: [
+          [...Array<null>(25).fill(null), 0, 1],
+          [3, 4],
+        ],
+        expected: handles(220, 100, 236, 100),
+      },
+    ] as const)(
+      "$name",
+      async ({
+        value,
+        rightToLeft,
+        selected,
+        style,
+        inner,
+        drawing,
+        expected,
+      }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, rightToLeft, selected);
+        Object.assign(box.style, style);
+        Object.assign(box, inner);
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it("measures the place of a one-line field past borders of 1.5 px exactly", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox("abc", false, [0, 3]);
+      box.localName = "input";
+      Object.assign(box.style, {
+        borderTopWidth: "1.5px",
+        borderBottomWidth: "1.5px",
+        borderLeftWidth: "1.5px",
+        paddingTop: "3.3px",
+        paddingBottom: "9.7px",
+        lineHeight: "16px",
+        boxSizing: "border-box",
+        height: "40.5px",
+      });
+      box.rect = { ...box.rect, height: 40.5 };
+      // What Chrome rounds to whole pixels.
+      Object.assign(box, {
+        offsetHeight: 41,
+        clientTop: 2,
+        clientLeft: 2,
+        clientHeight: 38,
+      });
+
+      const release = await pressSelection(harness, [0, 3], press);
+
+      // The row is in the middle of the room inside borders and padding.
+      const handle = {
+        y: expect.closeTo(100 + 1.5 + 3.3 + (40.5 - 3 - 13 - 16) / 2, 5),
+        height: expect.closeTo(16, 5),
+      };
+      expect(selections(harness).at(-1)).toMatchObject({
+        start: { x: expect.closeTo(29.5, 5), ...handle },
+        end: { x: expect.closeTo(53.5, 5), ...handle },
+      });
+      release();
+    });
 
     it("keeps the computed handles when the browser's ranges throw", async () => {
       vi.useFakeTimers();
@@ -3920,4 +5036,587 @@ describe("DesktopTouchGestures", () => {
       release();
     },
   );
+
+  describe("a touch double tap's menu", () => {
+    it("reports one editable menu and a selection, and both again after Clear selection", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      harness.input.focus();
+      const target = harness.input;
+      const tap = async () => {
+        await dispatchTouch(harness.session, "touchStart", [
+          { id: 1, x: 84, y: 115 },
+        ]);
+        await dispatchTouch(harness.session, "touchEnd", []);
+      };
+      const doubleTap = async () => {
+        await tap();
+        harness.emitGuestEvent("mousedown", { target, detail: 1 });
+        harness.input.setSelectionRange(6, 6, "forward");
+        harness.emitGuestEvent("selectionchange", undefined);
+        harness.emitGuestEvent("click", { target, detail: 1 });
+        await tap();
+        harness.emitGuestEvent("mousedown", { target, detail: 2 });
+        harness.input.setSelectionRange(6, 10, "forward");
+        harness.emitGuestEvent("selectionchange", undefined);
+        harness.emitGuestEvent("contextmenu", { target });
+        harness.emitGuestEvent("click", { target, detail: 2 });
+        // Past the menu's own timer, and a selection report held for a frame.
+        await vi.advanceTimersByTimeAsync(100);
+      };
+      const open = expect.objectContaining({ target: "editable" });
+      const selected = {
+        kind: "touchSelection",
+        selection: expect.objectContaining({ editable: true }),
+      };
+
+      await doubleTap();
+      expect(menuReports(harness)).toEqual([open]);
+      expect(harness.gestureEvents).toContainEqual(selected);
+
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "clearSelection",
+        text: null,
+      });
+      const afterClear = harness.gestureEvents.length;
+      await doubleTap();
+
+      expect(menuReports(harness)).toEqual([open, open]);
+      expect(harness.gestureEvents.slice(afterClear)).toContainEqual(selected);
+      release();
+    });
+
+    it.each([
+      "a single tap",
+      "a mouse's double click",
+      "an untrusted click",
+      "a cancelled click",
+      "a cancelled second mousedown",
+      "a cancelled contextmenu after the lift",
+      "a selection the double tap didn't change",
+      "no selection at all",
+      "a new touch right after the click",
+    ] as const)("reports no menu for %s", async (scenario) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      harness.input.focus();
+      if (scenario === "a selection the double tap didn't change") {
+        harness.input.setSelectionRange(6, 10, "forward");
+      }
+      const target = harness.input;
+      const pointerType =
+        scenario === "a mouse's double click" ? "mouse" : "touch";
+      const tap = async () => {
+        await dispatchTouch(harness.session, "touchStart", [
+          { id: 1, x: 84, y: 115 },
+        ]);
+        await dispatchTouch(harness.session, "touchEnd", []);
+      };
+
+      await tap();
+      if (scenario !== "a single tap") {
+        harness.emitGuestEvent("mousedown", { target, detail: 1 });
+        if (scenario !== "a selection the double tap didn't change") {
+          harness.input.setSelectionRange(6, 6, "forward");
+          harness.emitGuestEvent("selectionchange", undefined);
+        }
+        harness.emitGuestEvent("click", { target, detail: 1, pointerType });
+        await tap();
+      }
+      const detail = scenario === "a single tap" ? 1 : 2;
+      const press = harness.emitGuestEvent("mousedown", { target, detail });
+      if (scenario === "a cancelled second mousedown") press.preventDefault();
+      if (
+        scenario !== "a selection the double tap didn't change" &&
+        scenario !== "no selection at all"
+      ) {
+        harness.input.setSelectionRange(6, 10, "forward");
+        harness.emitGuestEvent("selectionchange", undefined);
+      }
+      const menu = harness.emitGuestEvent("contextmenu", { target });
+      if (scenario === "a cancelled contextmenu after the lift") {
+        menu.preventDefault();
+      }
+      const click = harness.emitGuestEvent("click", {
+        target,
+        detail,
+        pointerType,
+        isTrusted: scenario !== "an untrusted click",
+      });
+      if (scenario === "a cancelled click") click.preventDefault();
+      if (scenario === "a new touch right after the click") {
+        await dispatchTouch(harness.session, "touchStart", [
+          { id: 1, x: 84, y: 115 },
+        ]);
+      }
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(menuReports(harness)).toEqual([]);
+      release();
+    });
+  });
+});
+
+describe("two fingers from a host that sends both in one step", () => {
+  function dispatchTouch(
+    session: BrowserDebugSession,
+    type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+    touchPoints: ReadonlyArray<{
+      readonly id: number;
+      readonly x: number;
+      readonly y: number;
+    }>,
+    timestamp: number | null,
+    sendsFingerPairs: boolean,
+  ) {
+    const command: Parameters<BrowserDebugSession["touchArrived"]>[0] = {
+      kind: "cdpDispatchTouchEvent",
+      type,
+      touchPoints: [...touchPoints],
+      modifiers: null,
+      timestamp,
+      frameDocument: null,
+    };
+    session.touchArrived(command, sendsFingerPairs);
+    return session.dispatch(ROOT_TARGET, command);
+  }
+
+  async function landPair(
+    session: BrowserDebugSession,
+    sendsFingerPairs: boolean,
+    secondAt: number,
+  ): Promise<void> {
+    await dispatchTouch(
+      session,
+      "touchStart",
+      [{ id: 1, x: 100, y: 400 }],
+      secondAt - 0.03125,
+      sendsFingerPairs,
+    );
+    await dispatchTouch(
+      session,
+      "touchStart",
+      [
+        { id: 1, x: 100, y: 400 },
+        { id: 2, x: 180, y: 400 },
+      ],
+      secondAt,
+      sendsFingerPairs,
+    );
+  }
+
+  function touchMoveCommands(
+    harness: TouchGesturesVmHarness,
+  ): ReadonlyArray<Record<string, unknown>> {
+    return harness
+      .touchEventsSent()
+      .filter((cmd) => cmd.params["type"] === "touchMove")
+      .map((cmd) => cmd.params);
+  }
+
+  it("splits a 60 px paired two-finger step into three even parts and timestamps ending at the step's own", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, true, 1);
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 136, y: 352 },
+          { id: 2, x: 216, y: 352 },
+        ],
+        1.09375,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    // x is held to 18 px, then comes back bit by bit: the way leans only a little.
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 384 },
+          { id: 1, x: 180, y: 384 },
+        ],
+        timestamp: 1.03125,
+      },
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 368 },
+          { id: 1, x: 180, y: 368 },
+        ],
+        timestamp: 1.0625,
+      },
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 114, y: 352 },
+          { id: 1, x: 194, y: 352 },
+        ],
+        timestamp: 1.09375,
+      },
+    ]);
+    release();
+  });
+
+  it("sends one command for the same 60 px step from an older host", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, false, 1);
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 136, y: 352 },
+          { id: 2, x: 216, y: 352 },
+        ],
+        1.09375,
+        false,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 136, y: 352 },
+          { id: 1, x: 216, y: 352 },
+        ],
+        timestamp: 1.09375,
+      },
+    ]);
+    release();
+  });
+
+  it.each([
+    { atLanding: true, later: false, moves: 3 },
+    { atLanding: false, later: true, moves: 1 },
+  ])(
+    "takes $atLanding from the landing itself when a later touch says $later while the landing waits for the page",
+    async ({ atLanding, later, moves }) => {
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      const move: Parameters<BrowserDebugSession["touchArrived"]>[0] = {
+        kind: "cdpDispatchTouchEvent",
+        type: "touchMove",
+        touchPoints: [
+          { id: 1, x: 100, y: 340 },
+          { id: 2, x: 180, y: 340 },
+        ],
+        modifiers: null,
+        timestamp: 1.09375,
+        frameDocument: null,
+      };
+
+      const first = { id: 1, x: 100, y: 400 };
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [first],
+        0.96875,
+        atLanding,
+      );
+      const landed = dispatchTouch(
+        harness.session,
+        "touchStart",
+        [first, { id: 2, x: 180, y: 400 }],
+        1,
+        atLanding,
+      );
+      harness.session.touchArrived(move, later);
+      await landed;
+      harness.webContents.debugger.commands.length = 0;
+      await harness.session.dispatch(ROOT_TARGET, move);
+
+      expect(touchMoveCommands(harness)).toHaveLength(moves);
+      release();
+    },
+  );
+
+  it.each([
+    { atLanding: false, atMove: true, firstMoves: 1, nextMoves: 3 },
+    { atLanding: true, atMove: false, firstMoves: 3, nextMoves: 1 },
+  ])(
+    "keeps $atLanding from the landing when the answer flips to $atMove before the move, and takes $atMove on the next gesture",
+    async ({ atLanding, atMove, firstMoves, nextMoves }) => {
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+
+      await landPair(harness.session, atLanding, 1);
+      harness.webContents.debugger.commands.length = 0;
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 340 },
+          { id: 2, x: 180, y: 340 },
+        ],
+        1.09375,
+        atMove,
+      );
+      const duringGesture = touchMoveCommands(harness).length;
+      await dispatchTouch(harness.session, "touchEnd", [], 1.125, atMove);
+
+      await landPair(harness.session, atMove, 2);
+      harness.webContents.debugger.commands.length = 0;
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 340 },
+          { id: 2, x: 180, y: 340 },
+        ],
+        2.09375,
+        atMove,
+      );
+      const onNextGesture = touchMoveCommands(harness).length;
+
+      expect([duringGesture, onNextGesture]).toEqual([firstMoves, nextMoves]);
+      release();
+    },
+  );
+
+  it("starts the next step's parts from the places and time before a step whose command Chromium refused", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, true, 1);
+
+    let failSecondPart = true;
+    harness.webContents.debugger.onSendCommand = (command) => {
+      if (
+        !failSecondPart ||
+        command.method !== "Input.dispatchTouchEvent" ||
+        command.params["type"] !== "touchMove"
+      ) {
+        return;
+      }
+      const points = command.params["touchPoints"];
+      const first = Array.isArray(points) ? points[0] : undefined;
+      if (isRecord(first) && first["y"] === 360) {
+        failSecondPart = false;
+        throw new Error("Invalid parameters");
+      }
+    };
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 340 },
+          { id: 2, x: 180, y: 340 },
+        ],
+        1.09375,
+        true,
+      ),
+    ).resolves.toMatchObject({ kind: "cdpDispatchTouchEvent", ok: false });
+
+    harness.webContents.debugger.onSendCommand = null;
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 328 },
+          { id: 2, x: 180, y: 328 },
+        ],
+        1.1875,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 376 },
+          { id: 1, x: 180, y: 376 },
+        ],
+        timestamp: 1.0625,
+      },
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 352 },
+          { id: 1, x: 180, y: 352 },
+        ],
+        timestamp: 1.125,
+      },
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 328 },
+          { id: 1, x: 180, y: 328 },
+        ],
+        timestamp: 1.1875,
+      },
+    ]);
+    release();
+  });
+
+  it.each([
+    {
+      interruption: "a touchCancel",
+      interrupt: async (harness: TouchGesturesVmHarness) => {
+        await dispatchTouch(
+          harness.session,
+          "touchMove",
+          [
+            { id: 1, x: 100, y: 340 },
+            { id: 2, x: 180, y: 340 },
+          ],
+          1.09375,
+          true,
+        );
+        expect(touchMoveCommands(harness)).toHaveLength(3);
+        await dispatchTouch(harness.session, "touchCancel", [], 1.125, true);
+      },
+    },
+    {
+      interruption: "a page load in the middle of the gesture",
+      interrupt: async (harness: TouchGesturesVmHarness) => {
+        const held = harness.holdAnswer(
+          ({ method, params }) =>
+            method === "Input.dispatchTouchEvent" &&
+            params["type"] === "touchMove",
+        );
+        const moving = dispatchTouch(
+          harness.session,
+          "touchMove",
+          [
+            { id: 1, x: 100, y: 340 },
+            { id: 2, x: 180, y: 340 },
+          ],
+          1.09375,
+          true,
+        );
+        await held.reached;
+        commitNavigation(harness);
+        await expect(moving).resolves.toMatchObject({ ok: false });
+        held.release();
+      },
+    },
+    {
+      interruption: "the phone giving the tab back in the middle of it",
+      interrupt: async (harness: TouchGesturesVmHarness) => {
+        await dispatchTouch(
+          harness.session,
+          "touchMove",
+          [
+            { id: 1, x: 100, y: 340 },
+            { id: 2, x: 180, y: 340 },
+          ],
+          1.09375,
+          true,
+        );
+        expect(touchMoveCommands(harness)).toHaveLength(3);
+        await harness.session.resetTouchViewport();
+        await harness.session.setTouchEmulation(true);
+      },
+    },
+  ])(
+    "sends one command per step on the next gesture from an older host after $interruption",
+    async ({ interrupt }) => {
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await landPair(harness.session, true, 1);
+      harness.webContents.debugger.commands.length = 0;
+
+      await interrupt(harness);
+
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [
+          { id: 3, x: 100, y: 400 },
+          { id: 4, x: 180, y: 400 },
+        ],
+        2,
+        false,
+      );
+      harness.webContents.debugger.commands.length = 0;
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 3, x: 100, y: 340 },
+          { id: 4, x: 180, y: 340 },
+        ],
+        2.09375,
+        false,
+      );
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 3, x: 100, y: 280 },
+          { id: 4, x: 180, y: 280 },
+        ],
+        2.1875,
+        false,
+      );
+
+      expect(touchMoveCommands(harness)).toHaveLength(2);
+      release();
+    },
+  );
+
+  it("sends one command when one of the two fingers lifts and the other goes on 60 px in one step", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, true, 1);
+    harness.webContents.debugger.commands.length = 0;
+    await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 1, x: 100, y: 340 },
+        { id: 2, x: 180, y: 340 },
+      ],
+      1.09375,
+      true,
+    );
+    expect(touchMoveCommands(harness)).toHaveLength(3);
+
+    await dispatchTouch(
+      harness.session,
+      "touchEnd",
+      [{ id: 2, x: 180, y: 340 }],
+      1.125,
+      true,
+    );
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [{ id: 1, x: 100, y: 280 }],
+        1.21875,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
+      {
+        type: "touchMove",
+        touchPoints: [{ id: 0, x: 100, y: 280 }],
+        timestamp: 1.21875,
+      },
+    ]);
+    release();
+  });
 });

@@ -4,7 +4,11 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { useChatSandboxStart } from "@/hooks/sandboxes/use-chat-sandbox-start";
+import {
+  useChatSandboxStart,
+  type ChatSandboxStart,
+} from "@/hooks/sandboxes/use-chat-sandbox-start";
+import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
@@ -89,6 +93,50 @@ function failStart(box: {
 }): void {
   box.show({ ...SLEEPING, state: "resuming", lastTransitionAt: 2_000 });
   box.show({ ...SLEEPING, lastTransitionAt: 3_000 });
+}
+
+/** A Resume pressed and left unanswered; the returned call refuses it. */
+async function pressResume(): Promise<() => Promise<void>> {
+  let fail: () => void = () => {
+    throw new Error("the resume never started");
+  };
+  const resume = queryClient.getMutationCache().build(queryClient, {
+    mutationKey: sandboxMutationKeys.verb(SLEEPING.id),
+    mutationFn: () =>
+      new Promise<void>((_resolve, reject) => {
+        fail = () => reject(new Error("provider_unavailable"));
+      }),
+    // Signed out, as the hook under test reads the account.
+    onMutate: () => ({ userId: null }),
+    retry: false,
+  });
+  let settled: Promise<void> = Promise.resolve();
+  await act(async () => {
+    settled = resume.execute("resume").catch(() => undefined);
+    await Promise.resolve();
+  });
+  return () =>
+    act(async () => {
+      fail();
+      await settled;
+    });
+}
+
+/** Holds the next wake open; the returned call answers it. */
+function holdNextWake(): () => Promise<void> {
+  const wake = Promise.withResolvers<SandboxWakeOutcome | null>();
+  vi.mocked(startSandboxWake).mockImplementationOnce(() => wake.promise);
+  return () =>
+    act(async () => {
+      wake.resolve(null);
+      await wake.promise;
+    });
+}
+
+function pass(milliseconds: number): Promise<void> {
+  return act(async () => {
+    await vi.advanceTimersByTimeAsync(milliseconds);
+  });
 }
 
 beforeEach(() => {
@@ -192,32 +240,98 @@ describe("a chat's box starts its sandbox once in a sleep", () => {
 
   it("asks nothing after a Resume that failed", async () => {
     const box = mountBox(CHAT, SLEEPING);
-    let fail: () => void = () => {
-      throw new Error("the resume never started");
-    };
-    const resume = queryClient.getMutationCache().build(queryClient, {
-      mutationKey: sandboxMutationKeys.verb(SLEEPING.id),
-      mutationFn: () =>
-        new Promise<void>((_resolve, reject) => {
-          fail = () => reject(new Error("provider_unavailable"));
-        }),
-      // Signed out, as the hook under test reads the account.
-      onMutate: () => ({ userId: null }),
-      retry: false,
-    });
-    let settled: Promise<void> = Promise.resolve();
-    await act(async () => {
-      settled = resume.execute("resume").catch(() => undefined);
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => expect(box.result.current.asked).toBe(true));
-    await act(async () => {
-      fail();
-      await settled;
-    });
+    const fail = await pressResume();
+    await vi.waitFor(() => expect(box.result.current.asked).toBe("recent"));
+    await fail();
 
     await box.edit();
 
     expect(wakes()).toBe(0);
+  });
+});
+
+describe("how long an asked start reads as recent", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function expectsOverdueFrom15Seconds(box: {
+    readonly result: { readonly current: ChatSandboxStart };
+  }): Promise<void> {
+    expect(box.result.current.asked).toBe("recent");
+    await pass(14_900);
+    expect(box.result.current.asked).toBe("recent");
+    await pass(100);
+    expect(box.result.current.asked).toBe("overdue");
+  }
+
+  it("calls an unanswered edit's start overdue after 15 s, until the wake settles", async () => {
+    const settle = holdNextWake();
+    const box = mountBox(CHAT, SLEEPING);
+    await box.edit();
+
+    await expectsOverdueFrom15Seconds(box);
+    await pass(39 * 60_000);
+    expect(box.result.current.asked).toBe("overdue");
+    await settle();
+
+    expect(box.result.current.asked).toBe(false);
+  });
+
+  it("calls a held message's start overdue after 15 s, until it stops starting", async () => {
+    const box = mountBox(CHAT, SLEEPING);
+    box.hold("starting");
+
+    await expectsOverdueFrom15Seconds(box);
+    await pass(39 * 60_000);
+    expect(box.result.current.asked).toBe("overdue");
+    box.hold("waiting");
+
+    expect(box.result.current.asked).toBe(false);
+  });
+
+  it("gives a held message that failed and is tried again its own 15 s", async () => {
+    const box = mountBox(CHAT, SLEEPING);
+    box.hold("starting");
+    await pass(15_000);
+    expect(box.result.current.asked).toBe("overdue");
+    box.hold("waiting");
+
+    box.hold("starting");
+
+    await expectsOverdueFrom15Seconds(box);
+  });
+
+  it("is recent again for a Resume over an overdue start, and overdue as soon as it is refused", async () => {
+    holdNextWake();
+    const box = mountBox(CHAT, SLEEPING);
+    await box.edit();
+    await pass(15_000);
+    expect(box.result.current.asked).toBe("overdue");
+
+    const fail = await pressResume();
+    await pass(0);
+    expect(box.result.current.asked).toBe("recent");
+    await fail();
+    await pass(0);
+
+    expect(box.result.current.asked).toBe("overdue");
+  });
+
+  it("gives a second start its own 15 s", async () => {
+    const settle = holdNextWake();
+    const box = mountBox(CHAT, SLEEPING);
+    await box.edit();
+    await pass(15_000);
+    await settle();
+    expect(box.result.current.asked).toBe(false);
+
+    holdNextWake();
+    await box.send();
+
+    await expectsOverdueFrom15Seconds(box);
   });
 });

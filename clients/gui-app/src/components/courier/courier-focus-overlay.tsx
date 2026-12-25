@@ -85,6 +85,9 @@ export function CourierFocusOverlay(props: {
   const rootRef = useRef<HTMLDivElement>(null);
   const dimRef = useRef<SVGSVGElement>(null);
   const pathRef = useRef<SVGPathElement>(null);
+  // Whether the dim was there when the press began: the second half of a
+  // double tap can end on a dim that has only just opened.
+  const dimPressed = useRef(false);
   const pillRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dismissRef = useRef(props.onDismiss);
@@ -395,8 +398,11 @@ export function CourierFocusOverlay(props: {
         <path
           ref={pathRef}
           fillRule="evenodd"
+          onPointerDown={() => {
+            dimPressed.current = true;
+          }}
           onClick={() => {
-            if (!closing) props.onDismiss("outside");
+            if (!closing && dimPressed.current) props.onDismiss("outside");
           }}
           className="pointer-events-auto fill-black/28 dark:fill-black/55"
         />

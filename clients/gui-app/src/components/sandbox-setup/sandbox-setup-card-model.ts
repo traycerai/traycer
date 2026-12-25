@@ -454,6 +454,12 @@ export function setupFixPrompt(failing: readonly SandboxSetupCheck[]): string {
     : `These checks are failing: ${names}. Fix them and propose the setup again.`;
 }
 
+/** The script editor's language for a system's script. */
+export const sandboxSetupScriptLanguages = {
+  linux: "shell",
+  windows: "powershell",
+} as const;
+
 /** Names the script's language to the diff; no such file is read. */
 export function sandboxSetupScriptFile(os: SandboxSetupOs): string {
   return os === "windows" ? "setup.ps1" : "setup.sh";

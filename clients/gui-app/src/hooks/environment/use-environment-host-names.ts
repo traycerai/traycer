@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -35,7 +36,11 @@ function environmentHostName(
 export function useEnvironmentHostNames(
   enabled: boolean,
 ): (hostId: string) => string | null {
-  const environments = useEnvironmentListQuery(enabled);
+  // Keep the list enabled once requested while mounted, so a host that comes
+  // and goes does not toggle it off and on and bypass its mount-retry pause.
+  const [keepsList, setKeepsList] = useState(enabled);
+  if (enabled && !keepsList) setKeepsList(true);
+  const environments = useEnvironmentListQuery(enabled || keepsList);
   // Fresh each render is fine: the lists key their requests by the ids' text.
   const environmentIds = enabled
     ? (environments.data?.environments ?? []).map(

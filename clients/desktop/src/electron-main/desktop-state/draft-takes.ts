@@ -73,7 +73,8 @@ export function returnBesidePick(
     ...message,
     settings: settings ?? message.settings,
     // Folders set aside are the draft's too, so the two go together.
-    ...((picked.workspace ?? picked.keptWorkspace ?? null) === null
+    ...((picked.workspace ?? null) === null &&
+    picked.keptWorkspace === undefined
       ? { workspace, keptWorkspace }
       : { workspace: picked.workspace, keptWorkspace: picked.keptWorkspace }),
     // Only one of them says where the draft goes; a held host is no pick.

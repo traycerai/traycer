@@ -146,6 +146,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       currentUserId: USER_ID,
       isCloudPagePending: false,
       initialLegRefused: false,
+      pageIdentity: "current-tasks-page",
+      refetchOnScreen: () => Promise.resolve(undefined),
     };
   },
 }));

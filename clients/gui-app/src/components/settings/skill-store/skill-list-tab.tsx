@@ -113,7 +113,12 @@ function BotCrumb(props: {
       </Button>
       <ChevronRight aria-hidden className="size-3.5 shrink-0" />
       <span className="flex min-w-0 items-center gap-1.5">
-        <BotMascot chatId={bot.chatId} appearance={bot.appearance} size="xs" />
+        <BotMascot
+          chatId={bot.chatId}
+          appearance={bot.appearance}
+          taskId={bot.taskId}
+          size="xs"
+        />
         <span className="truncate font-medium text-foreground">
           {placeValue(environment, bot).label}
         </span>

@@ -74,7 +74,8 @@ import {
   useRenderedConnectorServicesRead,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
-import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { notifyManager, useQueryClient } from "@tanstack/react-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -89,7 +90,9 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
+  configurationMcpServersKey,
   useConfigurationMcpServersQuery,
+  useConfigurationMcpServersReading,
   useConnectorAction,
   type ConnectorAction,
   type GuardedConnectorFence,
@@ -192,6 +195,11 @@ function waitsForSomeoneElse(row: EnvironmentConnectorSummary): boolean {
       (account) => githubAccountStart(account)?.kind === "open",
     )
   );
+}
+
+/** Settings › Connectors, for the picked configuration. */
+export function McpServersSettingsPanel(): ReactNode {
+  return <EnvironmentMcpServersPage />;
 }
 
 export function EnvironmentMcpServersPage(props: {
@@ -316,9 +324,36 @@ const NO_GATE_TARGET = {
   serverId: null,
 };
 
+/** Whether the server list is being read. Only a read's end draws: its start draws nothing. */
+function useServerListReading(environmentId: string | null): boolean {
+  const queries = useQueryClient();
+  const viewerId = useCloudChatViewerId();
+  const entryHash = queries.defaultQueryOptions({
+    queryKey: configurationMcpServersKey(environmentId ?? "", viewerId),
+  }).queryHash;
+  const readingNow = useCallback(
+    () => queries.getQueryCache().get(entryHash)?.state.fetchStatus !== "idle",
+    [queries, entryHash],
+  );
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      // The notice comes a turn after its event, when a read may have started.
+      const notify = notifyManager.batchCalls(() => {
+        if (!readingNow()) onChange();
+      });
+      return queries.getQueryCache().subscribe(({ query }) => {
+        if (query.queryHash === entryHash) notify();
+      });
+    },
+    [queries, entryHash, readingNow],
+  );
+  return useSyncExternalStore(subscribe, readingNow, readingNow);
+}
+
 function connectorGateRead(input: {
   readonly services: ConnectorServicesResult;
-  readonly serverList: Pick<UseQueryResult, "isSuccess" | "fetchStatus">;
+  readonly serverListSuccess: boolean;
+  readonly serverListReading: boolean;
   readonly environmentId: string | null;
   readonly gateFailure: GateFailure | null;
   readonly failedRow: ReturnView | null;
@@ -327,7 +362,8 @@ function connectorGateRead(input: {
 }) {
   const {
     services,
-    serverList,
+    serverListSuccess,
+    serverListReading,
     environmentId,
     gateFailure,
     failedRow,
@@ -337,8 +373,8 @@ function connectorGateRead(input: {
   const rowsSettled =
     services.isSuccess &&
     services.fetchStatus === "idle" &&
-    serverList.isSuccess &&
-    serverList.fetchStatus === "idle";
+    serverListSuccess &&
+    !serverListReading;
   return {
     settledSequence: rowsSettled ? services.answer?.sequence : undefined,
     refusal:
@@ -981,9 +1017,11 @@ function EnvironmentMcpServers({
     gateTarget.catalogueId,
     gateTarget.serverId,
   );
+  const serverListReading = useServerListReading(environmentId);
   const { settledSequence, refusal } = connectorGateRead({
     services,
-    serverList: query,
+    serverListSuccess: query.isSuccess,
+    serverListReading,
     environmentId,
     gateFailure,
     failedRow,
@@ -1687,8 +1725,9 @@ function EnvironmentMcpServers({
           />
         }
       >
-        <ConnectorList
-          settled={connectorListSettled(writing, services, query)}
+        <ReadConnectorList
+          writing={writing}
+          services={services}
           saved={savedRow}
         >
           {connectFeedback}
@@ -1714,22 +1753,35 @@ function EnvironmentMcpServers({
             onAddCustom={onAddCustom}
           />
           {writeDialogs}
-        </ConnectorList>
+        </ReadConnectorList>
       </McpPage>
       <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
     </>
   );
 }
 
-function connectorListSettled(
-  writing: boolean,
-  services: Pick<ConnectorServicesResult, "fetchStatus">,
-  serverList: Pick<UseQueryResult, "fetchStatus">,
-): boolean {
+/** The list once its servers are read, settled while nothing is on its way. */
+function ReadConnectorList(props: {
+  readonly writing: boolean;
+  readonly services: Pick<ConnectorServicesResult, "fetchStatus">;
+  readonly saved: {
+    readonly count: number;
+    readonly connector: string | null;
+  };
+  readonly children: ReactNode;
+}): ReactNode {
+  const readingServers = useConfigurationMcpServersReading();
   return (
-    !writing &&
-    services.fetchStatus === "idle" &&
-    serverList.fetchStatus === "idle"
+    <ConnectorList
+      settled={
+        !props.writing &&
+        props.services.fetchStatus === "idle" &&
+        !readingServers
+      }
+      saved={props.saved}
+    >
+      {props.children}
+    </ConnectorList>
   );
 }
 

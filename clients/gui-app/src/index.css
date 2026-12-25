@@ -1654,6 +1654,15 @@ html[data-chips-as-twins]
   background: linear-gradient(var(--background), var(--background)) Canvas;
 }
 
+/*
+ * `bg-background` for a surface that floats over other content: a custom
+ * theme's background can be see-through, so it is painted on the page colour of
+ * its scheme. Pair it with `text-foreground`.
+ */
+@utility opaque-background {
+  background: linear-gradient(var(--background), var(--background)) Canvas;
+}
+
 :root.dark {
   --press-scrim: #ffffff1a;
 }

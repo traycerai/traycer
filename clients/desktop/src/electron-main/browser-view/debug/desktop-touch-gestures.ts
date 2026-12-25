@@ -26,6 +26,10 @@ const TOUCH_SELECTION_FRAME_MS = 16;
 const OPEN_LINK_AIMS = 2;
 export const LONG_PRESS_DELAY_MS = 500;
 const LONG_PRESS_SLOP_DIP = 12;
+/** The viewer lets a held finger go this far before it counts as moving. */
+const HELD_TEXT_SLOP_DIP = 8;
+/** How far beside the box of the marked text its finger can have landed. */
+const HELD_TEXT_ROOM_DIP = 8;
 
 export type DesktopTouchHandlePhase = "start" | "move" | "end";
 
@@ -100,6 +104,23 @@ interface ActiveLongPressHold {
   timer: NodeJS.Timeout | null;
 }
 
+interface TilePoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** A finger that marks on from the text it was held on. */
+interface HeldTextDrag {
+  readonly contact: TouchContact;
+  readonly which: "start" | "end";
+  readonly dropGeneration: number;
+  /** Where the finger is, until the page is told. */
+  owed: TilePoint | null;
+  last: TilePoint;
+  lifted: boolean;
+  isSending: boolean;
+}
+
 function desktopTouchGestureSource(): string {
   return String.raw`(() => {
   if (window !== window.top || globalThis.traycerTouchGesture) return;
@@ -132,6 +153,14 @@ function desktopTouchGestureSource(): string {
       if (current.nodeType === 1 && (writableControl(current) || (current.isContentEditable && current.isConnected))) return current;
     }
     return null;
+  };
+  // An editor has the focus as a whole, not the paragraph under the finger.
+  const hasFocus = (field) => {
+    const active = deepActive();
+    if (textControl(field)) return field === active;
+    let node = field;
+    while (node && node !== active && node.isContentEditable) node = node.parentNode;
+    return !!node && node === active && node.isContentEditable;
   };
   const captureEditableSnapshot = (requireNonCollapsed) => {
     const current = deepActive();
@@ -314,11 +343,17 @@ function desktopTouchGestureSource(): string {
       return null;
     }
   };
+  // A box's height before any transform. offsetHeight rounds it to a whole pixel.
+  const layoutHeight = (control, style) => {
+    const around = style.boxSizing === "border-box" ? [] : [style.borderTopWidth, style.paddingTop, style.paddingBottom, style.borderBottomWidth];
+    const height = around.reduce((sum, side) => sum + (parseFloat(side) || 0), parseFloat(style.height));
+    return Math.abs(height - control.offsetHeight) <= 1 ? height : control.offsetHeight;
+  };
   const controlCaret = (element, offset, atStart) => {
     if (element.type === "password") return null;
     const style = getComputedStyle(element);
     const bounds = element.getBoundingClientRect();
-    const scale = element.offsetHeight > 0 ? bounds.height / element.offsetHeight : 0;
+    const height = layoutHeight(element, style), scale = height > 0 ? bounds.height / height : 0;
     if (!(scale > 0) || !Number.isFinite(scale)) return null;
     const padLeft = parseFloat(style.paddingLeft) || 0, padTop = parseFloat(style.paddingTop) || 0;
     const padRight = parseFloat(style.paddingRight) || 0, padBottom = parseFloat(style.paddingBottom) || 0;
@@ -326,10 +361,11 @@ function desktopTouchGestureSource(): string {
     const before = element.value.slice(0, offset);
     let x, top, covered = false;
     if (element.localName === "input") {
-      // Not clientLeft: in Chrome 159 a one-line field's holds the padding too.
-      x = (parseFloat(style.borderLeftWidth) || 0) + padLeft + measure(style, before) - element.scrollLeft;
+      // Not clientLeft: it is rounded, and in Chrome 159 a one-line field's holds the padding too.
+      const [borderTop, borderBottom, borderLeft] = [style.borderTopWidth, style.borderBottomWidth, style.borderLeftWidth].map((side) => parseFloat(side) || 0);
+      x = borderLeft + padLeft + measure(style, before) - element.scrollLeft;
       // The text is in the middle even of less room than its line takes.
-      top = element.clientTop + padTop + (element.clientHeight - padTop - padBottom - line) / 2;
+      top = borderTop + padTop + (height - borderTop - borderBottom - padTop - padBottom - line) / 2;
     } else {
       const width = element.clientWidth - padLeft - padRight;
       if (!(width > 0)) return null;
@@ -385,8 +421,7 @@ function desktopTouchGestureSource(): string {
   // first or last letter selected that shows. Null when the browser cannot say.
   const drawnCaret = (control, start, end, atStart, isMixed) => {
     const style = getComputedStyle(control), bounds = control.getBoundingClientRect(), value = control.value;
-    const scale = bounds.height / control.offsetHeight;
-    const line = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.2;
+    const height = layoutHeight(control, style), scale = bounds.height / height;
     // This runs in every frame: a long run of signs that show nothing ends it.
     const MOST_ASKS = 12;
     let asks = 0;
@@ -401,6 +436,27 @@ function desktopTouchGestureSource(): string {
     };
     // Where text without a letter begins. With dir="auto" it runs from left to right.
     const fromRight = style.direction === "rtl" && style.unicodeBidi !== "plaintext";
+    // The room above a row's letters. Chrome rounds it down to a pixel of its
+    // screen, whose size the page isn't told, so it is read off a row whose
+    // place the box gives: a field's only one, a text area's first with text.
+    const roomAbove = (letter, line) => {
+      const room = (line - letter.height / scale) / 2;
+      const above = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
+      let known = letter, down = above;
+      if (control.localName === "input") {
+        // A field's row is in the middle of the room inside its padding.
+        const below = (parseFloat(style.borderBottomWidth) || 0) + (parseFloat(style.paddingBottom) || 0);
+        down += (height - above - below - line) / 2;
+      } else {
+        const from = /^\n*/.exec(value)[0].length;
+        down += from * line - control.scrollTop;
+        // With a normal line height the rows are not \`line\` high. Two signs at
+        // most are asked for: this runs in every frame.
+        known = parseFloat(style.lineHeight) > 0 ? letterAt(from) || letterAt(from + 1) : null;
+      }
+      const read = known ? (known.top - bounds.top) / scale - down : NaN;
+      return Math.abs(read - room) <= 1 ? read : Math.floor(room);
+    };
     // Whether a sign runs from right to left, or null when that isn't sure. Most
     // signs run as the letters beside them show: first one that the sign
     // touches, then one further along its row.
@@ -445,6 +501,8 @@ function desktopTouchGestureSource(): string {
         if (value[at] === "\n") rowsBelow += 1;
         letter = letterAt(at);
       }
+      // With a normal line height a row is as high as its letters.
+      const line = parseFloat(style.lineHeight) || letter.height / scale;
       let left;
       if (rowsBelow > 0) {
         const share = { left: 0, center: 0.5, right: 1, end: fromRight ? 0 : 1 }[style.textAlign] ?? (fromRight ? 1 : 0);
@@ -455,9 +513,12 @@ function desktopTouchGestureSource(): string {
         if (isLeftward === null) return null;
         left = isLeftward === (atStart && !onBreak) ? letter.right : letter.left;
       }
-      // Chrome rounds the room above the letters of a row down.
-      const above = Math.floor((line - letter.height / scale) / 2);
-      return { left, top: letter.top + (rowsBelow * line - above) * scale, width: 0, height: line * scale };
+      const leftEdge = bounds.left + control.clientLeft * scale, rightEdge = leftEdge + control.clientWidth * scale;
+      // Chrome paints a selected break as wide as a space, up to the box's edge.
+      if (onBreak && !atStart && !isMixed) left = Math.max(left, Math.min(left + (measure(style, " ") + (parseFloat(style.letterSpacing) || 0)) * scale, rightEdge));
+      // In Chrome 159 the spaces where a row wraps go on past the box's edge, unseen.
+      if (/\s/.test(value[at]) && control.localName === "textarea" && !/^(pre|nowrap)$/.test(style.whiteSpace)) left = Math.min(Math.max(left, leftEdge), rightEdge);
+      return { left, top: letter.top + (rowsBelow * line - roomAbove(letter, line)) * scale, width: 0, height: line * scale };
     } catch {
       return null;
     }
@@ -486,11 +547,10 @@ function desktopTouchGestureSource(): string {
     if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
       const { value } = control;
       const isMixed = style.direction === "rtl" || RIGHT_TO_LEFT.test(value);
-      // A one-line field can hold its text at either side or in the middle, and spaced out, and dots are not as wide
-      // as their letters. Of mixed text, a box or a text that sets its direction in part keeps the places above.
-      const drawn = !!control.createValueRange && control.type !== "password" && (style.webkitTextSecurity !== "none" || (isMixed
-        ? !/override/.test(style.unicodeBidi) && !/[\x1C-\x1E\x85\u2029\u202A-\u202E\u2066-\u2069]/.test(value)
-        : control.localName === "input"));
+      // Only the drawn letters tell where text stands that is centered, spaced out, behind tabs or shown as dots, and
+      // where a row far down is. Of mixed text, a box or a text that sets its direction in part keeps the places above.
+      const drawn = !!control.createValueRange && control.type !== "password" && (style.webkitTextSecurity !== "none" || !isMixed ||
+        (!/override/.test(style.unicodeBidi) && !/[\x1C-\x1E\x85\u2029\u202A-\u202E\u2066-\u2069]/.test(value)));
       controlSelection = {
         control, key, value, isMixed,
         first: controlCaret(control, start, true), last: controlCaret(control, end, false),
@@ -616,25 +676,24 @@ function desktopTouchGestureSource(): string {
   const url = (value) => typeof value === "string" && value !== "" && value.length <= ${MAX_URL_LENGTH} ? value : null;
   let menuId = 0;
   const menuLinks = new Map();
-  addEventListener("contextmenu", trusted((event) => {
-    if (!touching) return;
+  // The menu at what the event pressed, once the page's own handlers have run,
+  // unless they cancelled it or wanted() says no by then.
+  const raiseMenu = (event, link, image, wanted) => {
     const pressedContact = contact;
     const path = event.composedPath();
-    const elements = path.filter((node) => node.nodeType === 1);
-    const link = elements.find((element) => (element.localName === "a" || element.localName === "area") && element.hasAttribute("href"));
-    const image = elements.find((element) => element.localName === "img");
+    const element = path.find((node) => node.nodeType === 1);
     const field = editableElement(path[0]);
     setTimeout(() => {
       if (link || image) restoreSelectionBeforeLinkPress();
       else selectionBeforeLinkPress = null;
-      if (pressedContact !== contact || event.defaultPrevented) return;
+      if (pressedContact !== contact || event.defaultPrevented || !wanted()) return;
       const id = ++menuId;
       if (link) {
         menuLinks.set(id, link);
         for (const old of menuLinks.keys()) if (menuLinks.size > 4) menuLinks.delete(old);
       }
       const target = image ? "image" : link ? "link" : field ? "editable" : "text";
-      const pressed = image || link || field || elements[0] || document.documentElement;
+      const pressed = image || link || field || element || document.documentElement;
       let box = pressed.getBoundingClientRect();
       const selection = getSelection();
       if (target === "text" && selection && selection.rangeCount > 0 && !selection.isCollapsed) box = selection.getRangeAt(0).getBoundingClientRect();
@@ -652,6 +711,34 @@ function desktopTouchGestureSource(): string {
       reported = null;
       reportSelection();
     }, 0);
+  };
+  // The second press of a double tap, and what was selected before it.
+  let secondPress = null;
+  addEventListener("contextmenu", trusted((event) => {
+    if (!touching) {
+      if (secondPress) secondPress.menu = event;
+      return;
+    }
+    const elements = event.composedPath().filter((node) => node.nodeType === 1);
+    const link = elements.find((element) => (element.localName === "a" || element.localName === "area") && element.hasAttribute("href"));
+    const image = elements.find((element) => element.localName === "img");
+    raiseMenu(event, link, image, () => true);
+  }), true);
+  // A double tap selects a word once the finger has lifted, so the second click
+  // raises its menu. The page can cancel that press, or Chrome's own
+  // contextmenu for it, which comes before the click. A selection the press did
+  // not change was there before, or the page kept Chrome from making one.
+  addEventListener("mousedown", trusted((event) => {
+    secondPress = event.detail === 2 ? { event, menu: null, before: JSON.stringify(readSelection()) } : null;
+  }), true);
+  addEventListener("click", trusted((event) => {
+    const press = secondPress;
+    if (!press || event.detail !== 2 || event.pointerType !== "touch") return;
+    raiseMenu(event, null, null, () => {
+      if (press.event.defaultPrevented || press.menu?.defaultPrevented) return false;
+      const selection = readSelection();
+      return selection !== null && JSON.stringify(selection) !== press.before;
+    });
   }), true);
   const selectedText = () => {
     const active = deepActive();
@@ -757,7 +844,7 @@ function desktopTouchGestureSource(): string {
 
   globalThis.traycerTouchGesture = {
     prepareLongPress: (tileX, tileY) => {
-      if (!touching || singleTouchPrevented) return { allowed: false, clientX: 0, clientY: 0 };
+      if (!touching || singleTouchPrevented) return { allowed: false, clientX: 0, clientY: 0, hadFocus: false };
       const v = view();
       const visualX = tileX / v.scale;
       const visualY = tileY / v.scale;
@@ -769,13 +856,15 @@ function desktopTouchGestureSource(): string {
         selectionBeforeLinkPress = sel
           ? { anchorNode: sel.anchorNode, anchorOffset: sel.anchorOffset, focusNode: sel.focusNode, focusOffset: sel.focusOffset }
           : null;
-        return { allowed: true, clientX: visualX, clientY: visualY };
-      }
-      if (textControl(hit)) {
-        selectWordInControl(hit, pt.x, pt.y);
-        return { allowed: true, clientX: visualX, clientY: visualY };
+        return { allowed: true, clientX: visualX, clientY: visualY, hadFocus: false };
       }
       const editable = editableElement(hit);
+      const field = textControl(hit) ? hit : editable;
+      const hadFocus = hasFocus(field);
+      if (textControl(hit)) {
+        selectWordInControl(hit, pt.x, pt.y);
+        return { allowed: true, clientX: visualX, clientY: visualY, hadFocus };
+      }
       if (editable && deepActive() !== editable && editable.focus) {
         try { editable.focus({ preventScroll: true }); } catch {}
       }
@@ -809,7 +898,7 @@ function desktopTouchGestureSource(): string {
           }
         }
       }
-      return { allowed: true, clientX: visualX, clientY: visualY };
+      return { allowed: true, clientX: visualX, clientY: visualY, hadFocus };
     },
     read: readSelection,
     watch: (on) => {
@@ -1033,6 +1122,8 @@ const prepareLongPressResultSchema = z.object({
         allowed: z.boolean(),
         clientX: z.number(),
         clientY: z.number(),
+        /** The field under the finger had the focus before the press. */
+        hadFocus: z.boolean(),
       })
       .strict(),
   }),
@@ -1128,6 +1219,19 @@ export class DesktopTouchGestures {
   private contact: TouchContact | null = null;
   private activeHold: ActiveLongPressHold | null = null;
   private longPressConsumedHold = false;
+  /** The scale of the page under the finger that made the long press. */
+  private heldScale = 1;
+  /** The finger that rested until a link's or picture's menu opened for it. */
+  private menuContact: TouchContact | null = null;
+  /** The finger that rested until its long press marked the text under it. */
+  private textContact: TouchContact | null = null;
+  private heldTextDrag: HeldTextDrag | null = null;
+  /** Whether the long press was in a field that already had the focus. */
+  private heldFocusedField = false;
+  /** The finger that moved on: the page lost it and hears nothing more of it. */
+  private takenContact: TouchContact | null = null;
+  /** Whose step each input is: another finger can land before its turn comes. */
+  private readonly contacts = new WeakMap<DesktopTouchInput, TouchContact>();
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
 
@@ -1264,10 +1368,12 @@ export class DesktopTouchGestures {
         travel: 0,
         endMs: null,
       };
+      this.contacts.set(input, this.contact);
       return;
     }
     const contact = this.contact;
     if (contact === null) return;
+    this.contacts.set(input, contact);
     if (input.type === "touchMove" && pt !== undefined) {
       contact.travel = Math.max(
         contact.travel,
@@ -1285,13 +1391,224 @@ export class DesktopTouchGestures {
     if (hold !== null) this.cancelLongPressHold();
   }
 
+  /** Whether the page has lost the finger of `input` to a menu. */
+  hasTakenFinger(input: DesktopTouchInput): boolean {
+    const { takenContact } = this;
+    return takenContact !== null && this.contactOf(input) === takenContact;
+  }
+
+  /** Whether a finger that rested until its menu opened now moves on under it. */
+  private leavesMenu(
+    input: DesktopTouchInput,
+    contact: TouchContact,
+    timestampSeconds: number | null,
+  ): boolean {
+    const isOnText = contact === this.textContact;
+    if (
+      !this.longPressConsumedHold ||
+      (contact !== this.menuContact && !isOnText)
+    )
+      return false;
+    if (!this.cameLate(contact, timestampSeconds))
+      return !isOnText || this.marksHeldText(input, contact);
+    // As far as a finger on time can go before its hold is over.
+    const slop = isOnText ? HELD_TEXT_SLOP_DIP : LONG_PRESS_SLOP_DIP;
+    const point = input.touchPoints[0];
+    if (
+      point !== undefined &&
+      Math.hypot(point.x - contact.startX, point.y - contact.startY) *
+        this.heldScale >
+        slop
+    ) {
+      if (!isOnText) this.dismissMenu();
+      // The page has it to the end, with a lift that lets it glide on.
+      this.longPressConsumedHold = false;
+    }
+    return false;
+  }
+
+  /**
+   * `input`, or its finger where it landed: the page takes no step of a finger
+   * whose late slip was too short to be more than a tremble. On a zoomed page
+   * even one of 10 DIP scrolls, and what was held is not tapped any more.
+   */
+  private withoutLateTremble(
+    input: DesktopTouchInput,
+    contact: TouchContact | null,
+    timestampSeconds: number | null,
+  ): DesktopTouchInput {
+    const point = input.touchPoints[0];
+    return input.type === "touchMove" &&
+      point !== undefined &&
+      contact !== null &&
+      (contact === this.menuContact || contact === this.textContact) &&
+      this.longPressConsumedHold &&
+      this.cameLate(contact, timestampSeconds)
+      ? {
+          type: "touchMove",
+          touchPoints: [{ ...point, x: contact.startX, y: contact.startY }],
+        }
+      : input;
+  }
+
+  /**
+   * Whether a step is, by the finger's own times, from before its long press
+   * was due: it came late, and the long press was made without it.
+   */
+  private cameLate(
+    contact: TouchContact,
+    timestampSeconds: number | null,
+  ): boolean {
+    const atMs =
+      timestampSeconds === null ? this.port.now() : timestampSeconds * 1_000;
+    return atMs - contact.startMs < LONG_PRESS_DELAY_MS;
+  }
+
+  /**
+   * The viewer hears of the marked text only after a trip to it and back, and
+   * by then its finger can have moved on. From here the page stands still in
+   * time, and the finger marks more of the text, as in a phone's own browser.
+   * One that moves after the viewer heard of it never gets here: the viewer
+   * takes it from the page and drags a handle with it.
+   */
+  private marksHeldText(
+    input: DesktopTouchInput,
+    contact: TouchContact,
+  ): boolean {
+    const point = input.touchPoints[0];
+    if (input.touchPoints.length !== 1 || point === undefined) return false;
+    const from = {
+      x: contact.startX * this.heldScale,
+      y: contact.startY * this.heldScale,
+    };
+    const to = { x: point.x * this.heldScale, y: point.y * this.heldScale };
+    if (Math.hypot(to.x - from.x, to.y - from.y) <= HELD_TEXT_SLOP_DIP)
+      return false;
+    if (this.heldTextDrag?.contact === contact) {
+      this.takenFingerMoved(input);
+      return true;
+    }
+    const which = this.heldTextHandle(from, to);
+    if (which === null) {
+      this.textContact = null;
+      return false;
+    }
+    const drag: HeldTextDrag = {
+      contact,
+      which,
+      dropGeneration: this.handleDropGeneration,
+      owed: to,
+      last: to,
+      lifted: false,
+      isSending: true,
+    };
+    this.heldTextDrag = drag;
+    // The viewer's menu is away while the finger marks.
+    this.emitGesture({ kind: "touchContextMenu", menu: null });
+    void this.run(async () => {
+      if (this.isDragging(drag))
+        await this.evaluateMoveHandle(which, "start", from.x, from.y);
+    }).then(() => this.sendHeldText(drag));
+    return true;
+  }
+
+  /** The end of the marked text that a finger drags on from where it was held. */
+  private heldTextHandle(
+    from: TilePoint,
+    to: TilePoint,
+  ): "start" | "end" | null {
+    const { menu, selection } = this;
+    if (menu === null || selection === null) return null;
+    const { rect } = menu.report;
+    // A page keeps an older selection: only the one under the landing counts.
+    if (
+      from.x < rect.x - HELD_TEXT_ROOM_DIP ||
+      from.x > rect.x + rect.width + HELD_TEXT_ROOM_DIP ||
+      from.y < rect.y - HELD_TEXT_ROOM_DIP ||
+      from.y > rect.y + rect.height + HELD_TEXT_ROOM_DIP
+    )
+      return null;
+    const right = to.x - from.x;
+    const down = to.y - from.y;
+    if (Math.abs(down) > Math.abs(right)) return down > 0 ? "end" : "start";
+    // Right-to-left text ends on its left. So can a word broken over two rows,
+    // but only right-to-left text starts at its box's right edge.
+    const { start, end } = selection;
+    const isBroken = end.y >= start.y + start.height / 2;
+    const endsRight =
+      end.x >= start.x || (isBroken && start.x < rect.x + rect.width - 1);
+    return right > 0 === endsRight ? "end" : "start";
+  }
+
+  private isDragging(drag: HeldTextDrag): boolean {
+    return (
+      this.heldTextDrag === drag &&
+      this.handleDropGeneration === drag.dropGeneration &&
+      this.handlesShown &&
+      !this.disposed
+    );
+  }
+
+  /** One step at a time, each to where the finger is by then. */
+  private async sendHeldText(drag: HeldTextDrag): Promise<void> {
+    while (this.isDragging(drag) && drag.owed !== null) {
+      const to = drag.owed;
+      drag.owed = null;
+      await this.run(async () => {
+        if (this.isDragging(drag))
+          await this.evaluateMoveHandle(drag.which, "move", to.x, to.y);
+      });
+    }
+    drag.isSending = false;
+    if (!drag.lifted || this.heldTextDrag !== drag) return;
+    const isWhole = this.isDragging(drag);
+    this.heldTextDrag = null;
+    if (!isWhole) return;
+    await this.run(() =>
+      this.evaluateMoveHandle(drag.which, "end", drag.last.x, drag.last.y),
+    );
+    if (this.menu !== null)
+      this.emitGesture({ kind: "touchContextMenu", menu: this.menu.report });
+  }
+
+  /** A step of a finger the page has lost. */
+  takenFingerMoved(input: DesktopTouchInput): void {
+    const drag = this.heldTextDrag;
+    if (drag === null || this.contactOf(input) !== drag.contact) return;
+    const point = input.touchPoints[0];
+    if (input.type === "touchMove" && point !== undefined) {
+      drag.last = { x: point.x * this.heldScale, y: point.y * this.heldScale };
+      drag.owed = drag.last;
+    } else drag.lifted = true;
+    if (drag.isSending) return;
+    drag.isSending = true;
+    void this.sendHeldText(drag);
+  }
+
+  /** A finger taken before a reset stays taken until another one lands. */
+  private contactOf(input: DesktopTouchInput): TouchContact | null {
+    return this.contacts.get(input) ?? this.contact ?? this.takenContact;
+  }
+
+  /**
+   * A touch step failed, maybe the one that takes the finger from the page: the
+   * finger's next step takes it again, which does nothing once it is gone.
+   */
+  touchFailed(input: DesktopTouchInput): void {
+    if (!this.hasTakenFinger(input)) return;
+    this.takenContact = null;
+    this.longPressConsumedHold = true;
+  }
+
   async beforeTouchDispatch(
     input: DesktopTouchInput,
     plan: DesktopTouchPlan,
+    timestampSeconds: number | null,
   ): Promise<{
     readonly effectiveInput: DesktopTouchInput;
     readonly consumedByLongPress: boolean;
   }> {
+    if (input.type === "touchStart") this.takenContact = null;
     if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
       this.cancelLongPressHold();
       this.longPressConsumedHold = false;
@@ -1312,19 +1629,37 @@ export class DesktopTouchGestures {
       }
       return { effectiveInput: input, consumedByLongPress: false };
     }
+    const isLastLift = input.type === "touchEnd" && plan.nextContactCount === 0;
+    // As on a phone, the page stands still under the menu of a link or picture.
+    const contact = this.contactOf(input);
+    const leavesMenu =
+      input.type === "touchMove" &&
+      contact !== null &&
+      this.leavesMenu(input, contact, timestampSeconds);
+    // A tap, though its lift came after the menu.
     if (
-      input.type === "touchEnd" &&
-      plan.nextContactCount === 0 &&
-      this.longPressConsumedHold
+      this.longPressConsumedHold &&
+      isLastLift &&
+      contact !== null &&
+      this.cameLate(contact, timestampSeconds)
     ) {
+      this.dismissMenu();
+      this.longPressConsumedHold = false;
+    }
+    if (this.longPressConsumedHold && (isLastLift || leavesMenu)) {
       this.cancelLongPressHold();
       this.longPressConsumedHold = false;
+      this.takenContact = leavesMenu ? contact : null;
+      if (isLastLift) this.takenFingerMoved(input);
       return {
         effectiveInput: { type: "touchCancel", touchPoints: [] },
         consumedByLongPress: true,
       };
     }
-    return { effectiveInput: input, consumedByLongPress: false };
+    return {
+      effectiveInput: this.withoutLateTremble(input, contact, timestampSeconds),
+      consumedByLongPress: false,
+    };
   }
 
   /**
@@ -1580,24 +1915,29 @@ export class DesktopTouchGestures {
       this.port.readDensityScale(),
     );
     const ts = this.port.now() / 1_000;
-    await this.port.sendCommand(
-      "Input.dispatchTouchEvent",
-      {
-        type: "touchStart",
-        touchPoints: mapped,
-        timestamp: ts,
-      },
-      undefined,
-    );
-    await this.port.sendCommand(
-      "Input.dispatchTouchEvent",
-      {
-        type: "touchEnd",
-        touchPoints: [],
-        timestamp: ts + 0.02,
-      },
-      undefined,
-    );
+    try {
+      await this.port.sendCommand(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchStart",
+          touchPoints: mapped,
+          timestamp: ts,
+        },
+        undefined,
+      );
+      await this.port.sendCommand(
+        "Input.dispatchTouchEvent",
+        {
+          type: "touchEnd",
+          touchPoints: [],
+          timestamp: ts + 0.02,
+        },
+        undefined,
+      );
+    } catch {
+      if (this.opening === opening) this.opening = null;
+      await this.dropOpenGuard(menuId).catch(() => undefined);
+    }
   }
 
   /** No tap follows, and the page would take the next one for it. */
@@ -1682,6 +2022,8 @@ export class DesktopTouchGestures {
       return;
     }
     this.longPressConsumedHold = true;
+    this.heldScale = hold.tileScale;
+    this.heldFocusedField = prepared.hadFocus;
     // The click can wait its turn among other input.
     const { resetGeneration, documentGeneration } = this;
     const refusal = (): string | null => {
@@ -1720,6 +2062,23 @@ export class DesktopTouchGestures {
       src: safeGuestUrl(menu.src),
     };
     this.menu = { report: sanitized, id };
+    const { contact } = this;
+    // A finger that already scrolls the page goes on doing so.
+    if (
+      this.longPressConsumedHold &&
+      contact !== null &&
+      contact.travel * this.heldScale <= LONG_PRESS_SLOP_DIP
+    ) {
+      if (menu.target === "link" || menu.target === "image")
+        this.menuContact = contact;
+      // In a field that has the focus, a phone moves the caret instead.
+      // The viewer leaves one that went past its slop to the page.
+      else if (
+        contact.travel * this.heldScale <= HELD_TEXT_SLOP_DIP &&
+        (menu.target === "text" || !this.heldFocusedField)
+      )
+        this.textContact = contact;
+    }
     this.emitGesture({ kind: "touchContextMenu", menu: sanitized });
     if (sanitized.target !== "text" && sanitized.target !== "editable") return;
     this.showHandles();
@@ -1879,6 +2238,7 @@ export class DesktopTouchGestures {
     readonly allowed: boolean;
     readonly clientX: number;
     readonly clientY: number;
+    readonly hadFocus: boolean;
   } | null> {
     const raw = await this.evaluate(
       `globalThis.traycerTouchGesture?.prepareLongPress(${tileX}, ${tileY}) ?? null`,

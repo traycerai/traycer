@@ -57,7 +57,6 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 
@@ -108,6 +107,7 @@ import {
   useSendOnceReady,
 } from "@/hooks/composer/use-send-once-ready";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
+import { useKeptRunSettings } from "@/hooks/composer/use-kept-run-settings";
 import {
   composerAttachmentsHoldSend,
   isAttachmentIngestPending,
@@ -138,7 +138,7 @@ import { stagedSandboxCheckingNotice } from "@/lib/sandboxes/sandbox-agent-refus
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import {
-  selectGlobalLastRunSettings,
+  selectHostRunSettings,
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -223,10 +223,15 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import {
   ACCOUNTS_LOADING_HINT,
+  useDeferredDefaultProfileId,
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { startVisibleInterval } from "@/lib/dom/visible-interval";
+import type { GuiHarnessOption } from "@traycer/protocol/host/index";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { startLandingSendDeadline } from "@/lib/epics/held-landing-sends";
 import { captureSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -264,6 +269,7 @@ import {
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { usePendingTaskFailure } from "@/stores/home/pending-task";
+import { measureSentBox, startTaskEntrance } from "@/stores/home/task-entrance";
 import { NewTaskIdeas } from "@/components/home/new-task-ideas";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -470,6 +476,27 @@ interface PendingLandingPick {
   readonly lifetime: AccountWriteLifetime;
 }
 
+/** The pick, unless its account has left since. */
+function currentPick(
+  pick: PendingLandingPick | null,
+): PendingLandingPick | null {
+  return pick !== null && accountWriteLifetimeCurrent(pick.lifetime)
+    ? pick
+    : null;
+}
+
+/** A pick made before the page has a draft: it stays when the computer changes. */
+function useUnboundRunPick(draftId: string | null) {
+  const [unboundRunPick, setUnboundRunPick] =
+    useState<PendingLandingPick | null>(null);
+  return {
+    unboundRunPick,
+    setUnboundRunPick,
+    unboundSettings:
+      draftId === null ? currentPick(unboundRunPick)?.settings : undefined,
+  };
+}
+
 function capturedChatSendPending(
   stage: StagedSandbox | null,
   ownerId: string | null,
@@ -484,12 +511,92 @@ function capturedChatSendPending(
   );
 }
 
+const STAGED_DEFAULT_ACCOUNT_POLL_MS = 2_000;
+
 interface StagedLandingModelReadiness {
   readonly settled: boolean;
   readonly model: string | null;
+  readonly profileId: string | null;
   readonly canRetryModel: boolean;
   readonly retryHandoff: () => Promise<void> | null;
   readonly retryReadIdentity: string;
+}
+
+function stagedChatLaunchToolbar(
+  launch: StagedChatLaunch | null,
+  model: string | null,
+  profileId: string | null,
+): LandingSubmitToolbar | null {
+  if (launch === null || model === null) return null;
+  const settings = { ...launch.settings, model, profileId };
+  const historyOverride =
+    launch.historyOverride ??
+    (!launch.accountChosen && profileId !== launch.settings.profileId
+      ? { profileId: launch.settings.profileId }
+      : undefined);
+  return {
+    selection: selectionFromChatRunSettings(settings),
+    reasoning: reasoningFromChatRunSettings(settings),
+    serviceTier: serviceTierFromChatRunSettings(settings),
+    permission: permissionFromChatRunSettings(settings),
+    ultracode: settings.ultracode,
+    accountChosen: launch.accountChosen,
+    historyOverride,
+  };
+}
+
+function useStagedLaunchAccount(input: {
+  readonly launch: StagedChatLaunch | null;
+  readonly requestId: string | null;
+  readonly ready: boolean;
+  readonly hostId: string | null;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly harnesses: ReadonlyArray<GuiHarnessOption> | undefined;
+  readonly providers: ProvidersListResponse | undefined;
+  readonly providerUpdatedAt: number;
+  readonly refetchProviders: () => Promise<unknown>;
+}): { readonly profileId: string | null; readonly waiting: boolean } {
+  const {
+    launch,
+    requestId,
+    ready,
+    hostId,
+    client,
+    harnesses,
+    providers,
+    providerUpdatedAt,
+    refetchProviders,
+  } = input;
+  const catalog = useGuiHarnessesQueryForClient(client, {
+    enabled: false,
+    subscribed: launch !== null,
+  });
+  const defaultAccount = useDeferredDefaultProfileId({
+    requestId,
+    active: launch !== null && ready,
+    hostId,
+    harnessId: launch?.settings.harnessId ?? "traycer",
+    profileId: launch?.settings.profileId ?? null,
+    accountFollowsDefault: launch !== null && !launch.accountChosen,
+    providers,
+    providerUpdatedAt,
+    harnesses: catalog.data?.harnesses ?? harnesses,
+    catalogUpdatedAt: catalog.dataUpdatedAt,
+  });
+  useEffect(() => {
+    if (!defaultAccount.waiting) return;
+    return startVisibleInterval({
+      tick: () => {
+        void refetchProviders();
+      },
+      intervalMs: STAGED_DEFAULT_ACCOUNT_POLL_MS,
+      fireOnShow: true,
+    });
+  }, [defaultAccount.waiting, refetchProviders]);
+  return {
+    profileId: launch === null ? null : defaultAccount.profileId,
+    waiting: defaultAccount.waiting,
+  };
 }
 
 /** Executable and model readiness for a captured Start Page send. */
@@ -499,30 +606,53 @@ function useStagedLandingChatReadiness(input: {
   readonly toolbarStore: ComposerToolbarStore;
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly providers: ReadonlyArray<ProviderCliState> | undefined;
+  readonly providers: ProvidersListResponse | undefined;
+  readonly providerUpdatedAt: number;
+  readonly refetchProviders: () => Promise<unknown>;
 }): StagedLandingModelReadiness {
-  const { launch, requestId, toolbarStore, hostId, client, providers } = input;
+  const {
+    launch,
+    requestId,
+    toolbarStore,
+    hostId,
+    client,
+    providers,
+    providerUpdatedAt,
+    refetchProviders,
+  } = input;
   const harnesses = useStore(toolbarStore, (state) =>
     launch !== null && state.catalog.hostId === hostId
       ? state.catalog.harnesses
       : undefined,
   );
-  const readiness =
+  const baseReadiness =
     launch === null
       ? "waiting"
       : stagedChatAgentReadiness(
           launch.settings.harnessId,
           harnesses,
-          providers,
+          providers?.providers,
           null,
         ).kind;
+  const account = useStagedLaunchAccount({
+    launch,
+    requestId,
+    ready: baseReadiness === "ready",
+    hostId,
+    client,
+    harnesses,
+    providers,
+    providerUpdatedAt,
+    refetchProviders,
+  });
+  const readiness = account.waiting ? "waiting" : baseReadiness;
   const needsModel = launch?.settings.model === "" && readiness === "ready";
   const defaultModel = useSandboxDefaultModel({
     client: needsModel ? client : null,
     hostId,
     requestId,
     harnessId: launch?.settings.harnessId ?? "traycer",
-    profileId: launch?.settings.profileId ?? null,
+    profileId: account.profileId,
     automatic: true,
   });
   const model =
@@ -538,6 +668,7 @@ function useStagedLandingChatReadiness(input: {
       readiness !== "waiting" &&
       (!needsModel || model !== null || canRetryModel),
     model,
+    profileId: account.profileId,
     canRetryModel,
     retryHandoff,
     retryReadIdentity: defaultModel.readIdentity,
@@ -555,6 +686,7 @@ function useLandingStagedHandoffReadiness(input: {
 }): {
   readonly chatLaunch: StagedChatLaunch | null;
   readonly model: string | null;
+  readonly profileId: string | null;
   readonly canSubmit: boolean;
   readonly canRetryModel: boolean;
   readonly retryHandoff: () => Promise<void> | null;
@@ -584,12 +716,15 @@ function useLandingStagedHandoffReadiness(input: {
     toolbarStore,
     hostId,
     client,
-    providers: providers.data?.providers,
+    providers: providers.data,
+    providerUpdatedAt: providers.dataUpdatedAt,
+    refetchProviders: providers.refetch,
   });
 
   return {
     chatLaunch,
     model: chat.model,
+    profileId: chat.profileId,
     canRetryModel: chat.canRetryModel,
     retryHandoff: chat.retryHandoff,
     retryReadIdentity: chat.retryReadIdentity,
@@ -939,7 +1074,6 @@ function ComputerLandingComposer(
 ) {
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const createdUnboundDraftIdRef = useRef<string | null>(null);
-  const unboundRunPick = useRef<PendingLandingPick | null>(null);
   const [pickerStore] = useState(() => createComposerPickerStore());
   const { placement } = props;
   const admissionAuth = useWriteAdmissionAuth();
@@ -1008,10 +1142,12 @@ function ComputerLandingComposer(
   // Run settings follow this composer’s resolved host.
   const activeHostId = resolvedHostId;
   const draftRunOwner = useLandingDraftRunOwner(draftId);
+  const { unboundRunPick, setUnboundRunPick, unboundSettings } =
+    useUnboundRunPick(draftId);
   const seedAccountId = draftRunOwner.accountId;
-  const globalLastRunSettings = useComposerRunSettingsStore((state) =>
-    selectGlobalLastRunSettings(state, activeHostId),
-  );
+  const { settings: globalLastRunSettings, keep: keepRunSettings } =
+    useKeptRunSettings(null, activeHostId);
+  keepRunSettings(globalLastRunSettings);
   const setGlobalRunSettings = useComposerRunSettingsStore(
     (state) => state.setGlobalRunSettings,
   );
@@ -1108,12 +1244,12 @@ function ComputerLandingComposer(
       setGlobalRunSettings(activeHostId, settings, Date.now());
       if (draftId !== null) {
         setDraftRunSelection(draftId, settings, !accountChosen);
-      } else if (seedAccountId !== undefined) {
-        unboundRunPick.current = {
+      } else {
+        setUnboundRunPick({
           settings,
           followsDefault: !accountChosen,
           lifetime: captureAccountWriteLifetime(),
-        };
+        });
       }
       if (seedAccountId === undefined) noteEdit();
     },
@@ -1124,6 +1260,7 @@ function ComputerLandingComposer(
       draftId,
       setDraftRunSelection,
       setGlobalRunSettings,
+      setUnboundRunPick,
     ],
   );
   const { composerSurfaceKey } = props;
@@ -1131,12 +1268,13 @@ function ComputerLandingComposer(
   useLandingReturnedSandbox(composerSurfaceKey, draftId, activityEnabled);
   const settingsSeed = useMemo(
     () =>
+      unboundSettings ??
       landingComposerSettingsSeedForDraft(
         draftId,
         props.initialSettings,
         globalLastRunSettings,
       ),
-    [globalLastRunSettings, draftId, props.initialSettings],
+    [globalLastRunSettings, draftId, props.initialSettings, unboundSettings],
   );
   // A draft's saved profile can outlive that account. Validate the fallback
   // against the placement host once its catalogue is available.
@@ -1650,6 +1788,7 @@ function ComputerLandingComposer(
   const {
     chatLaunch: stagedChatLaunch,
     model: stagedModel,
+    profileId: stagedProfileId,
     canSubmit: canSubmitOnSandbox,
     canRetryModel: canRetryStagedModel,
     retryHandoff,
@@ -1797,26 +1936,31 @@ function ComputerLandingComposer(
     const store = useLandingDraftStore.getState();
     const id = props.pendingCreateId ?? allocateLandingDraftId();
     const desktop = accountPreferencesServedByMainProcess();
+    const pick = currentPick(unboundRunPick);
     const createdDraftId = store.createDraftWithId(
       id,
       desktop
         ? null
         : landingMintedDraftSettings(
             toolbar,
-            useComposerRunSettingsStore
-              .getState()
-              .getGlobalRunSettings(activeHostId),
+            // A pick made in this same event is in the store before React
+            // draws it.
+            pick?.settings ??
+              selectHostRunSettings(
+                useComposerRunSettingsStore.getState(),
+                null,
+                activeHostId,
+              ) ??
+              globalLastRunSettings,
           ),
     );
     if (desktop) {
-      const pick = unboundRunPick.current;
-      if (pick !== null && accountWriteLifetimeCurrent(pick.lifetime))
+      if (pick !== null)
         store.setDraftRunSelection(
           createdDraftId,
           pick.settings,
           pick.followsDefault,
         );
-      unboundRunPick.current = null;
     } else {
       store.setDraftAccountFollowsDefault(
         createdDraftId,
@@ -1843,7 +1987,14 @@ function ComputerLandingComposer(
         { surface: "landing", hostId: activeHostId, draftId: createdDraftId },
       );
     return createdDraftId;
-  }, [activeHostId, draftId, props.pendingCreateId, toolbarStore]);
+  }, [
+    activeHostId,
+    draftId,
+    globalLastRunSettings,
+    props.pendingCreateId,
+    toolbarStore,
+    unboundRunPick,
+  ]);
 
   // The start page whose terminal panel a picker-started setup terminal opens
   // in, keyed exactly as the panel keys its layouts. It BINDS the page rather
@@ -2012,7 +2163,14 @@ function ComputerLandingComposer(
           });
         }
         if (stagedSend.intercept(launch) && stagedOwnerId !== null) {
-          openStartPageChat({ draftId: stagedOwnerId, content, settings });
+          openStartPageChat({
+            draftId: stagedOwnerId,
+            content,
+            settings,
+            ...(toolbar.accountChosen
+              ? {}
+              : { accountFollowsDefault: true as const }),
+          });
           setComposerExpanded(false);
         }
         return false;
@@ -2200,6 +2358,9 @@ function ComputerLandingComposer(
                 ...markerField(introDraftMarker(draftId)),
                 text,
                 settings,
+                ...(!toolbar.accountChosen
+                  ? { accountFollowsDefault: true as const }
+                  : {}),
                 now: Date.now(),
                 refused: () => {
                   handoff.refused = true;
@@ -2702,6 +2863,7 @@ function ComputerLandingComposer(
       if (source !== null && editorRef.current !== null) {
         const task = source.pendingTask;
         if (task.view.getState()?.failed === false) return false;
+        const sentBox = measureSentBox(source.draftId);
         if (
           !actions.beginTask({
             runtime: source,
@@ -2712,6 +2874,7 @@ function ComputerLandingComposer(
           })
         )
           return false;
+        startTaskEntrance(source.draftId, sentBox);
         const release = source.beginWork();
         return sendWithDeadline(null, true, authority).finally(() => {
           task.cancelAdmission();
@@ -2788,22 +2951,11 @@ function ComputerLandingComposer(
         return canRetryStagedModel ? "not-sent" : false;
       }
       if (stagedChatLaunch === null && !canSubmit) return false;
-      const settings =
-        stagedChatLaunch === null || stagedModel === null
-          ? null
-          : { ...stagedChatLaunch.settings, model: stagedModel };
-      const toolbar =
-        settings === null || stagedChatLaunch === null
-          ? null
-          : {
-              selection: selectionFromChatRunSettings(settings),
-              reasoning: reasoningFromChatRunSettings(settings),
-              serviceTier: serviceTierFromChatRunSettings(settings),
-              permission: permissionFromChatRunSettings(settings),
-              ultracode: settings.ultracode,
-              accountChosen: stagedChatLaunch.accountChosen,
-              historyOverride: stagedChatLaunch.historyOverride,
-            };
+      const toolbar = stagedChatLaunchToolbar(
+        stagedChatLaunch,
+        stagedModel,
+        stagedProfileId,
+      );
       const captured = retry ?? captureManualAuthority(false);
       const issueSignIn = captured.press.signIn;
       const authority = {
@@ -2825,6 +2977,7 @@ function ComputerLandingComposer(
     composerSurfaceKey,
     stagedChatLaunch,
     stagedModel,
+    stagedProfileId,
     sendWithDeadline,
   ]);
 

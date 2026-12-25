@@ -239,6 +239,7 @@ function Row(props: RowProps): ReactNode {
             usedBy={props.usedBy}
             catalogueId={catalogueId}
             canEdit={canEdit}
+            held={false}
           />
         }
         expanded={open}

@@ -55,7 +55,9 @@ async function expectFits(page: Page): Promise<void> {
   const width = page.viewportSize()?.width ?? 0;
   const height = page.viewportSize()?.height ?? 0;
   for (const overlay of await page
-    .locator('[role="menu"], [role="dialog"], [role="alertdialog"]')
+    .locator(
+      ':is([role="menu"], [role="dialog"], [role="alertdialog"]):not([data-state="closed"])',
+    )
     .all()) {
     const margin = (await overlay.getAttribute("role")) === "menu" ? 8 : 0;
     await expect

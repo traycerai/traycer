@@ -131,6 +131,9 @@ vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
 vi.mock("@/components/task-bots/task-type-menu", () => ({
   TaskTypeMenu: () => null,
 }));
+vi.mock("@/components/task-bots/task-avatar-sheet-menu", () => ({
+  TaskAvatarSheetMenu: () => null,
+}));
 
 function label(input: {
   readonly ownerId: string;

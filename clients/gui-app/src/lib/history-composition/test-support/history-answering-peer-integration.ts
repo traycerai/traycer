@@ -7,7 +7,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { createElement, Fragment, type ReactNode } from "react";
+import {
+  createElement,
+  Fragment,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import {
   onlineManager,
   QueryClient,
@@ -515,45 +520,61 @@ function renderHistoryPanel(
   renderHistoryPanelWithSearch(queryClient, binding, parseHistorySearch({}));
 }
 
-function renderHistoryPanelWithSearch(
+/** A History surface at "/", inside the providers the app gives it. */
+function routedHistoryElement(
   queryClient: QueryClient,
   binding: HostRuntimeBinding<typeof hostRpcRegistry>,
-  routeSearch: HistorySearchState,
-): void {
+  component: () => ReactNode,
+): ReactElement {
   const rootRoute = createRootRoute({ component: () => createElement(Outlet) });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/",
-    component: () =>
-      createElement(EpicsListPanel, {
-        variant: "page",
-        className: undefined,
-        onSelectEpic: null,
-        onOpenItem: null,
-        routeSearch,
-        historyNowMs: null,
-        autoFocusSearch: false,
-      }),
+    component,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([indexRoute]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
-  render(
+  return createElement(
+    HostRuntimeContext.Provider,
+    { value: binding },
     createElement(
-      HostRuntimeContext.Provider,
-      { value: binding },
+      QueryClientProvider,
+      { client: queryClient },
       createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(
-          TooltipProvider,
-          null,
-          createElement(RouterProvider, { router }),
-        ),
+        TooltipProvider,
+        null,
+        createElement(RouterProvider, { router }),
       ),
     ),
   );
+}
+
+function historyPanelElement(
+  queryClient: QueryClient,
+  binding: HostRuntimeBinding<typeof hostRpcRegistry>,
+  routeSearch: HistorySearchState,
+): ReactElement {
+  return routedHistoryElement(queryClient, binding, () =>
+    createElement(EpicsListPanel, {
+      variant: "page",
+      className: undefined,
+      onSelectEpic: null,
+      onOpenItem: null,
+      routeSearch,
+      historyNowMs: null,
+      autoFocusSearch: false,
+    }),
+  );
+}
+
+function renderHistoryPanelWithSearch(
+  queryClient: QueryClient,
+  binding: HostRuntimeBinding<typeof hostRpcRegistry>,
+  routeSearch: HistorySearchState,
+): void {
+  render(historyPanelElement(queryClient, binding, routeSearch));
 }
 
 const CONTEXT_CLOUD_ROW_ID = "context-cloud-home-row";
@@ -1006,6 +1027,8 @@ export {
   makeWrapper,
   settledPoolHistoryPage,
   renderHistoryPanelWithSearch,
+  routedHistoryElement,
+  historyPanelElement,
   CONTEXT_CLOUD_ROW_ID,
   CONTEXT_LOCAL_ROW_ID,
   CONTEXT_HISTORY_BRANCH,

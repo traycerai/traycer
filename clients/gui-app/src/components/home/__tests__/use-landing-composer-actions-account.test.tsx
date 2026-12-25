@@ -63,6 +63,10 @@ import {
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
 import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
+import {
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 
 const IMAGE_BYTES = new Uint8Array([104, 101, 108, 108, 111]);
 const IMAGE_HASH = "d".repeat(64);
@@ -326,6 +330,7 @@ describe("home Send across an account change", () => {
         if (window !== null) resetLandingDraftsForTests();
       },
       () => setLandingPlacementHostReader(null),
+      () => forgetDraftComputers(),
       () => {
         vi.restoreAllMocks();
       },
@@ -901,6 +906,7 @@ describe("home Send across an account change", () => {
       "drafts.retract": () => ({ retracted: true }),
     });
     host.signIn("user-a");
+    registerPersonalDraftComputers("user-a", [host.hostId]);
     const bound = await installAccountLandingSendsMain(true);
     const { desktop: main, preferences: preferenceMain, session } = bound;
     setLandingPlacementHostReader(() => host.hostId);
@@ -1308,6 +1314,7 @@ describe("home Send across an account change", () => {
       },
     });
     host.signIn("user-a");
+    registerPersonalDraftComputers("user-a", [host.hostId]);
     const bound = await installAccountLandingSendsMain(true);
     const { desktop: main } = bound;
     setLandingPlacementHostReader(() => host.hostId);
