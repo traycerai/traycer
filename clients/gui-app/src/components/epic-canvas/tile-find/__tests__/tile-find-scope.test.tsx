@@ -1,4 +1,10 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { useCallback, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useRegisterTileFindOpener } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -19,12 +25,15 @@ function makeBlankNode(instanceId: string): BlankTileRef {
   };
 }
 
-/** Tile content that can answer Find itself, showing how often it was asked. */
+/** Tile content that can answer Find itself, showing what each ask handed it. */
 function AnsweringContent(props: { readonly answers: boolean }): ReactNode {
-  const [timesAsked, setTimesAsked] = useState(0);
-  const open = useCallback(() => setTimesAsked((count) => count + 1), []);
+  const [asks, setAsks] = useState<ReadonlyArray<string>>([]);
+  const open = useCallback(
+    (typedWords: string) => setAsks((before) => [...before, typedWords]),
+    [],
+  );
   useRegisterTileFindOpener(props.answers ? open : null);
-  return <output aria-label="Times asked to find">{timesAsked}</output>;
+  return <output aria-label="Asked to find">{JSON.stringify(asks)}</output>;
 }
 
 function answeringTile(answers: boolean): ReactNode {
@@ -47,13 +56,21 @@ function pressFind(): void {
   });
 }
 
-function timesAsked(): string | null {
-  return screen.getByRole("status", { name: "Times asked to find" })
-    .textContent;
+/** The words handed over at each ask so far, as JSON. */
+function asks(): string | null {
+  return screen.getByRole("status", { name: "Asked to find" }).textContent;
 }
 
-function appBar(): HTMLElement | null {
-  return screen.queryByRole("textbox", { name: "Find in tile" });
+function appBar(): HTMLInputElement | null {
+  return screen.queryByRole<HTMLInputElement>("textbox", {
+    name: "Find in tile",
+  });
+}
+
+function typeInBar(words: string): void {
+  fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+    target: { value: words },
+  });
 }
 
 describe("<TileFindScope />", () => {
@@ -123,26 +140,36 @@ describe("<TileFindScope />", () => {
 
   it("lets the tile's content answer Find in place of the bar, until it stops answering", () => {
     const view = render(answeringTile(true));
-    expect(timesAsked()).toBe("0");
+    expect(asks()).toBe("[]");
 
     pressFind();
-    expect(timesAsked()).toBe("1");
+    expect(asks()).toBe('[""]');
     expect(appBar()).toBeNull();
 
     view.rerender(answeringTile(false));
     pressFind();
     expect(appBar()).not.toBeNull();
-    expect(timesAsked()).toBe("1");
+    expect(asks()).toBe('[""]');
   });
 
-  it("hands a bar that is already up over to content that starts answering Find", () => {
+  it("hands a bar that is already up, with its words, to content that starts answering Find, only once", () => {
     const view = render(answeringTile(false));
     pressFind();
-    expect(appBar()).not.toBeNull();
+    typeInBar("typed early");
 
     view.rerender(answeringTile(true));
-
     expect(appBar()).toBeNull();
-    expect(timesAsked()).toBe("1");
+    expect(asks()).toBe('["typed early"]');
+
+    // The words are the content's now, so the bar comes back without them.
+    view.rerender(answeringTile(false));
+    pressFind();
+    expect(appBar()?.value).toBe("");
+
+    // Closed by the reader, it still remembers what was typed.
+    typeInBar("kept");
+    fireEvent.click(screen.getByRole("button", { name: "Close find" }));
+    pressFind();
+    expect(appBar()?.value).toBe("kept");
   });
 });

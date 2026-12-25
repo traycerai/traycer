@@ -6,7 +6,9 @@ import {
   render,
   screen,
   waitFor,
+  type RenderResult,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { openActiveTileFind } from "@/lib/commands/tile-find";
 import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
@@ -66,8 +68,20 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
     }
   }
 
+  // Counts the query in a two-chapter text, as pdf.js reports a count.
   class PDFFindController {
-    constructor(_options: unknown) {}
+    constructor(options: { readonly eventBus: EventBus }) {
+      options.eventBus.on("find", (event) => {
+        const { query } = event as { readonly query: string };
+        const total =
+          query === ""
+            ? 0
+            : "Chapter one. Chapter two.".split(query).length - 1;
+        options.eventBus.dispatch("updatefindmatchescount", {
+          matchesCount: { current: Math.min(total, 1), total },
+        });
+      });
+    }
   }
 
   class PDFViewer {
@@ -203,6 +217,7 @@ afterEach(() => {
   useTileFindStore.getState().resetForTests();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 describe("<PdfPreview /> document lifecycle", () => {
@@ -372,8 +387,8 @@ describe("<PdfPreview /> document lifecycle", () => {
 });
 
 describe("<PdfPreview /> answering the app's Find", () => {
-  function renderInTile(): void {
-    render(
+  function tileShowing(url: string): ReactNode {
+    return (
       <TileFindScope
         node={{ id: "report", instanceId: "pdf-tile", type: "workspace-file" }}
         viewTabId="view-1"
@@ -381,9 +396,13 @@ describe("<PdfPreview /> answering the app's Find", () => {
         epicId="epic-1"
         isActive
       >
-        <PdfPreview {...baseProps({})} />
-      </TileFindScope>,
+        <PdfPreview {...baseProps({ url })} />
+      </TileFindScope>
     );
+  }
+
+  function renderInTile(): RenderResult {
+    return render(tileShowing("blob:first"));
   }
 
   function pressFind(): void {
@@ -418,11 +437,12 @@ describe("<PdfPreview /> answering the app's Find", () => {
     pressFind();
 
     expect(document.activeElement).toBe(searchBox);
+    expect(searchBox.value).toBe("chapter");
     expect(searchBox.selectionStart).toBe(0);
     expect(searchBox.selectionEnd).toBe("chapter".length);
   });
 
-  it("takes over from the app's bar once ready when Find came while the document was loading", async () => {
+  it("takes over from the app's bar once ready, with the words typed there while the document loaded", async () => {
     const loading = new Deferred<FakePdfDocument>();
     state.getDocument.mockReturnValueOnce(
       makeTask(
@@ -432,11 +452,72 @@ describe("<PdfPreview /> answering the app's Find", () => {
     );
     renderInTile();
     pressFind();
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "Chap" },
+    });
 
-    loading.resolve(makeDocument(Promise.resolve(null)));
-    const searchBox = await screen.findByLabelText("Find in document");
+    vi.useFakeTimers();
+    await act(async () => {
+      loading.resolve(makeDocument(Promise.resolve(null)));
+      await loading.promise;
+    });
 
-    await waitFor(() => expect(document.activeElement).toBe(searchBox));
+    const searchBox =
+      screen.getByLabelText<HTMLInputElement>("Find in document");
+    expect(searchBox.value).toBe("Chap");
+    expect(document.activeElement).toBe(searchBox);
+    // The cursor waits after the words, ready for the next letter.
+    expect([searchBox.selectionStart, searchBox.selectionEnd]).toEqual([4, 4]);
     expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(screen.getByText("1 / 2")).not.toBeNull();
+  });
+
+  it("brings none of those words to the next version of the file", async () => {
+    const first = new Deferred<FakePdfDocument>();
+    const second = new Deferred<FakePdfDocument>();
+    state.getDocument
+      .mockReturnValueOnce(
+        makeTask(
+          first.promise,
+          vi.fn(() => Promise.resolve()),
+        ),
+      )
+      .mockReturnValueOnce(
+        makeTask(
+          second.promise,
+          vi.fn(() => Promise.resolve()),
+        ),
+      );
+    const view = renderInTile();
+    pressFind();
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "Chap" },
+    });
+    await act(async () => {
+      first.resolve(makeDocument(Promise.resolve(null)));
+      await first.promise;
+    });
+    fireEvent.keyDown(screen.getByLabelText("Find in document"), {
+      key: "Escape",
+    });
+
+    view.rerender(tileShowing("blob:second"));
+    pressFind();
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Find in tile" })
+        .value,
+    ).toBe("");
+
+    await act(async () => {
+      second.resolve(makeDocument(Promise.resolve(null)));
+      await second.promise;
+    });
+    expect(
+      screen.getByLabelText<HTMLInputElement>("Find in document").value,
+    ).toBe("");
   });
 });

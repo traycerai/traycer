@@ -807,25 +807,44 @@ describe("<DocxPreview /> answering the app's Find", () => {
     pressFind();
 
     expect(document.activeElement).toBe(searchBox);
+    expect(searchBox.value).toBe("page");
     expect(searchBox.selectionStart).toBe(0);
     expect(searchBox.selectionEnd).toBe("page".length);
   });
 
-  it("takes over from the app's bar once ready when Find came while the document was loading", async () => {
+  it("takes over from the app's bar once ready, with the words typed there while the document loaded", async () => {
     const rendering = new Deferred<unknown>();
     state.renderAsync.mockImplementation((_data, body) => {
       body.append(
-        buildDocxWrapper([{ widthPx: 400, paragraphs: [["Page one"]] }]),
+        buildDocxWrapper([
+          { widthPx: 400, paragraphs: [["Page one"], ["Page two"]] },
+        ]),
       );
       return rendering.promise;
     });
     renderInTile();
     pressFind();
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "Pag" },
+    });
 
-    rendering.resolve(undefined);
-    const searchBox = await screen.findByLabelText("Find in document");
+    vi.useFakeTimers();
+    await act(async () => {
+      rendering.resolve(undefined);
+      await rendering.promise;
+    });
 
-    await waitFor(() => expect(document.activeElement).toBe(searchBox));
+    const searchBox =
+      screen.getByLabelText<HTMLInputElement>("Find in document");
+    expect(searchBox.value).toBe("Pag");
+    expect(document.activeElement).toBe(searchBox);
+    // The cursor waits after the words, ready for the next letter.
+    expect([searchBox.selectionStart, searchBox.selectionEnd]).toEqual([3, 3]);
     expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(screen.getByText("1 / 2")).not.toBeNull();
   });
 });
