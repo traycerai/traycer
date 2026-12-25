@@ -3,6 +3,12 @@ import {
   LOOPBACK_NOT_ADMITTED_CODE,
   LOOPBACK_TARGET_REFUSED_CODE,
 } from "@traycer/protocol/host/loopback-tunnel";
+import {
+  EGRESS_DENIED_CODE,
+  EGRESS_NOT_ADMITTED_CODE,
+  EGRESS_NOT_READY_CODE,
+  EGRESS_UNREACHABLE_CODE,
+} from "@traycer/protocol/host/page-egress";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_CONNECT_TIMEOUT_MS,
@@ -85,7 +91,10 @@ describe("RemoteHostLink", () => {
     });
 
     const first = makeHandlers();
-    link.connect({ address: "localhost", port: 5173 }, first.handlers);
+    link.connect(
+      { kind: "loopback", address: "localhost", port: 5173 },
+      first.handlers,
+    );
     expect(session1.openedStreams).toHaveLength(1);
     expect(session2.openedStreams).toHaveLength(0);
 
@@ -102,7 +111,10 @@ describe("RemoteHostLink", () => {
     expect(onEndedForGood).not.toHaveBeenCalled();
 
     const second = makeHandlers();
-    link.connect({ address: "::1", port: 5174 }, second.handlers);
+    link.connect(
+      { kind: "loopback", address: "::1", port: 5174 },
+      second.handlers,
+    );
     expect(session1.openedStreams).toHaveLength(1);
     expect(session2.openedStreams).toHaveLength(1);
     session2.openedStreams[0]?.emitAccept();
@@ -119,7 +131,10 @@ describe("RemoteHostLink", () => {
     });
 
     const { events, handlers } = makeHandlers();
-    link.connect({ address: "127.0.0.1", port: 3000 }, handlers);
+    link.connect(
+      { kind: "loopback", address: "127.0.0.1", port: 3000 },
+      handlers,
+    );
 
     await flushMicrotasks();
     expect(openSession).toHaveBeenCalledTimes(1);
@@ -148,7 +163,10 @@ describe("RemoteHostLink", () => {
     });
 
     const { events, handlers } = makeHandlers();
-    link.connect({ address: "localhost", port: 4000 }, handlers);
+    link.connect(
+      { kind: "loopback", address: "localhost", port: 4000 },
+      handlers,
+    );
     expect(session1.openedStreams).toHaveLength(0);
 
     link.replaceSession();
@@ -173,7 +191,10 @@ describe("RemoteHostLink", () => {
       onEndedForGood,
     });
     const heldA = makeHandlers();
-    linkA.connect({ address: "localhost", port: 5173 }, heldA.handlers);
+    linkA.connect(
+      { kind: "loopback", address: "localhost", port: 5173 },
+      heldA.handlers,
+    );
     await vi.advanceTimersByTimeAsync(REMOTE_CONNECT_TIMEOUT_MS - 1);
     expect(heldA.events.failed).toHaveLength(0);
 
@@ -188,7 +209,10 @@ describe("RemoteHostLink", () => {
       onEndedForGood: endedCallback,
     });
     const heldB = makeHandlers();
-    linkB.connect({ address: "localhost", port: 5173 }, heldB.handlers);
+    linkB.connect(
+      { kind: "loopback", address: "localhost", port: 5173 },
+      heldB.handlers,
+    );
     sessionB.emitClosed(true);
     expect(heldB.events.failed).toEqual(["ended"]);
     expect(endedCallback).toHaveBeenCalledTimes(1);
@@ -202,7 +226,10 @@ describe("RemoteHostLink", () => {
     });
 
     const { events, handlers } = makeHandlers();
-    link.connect({ address: "localhost", port: 5173 }, handlers);
+    link.connect(
+      { kind: "loopback", address: "localhost", port: 5173 },
+      handlers,
+    );
     await flushMicrotasks();
 
     expect(events.failed).toEqual(["ended"]);
@@ -217,8 +244,14 @@ describe("RemoteHostLink", () => {
 
     const refusedConn = makeHandlers();
     const siblingConn = makeHandlers();
-    link.connect({ address: "localhost", port: 9999 }, refusedConn.handlers);
-    link.connect({ address: "localhost", port: 5173 }, siblingConn.handlers);
+    link.connect(
+      { kind: "loopback", address: "localhost", port: 9999 },
+      refusedConn.handlers,
+    );
+    link.connect(
+      { kind: "loopback", address: "localhost", port: 5173 },
+      siblingConn.handlers,
+    );
 
     const refusedStream = session.openedStreams[0];
     const siblingStream = session.openedStreams[1];
@@ -240,7 +273,7 @@ describe("RemoteHostLink", () => {
 
     const notAdmittedConn = makeHandlers();
     link.connect(
-      { address: "localhost", port: 5174 },
+      { kind: "loopback", address: "localhost", port: 5174 },
       notAdmittedConn.handlers,
     );
     const thirdStream = session.openedStreams[2];
@@ -253,6 +286,107 @@ describe("RemoteHostLink", () => {
     expect(session.openedStreams).toHaveLength(3);
   });
 
+  it.each<[string, boolean, boolean]>([
+    ["loopback alone", true, false],
+    ["page egress alone", false, true],
+  ])(
+    "reads support for each stream on its own: %s",
+    async (_label, loopback, egress) => {
+      const session = new FakeTunnelSessionPort(
+        true,
+        loopback ? "supported" : "unsupported",
+      );
+      session.egress = egress ? "supported" : "unsupported";
+      const link = new RemoteHostLink({
+        openSession: () => session,
+        onEndedForGood: vi.fn(),
+      });
+
+      await expect(
+        link.probeSupport(REMOTE_CONNECT_TIMEOUT_MS),
+      ).resolves.toEqual({ loopback, egress });
+    },
+  );
+
+  it("opens a page egress stream for a site, with its host and port alone", async () => {
+    const session = new FakeTunnelSessionPort(true, "supported");
+    session.egress = "supported";
+    const link = new RemoteHostLink({
+      openSession: () => session,
+      onEndedForGood: vi.fn(),
+    });
+
+    const { events, handlers } = makeHandlers();
+    link.connect({ kind: "egress", host: "example.com", port: 443 }, handlers);
+    session.openedEgressStreams[0]?.emitAccept();
+    await flushMicrotasks();
+
+    expect(session.openedEgressStreams.map((stream) => stream.target)).toEqual([
+      { host: "example.com", port: 443 },
+    ]);
+    expect(session.openedStreams).toHaveLength(0);
+    expect(events.opened).toBe(1);
+  });
+
+  it("ends the network on EGRESS_NOT_ADMITTED, without retrying", async () => {
+    const session = new FakeTunnelSessionPort(true, "supported");
+    session.egress = "supported";
+    const onEndedForGood = vi.fn();
+    const link = new RemoteHostLink({
+      openSession: () => session,
+      onEndedForGood,
+    });
+
+    const { events, handlers } = makeHandlers();
+    link.connect({ kind: "egress", host: "example.com", port: 443 }, handlers);
+    session.openedEgressStreams[0]?.emitFatal(
+      EGRESS_NOT_ADMITTED_CODE,
+      "not admitted",
+    );
+
+    expect(events.failed).toEqual(["refused"]);
+    expect(onEndedForGood).toHaveBeenCalledTimes(1);
+    expect(session.openedEgressStreams).toHaveLength(1);
+  });
+
+  it.each([EGRESS_DENIED_CODE, EGRESS_UNREACHABLE_CODE, EGRESS_NOT_READY_CODE])(
+    "fails the one connection on %s and leaves the other open",
+    async (code) => {
+      const session = new FakeTunnelSessionPort(true, "supported");
+      session.egress = "supported";
+      const onEndedForGood = vi.fn();
+      const link = new RemoteHostLink({
+        openSession: () => session,
+        onEndedForGood,
+      });
+
+      const failed = makeHandlers();
+      const sibling = makeHandlers();
+      link.connect(
+        { kind: "egress", host: "blocked.example", port: 443 },
+        failed.handlers,
+      );
+      link.connect(
+        { kind: "egress", host: "example.com", port: 443 },
+        sibling.handlers,
+      );
+      const [failedStream, siblingStream] = session.openedEgressStreams;
+      if (failedStream === undefined || siblingStream === undefined) {
+        throw new Error("expected two streams");
+      }
+      siblingStream.emitAccept();
+
+      failedStream.emitFatal(code, "no");
+      siblingStream.emitData(Buffer.from("still-alive", "utf8"));
+      await flushMicrotasks();
+
+      expect(failed.events.failed).toEqual(["refused"]);
+      expect(sibling.events.data).toEqual(["still-alive"]);
+      expect(sibling.events.failed).toEqual([]);
+      expect(onEndedForGood).not.toHaveBeenCalled();
+    },
+  );
+
   it("fails immediately with 'unsupported' without waiting 30 s when the session is ready without tunnel support", async () => {
     vi.useFakeTimers();
     const session = new FakeTunnelSessionPort(true, "unsupported");
@@ -262,7 +396,10 @@ describe("RemoteHostLink", () => {
     });
 
     const { events, handlers } = makeHandlers();
-    link.connect({ address: "localhost", port: 5173 }, handlers);
+    link.connect(
+      { kind: "loopback", address: "localhost", port: 5173 },
+      handlers,
+    );
     await flushMicrotasks();
 
     expect(events.failed).toEqual(["unsupported"]);
@@ -296,7 +433,10 @@ describe("RemoteHostLink", () => {
       const { session, link, onEndedForGood } = maskedLink();
 
       const { events, handlers } = makeHandlers();
-      link.connect({ address: "localhost", port: 5173 }, handlers);
+      link.connect(
+        { kind: "loopback", address: "localhost", port: 5173 },
+        handlers,
+      );
       await flushMicrotasks();
       expect(session.openedStreams).toHaveLength(0);
 
@@ -324,7 +464,10 @@ describe("RemoteHostLink", () => {
       const { session, link } = maskedLink();
 
       const { events, handlers } = makeHandlers();
-      link.connect({ address: "localhost", port: 5173 }, handlers);
+      link.connect(
+        { kind: "loopback", address: "localhost", port: 5173 },
+        handlers,
+      );
       await flushMicrotasks();
       expect(session.openedStreams).toHaveLength(0);
 
@@ -340,7 +483,10 @@ describe("RemoteHostLink", () => {
       const { session, link, onEndedForGood } = maskedLink();
 
       const { events, handlers } = makeHandlers();
-      link.connect({ address: "localhost", port: 5173 }, handlers);
+      link.connect(
+        { kind: "loopback", address: "localhost", port: 5173 },
+        handlers,
+      );
       await flushMicrotasks();
       expect(session.openedStreams).toHaveLength(0);
       expect(events.failed).toEqual([]);
@@ -356,7 +502,10 @@ describe("RemoteHostLink", () => {
       const { session, link } = maskedLink();
 
       const { events, handlers } = makeHandlers();
-      link.connect({ address: "localhost", port: 5173 }, handlers);
+      link.connect(
+        { kind: "loopback", address: "localhost", port: 5173 },
+        handlers,
+      );
       await vi.advanceTimersByTimeAsync(5_000);
       session.expireMask();
       expect(events.failed).toEqual([]);
@@ -387,7 +536,7 @@ describe("RemoteHostLink", () => {
       });
       const { events, handlers } = makeHandlers();
       const tunnel = link.connect(
-        { address: "localhost", port: 5173 },
+        { kind: "loopback", address: "localhost", port: 5173 },
         handlers,
       );
       const stream = session.openedStreams[0];

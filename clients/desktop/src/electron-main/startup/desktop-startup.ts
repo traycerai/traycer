@@ -659,9 +659,11 @@ async function timed(
 export function runPreReady(state: BootState): void {
   trimUnusedChromiumFeatures();
   configureV8HeapSize();
-  // No `setWebRTCIPHandlingPolicy` call, deliberately - full write-up in
-  // `traycer-host`'s `BROWSER_CAPTURE_HELPER_PERMISSIONS`
-  // (browser-capture-helper.ts).
+  // No `setWebRTCIPHandlingPolicy` call for the app's own window,
+  // deliberately - full write-up in `traycer-host`'s
+  // `BROWSER_CAPTURE_HELPER_PERMISSIONS` (browser-capture-helper.ts). Only the
+  // pages of a machine whose traffic leaves from that machine get one
+  // (webview-guest-birth.ts).
   applyHardwareAccelerationPreference();
   applyRemoteDebuggingPortPreference(state.config.environment);
   suppressWslKernelCoreDumps();
