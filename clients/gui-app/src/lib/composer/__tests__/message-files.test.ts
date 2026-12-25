@@ -481,7 +481,7 @@ describe("an upload already running", () => {
     const target = targetOn(TEAM_HOST, computer.question);
     await attachFileAttachment({
       file: new File([file.bytes], file.fileName),
-      target,
+      destination: { target, awaitsUpload: true },
       press: testWritePress().press,
       put: computer.put,
       insert: () => "inserted",

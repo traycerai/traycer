@@ -34,7 +34,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { v4 as uuid } from "uuid";
 import { OlderComputerError } from "./older-computer";
 import { base64ToBytes } from "@/lib/composer/image-base64";
-import { startImageRestore } from "@/lib/composer/landing-image-store";
+import {
+  startDraftFileWrite,
+  startImageRestore,
+} from "@/lib/composer/landing-image-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   appendImageAttachmentAtoms,
@@ -62,7 +65,6 @@ export interface PendingLocalDraftEdit {
 }
 
 export interface RecoverChatDraftOptions {
-  readonly uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null;
   readonly flushLocalDraft: (() => Promise<void> | void) | null;
   readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
 }
@@ -642,7 +644,8 @@ function commitRecoveredDraft(
 }
 
 /** Only the draft transfer may be repeated after a receipt, never the send.
- * Keep the source intact until the destination can take all of the edit. */
+ * Keep the source intact until the destination can take all of the edit. Its
+ * files move to the device's store, which the chat's composer sends from. */
 export async function recoverChatDraft(
   draft: ChatDraft,
   options: RecoverChatDraftOptions | null,
@@ -650,12 +653,12 @@ export async function recoverChatDraft(
   const address = pendingTransferAddress(draft);
   if (!address || !canRecoverChatDraft(draft, address)) return;
   const restore = draft.crops.length ? startImageRestore() : null;
+  const files = attachedFiles(draft, draft.content);
+  const kept = files.length ? startDraftFileWrite() : null;
   try {
-    const files = attachedFiles(draft, draft.content);
-    if (files.length) {
-      if (!options?.uploadFiles) return;
-      await options.uploadFiles(files);
-    }
+    // One at a time: each can be 64 MiB.
+    for (const { hash, file } of files)
+      await kept?.put(hash, new Uint8Array(await file.arrayBuffer()));
     if (restore)
       await Promise.all(
         draft.crops.map(async (crop) => {
@@ -680,5 +683,6 @@ export async function recoverChatDraft(
     return;
   } finally {
     restore?.end();
+    kept?.end();
   }
 }

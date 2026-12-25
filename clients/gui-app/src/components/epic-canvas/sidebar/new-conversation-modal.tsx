@@ -270,6 +270,7 @@ import {
 import {
   ownerGoneOnUnmount,
   readStagedSandbox,
+  useSandboxPicked,
   useStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -1795,9 +1796,8 @@ function ComputerNewConversationModalBody(
   );
   const draftWorkspaceFolderCount = draftWorkspace.folders.length;
   const runnerHost = useRunnerHost();
-  // Files go to the placement host, the one the chat is created on. A create
-  // on another host (the picker moved) pulls them by hash from the cloud copy
-  // that host publishes.
+  // The draft's files wait on the placement host when a person owns it. The
+  // message brings them to any other computer the chat is created on.
   const putFileBlob = useDraftsPutFileBlob();
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
@@ -1812,6 +1812,7 @@ function ComputerNewConversationModalBody(
   const fileRoute = useComposerFileRoute({
     hostId: resolvedHostId,
     client: hostClient,
+    runsElsewhere: useSandboxPicked(stagingSurfaceKey(sandboxStaging)),
     putFileBlob,
     settleDraft: settleDraftFile,
   });

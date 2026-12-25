@@ -68,11 +68,7 @@ import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annota
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
-import { mapWithConcurrency } from "@/lib/map-with-concurrency";
-import {
-  readFileBytes,
-  uploadDraftFile,
-} from "@/lib/composer/file-attachment-upload";
+import { readFileBytes } from "@/lib/composer/file-attachment-upload";
 import { sendableContent, suppliedOrTold } from "@/lib/composer/message-files";
 import {
   useSupplyMessageFiles,
@@ -508,9 +504,6 @@ function useTransferTargetReady(draft: ChatDraft): boolean {
 }
 
 function useRecoverDraft(draft: ChatDraft, localSync: LocalDraftSync | null) {
-  const client = useHostClientForHostId(draft.hostId);
-  const put = usePutFileBlob(useDraftsPutFileBlob());
-  const takePress = useWritePress();
   const { take, holder } = useWriteSlot<"move">();
   const draftRef = useRef(draft);
   const localSyncRef = useRef(localSync);
@@ -544,26 +537,8 @@ function useRecoverDraft(draft: ChatDraft, localSync: LocalDraftSync | null) {
       const movedRevision = targetDraft.revision;
       activeRevisionRef.current = movedRevision;
       queuedRetryRef.current = false;
-      const press = takePress();
-      const current = () =>
-        !writePressEnded(press) &&
-        client?.getActiveHostId() === targetDraft.hostId &&
-        sendsAsQueueOwner(client, targetDraft.userId);
       const sync = localSyncRef.current;
       void recoverChatDraft(targetDraft, {
-        uploadFiles: async (files) => {
-          if (!client || !current())
-            throw new Error("Reconnect to transfer attachments.");
-          await mapWithConcurrency(files, 1, (file) =>
-            uploadDraftFile({
-              file,
-              target: { hostId: targetDraft.hostId, client },
-              put,
-              press,
-              current,
-            }),
-          );
-        },
         flushLocalDraft: sync ? sync.flush : null,
         readPendingEdit: sync ? sync.readPendingEdit : null,
       }).finally(() => {
@@ -579,7 +554,7 @@ function useRecoverDraft(draft: ChatDraft, localSync: LocalDraftSync | null) {
         if (shouldRetry) runMove();
       });
     },
-    [client, put, takePress, take],
+    [take],
   );
   return { move, holder };
 }
@@ -2239,7 +2214,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     pathsReachTarget: useTypedPathsReach(activeHostId),
     memoryOnlyImages: true,
     fileRoute: {
-      target: hostClient ? { client: hostClient, hostId: activeHostId } : null,
+      target: null,
+      awaitsUpload: false,
       put,
       settleDraft: () => undefined,
       saveLocal: async (file) => {

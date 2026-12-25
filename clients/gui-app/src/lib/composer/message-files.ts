@@ -145,7 +145,7 @@ export interface SupplyMessageFilesInput {
 }
 
 /** The digests the computer lacks, or `null` for one that cannot be asked. */
-interface LackingFiles {
+export interface LackingFiles {
   readonly missing: ReadonlySet<string>;
   readonly unread: ReadonlySet<string>;
 }
@@ -241,7 +241,7 @@ async function uploadLackingFiles(
 }
 
 /** A computer that cannot be asked counts as lacking every file. */
-function isLacking(lacking: LackingFiles | null, hash: string): boolean {
+export function isLacking(lacking: LackingFiles | null, hash: string): boolean {
   return (
     lacking === null || lacking.missing.has(hash) || lacking.unread.has(hash)
   );
@@ -270,7 +270,8 @@ async function uploadHeldFile(
   return true;
 }
 
-async function findLackingFiles(
+/** Ask a computer which of `files` it lacks. */
+export async function findLackingFiles(
   target: MessageFilesTarget,
   files: readonly MessageFile[],
   signal: AbortSignal,

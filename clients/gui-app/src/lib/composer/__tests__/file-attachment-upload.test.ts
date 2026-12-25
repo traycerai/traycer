@@ -58,6 +58,7 @@ import {
   targetFor,
   uniqueFile,
   UNUSED_REQUESTER,
+  uploadsTo,
   waitForSettled,
 } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -67,6 +68,8 @@ const toasts = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: toasts.error,
 }));
+
+const NO_COMPUTER = { target: null, awaitsUpload: true };
 
 function settled(id: string): Promise<void> {
   return waitForSettled(id, readFileAttachmentUploadStatus);
@@ -98,7 +101,7 @@ async function attachTo(
   };
   await attachFileAttachment({
     file,
-    target,
+    destination: { target, awaitsUpload: true },
     press: testWritePress().press,
     put,
     insert,
@@ -121,11 +124,15 @@ afterEach(() => {
 
 describe("refuseFileAttachment", () => {
   it("refuses a file over the cap, with no host consulted", () => {
-    expect(refuseFileAttachment(oversizedFile(), null)).toBe("too-large");
+    expect(refuseFileAttachment(oversizedFile(), NO_COMPUTER)).toBe(
+      "too-large",
+    );
   });
 
   it("refuses when the composer has no host", () => {
-    expect(refuseFileAttachment(uniqueFile("a.txt"), null)).toBe("no-host");
+    expect(refuseFileAttachment(uniqueFile("a.txt"), NO_COMPUTER)).toBe(
+      "no-host",
+    );
   });
 
   it("refuses a host whose drafts.putBlob is below 1.2, and one without the method", () => {
@@ -134,22 +141,22 @@ describe("refuseFileAttachment", () => {
     recordNegotiatedHostManifest(hostId, {
       "drafts.putBlob": { major: 1, minor: 1 },
     });
-    expect(refuseFileAttachment(file, targetFor(hostId))).toBe("host-outdated");
+    expect(refuseFileAttachment(file, uploadsTo(hostId))).toBe("host-outdated");
     resetNegotiatedManifests();
     recordNegotiatedHostManifest(hostId, {
       "drafts.getBlob": { major: 1, minor: 0 },
     });
-    expect(refuseFileAttachment(file, targetFor(hostId))).toBe("host-outdated");
+    expect(refuseFileAttachment(file, uploadsTo(hostId))).toBe("host-outdated");
   });
 
   it("admits a 1.2 host, and a host whose handshake has not settled", () => {
     const hostId = freshHostId("host");
     const file = uniqueFile("a.txt");
-    expect(refuseFileAttachment(file, targetFor(hostId))).toBeNull();
+    expect(refuseFileAttachment(file, uploadsTo(hostId))).toBeNull();
     recordNegotiatedHostManifest(hostId, {
       "drafts.putBlob": { major: 1, minor: 2 },
     });
-    expect(refuseFileAttachment(file, targetFor(hostId))).toBeNull();
+    expect(refuseFileAttachment(file, uploadsTo(hostId))).toBeNull();
   });
 });
 
@@ -384,7 +391,7 @@ describe("attachFileAttachment", () => {
       const settle = recordingSettle();
       const placed = await attachFileAttachment({
         file: uniqueFile("a.txt"),
-        target: targetFor(freshHostId("host")),
+        destination: uploadsTo(freshHostId("host")),
         press: testWritePress().press,
         put,
         insert: () => answer,

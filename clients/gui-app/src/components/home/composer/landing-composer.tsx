@@ -199,6 +199,7 @@ import {
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
   stagedSandboxLaunchToken,
+  useSandboxPicked,
   useStagedSandboxStore,
   type HandoffOwnerWatch,
   type StagedSandbox,
@@ -1312,6 +1313,7 @@ function ComputerLandingComposer(
   const fileRoute = useComposerFileRoute({
     hostId: resolvedHostId,
     client: hostClient,
+    runsElsewhere: useSandboxPicked(composerSurfaceKey),
     putFileBlob,
     settleDraft: settleDraftFile,
   });

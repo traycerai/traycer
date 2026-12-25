@@ -900,6 +900,7 @@ function ChatComposerImpl(
   const fileRoute = useComposerFileRoute({
     hostId: tabHostId,
     client: hostClient,
+    runsElsewhere: resting,
     putFileBlob,
     settleDraft: settleDraftFile,
     uploadAdmission:
