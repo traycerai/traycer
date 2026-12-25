@@ -3705,35 +3705,44 @@ function MarkedReceiptFromChatRows(props: {
         (row) => row.role === "user" && row.messageId === messageId,
       ),
   );
+  // Each ask reloads the record, which must not restart the delays.
+  const claim = JSON.stringify([dispatch.input, dispatch.delivery]);
+  const latestClaim = useRef(dispatch);
+  useLayoutEffect(() => {
+    latestClaim.current = dispatch;
+  }, [dispatch]);
+  const { id, epicId } = send;
   useEffect(() => {
     if (!taken) return;
+    const asked = latestClaim.current;
     let disposed = false;
-    const ownership = holdPendingSandboxSendOwnership(send.id);
+    const ownership = holdPendingSandboxSendOwnership(id);
     void ownership.ready
       .then(async (granted) => {
         if (disposed || !granted) return;
-        const reservation = capturePendingSandboxSendReservation(send.id);
+        const reservation = capturePendingSandboxSendReservation(id);
         if (reservation === null) return;
         const recorded = await recordObservedMarkedReceipt(
-          send,
-          dispatch,
+          id,
+          asked,
           reservation,
+          () => !disposed,
         );
         if (recorded !== "recorded") return;
-        useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
-        dropDeliveredNewBotPin(send.epicId, dispatch.delivery.hostId);
+        useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(id));
+        dropDeliveredNewBotPin(epicId, asked.delivery.hostId);
       })
       .catch(() => {
         appLogger.errorWithFields(
           "[pending-send] marked receipt was not recorded",
-          { pendingId: send.id },
+          { pendingId: id },
         );
       });
     return () => {
       disposed = true;
       ownership.release();
     };
-  }, [dispatch, send, taken]);
+  }, [claim, epicId, id, taken]);
   return null;
 }
 

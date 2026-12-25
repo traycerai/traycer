@@ -136,6 +136,34 @@ describe("an uncertain claim whose chat the window can read", () => {
     expect(createChatCalls()).toEqual([]);
   });
 
+  it("asks again when main holds that receipt, then records it", async () => {
+    const row = await seedMarkedClaim("uncertain", false);
+    const chat = openChatHolding(row, row.messageId);
+    main.script("record-driver-receipt", "held", false);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mount();
+
+    act(() => chat.show());
+    await main.whenAsked("record-driver-receipt", 1);
+    expect(servedPending(row)).toMatchObject({
+      dispatch: { status: "uncertain" },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    expect(syncCount("record-driver-receipt")).toBe(2);
+    expect(servedPending(row)).toMatchObject({
+      dispatch: null,
+      delivery: { chatId: row.chatId },
+    });
+    expect(screen.queryByTestId("pending-sandbox-dispatch")).toBeNull();
+    expect(readStagedSandbox(pendingSendSurfaceKey(row.id))).toBeNull();
+    expect(createChatCalls()).toEqual([]);
+  });
+
   it("stays uncertain when the chat does not hold its message", async () => {
     const row = await seedMarkedClaim("uncertain", false);
     const chat = openChatHolding(row, "another-message");
