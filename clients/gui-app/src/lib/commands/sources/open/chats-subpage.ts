@@ -299,6 +299,7 @@ function materializeChatItem(
   const meta: OpenerChatRowMeta = {
     kind: row.kind,
     chatId: row.chatId,
+    taskId: row.cloudTaskId.length > 0 ? row.cloudTaskId : null,
     appearance: row.appearance,
     ownerLabel: row.ownerLabel,
     archived: row.archived,
