@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 import type { ToolInputDetail } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
@@ -48,9 +49,9 @@ export function dashboardPreviewCall(
   return { by: "operation", operationId };
 }
 
-const bringingTabsBackSchema = z
-  .array(z.object({ op: z.literal("bringBack") }))
-  .min(1);
+const bringingTabsBackSchema = lazySchema(() =>
+  z.array(z.object({ op: z.literal("bringBack") })).min(1),
+);
 
 /** `tabs` is the JSON of the call's tab edits; one that cannot be read is not. */
 function onlyBringsTabsBack(tabs: string | null): boolean {
