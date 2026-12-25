@@ -1,4 +1,3 @@
-import { notifyManager } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -47,6 +46,7 @@ import {
   renderAfterEnvironmentsRead,
   saidBy,
   TEAM_ENVIRONMENT,
+  whenHistoryDrawn,
 } from "./skill-change-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -275,12 +275,7 @@ describe("what a skills line says", () => {
       settleInStore(shell, "notes", as);
       const harness = mountInChat(shell, lineOf("line", drawnTurn(cards)));
 
-      await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
-      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-      // What the line says before History answers can be the same words.
-      await act(
-        () => new Promise<void>((drawn) => notifyManager.schedule(drawn)),
-      );
+      await whenHistoryDrawn(shell, harness);
       expect(saidBy(region("line"))).toBe(words);
     },
   );

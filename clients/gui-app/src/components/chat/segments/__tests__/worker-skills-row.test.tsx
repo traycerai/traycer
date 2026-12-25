@@ -48,6 +48,7 @@ import {
   renderAfterEnvironmentsRead,
   saidBy,
   TEAM_ENVIRONMENT,
+  whenHistoryDrawn,
 } from "./skill-change-test-support";
 
 const canvas = vi.hoisted(() => ({ openTile: vi.fn() }));
@@ -377,7 +378,7 @@ describe("what a row of workers' skill changes says", () => {
         },
       }),
     ]);
-    await mountDetailed(
+    const harness = await mountDetailed(
       shell,
       turnWith(
         [],
@@ -388,9 +389,8 @@ describe("what a row of workers' skill changes says", () => {
       ),
     );
 
-    await waitFor(() =>
-      expect(rowSays(onlyRow())).toMatch(/^Reword steps updated notes · /),
-    );
+    await whenHistoryDrawn(shell, harness);
+    expect(rowSays(onlyRow())).toMatch(/^Reword steps updated notes · /);
   });
 
   it("cuts a long name before its bracket, and says the whole name on hover", async () => {
