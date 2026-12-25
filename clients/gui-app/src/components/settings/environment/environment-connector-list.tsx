@@ -1,4 +1,11 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useEffectEvent,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
@@ -10,7 +17,18 @@ import {
   connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
+import {
+  webhookUsageBots,
+  type ConnectorUsageBot,
+} from "@traycer/protocol/environment/connector-usage";
+import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
+import {
+  acknowledgeSettingsOpenIntent,
+  useSettingsOpenIntent,
+} from "@/stores/tabs/settings-open-intent-store";
+import { WEBHOOK_SERVICE } from "./bot-service";
+import { BotServiceRow, BotServiceTile } from "./bot-service-entry";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import {
   connectorConfigured,
@@ -75,6 +93,8 @@ interface Entry {
   readonly name: string;
   /** Null where a press on its tile can do nothing. */
   readonly connect: ((opener: HTMLElement) => void) | null;
+  /** A tile of its own. Null for one that a press connects. */
+  readonly tile: ReactNode;
 }
 
 const NEEDS_THE_PERSON = 0;
@@ -103,6 +123,12 @@ export function EnvironmentConnectorList(props: {
     environmentId === null ? NO_RETURNS : environmentReturns(environmentId),
   );
   const searched = search.trim() !== "";
+  const webhookBots = useWebhookBots(page.usage);
+  const [pickingWebhook, setPickingWebhook] = useState(false);
+  useWebhookAsked(() => {
+    props.onSearch(WEBHOOK_SERVICE.id);
+    setPickingWebhook(true);
+  });
   const entries = [
     githubEntry(props.github, page),
     ...props.listings.map((listing) =>
@@ -113,6 +139,10 @@ export function EnvironmentConnectorList(props: {
         adding: props.addingKey === listing.key,
       }),
     ),
+    webhookEntry(webhookBots, page, {
+      picking: pickingWebhook,
+      onPicking: setPickingWebhook,
+    }),
   ].filter((entry) => entry !== null);
   const fresh = entries.flatMap(({ key, row }) =>
     row?.attempted === true && !touched.includes(key) ? [key] : [],
@@ -162,23 +192,27 @@ export function EnvironmentConnectorList(props: {
               (first, second) =>
                 serviceIndex(first.key) - serviceIndex(second.key),
             )
-            .map(({ key, name, connect }) => (
-              <ConnectorTile
-                key={key}
-                connector={key}
-                name={name}
-                held={page.held}
-                onPress={
-                  connect === null
-                    ? null
-                    : (tile) => {
-                        // Its row must be in sight, whatever was searched for.
-                        props.onSearch("");
-                        connect(tile);
-                      }
-                }
-              />
-            ))}
+            .map(({ key, name, connect, tile }) =>
+              tile === null ? (
+                <ConnectorTile
+                  key={key}
+                  connector={key}
+                  name={name}
+                  held={page.held}
+                  onPress={
+                    connect === null
+                      ? null
+                      : (pressed) => {
+                          // Its row must be in sight, whatever was searched for.
+                          props.onSearch("");
+                          connect(pressed);
+                        }
+                  }
+                />
+              ) : (
+                <Fragment key={key}>{tile}</Fragment>
+              ),
+            )}
         </ConnectorsToAdd>
       ) : null}
       {searched && rows.length === 0 && tiles.length === 0 ? (
@@ -232,6 +266,64 @@ function EntryRow(props: {
   );
 }
 
+/** The bots that have a webhook, as last read, so a reread moves nothing. */
+function useWebhookBots(
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] {
+  const [known, setKnown] = useState<readonly ConnectorUsageBot[]>([]);
+  const read = usage === "loading" ? null : webhookUsageBots(usage);
+  if (read !== null && read !== known) setKnown(read);
+  return read ?? known;
+}
+
+/** Runs `show` once when Settings was opened at Webhook. */
+function useWebhookAsked(show: () => void): void {
+  const intent = useSettingsOpenIntent("mcp-servers");
+  const asked = intent?.tab === WEBHOOK_SERVICE.id ? intent.id : null;
+  const onAsked = useEffectEvent(show);
+  useEffect(() => {
+    if (asked === null) return;
+    onAsked();
+    acknowledgeSettingsOpenIntent(asked);
+  }, [asked]);
+}
+
+function webhookEntry(
+  bots: readonly ConnectorUsageBot[],
+  page: ConnectorListPage,
+  picker: {
+    readonly picking: boolean;
+    readonly onPicking: (picking: boolean) => void;
+  },
+): Entry {
+  const { id, name } = WEBHOOK_SERVICE;
+  const category = serviceCategory(id);
+  const shared = {
+    ...picker,
+    service: WEBHOOK_SERVICE,
+    held: page.held,
+    canEdit: page.canEdit && page.environmentId !== null,
+  };
+  return {
+    key: id,
+    name,
+    category,
+    words: [name, category ?? ""],
+    connect: null,
+    tile: <BotServiceTile {...shared} />,
+    row:
+      bots.length === 0
+        ? null
+        : {
+            rank: SETTLED,
+            connecting: false,
+            connected: true,
+            attempted: false,
+            content: <BotServiceRow {...shared} bots={bots} />,
+          },
+  };
+}
+
 function serviceIndex(key: string): number {
   return CONNECTOR_LIST_SERVICES.findIndex(({ id }) => id === key);
 }
@@ -277,6 +369,7 @@ function listingEntry(
       page.canEdit && page.environmentId !== null && !listing.blocked
         ? (opener: HTMLElement) => page.onPress(listing, opener)
         : null,
+    tile: null,
   };
   if (now.adding)
     return {
@@ -360,6 +453,7 @@ function githubEntry(
       ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
     ],
     connect: page.canEdit ? () => connection.connect(null) : null,
+    tile: null,
     // Accounts that couldn't be read are a line in the list, not an offer.
     row:
       holds || attempt !== null || row === undefined

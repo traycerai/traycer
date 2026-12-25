@@ -10,6 +10,7 @@ import { ShareOnXController } from "@/components/share-on-x/share-on-x-controlle
 import { DesktopZoomController } from "@/components/layout/bridges/desktop-zoom-controller";
 import { HostControllerStatusListener } from "@/components/layout/bridges/host-controller-status-listener";
 import { LinkLoginDeepLinkBridge } from "@/components/layout/bridges/link-login-deep-link-bridge";
+import { WebhookLinkBridge } from "@/components/layout/bridges/webhook-link-bridge";
 import { RunnerHostBridges } from "@/components/layout/bridges/runner-host-bridges";
 import { WorktreeDeleteProgressToastBridge } from "@/components/layout/bridges/worktree-delete-progress-toast-bridge";
 import { SessionImportProgressToastBridge } from "@/components/layout/bridges/session-import-progress-toast-bridge";
@@ -422,6 +423,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
       <SessionImportAnnouncementController />
       <ShareOnXController />
       <LinkLoginDeepLinkBridge />
+      <WebhookLinkBridge />
       <WorktreeDeleteProgressToastBridge />
       <SessionImportProgressToastBridge />
       <HarnessCatalogPrefetcher />

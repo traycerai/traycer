@@ -143,7 +143,7 @@ function openDraft(
     readonly anchorText: string | null;
     readonly startMessage: ThreadStartMessage | null;
   },
-  quote: JsonContent | null,
+  start: JsonContent | null,
 ): void {
   const { thread, fork, anchorTitle, anchorText, startMessage } = target;
   const handle = getOpenEpicRegistry().peek(epicId);
@@ -185,7 +185,7 @@ function openDraft(
         anchorText,
         startMessage,
       },
-      quote,
+      start,
     ).then((draft) => {
       if (!stillOpen()) return closeChatDraft(userId, draft.id);
       const initialTitle =
@@ -208,7 +208,7 @@ function openDraft(
   // is still opening its tab does nothing.
   const reusable =
     fork === null &&
-    quote === null &&
+    start === null &&
     (thread === null || thread.anchorMessageId === null);
   const key = JSON.stringify([epicId, thread?.botChatId ?? null]);
   if (reusable && openingDrafts.has(key)) return;
@@ -401,18 +401,24 @@ function unusedDraftFor(
   );
 }
 
+const NEW_BOT = {
+  thread: null,
+  fork: null,
+  anchorTitle: null,
+  anchorText: null,
+  startMessage: null,
+} as const;
+
 export function createTaskBot(taskId: string): void {
-  openDraft(
-    taskId,
-    {
-      thread: null,
-      fork: null,
-      anchorTitle: null,
-      anchorText: null,
-      startMessage: null,
-    },
-    null,
-  );
+  openDraft(taskId, NEW_BOT, null);
+}
+
+/** {@link createTaskBot}, with `text` in its box for the person to finish and send. */
+export function createTaskBotWithDraft(taskId: string, text: string): void {
+  openDraft(taskId, NEW_BOT, {
+    type: "paragraph",
+    content: [{ type: "text", text }],
+  });
 }
 
 export function startFreshThread(taskId: string, botChatId: string): void {

@@ -504,6 +504,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
 
+  /** Null where the OS never opens this app at an address. */
+  readonly webhookLinks: IWebhookLinkSource | null;
+
   /**
    * Verifies a step-up OTP and retains the short-TTL bearer credential inside
    * the runner-host boundary. Returns only expiry metadata for renderer batch
@@ -2055,6 +2058,14 @@ export interface ILinkLoginDeepLinkSource {
   onLinkLoginCode(
     handler: (delivery: LinkLoginDeepLinkDelivery) => void,
   ): Disposable;
+}
+
+/**
+ * Openings of the address that shows Settings at Webhook. The shell keeps one
+ * that arrives before `handler` does, and hands each over once.
+ */
+export interface IWebhookLinkSource {
+  onOpened(handler: () => void): Disposable;
 }
 
 /**

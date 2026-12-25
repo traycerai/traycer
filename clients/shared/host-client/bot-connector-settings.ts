@@ -4,6 +4,7 @@
 import { z } from "zod";
 import {
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+  CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
   connectorUsageResponseSchema,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
@@ -1295,7 +1296,10 @@ export async function botConnectorSettingsViaHttp(
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
   if (checked.data.op === "usage.list")
-    headers[CAPABILITIES_HEADER] = CONNECTOR_USAGE_APPEARANCE_CAPABILITY;
+    headers[CAPABILITIES_HEADER] = [
+      CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+      CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
+    ].join(",");
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {

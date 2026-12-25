@@ -1,4 +1,4 @@
-import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { create } from "zustand";
 import {
   useEpicCanvasStore,
@@ -64,8 +64,9 @@ export interface BotSettingsTarget {
 }
 
 export interface PendingUsage {
-  readonly bot: ConnectorUsageBot;
+  readonly bot: ConnectorBotKey;
   readonly initialTab: "channels" | "triggers";
+  readonly webhook?: BotWebhookOpening;
   readonly opener: HTMLElement;
 }
 
@@ -95,14 +96,30 @@ export function openBotSettings(
 
 /** The task may still be opening. Its surface consumes this exact address. */
 export function openUsageBotSettings(
-  bot: ConnectorUsageBot,
+  bot: ConnectorBotKey,
   initialTab: "channels" | "triggers",
   opener: HTMLElement,
 ): boolean {
-  if (useBotSettingsDialogStore.getState().target !== null) return false;
-  useBotSettingsDialogStore.setState({
-    pendingUsage: { bot, initialTab, opener },
+  return requestUsageBotSettings({ bot, initialTab, opener });
+}
+
+/** {@link openBotWebhook} for a bot whose task may still be opening. */
+export function openUsageBotWebhook(
+  bot: ConnectorBotKey,
+  webhook: BotWebhookOpening,
+  opener: HTMLElement,
+): boolean {
+  return requestUsageBotSettings({
+    bot,
+    initialTab: "triggers",
+    webhook,
+    opener,
   });
+}
+
+function requestUsageBotSettings(pendingUsage: PendingUsage): boolean {
+  if (useBotSettingsDialogStore.getState().target !== null) return false;
+  useBotSettingsDialogStore.setState({ pendingUsage });
   return true;
 }
 
@@ -154,13 +171,14 @@ export function settleUsageBotSettings(
     useBotSettingsDialogStore.setState({ pendingUsage: null });
     return;
   }
-  const { bot, initialTab, opener } = request;
+  const { bot, initialTab, webhook, opener } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
     botOwnerKey: bot.botOwnerKey,
     usageTabId: tabId,
     initialTab,
+    ...(webhook === undefined ? {} : { webhook }),
     opener,
     view: "settings",
     releaseAnchor: null,
