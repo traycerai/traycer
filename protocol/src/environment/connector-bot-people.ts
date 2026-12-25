@@ -7,7 +7,10 @@ const person = lazySchema(() => z.string().min(1).max(64));
 
 const knownPersonShape = {
   person,
-  /** The name on the service when they last wrote; null when none is known. */
+  /**
+   * The name on the service when they were answered about, and the Traycer name
+   * of someone who only linked their account. Null when none is known.
+   */
   displayName: z.string().max(512).nullable(),
   username: z.string().max(255).nullable(),
   /** `yes_here` covers one conversation; the others cover the account. */
