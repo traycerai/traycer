@@ -315,6 +315,10 @@ import {
 import { waitingOutsideEvents } from "@/components/courier/courier-outside-folds";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
+import {
+  linesHeightFrom,
+  newFoldLines,
+} from "@/components/courier/new-fold-lines";
 import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import {
   createCourierOmittedRowMemory,
@@ -3693,12 +3697,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, []);
   const readerFollowsEndRef = useRef<() => boolean>(() => true);
   const readerFollowsEnd = useCallback(() => readerFollowsEndRef.current(), []);
+  const workerFolds =
+    useChatTitleKind(taskId) === "agent" ? "requests" : "nothing";
   const {
     rows: chatRows,
     closedOver: closedOutsideRows,
     hiddenRowIds: foldedOutsideRowIds,
   } = useFoldedOutsideRows({
-    folds: projectBotRows,
+    folds: projectBotRows ? "exchanges" : workerFolds,
     rows: unfoldedChatRows,
     turnEvents: outsideEvents,
     waitingEvents,
@@ -4925,6 +4931,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // visibility handoff through `readIntactConcealedGeometry`.
   const lastVisibleScrollTopRef = useRef<number | null>(null);
   const wasSurfaceVisibleRef = useRef(visible);
+  const lastVisibleRowsRef = useRef(chatRows);
   // The scroll node's raw geometry at the moment it was concealed, or `null`
   // when the hide had already collapsed it (a `display:none` top-level tab;
   // `readIntactConcealedGeometry` says how that is read). A retained in-pane
@@ -5612,14 +5619,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rowIndexByKeyRef.current = listIndex;
   }, [listIndex]);
 
-  /** Opens the closed fold over the row `rowKey` names, whose row is then listed. */
+  /**
+   * Opens the closed fold over the row `rowKey` names, whose row is then listed.
+   * False when no closed fold is over it.
+   */
   const openOutsideFoldOver = useCallback(
-    (rowKey: string): void => {
+    (rowKey: string): boolean => {
       const eventId = closedOutsideRowsRef.current.get(rowKey);
-      if (eventId === undefined) return;
+      if (eventId === undefined) return false;
       activityGroupOpenStore
         .getState()
         .setOpen(outsideFoldOpenId(eventId), true);
+      return true;
     },
     [activityGroupOpenStore],
   );
@@ -7558,8 +7569,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (
       keptInPlace: boolean,
       concealed: ConcealedScrollGeometry | null,
+      newLine: boolean,
     ): boolean => {
-      if (restorePersistencePendingRef.current) return false;
+      // A line that came in over an issue meanwhile moved what stands under it.
+      if (newLine || restorePersistencePendingRef.current) return false;
       if (keptInPlace) return true;
 
       const node = chatTimelineRef.current?.getScrollableNode();
@@ -7836,7 +7849,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ) {
       return;
     }
-    if (showsUndisturbedList(keptInPlace, concealed)) return;
+    const lines = newFoldLines(lastVisibleRowsRef.current, chatRowsRef.current);
+    if (showsUndisturbedList(keptInPlace, concealed, lines.lined.size > 0)) {
+      return;
+    }
     const replay = restoreChatTabState(
       identity,
       chatRowsRef.current.map((row) => row.key),
@@ -7865,17 +7881,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       pendingMeasuredFreeRestoreRef.current = null;
       reconcileInvalidTimelineLanding();
     };
-    const issued = restorePersistedTimelineLocation(
+    const courierBodyInset = savedCourierBodyInsetFor(
+      lastVisibleCourierBodyInsetRef.current,
       replay.anchorMessageId,
       replay.offset,
+      wasCollapsedHide || lines.lined.size > 0,
+    );
+    const newLines = linesHeightFrom({
+      anchorKey: replay.anchorMessageId,
+      // A restore by the row's body allows for the line over that row itself.
+      withAnchorLine: courierBodyInset === null,
+      lines,
+      rows: chatRowsRef.current,
+      list: chatTimelineRef.current,
+    });
+    const issued = restorePersistedTimelineLocation(
+      replay.anchorMessageId,
+      replay.offset - newLines,
       {
         reading: null,
-        courierBodyInset: savedCourierBodyInsetFor(
-          lastVisibleCourierBodyInsetRef.current,
-          replay.anchorMessageId,
-          replay.offset,
-          wasCollapsedHide,
-        ),
+        courierBodyInset,
         isAborted: () => false,
         onValidated: () => undefined,
         onExhausted: acceptFailedReplayLanding,
@@ -7900,6 +7925,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     suspendScrollRequestLandingForCollapse,
     visible,
   ]);
+  // After the effect above, which compares with the rows the tab was left on.
+  useLayoutEffect(() => {
+    if (visible) lastVisibleRowsRef.current = chatRows;
+  }, [chatRows, visible]);
 
   useLayoutEffect(() => {
     const recovery = navigationRestoreRecoveryRef.current;
@@ -9494,6 +9523,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // would carry that placement into the reader's view instead.
     if (pending.state === "suspended") return;
     if (scrollRequestLandingIssuedRef.current === pending.requestId) return;
+    // A row that loaded under a closed fold lands once the fold's rows are listed.
+    const rowKey = chatTimelineRowKeyForBlock(
+      renderedMessagesRef.current,
+      pending.messageId,
+      pending.blockId,
+      splitLongTurns,
+    );
+    if (openOutsideFoldOver(rowKey)) return;
     if (landScrollRequestRow(pending)) {
       scrollRequestLandingIssuedRef.current = pending.requestId;
     }
@@ -9501,7 +9538,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     fullscreenPinnedRowKeys,
     landScrollRequestRow,
     listRows,
+    openOutsideFoldOver,
     scrollRequest?.requestId,
+    splitLongTurns,
   ]);
 
   // --- Transcript completion signal ----------------------------------------

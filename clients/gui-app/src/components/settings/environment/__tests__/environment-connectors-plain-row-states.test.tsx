@@ -57,6 +57,7 @@ import {
 } from "./connector-list-test-support";
 import {
   SLACK_DISCONNECT_PATH,
+  disconnectEntry,
   pastedTokenServer,
 } from "./environment-connectors-plain-row-fixtures";
 
@@ -144,7 +145,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       }
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await press(label, "Disconnect");
+      await press(label, disconnectEntry(label));
       confirmDisconnect();
 
       await waitForOffer(() => {
@@ -258,7 +259,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         expect(offeredBy(connectorNamed("Slack"))).toEqual([
           "Reconnect",
           "Tools",
-          "Disconnect",
+          "Disconnect for Acme",
         ]),
       );
       const row = connectorNamed("Slack");
@@ -269,7 +270,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         ).toBeTruthy();
       }
 
-      await press("Slack", "Disconnect");
+      await press("Slack", "Disconnect for Acme");
       confirmDisconnect();
       await settled(harness);
       expect(authnWritesSince(harness, 0)).toEqual([
@@ -1059,7 +1060,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         "Edit",
         "Tools",
         "Turn off",
-        "Disconnect",
+        "Disconnect for Acme",
         "Remove",
       ]),
     );
@@ -1107,7 +1108,7 @@ describe("A hand-named server at a service's address", () => {
         "Edit",
         "Tools",
         "Turn off",
-        "Disconnect",
+        "Disconnect for Acme",
         "Remove",
       ]),
     );

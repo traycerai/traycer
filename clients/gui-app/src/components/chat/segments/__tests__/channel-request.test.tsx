@@ -8,8 +8,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -20,6 +22,10 @@ import {
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import {
+  ChatOwnerContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { SlackChatServer } from "@/components/chat/__tests__/slack-chat-server";
 import {
   proposalFindText,
@@ -45,6 +51,8 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/slack-page-mock";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
@@ -59,6 +67,18 @@ const host = vi.hoisted<{ binding: { hostClient: unknown } | null }>(() => ({
   binding: null,
 }));
 
+const cloudChats = vi.hoisted<{ rows: ReadonlyArray<CloudChatSummaryV14> }>(
+  () => ({ rows: [] }),
+);
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatList: (args: UseCloudChatListArgs) => ({
+    data: args.enabled ? { chats: cloudChats.rows } : undefined,
+  }),
+}));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -72,6 +92,8 @@ vi.mock(
 const EPIC_ID = "epic-request";
 const BOT_ID = "bot-reviewer";
 const HOST_ID = "host-a";
+const VIEWER = "user-1";
+const TEAMMATE = "user-2";
 const BLOCK_ID = "block-1";
 const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
 const PAGE = "https://slack.com/app_redirect?app=A1&team=T1";
@@ -102,7 +124,7 @@ beforeEach(() => {
   });
   host.binding = { hostClient: built.spine };
   recordNegotiatedHostMethods(HOST_ID, ["chat.connectorProposal"]);
-  signIn("user-1");
+  signIn(VIEWER);
 });
 
 afterEach(() => {
@@ -115,6 +137,7 @@ afterEach(() => {
   useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
   openLink.mockReset();
   host.binding = null;
+  cloudChats.rows = [];
 });
 
 function proposal(
@@ -139,9 +162,12 @@ const ASKED = { state: "asked", name: null, url: null } as const;
 interface View {
   readonly courierSkin: boolean;
   readonly canEdit: boolean;
+  /** False for a teammate's bot, read from its published copy. */
+  readonly own: boolean;
 }
 
-const CONVERSATION: View = { courierSkin: true, canEdit: true };
+const CONVERSATION: View = { courierSkin: true, canEdit: true, own: true };
+const READER: View = { courierSkin: true, canEdit: false, own: false };
 
 /** `segment` in a turn of the bot Reviewer's chat. */
 function mount(
@@ -149,13 +175,24 @@ function mount(
   segment: ToolSegment,
   view: View,
 ): void {
-  warmEpic(EPIC_ID, [
-    chatProjection(BOT_ID, {
-      title: "Reviewer",
-      chatKind: "bot",
-      userId: "user-1",
-    }),
-  ]);
+  const bot = { title: "Reviewer", chatKind: "bot" } as const;
+  if (view.own) {
+    warmEpic(EPIC_ID, [chatProjection(BOT_ID, { ...bot, userId: VIEWER })]);
+  } else {
+    warmEpic(EPIC_ID, []);
+    cloudChats.rows = [
+      {
+        ...cloudRowOwnedBy({
+          taskId: EPIC_ID,
+          chatId: BOT_ID,
+          ownerUserId: TEAMMATE,
+          isOwnedByViewer: false,
+          ownerHostId: "host-b",
+        }),
+        ...bot,
+      },
+    ];
+  }
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not warm");
   const runnerHost = new MockRunnerHost({
@@ -173,38 +210,52 @@ function mount(
         <BotConnectorSettingsClientContext value={server}>
           <EpicSessionContext value={handle}>
             <ChatTileSessionContext
-              value={{ epicId: EPIC_ID, address: BOT_ID, hostId: HOST_ID }}
+              value={
+                view.own
+                  ? { epicId: EPIC_ID, address: BOT_ID, hostId: HOST_ID }
+                  : null
+              }
             >
-              <ProposalEditContext value={view.canEdit}>
-                <CourierSkinContext value={view.courierSkin}>
-                  <TooltipProvider delayDuration={0}>
-                    <ChatExpansionTestProviders tileInstanceId="request-test">
-                      <AssistantMessageBody
-                        turnId={null}
-                        segments={[segment]}
-                        backgroundToolBlockIds={new Set<string>()}
-                        runState={null}
-                        messageId="assistant:request"
-                        elapsedStartedAt={0}
-                        turnHasOnlyAutonomousResumeSegments={false}
-                        autonomousResumeOwed={false}
-                        foldedBackgroundEvents={undefined}
-                        showCompletionFooter={false}
-                        pausedDurationMs={0}
-                        pausedSinceMs={null}
-                        completedAt={null}
-                        stopped={null}
-                        meta={null}
-                        manualRungAnchorId={null}
-                        routingSettledNoticeId={null}
-                        nextStepActions={null}
-                        forkAction={null}
-                        interviewDeliveryRetry={null}
-                      />
-                    </ChatExpansionTestProviders>
-                  </TooltipProvider>
-                </CourierSkinContext>
-              </ProposalEditContext>
+              <ChatOwnerContext value={view.own ? VIEWER : TEAMMATE}>
+                <ProposalEditContext value={view.canEdit}>
+                  <ChatTranscriptProvider
+                    value={{
+                      chatId: BOT_ID,
+                      hostId: HOST_ID,
+                      payerHostId: null,
+                    }}
+                  >
+                    <CourierSkinContext value={view.courierSkin}>
+                      <TooltipProvider delayDuration={0}>
+                        <ChatExpansionTestProviders tileInstanceId="request-test">
+                          <AssistantMessageBody
+                            turnId={null}
+                            segments={[segment]}
+                            backgroundToolBlockIds={new Set<string>()}
+                            runState={null}
+                            messageId="assistant:request"
+                            elapsedStartedAt={0}
+                            turnHasOnlyAutonomousResumeSegments={false}
+                            autonomousResumeOwed={false}
+                            foldedBackgroundEvents={undefined}
+                            showCompletionFooter={false}
+                            pausedDurationMs={0}
+                            pausedSinceMs={null}
+                            completedAt={null}
+                            stopped={null}
+                            meta={null}
+                            manualRungAnchorId={null}
+                            routingSettledNoticeId={null}
+                            nextStepActions={null}
+                            forkAction={null}
+                            interviewDeliveryRetry={null}
+                          />
+                        </ChatExpansionTestProviders>
+                      </TooltipProvider>
+                    </CourierSkinContext>
+                  </ChatTranscriptProvider>
+                </ProposalEditContext>
+              </ChatOwnerContext>
             </ChatTileSessionContext>
           </EpicSessionContext>
         </BotConnectorSettingsClientContext>
@@ -238,7 +289,7 @@ function expectFoundOnce(segment: ToolSegment): void {
     `[data-chat-find-unit="${proposalFindUnitId(BLOCK_ID)}"]`,
   );
   expect([...marked].map((unit) => unit.textContent)).toEqual([
-    proposalFindText(segment, true),
+    proposalFindText(segment, true, () => null),
   ]);
 }
 
@@ -339,6 +390,33 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
+  it("ends an Add that failed on the server, then dismisses the request on ✕", async () => {
+    const server = new SlackChatServer(NONE);
+    server.base.state.onSlackAppConnect = () => ({ kind: "unavailable" });
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await waitFor(() => expect(button("Add to Slack").disabled).toBe(false));
+    fireEvent.click(button("Add to Slack"));
+    await screen.findByText("Couldn't connect.");
+
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([
+      {
+        op: "chat-services.update",
+        write: {
+          taskId: EPIC_ID,
+          botOwnerKey: VIEWER,
+          botChatId: BOT_ID,
+          provider: "slack",
+          action: "dismiss",
+        },
+      },
+    ]);
+  });
+
   it("says Waiting for approval, with the request to copy and Slack's page", async () => {
     const server = new SlackChatServer({
       state: "waiting",
@@ -346,7 +424,7 @@ describe("a request to add the bot to Slack", () => {
     });
     server.service = {
       ...server.service,
-      waiting: { for: "bot", turnedDown: false, finishUrl: PAGE },
+      waiting: { for: "workspace", turnedDown: false },
       requestText: "Please approve Reviewer.",
     };
     const segment = proposal("slack", ASKED, false);
@@ -359,7 +437,30 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
-  it("names who can connect Slack after a press by somebody who can't", async () => {
+  it("stays open on ✕ after a Finish in Slack that could not start", async () => {
+    const server = new SlackChatServer(NONE);
+    server.service = {
+      ...server.service,
+      waiting: { for: "workspace", turnedDown: false },
+    };
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await screen.findByText("Waiting for approval");
+    fireEvent.click(button("Finish in Slack"));
+    await waitFor(() => expect(slackPage.trips).toHaveLength(1));
+    act(() => slackPage.trips[0].onEnd("failed", false));
+    await screen.findByText("Couldn't connect. Try again.");
+
+    fireEvent.click(button("Cancel"));
+
+    await screen.findByText("Waiting for approval");
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(dismissals).toEqual([]);
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([]);
+  });
+
+  it("says at once who can connect Slack, and ✕ only dismisses the request", async () => {
     const server = new SlackChatServer(NONE);
     server.service = {
       ...server.service,
@@ -367,13 +468,90 @@ describe("a request to add the bot to Slack", () => {
       requestText: "Please connect Slack.",
     };
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
-    await waitFor(() => expect(button("Add to Slack").disabled).toBe(false));
-
-    fireEvent.click(button("Add to Slack"));
 
     await screen.findByText("Dana Reed can connect Slack");
     expect(button("Copy request").disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
     expect(writes(server)).toEqual([]);
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([]);
+  });
+
+  it.each<{
+    readonly asked: string;
+    readonly whoCanConnect: string | null;
+    readonly removed: boolean;
+    readonly line: string;
+  }>([
+    {
+      asked: "who can let them add it",
+      whoCanConnect: "Dana Reed",
+      removed: false,
+      line: "Dana Reed can let you add it to Slack.",
+    },
+    {
+      asked: "to ask a team admin about a bot removed in Slack",
+      whoCanConnect: null,
+      removed: true,
+      line: "Ask a team admin to let you add it to Slack.",
+    },
+  ])(
+    "tells a bot's owner without the right $asked at once, and ✕ only dismisses the request",
+    async ({ whoCanConnect, removed, line }) => {
+      const server = new SlackChatServer(NONE);
+      server.service = {
+        ...server.service,
+        canEdit: false,
+        whoCanConnect,
+        removed,
+        requestText: "Please connect Slack.",
+      };
+      mount(server, proposal("slack", ASKED, false), CONVERSATION);
+
+      await screen.findByText(line);
+      expect(button("Copy request").disabled).toBe(false);
+      expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+      fireEvent.click(button("Cancel"));
+
+      await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+      expect(writes(server)).toEqual([]);
+      expect(
+        server.serviceRequests.filter(
+          ({ op }) => op === "chat-services.update",
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("closes a waiting bot's card on ✕ for an owner without the right, ending nothing", async () => {
+    const server = new SlackChatServer({
+      state: "waiting",
+      installKey: INSTALL_KEY,
+    });
+    server.service = {
+      ...server.service,
+      canEdit: false,
+      requestText: "Please approve.",
+      waiting: { for: "workspace", turnedDown: false },
+    };
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await screen.findByText("Waiting for approval");
+    expect(button("Copy request").disabled).toBe(false);
+    expect(
+      screen.queryByRole("button", { name: "Finish in Slack" }),
+    ).toBeNull();
+
+    fireEvent.click(button("Dismiss"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(writes(server)).toEqual([]);
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([]);
   });
 
   it("ends the wait in Slack and dismisses the request on ✕", async () => {
@@ -383,7 +561,7 @@ describe("a request to add the bot to Slack", () => {
     });
     server.service = {
       ...server.service,
-      waiting: { for: "bot", turnedDown: false, finishUrl: null },
+      waiting: { for: "bot", turnedDown: false },
     };
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
     await screen.findByText("Waiting for approval");
@@ -406,7 +584,7 @@ describe("a request to add the bot to Slack", () => {
     server.base.state.onSlackAppDisconnect = () => ({ kind: "unavailable" });
     server.service = {
       ...server.service,
-      waiting: { for: "bot", turnedDown: false, finishUrl: PAGE },
+      waiting: { for: "workspace", turnedDown: false },
     };
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
     await screen.findByText("Waiting for approval");
@@ -441,19 +619,19 @@ describe("a request to add the bot to Slack", () => {
     const server = new SlackChatServer(NONE);
     server.service = {
       ...server.service,
-      waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+      waiting: { for: "workspace", turnedDown: true },
     };
     server.onUpdate = () => ({ kind: "unavailable" });
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
     await screen.findByText("A Slack admin turned this down.");
 
-    fireEvent.click(button("Dismiss"));
+    fireEvent.click(button("Cancel"));
 
     await screen.findByText("Couldn't update Slack. Try again.");
     expect(dismissals).toEqual([]);
 
     server.onUpdate = null;
-    fireEvent.click(button("Dismiss"));
+    fireEvent.click(button("Cancel"));
 
     await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
     expect(
@@ -489,7 +667,7 @@ describe("a request to add the bot to Slack", () => {
     });
     server.service = {
       ...server.service,
-      waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+      waiting: { for: "workspace", turnedDown: false },
     };
     slackPage.attempt = openAttempt;
     slackPage.onCancel = () => {
@@ -497,7 +675,7 @@ describe("a request to add the bot to Slack", () => {
       return false;
     };
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
-    await screen.findByText("Waiting for Slack");
+    await screen.findByText("Waiting for approval");
 
     fireEvent.click(button("Cancel"));
     await act(() => Promise.resolve());
@@ -513,6 +691,24 @@ describe("a request to add the bot to Slack", () => {
 
     await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
     expect(writes(server)).toEqual(["slack-app.disconnect"]);
+  });
+
+  it("ends a wait that it has not read yet on ✕ during a trip", async () => {
+    const server = new SlackChatServer({ state: "sign_in" });
+    server.base.state.onSlackAppConnect = () => ({ state: "sign_in" });
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await waitFor(() => expect(button("Add to Slack").disabled).toBe(false));
+    fireEvent.click(button("Add to Slack"));
+    await waitFor(() => expect(slackPage.trips).toHaveLength(1));
+    server.service = {
+      ...server.service,
+      waiting: { for: "workspace", turnedDown: false },
+    };
+
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(server.service.waiting).toBeNull();
   });
 
   it("only dismisses where nothing was begun, once for two quick presses", async () => {
@@ -540,7 +736,7 @@ describe("a request to add the bot to Slack", () => {
   }>([
     {
       from: "the stamp",
-      channel: { state: "added", name: "Triage", url: PAGE },
+      channel: { state: "added", name: "@Triage", url: PAGE },
       slackApp: NONE,
       name: "@Triage",
     },
@@ -579,7 +775,7 @@ describe("a request to add the bot to Slack", () => {
   it("has no link where the stamp has no page", () => {
     mount(
       new SlackChatServer(NONE),
-      proposal("slack", { state: "added", name: "Triage", url: null }, false),
+      proposal("slack", { state: "added", name: "@Triage", url: null }, false),
       CONVERSATION,
     );
 
@@ -598,23 +794,54 @@ describe("a request to add the bot to Slack", () => {
 
   it("draws nothing for a dismissed request in the Detailed view", () => {
     mount(new SlackChatServer(NONE), proposal("slack", ASKED, true), {
+      ...CONVERSATION,
       courierSkin: false,
-      canEdit: true,
     });
 
     expect(screen.queryByText("Dismissed")).toBeNull();
     expect(sentence("Add @Reviewer to Slack")).toBeNull();
   });
 
-  it("shows somebody who may not edit the sentence alone, asking the server nothing", async () => {
+  it("shows somebody who may not edit the sentence alone where the server names nobody", async () => {
     const server = new SlackChatServer(NONE);
     const segment = proposal("slack", ASKED, false);
-    mount(server, segment, { courierSkin: true, canEdit: false });
-    await act(() => Promise.resolve());
+    mount(server, segment, { ...CONVERSATION, canEdit: false });
+    await waitFor(() => expect(server.serviceRequests).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
     expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
     expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
+    expect(server.base.requests).toEqual([]);
+    expectFoundOnce(segment);
+  });
+
+  it("tells somebody who reads a teammate's bot who can connect Slack, with the request to copy", async () => {
+    const user = userEvent.setup();
+    const server = new SlackChatServer(NONE);
+    server.service = {
+      ...server.service,
+      whoCanConnect: "Dana Reed",
+      requestText: "Please connect Slack to our team.",
+    };
+    const segment = proposal("slack", ASKED, false);
+    mount(server, segment, READER);
+
+    await screen.findByText("Dana Reed can connect Slack");
+    expect(server.serviceRequests).toEqual([
+      {
+        op: "chat-services.list",
+        bot: { taskId: EPIC_ID, botOwnerKey: TEAMMATE, botChatId: BOT_ID },
+      },
+    ]);
+    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
+    await user.click(button("Copy request"));
+
+    await screen.findByRole("button", { name: "Copied" });
+    expect(await navigator.clipboard.readText()).toBe(
+      "Please connect Slack to our team.",
+    );
+    expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(server.base.requests).toEqual([]);
     expectFoundOnce(segment);
   });

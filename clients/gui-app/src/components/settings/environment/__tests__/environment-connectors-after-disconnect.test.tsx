@@ -5,22 +5,27 @@ import { EnvironmentMcpServersPage } from "@/components/settings/environment/env
 import { json } from "./environment-connectors-github-test-support";
 import {
   MCP_SERVERS_PATH,
+  SELECTED_TOOLS_SERVER_ID,
   TOOLS_ACTION_SNAPSHOT,
   confirmDisconnect,
 } from "./environment-connectors-support";
 import {
   SERVICES_READ,
+  catalogueEntryById,
   connectedOAuthAuthnServer,
   disconnectRoute,
   holdNext,
+  mountEnvPage,
   press,
   rereadServices,
+  serverDeclaration,
   settled,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
 import { mountBrowserSignIn } from "./environment-connectors-plain-row-fixtures";
 import {
   CONNECTED,
+  PROJECTS_READ,
   gitlabDeclaration,
   gitlabService,
   mountGitlab,
@@ -29,6 +34,7 @@ import {
 import {
   connectorNamed,
   expectTile,
+  listedConnectors,
   spokenLine,
   standingOf,
 } from "./connector-list-test-support";
@@ -82,7 +88,7 @@ describe("a connector right after its Disconnect", () => {
     },
     {
       name: "Slack",
-      disconnect: "Disconnect",
+      disconnect: "Disconnect for Acme",
       mount: () => mountBrowserSignIn("slack", Promise.resolve()),
     },
     {
@@ -141,4 +147,72 @@ describe("a connector right after its Disconnect", () => {
       expect(spokenLine()).toBe("GitLab: Connected · sam-acme"),
     );
   });
+});
+
+describe("a connector whose service ended the access", () => {
+  const over = gitlabService({ tools: false, events: true, ended: true });
+  const revoked = gitlabService({ tools: false, events: true, ended: false });
+  it.each([
+    {
+      name: "GitLab",
+      service: {
+        ...over,
+        tools: null,
+      },
+      listed: { rows: ["GitLab"], tile: false },
+    },
+    {
+      name: "Linear",
+      service: {
+        ...revoked,
+        catalogueId: "linear",
+        tools: null,
+        events: {
+          status: "disconnected" as const,
+          installs: (revoked.events?.installs ?? []).map((install) => ({
+            ...install,
+            provider: "linear",
+            status: "disconnected" as const,
+            statusReason: "credential_revoked",
+          })),
+        },
+      },
+      listed: { rows: [], tile: true },
+    },
+  ])(
+    "is listed once while the server list still has $name's sign-in",
+    async ({ name, service, listed }) => {
+      const { id, url } = catalogueEntryById(service.catalogueId);
+      const server = serverDeclaration(SELECTED_TOOLS_SERVER_ID, id, url, {
+        key: id,
+        revision: 1,
+        toolToggles: {},
+        offFor: [],
+      });
+      const signedIn = connectedOAuthAuthnServer(server);
+      // The end of an access leaves the tools entry's own row as it was.
+      const tools = {
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        updatedAt: new Date(signedIn.updatedAt).toISOString(),
+      };
+      const actionSnapshot = { ...service.actionSnapshot, tools };
+      const harness = mountEnvPage({
+        servers: () => [server],
+        hostServers: [],
+        revision: () => "1",
+        mcpServers: () => ({ servers: [signedIn] }),
+        services: () => ({ connectors: [{ ...service, actionSnapshot }] }),
+      });
+      harness.cloudResponses.set(PROJECTS_READ, () =>
+        json(200, projectsAnswer({})),
+      );
+
+      openPage(harness);
+      await waitFor(() => connectorNamed(name));
+      await settled(harness);
+
+      expect(listedConnectors().rows).toEqual(listed.rows);
+      expect(listedConnectors().tiles.includes(name)).toBe(listed.tile);
+    },
+  );
 });

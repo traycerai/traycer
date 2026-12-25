@@ -42,7 +42,7 @@ function servicesOf(
 ) {
   return mentionServices(
     descriptors,
-    mentionListing({ mentions, chatMentions: null }),
+    mentionListing({ mentions, chatMentions: null, canEdit: true }),
   );
 }
 
@@ -109,6 +109,7 @@ describe("Discord and Teams mentions", () => {
     const services = mentionServices([], {
       mentions: [],
       chatMentions: [chatMention("discord"), chatMention("teams")],
+      canEdit: true,
     });
 
     expect(services).toMatchObject([
@@ -143,6 +144,7 @@ describe("Discord and Teams mentions", () => {
           })),
         },
       ],
+      canEdit: true,
     });
 
     expect(mentionNamesFollow(listing("Triage Bot"), "Night Triage")).toBe(

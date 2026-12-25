@@ -53,6 +53,7 @@ import {
   readSyncNullableString,
   readSyncString,
 } from "./sync-bootstrap";
+import { buildWebhookLinkBridge } from "./webhook-link-bridge";
 
 /**
  * Preload script exposing an `IRunnerHost`-shaped bridge through
@@ -90,6 +91,7 @@ contextBridge.exposeInMainWorld("runnerHostTransport", {
   ...buildAuthBridge(),
   ...buildConnectorReturnBridge(),
   ...buildConnectorLinkBridge(),
+  ...buildWebhookLinkBridge(),
   tokenStore: buildAuthTokenStoreBridge(),
   hostTokens: buildHostTokensBridge(),
   deviceFlow: buildDeviceFlowBridge(),

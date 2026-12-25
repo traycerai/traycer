@@ -7,14 +7,12 @@ import type {
   ConnectorBotKey,
   ConnectorBindingDetails,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { TriggerForm } from "@/components/task-bots/bot-triggers/trigger-form";
 import { Button } from "@/components/ui/button";
 import {
   ALL_SCOPE,
   installReady,
   keptMentions,
-  linksToConnectors,
   removalOf,
   serviceLabels,
   type BotTriggerServiceAdvertisement,
@@ -125,11 +123,7 @@ export function BotTriggerService(props: {
       />
     );
   const { provider, account, serviceName } = serviceLabels(service);
-  const webhook =
-    service.provider === "webhook" &&
-    !(sandboxRemoved && service.installKey === null);
-  const picked = !sandboxRemoved && isPicked(controller.adding, service);
-  if (!picked && !webhook) return null;
+  if (sandboxRemoved || !isPicked(controller.adding, service)) return null;
   return (
     <div
       role="group"
@@ -140,9 +134,7 @@ export function BotTriggerService(props: {
     >
       <div className="flex items-center justify-between gap-2">
         <ServiceTitle provider={provider} account={account} />
-        {picked &&
-        linksToConnectors(service.provider) &&
-        controller.accessEnded(service) ? (
+        {controller.accessEnded(service) ? (
           <Button
             type="button"
             size="xs"
@@ -156,16 +148,6 @@ export function BotTriggerService(props: {
           </Button>
         ) : null}
       </div>
-      {webhook ? (
-        <BotWebhookEndpoint
-          bot={props.bot}
-          canEdit={controller.canEdit}
-          canCreate={!sandboxRemoved}
-          pending={controller.webhookPending}
-          setAwaitingDisplay={controller.setWebhookAwaitingDisplay}
-          installKey={service.installKey}
-        />
-      ) : null}
     </div>
   );
 }

@@ -158,9 +158,9 @@ describe("TriggerProposalCard", () => {
       );
 
       expect(screen.getByText(place)).toBeTruthy();
-      expect(proposalFindText({ triggerProposal: proposal }, true)).toContain(
-        place,
-      );
+      expect(
+        proposalFindText({ triggerProposal: proposal }, true, () => null),
+      ).toContain(place);
     },
   );
 
@@ -276,6 +276,7 @@ function drawAndCount(
       ? { deferredTriggerProposal: proposal }
       : { triggerProposal: proposal },
     false,
+    () => null,
   );
 }
 

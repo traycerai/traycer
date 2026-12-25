@@ -360,7 +360,7 @@ function buttonsIn(row: Element): Element[] {
 
 /**
  * The action a button names. A switched-off server's "Turn on" carries its
- * name, and GitLab's Disconnect its environment.
+ * name, and Slack's and GitLab's Disconnect their environment.
  */
 function actionOf(label: string): string {
   if (label.startsWith("Disconnect for ")) return "Disconnect";
@@ -475,6 +475,8 @@ export function readRows(stateOf: (service: string) => string): Reading {
   for (const row of items) {
     // An account's line is an item of its row's own list, not a row.
     if (row.parentElement?.closest("li")) continue;
+    // Webhook belongs to a bot: the environment has nothing of it to connect.
+    if (row.dataset.connector === "webhook") continue;
     const service = serviceOf(row);
     services.add(service);
     const standing = standingKind(row);

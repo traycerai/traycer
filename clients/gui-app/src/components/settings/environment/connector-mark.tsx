@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Webhook } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /** Where the marks live, relative to this file. */
@@ -86,6 +87,7 @@ const MARK_SIZES: Readonly<Record<string, string>> = {
   asana: "size-9",
   paypal: "size-9",
   stripe: "size-8",
+  webhook: "size-5",
 };
 
 /** The same in the Connectors list, whose box is smaller. */
@@ -118,12 +120,16 @@ function connectorMarkUrls(
   return light === null || dark === null ? null : [light, dark];
 }
 
-/** A catalogue or service id's mark in both themes, else the fallback. */
+/**
+ * A catalogue or service id's mark in both themes, else the fallback. A
+ * webhook belongs to no service, so the app draws its icon.
+ */
 export function ConnectorMarkImage(props: {
   readonly id: string;
   readonly className: string;
   readonly fallback: ReactNode;
 }): ReactNode {
+  if (props.id === "webhook") return <Webhook className={props.className} />;
   const urls = connectorMarkUrls(props.id);
   if (urls === null) return props.fallback;
   const [light, dark] = urls;
@@ -143,6 +149,11 @@ export function ConnectorMarkImage(props: {
   );
 }
 
+/** What stands for a connector whose service has no mark. */
+function initialOf(name: string): string {
+  return name.trim().slice(0, 1).toUpperCase();
+}
+
 /**
  * A row's mark: the service's own, or the row's initial. A custom server
  * shows its initial; nothing asks a third party for its host's icon.
@@ -152,7 +163,7 @@ export function ConnectorMark(props: {
   readonly catalogueId: string | null;
 }): ReactNode {
   const id = props.catalogueId;
-  const initial = props.name.trim().slice(0, 1).toUpperCase();
+  const initial = initialOf(props.name);
   const content =
     id === null ? (
       initial
@@ -191,7 +202,7 @@ export function ConnectorListMark(props: {
   readonly catalogueId: string | null;
 }): ReactNode {
   const id = props.catalogueId;
-  const initial = props.name.trim().slice(0, 1).toUpperCase();
+  const initial = initialOf(props.name);
   return (
     <span
       aria-hidden

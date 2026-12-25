@@ -5,6 +5,7 @@ import type {
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
+import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
 
@@ -107,11 +108,21 @@ export function isEventFound(
 export function proposalFindText(
   segment: Pick<
     ToolSegment,
-    "connectorProposal" | "deferredTriggerProposal" | "triggerProposal"
+    | "connectorProposal"
+    | "deferredTriggerProposal"
+    | "triggerProposal"
+    | "webhook"
   >,
   isBotConversation: boolean,
+  webhookWords: ReadWebhookCardWords,
 ): string | null {
-  const { connectorProposal } = segment;
+  const { connectorProposal, webhook } = segment;
+  if (webhook !== undefined) {
+    // The card names the webhook as the bot's list has it now, so a renamed
+    // one is found by the name it is drawn with and not by the one it had.
+    const words = webhookWords(webhook.bindingId) ?? webhook;
+    return [words.name, words.instruction].join("\n");
+  }
   if (connectorProposal !== undefined) {
     return connectorProposal.dismissed && !isBotConversation
       ? null

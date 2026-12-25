@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { useMemo, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
@@ -8,10 +8,17 @@ import {
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
+import { useTaskTitles } from "@/components/settings/panels/use-worktree-task-titles";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
+import { useHostClient } from "@/lib/host";
 import { displayPersonName } from "@/lib/identity/person-name";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { AddToBotButton } from "./add-to-bot-button";
 import { BotTriggerActivity } from "./bot-trigger-activity";
 import {
@@ -24,35 +31,21 @@ import { UsageBotMascot } from "./usage-bot-mascot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /**
- * Opens the list of the bots that use a connector. Where none does, gives it
- * to the first one instead.
+ * Opens what a connector's row says of the bots that use it. The same button
+ * in every row; where no bot does, `whenNone` stands in its place.
  */
 export function ConnectorBotsButton(props: {
   readonly usedBy: ConnectorBots;
-  readonly catalogueId: string | null;
-  /** Whether this person may give the connector to a bot from here. */
-  readonly canEdit: boolean;
+  readonly whenNone: ReactNode;
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
-  const { usedBy, catalogueId, expanded } = props;
+  const { usedBy, expanded } = props;
   if (usedBy === null) return null;
   if (usedBy === "unread")
     return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
   const { bots } = usedBy;
-  if (bots.length === 0) {
-    const title = props.canEdit ? addToBotTitle(catalogueId) : null;
-    return title === null ? null : (
-      <AddToBotButton
-        title={title}
-        environmentId={usedBy.environmentId}
-        catalogueId={catalogueId}
-        triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
-        variant="default"
-        size="default"
-      />
-    );
-  }
+  if (bots.length === 0) return props.whenNone;
   const Chevron = expanded ? ChevronUp : ChevronDown;
   return (
     <Button
@@ -65,6 +58,27 @@ export function ConnectorBotsButton(props: {
       {bots.length === 1 ? "1 bot" : `${bots.length} bots`}
       <Chevron aria-hidden />
     </Button>
+  );
+}
+
+/** Gives a connector that no bot uses to the first one. */
+export function AddToFirstBotButton(props: {
+  readonly usedBy: ConnectorBots;
+  readonly catalogueId: string | null;
+  /** Whether this person may give the connector to a bot from here. */
+  readonly canEdit: boolean;
+}): ReactNode {
+  const { usedBy, catalogueId } = props;
+  const title = props.canEdit ? addToBotTitle(catalogueId) : null;
+  return title === null || usedBy === null || usedBy === "unread" ? null : (
+    <AddToBotButton
+      title={title}
+      environmentId={usedBy.environmentId}
+      catalogueId={catalogueId}
+      triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
+      variant="default"
+      size="default"
+    />
   );
 }
 
@@ -87,13 +101,68 @@ export function StoppingBots(props: {
   );
 }
 
-/** The bots that use a connector: what each listens to, and the way to it. */
-export function ConnectorBotList(props: {
+interface BotListProps {
   readonly usedBy: ConnectorUse;
   readonly catalogueId: string | null;
   /** Whether this person may give the connector to a bot from here. */
   readonly canEdit: boolean;
+}
+
+/**
+ * What the button of bots opens under a row. This is the one place where a
+ * connector has content of its own.
+ */
+export function ConnectorBotList(props: BotListProps): ReactNode {
+  return props.catalogueId === "slack" ? (
+    <BotsByTask bots={props.usedBy.bots} />
+  ) : (
+    <BotsByTrigger {...props} />
+  );
+}
+
+/** Each bot with its task's name, and the way to its chat there. */
+function BotsByTask(props: {
+  readonly bots: readonly ConnectorUsageBot[];
 }): ReactNode {
+  const { bots } = props;
+  const { openChat } = useUsageBotLinks();
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const tasks = useTaskTitles(
+    useTaskRecordRequester(useHostClient()),
+    useMemo(() => bots.map(({ taskId }) => taskId), [bots]),
+    cloudAuthorized,
+  );
+  return (
+    <ul className="min-w-0 divide-y border-t text-ui-sm">
+      {bots.map((bot) => (
+        <li key={usageBotKey(bot)}>
+          <button
+            type="button"
+            className="flex min-h-11 w-full min-w-0 items-center gap-2 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/8"
+            onClick={() => openChat(bot.taskId, bot.botChatId)}
+          >
+            <UsageBotMascot bot={bot} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{bot.title}</span>
+              <span className="truncate text-ui-xs text-muted-foreground empty:hidden">
+                {tasks.get(bot.taskId)}
+              </span>
+            </span>
+            <ChevronRight
+              aria-hidden
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** What each bot listens to, and the way to change it. */
+function BotsByTrigger(props: BotListProps): ReactNode {
   const { usedBy, catalogueId } = props;
   const nameOf = useEnvironmentMembers(
     usedBy.environmentId,

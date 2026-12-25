@@ -69,6 +69,7 @@ function divider(
       sentAt,
     },
     end: false,
+    endsAtLine: false,
   };
 }
 
@@ -100,7 +101,7 @@ describe("courierThreadMarks around an outside fold", () => {
   it("starts a new run after the last row of an open fold", () => {
     const marks = marksOf([
       row("message", outside(1, null), divider("message-1", true, [])),
-      row("answer", bubble(2), { head: null, end: true }),
+      row("answer", bubble(2), { head: null, end: true, endsAtLine: false }),
       row("after", bubble(3), null),
     ]);
 
@@ -176,7 +177,7 @@ describe("courierThreadMarks around an outside fold", () => {
 
     const marks = marksOf([
       row("message", outside(1, null), divider("message-1", true, [])),
-      part("answer", 0, { head: null, end: true }),
+      part("answer", 0, { head: null, end: true, endsAtLine: false }),
       part("after", 1, null),
     ]);
 
@@ -268,6 +269,41 @@ describe("courierThreadMarks, a private chat with a finished outside exchange", 
 
     expect(drawn(rows, turnEvents, [])).toEqual({ rows: 2, group: false });
     expect(drawn(rows, turnEvents, ["message-1"])).toEqual({
+      rows: 3,
+      group: false,
+    });
+  });
+
+  it("stays private with a fold of a webhook's requests, closed or open", () => {
+    const request = (index: number): TranscriptListRow => {
+      const model = makeMessageAt(index, "user", AT + index);
+      return row(
+        model.id,
+        {
+          ...model,
+          externalMessage: {
+            sender: { displayName: null, provider: "webhook" },
+            replyable: false,
+            late: false,
+            ended: true,
+            webhook: {
+              bindingId: "b1",
+              name: "Alerts",
+              title: "Disk is full",
+              fields: [],
+              raw: "{}",
+              cut: false,
+              test: false,
+            },
+          },
+        },
+        null,
+      );
+    };
+    const rows = [mine, request(1), request(2)];
+
+    expect(drawn(rows, new Map(), [])).toEqual({ rows: 2, group: false });
+    expect(drawn(rows, new Map(), ["message-1"])).toEqual({
       rows: 3,
       group: false,
     });

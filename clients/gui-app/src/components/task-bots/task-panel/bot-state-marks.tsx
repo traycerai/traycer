@@ -14,11 +14,11 @@ import type { TaskBotState } from "./task-bots-model";
 import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
 
 /**
- * A bot's three marks, left to right: what it is doing ("Working" with the
- * typing dots, "Waiting" without, else its resting word and when), then a
- * "Needs you" label while it waits on the person, then the Failed chip while
- * a failure is unread. Any of the labels shows beside any activity. No count
- * anywhere.
+ * A bot's marks, left to right: what it is doing ("Working" with the typing
+ * dots, "Waiting" without, else its resting word and when), then a "Needs you"
+ * label while it waits on the person, then "Slack paused" while that service
+ * holds its messages back, then the Failed chip while a failure is unread. Any
+ * of the labels shows beside any activity. No count anywhere.
  *
  * One rule for every surface when space runs short. The activity's word is
  * never cut. The resting time goes first, then the labels fold to their
@@ -35,9 +35,13 @@ export function BotStateMarks(props: {
   readonly state: TaskBotState;
   /** The activity's word and when, as the surface says them. */
   readonly activity: BotActivityParts;
+  /** The service that holds the bot's messages back, by name; else null. */
+  readonly pausedService: string | null;
   readonly className: string | undefined;
 }): ReactNode {
   const { state, activity } = props;
+  const paused =
+    props.pausedService === null ? null : `${props.pausedService} paused`;
   const ask = state.needsYou === null ? null : needsYouAsk(state.needsYou);
   const boxRef = useRef<HTMLSpanElement | null>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
@@ -46,6 +50,7 @@ export function BotStateMarks(props: {
     activity.word,
     activity.detail ?? "",
     ask ?? "",
+    paused ?? "",
     String(state.failed),
   ].join("\n");
   const { fit, minWidth } = useMarksFit(
@@ -103,6 +108,14 @@ export function BotStateMarks(props: {
           />
         </TooltipWrapper>
       )}
+      {paused === null ? null : (
+        <NeedsYouLabel
+          words={paused}
+          ask={null}
+          glyph={glyphs}
+          testId="bot-paused-label"
+        />
+      )}
       {state.failed ? (
         <FailedMark glyph={glyphs} glyphTestId="bot-failed-glyph" />
       ) : null}
@@ -111,6 +124,7 @@ export function BotStateMarks(props: {
         working={state.activity === "working"}
         activity={activity}
         needsYou={ask !== null}
+        paused={paused}
         failed={state.failed}
       />
     </span>
@@ -130,6 +144,7 @@ function MarksMeasure({
   readonly working: boolean;
   readonly activity: BotActivityParts;
   readonly needsYou: boolean;
+  readonly paused: string | null;
   readonly failed: boolean;
 }): ReactNode {
   const word = (
@@ -142,13 +157,13 @@ function MarksMeasure({
     props.activity.detail === null ? null : (
       <span>{`· ${props.activity.detail}`}</span>
     );
-  const needsYou = (glyph: boolean): ReactNode =>
-    props.needsYou ? (
+  const amber = (words: string | null, glyph: boolean): ReactNode =>
+    words === null ? null : (
       <span className="flex items-center gap-1">
         <NeedsYouDot />
-        {glyph ? null : <span>Needs you</span>}
+        {glyph ? null : <span>{words}</span>}
       </span>
-    ) : null;
+    );
   const failed = (glyph: boolean): ReactNode => {
     if (!props.failed) return null;
     return glyph ? (
@@ -162,6 +177,13 @@ function MarksMeasure({
       </span>
     );
   };
+  const labels = (glyph: boolean): ReactNode => (
+    <>
+      {amber(props.needsYou ? "Needs you" : null, glyph)}
+      {amber(props.paused, glyph)}
+      {failed(glyph)}
+    </>
+  );
   const line = "flex w-max items-center gap-1.5 whitespace-nowrap";
   return (
     <span
@@ -173,18 +195,15 @@ function MarksMeasure({
       <span className={line}>
         {word}
         {time}
-        {needsYou(false)}
-        {failed(false)}
+        {labels(false)}
       </span>
       <span className={line}>
         {word}
-        {needsYou(false)}
-        {failed(false)}
+        {labels(false)}
       </span>
       <span className={line}>
         {word}
-        {needsYou(true)}
-        {failed(true)}
+        {labels(true)}
       </span>
     </span>
   );

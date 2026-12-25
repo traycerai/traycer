@@ -149,7 +149,8 @@ export class ConnectorListWorld {
 
   constructor() {
     for (const { id } of CONNECTOR_LIST_SERVICES) {
-      if (id === "github") continue;
+      // GitHub answers by account, and Webhook is a bot's own.
+      if (id === "github" || id === "webhook") continue;
       const offersTools = CONNECTOR_CATALOGUE.some((entry) => entry.id === id);
       this.services.set(id, {
         tools: offersTools ? "disconnected" : null,
@@ -328,28 +329,39 @@ export class ConnectorListWorld {
     }
   }
 
-  private usage(): ConnectorUsageResponse {
+  private countedBots(count: number) {
+    return {
+      complete: true as const,
+      total: count,
+      bots: Array.from({ length: count }, (_, bot) => ({
+        taskId: `task-${String(bot)}`,
+        botOwnerKey: `owner-${String(bot)}`,
+        botChatId: `chat-${String(bot)}`,
+        title:
+          (bot === 0 ? this.firstBotName : null) ??
+          ["Release bot", "Triage bot", "Support bot"][bot % 3],
+        ...this.botDetails,
+      })),
+    };
+  }
+
+  usage(): ConnectorUsageResponse {
     return {
       environmentId: ENVIRONMENT_ID,
-      installs: [...this.bots].flatMap(([id, count]) => [
-        {
-          provider: EVENTS[id] ?? "github",
-          installKey: this.installKey(id),
-          ...(id in EVENTS && { ownershipGeneration: GENERATION }),
-          connectedBy: this.connectedBy === null ? null : CONNECTOR_USER,
-          complete: true as const,
-          total: count,
-          bots: Array.from({ length: count }, (_, bot) => ({
-            taskId: `task-${String(bot)}`,
-            botOwnerKey: `owner-${String(bot)}`,
-            botChatId: `chat-${String(bot)}`,
-            title:
-              (bot === 0 ? this.firstBotName : null) ??
-              ["Release bot", "Triage bot", "Support bot"][bot % 3],
-            ...this.botDetails,
-          })),
-        },
-      ]),
+      installs: [...this.bots].flatMap(([id, count]) =>
+        id === "webhook"
+          ? []
+          : [
+              {
+                provider: EVENTS[id] ?? "github",
+                installKey: this.installKey(id),
+                ...(id in EVENTS && { ownershipGeneration: GENERATION }),
+                connectedBy: this.connectedBy === null ? null : CONNECTOR_USER,
+                ...this.countedBots(count),
+              },
+            ],
+      ),
+      webhooks: this.countedBots(this.bots.get("webhook") ?? 0),
     };
   }
 

@@ -366,6 +366,40 @@ describe("OpenRequestsReader", () => {
     ).toBeDefined();
   });
 
+  it("titles a post's request by its question, without the text it sends", () => {
+    const base = permissionRequest("post", {});
+    seatRequests(session, OWNER_ACCESS, [
+      {
+        ...base,
+        payload: {
+          ...base.payload,
+          approval: {
+            kind: "tool",
+            card: {
+              approvalId: "approval-post",
+              toolName: "mcp__traycer_a2a__traycer_post",
+              description: "Post in #run-4?\n\nDeployed.",
+              input: null,
+              requestedAt: 1,
+              kind: "tool",
+              planId: null,
+              actions: [],
+              reason: null,
+              reviewing: null,
+            },
+          },
+        },
+      },
+    ]);
+    renderLine(null, true);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+
+    const list = screen.getByTestId("open-requests-list");
+    expect(within(list).getByText("Post in #run-4?")).toBeDefined();
+    expect(within(list).queryByText(/Deployed\./)).toBeNull();
+  });
+
   it("on a phone, tapping an own request row closes the list and jumps to its card", () => {
     seatRequests(session, OWNER_ACCESS, [WITH_PICK, NO_PICK]);
     mockSession.phone = true;

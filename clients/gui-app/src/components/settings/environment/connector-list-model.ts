@@ -10,6 +10,7 @@ import {
 import {
   GITHUB_ACCOUNT_COPY,
   connectorServiceConnection,
+  endedToolsServerId,
   type EnvironmentConnectorSummary,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
@@ -528,8 +529,9 @@ export function connectorListings(input: {
   readonly combinedUnavailable: boolean;
 }): readonly ConnectorListing[] {
   const { listed, rows, environmentId, combinedUnavailable } = input;
-  const servers = input.servers.map((server) =>
-    withoutEndedSignIn(server, rows),
+  const ended = new Set(rows.map(endedToolsServerId));
+  const servers = input.servers.flatMap((server) =>
+    ended.has(server.serverId) ? [] : [withoutEndedSignIn(server, rows)],
   );
   const folded = new Map<string, ConfigurationConnectorServer>();
   const own: ConnectorListing[] = [];

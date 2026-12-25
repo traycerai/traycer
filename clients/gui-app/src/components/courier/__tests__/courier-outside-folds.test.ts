@@ -1,461 +1,45 @@
-import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import type {
-  ExternalMessageEvent,
-  ExternalMessageNote,
-  ExternalMessagePlace,
-} from "@traycer/protocol/persistence/epic/outside-conversation";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
-import {
-  foldOutsideExchanges,
-  waitingOutsideEvents,
-  type DrawnIssues,
-  type FoldedOutsideRows,
-} from "@/components/courier/courier-outside-folds";
-import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { waitingOutsideEvents } from "@/components/courier/courier-outside-folds";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
-import {
-  useRenderedMessages,
-  type RenderedMessagesDisplayContext,
-  type RenderedMessagesInput,
-} from "@/stores/chats/rendered-messages";
 import {
   questionInput,
   settlement,
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
 import {
-  transcriptListRows,
-  transcriptRowsForView,
-  type OutsideFoldHead,
-  type TranscriptListRow,
-} from "@/stores/chats/transcript-list-rows";
-import type { ChatMessage } from "@/stores/composer/chat-store";
-
-type UserRow = Extract<Message, { role: "user" }>;
-type AssistantRow = Extract<Message, { role: "assistant" }>;
-type ContentBlock = AssistantRow["blocks"][number];
-type ToolCallBlock = Extract<ContentBlock, { type: "tool_call" }>;
-type PostStamp = NonNullable<ToolCallBlock["connectorPost"]>;
-
-const DAY_ONE = new Date(2026, 11, 11, 9, 30).getTime();
-const DAY_TWO = new Date(2026, 11, 12, 9, 30).getTime();
-
-const DISPLAY: RenderedMessagesDisplayContext = {
-  resolveUserSenderLabel: () => "You",
-  resolveUserSenderAvatarUrl: () => null,
-  resolveAgentSenderDisplay: () => ({
-    senderLabel: "Reviewer",
-    providerLabel: "Claude Code",
-    modelLabel: null,
-  }),
-  resolveAgentReasoningLabel: () => null,
-  resolveAgentServiceTierLabel: () => null,
-  contentBlocksPreview: () => "",
-};
-
-const ENG: ExternalMessagePlace = {
-  id: "C-eng",
-  name: "#eng",
-  kind: "public",
-  shared: false,
-  thread: null,
-  threadTitle: null,
-  message: "vendor-1",
-  asked: true,
-  url: null,
-  botsInARow: null,
-};
-
-const ALERTS: ExternalMessagePlace = {
-  ...ENG,
-  id: "C-alerts",
-  name: "#sentry-alerts",
-};
-
-interface Outside {
-  readonly id: string;
-  readonly at: number;
-  readonly name: string;
-  readonly place: ExternalMessagePlace;
-  readonly ended: boolean;
-  readonly note: ExternalMessageNote | null;
-}
-
-function priya(id: string, at: number): Outside {
-  return {
-    id,
-    at,
-    name: "Priya Shah",
-    place: ENG,
-    ended: true,
-    note: null,
-  };
-}
-
-function outsideRow(input: Outside): UserRow {
-  return {
-    role: "user",
-    messageId: input.id,
-    sender: { type: "user", userId: "owner-1" },
-    message: {
-      kind: "external",
-      content: {
-        type: "doc",
-        content: [
-          { type: "paragraph", content: [{ type: "text", text: input.id }] },
-        ],
-      },
-      sender: { displayName: input.name, provider: "slack" },
-      replyable: true,
-      late: false,
-      place: input.place,
-      ...(input.note === null ? {} : { note: input.note }),
-      ...(input.ended ? { ended: true as const } : {}),
-    },
-    timestamp: input.at,
-    sessionAnchor: null,
-  };
-}
-
-/** An issue a trigger brought: from a service, in no place, and never ended. */
-function eventRow(
-  id: string,
-  at: number,
-  named: Pick<ExternalMessageEvent, "title" | "reference">,
-): UserRow {
-  const row = outsideRow({ ...priya(id, at), ended: false });
-  return {
-    ...row,
-    message: {
-      kind: "external",
-      content: row.message.content,
-      sender: { displayName: null, provider: "sentry" },
-      replyable: false,
-      late: false,
-      event: { ...named, url: null, facts: [], triggers: [], batch: null },
-    },
-  };
-}
-
-function issueRow(id: string, at: number, reference: string): UserRow {
-  return eventRow(id, at, { title: "TypeError in checkout", reference });
-}
-
-function ownerRow(id: string, at: number): UserRow {
-  return {
-    role: "user",
-    messageId: id,
-    sender: { type: "user", userId: "owner-1" },
-    message: {
-      kind: "user",
-      content: {
-        type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text: id }] }],
-      },
-      browserAnnotations: [],
-    },
-    timestamp: at,
-    sessionAnchor: null,
-  };
-}
-
-function turn(
-  turnId: string,
-  at: number,
-  blocks: ReadonlyArray<ContentBlock>,
-): AssistantRow {
-  return {
-    role: "assistant",
-    messageId: turnId,
-    sender: {
-      type: "agent",
-      harnessId: "claude",
-      agentId: "bot-1",
-      displayName: "Reviewer",
-      reply: { expectsReply: false },
-      inReplyTo: null,
-    },
-    blocks: [...blocks],
-    startedAt: at,
-    timestamp: at,
-    turnId,
-    usage: null,
-    reasoningEffort: null,
-    serviceTier: null,
-    envCredentialVar: null,
-    imageResolutions: [],
-  };
-}
-
-function call(blockId: string, at: number): ToolCallBlock {
-  return {
-    type: "tool_call",
-    blockId,
-    status: "completed",
-    timestamp: at,
-    toolName: "tool",
-    inputSummary: null,
-    inputDetail: null,
-    taskTodoItems: null,
-    error: null,
-    agentMessageSend: null,
-    managedCommand: null,
-    agentMessageReceipt: null,
-    agentMessageDelivery: null,
-    botSendReceipt: null,
-    request: null,
-    progress: null,
-    backgroundOutput: null,
-    backgroundTask: false,
-    startedAt: at,
-    endedAt: at,
-    stopped: false,
-    imageResults: [],
-    artifact: null,
-    mcpApp: null,
-    feedbackDraft: null,
-    sandbox: null,
-  };
-}
-
-/** A send to the person that names `event`, or no message when it is `null`. */
-function reply(
-  blockId: string,
-  at: number,
-  event: string | null,
-): ToolCallBlock {
-  return {
-    ...call(blockId, at),
-    toolName: "mcp__traycer_a2a__traycer_send_message",
-    agentMessageSend: {
-      receiverAgentId: COURIER_PERSON_RECIPIENT,
-      message: blockId,
-      responseId: null,
-      expectReply: false,
-    },
-    ...(event === null ? {} : { answersEvent: { messageId: event } }),
-  };
-}
-
-/** The bot's own words, which it sent nowhere, on `event` or naming none. */
-function words(
-  blockId: string,
-  at: number,
-  event: string | null,
-): ContentBlock {
-  return {
-    type: "text",
-    blockId,
-    status: "completed",
-    timestamp: at,
-    text: blockId,
-    providerNotice: null,
-    ...(event === null ? {} : { answersEvent: { messageId: event } }),
-  };
-}
-
-function post(
-  blockId: string,
-  at: number,
-  event: string | null,
-  stamp: Pick<PostStamp, "status" | "cause" | "dismissed">,
-): ToolCallBlock {
-  return {
-    ...call(blockId, at),
-    toolName: "traycer_post",
-    connectorPost: {
-      sendId: blockId,
-      provider: "slack",
-      place: { id: "C-eng", name: "#eng", kind: "public" },
-      thread: null,
-      reason: null,
-      text: blockId,
-      files: [],
-      url: null,
-      ...stamp,
-    },
-    ...(event === null ? {} : { answersEvent: { messageId: event } }),
-  };
-}
-
-function posted(
-  blockId: string,
-  at: number,
-  event: string | null,
-): ToolCallBlock {
-  return post(blockId, at, event, {
-    status: "posted",
-    cause: null,
-    dismissed: false,
-  });
-}
-
-interface Drawn extends FoldedOutsideRows {
-  /** Every loaded row, those the bot's conversation leaves out too. */
-  readonly rendered: ReadonlyArray<ChatMessage>;
-  /** The list before any fold. */
-  readonly listed: ReadonlyArray<TranscriptListRow>;
-}
-
-/** What the reader chose and sees, and how the issues were last drawn. */
-interface Reading {
-  readonly open: ReadonlyArray<string>;
-  readonly closed: ReadonlyArray<string>;
-  readonly before: DrawnIssues | null;
-  readonly isOnScreen: (rowKey: string) => boolean;
-  readonly followsEnd: boolean;
-}
-
-const EVERYTHING = (): boolean => true;
-const NOTHING = (): boolean => false;
-
-/** A chat's first draw, with nothing closed. */
-function draw(
-  messages: ReadonlyArray<Message>,
-  open: ReadonlyArray<string>,
-  withRows: (
-    rows: ReadonlyArray<TranscriptListRow>,
-  ) => ReadonlyArray<TranscriptListRow>,
-): Drawn {
-  return drawAs(
-    messages,
-    {
-      open,
-      closed: [],
-      before: null,
-      isOnScreen: NOTHING,
-      followsEnd: true,
-    },
-    withRows,
-  );
-}
-
-/** The draw after `previous`, of `messages` with everything on the screen. */
-function redraw(previous: Drawn, messages: ReadonlyArray<Message>): Drawn {
-  return drawAs(
-    messages,
-    {
-      open: [],
-      closed: [],
-      before: previous.drawnIssues,
-      isOnScreen: EVERYTHING,
-      followsEnd: true,
-    },
-    asListed,
-  );
-}
-
-/** The list a bot's conversation draws, as `ChatMessages` derives it. */
-function drawAs(
-  messages: ReadonlyArray<Message>,
-  reading: Reading,
-  withRows: (
-    rows: ReadonlyArray<TranscriptListRow>,
-  ) => ReadonlyArray<TranscriptListRow>,
-): Drawn {
-  const input: RenderedMessagesInput = {
-    messages,
-    events: [],
-    rowContext: {},
-    pendingUserMessages: [],
-    withdrawnMessageId: null,
-    liveAssistantMessage: null,
-    activeTurn: null,
-    runStatus: "idle",
-    setupCardWindows: [],
-    epicId: "epic-outside",
-    ownerId: "owner-1",
-    ownerKind: "chat",
-    viewTabId: "tab-1",
-  };
-  const { result } = renderHook(() => useRenderedMessages(input, DISPLAY));
-  const rendered = result.current;
-  const listed = withRows(
-    transcriptRowsForView(
-      transcriptListRows({
-        window: null,
-        rendered: projectCourierTranscript({
-          exchangePeers: NO_EXCHANGE_PEERS,
-          messages: rendered,
-          judgingApprovalIds: new Set(),
-        }),
-        projected: rendered,
-        splitLongTurns: true,
-        oldHistory: null,
-      }),
-      null,
-    ),
-  );
-  const turnEvents = outsideTurnEvents(rendered);
-  return {
-    rendered,
-    listed,
-    ...foldOutsideExchanges({
-      rows: listed,
-      turnEvents,
-      waitingEvents: waitingOutsideEvents({
-        messages: rendered,
-        turnEvents,
-        judgingApprovalIds: new Set(),
-      }),
-      openEvents: new Set(reading.open),
-      closedEvents: new Set(reading.closed),
-      before: reading.before,
-      isOnScreen: reading.isOnScreen,
-      followsEnd: reading.followsEnd,
-    }),
-  };
-}
-
-function asListed(
-  rows: ReadonlyArray<TranscriptListRow>,
-): ReadonlyArray<TranscriptListRow> {
-  return rows;
-}
-
-/** Where the New line goes and what it counts, everything after `after` being unseen. */
-function unreadSince(
-  rows: ReadonlyArray<TranscriptListRow>,
-  after: number,
-): { readonly from: string | null; readonly count: number } {
-  const marks = courierThreadMarks(rows, {
-    now: DAY_TWO,
-    unseen: { after, upTo: DAY_TWO },
-    greetedAt: null,
-    group: false,
-    authors: null,
-    viewerUserId: null,
-    ownerUserId: null,
-  });
-  return { from: marks.unreadFrom, count: marks.unreadCount };
-}
-
-function dividerWords(head: OutsideFoldHead): string {
-  const words = `${head.label} · ${String(head.count)}`;
-  return head.open ? `(${words})` : `[${words}]`;
-}
-
-/**
- * One line per item: the row and part it draws, then what a fold draws around
- * it: `[label · count]` closed, `(label · count)` open, and `end`.
- */
-function shape(rows: ReadonlyArray<TranscriptListRow>): ReadonlyArray<string> {
-  return rows.map((row) => {
-    if (row.kind !== "hydrated") return row.kind;
-    const id =
-      row.part === null
-        ? row.model.id
-        : `${row.model.id}#${String(row.part.index)}`;
-    const head = row.outsideFold?.head ?? null;
-    const divider = head === null ? "" : ` ${dividerWords(head)}`;
-    return `${id}${divider}${row.outsideFold?.end === true ? " end" : ""}`;
-  });
-}
+  DAY_ONE,
+  DAY_TWO,
+  ENG,
+  ALERTS,
+  priya,
+  outsideRow,
+  eventRow,
+  issueRow,
+  ownerRow,
+  turn,
+  call,
+  reply,
+  words,
+  post,
+  posted,
+  EVERYTHING,
+  IDLE,
+  draw,
+  drawAs,
+  redraw,
+  asListed,
+  unreadSince,
+  shape,
+  type AssistantRow,
+  type ContentBlock,
+  type ToolCallBlock,
+  type UserRow,
+  type Outside,
+  type Drawn,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 
 const ONE = "Priya Shah · #eng · 1";
 
@@ -666,6 +250,23 @@ describe("foldOutsideExchanges: what waits for the person", () => {
     reason: "Find relevant issues.",
     dismissed: false,
   };
+  const webhookCall = (
+    state: WebhookStamp["state"],
+    over: Partial<WebhookStamp>,
+  ): ToolCallBlock => ({
+    ...call("webhook", at),
+    webhook: {
+      kind: "ask",
+      bindingId: "b1",
+      name: "Alerts",
+      instruction: "Look into the alert.",
+      receiverChatId: null,
+      state,
+      reason: null,
+      ...over,
+    },
+    answersEvent: { messageId: "ask" },
+  });
   const exchange = (
     block: ContentBlock,
     asked: boolean,
@@ -715,6 +316,16 @@ describe("foldOutsideExchanges: what waits for the person", () => {
       asked: true,
     },
     {
+      holds: "a webhook that waits for a person's Allow",
+      block: webhookCall("waiting", {}),
+      asked: true,
+    },
+    {
+      holds: "a webhook that could not be added",
+      block: webhookCall("failed", {}),
+      asked: true,
+    },
+    {
       holds: "a post that is not confirmed",
       block: post("checking", at, "ask", {
         status: "checking",
@@ -759,6 +370,16 @@ describe("foldOutsideExchanges: what waits for the person", () => {
         },
         answersEvent: { messageId: "ask" },
       },
+      asked: true,
+    },
+    {
+      holds: "a webhook the bot added",
+      block: webhookCall("done", {}),
+      asked: true,
+    },
+    {
+      holds: "a webhook that waits in the chat this one was copied from",
+      block: webhookCall("waiting", { forkedWithoutAnswer: true }),
       asked: true,
     },
     {
@@ -1221,6 +842,21 @@ describe("foldOutsideExchanges: a day of issues", () => {
     ]);
   });
 
+  it("ends at the line of an open divider after it", () => {
+    const drawn = draw(asked, ["issue-2", "issue-3"], asListed);
+
+    expect(shape(drawn.rows)).toEqual([
+      closedIssue(1),
+      "issue-2 (Sentry · CHECKOUT-2 · 1)",
+      "assistant:t1#1 endsAtLine",
+      "issue-3 (Sentry · CHECKOUT-3 · 1)",
+      "assistant:t1#2",
+      closedIssue(4),
+      "later",
+      "assistant:t2",
+    ]);
+  });
+
   it("draws an end under an opened one that no divider follows", () => {
     const drawn = draw(asked, ["issue-4"], asListed);
 
@@ -1496,6 +1132,7 @@ function arrival(
 ): Drawn {
   return drawAs(
     messages,
+    IDLE,
     {
       open: [],
       closed: [],
@@ -1521,6 +1158,7 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
   it("folds on a chat's first draw whatever is on the screen", () => {
     const drawn = drawAs(
       ARRIVED,
+      IDLE,
       {
         open: [],
         closed: [],
@@ -1635,6 +1273,7 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
     ({ id, as, folds }) => {
       const drawn = drawAs(
         [...ARRIVED, SECOND_ANSWER, ownerRow(id, DAY_ONE + 100)],
+        IDLE,
         {
           open: [],
           closed: [],
@@ -1655,7 +1294,7 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
           ? [`issue [${ONE_ISSUE}]`, `second [${SECOND} · 1]`, id]
           : [
               `issue (${ONE_ISSUE})`,
-              "assistant:t1",
+              "assistant:t1 endsAtLine",
               `second (${SECOND} · 1)`,
               "assistant:t2 end",
               id,
@@ -1703,6 +1342,7 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
     ({ before, messages, onScreen, drawn }) => {
       const next = drawAs(
         messages,
+        IDLE,
         {
           open: [],
           closed: [],
@@ -1756,6 +1396,7 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
     const close = (previous: Drawn, messages: ReadonlyArray<Message>): Drawn =>
       drawAs(
         messages,
+        IDLE,
         {
           open: [],
           closed: ["issue"],

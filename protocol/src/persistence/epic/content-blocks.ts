@@ -6,6 +6,7 @@ import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
+import { webhookStampSchema } from "@traycer/protocol/environment/connector-webhooks";
 import {
   userMessageSenderSchema,
   userMessageSenderSchemaPreReasonix,
@@ -1582,7 +1583,7 @@ export const toolCallBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
   }),
 );
 
-/** The tool block `chat.subscribe@1.68` through `@1.70` ship: nothing of a conversation outside Traycer beyond the reply stamp. */
+/** The tool block `chat.subscribe@1.68` through `@1.70` ship: no webhook card, and nothing of a conversation outside Traycer beyond the reply stamp. */
 export const toolCallBlockSchemaPreOutsideConversations = lazySchema(() =>
   toolCallBlockSchemaPreDeferredTriggerProposal
     .extend({
@@ -1611,6 +1612,8 @@ export const toolCallBlockSchema = lazySchema(() =>
        * when the turn held several and the call named none.
        */
       answersEvent: answersEventSchema.optional().catch(undefined),
+      /** The webhook this host-written card is about (`chat.subscribe@1.71`). */
+      webhook: webhookStampSchema.optional(),
     })
     .refine(
       (value) =>

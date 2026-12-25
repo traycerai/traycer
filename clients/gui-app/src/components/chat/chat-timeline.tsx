@@ -9,10 +9,13 @@ import {
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
 import {
+  OutsideFoldBoxPart,
   OutsideFoldDivider,
   OutsideFoldEnd,
+  OutsideFoldRow,
 } from "@/components/courier/outside-fold-divider";
-import { useHoldUnderFoldLine } from "@/components/courier/use-hold-under-fold-line";
+import { FOLD_LINE_ATTRIBUTE } from "@/components/courier/new-fold-lines";
+import { useHoldAroundFold } from "@/components/courier/use-hold-around-fold";
 import {
   sameSetupTranscriptLayout,
   setupTranscriptLayout,
@@ -1223,14 +1226,20 @@ function chatTimelineKeyExtractor(item: TranscriptListRow): string {
  * replaces: the row gap belongs under its LAST part, and the boundaries inside
  * it carry none. Each part's body already pads itself `py-1` at both ends, so
  * two adjacent parts meet at 8px - the same `gap-2` the body puts between two
- * items of one part.
+ * items of one part. Nor do those inside an open fold's box, and what follows a
+ * fold stands close under it, as in a bot's conversation.
  */
 function chatTimelineRowBottomPaddingClassName(
   part: TranscriptRowPart | null,
   closeToNext: boolean,
+  outsideFold: OutsideFoldEdges | null,
 ): string {
-  if (part !== null && part.index < part.count - 1) return "pb-0";
-  if (closeToNext) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
+  const insideBox = outsideFold?.box?.last === false;
+  if (insideBox || (part !== null && part.index < part.count - 1)) {
+    return "pb-0";
+  }
+  if (closeToNext || outsideFold !== null)
+    return "pb-2 [--chat-row-pad-bottom:0.5rem]";
   return "pb-6 [--chat-row-pad-bottom:1.5rem]";
 }
 
@@ -1324,6 +1333,15 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     );
   }
 
+  const said = (
+    <ChatMessage
+      message={message}
+      actions={share.actions}
+      backgroundToolBlockIds={share.backgroundToolBlockIds}
+      nextStepActions={share.nextStepActions}
+      part={part}
+    />
+  );
   return (
     <div
       ref={rowRef}
@@ -1342,19 +1360,18 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         chatTimelineRowBottomPaddingClassName(
           part,
           message.closeToNext === true,
+          outsideFold,
         ),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      <ChatMessage
-        message={message}
-        actions={share.actions}
-        backgroundToolBlockIds={share.backgroundToolBlockIds}
-        nextStepActions={share.nextStepActions}
-        part={part}
-      />
+      {outsideFold === null ? (
+        said
+      ) : (
+        <OutsideFoldRow fold={outsideFold}>{said}</OutsideFoldRow>
+      )}
     </div>
   );
 });
@@ -1366,16 +1383,22 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
  * its top edge rises into the gap above it, which its row's paint clip
  * reaches over (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
- * every row already drawn as it was. A phone's runs stand closer.
+ * every row already drawn as it was. A phone's runs stand closer. The items of
+ * an open fold's box meet, so the box's sides run on between them.
  */
 function courierRowPaddingClassName(
   afterRunEnd: boolean,
   phone: boolean,
+  outsideFold: OutsideFoldEdges | null,
 ): string {
-  if (!afterRunEnd) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
-  return phone
-    ? "pt-1.75 pb-2 [--chat-row-pad-top:0.4375rem] [--chat-row-pad-bottom:0.5rem]"
-    : "pt-2.5 pb-2 [--chat-row-pad-top:0.625rem] [--chat-row-pad-bottom:0.5rem]";
+  const box = outsideFold?.box ?? null;
+  const above = phone
+    ? "pt-1.75 [--chat-row-pad-top:0.4375rem]"
+    : "pt-2.5 [--chat-row-pad-top:0.625rem]";
+  return cn(
+    afterRunEnd && (box === null || box.first) && above,
+    (box === null || box.last) && "pb-2 [--chat-row-pad-bottom:0.5rem]",
+  );
 }
 
 function ChatTimelineWithoutRows(props: {
@@ -1447,9 +1470,10 @@ function CourierTimelineRow({
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
   const foldHead = outsideFold?.head ?? null;
-  const foldLineRef = useHoldUnderFoldLine(rowKey, foldHead);
+  const { rowRef, lineRef } = useHoldAroundFold(rowKey, outsideFold);
   return (
     <div
+      ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
       data-follow-stamp={renderedRowStamp(message)}
@@ -1457,7 +1481,11 @@ function CourierTimelineRow({
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
         "flex flex-col rounded-lg [contain:layout_paint_style]",
-        courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
+        courierRowPaddingClassName(
+          marks.afterRunEnd.has(rowKey),
+          phone,
+          outsideFold,
+        ),
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
       )}
@@ -1476,7 +1504,7 @@ function CourierTimelineRow({
           head={foldHead}
           message={message}
           unread={marks.unreadFrom === rowKey}
-          lineRef={foldLineRef}
+          lineRef={lineRef}
         />
       )}
       {foldHead?.open === false ? null : (
@@ -1486,12 +1514,13 @@ function CourierTimelineRow({
           part={part}
           marks={marks}
           share={share}
+          outsideFold={outsideFold}
         />
       )}
       {cardRunTime === null ? null : (
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}
-      {outsideFold?.end === true ? <OutsideFoldEnd /> : null}
+      <OutsideFoldEnd fold={outsideFold} />
     </div>
   );
 }
@@ -1507,7 +1536,11 @@ function CourierFoldHead(props: {
   // A person's message has its writer's line between the divider and its bubble.
   const overCard = head.open && drawnExternalEvent(message) !== null;
   return (
-    <div ref={lineRef} className={overCard ? "pb-3" : undefined}>
+    <div
+      ref={lineRef}
+      {...{ [FOLD_LINE_ATTRIBUTE]: "" }}
+      className={overCard ? "pb-3" : undefined}
+    >
       {unread && !head.open ? <CourierNewDivider /> : null}
       <OutsideFoldDivider head={head} />
     </div>
@@ -1521,8 +1554,9 @@ function CourierRowContent(props: {
   readonly part: TranscriptRowPart | null;
   readonly marks: CourierThreadMarks;
   readonly share: ChatTimelineRowShare;
+  readonly outsideFold: OutsideFoldEdges | null;
 }): ReactNode {
-  const { rowKey, message, part, marks, share } = props;
+  const { rowKey, message, part, marks, share, outsideFold } = props;
   // The lines a turn opens with, above its first part's divider and face:
   // they belong to no bubble. A turn of nothing but lines is only them.
   const leading =
@@ -1533,6 +1567,29 @@ function CourierRowContent(props: {
   // face, bubble or actions.
   const received = message.role === "user" ? courierExchangeOf(message) : null;
   const linesOnly = received !== null || isLinesOnly(message.segments);
+  const said = (
+    <ChatMessage
+      message={message}
+      actions={share.actions}
+      backgroundToolBlockIds={share.backgroundToolBlockIds}
+      nextStepActions={share.nextStepActions}
+      part={part}
+    />
+  );
+  // The box is one thing with one time: no face stands beside a part of it.
+  if (outsideFold?.box !== undefined) {
+    return (
+      <OutsideFoldBoxPart
+        box={outsideFold.box}
+        underDivider={outsideFold.head !== null}
+      >
+        {leading.map((segment) => (
+          <CourierLine key={segment.id} item={segment} />
+        ))}
+        {linesOnly ? null : said}
+      </OutsideFoldBoxPart>
+    );
+  }
   return (
     <>
       {leading.map((segment) => (
@@ -1547,13 +1604,7 @@ function CourierRowContent(props: {
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       {linesOnly ? null : (
         <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
-          <ChatMessage
-            message={message}
-            actions={share.actions}
-            backgroundToolBlockIds={share.backgroundToolBlockIds}
-            nextStepActions={share.nextStepActions}
-            part={part}
-          />
+          {said}
         </CourierRowAuthor>
       )}
     </>

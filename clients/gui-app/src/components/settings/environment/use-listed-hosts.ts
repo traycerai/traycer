@@ -24,9 +24,6 @@ export type ListedHost = RunningHost & {
  * failed. A failed read moves nothing, so that computer keeps its Personal
  * row, marked unavailable, through a Try again of it; while its first read is
  * outstanding it has none.
- *
- * Reads the cache entry and never the host: another observer on a failed read
- * would start it again.
  */
 export function useListedHosts(
   membership: Pick<LiveConfigurationMembership, "hosts" | "unreadListedHostId">,
@@ -36,19 +33,7 @@ export function useListedHosts(
   const unread = scope.hosts.find(
     (entry) => entry.hostId === unreadListedHostId,
   );
-  const queryClient = useQueryClient();
-  const unreadHostId = unread?.hostId ?? null;
-  const subscribe = useQueryEntrySubscribe(
-    unreadHostId === null
-      ? null
-      : environmentStatusQueryOptions(null, unreadHostId, false).queryKey,
-  );
-  const readFailed = useSyncExternalStore(
-    subscribe,
-    () =>
-      unreadHostId !== null &&
-      statusReadStandsFailed(queryClient, unreadHostId),
-  );
+  const readFailed = useStatusReadStandsFailed(unread?.hostId ?? null);
   return useMemo(
     () =>
       unread === undefined || !readFailed
@@ -65,5 +50,24 @@ export function useListedHosts(
             },
           ],
     [hosts, unread, readFailed],
+  );
+}
+
+/**
+ * {@link statusReadStandsFailed} as it changes; false for no host.
+ *
+ * Reads the cache entry and never the host: another observer on a failed read
+ * would start it again.
+ */
+export function useStatusReadStandsFailed(hostId: string | null): boolean {
+  const queryClient = useQueryClient();
+  const subscribe = useQueryEntrySubscribe(
+    hostId === null
+      ? null
+      : environmentStatusQueryOptions(null, hostId, false).queryKey,
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => hostId !== null && statusReadStandsFailed(queryClient, hostId),
   );
 }

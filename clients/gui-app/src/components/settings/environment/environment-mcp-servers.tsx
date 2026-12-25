@@ -86,6 +86,7 @@ import {
   gitlabBotsStop,
   CONNECTOR_LIST_COPY,
 } from "@traycer/protocol/environment/connector-list";
+import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
@@ -564,8 +565,8 @@ interface ServiceDisconnect {
   readonly name: string;
   /** The bots it stops. Null where the read couldn't tell. */
   readonly bots: readonly ConnectorUsageBot[] | null;
-  /** What it costs, in the service's own words. Null: the usual words. */
-  readonly effect: string | null;
+  /** What it costs, where more is known than the usual words say. */
+  readonly reach: string | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -726,6 +727,27 @@ function useServiceDisconnect(
   };
 }
 
+/** The server whose token someone pasted: no sign-in brings that one back. */
+function pastedServer(
+  server: ConfigurationConnectorServer | undefined,
+): ConfigurationConnectorServer | null {
+  if (server === undefined) return null;
+  return server.authType !== "OAUTH" || server.ownCredential ? server : null;
+}
+
+/**
+ * The bots the question names where no words of the service's own do. Slack's
+ * words name its bots, so Slack without words doesn't know them all.
+ */
+function botsToName(
+  service: EnvironmentConnectorSummary,
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] | null {
+  return ownedCatalogueId(service.catalogueId) === "slack"
+    ? null
+    : botsStopping(service, usage);
+}
+
 /**
  * The service as its Disconnect question names it: by the name of the row the
  * press came from. `server` is the tools entry with a row of its own.
@@ -773,7 +795,7 @@ function DisconnectServiceDialog(props: {
         displayName={disconnect.name}
         disconnects
         bots={disconnect.bots}
-        effect={disconnect.effect}
+        effect={disconnect.reach}
         pending={false}
         returnFocusTo={disconnect.opener}
         onOpenChange={props.onClose}
@@ -786,7 +808,7 @@ function DisconnectServiceDialog(props: {
       onOpenChange={props.onClose}
       title={disconnectTitle(disconnect.name)}
       description={
-        disconnect.effect ??
+        disconnect.reach ??
         disconnectReach(
           personal,
           name,
@@ -1185,6 +1207,7 @@ function EnvironmentMcpServers({
     service: EnvironmentConnectorSummary,
     environmentId: string,
     opener: HTMLElement | null,
+    reach: string | null,
   ): void => {
     const catalogueId = ownedCatalogueId(service.catalogueId);
     // The press came from the server's own row only where the read names it
@@ -1235,18 +1258,13 @@ function EnvironmentMcpServers({
           .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
           .finally(release);
       };
-      // No sign-in brings back a token someone pasted.
-      const pasted =
-        server !== undefined &&
-        (server.authType !== "OAUTH" || server.ownCredential);
-      const effect = disconnectEffect(service);
+      const words = reach ?? disconnectEffect(service);
       setDisconnect({
         ends: { catalogueId, serverId: toolsId ?? null },
-        server: pasted ? server : null,
+        server: pastedServer(server),
         name: disconnectName(catalogueId, withOwnRow(server)),
-        effect,
-        // GitLab's own words count its bots.
-        bots: effect === null ? botsStopping(service, usage) : null,
+        bots: words === null ? botsToName(service, usage) : null,
+        reach: words,
         opener,
         send,
       });
@@ -1260,7 +1278,7 @@ function EnvironmentMcpServers({
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
       bots: null,
-      effect: null,
+      reach,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1296,7 +1314,7 @@ function EnvironmentMcpServers({
     if (environmentId === null || service.catalogueId === "github") return;
     const step = unifiedConnectStep(service);
     if (step.kind === "done") {
-      disconnectService(service, environmentId, opener);
+      disconnectService(service, environmentId, opener, null);
       return;
     }
     if (step.kind === "unavailable") return;
@@ -1376,7 +1394,7 @@ function EnvironmentMcpServers({
         server: null,
         name: connectorDisplayName(server),
         bots: null,
-        effect: null,
+        reach: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");
@@ -1555,9 +1573,10 @@ function EnvironmentMcpServers({
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
+      reach: string | null,
     ): void => {
       if (environmentId !== null)
-        disconnectService(service, environmentId, opener);
+        disconnectService(service, environmentId, opener, reach);
     },
     onCancelApproval: (
       catalogueId: string,

@@ -60,30 +60,6 @@ const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
   installs: [{ installKey: "GL1", accountDisplayName: null }],
 };
 
-const WEBHOOK_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "webhook",
-  bindingSchema: {
-    scopeKinds: ["all"],
-    triggers: [
-      {
-        kind: "webhook.received",
-        label: "Any request",
-        sender: "system",
-        parameters: [],
-        addressesBot: false,
-        requiresExistingConversation: false,
-      },
-    ],
-  },
-  installs: [],
-};
-
-const ISSUED_WEBHOOK = {
-  installKey: "W1",
-  url: "https://events.traycer.example/api/connector-events/vendor/webhook/W1",
-  key: "w".repeat(43),
-};
-
 async function openHandAuthoredTrigger(
   user: UserEvent,
   dialog: HTMLElement,
@@ -347,12 +323,12 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       recovery: "untick",
     },
   ])(
-    "keeps Save off when a webhook refresh leaves only GitLab options $name",
+    "keeps Save off when another service's connection changes and leaves only GitLab options $name",
     async ({ failure, recovery }) => {
       const retryable = failure.kind === "unavailable";
       const server = createServer({
         channels: [],
-        descriptors: [GITLAB_DESCRIPTOR, SENTRY_DESCRIPTOR, WEBHOOK_DESCRIPTOR],
+        descriptors: [GITLAB_DESCRIPTOR, SENTRY_DESCRIPTOR],
         options: [
           { key: "project:1", label: "Sample project" },
           { key: "project:2", label: "Other project" },
@@ -388,19 +364,16 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await user.click(gitlab.getByRole("checkbox", { name: "Issue opened" }));
       expect(formSaveButton().disabled).toBe(false);
 
-      const beforeCreate = server.requests.length;
+      const beforeChange = server.requests.length;
       gitlabFailure = failure;
-      server.state.webhook = {
-        installKey: ISSUED_WEBHOOK.installKey,
-        url: ISSUED_WEBHOOK.url,
-      };
+      // Sentry is connected once more, so every service's places are read again.
       server.state.descriptors = [
         GITLAB_DESCRIPTOR,
-        SENTRY_DESCRIPTOR,
         {
-          ...WEBHOOK_DESCRIPTOR,
+          ...SENTRY_DESCRIPTOR,
           installs: [
-            { installKey: ISSUED_WEBHOOK.installKey, accountDisplayName: null },
+            ...SENTRY_DESCRIPTOR.installs,
+            { installKey: "S2", accountDisplayName: null },
           ],
         },
       ];
@@ -413,7 +386,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await waitFor(() => {
         expect(
           server.requests
-            .slice(beforeCreate)
+            .slice(beforeChange)
             .some(
               (request) =>
                 request.op === "options.list" &&
@@ -424,7 +397,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
         expect(dialogState.queryClient.isFetching()).toBe(0);
       });
 
-      const refreshRequests = server.requests.slice(beforeCreate);
+      const refreshRequests = server.requests.slice(beforeChange);
       expect(
         refreshRequests.some(
           (request) =>

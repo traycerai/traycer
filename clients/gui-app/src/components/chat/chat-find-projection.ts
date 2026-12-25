@@ -131,6 +131,11 @@ import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
+import {
+  webhookRequestFindText,
+  webhookRequestParts,
+} from "@/components/chat/segments/webhook/webhook-request-parts";
 import type {
   ChatRequestInput,
   ChatRequestSettlement,
@@ -188,6 +193,8 @@ export interface ChatFindUnitReading {
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
   readonly courierNames: CourierNames;
+  /** The words a webhook's card draws, where its bot's list holds it. */
+  readonly webhookWords: ReadWebhookCardWords;
 }
 
 /**
@@ -500,7 +507,7 @@ function chatFindUnitsForMessage(
         }
         const proposal =
           item.segment.kind === "tool"
-            ? proposalFindText(item.segment, true)
+            ? proposalFindText(item.segment, true, rendering.webhookWords)
             : null;
         if (proposal !== null) {
           const card = proposalCard(item.segment.id, proposal);
@@ -774,7 +781,7 @@ function toolCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = proposalFindText(segment, false);
+    const proposal = proposalFindText(segment, false, reading.webhookWords);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
   const { input, listening, requestId, secret, settlement } = segment.request;
@@ -1008,7 +1015,8 @@ function messageSenderText(message: ChatMessageModel): string {
 function externalSenderText(
   external: NonNullable<ChatMessageModel["externalMessage"]>,
 ): string {
-  const { note } = external;
+  const { note, webhook } = external;
+  if (webhook !== undefined) return webhookRequestParts(webhook).name;
   return note === undefined
     ? `${externalSenderName(external.sender)}${externalHeadDetail(external)}`
     : (externalNoteSentence(external, note, "", "").who ?? "");
@@ -1026,6 +1034,9 @@ function personMessageText(
   content: JsonContent | null,
   rendering: ChatFindRendering,
 ): string {
+  const webhook = message.externalMessage?.webhook;
+  if (webhook !== undefined)
+    return webhookRequestFindText(webhookRequestParts(webhook));
   // Drawn as sent, on its own lines (`SlackMessageDisplayView`).
   if (message.slackMessage !== undefined) return message.content;
   if (content === null)

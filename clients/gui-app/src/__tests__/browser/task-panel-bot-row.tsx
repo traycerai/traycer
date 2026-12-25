@@ -13,6 +13,7 @@ import type {
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import { fixtureWebhooks } from "./settings-webhooks";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   BotConnectorSettingsClientContext,
@@ -50,6 +51,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setPausedServices } from "@/stores/task-bots/paused-services-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -164,6 +166,7 @@ const SETTINGS_BOT_NAME = PARAMS.get("settings-bot-name") ?? "Release helper";
 /** Settings that draw bots' looks ask for bots that have one. */
 const BOTS_HAVE_LOOKS = SETTINGS_MENTIONS !== null || SETTINGS_GITLAB !== null;
 const OWNER_ID = "bot-row-owner";
+const OWNS_BOTS = PARAMS.get("settings-webhooks") !== "viewer";
 const NOW = Date.now();
 /** The signed-in person: a thread row is under Mine only for the person who started it. */
 const VIEWER_ID = "bot-row-viewer";
@@ -196,7 +199,7 @@ function threadRow(
     createdAt: NOW - 60_000,
     updatedAt: NOW - 60_000,
     archivedAt: null,
-    ownedByViewer: true,
+    ownedByViewer: OWNS_BOTS,
     hostId: HOST_ID,
     userId: null,
     starterUserId: threadOf === null ? null : VIEWER_ID,
@@ -690,6 +693,7 @@ function labelledBot(id: string): ChatProjection {
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    ownedByViewer: OWNS_BOTS,
     appearance: BOTS_HAVE_LOOKS ? { mark: null, color: null } : undefined,
   });
 }
@@ -884,6 +888,10 @@ if (SURFACE !== null) {
 }
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
+/** `?paused`: Slack holds back the idle bot's messages. */
+if (PARAMS.has("paused"))
+  setPausedServices(EPIC_ID, new Map([[IDLE_BOT_ID, "Slack"]]));
+
 /**
  * `?settings-dialog` also mounts the bot settings dialog the menu's Edit bot
  * opens, on a host that supports the writes it makes.
@@ -899,9 +907,10 @@ const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
  */
 const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
 /**
- * `&settings-listening=<set|long|none>` answers what the bot hears in Slack:
- * a channel with a worker and a thread, the same with long names, or nothing
- * set. Without it the server has no such list.
+ * `&settings-listening=<set|long|none|refused>` answers what the bot hears in
+ * Slack: a channel with a worker and a thread, the same with long names,
+ * nothing set, or the first to an owner who may not change it. Without it the
+ * server has no such list.
  */
 const SETTINGS_LISTENING = PARAMS.get("settings-listening");
 const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
@@ -1044,6 +1053,7 @@ function placesOf(view: "set" | "all"): ConnectorPlacesResponse {
       place: ["mentions", "replies", "everything"],
       thread: ["mentions", "replies"],
     },
+    canEdit: SETTINGS_LISTENING !== "refused",
     nextCursor: null,
   } satisfies ConnectorPlacesResponse;
   if (view === "set") return set;
@@ -1171,6 +1181,26 @@ const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
   { ...LINEAR_DESCRIPTOR, installs: [] },
   { ...LINEAR_DESCRIPTOR, provider: "jira" },
 ];
+/** The services Triggers offers beside a webhook. */
+const EVENT_DESCRIPTORS = (["github", "linear"] as const).map(
+  (provider): ConnectorTriggerDescriptor => ({
+    ...LINEAR_DESCRIPTOR,
+    provider,
+    bindingSchema: {
+      ...LINEAR_DESCRIPTOR.bindingSchema,
+      triggers: [
+        {
+          kind: "issue_opened",
+          label: "An issue is opened",
+          sender: "system",
+          requiresExistingConversation: false,
+          addressesBot: false,
+          parameters: [],
+        },
+      ],
+    },
+  }),
+);
 const EVERY_MENTION: ConnectorMentionChoice[] = [
   {
     ...LINEAR_MENTION,
@@ -1287,6 +1317,7 @@ function connectorMentionAnswer(
           op: request.op,
           mentions,
           chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
+          canEdit: true,
         },
       };
     }
@@ -1318,6 +1349,14 @@ function connectorMentionAnswer(
 function connectorDescriptorAnswer(
   request: Extract<BotConnectorSettingsRequest, { op: "descriptors.list" }>,
 ): BotConnectorSettingsResult {
+  if (PARAMS.has("settings-webhooks"))
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        descriptors: { providers: EVENT_DESCRIPTORS },
+      },
+    };
   if (EVERY_SERVICE)
     return {
       kind: "ok",
@@ -1403,8 +1442,6 @@ function connectorAnswer(
     // A server without the picture routes.
     case "picture.get":
       return { kind: "not_found" };
-    case "webhook.get":
-      return { kind: "ok", answer: { op: request.op, webhook: null } };
     case "slack-app.get":
       return {
         kind: "ok",
@@ -1428,6 +1465,8 @@ function connectorAnswer(
   }
 }
 
+const answerWebhooks = fixtureWebhooks(PARAMS, "bot-row-idle-worker");
+
 /** The connector client of the signed-in person, answering from {@link connectorAnswer}. */
 class FixtureConnectorClient implements BotConnectorSettingsClient {
   signIn(): BotConnectorSignIn | null {
@@ -1448,6 +1487,8 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     connectorOperations.push(request.op);
     const sentry = TRIGGER_WORLD?.answer(request) ?? null;
     if (sentry !== null) return sentry;
+    const webhooks = answerWebhooks(request);
+    if (webhooks !== null) return webhooks;
     const answer = GITLAB_WORLD?.respond(request) ?? connectorAnswer(request);
     if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
       return new Promise((resolve) => {
@@ -1565,6 +1606,18 @@ recordNegotiatedHostManifest(HOST_ID, {
     ? {}
     : { "environment.status": { major: 1, minor: 4 } }),
 });
+/** `settings-ask`: a host whose chat shows trigger cards, so Triggers offers Ask in chat. */
+if (PARAMS.has("settings-ask")) {
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map([
+      [
+        "chat.subscribe",
+        { major: 1, minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR },
+      ],
+    ]),
+  );
+}
 const TASK_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 if (SURFACE === "menu") {
   // The bot's chat open as a tile, which the phone's open-tabs menu lists.

@@ -104,6 +104,8 @@ import type {
   INotificationHost,
   IRendererCrashTelemetryHost,
   IRunnerHost,
+  IWebhookLinkSource,
+  OpenedWebhookLink,
   ISecureStorage,
   IServiceHost,
   ITokenStore,
@@ -475,6 +477,7 @@ export interface DesktopPreloadBridge {
   ): Disposable;
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
   onConnectorLink?(handler: (link: ConnectorLink) => void): Disposable;
+  onWebhookLink?(handler: (link: OpenedWebhookLink) => void): Disposable;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -1412,6 +1415,10 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
   readonly linkLoginDeepLinks = null;
+  readonly webhookLinks: IWebhookLinkSource = {
+    onOpened: (handler) =>
+      this.bridge.onWebhookLink?.(handler) ?? { dispose: () => undefined },
+  };
 
   mintLinkLoginCode(
     bearerToken: string,
