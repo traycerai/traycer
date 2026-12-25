@@ -198,9 +198,10 @@ describe("searching the GitLab projects a list leaves out", () => {
     );
     const request = await sent.promise;
 
-    controller.abort();
+    const reason = new DOMException("Replaced by a newer one.", "AbortError");
+    controller.abort(reason);
 
-    await expect(search).rejects.toBeInstanceOf(EnvironmentCloudError);
+    await expect(search).rejects.toBe(reason);
     expect(request.signal?.aborted).toBe(true);
   });
 });

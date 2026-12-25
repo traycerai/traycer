@@ -646,6 +646,25 @@ class TranscriptImageBytesStore {
     }, undefined);
   }
 
+  async remove(
+    key: string,
+    identity: string | null,
+    generation: number,
+  ): Promise<void> {
+    const epoch = this.epoch;
+    await this.runExclusive(async () => {
+      if (epoch !== this.epoch) return;
+      if (generation !== this.generationOf(identity)) return;
+      const backend = this.resolveBackendFor(identity);
+      await this.hydrateIndex(backend, epoch);
+      if (epoch !== this.epoch) return;
+      if (generation !== this.generationOf(identity)) return;
+      await backend.del(key);
+      if (epoch !== this.epoch) return;
+      this.index.delete(key);
+    }, undefined);
+  }
+
   async clearPartition(identity: string | null): Promise<void> {
     await this.runExclusive(async () => {
       this.bumpGeneration(identity);
@@ -706,6 +725,16 @@ export async function writeTranscriptImageBytes(
     await store.put(key, result, identity, store.generationOf(identity));
   } catch {
     // Persistence is best-effort. A full disk must not fail the render.
+  }
+}
+
+/** Drops the copy kept under `key` in the current account's partition. */
+export async function removeTranscriptImageBytes(key: string): Promise<void> {
+  try {
+    const identity = storeIdentity();
+    await store.remove(key, identity, store.generationOf(identity));
+  } catch {
+    // Best-effort, as a write is.
   }
 }
 

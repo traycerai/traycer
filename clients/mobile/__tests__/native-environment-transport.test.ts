@@ -178,7 +178,7 @@ describe("the phone's environment transport", () => {
       url: `${AUTHN}/api/v3/environments/env-1/secrets`,
     });
 
-    const answer = listSecrets(PHONE_CLOUD, "env-1");
+    const answer = listSecrets(PHONE_CLOUD, "env-1", null);
 
     const error: unknown = await answer.catch((caught: unknown) => caught);
     if (!(error instanceof EnvironmentCloudError)) {

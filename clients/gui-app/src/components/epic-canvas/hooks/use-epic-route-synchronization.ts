@@ -72,7 +72,15 @@ import {
   cloudChatListAuthorizesRecordSweep,
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
+  useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import {
+  forgetNotifiedRemovedArtifacts,
+  supportsRemovedArtifactAttribution,
+  sweepRemovedCanvasTabs,
+} from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import {
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
@@ -469,6 +477,18 @@ export function useEpicRouteSynchronization(
     handle.store,
     projectionHasArtifactRecords,
   );
+  const deletedArtifacts = useStore(
+    handle.store,
+    (state) => state.deletedArtifacts,
+  );
+  const stateStreamVersion = useNegotiatedStreamMethodVersion(
+    sessionHostId,
+    "epic.state.subscribe",
+  );
+  const removalNoticesSupported =
+    supportsRemovedArtifactAttribution(stateStreamVersion);
+  const viewerUserId = useCloudChatViewerId();
+  const resolvePerson = usePersonIdentityResolver();
   const artifactTabPins = useOpenArtifactTabPins(indexSession, canvas);
   const hasRestoredCanvas = canvas.root !== null;
   // Whether the canvas shows anything. A canvas whose only pane is the empty
@@ -1290,6 +1310,9 @@ export function useEpicRouteSynchronization(
     if (!projectionDecides && indexSession === null) return;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
+    if (projectionDecides && projectionHasArtifacts) {
+      forgetNotifiedRemovedArtifacts(epicId, liveIds);
+    }
     // Only rows that prove a same-host tile's chat, the predicate
     // `usePublishedChatFallbackRef` gates on too: `chatId` is host-minted and
     // the list carries collaborators' rows, so an id-only set could keep a
@@ -1360,14 +1383,27 @@ export function useEpicRouteSynchronization(
         !pendingClosedInstances.has(tile.instanceId) &&
         !keepsTile(tile),
     );
-    for (const pane of collectPanes(canvas.root)) {
-      for (const instanceId of pane.tabInstanceIds) {
-        const tab = canvas.tilesByInstanceId[instanceId];
-        if (tab === undefined) continue;
-        if (keepsTile(tab)) continue;
-        closeCanvasTab(tabId, pane.id, tab.instanceId);
-      }
-    }
+    const canvasState = useEpicCanvasStore.getState();
+    sweepRemovedCanvasTabs({
+      epicId,
+      tabId,
+      canvas,
+      indexSessionActive: indexSession !== null,
+      keepsTile,
+      hasLiveRecord,
+      liveArtifactsById: handle.store.getState().artifacts.byId,
+      deletedById: deletedArtifacts.byId,
+      selfDeletedIds: canvasState.selfDeletedArtifactIds,
+      removalNoticesSupported,
+      viewerUserId,
+      resolvePerson,
+      closeCanvasTab,
+      replaceArtifactTileInTab: canvasState.replaceArtifactTileInTab,
+      createInstanceId: uuidv4,
+      notify: (message) => {
+        toast(message);
+      },
+    });
   }, [
     snapshotLoaded,
     recordSweepRuns,
@@ -1384,6 +1420,11 @@ export function useEpicRouteSynchronization(
     indexSession,
     projectionHasArtifacts,
     artifactTabPins,
+    deletedArtifacts,
+    handle,
+    removalNoticesSupported,
+    viewerUserId,
+    resolvePerson,
   ]);
 
   useReconcileMovedChatTabs({

@@ -11,6 +11,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useChatReplicaRead } from "@/hooks/chats/use-chat-replica-read";
 
 /**
@@ -85,6 +86,7 @@ describe("useChatReplicaRead degrade path", () => {
     const requestCount = { value: 0 };
     const spine = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
+      schedulingPolicy: hostRpcSchedulingPolicy,
       invalidator: createHostQueryInvalidator(queryClient),
       findHostById: (hostId) =>
         hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
@@ -272,6 +274,7 @@ function createFixture(readReplica: () => Promise<ChatReplicaReadResponse>): {
   const requestCount = { value: 0 };
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) =>
       hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,

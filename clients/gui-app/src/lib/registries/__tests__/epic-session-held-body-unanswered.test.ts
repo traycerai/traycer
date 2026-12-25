@@ -122,7 +122,6 @@ const splitsBeforeOne: BodyEdit = (body) => {
   });
 };
 
-/** The server they were typed on has the deletion, and joins both later. */
 it.each([
   {
     then: "deletes another one in the line",
@@ -135,7 +134,7 @@ it.each([
     own: ["alpha zwei Zug", " one"],
   },
 ])(
-  "leaves the pool's line as it is where the writer types a word and then $then",
+  "updates the unchanged pool line in place where the writer types a word and then $then",
   async ({ next, own }) => {
     const rig = await openReleaseRig({
       name: `unanswered-middle-then-${String(own.length)}`,
@@ -157,9 +156,9 @@ it.each([
     await pool.deliverSeed();
     await waitFor(async () => {
       await pool.acknowledgeWrites();
-      expect(pool.saved()).toEqual([known, ...own]);
+      expect(pool.saved()).toEqual(own);
     });
-    expect(rig.snapshot().shown).toEqual([known, ...own]);
+    expect(rig.snapshot().shown).toEqual(own);
   },
 );
 
@@ -173,7 +172,7 @@ function mention(id: string): Y.XmlElement {
   return element;
 }
 
-it("puts the next edit into the person's own copy of a line, not into a third one", async () => {
+it("updates an unchanged line in place across an inline swap and a follow-up edit", async () => {
   const makeBody = (
     artifactId: string,
     _paragraphs: readonly string[],
@@ -187,7 +186,7 @@ it("puts the next edit into the person's own copy of a line, not into a third on
     return doc;
   };
   const rig = await openReleaseRig({
-    name: "unanswered-next-edit",
+    name: "unanswered-next-edit-unchanged",
     paragraphs: [],
     minors: { pool: 7, computer: 7 },
     staysOnComputer: false,
@@ -217,8 +216,66 @@ it("puts the next edit into the person's own copy of a line, not into a third on
   Y.applyUpdate(saved, rig.computerSavedUpdate());
   expect(
     saved.getXmlFragment(artifactBodyFragmentName(rig.artifactId)).toJSON(),
+  ).toBe('<paragraph>see<mention id="B"></mention>ok next</paragraph>');
+  saved.destroy();
+});
+
+it("puts the next edit into the person's own copy of a changed line, not into a third one", async () => {
+  const makeBody =
+    (suffix: string) =>
+    (
+      artifactId: string,
+      _paragraphs: readonly string[],
+      clientId: number,
+    ): Y.Doc => {
+      const doc = new Y.Doc();
+      doc.clientID = clientId;
+      const line = new Y.XmlElement("paragraph");
+      line.push([
+        new Y.XmlText("see"),
+        lineBreak(),
+        new Y.XmlText(`ok${suffix}`),
+      ]);
+      doc.getXmlFragment(artifactBodyFragmentName(artifactId)).push([line]);
+      return doc;
+    };
+  const rig = await openReleaseRig({
+    name: "unanswered-next-edit",
+    paragraphs: [],
+    minors: { pool: 7, computer: 7 },
+    staysOnComputer: false,
+    makeBody: makeBody(""),
+  });
+  const swap: BodyEdit = (body) => {
+    const line = body.get(0);
+    if (!(line instanceof Y.XmlElement)) throw new Error("expected a line");
+    body.doc?.transact(() => {
+      line.delete(1, 1);
+      line.insert(1, [mention("B")]);
+    });
+  };
+  const typeOn: BodyEdit = (body) => {
+    const line = body.get(0);
+    const text = line instanceof Y.XmlElement ? line.get(2) : null;
+    if (!(text instanceof Y.XmlText)) throw new Error("expected text");
+    text.insert(text.length, " next");
+  };
+  rig.typeWithoutSending(swap);
+  rig.typeWithoutSending(typeOn);
+  await rig.poolLeaves();
+  await rig.computerSeeds({
+    paragraphs: [],
+    makeBody: makeBody(" peer"),
+    position: 72,
+  });
+  await rig.drive();
+
+  const saved = new Y.Doc();
+  Y.applyUpdate(saved, rig.computerSavedUpdate());
+  expect(
+    saved.getXmlFragment(artifactBodyFragmentName(rig.artifactId)).toJSON(),
   ).toBe(
-    '<paragraph>see<hardbreak></hardbreak>ok</paragraph><paragraph>see<mention id="B"></mention>ok next</paragraph>',
+    '<paragraph>see<hardbreak></hardbreak>ok peer</paragraph><paragraph>see<mention id="B"></mention>ok next</paragraph>',
   );
   saved.destroy();
 });

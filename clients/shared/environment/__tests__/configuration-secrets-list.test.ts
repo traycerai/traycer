@@ -72,7 +72,7 @@ describe("the app's secrets reads", () => {
     const urls = answerWith({ secrets: [], removed: [] });
     const cloud = createEnvironmentCloud("test-bearer");
 
-    await listSecrets(cloud, "team-a");
+    await listSecrets(cloud, "team-a", null);
     await listSecretAccess(cloud, "team-a");
 
     expect(urls).toEqual([
@@ -94,6 +94,7 @@ describe("the app's secrets reads", () => {
     const list = await listSecrets(
       createEnvironmentCloud("test-bearer"),
       "team-a",
+      null,
     );
 
     expect(list.secrets.map((secret) => secret.access)).toEqual([
@@ -118,6 +119,7 @@ describe("the app's secrets reads", () => {
     const list = await listSecrets(
       createEnvironmentCloud("test-bearer"),
       "team-a",
+      null,
     );
 
     expect(
@@ -140,7 +142,7 @@ describe("the app's secrets reads", () => {
         secrets: [row],
         removed: [{ id: "removed-1", name: "OLD_KEY", removal }],
       });
-      const list = await listSecrets(cloud, "team-a");
+      const list = await listSecrets(cloud, "team-a", null);
 
       expect(list.secrets[0]?.currentVersionCreatedAt).toBe(
         "currentVersionCreatedAt" in row ? AT : undefined,
@@ -162,7 +164,7 @@ describe("a secrets request that got no answer", () => {
   it.each([
     {
       request: "a read",
-      send: () => listSecrets(cloud, "team-a"),
+      send: () => listSecrets(cloud, "team-a", null),
       line: "Couldn't check. Try again.",
     },
     {
@@ -201,7 +203,7 @@ describe("a secrets request that got no answer", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
 
     await expect(
-      listSecrets(createEnvironmentCloud(null), "team-a"),
+      listSecrets(createEnvironmentCloud(null), "team-a", null),
     ).rejects.toMatchObject({ message: "Connect to manage secrets." });
     expect(fetchMock).not.toHaveBeenCalled();
   });

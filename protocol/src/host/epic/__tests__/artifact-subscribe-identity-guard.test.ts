@@ -25,9 +25,8 @@ const unavailable = {
 describe("artifact.subscribe@1.9", () => {
   const openRequest = artifactSubscribeV19.openRequestSchema;
 
-  it("is the registry's latest line", () => {
+  it("is installed in the registry's line", () => {
     const line = hostStreamRpcRegistry["artifact.subscribe"][1];
-    expect(line.latestMinor).toBe(ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR);
     expect(
       line.versions[ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR].contract,
     ).toBe(artifactSubscribeV19);

@@ -107,6 +107,7 @@ function WorkingDots(): ReactNode {
 
 /** Task-scoped progress modal shown while a move is running. */
 export function TaskMoveMovingView(props: {
+  readonly taskId: string;
   readonly model: TaskMoveMovingModel;
   readonly slowLines: ReadonlyArray<string>;
   readonly cancelling: boolean;
@@ -157,6 +158,7 @@ export function TaskMoveMovingView(props: {
                 <BotMascot
                   chatId={row.chatId}
                   appearance={row.appearance}
+                  taskId={props.taskId}
                   size="xs"
                 />
                 <p className="truncate font-medium">{row.title}</p>
@@ -434,6 +436,7 @@ function TaskMoveActiveSurface(props: {
   return (
     <TaskMoveSurfaceLayer>
       <TaskMoveMovingView
+        taskId={props.epicId}
         model={props.movingModel}
         slowLines={taskMoveSlowLines(props.move, props.surroundings, slow)}
         cancelling={moving.cancelling}
