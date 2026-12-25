@@ -13,14 +13,17 @@ import {
   discordStandsConnected,
   type DiscordListing,
 } from "./discord-connection-model";
+import { attemptPhase } from "./connector-attempt-status";
+import type { ListAttempt } from "./connector-list-parts";
 import type { ConnectorListPage } from "./connector-settled-row";
 
 interface DiscordEntryRow {
   readonly key: string;
   readonly needsThePerson: boolean;
-  readonly connecting: boolean;
+  /** Null while no add or trip of this row's is under way or has failed. */
+  readonly attempt: ListAttempt | null;
+  readonly awaitsAdmin: boolean;
   readonly connected: boolean;
-  readonly attempted: boolean;
   readonly content: ReactNode;
 }
 
@@ -41,9 +44,9 @@ export function discordEntryRows(
     ...discord.waits.map((wait) => ({
       key: `${DISCORD}:${wait.id}`,
       needsThePerson: true,
-      connecting: false,
+      attempt: null,
+      awaitsAdmin: false,
       connected: false,
-      attempted: false,
       content: (
         <DiscordRowPart id={wait.id}>
           <DiscordWaitRow wait={wait} discord={discord} page={page} />
@@ -61,21 +64,24 @@ function workIn({ failed, trip }: DiscordListing, serverId: string | null) {
   return null;
 }
 
-/** Whether an add or a trip of this row's is still open. */
-function connecting(discord: DiscordListing, serverId: string | null): boolean {
-  const { adding, trip } = discord;
-  return trip === null
-    ? adding?.serverId === serverId
-    : trip.serverId === serverId && trip.view.state.kind !== "failed";
+/** How the add or the trip of this row's stands. */
+function attemptIn(
+  { adding, failed, trip }: DiscordListing,
+  serverId: string | null,
+): ListAttempt | null {
+  if (trip?.serverId === serverId) return attemptPhase(trip.view);
+  if (failed?.serverId === serverId) return "failed";
+  // An open trip says itself how its row stands.
+  return trip === null && adding?.serverId === serverId ? "adding" : null;
 }
 
 function comingRow(discord: DiscordListing): DiscordEntryRow {
   return {
     key: DISCORD,
     needsThePerson: true,
-    connecting: connecting(discord, null),
+    attempt: attemptIn(discord, null),
+    awaitsAdmin: false,
     connected: false,
-    attempted: true,
     content: workIn(discord, null) ?? <DiscordComing />,
   };
 }
@@ -88,7 +94,6 @@ function serverRow(
 ): DiscordEntryRow {
   const { serverId } = server;
   const work = workIn(discord, serverId);
-  const inTouch = connecting(discord, serverId);
   const refused =
     discord.joined?.serverId === serverId && discord.joined.refused !== null;
   const arrived = !coming && discord.arrived === serverId;
@@ -96,10 +101,10 @@ function serverRow(
     key: arrived ? DISCORD : `${DISCORD}:${serverId}`,
     needsThePerson:
       work !== null || server.state === "removed" || server.answersAsTraycer,
-    connecting: inTouch,
+    attempt: attemptIn(discord, serverId),
+    awaitsAdmin: false,
     // Green says that an add just went through.
     connected: work === null && !refused && discordStandsConnected(server),
-    attempted: inTouch,
     content: (
       <DiscordRowPart id={serverId}>
         {work ?? (

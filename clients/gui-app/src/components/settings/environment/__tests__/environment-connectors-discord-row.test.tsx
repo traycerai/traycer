@@ -37,6 +37,8 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/discord-page-mock";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import { chatMascot, savedChatAppearance } from "@/lib/task-bots/mascot-mark";
+import { connectorAnchor } from "@/stores/settings/connectors-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 import {
   CONNECTOR_SERVICES_PATH,
@@ -708,6 +710,74 @@ describe("a trip that was open when Settings closed", () => {
       "Try again",
       "Dismiss",
     ]);
+  });
+});
+
+function partIsOpen(name: RegExp): boolean {
+  return (
+    screen.queryByRole("tab", { name })?.getAttribute("aria-selected") ===
+    "true"
+  );
+}
+
+const YOURS = /^Your connectors/;
+const TO_ADD = /^Add a connector/;
+
+describe("Discord in the list's two parts", () => {
+  it("opens on the person's own where a server, read last, is their only one", async () => {
+    discord.join(ACME, 1, {});
+    const answer = client.hold("discord.servers");
+    await mountPage("editor");
+    await waitFor(() => expect(connectorsNamed("Webhook")).toHaveLength(1));
+
+    answer();
+
+    await waitFor(() => expect(partIsOpen(YOURS)).toBe(true));
+  });
+
+  it("goes from the tile to the row of the first bot", async () => {
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    await pickBot("Checkout Reviewer");
+
+    await waitFor(() => expect(partIsOpen(YOURS)).toBe(true));
+  });
+
+  it("opens the part with the servers when Settings asks for Discord", async () => {
+    discord.join(ACME, 1, {});
+    await mountPage("editor");
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    await userEvent.click(screen.getByRole("tab", { name: TO_ADD }));
+    expect(partIsOpen(TO_ADD)).toBe(true);
+
+    act(() => {
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("mcp-servers", connectorAnchor("discord"));
+    });
+
+    await waitFor(() => expect(partIsOpen(YOURS)).toBe(true));
+  });
+
+  it("keeps a search while it asks which bot, and goes back to the tile", async () => {
+    await mountPage("editor");
+    const search = screen.getByRole("searchbox");
+    await userEvent.type(search, "disc");
+
+    await userEvent.click(
+      within(connectorsNamed("Discord")[0]).getByRole("button"),
+    );
+    const dialog = await opened("Add a bot to Discord");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+
+    expect(search).toHaveProperty("value", "disc");
+    await waitFor(() =>
+      expect(
+        connectorsNamed("Discord")[0].contains(document.activeElement),
+      ).toBe(true),
+    );
   });
 });
 
