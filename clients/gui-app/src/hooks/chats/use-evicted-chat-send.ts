@@ -1,18 +1,12 @@
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { useChatHydrateMutation } from "@/hooks/chats/use-chat-hydrate-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
+import { reopenRefusedChat } from "@/lib/registries/chat-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import {
@@ -222,10 +216,10 @@ export function useEvictedChatSend(input: {
   readonly served: boolean;
   /** `useDroppedChat`'s `held`. */
   readonly held: boolean;
-  /** Opens the chat on its host again; set while the host refuses it. */
-  readonly reopenRefusedHost: (() => void) | null;
+  /** The host was asked for the chat and refuses it. */
+  readonly hostRefuses: boolean;
 }): EvictedChatSend {
-  const { epicId, chatId, hostId, served, held, reopenRefusedHost } = input;
+  const { epicId, chatId, hostId, served, held, hostRefuses } = input;
   const auth = useHostBinding()?.auth ?? null;
   const { mutate: hydrate } = useChatHydrateMutation({
     client: useHostClientForHostId(hostId),
@@ -237,10 +231,6 @@ export function useEvictedChatSend(input: {
   // Keep its row visible and exclude it from subsequent takes until settled.
   const takenRef = useRef(new Set<ParkedEvictedSend>());
   const releaseHoldRef = useRef<(() => void) | null>(null);
-  const reopenRef = useRef(reopenRefusedHost);
-  useLayoutEffect(() => {
-    reopenRef.current = reopenRefusedHost;
-  }, [reopenRefusedHost]);
   const [parked, setParked] = useState<readonly ParkedEvictedSend[]>([]);
   const [ready, setReady] = useState(false);
   // Set by a refusal, cleared once the host holds the chat again: a chat the
@@ -322,7 +312,7 @@ export function useEvictedChatSend(input: {
             }
             setAskFirst(false);
             // What the host refused before it had the chat again.
-            reopenRef.current?.();
+            reopenRefusedChat({ epicId, chatId, hostId });
             setReady(true);
           },
           onError: (error) => {
@@ -406,7 +396,7 @@ export function useEvictedChatSend(input: {
   }, [chatId, epicId, replaceParked]);
 
   // The host has the chat's records again and still refuses to open it.
-  const refused = ready && reopenRefusedHost !== null;
+  const refused = ready && hostRefuses;
   useEffect(() => {
     if (refused) handBackParked();
   }, [refused, handBackParked]);

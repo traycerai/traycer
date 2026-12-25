@@ -941,12 +941,14 @@ function useChatSessionHandleInContainer(
     runtime.userId,
     input.ownerUserId,
   );
+  const hostCannotOpen = useOwnerCannotOpen(ownerHandle, owner, input);
   const { usePool, nextPhase } = selectChatSessionRoute({
     owner,
     ownerVerdict,
     phase,
     heldOnPool,
     holdOwnerReturn: input.holdOwnerReturn === true,
+    hostCannotOpen,
   });
   useRememberChatReader(input, runtime.userId, ownerVerdict, usePool);
   const poolEntry = useHostDirectoryEntry(usePool ? POOL_HOST_ID : null);
@@ -959,9 +961,14 @@ function useChatSessionHandleInContainer(
     },
     runtime,
   );
-  if (nextPhase !== phase) setPhase(nextPhase);
+  const settledPhase = usePhaseWithoutCopy(
+    nextPhase,
+    hostCannotOpen,
+    poolBinding.binding,
+  );
+  if (settledPhase !== phase) setPhase(settledPhase);
   const selected = usePool ? poolBinding : ownerBinding;
-  const reopenRefusedHost = useReopenRefusedHost(ownerHandle);
+  const hostRefuses = useChatSessionFact(ownerHandle, hostRefusesChat);
   const retryRefusedOwner = useOwnerProbeStoreRefusal({
     hostId,
     epicId: input.epicId,
@@ -987,7 +994,8 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
-    reopenRefusedHost,
+    hostRefuses,
+    hostCannotOpen,
     retryOwnerProbe:
       expectedOwner !== undefined &&
       (input.ownerProbe === true || (usePool && enabled))
@@ -1244,7 +1252,8 @@ export function useOwnerProbeStoreRefusal(
   };
 }
 
-type ChatRoutePhase = "initial" | "pool" | "owner";
+/** `no-copy`: the host cannot open the chat, and the cloud refused its copy. */
+type ChatRoutePhase = "initial" | "pool" | "owner" | "no-copy";
 
 function ownerSessionInput(
   input: ChatSessionBindingInput,
@@ -1270,12 +1279,15 @@ function selectChatSessionRoute(input: {
   readonly phase: ChatRoutePhase;
   readonly heldOnPool: boolean;
   readonly holdOwnerReturn: boolean;
+  readonly hostCannotOpen: boolean;
 }): { readonly usePool: boolean; readonly nextPhase: ChatRoutePhase } {
   const { owner, ownerVerdict, phase, heldOnPool, holdOwnerReturn } = input;
   const ownerProven = ownerVerdict === "snapshot";
   if (heldOnPool && !(owner === "ready" && ownerProven && !holdOwnerReturn)) {
     return { usePool: true, nextPhase: "pool" };
   }
+  if (input.hostCannotOpen && phase !== "no-copy")
+    return { usePool: true, nextPhase: "pool" };
   return { usePool: false, nextPhase: ownerProven ? "owner" : phase };
 }
 
@@ -1286,6 +1298,76 @@ function holdsPoolView(phase: ChatRoutePhase, owner: ChatPeerState): boolean {
       owner === "offline" ||
       owner === "dropped" ||
       (phase === "initial" && owner === "connecting"))
+  );
+}
+
+/**
+ * Whether a chat's host was asked for the chat and says that it cannot open it
+ * now. The session goes on asking; nothing of the chat has come from it yet.
+ */
+function useHostCannotOpen(handle: ChatSessionStoreHandle | null): boolean {
+  return useChatSessionFact(handle, cannotOpenYet);
+}
+
+function cannotOpenYet(state: ChatSessionState): boolean {
+  const code = state.preSnapshotRetries?.code ?? null;
+  return (
+    !state.snapshotLoaded &&
+    (code === "CHAT_EVICTED_UNREACHABLE" || code === "CHAT_OPEN_FAILED")
+  );
+}
+
+/** {@link useHostCannotOpen} for a chat whose copy a tile can read instead. */
+function useOwnerCannotOpen(
+  handle: ChatSessionStoreHandle | null,
+  owner: ChatPeerState,
+  chat: ChatSessionBindingInput,
+): boolean {
+  const cannotOpen = useHostCannotOpen(handle);
+  return cannotOpen && owner === "ready" && chat.ownerUserId !== undefined;
+}
+
+/** {@link useHostCannotOpen} for a chat's session with its own host. */
+export function useChatHostCannotOpen(chat: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string | null;
+}): boolean {
+  const handle = useExistingChatSessionHandle(
+    chat.epicId,
+    chat.chatId,
+    chat.hostId,
+  );
+  return useHostCannotOpen(
+    handle?.servingHostId === chat.hostId ? handle : null,
+  );
+}
+
+/** `next`, or `no-copy` once the cloud refused the copy the host cannot open. */
+function usePhaseWithoutCopy(
+  next: ChatRoutePhase,
+  hostCannotOpen: boolean,
+  copy: AcquiredChatSessionBinding | null,
+): ChatRoutePhase {
+  const refused = useChatSessionFact(
+    copy?.handle ?? null,
+    (state) => state.fatalClose !== null,
+  );
+  return hostCannotOpen && refused ? "no-copy" : next;
+}
+
+/** A fact read live from a session, `false` without one. */
+function useChatSessionFact(
+  handle: ChatSessionStoreHandle | null,
+  read: (state: ChatSessionState) => boolean,
+): boolean {
+  return useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        handle === null ? () => undefined : handle.store.subscribe(listener),
+      [handle],
+    ),
+    () => handle !== null && read(handle.store.getState()),
   );
 }
 
@@ -1333,28 +1415,31 @@ export function useOwnerStreamVerdict(
 }
 
 /**
- * Opens the chat on its host again, once the host has refused it, whether the
- * tile shows the host's session or the copy in Traycer cloud; `null` while
- * there is no refusal.
+ * Asks a chat's host again on each session it has refused. One that no tile
+ * holds asks too: the tile that comes back joins it as it stands.
  */
-function useReopenRefusedHost(
-  handle: ChatSessionStoreHandle | null,
-): (() => void) | null {
-  const refused = useSyncExternalStore(
-    useCallback(
-      (listener: () => void) =>
-        handle === null ? () => undefined : handle.store.subscribe(listener),
-      [handle],
-    ),
-    () => handle !== null && hostRefusesChat(handle.store.getState()),
-  );
-  const reopen = useCallback(() => handle?.store.getState().retry(), [handle]);
-  return refused ? reopen : null;
+export function reopenRefusedChat(chat: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+}): void {
+  for (const handle of registry.listHandles()) {
+    if (
+      handle.epicId !== chat.epicId ||
+      handle.chatId !== chat.chatId ||
+      handle.servingHostId !== chat.hostId
+    )
+      continue;
+    const state = handle.store.getState();
+    if (hostRefusesChat(state)) state.retry();
+  }
 }
 
 function hostRefusesChat(state: ChatSessionState): boolean {
   return (
     state.fatalClose !== null ||
+    // Kept over a new attempt, so it counts once that attempt has failed too.
+    (state.connectionStatus === "reconnecting" && cannotOpenYet(state)) ||
     (state.connectionStatus === "open" &&
       accessRefusesSend(connectionChatAccessVerdict(state)))
   );
@@ -1405,8 +1490,13 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
-  /** {@link useReopenRefusedHost}. */
-  readonly reopenRefusedHost: (() => void) | null;
+  /**
+   * The chat's host was asked and refuses it, whether the tile shows the
+   * host's session or the copy in Traycer cloud.
+   */
+  readonly hostRefuses: boolean;
+  /** The chat's running host was asked and says that it cannot open it now. */
+  readonly hostCannotOpen: boolean;
   readonly retryOwnerProbe: (() => void) | null;
 }
 

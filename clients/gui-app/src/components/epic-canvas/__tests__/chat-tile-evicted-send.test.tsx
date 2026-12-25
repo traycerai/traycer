@@ -63,6 +63,7 @@ import {
   expectRetainedDraftToast,
   failHydrate,
   hydrates,
+  listSaysDropped,
   mountOnThePool,
   mountOnItsHost,
   mountOnThePoolUnanswered,
@@ -94,7 +95,6 @@ import type {
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 /**
  * A message to a chat its host dropped the records of, through the real tile:
@@ -178,21 +178,6 @@ async function holdUntilTheHostsSessionOpens(
   return mounted;
 }
 
-/** The host's list catches up: it no longer says the chat was dropped. */
-async function listNoLongerSaysDropped(): Promise<void> {
-  const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (task === null) throw new Error("expected the open task");
-  act(() => {
-    task.store
-      .getState()
-      .applyChatRecordEvictions([{ chatId: CHAT_ARTIFACT.id, evicted: false }]);
-  });
-  await settleLegendList();
-  expect(task.store.getState().evictedChatIds.has(CHAT_ARTIFACT.id)).toBe(
-    false,
-  );
-}
-
 /** The message is back in the draft, said once, and never went out. */
 async function expectHandedBack(): Promise<void> {
   await waitFor(() => {
@@ -236,7 +221,7 @@ describe("a message held for a chat its running host dropped, which the host the
 
   it("goes back to the draft when the list catches up before the host closes its session for good", async () => {
     await holdUntilTheHostsSessionOpens(COMPUTER, mountOnThePoolUnanswered);
-    await listNoLongerSaysDropped();
+    await listSaysDropped(false);
 
     closeForGood("CHAT_OPEN_FAILED");
 
@@ -273,7 +258,7 @@ describe("a message held for a chat its running host dropped, which the host the
       closeForGood("CHAT_OPEN_FAILED");
       await expectHandedBack();
       expectOpenBox();
-      if (!row.dropped) await listNoLongerSaysDropped();
+      if (!row.dropped) await listSaysDropped(false);
       expectOpenBox();
 
       clickSend();
