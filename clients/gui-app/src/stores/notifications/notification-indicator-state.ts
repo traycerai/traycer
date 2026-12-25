@@ -549,8 +549,10 @@ function mergeOptionalIndicatorFlags(
  * lights it, driven off the shared `HOST_NOTIFICATION_PENDING_PROMPT_KINDS`
  * tuple so a new kind lights this glyph (and the host SQL projection) by
  * joining that tuple. An agent's question request (`request.opened` asking
- * for input) lights `pendingInterview`, as an interview does. Browser prompts belong to their browser tab and feedback
- * drafts to the bell; neither decorates the requesting task or chat.
+ * for input) lights `pendingInterview`, as an interview does. A post of a bot
+ * that did not go out lights `unreadFailure` until it is sent or closed, read
+ * or not. Browser prompts belong to their browser tab and feedback drafts to
+ * the bell; neither decorates the requesting task or chat.
  */
 function indicatorContribution(
   entry: HostNotificationCloudEntryV215,
@@ -567,11 +569,12 @@ function indicatorContribution(
   const pendingInterview =
     entry.kind === "interview.requested" ||
     (entry.kind === "request.opened" && isQuestionRequest(entry));
+  const postFailed = entry.kind === "bot.service" && isFailedPost(entry);
   return {
-    pendingApproval: !pendingInterview,
+    pendingApproval: !pendingInterview && !postFailed,
     pendingInterview,
     pendingFork: false,
-    unreadFailure: false,
+    unreadFailure: postFailed,
     unreadDone: false,
     unreadCount: 0,
   };
@@ -581,6 +584,11 @@ function indicatorContribution(
 function isQuestionRequest(entry: HostNotificationCloudEntryV215): boolean {
   const known = knownFeedPayload(entry);
   return known?.kind !== "agent_request" || known.requestKind === "input";
+}
+
+function isFailedPost(entry: HostNotificationCloudEntryV215): boolean {
+  const known = knownFeedPayload(entry);
+  return known?.kind === "bot_service" && known.cause === "post_failed";
 }
 
 function terminalWinnersForEpic(
