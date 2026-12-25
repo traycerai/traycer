@@ -68,10 +68,7 @@ export class CloudDraftChanges {
     };
   }
 
-  /**
-   * How many changes were told so far, also while nothing followed: what was
-   * read at an earlier count is behind.
-   */
+  /** How many changes were told so far. What was read at an earlier count is behind. */
   changeCount(): number {
     return this.changes;
   }

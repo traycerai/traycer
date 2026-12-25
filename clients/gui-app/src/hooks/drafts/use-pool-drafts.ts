@@ -148,45 +148,58 @@ export function usePoolDrafts(refreshOnOpen: boolean) {
   );
 }
 
-function readListAgain(queryClient: QueryClient, queryKey: QueryKey): void {
+/** Reads a list again. False when that read failed. */
+async function readListAgain(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+): Promise<boolean> {
   const loading = queryClient.getQueryState(queryKey);
-  const read = queryClient.invalidateQueries({ queryKey, exact: true });
+  await queryClient.invalidateQueries({ queryKey, exact: true });
   // A first load in flight may have read before the change, and the
   // invalidation only joined it. However many changes it joined, one more
   // read after it has them all.
   if (loading?.data === undefined && loading?.fetchStatus === "fetching") {
-    void read.then(() =>
-      queryClient.invalidateQueries(
-        { queryKey, exact: true },
-        { cancelRefetch: false },
-      ),
+    await queryClient.invalidateQueries(
+      { queryKey, exact: true },
+      { cancelRefetch: false },
     );
   }
+  return queryClient.getQueryState(queryKey)?.status !== "error";
 }
 
-function refreshPoolDrafts(
+/** Reads the cloud's lists again. False when one was not read. */
+async function refreshPoolDrafts(
   queryClient: QueryClient,
   viewerUserId: string | null,
   /** The scope whose cloud directory is read too, or null for the list alone. */
   directoryScopeId: string | null,
-): void {
+): Promise<boolean> {
   if (
     viewerUserId === null ||
     viewerUserId !== draftViewer(useAuthStore.getState())
   )
-    return;
-  readListAgain(queryClient, poolDraftListOptions(viewerUserId, null).queryKey);
+    return false;
+  const reads = [
+    readListAgain(
+      queryClient,
+      poolDraftListOptions(viewerUserId, null).queryKey,
+    ),
+  ];
   // A landing draft also has a local mirror. The directory's normal ingest
   // and absence sweep reconcile it without disturbing unsaved local edits.
-  if (directoryScopeId === null) return;
-  readListAgain(
-    queryClient,
-    cloudChatListQueryKey({
-      hostId: POOL_HOST_ID,
-      taskId: directoryScopeId,
-      viewerUserId,
-    }),
-  );
+  if (directoryScopeId !== null) {
+    reads.push(
+      readListAgain(
+        queryClient,
+        cloudChatListQueryKey({
+          hostId: POOL_HOST_ID,
+          taskId: directoryScopeId,
+          viewerUserId,
+        }),
+      ),
+    );
+  }
+  return (await Promise.all(reads)).every((read) => read);
 }
 
 /** The change count each query client's lists were last read at. */
@@ -204,17 +217,19 @@ export function useCloudDraftListsFollowChanges(onScreen: boolean): void {
     if (!onScreen) return;
     const readWhenBehind = (): void => {
       const count = cloudDraftChanges.changeCount();
-      if (
-        document.visibilityState !== "visible" ||
-        count === (listsReadAt.get(queryClient) ?? 0)
-      )
-        return;
+      const readAt = listsReadAt.get(queryClient) ?? 0;
+      if (document.visibilityState !== "visible" || count === readAt) return;
+      // Before the answer, so that a second surface does not read too.
       listsReadAt.set(queryClient, count);
-      refreshPoolDrafts(
+      void refreshPoolDrafts(
         queryClient,
         draftViewer(useAuthStore.getState()),
         cloudDraftChanges.scopeId() ?? draftsCloudScopeId(POOL_HOST_ID),
-      );
+      ).then((read) => {
+        // What was not read is tried again when a surface is next shown.
+        if (!read && listsReadAt.get(queryClient) === count)
+          listsReadAt.set(queryClient, readAt);
+      });
     };
     const unfollow = cloudDraftChanges.follow(readWhenBehind);
     document.addEventListener("visibilitychange", readWhenBehind);
@@ -332,7 +347,7 @@ export function useSavePoolDraft() {
     capture: (): PoolDraftSavePress => ({ viewer, write: takeWritePress() }),
     mutateAsync,
     refresh: () =>
-      refreshPoolDrafts(
+      void refreshPoolDrafts(
         queryClient,
         viewer,
         landingSaved.current ? draftsCloudScopeId(POOL_HOST_ID) : null,
@@ -373,7 +388,7 @@ export function useDeletePoolDraft() {
         ) {
           clearMirror?.();
         }
-        refreshPoolDrafts(
+        void refreshPoolDrafts(
           queryClient,
           viewer,
           landing ? draftsCloudScopeId(POOL_HOST_ID) : null,
