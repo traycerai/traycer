@@ -33,6 +33,8 @@ import { botConnectorQueryKeys } from "@/lib/query-keys";
 export type BotTriggerScopeOption = {
   readonly key: string;
   readonly label: string;
+  /** Whether the service sends this choice's events to Traycer, where it says. */
+  readonly sendsToTraycer?: boolean | undefined;
 };
 
 export type BotTriggerScopeOptions = {
@@ -43,10 +45,22 @@ export type BotTriggerScopeOptions = {
     | "unavailable"
     | "ready";
   readonly options: readonly BotTriggerScopeOption[];
+  /**
+   * The whole list, once its last page is read. It stays while the list is
+   * read again, also when that fails.
+   */
+  readonly whole: readonly BotTriggerScopeOption[] | null;
   readonly retry: (() => void) | null;
   readonly hasMore: boolean;
   readonly loadingMore: boolean;
+  /** The last later page didn't load. `loadMore` asks for it again. */
+  readonly moreFailed: boolean;
   readonly loadMore: () => Promise<void>;
+  /** The page of the service where a person changes these choices. */
+  readonly manageUrl: string | null;
+  /** Reads the list again from its first page. */
+  readonly refresh: () => void;
+  readonly refreshing: boolean;
 };
 
 type ExtraOptionPages = {
@@ -142,6 +156,21 @@ function listedOptions(
   return uniqueOptions([...page.options, ...extra]);
 }
 
+/** What the last answers said, also while reading them again fails. */
+function lastRead(
+  page: ConnectorBindingOptionsResponse | undefined,
+  extra: ExtraOptionPages,
+): Pick<BotTriggerScopeOptions, "whole" | "manageUrl"> {
+  if (page === undefined) return { whole: null, manageUrl: null };
+  return {
+    whole:
+      cursorOf(page, extra) === null
+        ? uniqueOptions([...page.options, ...extra.options])
+        : null,
+    manageUrl: page.manageUrl ?? null,
+  };
+}
+
 /** The first page and the client a later page was asked under. */
 type PageWatch = {
   readonly client: BotConnectorSettingsClient;
@@ -203,6 +232,7 @@ async function loadLaterPage(input: {
   readonly setExtra: Dispatch<SetStateAction<ExtraOptionPages>>;
   readonly setLoadingMore: (loading: boolean) => void;
   readonly setLaterClosed: (closed: boolean) => void;
+  readonly setMoreFailed: (failed: boolean) => void;
 }): Promise<void> {
   const { viewer, generationRef, watchRef, watch: captured } = input;
   const generation = generationRef.current + 1;
@@ -210,6 +240,7 @@ async function loadLaterPage(input: {
   const current = (): boolean =>
     pageIsCurrent(generationRef, watchRef, generation, captured);
   input.setLoadingMore(true);
+  input.setMoreFailed(false);
   try {
     const answer = await sendBotConnectorCall(
       viewer.client,
@@ -229,6 +260,7 @@ async function loadLaterPage(input: {
     if (!current()) return;
     if (liveSignIn(viewer.client, viewer.signIn) === null) return;
     if (isNotConnected(error)) input.setLaterClosed(true);
+    else input.setMoreFailed(true);
   } finally {
     if (current()) input.setLoadingMore(false);
   }
@@ -283,6 +315,7 @@ export function useBotTriggerScopeOptions(input: {
   });
   const [loadingMore, setLoadingMore] = useState(false);
   const [laterClosed, setLaterClosed] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
   const [closedStamp, setClosedStamp] = useState(stamp);
   const pageWatchRef = useRef<PageWatch>({
     client: viewer.client,
@@ -309,6 +342,7 @@ export function useBotTriggerScopeOptions(input: {
   if (extra.stamp !== stamp) {
     setExtra({ stamp, options: [], nextCursor: null, paged: false });
     if (loadingMore) setLoadingMore(false);
+    setMoreFailed(false);
   }
   if (closedStamp !== stamp) {
     setClosedStamp(stamp);
@@ -357,11 +391,13 @@ export function useBotTriggerScopeOptions(input: {
       setExtra,
       setLoadingMore,
       setLaterClosed,
+      setMoreFailed,
     });
   };
   return {
     status,
     options: listedOptions(status, page, extraCurrent.options),
+    ...lastRead(query.data, extraCurrent),
     retry:
       query.isError && isBotConnectorOutage(query.error)
         ? () => {
@@ -370,6 +406,11 @@ export function useBotTriggerScopeOptions(input: {
         : null,
     hasMore: status === "ready" && nextCursor !== null,
     loadingMore,
+    moreFailed,
     loadMore,
+    refresh: () => {
+      void query.refetch({ cancelRefetch: false });
+    },
+    refreshing: query.isFetching && !query.isPending,
   };
 }

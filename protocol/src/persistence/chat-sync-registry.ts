@@ -30,13 +30,13 @@ import { CHAT_SYNC_SCHEMA_VERSION } from "@traycer/protocol/persistence/chat-syn
 // schema embeds, so a copied `{ major: 1, minor: 0 }` here would let a future
 // bump register 1.1 while the payload schema and the writers stayed on 1.0.
 
-export const chatHeadRecordV1270 = defineRecordContract({
+export const chatHeadRecordV1280 = defineRecordContract({
   name: "chat-head",
   schemaVersion: CHAT_SYNC_SCHEMA_VERSION,
   schema: chatHeadRecordSchema,
 });
 
-export const chatShardRecordV1270 = defineRecordContract({
+export const chatShardRecordV1280 = defineRecordContract({
   name: "chat-shard",
   schemaVersion: CHAT_SYNC_SCHEMA_VERSION,
   schema: chatShardRecordSchema,
@@ -45,19 +45,19 @@ export const chatShardRecordV1270 = defineRecordContract({
 export const chatSyncRecordRegistry = defineVersionedRecordRegistry({
   "chat-head": {
     1: {
-      latestMinor: 27,
+      latestMinor: 28,
       versions: {
-        27: { contract: chatHeadRecordV1270, upgradeFromPreviousVersion: null },
+        28: { contract: chatHeadRecordV1280, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
   },
   "chat-shard": {
     1: {
-      latestMinor: 27,
+      latestMinor: 28,
       versions: {
-        27: {
-          contract: chatShardRecordV1270,
+        28: {
+          contract: chatShardRecordV1280,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -1,6 +1,9 @@
 import type { ConnectorUsageResponse } from "./connector-bindings";
 import { connectorCatalogueProvider } from "./connector-catalogue";
-import type { EnvironmentConnectorSummary } from "./connector-installs";
+import {
+  CONNECTOR_ACCESS_ENDED,
+  type EnvironmentConnectorSummary,
+} from "./connector-installs";
 
 export type ConnectorUsageBot =
   ConnectorUsageResponse["installs"][number]["bots"][number];
@@ -9,18 +12,30 @@ export function usageBotKey(bot: ConnectorUsageBot): string {
   return JSON.stringify([bot.taskId, bot.botOwnerKey, bot.botChatId]);
 }
 
+/** Whether bots still hang on this service: connected, waiting or lost. */
+function holdsBots(
+  events: NonNullable<EnvironmentConnectorSummary["events"]>,
+): boolean {
+  return (
+    events.status !== "disconnected" ||
+    events.installs[0]?.statusReason === CONNECTOR_ACCESS_ENDED
+  );
+}
+
 /**
  * Managed GitHub accounts have no install IDs in the service list. The
  * server supplies the complete account set together or withholds it. For
- * direct installs a stale answer from before reconnect must never match.
+ * direct installs a stale answer from before reconnect must never match. A
+ * waiting or lost install has no connection for the answer to be stale about.
  */
 export function connectorUsageBots(
   service: EnvironmentConnectorSummary,
   usage: ConnectorUsageResponse | undefined,
 ): readonly ConnectorUsageBot[] | null {
-  if (service.events?.status !== "connected" || !usage) return null;
+  const { events } = service;
+  if (!events || !holdsBots(events) || !usage) return null;
   const provider = connectorCatalogueProvider(service.catalogueId);
-  const current = service.events.installs[0];
+  const current = events.installs[0];
   const snapshot = service.actionSnapshot.install;
   // Discord can retain its install key across a new guild authorization.
   if (
@@ -42,6 +57,7 @@ export function connectorUsageBots(
     if (!row.complete) return null;
     if (
       provider !== "github" &&
+      events.status === "connected" &&
       (snapshot === null ||
         row.ownershipGeneration !== snapshot.ownershipGeneration)
     )

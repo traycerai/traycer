@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type {
@@ -12,8 +12,13 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
+  bindingDirty,
+  removedDraft,
+} from "@/hooks/bot-triggers/bot-trigger-model";
+import {
   serviceDraftKey,
   type BotTriggersController,
+  type OpenTriggerForm,
   type PickedTriggerService,
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -24,29 +29,44 @@ export function BotTriggersSection(props: {
   readonly controller: BotTriggersController;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
-  readonly saveMode: "button" | "none";
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
   const { controller } = props;
-  const { adding, setAdding } = controller;
+  const { adding, form, setAdding } = controller;
   const sandboxRemoved = props.sandboxRemoved === true;
   const bot = props.bot;
-  const justPicked = useRef<string | null>(null);
+  const section = useRef<HTMLElement>(null);
+  const formRoot = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  useFormFocus({
+    section,
+    formRoot,
+    addButton,
+    formKey: form === null ? null : openFormKey(form),
+  });
   const viewer = useBotConnectorViewer();
-  const showSave = props.saveMode === "button" && controller.phase === "ready";
+  const changed = controller.bindings.some((binding) =>
+    controller.drafts.some(
+      (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
+    ),
+  );
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
   return (
     <section
+      ref={section}
       aria-label="Triggers"
       aria-busy={controller.phase === "loading" || controller.saving}
       className="flex flex-col gap-3"
       data-testid="bot-triggers"
     >
+      {/* An open form stands in for the list; the list keeps its state. */}
       <TriggerHeading
+        hidden={form !== null}
+        addButton={addButton}
         onAsk={props.onAsk}
         controller={controller}
         canAdd={!sandboxRemoved}
@@ -73,10 +93,7 @@ export function BotTriggersSection(props: {
         <TriggerServiceList
           services={controller.services}
           disabled={controller.saving}
-          onPick={(picked) => {
-            justPicked.current = cardKey(picked);
-            setAdding(picked);
-          }}
+          onPick={setAdding}
           onConnect={props.onConnectors}
         />
       ) : null}
@@ -96,45 +113,75 @@ export function BotTriggersSection(props: {
               sandboxRemoved={sandboxRemoved}
               projectOff={props.projectOff}
               listKey={listKey}
-              // The pressed service leaves with the list, so focus moves on.
-              newTriggerRef={(node) => {
-                if (node === null || justPicked.current !== cardKey(service))
-                  return;
-                justPicked.current = null;
-                node.focus();
-              }}
+              formRef={formRoot}
+              onRemove={(binding, descriptor) =>
+                controller.setExisting(removedDraft(binding, descriptor))
+              }
               onConnectors={props.onConnectors}
             />
           ))
         : null}
-      {showSave && controller.saveFailed ? (
+      {controller.saveFailed && form === null ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. Save again to retry.
         </p>
       ) : null}
-      {showSave ? (
+      {changed && form === null ? (
         <Button
           type="button"
           size="sm"
+          className="self-end"
           disabled={!controller.canSave || controller.saving}
-          data-testid="bot-triggers-save"
-          onClick={() => {
-            void controller.save();
-          }}
+          onClick={() => void controller.save()}
         >
+          Save
           {controller.saving ? (
             <AgentSpinningDots
-              className={undefined}
+              className="ml-1"
               testId="bot-triggers-save-spinner"
               variant={undefined}
-              tone="inherit"
             />
           ) : null}
-          Save
         </Button>
       ) : null}
     </section>
   );
+}
+
+function openFormKey(form: OpenTriggerForm): string {
+  return form.kind === "edit" ? form.binding.id : form.serviceKey;
+}
+
+/**
+ * What was pressed to open a form is gone or hidden once it is open, and the
+ * form is gone once it closes, so focus moves with them. A person who is
+ * somewhere else in the window by then stays there.
+ */
+function useFormFocus(input: {
+  readonly section: RefObject<HTMLElement | null>;
+  readonly formRoot: RefObject<HTMLElement | null>;
+  readonly addButton: RefObject<HTMLElement | null>;
+  readonly formKey: string | null;
+}): void {
+  const { section, formRoot, addButton, formKey } = input;
+  const opener = useRef<HTMLElement | null>(null);
+  const seen = useRef(formKey);
+  useLayoutEffect(() => {
+    if (seen.current === formKey) return;
+    seen.current = formKey;
+    const { activeElement } = document;
+    const lost = activeElement === null || activeElement === document.body;
+    const here = section.current?.contains(activeElement) === true;
+    if (formKey !== null) {
+      opener.current =
+        here && activeElement instanceof HTMLElement ? activeElement : null;
+      if (lost || here) formRoot.current?.focus();
+      return;
+    }
+    if (!lost) return;
+    const back = opener.current;
+    (back?.isConnected === true ? back : addButton.current)?.focus();
+  }, [formKey, section, formRoot, addButton]);
 }
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {
@@ -194,12 +241,16 @@ function LoadFailed(props: {
 }
 
 function TriggerHeading({
+  hidden,
+  addButton,
   onAsk,
   controller,
   canAdd,
   choosing,
   onToggle,
 }: {
+  readonly hidden: boolean;
+  readonly addButton: RefObject<HTMLButtonElement | null>;
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
   readonly canAdd: boolean;
@@ -207,7 +258,10 @@ function TriggerHeading({
   readonly onToggle: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
+    <div
+      hidden={hidden}
+      className="flex flex-wrap items-center justify-between gap-2"
+    >
       <h2 className="text-ui-sm font-medium text-foreground">
         {onAsk !== undefined &&
         controller.phase === "ready" &&
@@ -231,6 +285,7 @@ function TriggerHeading({
             </Button>
           ) : null}
           <Button
+            ref={addButton}
             type="button"
             size="sm"
             variant="outline"

@@ -36,6 +36,7 @@ import {
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
 import {
   approvalBlockSchema,
+  approvalBlockSchemaPreConnectorLine,
   approvalBlockSchemaPreRequest,
   artifactOperationBlockSchema,
   artifactOperationBlockSchemaPreHtml,
@@ -65,6 +66,7 @@ import {
   toolCallBlockSchemaPreNextSteps,
   toolCallBlockSchemaPreSkillChange,
   toolCallBlockSchemaPreTriggerProposal,
+  toolCallBlockSchemaPreConnectorLine,
   toolCallBlockSchemaPreDeferredTriggerProposal,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
@@ -363,7 +365,7 @@ const openContentBlockSchemaPreExternalReply = lazySchema(() =>
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreExternalReply,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreConnectorLine,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -373,7 +375,7 @@ const openContentBlockSchemaPreConnectorProposal = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreConnectorProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreConnectorLine,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -384,7 +386,7 @@ const openContentBlockSchemaPreNextSteps = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreNextSteps,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreConnectorLine,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -395,7 +397,7 @@ const openContentBlockSchemaPreSkillChange = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreSkillChange,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreConnectorLine,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -406,7 +408,7 @@ const openContentBlockSchemaPreTriggerProposal = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreConnectorLine,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -417,7 +419,7 @@ const openContentBlockSchemaPreCodexGoal = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreDeferredTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreConnectorLine,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -427,7 +429,18 @@ const openContentBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreDeferredTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreConnectorLine,
+    ...openBlockOptionsAfterApprovalLive,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.68` through `@1.70` ship: no `connectorLine`, no `answersEvent`. */
+const openContentBlockSchemaPreConnectorLine = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreConnectorLine,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchemaPreConnectorLine,
     ...openBlockOptionsAfterApprovalLive,
   ]),
 );
@@ -828,6 +841,15 @@ export const openMessageSchemaPreDeferredTriggerProposal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreDeferredTriggerProposal),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.68` through `@1.70` ship. */
+export const openMessageSchemaPreConnectorLine = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreConnectorLine),
     }),
   ]),
 );

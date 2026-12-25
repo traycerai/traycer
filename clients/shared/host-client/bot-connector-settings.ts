@@ -4,6 +4,7 @@
 import { z } from "zod";
 import {
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+  CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   connectorUsageResponseSchema,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
@@ -11,8 +12,18 @@ import {
   connectorBotAudienceQuerySchema,
   connectorBotAudienceResponseReaderSchema,
   connectorBotAudienceWriteSchema,
+  connectorServiceAudienceQuerySchema,
+  connectorServiceAudienceResponseReaderSchema,
+  connectorServiceAudienceWriteSchema,
   type ConnectorBotAudienceResponse,
+  type ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
+import {
+  connectorBotPeopleQuerySchema,
+  connectorBotPeopleResponseReaderSchema,
+  connectorBotPersonRemoveQuerySchema,
+  type ConnectorBotPeopleResponse,
+} from "@traycer/protocol/environment/connector-bot-people";
 import {
   CONNECTOR_BINDING_STALE,
   CONNECTOR_NOT_CONNECTED,
@@ -31,12 +42,24 @@ import {
   connectorBindingOptionsQuerySchema,
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingRemoveQuerySchema,
+  connectorBindingRemoveResponseReaderSchema,
+  connectorBindingRestoreSchema,
   connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   connectorBotKeySchema,
+  connectorBotListQuerySchema,
+  connectorBotListResponseReaderSchema,
+  connectorCountsQuerySchema,
+  connectorCountsResponseReaderSchema,
+  connectorStandingAnswerReaderSchema,
+  connectorStandingListResponseReaderSchema,
+  connectorStandingWriteSchema,
   type ConnectorBindingOptionsResponse,
   type ConnectorBindingDetails,
   type ConnectorBotKey,
+  type ConnectorEditableBot,
+  type ConnectorScopeCounts,
+  type ConnectorStandingRow,
   type BotChannel,
   type ConnectedBotChannel,
   type SlackChannelRefusal,
@@ -153,6 +176,30 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     query: connectorBindingRemoveQuerySchema,
   }),
   z.strictObject({
+    op: z.literal("bindings.restore"),
+    write: connectorBindingRestoreSchema,
+  }),
+  z.strictObject({
+    op: z.literal("bots.list"),
+    query: connectorBotListQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("counts.list"),
+    query: connectorCountsQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.allow"),
+    write: connectorStandingWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.remove"),
+    query: connectorStandingWriteSchema,
+  }),
+  z.strictObject({
     op: z.literal("channels.list"),
     bot: connectorBotKeySchema,
   }),
@@ -203,6 +250,22 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("audience.update"),
     write: connectorBotAudienceWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("service-audience.get"),
+    query: connectorServiceAudienceQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("service-audience.update"),
+    write: connectorServiceAudienceWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("people.list"),
+    query: connectorBotPeopleQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("people.remove"),
+    query: connectorBotPersonRemoveQuerySchema,
   }),
   z.strictObject({
     op: z.literal("picture.get"),
@@ -267,7 +330,30 @@ export type BotConnectorSettingsAnswer =
       readonly binding: ConnectorBindingDetails;
     }
   | { readonly op: "bindings.state"; readonly binding: ConnectorBindingDetails }
-  | { readonly op: "bindings.remove" }
+  | {
+      readonly op: "bindings.remove";
+      /** `bindings.restore` can bring the trigger back. */
+      readonly restorable?: true | undefined;
+    }
+  | {
+      readonly op: "bindings.restore";
+      readonly binding: ConnectorBindingDetails;
+    }
+  | {
+      readonly op: "bots.list";
+      readonly bots: ReadonlyArray<ConnectorEditableBot>;
+    }
+  | {
+      readonly op: "counts.list";
+      /** One entry for each scope asked about, in the order asked. */
+      readonly counts: ReadonlyArray<ConnectorScopeCounts>;
+    }
+  | {
+      readonly op: "standing.list";
+      readonly standing: ReadonlyArray<ConnectorStandingRow>;
+    }
+  | { readonly op: "standing.allow"; readonly row: ConnectorStandingRow }
+  | { readonly op: "standing.remove" }
   | {
       readonly op: "channels.list";
       readonly channels: ReadonlyArray<BotChannel>;
@@ -324,6 +410,19 @@ export type BotConnectorSettingsAnswer =
       readonly audience: ConnectorBotAudienceResponse;
     }
   | {
+      readonly op: "service-audience.get";
+      readonly audience: ConnectorServiceAudienceResponse;
+    }
+  | {
+      readonly op: "service-audience.update";
+      readonly audience: ConnectorServiceAudienceResponse;
+    }
+  | {
+      readonly op: "people.list";
+      readonly people: ConnectorBotPeopleResponse["people"];
+    }
+  | { readonly op: "people.remove" }
+  | {
       readonly op: "picture.get";
       readonly picture: ConnectorBotPictureResponse;
     }
@@ -360,6 +459,8 @@ export type BotConnectorSettingsAnswer =
  *                         longer the environment's current one (409).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
+ *  - `unsupported`      — an older server, which holds one audience for the
+ *                         whole bot and none for a service (400 on that read).
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -372,6 +473,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "not_connected" }
   | { readonly kind: "invalid" }
+  | { readonly kind: "unsupported" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
@@ -382,7 +484,8 @@ interface RouteCall {
   readonly root: "connector-bindings" | "connector-avatars";
   readonly method: EnvironmentHttpMethod;
   readonly path: string;
-  readonly query: Readonly<Record<string, string>> | null;
+  /** A list is sent as one repeated key. */
+  readonly query: Readonly<Record<string, string | readonly string[]>> | null;
   readonly body: unknown;
 }
 
@@ -468,6 +571,56 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
           ...botQuery(request.query),
           bindingId: request.query.bindingId,
         },
+        body: null,
+      };
+    case "bindings.restore":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "restore",
+        query: null,
+        body: request.write,
+      };
+    case "bots.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "bots",
+        query: request.query,
+        body: null,
+      };
+    case "counts.list": {
+      const { scopeKeys, ...rest } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "counts",
+        query: { ...rest, scopeKey: scopeKeys },
+        body: null,
+      };
+    }
+    case "standing.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "standing",
+        query: request.bot,
+        body: null,
+      };
+    case "standing.allow":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "standing",
+        query: null,
+        body: request.write,
+      };
+    case "standing.remove":
+      return {
+        root: "connector-bindings",
+        method: "DELETE",
+        path: "standing",
+        query: request.query,
         body: null,
       };
     case "channels.list":
@@ -561,7 +714,32 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "service-audience.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "audience",
+        query: request.query,
+        body: null,
+      };
+    case "people.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "people",
+        query: request.query,
+        body: null,
+      };
+    case "people.remove":
+      return {
+        root: "connector-bindings",
+        method: "DELETE",
+        path: "people",
+        query: request.query,
+        body: null,
+      };
     case "audience.update":
+    case "service-audience.update":
       return {
         root: "connector-bindings",
         method: "PUT",
@@ -713,7 +891,54 @@ function answerOf(
         ? { op: request.op, binding: parsed.data.binding }
         : null;
     }
-    case "bindings.remove":
+    case "bindings.remove": {
+      // The trigger is gone whatever the body says.
+      const parsed = connectorBindingRemoveResponseReaderSchema.safeParse(body);
+      return { op: request.op, ...(parsed.success && parsed.data) };
+    }
+    case "bindings.restore": {
+      const parsed = connectorBindingDetailsAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.binding.id === request.write.bindingId &&
+        sameBot(parsed.data.binding, request.write)
+        ? { op: request.op, binding: parsed.data.binding }
+        : null;
+    }
+    case "bots.list": {
+      const parsed = connectorBotListResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
+    case "counts.list": {
+      const parsed = connectorCountsResponseReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      return {
+        op: request.op,
+        counts: request.query.scopeKeys.map(
+          (scopeKey) =>
+            parsed.data.counts.find((row) => row.scopeKey === scopeKey) ?? {
+              scopeKey,
+              week: null,
+              byLevel: null,
+              open: null,
+            },
+        ),
+      };
+    }
+    case "standing.list": {
+      const parsed = connectorStandingListResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, standing: parsed.data.standing }
+        : null;
+    }
+    case "standing.allow": {
+      const parsed = connectorStandingAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.row.provider === request.write.provider &&
+        parsed.data.row.action === request.write.action
+        ? { op: request.op, row: parsed.data.row }
+        : null;
+    }
+    case "standing.remove":
       return { op: request.op };
     case "channels.list": {
       const parsed = botChannelsResponseReaderSchema.safeParse(body);
@@ -787,6 +1012,23 @@ function answerOf(
         ? { op: "audience.get", audience: parsed.data }
         : { op: "audience.update", audience: parsed.data };
     }
+    case "service-audience.get":
+    case "service-audience.update": {
+      const parsed =
+        connectorServiceAudienceResponseReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      return request.op === "service-audience.get"
+        ? { op: "service-audience.get", audience: parsed.data }
+        : { op: "service-audience.update", audience: parsed.data };
+    }
+    case "people.list": {
+      const parsed = connectorBotPeopleResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, people: parsed.data.people }
+        : null;
+    }
+    case "people.remove":
+      return { op: request.op };
     case "picture.get": {
       const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, picture: parsed.data } : null;
@@ -905,6 +1147,9 @@ function failureOf(
   if ((status === 400 || status === 413) && isPictureCall(request)) {
     return { kind: "invalid" };
   }
+  if (status === 400 && request.op === "service-audience.get") {
+    return { kind: "unsupported" };
+  }
   switch (status) {
     case 401:
       return { kind: "unauthorized" };
@@ -931,7 +1176,8 @@ function urlOf(serverBaseUrl: string, call: RouteCall): string {
   );
   if (call.query !== null) {
     for (const [key, value] of Object.entries(call.query)) {
-      url.searchParams.set(key, value);
+      if (typeof value === "string") url.searchParams.set(key, value);
+      else for (const item of value) url.searchParams.append(key, item);
     }
   }
   return url.toString();
@@ -964,7 +1210,10 @@ export async function botConnectorSettingsViaHttp(
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
   if (checked.data.op === "usage.list")
-    headers[CAPABILITIES_HEADER] = CONNECTOR_USAGE_APPEARANCE_CAPABILITY;
+    headers[CAPABILITIES_HEADER] = [
+      CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+      CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
+    ].join(",");
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {

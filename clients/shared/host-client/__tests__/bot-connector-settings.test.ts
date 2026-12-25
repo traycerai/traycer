@@ -156,7 +156,8 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(sent[0]?.request.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
-      "x-traycer-host-capabilities": "connector-usage-appearance",
+      "x-traycer-host-capabilities":
+        "connector-usage-appearance,connector-usage-triggers",
     });
   });
 
@@ -645,6 +646,89 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(put.sent[0]?.request.method).toBe("PUT");
     expect(put.sent[0]?.url.pathname).toBe("/api/connector-bindings/audience");
     expect(put.sent[0]?.request.body).toEqual(write);
+  });
+
+  it("reads and writes a service's audience by its provider", async () => {
+    const query = { ...BOT, provider: "gitlab" } as const;
+    const answer = { audience: "approved", updatedAt: STAMP };
+    const read = transportAnswering(json(200, { ...answer, extra: 1 }));
+    const write = { ...query, audience: "approved", updatedAt: null } as const;
+    const put = transportAnswering(json(200, answer));
+
+    expect(
+      await call(read.transport, { op: "service-audience.get", query }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "service-audience.get", audience: answer },
+    });
+    expect(read.sent[0]?.request.method).toBe("GET");
+    expect(read.sent[0]?.url.pathname).toBe("/api/connector-bindings/audience");
+    expect(Object.fromEntries(read.sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      provider: "gitlab",
+    });
+    expect(
+      await call(put.transport, { op: "service-audience.update", write }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "service-audience.update", audience: answer },
+    });
+    expect(put.sent[0]?.request.method).toBe("PUT");
+    expect(put.sent[0]?.url.pathname).toBe("/api/connector-bindings/audience");
+    expect(put.sent[0]?.request.body).toEqual(write);
+  });
+
+  it("tells an older server, which refuses a provider, from an outage", async () => {
+    const refusing = transportAnswering(json(400, { error: "invalid_query" }));
+
+    expect(
+      await call(refusing.transport, {
+        op: "service-audience.get",
+        query: { ...BOT, provider: "slack" },
+      }),
+    ).toEqual({ kind: "unsupported" });
+    expect(
+      await call(refusing.transport, { op: "audience.get", bot: BOT }),
+    ).toEqual({ kind: "unavailable" });
+  });
+
+  it("lists the people answered about in a service and removes one", async () => {
+    const query = { ...BOT, provider: "github" } as const;
+    const people = [
+      {
+        person: "person-1",
+        displayName: "Dan Kim",
+        username: null,
+        answer: "yes",
+        answeredAt: STAMP,
+      },
+    ];
+    const list = transportAnswering(json(200, { people }));
+    const remove = transportAnswering({ status: 204, text: "" });
+
+    expect(await call(list.transport, { op: "people.list", query })).toEqual({
+      kind: "ok",
+      answer: { op: "people.list", people },
+    });
+    expect(
+      await call(remove.transport, {
+        op: "people.remove",
+        query: { ...query, person: "person-1" },
+      }),
+    ).toEqual({ kind: "ok", answer: { op: "people.remove" } });
+    expect(list.sent[0]?.request.method).toBe("GET");
+    expect(remove.sent[0]?.request.method).toBe("DELETE");
+    for (const { sent, person } of [
+      { sent: list.sent, person: {} },
+      { sent: remove.sent, person: { person: "person-1" } },
+    ]) {
+      expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/people");
+      expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+        ...BOT_QUERY,
+        provider: "github",
+        ...person,
+      });
+    }
   });
 
   it("builds the same route from a base URL with a trailing slash", async () => {
