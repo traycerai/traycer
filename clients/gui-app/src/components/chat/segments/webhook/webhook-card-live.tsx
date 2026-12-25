@@ -125,7 +125,7 @@ function BotWebhookCard(
   });
   const view = webhookCardView({
     stamp,
-    known: answer.gone ? { kind: "gone" } : known,
+    known,
     running: props.running || answer.sending === "allow",
   });
   // The computer never took the answer this card was given: say it again, so

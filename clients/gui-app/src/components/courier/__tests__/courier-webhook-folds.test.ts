@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ManagedCommandStatus } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import {
   DAY_ONE,
@@ -299,6 +300,32 @@ function sentTo(receiverAgentId: string): ContentBlock {
   };
 }
 
+/** A call that started a shell, as its block is left once the call returned. */
+function shell(
+  lastStatus: ManagedCommandStatus,
+  deleted: boolean,
+): ContentBlock {
+  return {
+    ...call("shell", AT),
+    toolName: "mcp__traycer_a2a__traycer_run_shell",
+    managedCommand: {
+      event: "started",
+      commandId: "command-1",
+      description: "deploy watcher",
+      monitoring: false,
+      cwd: null,
+      lastStatus,
+      deleted,
+    },
+  };
+}
+
+const RUNNING: ManagedCommandStatus = {
+  state: "running",
+  pid: 1,
+  startedAtMs: AT,
+};
+
 describe("a webhook's request that stays in full", () => {
   it.each<{ readonly holds: string; readonly scene: Scene }>([
     {
@@ -361,6 +388,10 @@ describe("a webhook's request that stays in full", () => {
       ]),
     },
     {
+      holds: "a shell it started that still runs",
+      scene: oneTurn([shell(RUNNING, false), WORDS]),
+    },
+    {
       holds: "a message to a worker",
       scene: oneTurn([sentTo("worker-9"), WORDS]),
     },
@@ -387,6 +418,21 @@ describe("a webhook's request that stays in full", () => {
 
     expect(drawn.rows).toBe(drawn.listed);
     expect(drawn.hiddenRowIds.size).toBe(0);
+  });
+
+  it.each<{ readonly once: string; readonly block: ContentBlock }>([
+    {
+      once: "ended",
+      block: shell(
+        { state: "exited", exitCode: 0, signal: null, exitedAtMs: AT },
+        false,
+      ),
+    },
+    { once: "was deleted", block: shell(RUNNING, true) },
+  ])("folds once the shell it started $once", ({ block }) => {
+    const drawn = draw(oneTurn([block, WORDS]), []);
+
+    expect(heads(drawn).map((head) => head.events)).toEqual([["r1"]]);
   });
 
   it("is not folded while the computer says its turn is the running one", () => {

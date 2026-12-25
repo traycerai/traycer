@@ -1,8 +1,9 @@
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type {
-  ConnectorWebhook,
-  WebhookStamp,
+import {
+  secondWebhookBindingId,
+  type ConnectorWebhook,
+  type WebhookStamp,
 } from "@traycer/protocol/environment/connector-webhooks";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
@@ -26,7 +27,6 @@ interface Given {
   readonly over: string;
   readonly stamp: WebhookStamp;
   readonly failure: string | null;
-  readonly gone: boolean;
 }
 
 export interface WebhookCardAnswer {
@@ -36,11 +36,6 @@ export interface WebhookCardAnswer {
   readonly sending: Answer | null;
   /** Why the last answer changed nothing, on a card that still asks. */
   readonly failure: string | null;
-  /**
-   * Whether the server ended this webhook: an add nobody finished within an
-   * hour, or one removed since. Its id adds nothing any more.
-   */
-  readonly gone: boolean;
   /**
    * Whether this card's computer takes an answer at all: an older one has no
    * way to be told, and one behind a published copy can't be reached, so
@@ -106,7 +101,7 @@ export function useWebhookCardAnswer(input: {
     const release = slot.take(kind);
     if (release === null) return;
     void send()
-      .then((next) => ({ stamp: next, failure: null, gone: false }), failed)
+      .then((next) => ({ stamp: next, failure: null }), failed)
       .then((next) => {
         setGiven({ over, ...next });
         release();
@@ -141,7 +136,6 @@ export function useWebhookCardAnswer(input: {
         : drawn,
     sending: slot.holder,
     failure: slot.holder === null ? (current?.failure ?? null) : null,
-    gone: current?.gone ?? false,
     settles,
     settling: telling,
     tellSettled,
@@ -152,34 +146,38 @@ export function useWebhookCardAnswer(input: {
         async () => {
           setAskedAlways(always);
           const { name, instruction, receiverChatId } = stamp;
-          const added = {
-            ...bot,
-            bindingId,
-            name,
-            instruction,
-            receiverChatId,
+          const add = (id: string) => {
+            const added = {
+              ...bot,
+              bindingId: id,
+              name,
+              instruction,
+              receiverChatId,
+            };
+            return write.mutateAsync({
+              op: "webhooks.create",
+              write:
+                stamp.kind === "no-key"
+                  ? { ...added, keyKind: "none" }
+                  : { ...added, keyKind: "key", ...(always ? { always } : {}) },
+            });
           };
-          await write.mutateAsync({
-            op: "webhooks.create",
-            write:
-              stamp.kind === "no-key"
-                ? { ...added, keyKind: "none" }
-                : { ...added, keyKind: "key", ...(always ? { always } : {}) },
+          await add(bindingId).catch((error: unknown) => {
+            // Only a refused id is replaced: an add whose answer was lost may
+            // have landed, and the same id then gives the same webhook.
+            if (!isBotConnectorNotFound(error)) throw error;
+            return add(secondWebhookBindingId(bindingId));
           });
           return settled();
         },
-        (error) => {
-          const gone = isBotConnectorNotFound(error);
-          return {
-            stamp: {
-              ...stamp,
-              state: gone ? "done" : "failed",
-              reason: isOutage(error) ? "no connection" : null,
-            },
-            failure: null,
-            gone,
-          };
-        },
+        (error) => ({
+          stamp: {
+            ...stamp,
+            state: "failed",
+            reason: isOutage(error) ? "no connection" : null,
+          },
+          failure: null,
+        }),
       );
     },
     resume: ({ updatedAt }) =>
@@ -195,7 +193,6 @@ export function useWebhookCardAnswer(input: {
         (error) => ({
           stamp,
           failure: webhookFailure("Couldn’t resume", isOutage(error)),
-          gone: false,
         }),
       ),
     dismiss: () =>
@@ -206,7 +203,7 @@ export function useWebhookCardAnswer(input: {
           if (answer.kind !== "webhook") throw new Error("Not dismissed");
           return answer.webhook;
         },
-        () => ({ stamp, failure: "Couldn’t dismiss", gone: false }),
+        () => ({ stamp, failure: "Couldn’t dismiss" }),
       ),
   };
 }
