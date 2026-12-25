@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { recordValue } from "../guards";
 import {
+  type DesktopTabPinch,
   wheelScaleOf,
   type DesktopTouchInput,
   type DesktopTouchPlan,
@@ -528,6 +529,30 @@ export class DesktopTouchZoom {
     }
   }
 
+  /** What becomes of two fingers on an embedded page at a step not yet sent. */
+  tabPinch(input: DesktopTouchInput, plan: DesktopTouchPlan): DesktopTabPinch {
+    if (plan.isPlain || !this.port.isTouchApplied()) return "leaves";
+    if (this.pinch === null) return "waits";
+    if (this.pinch.disallowed) return "leaves";
+    const [first, second] = input.touchPoints;
+    if (
+      input.type !== "touchMove" ||
+      input.touchPoints.length !== 2 ||
+      first === undefined ||
+      second === undefined ||
+      !(this.pinch.spanDip > 0)
+    )
+      return "waits";
+    const scale =
+      plan.pageScale > 0 && Number.isFinite(plan.pageScale)
+        ? plan.pageScale
+        : 1;
+    const span = Math.hypot(second.x - first.x, second.y - first.y) * scale;
+    return changesScale(this.pinch, scaleAt(this.pinch, span))
+      ? "takes"
+      : "waits";
+  }
+
   /** The page has lost its fingers already: what they do next is a pinch's. */
   takeGesture(): void {
     this.pinchConsumedGesture = true;
@@ -754,11 +779,15 @@ export class DesktopTouchZoom {
                 phoneLayout,
                 true,
               ).then((policy) => {
-                if (policy === null || policy.allowed || this.pinch !== pinch)
+                if (policy === null || this.pinch !== pinch) return;
+                if (!policy.allowed) {
+                  pinch.disallowed = true;
+                  this.undoneStep?.told.resolve();
+                  this.undoneStep = null;
                   return;
-                pinch.disallowed = true;
-                this.undoneStep?.told.resolve();
-                this.undoneStep = null;
+                }
+                pinch.minScale = policy.minScale;
+                pinch.maxScale = policy.maxScale;
               });
           } else {
             this.pinch = null;
@@ -822,16 +851,12 @@ export class DesktopTouchZoom {
             activePinch.maxScale = policy.maxScale;
           }
           if (!stepCurrent()) return {};
-          const rawNext =
-            activePinch.anchorScale *
-            (contacts === 1 ? 1 : span / activePinch.spanDip);
-          const nextScale = clamp(
-            rawNext,
-            activePinch.minScale,
-            activePinch.maxScale,
+          const nextScale = scaleAt(
+            activePinch,
+            contacts === 1 ? activePinch.spanDip : span,
           );
           if (
-            Math.abs(nextScale - activePinch.scroll.currentScale) < 0.005 &&
+            !changesScale(activePinch, nextScale) &&
             // Until a pinch takes the gesture, the page scrolls itself.
             (!this.pinchConsumedGesture ||
               Math.hypot(
@@ -1380,6 +1405,19 @@ export class DesktopTouchZoom {
     }
     this.settlePendingTap(parsed.data.token);
   }
+}
+
+/** The scale a pinch asks for with its fingers `span` apart. */
+function scaleAt(pinch: PinchAnchor, span: number): number {
+  const wanted =
+    pinch.spanDip > 0
+      ? (pinch.anchorScale * span) / pinch.spanDip
+      : pinch.anchorScale;
+  return clamp(wanted, pinch.minScale, pinch.maxScale);
+}
+
+function changesScale(pinch: PinchAnchor, scale: number): boolean {
+  return Math.abs(scale - pinch.scroll.currentScale) >= 0.005;
 }
 
 function clamp(value: number, min: number, max: number): number {

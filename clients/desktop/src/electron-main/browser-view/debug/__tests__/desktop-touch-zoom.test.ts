@@ -3496,3 +3496,353 @@ function firstY(params: Record<string, unknown>): number {
   const [point] = Array.isArray(points) ? points : [];
   return isRecord(point) ? Number(point["y"]) : Number.NaN;
 }
+
+describe("DesktopTouchZoom.tabPinch", () => {
+  interface PinchPolicyValue {
+    readonly allowed: boolean;
+    readonly minScale: number;
+    readonly maxScale: number;
+  }
+
+  const OOPIF_PLAN: DesktopTouchPlan = {
+    ...SECOND_FINGER_PLAN,
+    recipient: {
+      kind: "oopif",
+      session: { sessionId: "oopif-1", isLive: () => true },
+    },
+    sessionId: "oopif-1",
+    localPoints: [
+      { id: 1, x: 150, y: 400 },
+      { id: 2, x: 250, y: 400 },
+    ],
+    rootFrameId: "oopif-1",
+  };
+
+  const MOVE_PLAN: DesktopTouchPlan = {
+    ...OOPIF_PLAN,
+    previousContactCount: 2,
+    viewport: null,
+  };
+
+  const SPREAD_MOVE: DesktopTouchInput = {
+    type: "touchMove",
+    touchPoints: [
+      { id: 1, x: 100, y: 400 },
+      { id: 2, x: 300, y: 400 },
+    ],
+  };
+
+  const flushPolicy = () =>
+    new Promise<void>((resolve) => setImmediate(resolve));
+
+  function makePolicyZoom(policy: PinchPolicyValue): {
+    readonly zoom: DesktopTouchZoom;
+    readonly setTouchApplied: (applied: boolean) => void;
+  } {
+    const { port } = makeZoomPort();
+    let touchApplied = true;
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      isTouchApplied: () => touchApplied,
+      sendCommand: async (method, params, sessionId) => {
+        if (
+          method === "Runtime.evaluate" &&
+          String(params["expression"]).includes("?.pinchPolicy(")
+        ) {
+          return { result: { value: policy } };
+        }
+        return port.sendCommand(method, params, sessionId);
+      },
+    });
+    return {
+      zoom,
+      setTouchApplied: (applied) => {
+        touchApplied = applied;
+      },
+    };
+  }
+
+  it("waits before two fingers are measured, when they are too near, on other steps, and after a lift", async () => {
+    const { zoom } = makePolicyZoom({
+      allowed: true,
+      minScale: 1,
+      maxScale: 5,
+    });
+
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+
+    await zoom.afterTouchDispatched(
+      { type: "touchStart", touchPoints: [{ id: 1, x: 150, y: 400 }] },
+      { ...OOPIF_PLAN, previousContactCount: 0, nextContactCount: 1 },
+      1,
+      1,
+      1,
+      false,
+    );
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+
+    // Span 10 is below the 12 DIP threshold.
+    await zoom.afterTouchDispatched(
+      {
+        type: "touchStart",
+        touchPoints: [
+          { id: 1, x: 195, y: 400 },
+          { id: 2, x: 205, y: 400 },
+        ],
+      },
+      OOPIF_PLAN,
+      1.01,
+      1,
+      1,
+      false,
+    );
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+
+    await pinchDown(zoom, RESTING_VIEWPORT);
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("takes");
+    expect(
+      zoom.tabPinch({ ...SPREAD_MOVE, type: "touchStart" }, OOPIF_PLAN),
+    ).toBe("waits");
+    expect(
+      zoom.tabPinch(
+        { ...SPREAD_MOVE, type: "touchEnd" },
+        { ...MOVE_PLAN, nextContactCount: 0 },
+      ),
+    ).toBe("waits");
+    expect(
+      zoom.tabPinch(
+        { type: "touchMove", touchPoints: [{ id: 1, x: 100, y: 400 }] },
+        MOVE_PLAN,
+      ),
+    ).toBe("waits");
+    expect(
+      zoom.tabPinch(
+        {
+          type: "touchMove",
+          touchPoints: [
+            { id: 1, x: 100, y: 400 },
+            { id: 2, x: 300, y: 400 },
+            { id: 3, x: 350, y: 400 },
+          ],
+        },
+        { ...MOVE_PLAN, nextContactCount: 3 },
+      ),
+    ).toBe("waits");
+
+    await zoom.afterTouchDispatched(
+      { type: "touchEnd", touchPoints: [{ id: 2, x: 250, y: 400 }] },
+      { ...MOVE_PLAN, nextContactCount: 1 },
+      1.02,
+      1,
+      1,
+      false,
+    );
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+
+    await pinchDown(zoom, RESTING_VIEWPORT);
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("takes");
+    await zoom.afterTouchDispatched(
+      { type: "touchEnd", touchPoints: [] },
+      { ...MOVE_PLAN, nextContactCount: 0 },
+      1.03,
+      1,
+      1,
+      false,
+    );
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+  });
+
+  it("stores minScale from an embedded page's touchStart policy, waiting below 0.005 and taking at or above it", async () => {
+    const { zoom } = makePolicyZoom({
+      allowed: true,
+      minScale: 1,
+      maxScale: 3,
+    });
+    await zoom.beforeTouchDispatch(
+      {
+        type: "touchStart",
+        touchPoints: [
+          { id: 1, x: 150, y: 400 },
+          { id: 2, x: 250, y: 400 },
+        ],
+      },
+      OOPIF_PLAN,
+    );
+    await zoom.afterTouchDispatched(
+      {
+        type: "touchStart",
+        touchPoints: [
+          { id: 1, x: 150, y: 400 },
+          { id: 2, x: 250, y: 400 },
+        ],
+      },
+      OOPIF_PLAN,
+      1,
+      1,
+      1,
+      false,
+    );
+    await flushPolicy();
+
+    // Closing asks for 0.6, which clamps to minScale 1.
+    expect(
+      zoom.tabPinch(
+        {
+          type: "touchMove",
+          touchPoints: [
+            { id: 1, x: 170, y: 400 },
+            { id: 2, x: 230, y: 400 },
+          ],
+        },
+        MOVE_PLAN,
+      ),
+    ).toBe("waits");
+    // Same span asks for 1.
+    expect(
+      zoom.tabPinch(
+        {
+          type: "touchMove",
+          touchPoints: [
+            { id: 1, x: 150, y: 400 },
+            { id: 2, x: 250, y: 400 },
+          ],
+        },
+        MOVE_PLAN,
+      ),
+    ).toBe("waits");
+    // Span 100.4 asks for 1.004, under the 0.005 step.
+    expect(
+      zoom.tabPinch(
+        {
+          type: "touchMove",
+          touchPoints: [
+            { id: 1, x: 149.8, y: 400 },
+            { id: 2, x: 250.2, y: 400 },
+          ],
+        },
+        MOVE_PLAN,
+      ),
+    ).toBe("waits");
+    // Span 100.6 asks for 1.006, over the 0.005 step.
+    expect(
+      zoom.tabPinch(
+        {
+          type: "touchMove",
+          touchPoints: [
+            { id: 1, x: 149.7, y: 400 },
+            { id: 2, x: 250.3, y: 400 },
+          ],
+        },
+        MOVE_PLAN,
+      ),
+    ).toBe("takes");
+  });
+
+  it("stores maxScale from an embedded page's touchStart policy, waiting at maxScale and taking when closing", async () => {
+    const { zoom } = makePolicyZoom({
+      allowed: true,
+      minScale: 1,
+      maxScale: 2,
+    });
+    const zoomedViewport: DesktopTouchViewportMetrics = {
+      ...RESTING_VIEWPORT,
+      scale: 2,
+      clientWidth: 195,
+      clientHeight: 422,
+    };
+    const startPlan: DesktopTouchPlan = {
+      ...OOPIF_PLAN,
+      pageScale: 2,
+      viewport: zoomedViewport,
+    };
+    const movePlan: DesktopTouchPlan = { ...MOVE_PLAN, pageScale: 2 };
+    const downPoints = [
+      { id: 1, x: 75, y: 400 },
+      { id: 2, x: 125, y: 400 },
+    ];
+    await zoom.beforeTouchDispatch(
+      { type: "touchStart", touchPoints: downPoints },
+      startPlan,
+    );
+    await zoom.afterTouchDispatched(
+      { type: "touchStart", touchPoints: downPoints },
+      startPlan,
+      1,
+      1,
+      1,
+      false,
+    );
+    await flushPolicy();
+
+    // Spreading asks for 4, which clamps to maxScale 2.
+    expect(
+      zoom.tabPinch(
+        {
+          type: "touchMove",
+          touchPoints: [
+            { id: 1, x: 50, y: 400 },
+            { id: 2, x: 150, y: 400 },
+          ],
+        },
+        movePlan,
+      ),
+    ).toBe("waits");
+    // Unchanged visual-viewport span at pageScale 2 stays at scale 2.
+    expect(
+      zoom.tabPinch({ type: "touchMove", touchPoints: downPoints }, movePlan),
+    ).toBe("waits");
+    // Closing within [1, 2] asks for 1.2.
+    expect(
+      zoom.tabPinch(
+        {
+          type: "touchMove",
+          touchPoints: [
+            { id: 1, x: 85, y: 400 },
+            { id: 2, x: 115, y: 400 },
+          ],
+        },
+        movePlan,
+      ),
+    ).toBe("takes");
+  });
+
+  it("leaves when the policy refuses, when the plan is plain, or when touch is off", async () => {
+    const refused = makePolicyZoom({
+      allowed: false,
+      minScale: 1,
+      maxScale: 1,
+    });
+    const downPoints = [
+      { id: 1, x: 150, y: 400 },
+      { id: 2, x: 250, y: 400 },
+    ];
+    await refused.zoom.beforeTouchDispatch(
+      { type: "touchStart", touchPoints: downPoints },
+      OOPIF_PLAN,
+    );
+    await refused.zoom.afterTouchDispatched(
+      { type: "touchStart", touchPoints: downPoints },
+      OOPIF_PLAN,
+      1,
+      1,
+      1,
+      false,
+    );
+    await flushPolicy();
+    expect(refused.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("leaves");
+
+    const allowed = makePolicyZoom({
+      allowed: true,
+      minScale: 1,
+      maxScale: 5,
+    });
+    await pinchDown(allowed.zoom, RESTING_VIEWPORT);
+    expect(allowed.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("takes");
+    expect(
+      allowed.zoom.tabPinch(SPREAD_MOVE, { ...MOVE_PLAN, isPlain: true }),
+    ).toBe("leaves");
+
+    allowed.setTouchApplied(false);
+    expect(allowed.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("leaves");
+  });
+});

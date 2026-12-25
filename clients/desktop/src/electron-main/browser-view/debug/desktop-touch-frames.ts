@@ -5,6 +5,7 @@ import type {
   PointerFrameSession,
   PointerFramesPort,
 } from "./browser-pointer-frames";
+import { EmbedPairHold, type EmbedPairState } from "./embed-pair-hold";
 import { EmbedScroll } from "./embed-scroll";
 import { TouchFingers } from "./touch-fingers";
 
@@ -69,6 +70,15 @@ export interface DesktopTouchFramesPort extends PointerFramesPort {
    */
   embedAt(point: TouchCoord): Promise<DesktopTouchEmbed | "unknown" | null>;
 }
+
+/** What the tab does with two fingers where a step puts them. */
+export type DesktopTabPinch =
+  /** It leaves the step to their page and Chromium, and may take a later one. */
+  | "waits"
+  /** It zooms, once their page leaves them. */
+  | "takes"
+  /** The page allows no pinch, so it never takes them. */
+  | "leaves";
 
 /** An embedded page, found while the tab's own page could not be looked at. */
 export interface DesktopTouchEmbed {
@@ -199,6 +209,7 @@ export class DesktopTouchFrames {
   private active: ReadonlyMap<number, number> = new Map();
   private readonly fingers = new TouchFingers();
   private readonly embedScroll: EmbedScroll;
+  private readonly pairHold = new EmbedPairHold();
   private readonly touchEnabledSessions = new Set<string>();
   /** Raised when the contacts are dropped: a plan made before is void. */
   private contactGeneration = 0;
@@ -430,6 +441,7 @@ export class DesktopTouchFrames {
     seconds: number | null,
     density: number,
     drawnAt: number,
+    tabPinch: DesktopTabPinch,
   ): readonly DesktopTouchStep[] {
     const numbered = points.map((point) => ({
       ...point,
@@ -440,8 +452,12 @@ export class DesktopTouchFrames {
       type === "touchStart" &&
       numbered.length === 2 &&
       this.embedScroll.hasTaken();
-    if (isAnew) this.embedScroll.landAnew();
-    const told = this.embedScroll.tell(type, numbered, seconds, density);
+    if (isAnew) {
+      this.embedScroll.landAnew();
+      this.pairHold.begin();
+    }
+    const held = this.pairHold.tell(type, numbered, this.pairState(tabPinch));
+    const told = this.embedScroll.tell(type, held, seconds, density);
     this.fingers.drawnAt(drawnAt);
     const before =
       type === "touchEnd" ? this.fingers.beforeLift(told.points) : null;
@@ -451,6 +467,18 @@ export class DesktopTouchFrames {
     return [...(before === null ? [] : [before]), ...steps].map((step) =>
       told.seconds === null ? step : { ...step, timestamp: told.seconds },
     );
+  }
+
+  private pairState(tabPinch: DesktopTabPinch): EmbedPairState {
+    if (
+      this.pinned?.kind !== "oopif" ||
+      this.embedScroll.hasKept() ||
+      tabPinch === "leaves"
+    )
+      return "left";
+    return this.embedScroll.hasTakenPair() && tabPinch === "takes"
+      ? "taken"
+      : "open";
   }
 
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
@@ -468,6 +496,7 @@ export class DesktopTouchFrames {
     const previous = this.active;
     const undoFingers = this.fingers.undo();
     const undoEmbedScroll = this.embedScroll.undo();
+    const undoPairHold = this.pairHold.undo();
 
     const isFreshFirstFinger =
       input.type === "touchStart" &&
@@ -570,6 +599,7 @@ export class DesktopTouchFrames {
       recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
     if (previous.size === 0) {
       this.embedScroll.begin(sessionId);
+      this.pairHold.begin();
       this.refound = null;
     }
     const numbers = new Map(previous);
@@ -616,6 +646,7 @@ export class DesktopTouchFrames {
         this.active = previous;
         undoFingers();
         undoEmbedScroll();
+        undoPairHold();
         this.pin(previousPinned);
         this.pinnedHops = previousHops;
         this.pinnedLocalMapper = previousMapper;
