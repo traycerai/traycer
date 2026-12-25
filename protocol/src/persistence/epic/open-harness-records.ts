@@ -66,6 +66,7 @@ import {
   toolCallBlockSchemaPreSkillChange,
   toolCallBlockSchemaPreTriggerProposal,
   toolCallBlockSchemaPreDeferredTriggerProposal,
+  toolCallBlockSchemaPreOutsideConversations,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
@@ -426,6 +427,17 @@ const openContentBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreDeferredTriggerProposal,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApprovalLive,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.68` through `@1.70` ship: no post, line or answered message on a tool call. */
+const openContentBlockSchemaPreOutsideConversations = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreOutsideConversations,
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
     ...openBlockOptionsAfterApprovalLive,
@@ -828,6 +840,15 @@ export const openMessageSchemaPreDeferredTriggerProposal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreDeferredTriggerProposal),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.68` through `@1.70` ship. */
+export const openMessageSchemaPreOutsideConversations = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreOutsideConversations),
     }),
   ]),
 );
