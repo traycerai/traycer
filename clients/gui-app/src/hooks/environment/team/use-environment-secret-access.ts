@@ -390,6 +390,15 @@ export function useSecretsReachComputers(
   return givesSecretsToComputers(useSecretsCapabilitiesRead(client));
 }
 
+/** {@link useSecretsReachComputers} for one environment, whichever the page is on. */
+export function useEnvironmentSecretsReachComputers(
+  environmentId: string,
+): boolean {
+  return givesSecretsToComputers(
+    useSecretsCapabilitiesOf({ environmentId, resolved: true }),
+  );
+}
+
 /**
  * A promotion to editor asks for capabilities again: the last answer was read
  * under the old role, and its refusal holds until the new one arrives. One
@@ -617,7 +626,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
               );
             }
             if (effect === "wrote" || effect === "listed") {
-              void handOver(envId).catch(ignoreError);
+              handOver(envId);
             }
           }
         },

@@ -3,11 +3,13 @@ import { FileWarning, X } from "lucide-react";
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useSyncExternalStore,
   type MouseEvent,
 } from "react";
 
+import { FileUploadResumeContext } from "@/components/chat/composer/file-upload-resume-context";
 import { composerInlineChipClassNames } from "@/components/chat/composer/nodes/composer-inline-chip-classnames";
 import { FileAttachmentIcon } from "@/components/chat/composer/nodes/file-attachment-icon";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -19,6 +21,7 @@ import {
   type FileAttachmentUploadStatus,
 } from "@/lib/composer/file-attachment-upload";
 import {
+  fileAttachmentAttrsOf,
   fileAttachmentFamily,
   fileAttachmentSizeValue,
   isPendingFileAttachmentAttrs,
@@ -43,9 +46,10 @@ function useFileAttachmentUploadStatus(
 
 /**
  * A pending node this renderer is not uploading is UNCONFIRMED: a draft that
- * was persisted mid-upload and restored after a reload, or one another device
- * is still uploading. Either way the host may not hold its bytes, so it keeps
- * blocking send until the upload lands or the person removes it.
+ * was persisted mid-upload and restored after a reload, whose file this device
+ * does not have or could not upload again, or one another device is still
+ * uploading. Either way the host may not hold its bytes, so it keeps blocking
+ * send until the upload lands or the person removes it.
  */
 function chipState(
   pending: boolean,
@@ -71,6 +75,7 @@ function stopEditorPointer(event: MouseEvent<HTMLButtonElement>): void {
 function FileAttachmentNodeViewBase(props: NodeViewProps) {
   const { node, updateAttributes, deleteNode } = props;
   const id = stringValue(node.attrs.id);
+  const hash = stringValue(node.attrs.hash);
   const fileName = stringValue(node.attrs.fileName) ?? "File";
   const mediaType = stringValue(node.attrs.mediaType) ?? "";
   const size = fileAttachmentSizeValue(node.attrs.size);
@@ -86,6 +91,21 @@ function FileAttachmentNodeViewBase(props: NodeViewProps) {
     if (status === "stored") updateAttributes({ uploadState: null });
     else if (status === "failed") deleteNode();
   }, [deleteNode, pending, status, updateAttributes]);
+
+  // An upload a restart ended goes on from the copy this device keeps. Asked
+  // again when the surface gets a host, never because an attempt failed.
+  const resumeUpload = useContext(FileUploadResumeContext);
+  useEffect(() => {
+    if (!pending || resumeUpload === null) return;
+    const attrs = fileAttachmentAttrsOf({
+      id,
+      hash,
+      fileName,
+      mediaType,
+      size,
+    });
+    if (attrs !== null) resumeUpload({ ...attrs, uploadState: "pending" });
+  }, [fileName, hash, id, mediaType, pending, resumeUpload, size]);
 
   const remove = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {

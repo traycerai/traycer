@@ -165,10 +165,13 @@ function documentEdit(
   };
 }
 
-function skillChange(version: string): Record<string, unknown> {
+function skillChange(
+  blockId: string,
+  version: string,
+): Record<string, unknown> {
   return {
     type: "tool_call",
-    blockId: "skill-card",
+    blockId,
     toolName: "Bash",
     status: "completed",
     timestamp: 101,
@@ -214,7 +217,16 @@ describe("useHeldCourierRows", () => {
       [documentEdit("edit-1", 101)],
       [documentEdit("edit-1", 101), documentEdit("edit-2", 102)],
     ],
-    ["a new version of the skill", [skillChange("v2")], [skillChange("v3")]],
+    [
+      "a new version of the skill",
+      [skillChange("save-1", "v2")],
+      [skillChange("save-1", "v3")],
+    ],
+    [
+      "a later change of a skill",
+      [skillChange("save-1", "v2")],
+      [skillChange("save-1", "v2"), skillChange("save-2", "v3")],
+    ],
   ])(
     "keeps a turn with a line while hidden work moves on, and draws %s",
     (_name, line, changed) => {

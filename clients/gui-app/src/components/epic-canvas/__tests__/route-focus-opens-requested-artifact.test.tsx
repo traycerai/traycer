@@ -247,6 +247,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => snapshotLoadedState.loaded,
+  useEpicShown: () => snapshotLoadedState.loaded,
 }));
 
 function record(

@@ -757,7 +757,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  closeChangeHost();
+  closeChangeHost("tab-1");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   listedWire?.spine.dispose();
   listedWire = null;
@@ -1369,6 +1369,56 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
       ).toBeTruthy();
     },
   );
+
+  function fail(): void {
+    sandboxHookSources.sandboxes = [
+      sandboxSummaryFixture({ ...ROW, state: "failed" }),
+    ];
+  }
+
+  it.each(MOVERS)(
+    "opens the dialog for %s from a failed sandbox's line, beside its own actions",
+    async (_who, owner) => {
+      fail();
+      const ownerUserId = owner();
+      renderContainer({
+        ownerUserId,
+        providedOwnerUserId: ownerUserId,
+        showsPublishedCopy: false,
+        reason: "host-offline",
+      });
+      await settleEpicSession();
+
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.getAllByRole("button", { name: "Details" })).toHaveLength(
+        1,
+      );
+      openChatTab();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Change host" }),
+      );
+
+      expect(
+        await screen.findByRole("dialog", { name: "Change host" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("offers neither Change host nor Clone on a failed sandbox's line to anybody else", async () => {
+    fail();
+    renderContainer({
+      ownerUserId: COLLABORATOR_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
+      reason: "host-offline",
+    });
+    await settleEpicSession();
+
+    expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^(Clone|Change host)$/ }),
+    ).toBeNull();
+  });
 
   it("offers Clone on a destroyed sandbox's line to anybody else", async () => {
     mountTestSelectionAuthority({

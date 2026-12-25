@@ -2987,7 +2987,35 @@ describe("AuthService", () => {
     ]);
   });
 
-  it("forwards a forced manual suspend with answerOnceRecorded to the runner host", async () => {
+  it.each(["suspend", "stop"] as const)(
+    "forwards a forced %s with answerOnceRecorded to the runner host",
+    async (verb) => {
+      const { service, host } = makeService();
+      await host.tokenStore.signIn(
+        { token: "wake-token", refreshToken: "wake-refresh" },
+        { ...DEFAULT_IDENTITY },
+      );
+      await service.start();
+      const run = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+        kind: "ok",
+        state: verb === "stop" ? "stopped" : "suspended",
+        settled: true,
+      });
+
+      await service.runSandboxVerb(
+        "sbx_1",
+        verb,
+        { gesture: null, answerOnceRecorded: true, force: true },
+        5_000,
+      );
+
+      expect(run.mock.calls).toEqual([
+        ["wake-token", "sbx_1", verb, null, 5_000, false, true, true],
+      ]);
+    },
+  );
+
+  it("never forwards force on a resume", async () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(
       { token: "wake-token", refreshToken: "wake-refresh" },
@@ -3002,13 +3030,13 @@ describe("AuthService", () => {
 
     await service.runSandboxVerb(
       "sbx_1",
-      "suspend",
+      "resume",
       { gesture: null, answerOnceRecorded: true, force: true },
       5_000,
     );
 
     expect(run.mock.calls).toEqual([
-      ["wake-token", "sbx_1", "suspend", null, 5_000, false, true, true],
+      ["wake-token", "sbx_1", "resume", null, 5_000, false, true],
     ]);
   });
 

@@ -840,10 +840,13 @@ function KeyRow(props: {
   };
 
   const replaced = replacements + row.replacedFromAdd;
-  const expandable =
-    model.openedLine !== null ||
-    computers.sandboxesOnly !== null ||
-    replaced > 0;
+  const expandable = [
+    model.openedLine !== null,
+    computers.sandboxesOnly !== null,
+    replaced > 0,
+  ].some(Boolean);
+  // What the row was opened for can go; it then closes, and stays closed if that comes back.
+  if (expanded && !expandable) setExpanded(false);
   const opened = expanded || panel !== null;
   const submitLocked = busy || !writable;
   return (
