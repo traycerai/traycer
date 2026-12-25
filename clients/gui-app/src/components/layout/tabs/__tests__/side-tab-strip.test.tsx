@@ -2385,16 +2385,16 @@ describe("<SideTabStrip />", () => {
       });
     }
 
-    /** The glyph a row draws, by the `StatusGlyph` kind it carries. */
-    function glyphKindOf(row: HTMLElement): string | null {
+    /** The dot a row draws, by the `StatusDot` kind it carries. */
+    function dotKindOf(row: HTMLElement): string | null {
       return (
         row
-          .querySelector("[data-status-glyph]")
-          ?.getAttribute("data-status-glyph") ?? null
+          .querySelector("[data-status-dot]")
+          ?.getAttribute("data-status-dot") ?? null
       );
     }
 
-    /** The glyph the Agents panel's own icon draws for a chat in this state. */
+    /** The dot the Agents panel's own icon draws for a chat in this state. */
     function panelGlyphKind(
       state: NotificationIndicatorState,
       running: IndicatorRunningKind,
@@ -2412,11 +2412,11 @@ describe("<SideTabStrip />", () => {
             runningTitle="Running"
             defaultIcon={null}
             agentSurface="gui"
-            presentation="glyph"
+            presentation="dot"
           />
         </TooltipProvider>,
       );
-      const kind = glyphKindOf(container);
+      const kind = dotKindOf(container);
       unmount();
       return kind;
     }
@@ -2448,7 +2448,7 @@ describe("<SideTabStrip />", () => {
         expect(radar.getAttribute("aria-label")).toBe("Radar, unread, running");
         expect(radar.dataset.status).toBe("turn");
         expect(
-          radar.querySelector('[data-status-glyph="running"]'),
+          radar.querySelector('[data-status-dot="running"]'),
         ).not.toBeNull();
 
         indicatorState.value = {
@@ -2471,7 +2471,7 @@ describe("<SideTabStrip />", () => {
         );
         expect(rerenderedRadar.dataset.status).toBe("turn");
         expect(
-          rerenderedRadar.querySelector('[data-status-glyph="running"]'),
+          rerenderedRadar.querySelector('[data-status-dot="running"]'),
         ).not.toBeNull();
       });
 
@@ -2528,7 +2528,7 @@ describe("<SideTabStrip />", () => {
         expect(name.className).not.toContain("text-muted-foreground");
       });
 
-      it("draws a running, a waiting and a failed agent with the glyph the Agents panel draws for the same state", async () => {
+      it("draws a running, a waiting and a failed agent with the dot the Agents panel draws for the same state", async () => {
         openEpicTabs(["Alpha"]);
         warmEpic("e-alpha", [
           chatProjection("c-run", { title: "Runs" }),
@@ -2545,7 +2545,7 @@ describe("<SideTabStrip />", () => {
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
         const drawn = ["c-run", "c-wait", "c-fail"].map((id) =>
-          glyphKindOf(screen.getByTestId(`strip-agent-${id}`)),
+          dotKindOf(screen.getByTestId(`strip-agent-${id}`)),
         );
 
         expect(drawn).toEqual([
@@ -2570,7 +2570,7 @@ describe("<SideTabStrip />", () => {
           "strip-agent-host:approval-0",
         );
         expect(needsYou.getAttribute("data-status")).toBe("waiting");
-        expect(glyphKindOf(needsYou)).toBe("approval");
+        expect(dotKindOf(needsYou)).toBe("approval");
 
         fireEvent.click(needsYou);
 
