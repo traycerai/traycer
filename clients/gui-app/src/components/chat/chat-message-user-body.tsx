@@ -130,6 +130,7 @@ import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
+import { externalBatchContent } from "@/components/chat/external-batch-content";
 import { ExternalEventCard } from "@/components/chat/external-event-card";
 import {
   drawnExternalEvent,
@@ -373,7 +374,7 @@ export function UserMessageBody({
   }
 
   return (
-    <UserMessageDisplayView message={message} actions={actions} whole={false} />
+    <UserMessageDisplayView message={message} actions={actions} batch={false} />
   );
 }
 
@@ -428,7 +429,7 @@ function ExternalBatchDisplayView(props: {
           expanded={open}
         />
         {open ? (
-          <UserMessageDisplayView message={message} actions={null} whole />
+          <UserMessageDisplayView message={message} actions={null} batch />
         ) : null}
       </div>
     </CourierOtherPersonContext>
@@ -457,7 +458,7 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
           />
         )}
       </div>
-      <UserMessageDisplayView message={message} actions={null} whole={false} />
+      <UserMessageDisplayView message={message} actions={null} batch={false} />
     </div>
   );
 }
@@ -1217,15 +1218,18 @@ function userBubbleTabIndex(input: {
   return courierBubbleTabIndex(input.touch);
 }
 
-/** `whole`: a long text stands at its full height, with nothing to cut it by. */
+/**
+ * `batch`: the text tells of several events, so it stands at its full height,
+ * as `externalBatchContent` draws it.
+ */
 function UserMessageDisplayView({
   message,
   actions,
-  whole,
+  batch,
 }: {
   message: ChatMessageModel;
   actions: ChatMessageUserActions | null;
-  whole: boolean;
+  batch: boolean;
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
@@ -1254,23 +1258,23 @@ function UserMessageDisplayView({
     const el = contentRef.current;
     if (el === null) return;
     const check = (): void => {
-      const next = !whole && el.scrollHeight > DISPLAY_MAX_HEIGHT_PX;
+      const next = !batch && el.scrollHeight > DISPLAY_MAX_HEIGHT_PX;
       setIsOverflowing((prev) => (prev === next ? prev : next));
     };
     const observer = new ResizeObserver(check);
     observer.observe(el);
     check();
     return () => observer.disconnect();
-  }, [timesShown, whole]);
+  }, [timesShown, batch]);
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => !prev);
   }, []);
 
-  const displayContent = useMemo(
-    () => userMessageDisplayContent(message),
-    [message],
-  );
+  const displayContent = useMemo(() => {
+    const content = userMessageDisplayContent(message);
+    return batch ? externalBatchContent(content) : content;
+  }, [message, batch]);
   const replyQuote = useCourierReplyQuote(displayContent);
   const body = (
     <UserMessageDisplayBody

@@ -72,19 +72,23 @@ function answer(message: string): Message {
   ]);
 }
 
+const MISSED_ISSUES = [
+  "CHECKOUT-42 · Fatal · TypeError: Cannot read properties of undefined https://acme.sentry.io/issues/42",
+  "CHECKOUT-43 · Error · Payment was refused, see https://pay.example/help https://acme.sentry.io/issues/43",
+  "CHECKOUT-44 · Error · Request timed out https://acme.sentry.io/issues/44",
+  "CHECKOUT-45 · Warning · Slow query https://acme.sentry.io/issues/45",
+];
 const MISSED: ExternalUserMessage = {
   ...EVENT,
   content: {
     type: "doc",
+    // One text with line breaks, as the computer writes it.
     content: [
-      "CHECKOUT-42 · Fatal · TypeError: Cannot read properties of undefined https://acme.sentry.io/issues/42",
-      "CHECKOUT-43 · Error · Payment was refused https://acme.sentry.io/issues/43",
-      "CHECKOUT-44 · Error · Request timed out https://acme.sentry.io/issues/44",
-      "CHECKOUT-45 · Warning · Slow query https://acme.sentry.io/issues/45",
-    ].map((text) => ({
-      type: "paragraph",
-      content: [{ type: "text", text }],
-    })),
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: MISSED_ISSUES.join("\n") }],
+      },
+    ],
   },
   event: {
     title: "4 issues",

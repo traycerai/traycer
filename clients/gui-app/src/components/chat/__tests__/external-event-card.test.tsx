@@ -25,11 +25,19 @@ const EVENT: ExternalEvent = {
   batch: null,
 };
 
-const MISSED_URL = "https://sentry.example/issues/43";
-
 const FIRST_AT = new Date(2026, 11, 25, 9, 10).getTime();
 
-function batchMessage(firstAt: number, lastAt: number): ChatMessageModel {
+const REFUSED_URL = "https://acme.sentry.io/issues/43";
+const TIMED_OUT_URL = "https://acme.sentry.io/issues/44";
+const REFUSED_LINE = `CHECKOUT-43 · Error · Payment was refused ${REFUSED_URL}`;
+const TIMED_OUT_LINE = `CHECKOUT-44 · Error · Request timed out ${TIMED_OUT_URL}`;
+
+/** As the computer sends it: one text, with a line break between the events. */
+function batchMessage(
+  firstAt: number,
+  lastAt: number,
+  lines: ReadonlyArray<string>,
+): ChatMessageModel {
   return {
     ...eventMessage({
       ...EVENT,
@@ -43,14 +51,7 @@ function batchMessage(firstAt: number, lastAt: number): ChatMessageModel {
       content: [
         {
           type: "paragraph",
-          content: [
-            { type: "text", text: `${MESSAGE_TEXT} ` },
-            {
-              type: "text",
-              text: "CHECKOUT-43",
-              marks: [{ type: "link", attrs: { href: MISSED_URL } }],
-            },
-          ],
+          content: [{ type: "text", text: lines.join("\n") }],
         },
       ],
     },
@@ -161,34 +162,87 @@ describe("<UserMessageBody /> on one message about several events", () => {
   const LATER = new Date(2026, 11, 25, 11, 40).getTime();
   const NEXT_DAY = new Date(2026, 11, 26, 11, 40).getTime();
 
+  const LINES = [REFUSED_LINE, TIMED_OUT_LINE];
+
+  function drawOpened(lines: ReadonlyArray<string>): void {
+    draw(batchMessage(FIRST_AT, LATER, lines));
+    fireEvent.click(batchButton());
+  }
+
+  function paragraphTexts(): ReadonlyArray<string> {
+    return Array.from(document.querySelectorAll("p"), (p) => p.textContent);
+  }
+
   it("stands closed as one line with the first and last times", () => {
-    draw(batchMessage(FIRST_AT, LATER));
+    draw(batchMessage(FIRST_AT, LATER, LINES));
 
     expect(batchButton().textContent).toBe(
       `4 issues · ${formatClockTime(FIRST_AT)} to ${formatClockTime(LATER)}`,
     );
     expect(batchButton().getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(MESSAGE_TEXT, { exact: false })).toBeNull();
+    expect(
+      screen.queryByText("Payment was refused", { exact: false }),
+    ).toBeNull();
     expect(screen.queryByTestId("external-event")).toBeNull();
   });
 
-  it("opens to the message's text and links on a press, and closes on the next", () => {
-    draw(batchMessage(FIRST_AT, LATER));
+  it("opens to a paragraph for each line on a press, and closes on the next", () => {
+    drawOpened(LINES);
 
-    fireEvent.click(batchButton());
-
-    screen.getByText(MESSAGE_TEXT, { exact: false });
-    expect(screen.getByRole("link").getAttribute("href")).toBe(MISSED_URL);
+    expect(paragraphTexts()).toEqual(LINES);
     expect(batchButton().getAttribute("aria-expanded")).toBe("true");
 
     fireEvent.click(batchButton());
 
-    expect(screen.queryByText(MESSAGE_TEXT, { exact: false })).toBeNull();
+    expect(paragraphTexts()).toEqual([]);
     expect(batchButton().getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("passes an issue's address to the app's link opener", () => {
+    drawOpened(LINES);
+
+    fireEvent.click(screen.getByRole("link", { name: TIMED_OUT_URL }));
+
+    expect(openLink).toHaveBeenCalledExactlyOnceWith(
+      TIMED_OUT_URL,
+      "markdown",
+      expect.anything(),
+    );
+  });
+
+  it("leaves an address inside an issue's title as plain text", () => {
+    const line = `CHECKOUT-43 · Error · Refused, see https://pay.example/help ${REFUSED_URL}`;
+    drawOpened([line]);
+
+    expect(paragraphTexts()).toEqual([line]);
+    expect(
+      screen.getAllByRole("link").map((link) => link.getAttribute("href")),
+    ).toEqual([REFUSED_URL]);
+  });
+
+  it.each([
+    "https://acme.sentry.io.evil.example/x",
+    "https://evil.example/acme.sentry.io",
+    "http://acme.sentry.io/issues/1",
+    "https://a.b.sentry.io/x",
+    `${REFUSED_URL} was seen again`,
+  ])("makes no link where a line ends on %s", (ending) => {
+    const line = `CHECKOUT-43 · Error · Payment was refused ${ending}`;
+    drawOpened([line]);
+
+    expect(paragraphTexts()).toEqual([line]);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("links an address on sentry.io itself", () => {
+    const address = "https://sentry.io/organizations/acme/issues/43/";
+    drawOpened([`CHECKOUT-43 · Error · Payment was refused ${address}`]);
+
+    expect(screen.getByRole("link").getAttribute("href")).toBe(address);
+  });
+
   it("dates both ends when they fall on different days", () => {
-    draw(batchMessage(FIRST_AT, NEXT_DAY));
+    draw(batchMessage(FIRST_AT, NEXT_DAY, LINES));
 
     expect(batchButton().textContent).toBe(
       `4 issues · ${formatAbsoluteDateTime(FIRST_AT)} to ${formatAbsoluteDateTime(NEXT_DAY)}`,
@@ -196,7 +250,7 @@ describe("<UserMessageBody /> on one message about several events", () => {
   });
 
   it("gives one time when both ends fall in the same minute", () => {
-    draw(batchMessage(FIRST_AT, FIRST_AT + 40_000));
+    draw(batchMessage(FIRST_AT, FIRST_AT + 40_000, LINES));
 
     expect(batchButton().textContent).toBe(
       `4 issues · ${formatClockTime(FIRST_AT)}`,

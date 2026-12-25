@@ -112,6 +112,9 @@ test("several events stand as one line that opens on a press", async ({
 
     await line.click();
     await expect(line).toHaveAttribute("aria-expanded", "true");
+    const links = page.getByRole("link");
+    await expect(links).toHaveCount(4);
+    await expect(page.locator("p").filter({ has: links })).toHaveCount(4);
     const last = page.getByText(/CHECKOUT-45/);
     await last.scrollIntoViewIfNeeded();
     await expect(last).toBeInViewport({ ratio: 0.99 });
