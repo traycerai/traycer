@@ -22,6 +22,8 @@ import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * What the handoff driver does with main's structured hand-back of a refused
@@ -107,6 +109,7 @@ async function mountHandoffDriver(
           epicId: address.epicId,
         },
         profileUserId: target.accountId,
+        supplyFiles: supplyWithNoComputer,
         getDraftBlobBridgeSupported,
         isQueueEditOpen,
       }),
@@ -229,7 +232,7 @@ it("a restore main refuses leaves the refused prompt pending and unacknowledged,
   const seam = wire(renderer);
   // A send that took nothing: the prompt is the renderer's to write back.
   const sent = renderer.session.handle.store.getState().sendMessage({
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: target.accountId },
     settings: PICKED_SETTINGS,
     attachments: [],

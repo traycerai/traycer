@@ -29,6 +29,7 @@ import {
   MESSAGE_CONTENT,
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -289,6 +290,7 @@ describe("undelivered sends on the desktop", () => {
             draftTarget,
             scope,
             profileUserId: USER,
+            supplyFiles: supplyWithNoComputer,
             getDraftBlobBridgeSupported,
             isQueueEditOpen: () => false,
           });
@@ -491,6 +493,7 @@ describe("undelivered sends on the desktop", () => {
           draftTarget,
           scope,
           profileUserId: USER,
+          supplyFiles: supplyWithNoComputer,
           getDraftBlobBridgeSupported,
           isQueueEditOpen: () => false,
         }),
@@ -619,6 +622,7 @@ describe("undelivered sends on the desktop", () => {
           draftTarget,
           scope,
           profileUserId: USER,
+          supplyFiles: supplyWithNoComputer,
           getDraftBlobBridgeSupported,
           isQueueEditOpen: () => false,
         });
@@ -788,6 +792,7 @@ describe("undelivered sends on the desktop", () => {
           draftTarget,
           scope,
           profileUserId: USER,
+          supplyFiles: supplyWithNoComputer,
           getDraftBlobBridgeSupported,
           isQueueEditOpen: () => true,
         });
@@ -880,6 +885,7 @@ describe("undelivered sends on the desktop", () => {
           draftTarget,
           scope,
           profileUserId: USER,
+          supplyFiles: supplyWithNoComputer,
           getDraftBlobBridgeSupported,
           isQueueEditOpen: () => false,
         });

@@ -244,6 +244,7 @@ export default defineConfig({
     // `fake-indexeddb` is inlined for the same reason: `fake-indexeddb/auto`
     // installs `indexedDB` when it is first evaluated, so a file that imports it
     // after another file in the worker got a cached module and no `indexedDB`.
+    // `@vitest/web-worker` installs `Worker` the same way.
     // The worker reset cancels pending animation frames. Motion's frame batcher
     // must reset with them, since it keeps a latch for an already scheduled frame.
     // It cancels pending timers too, and both editors keep one for the whole
@@ -258,6 +259,7 @@ export default defineConfig({
           /[\\/]node_modules[\\/]zod[\\/]/,
           /[\\/]node_modules[\\/]sonner[\\/]/,
           /[\\/]node_modules[\\/]fake-indexeddb[\\/]/,
+          /[\\/]node_modules[\\/]@vitest[\\/]web-worker[\\/]/,
           /[\\/]node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/,
           /[\\/]node_modules[\\/]@tiptap[\\/](?:y-tiptap|extension-collaboration|extension-collaboration-caret)[\\/]/,
           /[\\/]node_modules[\\/]@uiw[\\/]react-codemirror[\\/]/,

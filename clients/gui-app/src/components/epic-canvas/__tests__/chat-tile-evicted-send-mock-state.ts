@@ -12,6 +12,7 @@ import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fix
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { DraftsFindFilesResponse } from "@traycer/protocol/host/drafts/schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -86,8 +87,17 @@ export const hydrateBoundary: { client: HostClient<HostRpcRegistry> | null } = {
   client: null,
 };
 
+/** How the chat's computer answers which of a message's files it lacks. */
+export const findFilesTestState: {
+  answer: (() => Promise<DraftsFindFilesResponse>) | null;
+} = { answer: null };
+
 export const MOCK_HOST_CLIENT = {
   request: () => new Promise(() => {}),
+  requestWithOptions: (method: string) =>
+    method === "drafts.findFiles" && findFilesTestState.answer !== null
+      ? findFilesTestState.answer()
+      : new Promise(() => {}),
   requestWithSignal: (method: string) => {
     if (method === "epic.listCloudChats") {
       cloudChatListTestState.requestCount += 1;

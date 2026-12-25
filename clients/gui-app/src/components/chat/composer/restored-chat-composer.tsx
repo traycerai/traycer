@@ -132,6 +132,7 @@ export interface LiveRestoredComposerSlot {
 
 const noActiveTurn = () => null;
 const draftBlobNotConfirmed = () => false;
+const supplyNoFiles = () => null;
 const noLowerRowsAnswer = () => undefined;
 
 function pendingComposerInput(
@@ -161,6 +162,7 @@ function pendingComposerInput(
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
     getDraftBlobBridgeSupported: draftBlobNotConfirmed,
+    supplyFiles: supplyNoFiles,
     getActiveTurnForSteer: noActiveTurn,
     editingQueueItemId: null,
     onCancelQueueEdit: null,

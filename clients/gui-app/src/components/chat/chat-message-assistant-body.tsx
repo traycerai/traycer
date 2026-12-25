@@ -2131,7 +2131,6 @@ export function AssistantSegment({
       // taxonomy, and for direct renders in tests.
       return (
         <ReasoningSegment
-          findUnitId={findUnitId}
           markdown={segment.markdown}
           isStreaming={segment.isStreaming}
           durationMs={segment.durationMs}
@@ -2250,7 +2249,6 @@ export function AssistantSegment({
           artifacts={segment.artifacts}
           checkpointManifest={segment.checkpointManifest}
           hasLaterOverlappingChanges={segment.hasLaterOverlappingChanges}
-          findUnitId={findUnitId}
         />
       );
     case "command": {
