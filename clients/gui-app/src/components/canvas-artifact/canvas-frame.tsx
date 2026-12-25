@@ -35,6 +35,16 @@ import type {
   CanvasElement,
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+
+/** Not when it is closed: that connection doesn't come back by itself. */
+function isConnectionAway({ hostTransportStatus }: OpenEpicState): boolean {
+  return (
+    hostTransportStatus === "connecting" ||
+    hostTransportStatus === "reconnecting"
+  );
+}
 
 /** Selection and editing compose through these seams outside the opaque frame. */
 export interface CanvasFrameEvents {
@@ -323,6 +333,19 @@ export function CanvasBoardFrame({
     setRemountEpoch((epoch) => epoch + 1);
   }, []);
   useEffect(() => events?.onReloadable?.(path, reload), [events, path, reload]);
+  const connectionAway = useMaybeEpicStore(isConnectionAway, false);
+  // Whether the connection was away since the board was last loaded again for
+  // that.
+  const hadBreak = useRef(false);
+  useEffect(() => {
+    bridgeRef.current?.setConnectionAway(connectionAway);
+    if (connectionAway) hadBreak.current = true;
+    else if (crashed && hadBreak.current) {
+      // Once for each break, or a broken page would load over and over.
+      hadBreak.current = false;
+      reload();
+    }
+  }, [connectionAway, crashed, reload]);
   const fittedPathRef = useRef<string | null>(null);
   const onSource = useCallback(
     (served: SandboxSource | null): void => {
@@ -349,6 +372,7 @@ export function CanvasBoardFrame({
           waited?.bridge === bridge ? waited.navigation : null;
         waitingNavigation.current = null;
         setCrashed(false);
+        bridge.setConnectionAway(connectionAway);
       }
       onError?.(null);
       const served = presentedSource.current;
@@ -362,7 +386,7 @@ export function CanvasBoardFrame({
       events?.onServedSource?.(path, sha256);
       events?.onBridge(path, bridge);
     },
-    [events, path, onError, remountEpoch],
+    [events, path, onError, remountEpoch, connectionAway],
   );
   const finder = use(TilePageFindContext)?.adapter;
   const frameId = useId();
@@ -404,6 +428,7 @@ export function CanvasBoardFrame({
         void bridgeRef.current?.setCovered(covered);
         imagesRef.current?.showAll();
         navigate();
+        setCrashed(false);
       }
       if (status === "crashed") setCrashed(true);
       updateSearchedPage.current?.();
