@@ -103,7 +103,7 @@ describe("ConnectorProposalLive", () => {
     await settleResolver(gate, { kind: "unavailable" });
 
     expect(screen.getByText("Slack")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(harness.servicesCalls).toEqual([]);
@@ -126,7 +126,7 @@ describe("ConnectorProposalLive", () => {
     await settleResolver(gate, { kind: "unavailable" });
 
     expect(
-      screen.getByRole("button", { name: "Dismiss" }).hasAttribute("disabled"),
+      screen.getByRole("button", { name: "Not now" }).hasAttribute("disabled"),
     ).toBe(true);
     act(() => {
       recordNegotiatedHostMethods(HOST_ID, ["chat.connectorProposal"]);
@@ -134,7 +134,7 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(
         screen
-          .getByRole("button", { name: "Dismiss" })
+          .getByRole("button", { name: "Not now" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
@@ -301,7 +301,7 @@ describe("ConnectorProposalLive", () => {
       await screen.findByText(markedLine("Connect Slack to Personal")),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
     expect(connect).not.toHaveBeenCalled();
     expectNoUrlOrReason();
   });
@@ -318,7 +318,7 @@ describe("ConnectorProposalLive", () => {
     expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
     expect(resolve).not.toHaveBeenCalled();
     expect(harness.servicesCalls).toEqual([]);
   });
@@ -343,7 +343,7 @@ describe("ConnectorProposalLive", () => {
     await settleResolver(gate, { kind: "unavailable" });
     expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(harness.servicesCalls).toEqual([]);
   });
@@ -372,7 +372,7 @@ describe("ConnectorProposalLive", () => {
         false,
       ),
     );
-    expect(request.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(request.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(harness.servicesCalls).toContain(PERSONAL_ID);
   });
 
@@ -394,7 +394,7 @@ describe("ConnectorProposalLive", () => {
     expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
   });
 
   it("collapses a connected Focused connector request without actions", async () => {
@@ -405,7 +405,9 @@ describe("ConnectorProposalLive", () => {
       catalogueId: CATALOGUE_ID,
     });
 
-    const connector = await screen.findByText("Connected");
+    // The settled row and the body both say Connected.
+    const [connector, ...rest] = await screen.findAllByText("Connected");
+    expect(rest).toHaveLength(1);
     const card = connector.closest<HTMLElement>("[data-request-card]");
     if (card === null) {
       throw new Error("Focused connector request was not mounted.");
@@ -417,7 +419,7 @@ describe("ConnectorProposalLive", () => {
         .getAttribute("aria-expanded"),
     ).toBe("false");
     expect(within(card).queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(within(card).queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Not now" })).toBeNull();
   });
 
   it("calls connect with the rendered connector row after click", async () => {
@@ -541,7 +543,7 @@ describe("ConnectorProposalLive", () => {
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expectNoUrlOrReason();
   });
 
@@ -585,7 +587,7 @@ describe("ConnectorProposalLive", () => {
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expectNoUrlOrReason();
   });
 
@@ -732,7 +734,7 @@ describe("ConnectorProposalLive", () => {
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
 
     await act(async () => {
       rotated.resolve(jsonListed(CATALOGUE_ID, "disconnected"));
@@ -768,7 +770,7 @@ describe("ConnectorProposalLive", () => {
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
 
     await act(async () => {
       await live.queryClient.refetchQueries({ queryKey: scopeKey() });
@@ -983,7 +985,7 @@ describe("ConnectorProposalLive", () => {
       dismiss,
     });
 
-    const button = await screen.findByRole("button", { name: "Dismiss" });
+    const button = await screen.findByRole("button", { name: "Not now" });
     expect(dismiss).not.toHaveBeenCalled();
     fireEvent.click(button);
 
@@ -1071,7 +1073,7 @@ describe("ConnectorProposalLive", () => {
       expect(screen.queryByText("Connected")).toBeNull();
     });
     expect(harness.servicesCalls).toEqual([ENVIRONMENT_ID]);
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
     expectNoUrlOrReason();
   });
@@ -1176,7 +1178,7 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(screen.queryByText("Connected")).toBeNull();
     });
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
 
     mode = "fresh";
     await act(async () => {
@@ -1671,7 +1673,7 @@ describe("ConnectorProposalLive", () => {
     expect(harness.servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expectNoUrlOrReason();
   });
 

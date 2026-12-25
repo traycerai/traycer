@@ -9,7 +9,11 @@ import {
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
-import { botCount, type ConnectorListing } from "./connector-list-model";
+import {
+  botCount,
+  type ConnectorBots,
+  type ConnectorListing,
+} from "./connector-list-model";
 import type { ConnectorTone } from "./connector-list-row";
 
 /** A connection that has a row. Without one, Teams is a tile. */
@@ -88,6 +92,23 @@ const UNREAD: TeamsBots = { bots: "unread", more: null };
 export function teamsBots(usage: ConnectorUsageRead): TeamsBots | null {
   if (usage === "loading") return null;
   return (usage && teamsUsage(usage)) ?? UNREAD;
+}
+
+/** What the bots' button of a Teams row counts and lists. */
+export function teamsUse(
+  environmentId: string | null,
+  read: TeamsBots | null,
+): ConnectorBots {
+  if (environmentId === null || read === null) return null;
+  return read.bots === "unread"
+    ? "unread"
+    : {
+        environmentId,
+        installKey: null,
+        connectedBy: null,
+        bots: read.bots,
+        more: read.more ?? 0,
+      };
 }
 
 /**
@@ -209,8 +230,8 @@ export function teamsDisconnectReach(
   connection: TeamsRowConnection | null,
   read: TeamsBots | null,
   /** The sentence of a service that has no words of its own. */
-  everyBot: string,
-): string {
+  everyBot: string | null,
+): string | null {
   // Until bots can have apps of their own, only the shared app's bots stop.
   if (connection?.state !== "connected") return everyBot;
   const removes = removesApps(connection);
@@ -224,7 +245,7 @@ export function teamsDisconnectReach(
     more ?? 0,
   );
   return more === null
-    ? `${everyBot} Among them: ${names}.`
+    ? [everyBot, `Among them: ${names}.`].filter(Boolean).join(" ")
     : whatEnds(names, total === 1, removes);
 }
 

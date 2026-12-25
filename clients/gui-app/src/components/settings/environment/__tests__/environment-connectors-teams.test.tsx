@@ -1,4 +1,3 @@
-import { cloneElement, isValidElement, type ComponentProps } from "react";
 import {
   act,
   fireEvent,
@@ -15,6 +14,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -35,9 +35,9 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { ConfigurationSourceContext } from "../configuration-source";
-import type { AddToBotProps } from "../add-to-bot";
 import {
   CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
@@ -82,33 +82,8 @@ const PICKS = vi.hoisted(() => [
   },
 ]);
 
-vi.mock("../add-to-bot", () => ({
-  AddToBot: function FakePicker(props: AddToBotProps) {
-    return (
-      <>
-        {isValidElement<ComponentProps<"button">>(props.trigger)
-          ? cloneElement(props.trigger, {
-              onClick: () => props.onOpenChange(true),
-            })
-          : null}
-        {props.open
-          ? PICKS.map((bot) => (
-              <button
-                key={bot.botChatId}
-                type="button"
-                onClick={(event) => {
-                  props.onOpenChange(false);
-                  props.onPick(bot, event.currentTarget);
-                }}
-              >
-                {`Pick ${bot.title}`}
-              </button>
-            ))
-          : null}
-      </>
-    );
-  },
-}));
+// The bot's settings need its task; which bot opens, and on which tab, doesn't.
+vi.mock("../bot-over-settings", () => ({ BotOverSettings: () => null }));
 
 const CONNECTION_PATH =
   "/api/v3/environments/env-a/connector-installs/teams/connection";
@@ -267,6 +242,14 @@ class UsageClient implements BotConnectorSettingsClient {
   async send(
     call: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
+    if (call.op === "bots.list")
+      return {
+        kind: "ok",
+        answer: {
+          op: "bots.list",
+          bots: PICKS.map((bot) => ({ ...bot, taskTitle: "Ship it" })),
+        },
+      };
     if (call.op !== "usage.list") return { kind: "not_found" };
     return {
       kind: "ok",
@@ -285,14 +268,13 @@ let copied: string[];
 
 beforeEach(() => {
   openedSettings = [];
-  stopWatching = useBotSettingsDialogStore.subscribe(({ pendingUsage }) => {
-    if (pendingUsage !== null)
+  stopWatching = useBotSettingsDialogStore.subscribe(({ target }, before) => {
+    if (target !== null && target.opening !== before.target?.opening)
       openedSettings.push({
         bot:
-          [...PICKS, ...BOTS].find(
-            (bot) => bot.botChatId === pendingUsage.bot.botChatId,
-          )?.title ?? pendingUsage.bot.botChatId,
-        tab: pendingUsage.initialTab,
+          [...PICKS, ...BOTS].find((bot) => bot.botChatId === target.botChatId)
+            ?.title ?? target.botChatId,
+        tab: target.initialTab,
       });
   });
   copied = [];
@@ -432,6 +414,26 @@ async function ready(over: Partial<PageOptions>): Promise<Page> {
 
 const row = (): HTMLElement => connectorNamed("Teams");
 
+/** Presses `button`, which opens the environment's bots, and picks one. */
+async function pickReviewer(button: HTMLElement): Promise<void> {
+  await userEvent.click(button);
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: /Reviewer/ }),
+  );
+}
+
+/** The bot each environment is adding to Teams, as it is kept. */
+function beingAdded(): unknown {
+  const kept = localStorage.getItem(persistKey(STORE_KEYS.teamsAdding));
+  return kept === null
+    ? null
+    : z
+        .object({ state: z.object({ adding: z.unknown() }) })
+        .parse(JSON.parse(kept)).state.adding;
+}
+
+const REVIEWER_ADDING = { "env-a": JSON.stringify(["task-r", "chat-r"]) };
+
 /** How often the page read the services. */
 function servicesReads({ harness }: Page): number {
   return harness.cloudRequests.filter(
@@ -530,11 +532,11 @@ describe("Teams that somebody was asked about", () => {
       returns: { start: () => start.promise },
     });
 
-    fireEvent.click(
+    await pickReviewer(
       within(row()).getByRole("button", { name: "Ask for less access" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Pick Reviewer" }));
 
+    expect(beingAdded()).toEqual(REVIEWER_ADDING);
     expect(await approvalsStarted(page)).toMatchObject(tripFor("submit"));
     expect(openedSettings).toEqual([]);
     await act(async () => {
@@ -645,28 +647,36 @@ describe("Teams that is connected", () => {
     await connectedRow({});
 
     expect(standingOf(row())).toBe("Connected · Acme Corp · No bots yet");
-    fireEvent.click(rowButtonNamed("Add a bot to Teams"));
-    fireEvent.click(screen.getByRole("button", { name: "Pick Reviewer" }));
+    await pickReviewer(rowButtonNamed("Add to a bot"));
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
+    expect(beingAdded()).toEqual(REVIEWER_ADDING);
   });
 
-  it("counts its bots, lists them, and adds another from the menu", async () => {
+  it("offers New bot beside the environment's bots", async () => {
+    await connectedRow({});
+
+    await userEvent.click(rowButtonNamed("Add to a bot"));
+
+    expect(
+      await screen.findByRole("menuitem", { name: /Reviewer/ }),
+    ).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "New bot" })).toBeTruthy();
+  });
+
+  it("counts its bots, lists them, and adds another under the list", async () => {
     await connectedRow({ bots: BOTS });
+    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
 
     await userEvent.click(rowButtonNamed("3 bots"));
     for (const { title } of BOTS)
       expect(
-        screen.getByRole("menuitem", { name: new RegExp(title) }),
+        within(row()).getByRole("button", { name: `Edit ${title}` }),
       ).toBeTruthy();
-    await userEvent.keyboard("{Escape}");
-    expect(rowButton(row(), "Add a bot to Teams")).toBeUndefined();
-    await press("Teams", "Add a bot to Teams");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Pick Reviewer" }),
-    );
+    await pickReviewer(rowButtonNamed("Add to a bot"));
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
+    expect(beingAdded()).toEqual(REVIEWER_ADDING);
   });
 
   it("asks for full access, and then offers to cancel that", async () => {
@@ -736,11 +746,14 @@ describe("Teams that is connected", () => {
     },
   );
 
-  it("counts the bots it can't name as words that open nothing", async () => {
+  it("counts bots it can't name, with no way to open one", async () => {
     await connectedRow({ bots: [], more: 2 });
 
-    expect(row().textContent).toContain("· 2 bots");
-    expect(within(row()).queryByRole("button", { name: "2 bots" })).toBeNull();
+    await userEvent.click(rowButtonNamed("2 bots"));
+
+    expect(within(row()).getAllByText("2 bots")).toHaveLength(2);
+    expect(within(row()).queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(rowButton(row(), "Add to a bot")).toBeDefined();
   });
 
   it("counts the bots the server doesn't name, in the list and in the question", async () => {
@@ -749,8 +762,7 @@ describe("Teams that is connected", () => {
     expect(standingOf(row())).toBe("Connected · Acme Corp");
     await userEvent.click(rowButtonNamed("4 bots"));
     expect(screen.getByText("2 more bots")).toBeTruthy();
-    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
-    await userEvent.keyboard("{Escape}");
+    expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(2);
     await press("Teams", "Disconnect for Acme");
 
     expect(
@@ -806,8 +818,7 @@ describe("Teams that is connected", () => {
 
     expect(standingOf(row())).toBe("Connected · Acme Corp");
     expect(offeredBy(row())).toEqual([]);
-    expect(row().textContent).toContain("· 3 bots");
-    expect(within(row()).queryByRole("button", { name: "3 bots" })).toBeNull();
+    expect(rowButton(row(), "3 bots")).toBeDefined();
   });
 
   it("is found by its organization", async () => {
@@ -900,13 +911,14 @@ describe("the shared app with no connection for own apps", () => {
     expect(standingOf(row())).toBe("Waiting for a Global admin");
     expect(offeredBy(row())).toEqual([
       "Copy request",
-      "Ask for less access",
       "Cancel request",
       "Disconnect for Acme",
     ]);
+    expect(rowButton(row(), "Ask for less access")).toBeDefined();
     await userEvent.click(rowButtonNamed("3 bots"));
-    expect(screen.getByRole("menuitem", { name: /Support/ })).toBeTruthy();
-    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Edit Support" })).toBeTruthy();
+    // The new connection isn't there yet to add a bot to.
+    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
     await press("Teams", "Disconnect for Acme");
 
     expect(
@@ -923,20 +935,17 @@ describe("the shared app with no connection for own apps", () => {
 
     expect(offeredBy(row())).toEqual([
       "Copy request",
-      "Ask for less access",
       "Cancel request",
       "Disconnect for Acme",
     ]);
+    expect(rowButton(row(), "Ask for less access")).toBeDefined();
   });
 
   it("offers no Disconnect where only the new connection is asked for", async () => {
     await ready({ connection: ASKED, service: AWAITING_APPROVAL });
 
-    expect(offeredBy(row())).toEqual([
-      "Copy request",
-      "Ask for less access",
-      "Cancel request",
-    ]);
+    expect(offeredBy(row())).toEqual(["Copy request", "Cancel request"]);
+    expect(rowButton(row(), "Ask for less access")).toBeDefined();
   });
 });
 

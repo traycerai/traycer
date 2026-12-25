@@ -222,7 +222,7 @@ export interface ReturnView {
   readonly failure: ConnectorFailure | null;
   /** The sign-in page never opened, so only a copied link reaches it. */
   readonly browserFailed: boolean;
-  /** The first approval is in, and the browser opened again for the second. */
+  /** The first approval is in, and the browser asks for the second. */
   readonly second: boolean;
   /** A cancel is on its way to the server. Another press would do nothing. */
   readonly cancelling: boolean;
@@ -231,6 +231,8 @@ export interface ReturnView {
   readonly line: string | null;
   /** The workspace the typed code verified for a second approval. */
   readonly workspace: string | null;
+  /** What the browser has approved, while it asks once more. */
+  readonly approvedPlace: string | null;
   /** Whether the open browser trip asks for the bot's approval. */
   readonly asksForEvents: boolean;
   /** What a trip for bots' own Teams apps asks for. Null after a restart. */
@@ -944,6 +946,7 @@ class Connection {
   private againOnceEnded = false;
   private browserFailed = false;
   private second = false;
+  private approvedPlace: string | null = null;
   private cancellingRun: Promise<boolean> | null = null;
   /** Presses made elsewhere while this attempt was already open. */
   private readonly followers: Follower[] = [];
@@ -985,6 +988,7 @@ class Connection {
       cancelling: false,
       line: null,
       workspace: null,
+      approvedPlace: null,
       asksForEvents: false,
       teamsApproval: origin.kind === "teams" ? origin.approval : null,
     };
@@ -1021,7 +1025,8 @@ class Connection {
       busy: doing !== null,
       doing,
       browserFailed: this.browserFailed,
-      second: this.second,
+      second: this.second || this.approvedPlace !== null,
+      approvedPlace: this.approvedPlace,
       cancelling: this.cancelling,
       line,
       catalogueId: this.attempt?.selection.catalogueId ?? null,
@@ -1034,7 +1039,8 @@ class Connection {
   }
   /** How long until an open or undecided attempt is read again. */
   private recheckStep(now: number, deadline: number): number {
-    if (this.view.state.kind === "waiting") {
+    // A watched browser trip keeps the pace of an undecided one.
+    if (this.view.state.kind === "waiting" && !this.watchesBrowser()) {
       this.undecidedSince = null;
       return OPEN_RECHECK_MS;
     }
@@ -1042,6 +1048,17 @@ class Connection {
     return now < deadline && now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
       ? RECHECK_MS
       : SLOW_RECHECK_MS;
+  }
+  /**
+   * Sentry asks for its second approval in the browser that gave the first, so
+   * a read can bring news of it. One would take away the line of a failed press.
+   */
+  private watchesBrowser(): boolean {
+    return (
+      this.view.state.kind === "waiting" &&
+      this.view.catalogueId === "sentry" &&
+      this.view.line === null
+    );
   }
   /**
    * Reads an open or undecided attempt again with no press until it changes:
@@ -1056,6 +1073,9 @@ class Connection {
     const { kind } = this.view.state;
     if (
       (kind !== "pending" && kind !== "waiting") ||
+      (kind === "waiting" &&
+        this.view.catalogueId === "sentry" &&
+        !this.watchesBrowser()) ||
       this.view.busy ||
       deadline === undefined ||
       now > deadline + EXPIRED_RECHECK_FOR_MS ||
@@ -1097,6 +1117,7 @@ class Connection {
     this.proof = null;
     this.inherited = null;
     this.claimingReceipt = null;
+    this.approvedPlace = null;
     if (attempt && this.live()) {
       const { store, scope, client } = this.app;
       void runConnectorOperation(client, async () => {
@@ -1712,6 +1733,15 @@ class Connection {
     this.end("connected");
   }
 
+  /** The list's own row says who has to approve, so it is read before this ends. */
+  private async handToWaitingRow(attempt: Attempt): Promise<void> {
+    const epoch = this.epoch;
+    this.update({ kind: "pending" }, "checking", null);
+    await this.app.refresh(this.environmentId, this.movesBots, false, false);
+    if (this.live() && epoch === this.epoch && this.attempt === attempt)
+      this.end("awaiting_approval");
+  }
+
   private recoverCancellation(
     attempt: Attempt,
     envelope: ConnectorReturnEnvelope,
@@ -1836,8 +1866,10 @@ class Connection {
     }
     const { state, busy, exhausted } = this.view;
     const shown = samePhase && state.kind === "waiting";
-    // A read that finds the same step open leaves what the row says of it.
-    if (shown && !busy) this.watch();
+    // A read that finds the same step open, with nothing new approved, leaves
+    // what the row says of it.
+    if (shown && !busy && this.approvedPlace === this.view.approvedPlace)
+      this.watch();
     else
       this.update(
         { kind: "waiting", copied: shown && state.copied },
@@ -1918,13 +1950,16 @@ class Connection {
         );
         return;
       case "awaiting_approval":
-        this.end("awaiting_approval");
-        await this.app.refresh(
-          this.environmentId,
-          this.movesBots,
-          false,
-          false,
-        );
+        if (this.github === null) await this.handToWaitingRow(attempt);
+        else {
+          this.end("awaiting_approval");
+          await this.app.refresh(
+            this.environmentId,
+            this.movesBots,
+            false,
+            false,
+          );
+        }
         return;
       case "choose-site":
         this.update({ kind: "sites", sites: result.sites }, null, null);
@@ -1933,6 +1968,7 @@ class Connection {
         await this.authorize(attempt, envelope, result.launchNonce, source);
         return;
       case "waiting":
+        this.approvedPlace = result.workspaceLabel ?? null;
         this.showWaiting(samePhase, envelope.expiresAtMs);
         return;
       case "pending":
@@ -1984,6 +2020,8 @@ class Connection {
       ].includes(error.code)
     )
       this.fail(error.code, null);
+    // The next read of a watched browser trip makes up for a lost one.
+    else if (this.watchesBrowser()) this.update(this.view.state, null, null);
     else if (
       this.view.state.kind === "waiting" &&
       !this.view.busy &&

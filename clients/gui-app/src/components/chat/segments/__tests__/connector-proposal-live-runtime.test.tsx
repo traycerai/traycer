@@ -463,7 +463,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
         directory: proposalDirectory,
       });
       await pressUntilWaiting(card, "GitHub");
-      expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Having trouble?" }),
+      ).toBeTruthy();
 
       failing = true;
       await refreshServices(card);
@@ -475,7 +477,7 @@ describe("ConnectorProposalLive while the services read fails", () => {
       expect(
         screen.getByText(markedLine("Connect GitHub to Personal")),
       ).toBeTruthy();
-      for (const name of ["Copy link", "Enter return code", "Refresh"]) {
+      for (const name of ["Having trouble?", "Refresh"]) {
         expect(screen.queryByRole("button", { name })).toBeNull();
       }
       expect(screen.queryByRole("alert")).toBeNull();
@@ -487,10 +489,53 @@ describe("ConnectorProposalLive while the services read fails", () => {
       await refreshServices(card);
 
       expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Having trouble?" }),
+      ).toBeTruthy();
       expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
     },
   );
+
+  it("reads the list again during a sign-in that started while the last read had failed", async () => {
+    let focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    let failing = false;
+    harness.servicesRoute = () =>
+      failing
+        ? jsonResponse(503, { code: "server_error" })
+        : githubServices([]);
+    const wire = newReturnsWire(["github"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    failing = true;
+    await refreshServices(card);
+    // The list can be read again, and nothing has read it yet.
+    failing = false;
+
+    await pressConnect("GitHub");
+    await waitFor(() => expect(card.runner.launchUrls).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+
+    act(() => {
+      focused = false;
+      window.dispatchEvent(new Event("blur"));
+    });
+    act(() => {
+      focused = true;
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Having trouble?" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
 
   it("cancels once from the Cancel that stays while the read is unavailable", async () => {
     let failing = false;

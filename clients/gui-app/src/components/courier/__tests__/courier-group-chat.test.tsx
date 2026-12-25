@@ -12,7 +12,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ExternalMessageEvent,
+  ExternalMessagePlace,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   useChatMessageActions,
@@ -509,26 +512,29 @@ function reactedOutside(displayName: string, at: number): OpenMessage {
   };
 }
 
-/** A webhook request as the host stores it: external, with its own drawing. */
-function webhookOutside(name: string, at: number): OpenMessage {
+/** What a trigger brought: one event, or several told in one message. */
+function broughtByTrigger(
+  messageId: string,
+  at: number,
+  batch: ExternalMessageEvent["batch"],
+): OpenMessage {
   return {
     role: "user",
-    messageId: "webhook-req-1",
+    messageId,
     sender: { type: "user", userId: VIEWER_ID },
     message: {
       kind: "external",
       content: CONTENT,
-      sender: { displayName: null, provider: "webhook" },
+      sender: { displayName: null, provider: "sentry", standing: "app" },
       replyable: false,
       late: false,
-      webhook: {
-        bindingId: "11111111-1111-4111-8111-111111111111",
-        name,
-        title: "Deploy failed",
-        fields: [],
-        raw: "deploy failed",
-        cut: false,
-        test: false,
+      event: {
+        title: batch === null ? "TypeError in checkout" : "2 issues",
+        url: "https://acme.sentry.io/issues/42/",
+        reference: "CHECKOUT-42",
+        facts: ["checkout"],
+        triggers: [],
+        batch,
       },
     },
     timestamp: at,
@@ -700,6 +706,59 @@ describe("messages from outside, in a bot's thread", () => {
     expect(document.querySelector("[data-courier-author]")).toBeNull();
   });
 
+  it.each([
+    { name: "an event", batch: null },
+    {
+      name: "several events",
+      batch: { count: 2, firstAt: 60_000, lastAt: 120_000 },
+    },
+  ])("gives nobody a face for $name a trigger brought", async ({ batch }) => {
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([broughtByTrigger("brought", 120, batch)]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("brought").textContent).toContain(
+      batch === null ? "TypeError in checkout" : "2 issues",
+    );
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+  });
+
+  it("gives nobody a face and starts on the left for an event without event details", async () => {
+    const withoutDetails: OpenMessage = {
+      role: "user",
+      messageId: "older-event",
+      sender: { type: "user", userId: VIEWER_ID },
+      message: {
+        kind: "external",
+        content: CONTENT,
+        sender: { displayName: null, provider: "sentry", standing: "app" },
+        replyable: false,
+        late: false,
+      },
+      timestamp: 120,
+      sessionAnchor: null,
+    };
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([withoutDetails]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("older-event").textContent).toContain("Sentry · Event");
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    const column = displayColumnOf("older-event");
+    expect(column.classList.contains("items-start")).toBe(true);
+    expect(column.classList.contains("items-end")).toBe(false);
+  });
+
   it.each(["env_team", VIEWER_ID])(
     "gives a webhook's request no face and names its webhook in a reply's quote where the chat's owner is %s",
     async (ownerUserId) => {
@@ -727,34 +786,24 @@ describe("messages from outside, in a bot's thread", () => {
     },
   );
 
-  it("keeps a webhook request out of group-chat avatars and quotes its webhook name", async () => {
-    const webhookRows = rowsOf([webhookOutside("Alerts", 120)]);
-    const rows: ReadonlyArray<ChatMessage> = [
-      userRow(0, "Is the deploy green?", 100),
-      bubbleRow(1, "Yes, it is green.", 110, false),
-      ...webhookRows,
-    ];
-    mount(scene(null, rows));
+  it("does not count a webhook's request as a group chat, and quotes its webhook without a sender label", async () => {
+    const webhookRows = rowsOf([sentToWebhook("env_team", 120)]);
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...webhookRows,
+      ]),
+    );
     await settle();
 
-    expect(document.querySelector("[data-courier-author]")).toBeNull();
     expect(document.querySelector(MASCOT)).toBeNull();
-    expect(screen.queryByTestId("person-avatar")).toBeNull();
     expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
-
     expect(
-      buildReplyQuoteIndex(webhookRows, null).personAuthors.get(
-        "webhook-req-1",
-      ),
-    ).toBe("Alerts");
-    const withoutSenderLabel: ChatMessage = {
-      ...webhookRows[0],
-      senderLabel: null,
-    };
-    expect(
-      buildReplyQuoteIndex([withoutSenderLabel], null).personAuthors.get(
-        "webhook-req-1",
-      ),
+      buildReplyQuoteIndex(
+        [{ ...webhookRows[0], senderLabel: null }],
+        null,
+      ).personAuthors.get("request"),
     ).toBe("Alerts");
   });
 });

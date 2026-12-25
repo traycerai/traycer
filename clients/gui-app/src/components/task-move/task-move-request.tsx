@@ -14,10 +14,8 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
-import {
-  displayPersonName,
-  taskMoveRefusalSentence,
-} from "@/lib/task-move/task-move-overview";
+import { displayPersonName } from "@/lib/identity/person-name";
+import { taskMoveRefusalSentence } from "@/lib/task-move/task-move-overview";
 import {
   useTaskMoveDialogStore,
   type TaskMoveDialogTarget,

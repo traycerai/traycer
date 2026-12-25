@@ -185,7 +185,12 @@ function SlackStanding(props: {
   if (code.view !== null)
     return (
       <div className="min-w-0 flex-1">
-        <ReturnCodeEntry view={code.view} name="Slack" onBack={code.close} />
+        <ReturnCodeEntry
+          view={code.view}
+          look="row"
+          name="Slack"
+          onBack={code.close}
+        />
       </div>
     );
   return (
