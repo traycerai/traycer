@@ -57,6 +57,7 @@ import {
   slackServiceRow,
   startedOAuthAuthnServer,
   LIST_CHANGED_LINE,
+  MOVED_AT,
 } from "./environment-connectors-plain-row-support";
 import {
   connectorsNamed,
@@ -833,7 +834,12 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       hostServers: [],
       revision: () => "1",
       mcpServers: () => ({
-        servers: [connectedOAuthAuthnServer(connectedDeclaration)],
+        servers: [
+          {
+            ...connectedOAuthAuthnServer(connectedDeclaration),
+            updatedAt: Date.parse(MOVED_AT),
+          },
+        ],
       }),
       services: () => ({
         connectors: [

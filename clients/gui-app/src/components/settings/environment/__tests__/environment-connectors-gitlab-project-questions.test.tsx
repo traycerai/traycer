@@ -74,6 +74,13 @@ describe("saving without a GitLab project a bot still hears", () => {
       confirm: "Disconnect",
     },
     {
+      // The list has no name for it.
+      inUse: { projectIds: ["90224659"], bots: 1 },
+      title: "Disconnect 1 project?",
+      effect: "1 bot stops hearing this project.",
+      confirm: "Disconnect",
+    },
+    {
       inUse: { projectIds: ["1", "2"], bots: 1 },
       title: "Disconnect 2 projects?",
       effect: "1 bot stops hearing them.",

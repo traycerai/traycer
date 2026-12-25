@@ -153,6 +153,28 @@ describe("what starts a bot on GitLab", () => {
     expect(within(panel).getByText("Triage Bot · All projects")).toBeTruthy();
   });
 
+  it("names a trigger's project as it was saved once the connection has no name for it", async () => {
+    const gitlab = server({});
+    gitlab.state.bindings = [
+      {
+        ...gitlabTrigger("b-saved", "project:90", "pipeline.failed", false),
+        scopeName: "acme/docs",
+      },
+      gitlabTrigger("b-none", "project:91", "merge_request.opened", false),
+      {
+        ...gitlabTrigger("b-live", "project:42", "pipeline.failed", false),
+        scopeName: "acme/old-web",
+      },
+    ];
+    const { panel } = await openPanel(gitlab);
+
+    expect(
+      await within(panel).findByText("Triage Bot · acme/docs"),
+    ).toBeTruthy();
+    expect(within(panel).getByText("Triage Bot · A project")).toBeTruthy();
+    expect(within(panel).getByText("Triage Bot · acme/web")).toBeTruthy();
+  });
+
   it("offers no pause where the server has none", async () => {
     const gitlab = server({});
     gitlab.state.supportsPause = false;

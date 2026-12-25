@@ -5,6 +5,7 @@ import type {
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import {
   ALL_SCOPE,
+  shownLabel,
   unnamedPlace,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
@@ -44,7 +45,7 @@ export function useGitlabTriggers(
       ?.bindingSchema.triggers ?? [];
   const rows = (data?.bindings ?? []).flatMap((binding) => {
     if (binding.provider !== "gitlab") return [];
-    const { id, paused, updatedAt, scopeKey } = binding;
+    const { id, paused, updatedAt, scopeKey, scopeName } = binding;
     const labels = binding.triggers.flatMap(({ kind }) => {
       const event = events.find((item) => item.kind === kind);
       if (event?.addressesBot === true) return [];
@@ -54,8 +55,10 @@ export function useGitlabTriggers(
     const place =
       scopeKey === ALL_SCOPE
         ? ALL_PROJECTS
-        : (gitlabPlaceLabel(connection, scopeKey) ??
-          unnamedPlace("gitlab", scopeKey));
+        : shownLabel(
+            gitlabPlaceLabel(connection, scopeKey) ?? "",
+            shownLabel(scopeName ?? "", unnamedPlace("gitlab", scopeKey)),
+          );
     return [
       {
         id,

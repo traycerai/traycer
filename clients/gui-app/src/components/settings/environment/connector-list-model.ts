@@ -468,6 +468,28 @@ export function serverListingKey(serverId: string): string {
   return `server:${serverId}`;
 }
 
+/**
+ * A listed server without the sign-in that the combined read, being the newer
+ * one, shows ended. After a Disconnect the list can be the last to answer.
+ */
+function withoutEndedSignIn(
+  server: ConfigurationConnectorServer,
+  rows: readonly EnvironmentConnectorSummary[],
+): ConfigurationConnectorServer {
+  const service = rows.find(
+    ({ actionSnapshot }) => actionSnapshot.tools?.serverId === server.serverId,
+  );
+  const stamp = service?.actionSnapshot.tools?.updatedAt;
+  return service !== undefined &&
+    stamp !== undefined &&
+    server.oauthConnected &&
+    server.updatedAt !== undefined &&
+    Date.parse(stamp) > server.updatedAt &&
+    connectorServiceConnection(service) === "not_connected"
+    ? { ...server, oauthConnected: false }
+    : server;
+}
+
 const LISTED_SERVICE_IDS: ReadonlySet<string> = new Set(
   CONNECTOR_LIST_SERVICES.map(({ id }) => id),
 );
@@ -481,7 +503,10 @@ export function connectorListings(input: {
   readonly environmentId: string | null;
   readonly combinedUnavailable: boolean;
 }): readonly ConnectorListing[] {
-  const { servers, listed, rows, environmentId, combinedUnavailable } = input;
+  const { listed, rows, environmentId, combinedUnavailable } = input;
+  const servers = input.servers.map((server) =>
+    withoutEndedSignIn(server, rows),
+  );
   const folded = new Map<string, ConfigurationConnectorServer>();
   const own: ConnectorListing[] = [];
   const named = new Map<string, ConnectorListing>();
