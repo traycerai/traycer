@@ -388,6 +388,11 @@ describe("<ArchiveBotDialog /> what it removes", () => {
           "Nothing is deleted. You can bring it all back from the Bots filter, Show archived.",
         ),
       ).not.toBeNull();
+      expect(
+        screen.getByText(
+          "Couldn't check its triggers. They stay with the bot.",
+        ),
+      ).not.toBeNull();
       expect(screen.queryByTestId("bot-rules-list")).toBeNull();
       await confirm();
       await waitFor(() => expect(onArchived).toHaveBeenCalled());
