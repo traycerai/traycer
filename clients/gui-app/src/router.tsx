@@ -56,9 +56,13 @@ export function createAppRouter(
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
     // Show a neutral loading screen once a navigation has pended past this
-    // threshold instead of holding the previous screen. The pend is dominated
-    // by code-split chunk download on first visit (see `warmRouteChunks`); warm
-    // navigations resolve well under this threshold so the screen never flashes.
+    // threshold instead of holding the previous screen. The pend is the load of
+    // the route's own code-split chunk, which also has to run: on a busy main
+    // thread a chunk that is already here pends too.
+    //
+    // The screen covers whatever `TopLevelTabHost` draws below the routes. So a
+    // route whose page the tab host draws must have no chunk to wait for: it
+    // names no component, or keeps it here with `codeSplitGroupings: []`.
     defaultPendingMs: ROUTE_PENDING_MS,
     defaultPendingComponent: RoutePendingScreen,
     // Catch-all for any error thrown inside a route match (loader, beforeLoad,

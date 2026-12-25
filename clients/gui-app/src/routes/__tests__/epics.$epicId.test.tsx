@@ -105,6 +105,9 @@ function mountPhaseMigrationGate() {
 
 describe("/epics/$epicId phase migration gate", () => {
   it("draws its shell as the active one: no surface around it says so", async () => {
+    useEpicCanvasStore
+      .getState()
+      .openPhaseMigrationTabWithId("tab-phase-1", "phase-1", undefined);
     mountPhaseMigrationGate();
 
     await waitFor(() => expect(shellDraws).toHaveBeenCalledWith(true));
