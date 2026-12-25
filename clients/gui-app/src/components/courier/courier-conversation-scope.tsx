@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { use, useMemo, useState, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import {
@@ -10,6 +10,8 @@ import { usePublishCourierThreadSummary } from "@/components/courier/courier-thr
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { courierHasMessages } from "@/components/courier/use-courier-chat";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
+import { CourierConversationBubblesContext } from "@/components/courier/use-courier-touch-line";
+import { LiveChatPaceContext } from "@/components/epic-canvas/surface-host/behind-opening-context";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -39,6 +41,8 @@ export function CourierConversationScope(props: {
     sessionHostId,
     props.messageInput,
   );
+  const underOpening = use(LiveChatPaceContext) !== null;
+  const [tookOverOpening] = useState(underOpening);
   const isThread = scope !== null && scope.botChatId !== chatId;
   const ownerHostId = useEpicStore((s) =>
     Object.hasOwn(s.chats.byId, chatId) ? s.chats.byId[chatId].hostId : null,
@@ -81,7 +85,9 @@ export function CourierConversationScope(props: {
     <CourierChatScopeContext value={scope}>
       <CourierSiblingThreadsContext value={siblingThreads}>
         <ChatTimelineHeaderContext value={threadStart}>
-          {props.children}
+          <CourierConversationBubblesContext value={tookOverOpening}>
+            {props.children}
+          </CourierConversationBubblesContext>
         </ChatTimelineHeaderContext>
       </CourierSiblingThreadsContext>
     </CourierChatScopeContext>

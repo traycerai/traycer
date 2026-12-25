@@ -243,6 +243,7 @@ import {
   useChatLoadFocusHold,
 } from "@/components/chat/chat-load-focus-hold";
 import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
+import { BehindOpening } from "@/components/epic-canvas/surface-host/behind-opening";
 import {
   ChatPlanActionsContext,
   type ChatPlanActionsContextValue,
@@ -805,6 +806,7 @@ import {
   refusingPersonWrites,
   shouldGenerateChatTitleForSubmittedMessage,
   userMessageSenderForProfile,
+  composerTurn,
   composerTurnStatus,
   resolvedTurnStatus,
   chatTileCanAct,
@@ -2305,34 +2307,36 @@ function LiveChatTile(props: ChatTileProps) {
                       {...proposals}
                     >
                       <ChatTileCompositionContext value={composition}>
-                        <OpenChatRowsContext
-                          value={openChatRowsOrNull(chatRows, fatalClose)}
-                        >
-                          <ChatTileSessionView
-                            titleOwner={titleOwner}
-                            statedChat={unrecordedChat.stated}
-                            statedChatAwaited={unrecordedChat.awaited}
-                            drawnBeforeStated={unrecordedChat.drawnBefore}
-                            handle={handle}
-                            node={node}
-                            viewTabId={viewTabId}
-                            tileId={props.tileId}
-                            isActive={isActive}
-                            currentEpicId={epicId}
-                            ownerHostId={tabHostId}
-                            restingSandbox={boxSandboxOf(sandbox)}
-                            onStartSandbox={startSandbox}
-                            sandboxLine={sandbox.line}
-                            evictedSend={evictedSend}
-                            readOnlyNotice={readOnlyNotice}
-                            isLiveSession
-                            keptAutoLate={keptAutoLate}
-                            onSandbox={onSandbox}
-                            liveMoveInPlace={liveMoveActiveHere}
-                            carriedMoveTranscript={carriedMoveTranscript}
-                            preContent={preContentFrame}
-                          />
-                        </OpenChatRowsContext>
+                        <BehindOpening>
+                          <OpenChatRowsContext
+                            value={openChatRowsOrNull(chatRows, fatalClose)}
+                          >
+                            <ChatTileSessionView
+                              titleOwner={titleOwner}
+                              statedChat={unrecordedChat.stated}
+                              statedChatAwaited={unrecordedChat.awaited}
+                              drawnBeforeStated={unrecordedChat.drawnBefore}
+                              handle={handle}
+                              node={node}
+                              viewTabId={viewTabId}
+                              tileId={props.tileId}
+                              isActive={isActive}
+                              currentEpicId={epicId}
+                              ownerHostId={tabHostId}
+                              restingSandbox={boxSandboxOf(sandbox)}
+                              onStartSandbox={startSandbox}
+                              sandboxLine={sandbox.line}
+                              evictedSend={evictedSend}
+                              readOnlyNotice={readOnlyNotice}
+                              isLiveSession
+                              keptAutoLate={keptAutoLate}
+                              onSandbox={onSandbox}
+                              liveMoveInPlace={liveMoveActiveHere}
+                              carriedMoveTranscript={carriedMoveTranscript}
+                              preContent={preContentFrame}
+                            />
+                          </OpenChatRowsContext>
+                        </BehindOpening>
                       </ChatTileCompositionContext>
                     </TriggerProposalProvider>
                   </ChatTileSessionContext>
@@ -5877,7 +5881,8 @@ function useChatTileSessionViewModel(
   useRetiredSentDraft(
     openingChat,
     userMessageIds,
-    state.fatalClose !== null && !refusalUnsettled,
+    (state.fatalClose !== null && !refusalUnsettled) ||
+      withdrawnMessageDeliveryId(state.messageDelivery) !== null,
   );
   const transcriptEmpty = useStore(handle.store, selectTranscriptEmpty);
   // An added bot whose own live session loads empty never showed the fixed
@@ -6220,9 +6225,6 @@ function useChatTileSessionViewModel(
   // subagent / Monitor) - neither of which corresponds to an active turn
   // they can act on or attribute an indicator to. See
   // `resolvedTurnStatus`'s doc comment for the exact derivation.
-  const turnStatus = resolvedTurnStatus(state, activeTurnStatus);
-  const composerActiveTurnStatus =
-    turnStatus ?? (drawsOpening ? "running" : null);
   const workingRowStatus = resolvedTurnStatus(
     { ...state, queueTurnContinuity: false },
     activeTurnStatus,
@@ -6492,17 +6494,18 @@ function useChatTileSessionViewModel(
     !servedByPool && ownerAnswer === true,
     profile !== null,
   );
-  const stopPending = Object.values(state.pendingActions).some(
-    (action) => action.action === "stop",
-  );
   const approvalDecisionPending = Object.values(state.pendingActions).some(
     (action) => action.action === "approvalDecision",
   );
-  const turnStopBusy = stopPending || composerActiveTurnStatus === "stopping";
-  // The chat can already be writable while the first send is waiting
-  // for its bot record. A painted Working row alone has no turn to stop.
-  const stopInert = drawsOpening && (!canAct || turnStatus === null);
-  const stopDisabled = turnStopBusy || (!canAct && !drawsOpening);
+  const {
+    status: composerActiveTurnStatus,
+    stopBusy: turnStopBusy,
+    stopDisabled,
+    stopInert,
+  } = useMemo(
+    () => composerTurn(state, drawsOpening, canAct),
+    [canAct, drawsOpening, state],
+  );
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(
     () => refusingPersonWrites(sessionChatActions, personWriteBlockedNow),

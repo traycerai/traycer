@@ -336,6 +336,7 @@ export type OpeningComposerPreLive = Pick<
   | "sendDisabledNotice"
   | "activeTurnStatus"
   | "stopDisabled"
+  | "onStopTurn"
 >;
 
 /**

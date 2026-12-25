@@ -643,20 +643,24 @@ export function useChatSessionHandle(
   return binding?.handle ?? null;
 }
 
-/** The selected prewarm can acquire the shared lease before the task opens. */
+/**
+ * The selected prewarm and a new chat's opening can acquire the shared lease
+ * before the task opens or the chat's tile mounts.
+ */
 export function useChatPrewarmSessionHandle(
   epicId: string,
   chatId: string,
   hostId: string,
   enabled: boolean,
-): void {
-  useChatSessionHandleInContainer({
+): ChatSessionStoreHandle | null {
+  const { binding } = useChatSessionHandleInContainer({
     epicId,
     chatId,
     hostId,
     enabled,
     fatalCloseNotification: "raise",
   });
+  return binding?.handle ?? null;
 }
 
 /** The binding selected by this mount, even if another mount probes the same tile. */

@@ -1,10 +1,12 @@
 import {
   use,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -28,6 +30,7 @@ import {
   useCourierChatSkin,
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
+import { CourierConversationBubblesContext } from "@/components/courier/use-courier-touch-line";
 import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
 import { SandboxReadyLineRoom } from "@/components/composer/sandbox-setup-line";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -39,8 +42,20 @@ import {
   useChatTileOpening,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
-import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import {
+  useOpeningReply,
+  type OpeningReply,
+} from "@/components/epic-canvas/renderers/opening-reply";
+import {
+  OpeningSessionContext,
+  useOpeningEnded,
+} from "@/components/epic-canvas/renderers/opening-session";
+import {
+  hurryOncePainted,
+  LiveChatPaceContext,
+} from "@/components/epic-canvas/surface-host/behind-opening-context";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
@@ -50,6 +65,10 @@ import {
   useRegionShown,
 } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
+import {
+  MarkdownLinkContext,
+  type MarkdownLinkPolicy,
+} from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   renderOpeningRows,
@@ -69,13 +88,33 @@ const OPENING_WORKING_LEAD: ChatDockRowLead = {
   list: null,
 };
 
+/** Enter on a focused link is a click that no pointer rule stops. */
+function keepLinkShut(event: MouseEvent): void {
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest("a") === null) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 /** The opening's transcript over the dock the hosted record owns. */
 export function OpeningChatTranscript(props: {
   readonly chat: OpeningChat;
   readonly liveDrawn: boolean;
+  /** Told once nothing is left to draw here (`useOpeningEnded`). */
+  readonly onEnded: () => void;
 }): ReactNode {
+  const { onEnded } = props;
   const owner = use(RestoredComposerContext);
   const opening = useChatTileOpening(props.chat, true);
+  // The live chat settles these messages as it mounts, and its list shows them
+  // a few frames later.
+  const [drawn, setDrawn] = useState(opening);
+  if (!props.liveDrawn && opening !== null && opening !== drawn)
+    setDrawn(opening);
+  const ended = useOpeningEnded(props.chat, use(OpeningSessionContext));
+  useLayoutEffect(() => {
+    if (ended) onEnded();
+  }, [ended, onEnded]);
   const { chatId } = props.chat;
   const waitedForSandbox = usePendingSandboxSendStore((state) =>
     Object.values(state.sends).some(
@@ -85,25 +124,50 @@ export function OpeningChatTranscript(props: {
     ),
   );
   return (
-    <OpeningTranscript
-      {...props}
-      top={waitedForSandbox ? <SandboxReadyLineRoom /> : null}
-      opening={opening?.rows ?? null}
-      dock={owner?.dock ?? null}
-      dockRows={owner?.dockRows ?? null}
-    />
+    // A link opens in a tab of the task's canvas, which takes none before the
+    // task is open, so it waits for the live chat.
+    <div
+      className="contents [&_a]:pointer-events-none"
+      onClickCapture={keepLinkShut}
+    >
+      <OpeningTranscript
+        chat={props.chat}
+        liveDrawn={props.liveDrawn}
+        top={waitedForSandbox ? <SandboxReadyLineRoom /> : null}
+        opening={drawn?.rows ?? null}
+        dock={owner?.dock ?? null}
+        dockRows={owner?.dockRows ?? null}
+      />
+    </div>
   );
 }
 
 /**
+ * Has the live chat finished in one piece as soon as nothing is gained by
+ * waiting: the reply's first words are on screen, or the chat holds something
+ * the opening cannot draw.
+ */
+function useLiveChatHurried(reply: OpeningReply): void {
+  const pace = use(LiveChatPaceContext);
+  const { needsLiveChat } = reply;
+  const begun = reply.rows !== null;
+  useLayoutEffect(() => {
+    if (needsLiveChat) pace?.hurry();
+  }, [needsLiveChat, pace]);
+  useEffect(() => {
+    if (begun && pace !== null) return hurryOncePainted(pace.hurry);
+  }, [begun, pace]);
+}
+
+/**
  * A new task's chat before its task opens: the tile's frame with the first
- * message and the messages queued behind it, laid out where the live tile
- * lays them out, painted from the first frame, with the chat's view eye, its
- * minimap's rail and its working line in their places. The live chat
- * replaces the eye, the rail and the line in the commit it draws its own in
- * (`liveDrawn`), and the transcript once its list shows its rows
- * (`HostedTileRecordBody`). The rail takes no input here: it has no list to
- * move.
+ * message, the messages queued behind it and the reply's text
+ * (`useOpeningReply`), laid out where the live tile lays them out, painted
+ * from the first frame, with the chat's view eye, its minimap's rail and its
+ * working line in their places. The live chat replaces the eye, the rail and
+ * the line in the commit it draws its own in (`liveDrawn`), and the transcript
+ * once its list shows its rows (`HostedTileRecordBody`). The rail takes no
+ * input here: it has no list to move.
  */
 export function OpeningTranscript(props: {
   readonly chat: OpeningChat;
@@ -141,26 +205,48 @@ export function OpeningTranscript(props: {
       ),
     [identifyPerson, profile],
   );
+  const drawnOpening = useMemo(
+    () =>
+      opening === null
+        ? null
+        : {
+            message: opening.message,
+            followUps: opening.followUps.filter((row) =>
+              queued.every((item) => item.messageId !== row.messageId),
+            ),
+          },
+    [opening, queued],
+  );
+  const reply = useOpeningReply({
+    session: use(OpeningSessionContext),
+    chat,
+    opening: drawnOpening,
+    courierSkin,
+    displayContext,
+  });
+  useLiveChatHurried(reply);
   const rows = useMemo(
     () =>
-      transcriptListRows({
-        window: null,
-        rendered:
-          opening === null
-            ? []
-            : renderOpeningRows(
-                {
-                  message: opening.message,
-                  followUps: opening.followUps.filter((row) =>
-                    queued.every((item) => item.messageId !== row.messageId),
-                  ),
-                },
-                displayContext,
-              ),
-        splitLongTurns: false,
-        oldHistory: null,
-      }),
-    [displayContext, opening, queued],
+      drawnOpening === null
+        ? []
+        : transcriptListRows({
+            window: null,
+            rendered:
+              reply.rows ?? renderOpeningRows(drawnOpening, displayContext),
+            splitLongTurns: true,
+            oldHistory: null,
+          }),
+    [displayContext, drawnOpening, reply.rows],
+  );
+  // With a policy an artifact's path is the chip it is in the live chat, so
+  // nothing moves as that takes over. The chip opens nothing before it does.
+  const linkPolicy = useMemo<MarkdownLinkPolicy>(
+    () => ({
+      openFileLink: () => true,
+      supersedePendingFileLink: () => undefined,
+      taskArtifactFiles: { taskId: chat.epicId, find: () => null },
+    }),
+    [chat.epicId],
   );
   const courierChat = useIsCourierChat(chat.chatId);
   const readingWidth = useReadingWidthStyle();
@@ -181,7 +267,14 @@ export function OpeningTranscript(props: {
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
   if (rows.length === 0) return null;
   const timeline = (
-    <SeededChatTimeline rows={rows} contentInsetEndAdjustment={dockHeight} />
+    <TabHostContext value={chat.hostId}>
+      <MarkdownLinkContext value={linkPolicy}>
+        <SeededChatTimeline
+          rows={rows}
+          contentInsetEndAdjustment={dockHeight}
+        />
+      </MarkdownLinkContext>
+    </TabHostContext>
   );
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
@@ -209,7 +302,9 @@ export function OpeningTranscript(props: {
             >
               {courierSkin ? (
                 <CourierThreadProvider rows={rows} chatId={chat.chatId}>
-                  {timeline}
+                  <CourierConversationBubblesContext value>
+                    {timeline}
+                  </CourierConversationBubblesContext>
                 </CourierThreadProvider>
               ) : (
                 timeline

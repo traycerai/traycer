@@ -26,6 +26,11 @@ test.afterEach(() => {
 
 const FIRST_MESSAGE = "Fix the flaky login test";
 const LATER_TEXT = "Then open a PR";
+/** Wider than a bubble, so where they wrap shows how wide a bubble may be. */
+const WIDE_MESSAGE =
+  "Fix the flaky login test, and look at why it only fails in the nightly run: the screenshots show the form half drawn, and nobody could make it fail on their own computer so far.";
+const WIDE_REPLY =
+  "The login test waits for a fixed 200 ms. I am replacing that with a wait for the form itself, because the nightly run draws the form later than any of our own computers do, and then the test types into nothing.";
 const RECT_EPSILON_PX = 1;
 const BUBBLE = "[data-user-message-display]";
 const EDITOR = "[data-chat-composer] [contenteditable=true]";
@@ -33,7 +38,8 @@ const STILL = {
   editor: EDITOR,
   button:
     "[data-chat-composer] button:is([aria-label=Send], [aria-label=Stop])",
-  bubble: BUBBLE,
+  bubble: `${BUBBLE} > [data-courier-bubble-box]`,
+  reply: '[data-message-id*="message-reply"] [data-courier-bubble]',
   workingLine: '[data-testid="courier-working-status"]',
   listRow:
     ':is([data-testid="task-panel-draft-bot-row"], [data-testid="task-panel-bot-row"])',
@@ -90,6 +96,7 @@ async function recordFrames(page: Page): Promise<void> {
           editor: rectOf(parts.editor),
           button: rectOf(parts.button),
           bubble: rectOf(parts.bubble),
+          reply: rectOf(parts.reply),
           workingLine: rectOf(parts.workingLine),
           listRow: rectOf(parts.listRow),
         },
@@ -136,11 +143,11 @@ function drift(a: Rect | null, b: Rect | null): number {
   return Math.max(...a.map((value, index) => Math.abs(value - b[index])));
 }
 
-async function openNewBot(page: Page): Promise<void> {
+async function openNewBot(page: Page, message: string): Promise<void> {
   await page.goto(fixture("new-bot-first-send"));
   await expect(page.getByText("Start a new bot")).toBeVisible();
   await page.locator(EDITOR).click();
-  await page.keyboard.type(FIRST_MESSAGE);
+  await page.keyboard.type(message);
   await expect(
     page.getByRole("button", { name: "Send", exact: true }),
   ).toBeEnabled();
@@ -161,7 +168,7 @@ async function deliverFirstSnapshot(page: Page): Promise<void> {
 test("nothing moves from the press through the running bot's first snapshot", async ({
   page,
 }) => {
-  await openNewBot(page);
+  await openNewBot(page, FIRST_MESSAGE);
   await nextFrames(page, 5);
   await recordFrames(page);
   await nextFrames(page, 5);
@@ -207,7 +214,7 @@ test("nothing moves from the press through the running bot's first snapshot", as
 test("the computer is asked for the bot before the page draws anything, and the next frame has the message", async ({
   page,
 }) => {
-  await openNewBot(page);
+  await openNewBot(page, FIRST_MESSAGE);
   await recordFrames(page);
   await page.keyboard.press("Enter");
   await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
@@ -231,7 +238,7 @@ for (const [when, shown] of [
   test(`the message stays on screen when the first turn is over ${when}`, async ({
     page,
   }) => {
-    await openNewBot(page);
+    await openNewBot(page, FIRST_MESSAGE);
     await recordFrames(page);
     await page.keyboard.press("Enter");
     await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
@@ -256,15 +263,68 @@ for (const [when, shown] of [
   });
 }
 
+test("a message stopped before the bot's own list has it is back in the box, and no longer in the chat", async ({
+  page,
+}) => {
+  await openNewBot(page, FIRST_MESSAGE);
+  await recordFrames(page);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+  await answerCreate(page);
+  await page.waitForFunction("window.__newBotProbe.delivered()");
+  await page.evaluate("window.__newBotProbe.deliverStopped()");
+  await expect(page.locator(EDITOR)).toHaveText(FIRST_MESSAGE);
+  await expect(page.locator(BUBBLE)).toHaveCount(0);
+  await nextFrames(page, 10);
+
+  const all = await framesOf(page);
+  all.forEach((frame, index) => {
+    expect(
+      frame.boxText === FIRST_MESSAGE && frame.rects.bubble !== null,
+      `in the box and in the chat: frame ${String(index)} of ${String(all.length)}`,
+    ).toBe(false);
+  });
+});
+
 test("a letter typed straight after Enter is in the next message", async ({
   page,
 }) => {
-  await openNewBot(page);
+  await openNewBot(page, FIRST_MESSAGE);
   // Sent together, so the letter does not wait for the page to answer Enter.
   await Promise.all([page.keyboard.press("Enter"), page.keyboard.press("x")]);
 
   await expect(page.locator(EDITOR)).toHaveText("x");
   await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+});
+
+test("a reply that comes as soon as the bot is created is drawn once, in one place, in every frame from its first", async ({
+  page,
+}) => {
+  await openNewBot(page, WIDE_MESSAGE);
+  await recordFrames(page);
+  await page.keyboard.press("Enter");
+  await answerCreate(page);
+  await page.evaluate(
+    `window.__newBotProbe.deliverReply(${JSON.stringify(WIDE_REPLY)})`,
+  );
+  // Drawn twice while the live chat's list is laid out unseen.
+  await expect(page.getByText(WIDE_REPLY).first()).toBeVisible();
+  await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
+  await page.waitForFunction("window.__newBotProbe.openingRetired()");
+  await nextFrames(page, 10);
+
+  const all = await framesOf(page);
+  const settled = all[all.length - 1];
+  const replied = all.findIndex((frame) => frame.rects.reply !== null);
+  expect(replied).toBeGreaterThan(0);
+  all.slice(replied).forEach((frame, index) => {
+    for (const part of ["bubble", "reply"] as const) {
+      expect(
+        drift(frame.rects[part], settled.rects[part]),
+        `${part} in frame ${String(index)} after the reply`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+    }
+  });
 });
 
 /** A style pass of Chrome's own trace, and the marks around the change. */
@@ -315,7 +375,7 @@ test("one more part in a message does not have the whole chat styled again", asy
   browser,
   page,
 }) => {
-  await openNewBot(page);
+  await openNewBot(page, FIRST_MESSAGE);
   await page.keyboard.press("Enter");
   await answerCreate(page);
   await deliverFirstSnapshot(page);
@@ -337,7 +397,7 @@ test("one more part in a message does not have the whole chat styled again", asy
 test("text typed while the bot is being created is in the running bot's box", async ({
   page,
 }) => {
-  await openNewBot(page);
+  await openNewBot(page, FIRST_MESSAGE);
   await page.keyboard.press("Enter");
   await expect(page.locator(EDITOR)).toHaveText("");
   await page.keyboard.type(LATER_TEXT);
@@ -351,7 +411,7 @@ test("text typed while the bot is being created is in the running bot's box", as
 test("a message whose bot could not be created goes back in the box", async ({
   page,
 }) => {
-  await openNewBot(page);
+  await openNewBot(page, FIRST_MESSAGE);
   await page.keyboard.press("Enter");
   await expect(page.locator(EDITOR)).toHaveText("");
   await page.waitForFunction("window.__newBotProbe.createRequested()");
@@ -369,7 +429,7 @@ test("a message whose bot could not be created goes back in the box", async ({
 test("a long message's sheet opens over the whole tab, and stays inside it", async ({
   page,
 }) => {
-  await openNewBot(page);
+  await openNewBot(page, FIRST_MESSAGE);
   for (let line = 0; line < 18; line += 1) {
     await page.keyboard.press("Shift+Enter");
     await page.keyboard.type("more");
@@ -395,7 +455,7 @@ test("a long message's sheet opens over the whole tab, and stays inside it", asy
 test("a message taller than a short tab leaves its Send row in view", async ({
   page,
 }) => {
-  await openNewBot(page);
+  await openNewBot(page, FIRST_MESSAGE);
   for (let line = 0; line < 14; line += 1) {
     await page.keyboard.press("Shift+Enter");
     await page.keyboard.type("more");

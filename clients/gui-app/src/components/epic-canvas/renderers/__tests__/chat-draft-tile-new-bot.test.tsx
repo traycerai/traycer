@@ -626,7 +626,7 @@ describe("ChatDraftTile New bot draft", () => {
       composerBody().onSubmit();
     });
     // A Send that starts shows the turn as starting at once.
-    expect(composerBody().turnStarting).toBe(false);
+    expect(composerBody().startingTurn).toBeNull();
     expect(creates()).toHaveLength(0);
 
     claudePack = { status: "installed" };
@@ -794,7 +794,7 @@ describe("ChatDraftTile New bot draft", () => {
     act(() => {
       composerBody().onSubmit();
     });
-    expect(composerBody().turnStarting).toBe(false);
+    expect(composerBody().startingTurn).toBeNull();
     expect(requests).toHaveLength(1);
 
     boxHolds(null);

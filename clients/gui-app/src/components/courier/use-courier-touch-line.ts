@@ -16,17 +16,27 @@ export function useCourierTouchLine(): boolean {
 }
 
 /**
+ * Whether the bubbles below are a new bot's conversation: its opening
+ * (`OpeningTranscript`), or the live chat that took over from it. Their
+ * actions come once the task lists the chat, and the bubbles have the widths
+ * they will have with them from their first frame, so no text wraps anew when
+ * the actions come.
+ */
+export const CourierConversationBubblesContext = createContext(false);
+
+/**
  * Whether a bot's conversation draws its bubbles for a pointer: off a touch
- * screen, in a conversation whose bubbles draw actions (a bot's chat scope),
- * where a bubble's actions show on its top edge while the pointer is on it.
- * Its bubbles then keep the same 3rem free on the side away from their
- * sender, the bot's and the person's alike (`COURIER_BOT_BUBBLE_WIDTH`,
- * `COURIER_PERSON_BUBBLE_WIDTH`).
+ * screen, in a conversation whose bubbles draw actions (a bot's chat scope) or
+ * will (`CourierConversationBubblesContext`), where a bubble's actions show on
+ * its top edge while the pointer is on it. Its bubbles then keep the same 3rem
+ * free on the side away from their sender, the bot's and the person's alike
+ * (`COURIER_BOT_BUBBLE_WIDTH`, `COURIER_PERSON_BUBBLE_WIDTH`).
  */
 export function useCourierPointerBubbles(): boolean {
   const touch = useCourierTouchLine();
   const scope = useCourierChatScope();
-  return !touch && scope !== null;
+  const conversation = use(CourierConversationBubblesContext);
+  return !touch && (scope !== null || conversation);
 }
 
 /**

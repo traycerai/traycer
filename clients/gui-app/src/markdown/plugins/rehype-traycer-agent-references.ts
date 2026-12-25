@@ -32,14 +32,11 @@ export function rehypeTraycerAgentReferences() {
 }
 
 function splitAgentReferenceText(value: string): Array<Text | Element> | null {
-  if (value.length < UUID_REFERENCE_MIN_LENGTH) return null;
-  UUID_REFERENCE_TOKEN_PATTERN.lastIndex = 0;
   const nodes: Array<Text | Element> = [];
   let cursor = 0;
 
-  for (const match of value.matchAll(UUID_REFERENCE_TOKEN_PATTERN)) {
+  for (const match of uuidReferencesIn(value)) {
     const agentId = match[0];
-    if (!isUuidReferenceCandidate(agentId)) continue;
     const start = match.index;
     if (start > cursor) {
       nodes.push({ type: "text", value: value.slice(cursor, start) });
@@ -53,6 +50,16 @@ function splitAgentReferenceText(value: string): Array<Text | Element> | null {
     nodes.push({ type: "text", value: value.slice(cursor) });
   }
   return nodes;
+}
+
+/** The id-shaped tokens of a text. */
+export function uuidReferencesIn(
+  value: string,
+): ReadonlyArray<RegExpExecArray> {
+  if (value.length < UUID_REFERENCE_MIN_LENGTH) return [];
+  return [...value.matchAll(UUID_REFERENCE_TOKEN_PATTERN)].filter((match) =>
+    isUuidReferenceCandidate(match[0]),
+  );
 }
 
 export function isUuidReferenceCandidate(value: string): boolean {

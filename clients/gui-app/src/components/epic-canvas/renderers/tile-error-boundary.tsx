@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { EndsOpening } from "@/components/epic-canvas/surface-host/ends-opening";
 import { cn } from "@/lib/utils";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -97,6 +98,7 @@ export class TileErrorBoundary extends Component<
           "flex h-full w-full flex-col items-center justify-center gap-3 bg-canvas p-6 text-center",
         )}
       >
+        <EndsOpening />
         <div className="text-ui font-medium text-foreground">
           This tab hit an error.
         </div>

@@ -3074,7 +3074,7 @@ function ComputerLandingComposer(
             attachmentPending={attachmentPending}
             workspaceDisabledHint={submitBlockedHint}
             placeholder={null}
-            turnStarting={false}
+            startingTurn={null}
             settingsLocked={false}
             header={
               <NewTaskIdeas

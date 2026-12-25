@@ -22,6 +22,7 @@ import { hasDrainingQueueItems } from "@/stores/chats/chat-effective-queue";
 import {
   composerTurnStatus,
   resolvedTurnStatus,
+  type ComposerTurnStatus,
 } from "@/stores/chats/chat-run-activity";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -756,6 +757,57 @@ export function chatTileCanAct(
   profileAvailable: boolean,
 ): boolean {
   return connectionStatus === "open" && canAct && profileAvailable;
+}
+
+/** The turn as the message box shows it, and what its Stop does. */
+export interface ComposerTurn {
+  readonly status: ComposerTurnStatus;
+  /** A stop is on its way to the host, or the turn is stopping. */
+  readonly stopBusy: boolean;
+  readonly stopDisabled: boolean;
+  /** Stop is drawn for a first message with no turn to stop yet. */
+  readonly stopInert: boolean;
+}
+
+/**
+ * The box's turn, for the live chat's box and the one that stands in for it
+ * while a new chat opens. `drawsOpening`: a first message is on its way, and
+ * reads as a running turn before the host names one.
+ */
+export function composerTurn(
+  session: Pick<
+    ChatSessionState,
+    | "runStatus"
+    | "activeTurn"
+    | "queue"
+    | "backgroundItems"
+    | "turnInProgress"
+    | "pendingTurn"
+    | "heldStop"
+    | "queueTurnContinuity"
+    | "pendingActions"
+  >,
+  drawsOpening: boolean,
+  canAct: boolean,
+): ComposerTurn {
+  const turnStatus = resolvedTurnStatus(
+    session,
+    composerTurnStatus(session.runStatus),
+  );
+  const status = turnStatus ?? (drawsOpening ? "running" : null);
+  const stopBusy =
+    status === "stopping" ||
+    Object.values(session.pendingActions).some(
+      (action) => action.action === "stop",
+    );
+  return {
+    status,
+    stopBusy,
+    stopDisabled: stopBusy || (!canAct && !drawsOpening),
+    // The chat can already be writable while the first send is waiting
+    // for its bot record. A painted Working row alone has no turn to stop.
+    stopInert: drawsOpening && (!canAct || turnStatus === null),
+  };
 }
 
 export function findPendingInterview(

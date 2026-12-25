@@ -837,12 +837,12 @@ describe("useRetiredSentDraft", () => {
 
   it.each<[string, string, ReadonlyArray<string>, boolean]>([
     ["ends", "has the message", [MESSAGE_ID], false],
-    ["ends", "failed to open", [], true],
+    ["ends", "will never list it", [], true],
     ["keeps", "is still opening", [], false],
   ])(
     "%s a delivered message's opening when its chat %s",
-    (outcome, _name, userMessageIds, failed) => {
-      renderHook(() => useRetiredSentDraft(CHAT, userMessageIds, failed));
+    (outcome, _name, userMessageIds, neverLists) => {
+      renderHook(() => useRetiredSentDraft(CHAT, userMessageIds, neverLists));
       expect(opening()).toBe(true);
 
       act(() => markSentDraftDelivered(DRAFT_ID));

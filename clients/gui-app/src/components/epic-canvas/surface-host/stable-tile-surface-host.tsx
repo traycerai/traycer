@@ -136,6 +136,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { OpeningChatTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
+import { BehindOpening } from "@/components/epic-canvas/surface-host/behind-opening";
+import {
+  createLiveChatPace,
+  LiveChatPaceContext,
+} from "@/components/epic-canvas/surface-host/behind-opening-context";
 import { OpeningChatRecordDock } from "@/components/epic-canvas/surface-host/opening-chat-record";
 import {
   useLiveTranscript,
@@ -143,10 +148,6 @@ import {
   type OpeningRecord,
 } from "@/components/epic-canvas/surface-host/opening-record";
 import { TranscriptShownContext } from "@/components/chat/transcript-shown-context";
-import {
-  selectOpeningHandoff,
-  useInitialChatHandoffStore,
-} from "@/stores/epics/initial-chat-handoff-store";
 
 export interface StableTileSurfaceHostProps {
   readonly renderRecordBody: (
@@ -498,7 +499,10 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       className={cn(
         "absolute left-0 top-0 overflow-hidden",
         (ownsDock || opening !== null) && "[anchor-scope:--restored-chat-pane]",
-        pointerClassName(environment, presented || hiding.resting),
+        pointerClassName(
+          presented || hiding.resting,
+          opening !== null || hasLiveTileEnvironment(environment),
+        ),
         // `visibility: hidden` can leave independently composited descendant
         // layers painted for several frames in Electron. Opacity makes the
         // retained record an atomic invisible compositor group while keeping
@@ -546,11 +550,8 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   );
 });
 
-function pointerClassName(
-  environment: TileSurfaceEnvironment,
-  presentedOrResting: boolean,
-): string {
-  return presentedOrResting && hasLiveTileEnvironment(environment)
+function pointerClassName(presentedOrResting: boolean, drawn: boolean): string {
+  return presentedOrResting && drawn
     ? "pointer-events-auto"
     : "pointer-events-none";
 }
@@ -704,17 +705,10 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   const dock = useHostedDockPresentation(props);
   const paneVisible = usePaneVisible();
   // The live chat draws its own transcript in place of the opening's, which
-  // goes once the live list shows its rows, or once there is no opening left
-  // to draw: the live list is then shown as it is.
+  // goes once the live list shows its rows, or once the opening has ended:
+  // the live list is then shown as it is.
   const [liveTranscript, liveTranscriptListener] = useLiveTranscript();
-  const openingHandoffActive = useInitialChatHandoffStore(
-    (state) =>
-      opening !== null && selectOpeningHandoff(state, opening.chat) !== null,
-  );
-  useLayoutEffect(() => {
-    if (opening !== null && !openingHandoffActive)
-      liveTranscriptListener.shown();
-  }, [liveTranscriptListener, opening, openingHandoffActive]);
+  const [pace] = useState(createLiveChatPace);
   useLayoutEffect(() => {
     // The binding was retired, or its claim arrived after the ordinary
     // body mounted and could no longer own a startup editor.
@@ -723,20 +717,20 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   }, [instanceId, onRestoreSettled, ownsDock, restoreRequested, restored]);
   // Catch failures in lazy bodies and reset only when their anchor changes.
   const body = hasLiveTileEnvironment(environment) ? (
-    <HostedTileBodyBoundary
-      instanceId={instanceId}
-      resetKey={environment.services.geometryAnchorElement}
+    <TranscriptShownContext
+      value={opening === null ? null : liveTranscriptListener}
     >
-      <ConcealmentKeepsBoxContext value={props.appliedRectHasArea}>
-        <Suspense fallback={null}>
-          <TranscriptShownContext
-            value={opening === null ? null : liveTranscriptListener}
-          >
-            {props.renderBody(environment)}
-          </TranscriptShownContext>
-        </Suspense>
-      </ConcealmentKeepsBoxContext>
-    </HostedTileBodyBoundary>
+      <HostedTileBodyBoundary
+        instanceId={instanceId}
+        resetKey={environment.services.geometryAnchorElement}
+      >
+        <ConcealmentKeepsBoxContext value={props.appliedRectHasArea}>
+          <Suspense fallback={null}>
+            <BehindOpening>{props.renderBody(environment)}</BehindOpening>
+          </Suspense>
+        </ConcealmentKeepsBoxContext>
+      </HostedTileBodyBoundary>
+    </TranscriptShownContext>
   ) : null;
   // The record chose its placement before the live body mounted. Keep that
   // body's tree position even when the restored draft loses its binding.
@@ -744,18 +738,22 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   const readOnly = environment?.presentation.readOnly === true;
   const unpainted = !presented && !use(RecordRestsContext);
   const inert = unpainted || (readOnly && !props.composing);
+  const openingDrawn = opening !== null && liveTranscript !== "shown";
   const surface = (
     <div
       className={cn("relative h-full min-h-0", unpainted && "invisible")}
       inert={inert}
     >
-      {body}
-      {opening === null || liveTranscript === "shown" ? null : (
-        <OpeningChatTranscript
-          chat={opening.chat}
-          liveDrawn={liveTranscript === "mounted"}
-        />
-      )}
+      <LiveChatPaceContext value={openingDrawn ? pace : null}>
+        {body}
+        {openingDrawn ? (
+          <OpeningChatTranscript
+            chat={opening.chat}
+            liveDrawn={liveTranscript === "mounted"}
+            onEnded={liveTranscriptListener.shown}
+          />
+        ) : null}
+      </LiveChatPaceContext>
     </div>
   );
   // A dock whose chat is not presented is hidden, though it keeps its box:
@@ -771,6 +769,7 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
               {opening !== null && !ownsDock ? (
                 <OpeningChatRecordDock
                   opening={opening}
+                  drawn={openingDrawn}
                   environment={environment}
                   presented={presented}
                   focused={dock.activity.focused}

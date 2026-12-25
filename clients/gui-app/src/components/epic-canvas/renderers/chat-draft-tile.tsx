@@ -182,6 +182,11 @@ import { placesThreads } from "@/lib/bots-in-tasks/start-thread";
 import { beforeNextInput } from "@/lib/before-next-input";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
+import { markInitialChatLanded } from "@/lib/epics/landed-initial-chats";
+import {
+  useOpeningSession,
+  useOpeningTurn,
+} from "@/components/epic-canvas/renderers/opening-session";
 import {
   buildChatRunSettings,
   chatRunSettingsSeedKey,
@@ -2151,6 +2156,19 @@ interface SentInPress {
   readonly noted: () => void;
 }
 
+/**
+ * The host committed the chat before it answered, so the chat's opening may
+ * subscribe without waiting for the task to list it.
+ */
+function markCreatedChatLanded(
+  hostId: string,
+  epicId: string,
+  created: CreateChatResponseV18,
+): void {
+  if (!("refusal" in created))
+    markInitialChatLanded(hostId, epicId, created.chatId);
+}
+
 /** Whether the draft was already sent with its folders still to be set up. */
 function leavesFoldersToLater(draft: ChatDraft): boolean {
   return draft.submission?.request.deferWorktreeProvisioning === true;
@@ -2259,6 +2277,9 @@ function DraftEditor(props: {
   const local = useLocalDocument(initial, saveFailed);
   const sentTo = useSentTo(draft, activeHostId);
   const sent = sentTo !== null;
+  const openingSession = useOpeningSession(sentTo);
+  // The tab's own create carries the message, so there is no later dispatch.
+  const openingTurn = useOpeningTurn(openingSession, false);
   const slot = useWriteSlot<"send">();
   // From a press of Send until it has settled, though the slot is taken only
   // once a message that left inside the press is shown.
@@ -2511,8 +2532,11 @@ function DraftEditor(props: {
       ...submission.request,
       initialMessage: { ...initialMessage, content },
     });
-    // Heard once the draft says that the message has left.
-    answer.catch(() => undefined);
+    // A refusal is heard once the draft says that the message has left.
+    answer.then(
+      (created) => markCreatedChatLanded(activeHostId, epicId, created),
+      () => undefined,
+    );
     const noted = Promise.withResolvers<void>();
     keepSendRightUntil(draft.id, noted.promise);
     return {
@@ -2712,10 +2736,12 @@ function DraftEditor(props: {
             throw new Error(
               "Reconnect to the computer and account that started this draft.",
             );
-          return create.mutateAsync({
+          const created = await create.mutateAsync({
             ...request,
             initialMessage: { ...request.initialMessage, content },
           });
+          markCreatedChatLanded(targetHostId, epicId, created);
+          return created;
         },
       }).finally(() => {
         if (draft.fork === null) {
@@ -2783,6 +2809,7 @@ function DraftEditor(props: {
     <ChatDraftFrame
       draft={draft}
       sentTo={sentTo}
+      session={openingSession}
       startMessage={
         <DraftStartMessage
           draft={draft}
@@ -2813,7 +2840,7 @@ function DraftEditor(props: {
           ) ?? agentGate.hint
         }
         placeholder={placeholder}
-        turnStarting={sent}
+        startingTurn={sent ? openingTurn : null}
         // A retry sends the first press's message again, as it was set then.
         settingsLocked={sent || draft.submission !== null}
         header={null}

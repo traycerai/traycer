@@ -2742,10 +2742,15 @@ describe("buildHostStreamClient for a local host", () => {
       ]);
       expect(muxSocket.closed).toBeNull();
 
+      // Nothing else is being written, so the close follows its ping at once.
+      siblingStream.sendClientFrame(
+        { kind: "ping", hasBinaryPayload: false },
+        null,
+      );
       siblingStream.close();
       await siblingClosed.promise;
-      // Its ping was sent after the host moved, so withheld. The close takes
-      // the ping's number.
+      // Both its pings were sent after the host moved, so withheld. The close
+      // takes the first one's number.
       expect(writesOf(siblingSubscribe.streamId)).toEqual([
         { type: MuxFrameType.SUBSCRIBE, seq: 0 },
         { type: MuxFrameType.CLOSE, seq: 1 },

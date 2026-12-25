@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { EndsOpening } from "@/components/epic-canvas/surface-host/ends-opening";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { appLogger } from "@/lib/logger";
 import { createReportIssueDraftContext } from "@/lib/report-issue-draft-context";
@@ -103,6 +104,7 @@ export class HostedTileBodyBoundary extends Component<
         data-testid={`hosted-tile-body-error-${this.props.instanceId}`}
         className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-6 text-center"
       >
+        <EndsOpening />
         <div className="text-ui font-medium text-foreground">
           This agent's view stopped rendering.
         </div>

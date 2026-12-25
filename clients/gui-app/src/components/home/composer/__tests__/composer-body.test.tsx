@@ -3,6 +3,7 @@ import type { ClipboardEventHandler, DragEventHandler, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import type { OpeningTurn } from "@/components/epic-canvas/renderers/opening-session";
 import { ComposerBody } from "@/components/home/composer/composer-body";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 import type { FileTransferDragOverlayVariant } from "@/lib/files/file-transfer-paths";
@@ -119,13 +120,13 @@ interface RenderComposerBodyOptions {
   /** Omitted means the desktop toolbar, which is what most cases exercise. */
   readonly toolbarLayout?: "full" | "collapsed";
   readonly hostId: string | null;
-  readonly turnStarting: boolean;
+  readonly startingTurn: OpeningTurn | null;
   readonly settingsLocked: boolean;
 }
 
 function renderComposerBody(options: RenderComposerBodyOptions) {
   const { paste, header, topBanner, draftsControl, hostId } = options;
-  const { turnStarting, settingsLocked } = options;
+  const { startingTurn, settingsLocked } = options;
   const toolbarLayout = options.toolbarLayout ?? "full";
   const toolbarStore = createComposerToolbarStore({
     purpose: "run",
@@ -159,7 +160,7 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       initialSelection={null}
       canSubmit
       isSubmitting={false}
-      turnStarting={turnStarting}
+      startingTurn={startingTurn}
       settingsLocked={settingsLocked}
       editorReadOnly={false}
       attachmentPending={false}
@@ -191,7 +192,7 @@ describe("ComposerBody file-transfer routing", () => {
     renderComposerBody({
       paste,
       hostId: null,
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
 
@@ -216,7 +217,7 @@ describe("ComposerBody image-attachment caret stabilization", () => {
     renderComposerBody({
       paste: makePaste(),
       hostId: null,
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
 
@@ -231,7 +232,7 @@ describe("ComposerBody topBanner placement", () => {
       paste: makePaste(),
       header: <div data-testid="mode-switch-header">header</div>,
       hostId: null,
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
 
@@ -246,7 +247,7 @@ describe("ComposerBody topBanner placement", () => {
       header: <div data-testid="mode-switch-header">header</div>,
       topBanner: <div data-testid="rate-limit-banner">banner</div>,
       hostId: null,
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
     const header = screen.getByTestId("mode-switch-header");
@@ -281,7 +282,7 @@ describe("ComposerBody toolbar layout", () => {
       topBanner: null,
       toolbarLayout: "full",
       hostId: null,
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
 
@@ -296,7 +297,7 @@ describe("ComposerBody toolbar layout", () => {
       topBanner: null,
       toolbarLayout: "collapsed",
       hostId: null,
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
 
@@ -317,7 +318,7 @@ describe("ComposerBody overlay utility visibility", () => {
       paste: makePaste(),
       draftsControl,
       hostId: null,
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
     const drafts = screen.getByRole("status", { name: "Drafts" });
@@ -335,7 +336,7 @@ describe("ComposerBody host scoping", () => {
     renderComposerBody({
       paste: makePaste(),
       hostId: "host-b",
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
 
@@ -348,7 +349,7 @@ describe("ComposerBody host scoping", () => {
     renderComposerBody({
       paste: makePaste(),
       hostId: null,
-      turnStarting: false,
+      startingTurn: null,
       settingsLocked: false,
     });
 
@@ -360,13 +361,17 @@ describe("ComposerBody host scoping", () => {
 
 describe("ComposerBody settings lock", () => {
   it.each([
-    ["locks the toolbar's settings when asked to", true, false],
-    ["leaves the settings open while only a turn is starting", false, true],
-  ])("%s", (_name, settingsLocked, turnStarting) => {
+    ["locks the toolbar's settings when asked to", true, null],
+    [
+      "leaves the settings open while only a turn is starting",
+      false,
+      { activeTurnStatus: "running", stopDisabled: false, onStopTurn: null },
+    ],
+  ] as const)("%s", (_name, settingsLocked, startingTurn) => {
     renderComposerBody({
       paste: makePaste(),
       hostId: null,
-      turnStarting,
+      startingTurn,
       settingsLocked,
     });
 

@@ -490,6 +490,7 @@ const CHAT_BOX: OpeningComposerPreLive = {
   sendDisabledNotice: "toast",
   activeTurnStatus: null,
   stopDisabled: true,
+  onStopTurn: null,
 };
 
 function chatBox(client: QueryClient, isActive: boolean) {

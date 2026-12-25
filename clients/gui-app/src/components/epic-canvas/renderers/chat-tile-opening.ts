@@ -253,14 +253,15 @@ export function useChatTileOpening(
 
 /**
  * Ends the opening of a chat a New bot or New thread tab sent, once the chat's
- * own list shows the message, or once the chat `failed` to open and says so. A
- * chat can be listed before its create answers; until then the tab still draws
- * its message from the opening.
+ * own list shows the message, or once that list never will (`neverLists`): the
+ * chat failed to open and says so, or the message is back in the box. A chat can
+ * be listed before its create answers; until then the tab still draws its
+ * message from the opening.
  */
 export function useRetiredSentDraft(
   chat: OpeningChat,
   userMessageIds: ReadonlyArray<string>,
-  failed: boolean,
+  neverLists: boolean,
 ): void {
   const sent = useInitialChatHandoffStore((state) => {
     const handoff = selectOpeningHandoff(state, chat);
@@ -277,7 +278,7 @@ export function useRetiredSentDraft(
     sent !== null &&
     sent.messageId !== null &&
     sent.status === "sending" &&
-    (failed || (shown && userMessageIds.includes(sent.messageId)))
+    (neverLists || (shown && userMessageIds.includes(sent.messageId)))
       ? sent.key
       : null;
   useEffect(() => {

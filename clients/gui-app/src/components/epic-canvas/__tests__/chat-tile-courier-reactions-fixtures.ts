@@ -42,6 +42,10 @@ export function assistantRecord(
 
 /** The bot's message to the person. */
 export function botSend(): Message {
+  return botSendOf("The release notes are consistent with the changelog.");
+}
+
+export function botSendOf(message: string): Message {
   return assistantRecord(SEND_RECORD_ID, 100, [
     {
       type: "tool_call",
@@ -51,7 +55,7 @@ export function botSend(): Message {
       toolName: "mcp__traycer_a2a__traycer_send_message",
       agentMessageSend: {
         receiverAgentId: COURIER_PERSON_RECIPIENT,
-        message: "The release notes are consistent with the changelog.",
+        message,
         responseId: null,
         expectReply: false,
       },

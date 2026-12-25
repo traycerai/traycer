@@ -102,11 +102,16 @@ import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HostRuntimeContext } from "@/lib/host/runtime";
+import { clearLandedInitialChats } from "@/lib/epics/landed-initial-chats";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  __setChatStreamClientFactoryForTests,
+  disposeAllChatSessions,
+} from "@/lib/registries/chat-session-registry";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -254,6 +259,9 @@ export function noSendRuns(): boolean {
   );
 }
 
+const streams: string[] = [];
+/** The chats a stream was opened for in this case, in order. */
+export const openedStreams: ReadonlyArray<string> = streams;
 let mountedRig: MountedTileRig | null = null;
 
 export async function mountDraftTileRig(
@@ -467,10 +475,26 @@ export function startDraftTileCase(): void {
   locks = installFakeWebLocks();
   seam.latestProps = null;
   seam.mounts = 0;
+  __setChatStreamClientFactoryForTests((_epicId, chatId) => {
+    streams.push(chatId);
+    return {
+      sendAction: () => undefined,
+      sameTurnSteeringProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => true,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
+      close: () => undefined,
+    };
+  });
 }
 
 export function endDraftTileCase(): void {
   cleanup();
+  disposeAllChatSessions();
+  __setChatStreamClientFactoryForTests(null);
+  streams.length = 0;
+  clearLandedInitialChats();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   if (mountedRig !== null) {

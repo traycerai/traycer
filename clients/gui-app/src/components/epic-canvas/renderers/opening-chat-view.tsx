@@ -104,6 +104,7 @@ export function OpeningChatView(props: {
       sendDisabledNotice: "tooltip",
       activeTurnStatus: null,
       stopDisabled: true,
+      onStopTurn: null,
     }),
     [computer, isActive, restoredDraft, settings, stillGoesOut],
   );

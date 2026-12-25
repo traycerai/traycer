@@ -126,6 +126,7 @@ async function openingBox(
               sendDisabledNotice: "toast",
               activeTurnStatus: "running",
               stopDisabled: false,
+              onStopTurn: null,
               restoredDraft,
             }}
             routeMatches

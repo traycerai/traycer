@@ -7,6 +7,7 @@ import {
   HOST,
   locks,
   mountDraftTile,
+  openedStreams,
   startDraftTileCase,
   USER,
   type MountedTileRig,
@@ -359,6 +360,26 @@ afterEach(() => {
 });
 
 describe("ChatDraftTile after Send", () => {
+  it("listens to the new chat once its create has answered, before the task lists it", async () => {
+    const { draft, tabId, creates } = await sendWords();
+    expect(openedStreams).toEqual([]);
+
+    await answerCreated(creates.answers[0], draft.chatId);
+
+    expect(openedStreams).toEqual([draft.chatId]);
+    expect(tilesOf(tabId)).toEqual([
+      expect.objectContaining({ type: "chat-draft", id: draft.id }),
+    ]);
+  });
+
+  it("does not listen to a chat whose create was refused", async () => {
+    const { draft, creates } = await sendWords();
+
+    await answerRefused(creates.answers[0], draft.chatId);
+
+    expect(openedStreams).toEqual([]);
+  });
+
   it("draws the message as sent at the press and gives text typed after it to the new chat's box", async () => {
     const creates = heldCreates();
     const { draft, tabId } = await mountDraftTile(
@@ -371,7 +392,10 @@ describe("ChatDraftTile after Send", () => {
 
     expect(screen.getByText("sent words")).toBeDefined();
     expect(bodySeam.latestProps?.canSubmit).toBe(false);
-    expect(bodySeam.latestProps?.turnStarting).toBe(true);
+    expect(bodySeam.latestProps?.startingTurn).toMatchObject({
+      activeTurnStatus: "running",
+      onStopTurn: null,
+    });
 
     await untilClockless(() => creates.requests.length === 1);
     expect(creates.requests[0].initialMessage?.content).toEqual(
@@ -433,7 +457,7 @@ describe("ChatDraftTile after Send", () => {
     expect((await readChatDraft(USER, draft.id))?.content).toEqual(
       blocks("sent words", "typed after"),
     );
-    expect(bodySeam.latestProps?.turnStarting).toBe(false);
+    expect(bodySeam.latestProps?.startingTurn).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await untilClockless(() => creates.requests.length === 2);

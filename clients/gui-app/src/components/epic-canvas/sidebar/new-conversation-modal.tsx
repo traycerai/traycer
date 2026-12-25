@@ -3213,7 +3213,7 @@ function ComputerNewConversationModalBody(
         attachmentPending={attachmentPending}
         workspaceDisabledHint={composerDisabledHint}
         placeholder={null}
-        turnStarting={false}
+        startingTurn={null}
         settingsLocked={false}
         header={<NewConversationModalHeader inTile={inTile} />}
         topBanner={

@@ -142,6 +142,17 @@ function tracked<Result>(
   return result;
 }
 
+/** Stops the chat's running turn, from whichever box draws its Stop. */
+export function stopChatTurn(
+  store: ChatSessionStoreHandle["store"],
+): string | null {
+  return tracked(store.getState().stopTurn(), () => {
+    Analytics.getInstance().track(AnalyticsEvent.ChatStopped, {
+      scope: "current",
+    });
+  });
+}
+
 export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
   return useMemo<ChatActions>(
     () => ({
@@ -177,12 +188,7 @@ export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
             });
           },
         ),
-      stopTurn: () =>
-        tracked(handle.store.getState().stopTurn(), () => {
-          Analytics.getInstance().track(AnalyticsEvent.ChatStopped, {
-            scope: "current",
-          });
-        }),
+      stopTurn: () => stopChatTurn(handle.store),
       stopBackgroundItem: (taskId) =>
         tracked(handle.store.getState().stopBackgroundItem(taskId), () => {
           Analytics.getInstance().track(

@@ -32,11 +32,17 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
 import {
+  OpeningSessionContext,
+  useOpeningSession,
+  useOpeningTurn,
+} from "@/components/epic-canvas/renderers/opening-session";
+import {
   namesOpeningTile,
   type OpeningRecord,
 } from "@/components/epic-canvas/surface-host/opening-record";
 import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   holdPendingTaskSelection,
   holdPendingTaskText,
@@ -50,6 +56,8 @@ import {
 
 interface OpeningChatRecordDockProps {
   readonly opening: OpeningRecord;
+  /** Whether the opening's transcript still stands in for the live chat's. */
+  readonly drawn: boolean;
   readonly environment: TileSurfaceEnvironment;
   readonly presented: boolean;
   readonly focused: boolean;
@@ -77,9 +85,12 @@ export function OpeningChatRecordDock(
     () => ({ chatId, hostId, previews }),
     [chatId, hostId, previews],
   );
+  const session = useOpeningSession(props.drawn ? chat : null);
   return (
     <OpeningBotContext value={openingBot}>
-      <OpeningChatDockOwner {...props} initial={initial} />
+      <OpeningSessionContext value={session}>
+        <OpeningChatDockOwner {...props} initial={initial} session={session} />
+      </OpeningSessionContext>
     </OpeningBotContext>
   );
 }
@@ -87,9 +98,10 @@ export function OpeningChatRecordDock(
 function OpeningChatDockOwner(
   props: OpeningChatRecordDockProps & {
     readonly initial: ChatTileOpening | null;
+    readonly session: ChatSessionStoreHandle | null;
   },
 ): ReactNode {
-  const { opening, environment, focused, initial } = props;
+  const { opening, environment, focused, initial, session } = props;
   const { chat, tile } = opening;
   const settings = initial?.settings ?? null;
   // A bot's working line stands on the box, and the queue's frame on it
@@ -100,6 +112,9 @@ function OpeningChatDockOwner(
     initial !== null &&
     openingQueueItems(initial.rows.followUps, steerByDefault).length > 0;
   const unsent = useUnsentOpeningDraft(chat.epicId);
+  // The first message is on its way, as a running turn: Stop is drawn as one,
+  // and acts once the chat's session has a turn to stop.
+  const turn = useOpeningTurn(session, initial?.awaitingDispatch === true);
   // The box's own settings, folders and Enter, from the first message, until
   // the live chat's composer takes the box over.
   const preLive = useMemo<OpeningComposerPreLive | null>(
@@ -122,11 +137,7 @@ function OpeningChatDockOwner(
             sendDisabled: false,
             sendDisabledHint: null,
             sendDisabledNotice: "toast",
-            // The first message is on its way, as a running turn: Stop is
-            // drawn as one, and it is inert until the chat's own box, which
-            // can act on it, takes the box's place.
-            activeTurnStatus: "running",
-            stopDisabled: false,
+            ...turn,
           },
     [
       chat,
@@ -136,6 +147,7 @@ function OpeningChatDockOwner(
       settings,
       steerByDefault,
       tile.viewTabId,
+      turn,
       unsent,
     ],
   );

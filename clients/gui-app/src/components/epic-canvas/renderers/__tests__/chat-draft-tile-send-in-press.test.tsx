@@ -13,6 +13,7 @@ import {
   locks,
   mountDraftTileRig,
   noSendRuns,
+  openedStreams,
   startDraftTileCase,
   USER,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
@@ -281,6 +282,22 @@ describe("Send in a New bot tab with only text", () => {
     await earlier;
     await answer(answers[0], { chatId: draft.chatId, resolution: "created" });
     await becomesChat(tabId, draft.chatId);
+  });
+
+  it("listens to the chat once the computer has it, while the device still saves the draft", async () => {
+    const { draft, left, answers } = await mountReady();
+    const save = drafts?.holdNextWrite();
+
+    send();
+    await untilClockless(() => left.length === 1);
+    await save?.whenParked;
+    expect(openedStreams).toEqual([]);
+    answers[0].resolve({ chatId: draft.chatId, resolution: "created" });
+    await act(() => untilClockless(() => openedStreams.length > 0));
+
+    expect(openedStreams).toEqual([draft.chatId]);
+    save?.release();
+    await act(() => untilClockless(noSendRuns));
   });
 
   it("opens the chat when the device can save nothing", async () => {

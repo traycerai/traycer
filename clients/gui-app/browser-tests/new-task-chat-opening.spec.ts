@@ -14,7 +14,8 @@ import {
  * own session and its first snapshot. One bubble, one message box, the view
  * eye, the minimap's rail mark and its active mark, and the working line in
  * every frame, none of them moving, no wait text, and the caret stays in the
- * box.
+ * box. A reply that comes before the live chat is drawn there too, and its box
+ * can stop it.
  */
 
 test.use({
@@ -32,7 +33,16 @@ test.afterEach(() => {
 });
 
 const RECT_EPSILON_PX = 1;
+/** The live chat's own list; the opening draws its rows without one. */
+const LIVE_LIST = "chat-messages-scroll";
+const REPLY_ROW = '[data-row-key][data-message-id*="message-reply"]';
 const FOLLOW_UP = "Then list open PRs";
+const SHORT_REPLY = "The branch is green.";
+/** Wider than a bubble, so where it wraps shows how wide a bubble may be. */
+const WIDE_REPLY =
+  "The branch is green. Every migration has landed, the changelog matches the tagged commits, and both packaging jobs finished without a warning, so the release can be tagged as soon as you say so.";
+
+const ARTIFACT_REPLY = `The plan for this release is in /home/me/.traycer/epics/epic-1/artifacts/release-plan-2026/index.md. ${WIDE_REPLY}`;
 
 type Rect = readonly [number, number, number, number];
 
@@ -43,6 +53,8 @@ interface Painted {
 
 interface FrameSample {
   readonly bubble: Painted;
+  readonly reply: Painted;
+  readonly artifact: Painted;
   readonly box: Painted;
   readonly eye: Painted;
   /** aria-pressed of the painted Detailed view toggle, null when none paints. */
@@ -98,7 +110,14 @@ async function recordFrames(page: Page): Promise<void> {
       const boxes = document.querySelectorAll("[data-chat-composer]");
       if (firstBox === null && boxes.length > 0) firstBox = boxes.item(0);
       frames.push({
-        bubble: sample("[data-user-message-display]"),
+        bubble: sample(
+          "[data-user-message-display] > [data-courier-bubble-box]",
+        ),
+        // Its bubble in the conversation, its row in Detailed view.
+        reply: sample(
+          '[data-row-key][data-message-id*="message-reply"] [data-courier-bubble], [data-row-key][data-message-id*="message-reply"]:not(:has([data-courier-bubble]))',
+        ),
+        artifact: sample('[data-traycer-ref="artifact"]'),
         box: sample("[data-chat-composer]"),
         eye: sample('[data-testid="courier-floating-eye"]'),
         detailedPressed:
@@ -258,6 +277,136 @@ test("the opening holds still from the press through the first snapshot", async 
   const focused = frames.findIndex((frame) => frame.focusInBox);
   expect(focused).toBeGreaterThanOrEqual(0);
   expect(frames.slice(focused).every((frame) => frame.focusInBox)).toBe(true);
+});
+
+/** A chat whose reply comes before its task opens, when it has no live chat. */
+async function replyBeforeTask(
+  page: Page,
+  extra: string,
+  reply: string,
+): Promise<void> {
+  await openAtPress(page, extra);
+  await page.evaluate("window.__firstSendProbe.acknowledgeCreate()");
+  await page.waitForFunction("window.__firstSendProbe.streamConnected()");
+  await deliverFirstSnapshot(page);
+  await page.evaluate(
+    `window.__firstSendProbe.reply(${JSON.stringify(reply)}, true)`,
+  );
+  await expect(page.locator(REPLY_ROW)).toBeVisible();
+  await expect(page.getByTestId(LIVE_LIST)).toHaveCount(0);
+}
+
+for (const [view, query, what, reply] of [
+  ["Focused", "", "a reply", WIDE_REPLY],
+  ["Detailed", "&view=detailed", "a reply", WIDE_REPLY],
+  ["Focused", "", "a reply that names an artifact", ARTIFACT_REPLY],
+  [
+    "Detailed",
+    "&view=detailed",
+    "a reply that names an artifact",
+    ARTIFACT_REPLY,
+  ],
+] as const) {
+  test(`in ${view} view ${what} that comes before the task opens is drawn at once, and stays one row in one place as the chat takes over`, async ({
+    page,
+  }) => {
+    await recordFrames(page);
+    await replyBeforeTask(page, `&prompt=wide${query}`, reply);
+    await nextFrames(page, 5);
+
+    await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
+    await expect(page.getByTestId(LIVE_LIST)).toBeVisible();
+    await nextFrames(page, 10);
+    // Only now does the task list the chat, which brings its bubbles' actions.
+    await expect(page.getByTestId("courier-bubble-line")).toHaveCount(0);
+    await page.evaluate("window.__firstSendProbe.listBot()");
+    if (view === "Focused")
+      await expect(
+        page.getByTestId("courier-bubble-line").first(),
+      ).toBeAttached();
+    await nextFrames(page, 10);
+
+    const frames = framesFromRecord(await framesOf(page));
+    expectHeldStill(frames);
+    const first = frames.findIndex((frame) => frame.reply.count > 0);
+    expect(first).toBeGreaterThan(0);
+    const replied = frames.slice(first);
+    const settled = replied[replied.length - 1];
+    replied.forEach((frame, index) => {
+      expect(frame.reply.count, `replies in frame ${String(index)}`).toBe(1);
+      expect(
+        drift(frame.reply.rect, settled.reply.rect),
+        `the reply moved in frame ${String(index)}`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+      expect(
+        frame.artifact.count,
+        `artifact buttons in frame ${String(index)}`,
+      ).toBe(reply === ARTIFACT_REPLY ? 1 : 0);
+      expect(
+        drift(frame.artifact.rect, settled.artifact.rect),
+        `the artifact's button moved in frame ${String(index)}`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+    });
+  });
+}
+
+test("Stop under a reply that comes before the task opens stops it", async ({
+  page,
+}) => {
+  await replyBeforeTask(page, "", SHORT_REPLY);
+
+  await page.getByTestId("chat-stop-button").click();
+
+  expect(await page.evaluate("window.__firstSendProbe.sentActions()")).toEqual([
+    "stop",
+  ]);
+  await expect(page.getByTestId(LIVE_LIST)).toHaveCount(0);
+});
+
+test("a reply that is done before the task opens can be copied, and its link waits for the chat", async ({
+  page,
+}) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await replyBeforeTask(page, "&view=detailed", SHORT_REPLY);
+  await page.evaluate(
+    "window.__firstSendProbe.reply('See [the notes](https://example.com/notes).', false)",
+  );
+
+  await page.getByRole("button", { name: "Copy reply" }).click();
+  await expect
+    .poll(() => page.evaluate("navigator.clipboard.readText()"))
+    .toContain("the notes");
+
+  const link = page.getByRole("link", { name: "the notes" });
+  const { x, y } = await centreOf(link);
+  await page.mouse.click(x, y);
+  await link.press("Enter");
+  expect(await page.evaluate("window.__firstSendProbe.openedLinks()")).toEqual(
+    [],
+  );
+  await expect(page.getByTestId(LIVE_LIST)).toHaveCount(0);
+
+  await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
+  await expect(page.getByTestId(LIVE_LIST)).toBeVisible();
+  await page
+    .getByTestId(LIVE_LIST)
+    .getByRole("link", { name: "the notes" })
+    .click({ modifiers: ["ControlOrMeta"] });
+  expect(await page.evaluate("window.__firstSendProbe.openedLinks()")).toEqual([
+    "https://example.com/notes",
+  ]);
+});
+
+test("a chat that fails under its opening takes the message, the reply and the box with it", async ({
+  page,
+}) => {
+  await replyBeforeTask(page, "&chat=fails", SHORT_REPLY);
+
+  await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
+
+  await expect(page.getByRole("alert")).toContainText("stopped rendering");
+  await expect(page.locator("[data-message-id]")).toHaveCount(0);
+  await expect(page.locator("[data-chat-composer]")).toHaveCount(0);
 });
 
 test("a message typed before the task opens is drawn as a second row and clears the box", async ({

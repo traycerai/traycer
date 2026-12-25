@@ -20,8 +20,11 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { bubbleReply } from "./courier-bubble-reply";
+import type {
+  ChatActiveTurn,
+  ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import { bubbleReply, writtenReply } from "./courier-bubble-reply";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -80,11 +83,13 @@ import { createPageQueryClient } from "./page-query-client";
  * - `?start=full`: snapshot sent immediately with overflowing exchanges;
  *   `appendExchange()` adds another exchange.
  * - `?handoff=1`: the first message is the one Send saved.
- * - `?view=detailed`: this device's default view is Detailed.
+ * - `?view=detailed`: this device's default view is Detailed, and the reply
+ *   lines are ones the bot wrote, not ones it sent.
  * - `?surface=1` (with `handoff=1`, `order=chat-first`): the chat is drawn by
  *   the stable surface host from the press, as the create is sent;
  *   `acknowledgeCreate()` does what the create's acknowledgement does, and
  *   `deliverEpicHandle()` hands the slot the task's session.
+ * - `&chat=fails` (with `surface=1`): the live chat throws as it is drawn.
  * - `&handle=early` (with `surface=1`): the slot has the task's session from
  *   its first frame; the chat's own session still waits for the create's
  *   acknowledgement.
@@ -105,11 +110,17 @@ interface FirstSendFrameSample {
 
 interface FirstSendProbe {
   readonly streamConnected: () => boolean;
+  /** The kind of each action the chat sent its host, in order. */
+  readonly sentActions: () => ReadonlyArray<string>;
+  /** The addresses the app handed to the computer's own browser. */
+  readonly openedLinks: () => ReadonlyArray<string>;
   readonly acknowledgeCreate: () => void;
   readonly deliverEpicHandle: () => void;
   readonly deliverFirstSnapshot: () => void;
   readonly listBot: () => void;
   readonly replyLines: (lineCount: number) => void;
+  /** A reply with this text, from a bot still at work or done. */
+  readonly reply: (text: string, running: boolean) => void;
   readonly appendExchange: () => void;
   readonly startRecording: () => void;
   readonly stopRecording: () => ReadonlyArray<FirstSendFrameSample>;
@@ -144,26 +155,35 @@ const START_RAW = PARAMS.get("start");
 const START: StartParam =
   START_RAW === "reopen" || START_RAW === "full" ? START_RAW : "send";
 
-const LONG_PROMPT = PARAMS.get("prompt") === "long";
+const PROMPT = PARAMS.get("prompt");
 const HANDOFF = PARAMS.get("handoff") === "1";
+const DETAILED = PARAMS.get("view") === "detailed";
+const CHAT_FAILS = PARAMS.get("chat") === "fails";
 // `?surface=1`: the chat is drawn by the stable surface host, and the task's
 // session handle reaches the slot only when the page calls `deliverEpicHandle`.
 const SURFACE = PARAMS.get("surface") === "1";
 const HANDLE_EARLY = PARAMS.get("handle") === "early";
-const PROMPT_TEXT = LONG_PROMPT
-  ? [
-      PROMPT_FIRST_LINE,
-      "Verify that every pending migration has landed cleanly.",
-      "Confirm the changelog entries match the tagged commits.",
-      "Review the desktop and mobile packaging steps for regressions.",
-      "Check the signing certificates and notarization queue status.",
-      "Ensure the rollback notes are up to date for the current tag.",
-      "Inspect the nightly benchmark summary for memory spikes.",
-      "Confirm the protocol compatibility matrix passes on all peers.",
-      "List any open blockers that still need sign-off before tagging.",
-      "Summarize the release readiness in a short checklist.",
-    ].join("\n")
-  : PROMPT_FIRST_LINE;
+const PROMPT_LINES = [
+  PROMPT_FIRST_LINE,
+  "Verify that every pending migration has landed cleanly.",
+  "Confirm the changelog entries match the tagged commits.",
+  "Review the desktop and mobile packaging steps for regressions.",
+  "Check the signing certificates and notarization queue status.",
+  "Ensure the rollback notes are up to date for the current tag.",
+  "Inspect the nightly benchmark summary for memory spikes.",
+  "Confirm the protocol compatibility matrix passes on all peers.",
+  "List any open blockers that still need sign-off before tagging.",
+  "Summarize the release readiness in a short checklist.",
+];
+
+function promptText(): string {
+  if (PROMPT === "long") return PROMPT_LINES.join("\n");
+  // One paragraph wider than a bubble.
+  if (PROMPT === "wide") return PROMPT_LINES.slice(0, 4).join(" ");
+  return PROMPT_FIRST_LINE;
+}
+
+const PROMPT_TEXT = promptText();
 
 function docOf(text: string): JsonContent {
   return {
@@ -243,6 +263,27 @@ function initialTranscript(): Chat["messages"] {
 let transcript: Chat["messages"] = initialTranscript();
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
+const sentActions: string[] = [];
+
+/** The running turn, which a reply so far belongs to. */
+function replyingTurn(): ChatActiveTurn | null {
+  const last = transcript.at(-1);
+  if (last?.role !== "assistant" || last.turnId === null) return null;
+  return {
+    agentMode: RUN_SETTINGS.agentMode,
+    sameTurnSteeringSupported: false,
+    turnId: last.turnId,
+    status: "running",
+    harnessId: RUN_SETTINGS.harnessId,
+    model: RUN_SETTINGS.model,
+    reasoningEffort: RUN_SETTINGS.reasoningEffort,
+    serviceTier: RUN_SETTINGS.serviceTier,
+    profileId: RUN_SETTINGS.profileId,
+    userMessageId: PROMPT_ID,
+    startedAt: last.timestamp,
+    updatedAt: last.timestamp,
+  };
+}
 
 function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
   callbacks.onConnectionStatus("open", null, null, null);
@@ -278,7 +319,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
       runStatus: running ? "running" : "idle",
       turnInProgress: running,
       sendWouldQueue: false,
-      activeTurn: null,
+      activeTurn: running ? replyingTurn() : null,
       pendingApprovals: [],
       pendingInterviews: [],
       worktreeBinding: {
@@ -326,7 +367,9 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     setTimeout(() => sendSnapshot(callbacks, false), 0);
   }
   return {
-    sendAction: () => undefined,
+    sendAction: (frame) => {
+      sentActions.push(frame.kind);
+    },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
@@ -392,7 +435,7 @@ function acknowledgeCreate(): void {
 
 // `?handoff=1`: the first message is the one Send saved at the press.
 if (HANDOFF) {
-  setDefaultDetailedView(PARAMS.get("view") === "detailed");
+  setDefaultDetailedView(DETAILED);
   registerInitialChatHandoff({
     ...HANDOFF_SCOPE,
     chatId: CHAT_ID,
@@ -650,6 +693,10 @@ if (SURFACE) {
 
 let deliverEpicHandle: () => void = () => undefined;
 
+function FailingChat(): never {
+  throw new Error("The chat failed.");
+}
+
 function SurfaceChat(): ReactNode {
   const [handle, setHandle] = useState<typeof SESSION | null>(
     HANDLE_EARLY ? SESSION : null,
@@ -671,7 +718,11 @@ function SurfaceChat(): ReactNode {
           canvasPaneActive
         />
       </EpicSessionContext>
-      <StableTileSurfaceHost renderRecordBody={renderHostedChatSurfaceBody} />
+      <StableTileSurfaceHost
+        renderRecordBody={
+          CHAT_FAILS ? () => <FailingChat /> : renderHostedChatSurfaceBody
+        }
+      />
     </div>
   );
 }
@@ -733,10 +784,23 @@ const router = createRouter({
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
 
-createRoot(container).render(<RouterProvider router={router} />);
+// The app has its font long before a press, and widths hang on it.
+void document.fonts.load('1rem "Figtree Variable"').then(() => {
+  createRoot(container).render(<RouterProvider router={router} />);
+});
+
+function reply(text: string, running: boolean): void {
+  transcript = [
+    userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT),
+    (DETAILED ? writtenReply : bubbleReply)(REPLY_ID, text, BASE_AT + 10),
+  ];
+  if (liveCallbacks !== null) sendSnapshot(liveCallbacks, running);
+}
 
 window.__firstSendProbe = {
   streamConnected: () => liveCallbacks !== null,
+  sentActions: () => sentActions,
+  openedLinks: () => runnerHost.openedExternalLinks,
   acknowledgeCreate,
   deliverEpicHandle: () => {
     deliverEpicHandle();
@@ -753,12 +817,9 @@ window.__firstSendProbe = {
       { length: lineCount },
       (_unused, index) => `Reply line ${String(index + 1)}`,
     ).join("\n");
-    transcript = [
-      userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT),
-      bubbleReply(REPLY_ID, lines, BASE_AT + 10),
-    ];
-    if (liveCallbacks !== null) sendSnapshot(liveCallbacks, lineCount < 3);
+    reply(lines, lineCount < 3);
   },
+  reply,
   appendExchange: () => {
     const index = fullExchangeCount;
     fullExchangeCount += 1;

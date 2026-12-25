@@ -16,6 +16,7 @@ import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fix
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ChatMessageDeliveryV169 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   guiAgentModelOptionSchema,
@@ -26,6 +27,7 @@ import type {
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { bubbleReply } from "./courier-bubble-reply";
 import { createPageQueryClient } from "./page-query-client";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -93,6 +95,10 @@ interface NewBotProbe {
   readonly deliverFirstSnapshot: () => void;
   /** The same chat, longer by one message for each text. */
   readonly deliverMoreMessages: (texts: ReadonlyArray<string>) => void;
+  /** The same chat with the bot's reply to its first message. */
+  readonly deliverReply: (text: string) => void;
+  /** The chat once its first message was stopped before any reply. */
+  readonly deliverStopped: () => void;
   /** The chat draws the message from its own records, not as just sent. */
   readonly openingRetired: () => boolean;
 }
@@ -230,7 +236,35 @@ function moreMessages(texts: ReadonlyArray<string>): Chat["messages"] {
   }));
 }
 
-function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
+function deliverSnapshot(later: Chat["messages"]): void {
+  if (createRequest === null) throw new Error("no bot was asked for");
+  deliverChat([...firstMessage(createRequest), ...later], null);
+}
+
+function deliverStopped(): void {
+  const stopped = createRequest?.initialMessage ?? null;
+  if (stopped === null) throw new Error("no first message to stop");
+  deliverChat([], {
+    messageId: stopped.messageId,
+    senderUserId: OWNER_ID,
+    worktreeIntent: null,
+    revision: 2,
+    state: {
+      phase: "withdrawn",
+      code: "MESSAGE_START_INTERRUPTED",
+      reason: "Stopped",
+      missingHashes: [],
+      restore: { content: stopped.content },
+      restoreClaimed: false,
+    },
+  });
+}
+
+/** The chat with these messages: at work, unless its first was withdrawn. */
+function deliverChat(
+  messages: Chat["messages"],
+  withdrawn: ChatMessageDeliveryV169 | null,
+): void {
   if (createRequest === null || liveCallbacks === null)
     throw new Error("the new bot's chat is not open yet");
   const now = Date.now();
@@ -254,7 +288,7 @@ function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
         settings: RUN_SETTINGS,
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: [...firstMessage(createRequest), ...moreMessages(moreTexts)],
+        messages,
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -264,8 +298,9 @@ function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
       accessVerdict: { kind: "allowed" },
       publication: { kind: "published" },
       queue: { status: "idle", items: [] },
-      runStatus: "running",
-      turnInProgress: true,
+      messageDelivery: withdrawn,
+      runStatus: withdrawn === null ? "running" : "idle",
+      turnInProgress: withdrawn === null,
       sendWouldQueue: false,
       activeTurn: null,
       pendingApprovals: [],
@@ -544,7 +579,11 @@ window.__newBotProbe = {
     });
   },
   deliverFirstSnapshot: () => deliverSnapshot([]),
-  deliverMoreMessages: deliverSnapshot,
+  deliverMoreMessages: (texts) => deliverSnapshot(moreMessages(texts)),
+  deliverReply: (text) =>
+    // After the first message, which the snapshot stamps as it is delivered.
+    deliverSnapshot([bubbleReply("message-reply", text, Date.now() + 1_000)]),
+  deliverStopped,
   openingRetired: () =>
     useInitialChatHandoffStore.getState().sentDrafts.size === 0,
 };

@@ -53,6 +53,7 @@ async function mountBox(hold: (content: JsonContent) => void) {
               sendDisabledNotice: "toast",
               activeTurnStatus: "running",
               stopDisabled: false,
+              onStopTurn: null,
               restoredDraft: {
                 mayEdit: () => true,
                 onConfirmation: undefined,

@@ -49,6 +49,7 @@ const PRE_LIVE: OpeningComposerPreLive = {
   sendDisabledNotice: "toast",
   activeTurnStatus: "running",
   stopDisabled: false,
+  onStopTurn: null,
 };
 const LIVE_INPUT: ChatComposerProps = {
   taskId: TILE.chatId,

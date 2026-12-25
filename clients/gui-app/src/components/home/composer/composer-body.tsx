@@ -23,6 +23,7 @@ import { ComposerWorkspaceRow } from "@/components/home/composer/composer-worksp
 import { ComposerToolbar } from "@/components/home/toolbar/composer-toolbar";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
+import type { OpeningTurn } from "@/components/epic-canvas/renderers/opening-session";
 import { cn } from "@/lib/utils";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
@@ -60,10 +61,11 @@ export interface ComposerBodyProps {
   /** The editor's prompt in place of the composer's own; `null` for its own. */
   readonly placeholder: ComposerPlaceholder | null;
   /**
-   * Whether the first message is on its way: the toolbar draws Stop, inert, as
-   * its chat's will, and the box takes the next message.
+   * The turn the first message is on its way to start, or `null` before Send:
+   * the toolbar draws Stop as its chat's will, and the box takes the next
+   * message.
    */
-  readonly turnStarting: boolean;
+  readonly startingTurn: OpeningTurn | null;
   /** Whether the message already has the settings it goes with. */
   readonly settingsLocked: boolean;
   readonly header: ReactNode;
@@ -142,7 +144,7 @@ export function ComposerBody({
   attachmentPending,
   workspaceDisabledHint,
   placeholder,
-  turnStarting,
+  startingTurn,
   settingsLocked,
   header,
   topBanner,
@@ -176,9 +178,9 @@ export function ComposerBody({
     canSubmit,
     attachmentPending,
     onSubmit,
-    activeTurnStatus: turnStarting ? "running" : null,
-    stopDisabled: !turnStarting,
-    onStopTurn: null,
+    activeTurnStatus: startingTurn?.activeTurnStatus ?? null,
+    stopDisabled: startingTurn?.stopDisabled ?? true,
+    onStopTurn: startingTurn?.onStopTurn ?? null,
     composerDisabledHint: workspaceDisabledHint,
     dictation: dictationControl,
     dictationPreparing,
@@ -242,7 +244,7 @@ export function ComposerBody({
             <div
               className={cn(
                 "contents",
-                turnStarting && STARTING_CONTROLS_CLASS,
+                startingTurn !== null && STARTING_CONTROLS_CLASS,
               )}
             >
               {toolbarLayout === "collapsed" ? (

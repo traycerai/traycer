@@ -16,6 +16,7 @@ import {
   useChatTileOpening,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import { OpeningSessionContext } from "@/components/epic-canvas/renderers/opening-session";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { SentThreadStart } from "@/components/courier/courier-thread-start";
 import { OpeningTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
@@ -25,12 +26,15 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { displayTitle } from "@/lib/display-title";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 
 interface ChatDraftFrameProps {
   readonly draft: ChatDraft;
   /** The chat its first message is on its way to, or `null` before Send. */
   readonly sentTo: OpeningChat | null;
+  /** That chat's session, once its create has answered. */
+  readonly session: ChatSessionStoreHandle | null;
   /** Draws the message the thread starts from, when the draft has one. */
   readonly startMessage: ReactNode;
   /** The message box. */
@@ -94,7 +98,13 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
       )}
       {sentTo === null ? null : (
         <ChatTimelineHeaderContext value={sentThreadStart}>
-          <SentDraftTranscript chat={sentTo} dock={dock} dockRows={dockRows} />
+          <OpeningSessionContext value={props.session}>
+            <SentDraftTranscript
+              chat={sentTo}
+              dock={dock}
+              dockRows={dockRows}
+            />
+          </OpeningSessionContext>
         </ChatTimelineHeaderContext>
       )}
       <div
