@@ -1538,6 +1538,40 @@ describe("DesktopTouchGestures", () => {
     },
   );
 
+  it.each([
+    { focus: "without focus", focused: false, page: ["touchCancel"], end: 10 },
+    { focus: "that has the focus", focused: true, page: ["touchMove"], end: 5 },
+  ])(
+    "leaves a finger held on a paragraph of an editor $focus as a phone does",
+    async ({ focused, page, end }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      const editor = new FakeNode();
+      editor.isContentEditable = true;
+      editor.parentElement = harness.body;
+      harness.paragraph.isContentEditable = true;
+      harness.paragraph.parentElement = editor;
+      if (focused) harness.activeElement = editor;
+      await dispatchTouch(harness.session, "touchStart", [WORD_POINT]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(harness.selectionEnds()).toMatchObject({
+        anchorOffset: 0,
+        focusOffset: 5,
+      });
+
+      expect(
+        await pageGets(harness, "touchMove", [{ ...WORD_POINT, x: 80 }]),
+      ).toEqual(page);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.selectionEnds()).toMatchObject({
+        anchorOffset: 0,
+        focusOffset: end,
+      });
+      release();
+    },
+  );
+
   const FLICK_STEPS = [16, 32, 48];
 
   it.each([

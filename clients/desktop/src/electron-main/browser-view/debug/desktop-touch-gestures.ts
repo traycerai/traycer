@@ -154,6 +154,14 @@ function desktopTouchGestureSource(): string {
     }
     return null;
   };
+  // An editor has the focus as a whole, not the paragraph under the finger.
+  const hasFocus = (field) => {
+    const active = deepActive();
+    if (textControl(field)) return field === active;
+    let node = field;
+    while (node && node !== active && node.isContentEditable) node = node.parentNode;
+    return !!node && node === active && node.isContentEditable;
+  };
   const captureEditableSnapshot = (requireNonCollapsed) => {
     const current = deepActive();
     if (textControl(current)) {
@@ -852,7 +860,7 @@ function desktopTouchGestureSource(): string {
       }
       const editable = editableElement(hit);
       const field = textControl(hit) ? hit : editable;
-      const hadFocus = field !== null && deepActive() === field;
+      const hadFocus = hasFocus(field);
       if (textControl(hit)) {
         selectWordInControl(hit, pt.x, pt.y);
         return { allowed: true, clientX: visualX, clientY: visualY, hadFocus };
