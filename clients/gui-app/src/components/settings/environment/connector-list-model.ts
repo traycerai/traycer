@@ -347,6 +347,21 @@ export function catalogueLabel(server: EnvironmentMcpServer): string | null {
     : null;
 }
 
+/**
+ * Whether a Disconnect ends the environment's own Linear, which asks in its own
+ * words. `server` is the tools entry with a row of its own: named by hand, it
+ * is asked about by that name, as any other.
+ */
+export function endsOwnLinear(
+  catalogueId: string | undefined,
+  server: EnvironmentMcpServer | undefined,
+): boolean {
+  return (
+    catalogueId === "linear" &&
+    (server === undefined || catalogueLabel(server) !== null)
+  );
+}
+
 export function connectorDisplayName(server: EnvironmentMcpServer): string {
   return catalogueLabel(server) ?? server.name;
 }

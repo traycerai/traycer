@@ -25,6 +25,7 @@ import {
   connectorBots,
   disconnectRemovesServer,
   endsAdminWait,
+  endsOwnLinear,
   linearWithoutBots,
   serverActionOffered,
   type ConnectorListing,
@@ -320,6 +321,11 @@ function SettledServer(
           server={server}
           displayName={listing.name}
           disconnects={removal.disconnects}
+          linear={
+            removal.disconnects
+              ? endsOwnLinear(ending?.catalogueId, server)
+              : false
+          }
           bots={removal.bots}
           pending={removing}
           returnFocusTo={removal.opener}
