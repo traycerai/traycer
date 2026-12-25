@@ -524,7 +524,7 @@ function turnOver(turn: string, at: number, about: string | null): ChatMessage {
 }
 
 describe("PagerDuty's incidents in the list", () => {
-  it("draws one in full until it is resolved and the bot is done, then a line with its service", async () => {
+  it("draws one in full until it is resolved, the bot is done and another comes, then a line with its service", async () => {
     const open = [
       told(1, 27, "triggered", "search"),
       turnOver("turn-1", 110, "message-1"),
@@ -539,7 +539,14 @@ describe("PagerDuty's incidents in the list", () => {
     await settle();
     expect(screen.queryByTestId("outside-fold")).toBeNull();
 
-    mounted.update({ messages: [...resolved, turnOver("turn-2", 120, null)] });
+    const done = [...resolved, turnOver("turn-2", 120, null)];
+    mounted.update({ messages: done });
+    await settle();
+    expect(screen.queryByTestId("outside-fold")).toBeNull();
+
+    mounted.update({
+      messages: [...done, told(3, 28, "triggered", "payments")],
+    });
     await settle();
     expect(dividerToggle().textContent).toBe("PagerDuty · search");
     // It was on the screen as it folded, so its line stands open.
@@ -557,20 +564,17 @@ describe("PagerDuty's incidents in the list", () => {
       told(index + 4, 27 + index, "resolved", service),
     );
     const work = turnOver("turn-1", 104, "message-1");
+    const after = [
+      turnOver("turn-2", 120, null),
+      told(8, 40, "triggered", "search"),
+    ];
     const mounted = mount(
-      scene(null, [
-        ...storm,
-        work,
-        ...news.slice(1),
-        turnOver("turn-2", 120, null),
-      ]),
+      scene(null, [...storm, work, ...news.slice(1), ...after]),
     );
     await settle();
     expect(screen.queryByTestId("outside-fold")).toBeNull();
 
-    mounted.update({
-      messages: [...storm, work, ...news, turnOver("turn-2", 120, null)],
-    });
+    mounted.update({ messages: [...storm, work, ...news, ...after] });
     await settle();
     expect(dividerToggle().textContent).toBe("PagerDuty · 4 incidents");
   });

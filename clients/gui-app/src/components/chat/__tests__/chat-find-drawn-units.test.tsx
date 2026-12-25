@@ -703,6 +703,21 @@ describe("the words around a message, counted and drawn", () => {
     );
   });
 
+  it("agree on the card of an incident resolved since", () => {
+    const at = INCIDENT_AT + 60_000;
+    const message = incidentMessage(1, INCIDENT_AT, {
+      ...INCIDENT,
+      state: { resolved: true, at },
+    });
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      `${INCIDENT.title}\nIncident triggered · ${courierClockLabel(INCIDENT_AT)} · Resolved at ${courierClockLabel(at)} · High · checkout-api`,
+    );
+  });
+
   it("agree on the card of many incidents", () => {
     const [message] = joinIncidentsAcrossRows(
       ["One", "Two", "Three", "Four", "Five"].map((title, index) =>

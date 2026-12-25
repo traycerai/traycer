@@ -296,6 +296,43 @@ describe("<UserMessageBody /> on a PagerDuty incident", () => {
     expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
   });
 
+  const NEXT_DAY = new Date(SENT_AT).setDate(new Date(SENT_AT).getDate() + 1);
+  const NEXT_WEEK = new Date(SENT_AT).setDate(new Date(SENT_AT).getDate() + 7);
+
+  it.each([
+    {
+      name: "is resolved",
+      state: { resolved: true, at: SENT_AT + 60_000 },
+      words: `Resolved at ${courierClockLabel(SENT_AT + 60_000)} · `,
+    },
+    {
+      name: "is open again",
+      state: { resolved: false, at: SENT_AT + 60_000 },
+      words: `Reopened at ${courierClockLabel(SENT_AT + 60_000)} · `,
+    },
+    {
+      name: "was resolved the day after",
+      state: { resolved: true, at: NEXT_DAY },
+      words: `Resolved at ${courierClockLabel(NEXT_DAY)}, ${new Date(NEXT_DAY).toLocaleDateString(undefined, { weekday: "long" })} · `,
+    },
+    {
+      name: "was resolved a week after",
+      state: { resolved: true, at: NEXT_WEEK },
+      words: `Resolved at ${courierClockLabel(NEXT_WEEK)}, ${new Date(NEXT_WEEK).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · `,
+    },
+    {
+      name: "had been resolved before this",
+      state: { resolved: true, at: SENT_AT - 60_000 },
+      words: "",
+    },
+  ])("says after the time that the incident $name", ({ state, words }) => {
+    drawInBotChat(incidentMessage(1, SENT_AT, { ...INCIDENT, state }));
+
+    screen.getByText(
+      `Incident triggered · ${courierClockLabel(SENT_AT)} · ${words}High · checkout-api`,
+    );
+  });
+
   it("opens the incident, and names no trigger in the bot's own chat", () => {
     drawInBotChat(incidentMessage(1, SENT_AT, INCIDENT));
 

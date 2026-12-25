@@ -1,5 +1,7 @@
 import {
   drawnExternalEvent,
+  eventStateSince,
+  eventStateWords,
   externalEventKind,
   factsLine,
   incidentService,
@@ -60,17 +62,23 @@ export function courierIncidentsOf(row: ChatMessage): CourierIncidents | null {
   return cards.get(row) ?? null;
 }
 
-/** What a row tells of PagerDuty's incidents: of several, where it is their card. */
+/**
+ * What a row tells of PagerDuty's incidents: of several, where it is their
+ * card. Of each, the newest its message holds.
+ */
 export function incidentNewsOf(row: ChatMessage): ReadonlyArray<IncidentNews> {
   const card = courierIncidentsOf(row);
   if (card !== null) return card.news;
   if (row.externalMessage?.sender.provider !== "pagerduty") return [];
+  const at = userMessageShownSentAt(row);
   const event = drawnExternalEvent(row);
+  if (event === null) return [{ incident: row.id, at, resolved: false }];
+  const since = eventStateSince(event, at);
   return [
     {
-      incident: event?.url ?? event?.reference ?? row.id,
-      at: userMessageShownSentAt(row),
-      resolved: event !== null && externalEventKind(event) === RESOLVED,
+      incident: event.url ?? event.reference ?? row.id,
+      at: since?.at ?? at,
+      resolved: since?.resolved ?? externalEventKind(event) === RESOLVED,
     },
   ];
 }
@@ -176,12 +184,14 @@ function incidentOf(row: ChatMessage): CourierIncident[] {
   const event = newIncidentOf(row);
   if (event === null) return [];
   const [, ...about] = event.facts;
+  const at = userMessageShownSentAt(row);
   return [
     {
       messageId: row.id,
       title: connectorHeaderLabel(event.title),
       facts: factsLine([
-        courierClockLabel(userMessageShownSentAt(row)),
+        courierClockLabel(at),
+        eventStateWords(event, at),
         ...about,
       ]),
       url: event.url,

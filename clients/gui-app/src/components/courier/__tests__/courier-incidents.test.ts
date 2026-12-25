@@ -52,6 +52,26 @@ describe("joinIncidentsAcrossRows", () => {
     );
   });
 
+  it("says which of the incidents it names is resolved", () => {
+    const at = STORM_AT + 18 * MINUTE;
+    const [row] = joinIncidentsAcrossRows(
+      [0, 1, 2, 3].map((index) =>
+        incidentMessage(index, STORM_AT, {
+          ...INCIDENT,
+          ...(index === 1 ? { state: { resolved: true, at } } : {}),
+        }),
+      ),
+      whole,
+    );
+
+    const open = `${courierClockLabel(STORM_AT)} · High · checkout-api`;
+    expect(courierIncidentsOf(row)?.shown.map(({ facts }) => facts)).toEqual([
+      open,
+      `${courierClockLabel(STORM_AT)} · Resolved at ${courierClockLabel(at)} · High · checkout-api`,
+      open,
+    ]);
+  });
+
   it("takes a jump to an incident it only counts to the card", () => {
     const rows = joinIncidentsAcrossRows(
       incidentsAt(1, [0, 1, 2, 3, 4]),

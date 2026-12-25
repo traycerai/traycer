@@ -40,6 +40,21 @@ function told(
   });
 }
 
+/** `message`, of whose incident PagerDuty told since, waking nobody. */
+function since(
+  message: ChatMessage,
+  resolved: boolean,
+  minute: number,
+): ChatMessage {
+  const external = message.externalMessage;
+  if (external?.event === undefined) throw new Error("not an incident");
+  const state = { resolved, at: START + minute * MINUTE };
+  return {
+    ...message,
+    externalMessage: { ...external, event: { ...external.event, state } },
+  };
+}
+
 /** A turn of the bot, over at `minute`, with a message to the person that names message `about`. */
 function answer(
   turn: string,
@@ -116,11 +131,14 @@ function drawn(
   });
 }
 
-/** Each drawn row's id, a fold's with its count: closed in [], open in (). */
+/** How `messages` are drawn once the person has written after them, but for those words. */
 function shape(messages: ReadonlyArray<ChatMessage>): ReadonlyArray<string> {
-  return shapeOf(drawn(messages, { before: null, onScreen: false }));
+  return shapeOf(
+    drawn([...messages, owner(99, 99)], { before: null, onScreen: false }),
+  ).slice(0, -1);
 }
 
+/** Each drawn row's id, a fold's with its count: closed in [], open in (). */
 function shapeOf({ rows }: FoldedOutsideRows): ReadonlyArray<string> {
   return rows.map((row) => {
     if (row.kind !== "hydrated") return row.kind;
@@ -150,8 +168,31 @@ describe("the fold of an incident", () => {
 
     expect(shape(messages)).toEqual(["message-1 [1]"]);
     expect([
-      ...drawn(messages, { before: null, onScreen: false }).closedOver.values(),
+      ...drawn([...messages, owner(3, 30)], {
+        before: null,
+        onScreen: false,
+      }).closedOver.values(),
     ]).toEqual(["message-1", "message-1", "message-1"]);
+  });
+
+  it("waits for something newer, so the bot's last answer is never folded away or moved", () => {
+    const messages = [
+      TRIGGERED,
+      ANSWERED,
+      told(3, 28, "triggered", 3),
+      answer("t3", 3, 4),
+      RESOLVED,
+      answer("t2", 2, 21),
+    ];
+
+    expect(shapeOf(drawn(messages, { before: null, onScreen: false }))).toEqual(
+      messages.map(({ id }) => id),
+    );
+    expect(shape(messages)).toEqual([
+      "message-1 [1]",
+      "message-3",
+      "assistant:t3",
+    ]);
   });
 
   it("closes over an incident the bot wrote nothing about", () => {
@@ -223,17 +264,30 @@ describe("the fold of an incident", () => {
       ...answer("t1", null, 3),
       segments: [
         {
-          id: "own-words",
-          kind: "text",
-          markdown: "It recovered by itself.",
-          isStreaming: false,
+          ...sendTool("post", ""),
+          toolName: "traycer_post",
+          agentMessageSend: null,
+          connectorPost: {
+            sendId: "post",
+            provider: "slack",
+            place: { id: "C-eng", name: "#eng", kind: "public" },
+            thread: null,
+            status: "posted",
+            cause: null,
+            reason: null,
+            dismissed: false,
+            text: "It recovered by itself.",
+            files: [],
+            url: null,
+          },
         },
       ],
     };
+    const news = told(2, 27, "resolved", 2);
 
-    expect(shape([TRIGGERED, told(2, 27, "resolved", 2), work])).toEqual([
-      "message-1 [1]",
-    ]);
+    // Drawn, so that a row of its own would stand under the fold.
+    expect(shape([work])).toEqual(["assistant:t1"]);
+    expect(shape([TRIGGERED, news, work])).toEqual(["message-1 [1]"]);
   });
 
   it("leaves out a message to the person that names no incident", () => {
@@ -256,17 +310,48 @@ describe("the fold of an incident", () => {
     ).toEqual(["message-1 [1]", "message-3", "assistant:t3"]);
   });
 
+  it("closes once PagerDuty tells that it is resolved, though that woke nobody", () => {
+    const resolved = since(TRIGGERED, true, 20);
+
+    expect(shape([resolved, ANSWERED])).toEqual(["message-1 [1]"]);
+    expect(shape([resolved, running(ANSWERED)])).toHaveLength(2);
+    expect(
+      shapeOf(drawn([resolved, ANSWERED], { before: null, onScreen: false })),
+    ).toEqual(["message-1", "assistant:t1"]);
+  });
+
+  it("opens again once PagerDuty tells that it is reopened, though that woke nobody", () => {
+    const reopened = since(RESOLVED, false, 40);
+
+    expect(shape([TRIGGERED, ANSWERED, reopened, DONE])).toEqual([
+      "message-1",
+      "assistant:t1",
+      "message-2",
+    ]);
+  });
+
+  it("goes by a message that is newer than what was told without one", () => {
+    expect(
+      shape([
+        since(TRIGGERED, true, 20),
+        ANSWERED,
+        told(3, 27, "reopened", 40),
+        quiet("t3", 41),
+      ]),
+    ).toEqual(["message-1", "assistant:t1", "message-3"]);
+  });
+
   it("opens by itself over what the reader has on the screen", () => {
     const open = drawn([TRIGGERED, ANSWERED], { before: null, onScreen: true });
 
     expect(
       shapeOf(
-        drawn([TRIGGERED, ANSWERED, RESOLVED, DONE], {
-          before: open.drawnIssues,
-          onScreen: true,
-        }),
+        drawn(
+          [TRIGGERED, ANSWERED, RESOLVED, DONE, told(3, 28, "triggered", 30)],
+          { before: open.drawnIssues, onScreen: true },
+        ),
       ),
-    ).toEqual(["message-1 (1)", "assistant:t1", "message-2"]);
+    ).toEqual(["message-1 (1)", "assistant:t1", "message-2", "message-3"]);
   });
 });
 
@@ -284,6 +369,12 @@ describe("the fold of a card of many incidents", () => {
     return [...storm, work, ...news, quiet("t2", 40)];
   }
 
+  it("waits for something newer", () => {
+    expect(shapeOf(drawn(after(4), { before: null, onScreen: false }))[0]).toBe(
+      "message-1",
+    );
+  });
+
   it("waits for the last of them", () => {
     expect(shape(after(3))).toEqual([
       "message-1",
@@ -296,5 +387,13 @@ describe("the fold of a card of many incidents", () => {
 
   it("closes once all are resolved, over the bot's work on any, and counts them", () => {
     expect(shape(after(4))).toEqual(["message-1 [4]"]);
+  });
+
+  it("closes once the last of them is told to be resolved without a message", () => {
+    const [first, ...others] = after(3);
+
+    expect(shape([since(first, true, 35), ...others])).toEqual([
+      "message-1 [4]",
+    ]);
   });
 });

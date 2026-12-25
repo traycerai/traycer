@@ -91,12 +91,12 @@ interface Exchange {
  * An issue a trigger brought folds instead once a message to the person names
  * it and something newer follows, so the latest answer is never folded away. A
  * PagerDuty incident tells when it is over: all that comes for it is one
- * exchange, which folds once the incident is resolved and the bot is done with
- * it, and stands in full again when it is reopened. A message to the person
- * that does not name an issue or incident is never part of it. One the
- * reader has on the screen when it would fold gets its divider and stays open,
- * until something newer finds it off the screen or, following the chat's end,
- * they send a message.
+ * exchange, which folds once the incident is resolved, the bot is done with it
+ * and something newer follows, and stands in full again when it is reopened. A
+ * message to the person that does not name an issue or incident is never part
+ * of it. One the reader has on the screen when it would fold gets its divider
+ * and stays open, until something newer finds it off the screen or, following
+ * the chat's end, they send a message.
  */
 export function foldOutsideExchanges(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
@@ -476,8 +476,8 @@ function folds(exchange: Exchange): boolean {
 }
 
 /**
- * Whether nothing of an issue waits, and its incidents are over or, for any
- * other service's, the bot answered it and something newer follows.
+ * Whether something newer follows an issue and nothing of it waits, and its
+ * incidents are over or, for any other service's, the bot answered it.
  */
 function issueFolds(
   exchange: Exchange,
@@ -490,6 +490,7 @@ function issueFolds(
   const { incidents, items, messages } = exchange;
   const segments = items.flatMap(rowSegments);
   if (
+    exchange === chat.latest ||
     segments.some(waitsForPerson) ||
     [...messages].some((id) => chat.waitingEvents.has(id))
   ) {
@@ -498,13 +499,10 @@ function issueFolds(
   if (incidents.length > 0) {
     return incidents.every((incident) => chat.resolved.has(incident));
   }
-  return (
-    exchange !== chat.latest &&
-    segments.some(
-      (segment) =>
-        (isCourierPersonSend(segment) || isPost(segment)) &&
-        answers(segment, exchange),
-    )
+  return segments.some(
+    (segment) =>
+      (isCourierPersonSend(segment) || isPost(segment)) &&
+      answers(segment, exchange),
   );
 }
 
