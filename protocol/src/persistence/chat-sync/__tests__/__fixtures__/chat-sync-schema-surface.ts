@@ -3065,6 +3065,56 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         "properties": {
                                           "kind": {
                                             "type": "string",
+                                            "const": "events_ended"
+                                          },
+                                          "reason": {
+                                            "type": "string",
+                                            "enum": [
+                                              "access_ended",
+                                              "webhook_off",
+                                              "webhook_deleted",
+                                              "disconnected"
+                                            ]
+                                          },
+                                          "at": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "reason",
+                                          "at"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "const": "account_changed"
+                                          },
+                                          "from": {
+                                            "type": "string",
+                                            "maxLength": 1000
+                                          },
+                                          "to": {
+                                            "type": "string",
+                                            "maxLength": 1000
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "from",
+                                          "to"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
                                             "const": "told"
                                           }
                                         },

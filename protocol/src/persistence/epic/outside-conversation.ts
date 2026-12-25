@@ -114,6 +114,26 @@ export const externalMessageNoteSchema = lazySchema(() =>
       from: z.number(),
       to: z.number(),
     }),
+    /**
+     * The service's events stopped at `at`, in epoch milliseconds. A person who
+     * disconnected it is the sender. The connection says what is true now.
+     */
+    z.object({
+      kind: z.literal("events_ended"),
+      reason: z.enum([
+        "access_ended",
+        "webhook_off",
+        "webhook_deleted",
+        "disconnected",
+      ]),
+      at: z.number(),
+    }),
+    /** Another account of the service is connected: the bot heard `from`. */
+    z.object({
+      kind: z.literal("account_changed"),
+      from: outsideName,
+      to: outsideName,
+    }),
     /** `content` is the whole line, in Traycer's words. */
     z.object({ kind: z.literal("told") }),
   ]),

@@ -8,6 +8,7 @@ import {
   drawsExternalEvent,
   externalEventName,
   externalWriterAndPlace,
+  isConnectionNote,
   isExternalNoteLine,
 } from "@/components/chat/external-sender-label";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
@@ -391,6 +392,8 @@ function foldableExchanges(
     const external = row.model.externalMessage;
     if (external === undefined) continue;
     if (external.event === undefined && !isFinishedOutside(row.model)) continue;
+    // What the bot asks after one of these is for the people here to answer.
+    if (isConnectionNote(row.model)) continue;
     const incidents = incidentNewsOf(row.model).map(({ incident }) => incident);
     const exchange =
       begunExchange(incidents, ofIncidents) ??

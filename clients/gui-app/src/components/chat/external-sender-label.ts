@@ -274,6 +274,15 @@ export function isExternalNoteLine(message: ChatMessage): boolean {
   return note !== undefined && note.kind !== "edited";
 }
 
+/**
+ * Whether a note tells what became of a connection the bot hears a service
+ * through. The bot says it, in a bubble of its own.
+ */
+export function isConnectionNote(message: ChatMessage): boolean {
+  const kind = message.externalMessage?.note?.kind;
+  return kind === "events_ended" || kind === "account_changed";
+}
+
 /** A note as its row says it: who did it, where a person did, and the words after their name. */
 export interface ExternalNoteSentence {
   readonly who: string | null;
@@ -300,6 +309,10 @@ export function externalNoteSentence(
         who: null,
         words: `${heardPlaceFirst(place)} is ${botName}’s again`,
       };
+    case "events_ended":
+      return { who: null, words: eventsEndedWords(external.sender, note) };
+    case "account_changed":
+      return { who: null, words: accountChangedWords(external.sender, note) };
     case "told":
       return { who: null, words: content };
     case "edited":
@@ -327,6 +340,34 @@ export function externalNoteSentence(
     case "level":
       return { who, words: levelWords(note, place) };
   }
+}
+
+function eventsEndedWords(
+  sender: ExternalMessage["sender"],
+  { reason }: Extract<ExternalMessageNote, { readonly kind: "events_ended" }>,
+): string {
+  const service = connectorHeaderLabel(connectorProviderLabel(sender.provider));
+  switch (reason) {
+    case "access_ended":
+      return `I can’t see new incidents until someone reconnects ${service}.`;
+    case "webhook_off":
+      return `Someone switched off Traycer’s webhook in ${service}, so I can’t see new incidents.`;
+    case "webhook_deleted":
+      return `Someone deleted Traycer’s webhook in ${service}, so I can’t see new incidents.`;
+    case "disconnected":
+      return `${externalSenderOwnName(sender) ?? "Someone"} disconnected ${service}, so I can’t see new incidents.`;
+  }
+}
+
+/** The service names an account when it connects, and can have failed to. */
+function accountChangedWords(
+  sender: ExternalMessage["sender"],
+  note: Extract<ExternalMessageNote, { readonly kind: "account_changed" }>,
+): string {
+  const service = connectorHeaderLabel(connectorProviderLabel(sender.provider));
+  const [from, to] = [note.from, note.to].map(connectorHeaderLabel);
+  const now = `${service} is now connected to ${to || "another account"}.`;
+  return from.length === 0 ? now : `${now} I was watching ${from}.`;
 }
 
 function levelWords(

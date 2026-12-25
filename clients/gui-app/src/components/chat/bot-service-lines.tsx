@@ -45,7 +45,6 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 interface ServiceStop {
   /** This occurrence of the cause: one that comes back later is drawn again. */
   readonly key: string;
-  readonly ask: string;
   readonly payload: HostNotificationBotServicePayload;
 }
 
@@ -85,8 +84,10 @@ function BotChatServiceLines(props: {
   const stops = items.flatMap((item): ServiceStop[] => {
     const payload = item.row.botService ?? null;
     if (payload === null || needsYouItemChatId(item) !== chatId) return [];
+    // The bot's own message says it, to everyone who reads the chat.
+    if (payload.cause === "access_ended") return [];
     const key = `${item.row.feedId}@${String(item.createdAt)}`;
-    return dismissedStops.has(key) ? [] : [{ key, ask: item.ask, payload }];
+    return dismissedStops.has(key) ? [] : [{ key, payload }];
   });
   const serviceNeeds = useChatServiceNeeds(epicId, chatId);
   const bot = useServiceRowBot();
@@ -107,14 +108,14 @@ function BotChatServiceLines(props: {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      {stops.map(({ key, ask, payload }) => (
+      {stops.map(({ key, payload }) => (
         <ServiceLine
           key={key}
           label="Dismiss"
           disabled={false}
           onDismiss={() => dismissStop(key)}
         >
-          <ServiceStopLine ask={ask} payload={payload} hostId={hostId} />
+          <ServiceStopLine payload={payload} hostId={hostId} />
         </ServiceLine>
       ))}
       {bot === null || serviceNeeds.kept.length === 0 ? null : (
@@ -310,11 +311,9 @@ function ServiceLine(props: {
 }
 
 function ServiceStopLine({
-  ask,
   payload,
   hostId,
 }: {
-  readonly ask: string;
   readonly payload: HostNotificationBotServicePayload;
   readonly hostId: string;
 }): ReactNode {
@@ -323,8 +322,8 @@ function ServiceStopLine({
       return <OutOfCredits />;
     case "sign_in":
       return <SignInRanOut payload={payload} hostId={hostId} />;
+    // Its card says it.
     case "access_ended":
-      return <span className="min-w-0 truncate">{ask}</span>;
     case "post_failed":
       return null;
     default: {

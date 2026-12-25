@@ -124,16 +124,6 @@ describe("BotServiceLines", () => {
     ).container;
   }
 
-  it("says a service ended its access, and asks for no sign-in", () => {
-    file(BOT, { cause: "access_ended", account: null }, 10);
-    mountLines();
-
-    expect(screen.getByText("Slack access ended")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByText("Slack access ended")).toBeNull();
-  });
-
   it("says the bot is out of credits and opens billing from it", () => {
     file(BOT, CREDITS, 10);
     mountLines();
@@ -381,6 +371,32 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     await waitFor(() => {
       expect(sent()).toEqual(["slack-app.connect", "slack-app.disconnect"]);
     });
+  });
+
+  it("says nothing of a service that ended its access, beside the other stops", () => {
+    seedRows(
+      [
+        CREDITS,
+        {
+          cause: "access_ended" as const,
+          account: null,
+          service: "pagerduty",
+        },
+      ].map((stop, index) =>
+        botServiceEntry({
+          epicId: EPIC_ID,
+          chatId: BOT,
+          updatedAt: Date.now() + index,
+          stop,
+        }),
+      ),
+    );
+    mountBotLines(new SlackChatServer(NONE), {});
+
+    expect(screen.getByText("Out of credits")).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+    expect(screen.queryByText(/PagerDuty/)).toBeNull();
+    expect(screen.queryByTestId("connector-ended")).toBeNull();
   });
 
   it("clears a removed bot's line in Slack on ✕", async () => {

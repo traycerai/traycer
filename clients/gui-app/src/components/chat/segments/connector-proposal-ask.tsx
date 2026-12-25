@@ -3,6 +3,7 @@ import { CircleAlert } from "lucide-react";
 import {
   CONNECTOR_LIST_COPY as COPY,
   peopleToAsk,
+  type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
@@ -15,36 +16,25 @@ import {
   returnActions,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
-import { teamConnectorsUrl } from "@/components/settings/members/dashboard-urls";
 import { Button } from "@/components/ui/button";
 import { canChangeNames } from "@/hooks/environment/team/can-change-names";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { useSampledNow } from "@/lib/relative-time";
+import {
+  endedByWebhook,
+  endedTime,
+  type EndedConnection,
+} from "./connector-ended";
 import {
   actsElsewhere,
   askToConnect,
   failureInList,
-  type ConnectorPlace,
+  neededAct,
+  type ConnectorNeed,
 } from "./connector-proposal-words";
 import { SERVICE_CARD_TARGET, ServiceCardActions } from "./service-card";
-
-function useConnectorPlace(environmentId: string): ConnectorPlace {
-  const host = useRunnerHostOrNull();
-  const environments = useEnvironmentListQuery(true);
-  const entry = environments.data?.environments.find(
-    (item) => item.environmentId === environmentId,
-  );
-  if (entry === undefined) return { environment: null, connectorsUrl: null };
-  return {
-    environment: entry.label,
-    connectorsUrl:
-      host === null || entry.ownerKind !== "organization"
-        ? null
-        : teamConnectorsUrl(host.signInUrl, entry.label),
-  };
-}
+import { useConnectorPlace } from "./use-connector-place";
 
 /** The bot whose chat the card stands in. */
 function useCardBotName(): string {
@@ -80,18 +70,38 @@ function ProposalAsk(props: {
   );
 }
 
+function connectorNeed(
+  forNotes: boolean,
+  ended: EndedConnection | null,
+  now: number,
+): ConnectorNeed {
+  if (ended === null) return { kind: forNotes ? "notes" : "connect" };
+  if (endedByWebhook(ended)) return { kind: "webhook" };
+  return ended.reason === "access_ended"
+    ? { kind: "reconnect", since: endedTime(ended.at, now) }
+    : { kind: "connect" };
+}
+
 /** For a person who may not connect the service here: who can, and what to ask. */
 export function ConnectorProposalTeammate(props: {
   readonly name: string;
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly forNotes: boolean;
+  readonly ended: EndedConnection | null;
 }): ReactNode {
-  const { environmentId } = props;
+  const { name, environmentId, environmentLabel } = props;
+  const need = connectorNeed(props.forNotes, props.ended, useSampledNow());
   const members = useEnvironmentMembersList(environmentId, true);
   const { connectorsUrl } = useConnectorPlace(environmentId);
   const bot = useCardBotName();
-  const { message, note } = askToConnect({ ...props, bot, connectorsUrl });
+  const { message, note } = askToConnect({
+    name,
+    environmentLabel,
+    bot,
+    need,
+    connectorsUrl,
+  });
   const people = peopleToAsk(canChangeNames(members));
   return (
     <ProposalAsk
@@ -101,7 +111,7 @@ export function ConnectorProposalTeammate(props: {
           {members.isPending ? null : (
             <span className="flex min-w-0 items-start gap-1.5 text-ui-xs wrap-anywhere text-warning-foreground">
               <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-              {people ?? "An admin"} can connect it
+              {people ?? "An admin"} can {neededAct(need)}
             </span>
           )}
         </span>
@@ -125,7 +135,20 @@ export function ConnectorProposalFailure(props: {
 }): ReactNode {
   const { view, catalogueId } = props;
   const place = useConnectorPlace(props.environmentId);
-  const failure = failureInList(view, catalogueId, place);
+  return (
+    <ConnectorFailureAsk
+      failure={failureInList(view, catalogueId, place)}
+      onAgain={returnActions(view).again}
+    />
+  );
+}
+
+/** What went wrong, and where somebody else or another page has to help, that. */
+export function ConnectorFailureAsk(props: {
+  readonly failure: ConnectorFailureLine;
+  readonly onAgain: () => void;
+}): ReactNode {
+  const { failure } = props;
   const status = (
     <span role="alert" className="min-w-0" data-find-skip="">
       <ConnectorLine tone="failed">{failure.line}</ConnectorLine>
@@ -139,7 +162,7 @@ export function ConnectorProposalFailure(props: {
         type="button"
         size="sm"
         className={SERVICE_CARD_TARGET}
-        onClick={returnActions(view).again}
+        onClick={props.onAgain}
       >
         {COPY.tryAgain}
       </Button>

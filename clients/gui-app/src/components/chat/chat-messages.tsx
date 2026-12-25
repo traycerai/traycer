@@ -1,5 +1,9 @@
 import { holdChatNotificationPresence } from "@/lib/notifications/notification-presence";
 import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
+import {
+  NewestConnectionNotesContext,
+  useNewestConnectionNotes,
+} from "@/components/chat/newest-connection-notes";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
@@ -3854,6 +3858,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     createChatTranscriptRowHeightMemory(),
   );
   const rowSkeleton = transcriptWindow?.skeleton ?? EMPTY_ROW_SKELETON;
+  const connectionNotes = useNewestConnectionNotes(messages, transcriptWindow);
   // The slice of the chat the list holds (`transcript-row-slice.ts`): bounded
   // by the browser's height cap, which a long chat's rows exceed. The mount
   // seats it around the restored row, or at the tail.
@@ -9689,6 +9694,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       </BlankPlaceholdersContext>
     </PlaceholderPaintLogContext>
   );
+  const transcript = (
+    <NewestConnectionNotesContext value={connectionNotes}>
+      {timeline}
+    </NewestConnectionNotesContext>
+  );
 
   return (
     <ChatOpenStoreScopeProvider value={instanceId}>
@@ -9746,11 +9756,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     <CourierThreadProvider rows={chatRows} chatId={taskId}>
                       <CourierUnreadLineReport onChange={setUnreadLine} />
                       <CourierTouchLayer holdView={holdCourierView}>
-                        {timeline}
+                        {transcript}
                       </CourierTouchLayer>
                     </CourierThreadProvider>
                   ) : (
-                    timeline
+                    transcript
                   )}
                   {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.

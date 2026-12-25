@@ -214,4 +214,17 @@ describe("the bots view and conversations outside Traycer", () => {
 
     expect(copy?.message).toMatchObject({ event: { waited } });
   });
+
+  it.each([
+    { kind: "events_ended", reason: "webhook_off", at: 1_767_225_600_000 },
+    { kind: "account_changed", from: "acme", to: "globex" },
+  ] as const)("keeps all of a $kind note", (note) => {
+    const copy = personRecordCopy(
+      userMessageWith("m-ext", PERSON_SENDER, EXTERNAL_MESSAGE.content, {
+        message: { ...EXTERNAL_MESSAGE, note },
+      }),
+    );
+
+    expect(copy?.message).toHaveProperty("note", note);
+  });
 });
