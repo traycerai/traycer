@@ -341,6 +341,25 @@ describe("CanvasInlineTextEditor dropping a text that could not be saved", () =>
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("sends nothing for the blur the question causes, and saves once the person leaves", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockImplementation(() => {
+      fireEvent.blur(textarea());
+      return false;
+    });
+    mountDetached();
+    type("Only here");
+
+    await settled(escape);
+    // The page can also lose the keyboard after the answer.
+    await leave();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(pendingSaves).toHaveLength(0);
+    expect(textarea().readOnly).toBe(false);
+
+    await settled(() => textarea().blur());
+    await startedSaves(1);
+  });
+
   it("asks on Escape in a detached field with changed text", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const { onClose } = mountDetached();

@@ -145,6 +145,9 @@ export interface CanvasScroll extends CanvasPoint {
 }
 export const CANVAS_SCROLLED_LISTS_MAX = 50;
 export const CANVAS_LIST_SELECTOR_MAX_CHARS = 4000;
+/** All lists together, as UTF-8 JSON. The bridge drops a whole answer over
+ * its own limit, and the page's position with it. */
+export const CANVAS_SCROLLED_LISTS_MAX_BYTES = 128 * 1024;
 export function parseCanvasScroll(value: unknown): CanvasScroll | null {
   const position = parseCanvasPoint(value);
   if (position === null || !canvasRecord(value)) return null;

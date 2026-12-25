@@ -1,6 +1,7 @@
 import {
   CANVAS_LIST_SELECTOR_MAX_CHARS,
   CANVAS_SCROLLED_LISTS_MAX,
+  CANVAS_SCROLLED_LISTS_MAX_BYTES,
   CANVAS_STYLE_PROPERTIES,
 } from "./canvas-bridge";
 import type {
@@ -15,6 +16,7 @@ export interface CanvasBootstrapConfig {
   readonly nonce: string;
   readonly styleProperties: readonly string[];
   readonly scrolledListsMax: number;
+  readonly scrolledListsMaxBytes: number;
   readonly listSelectorMaxChars: number;
   readonly canvasLinks?: "native";
 }
@@ -561,10 +563,9 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     },
     { capture: true, passive: true },
   );
-  const scrollPosition = () => ({
-    x: window.scrollX,
-    y: window.scrollY,
-    lists: Array.from(scrolledLists)
+  const scrollPosition = () => {
+    let bytes = 0;
+    const lists = Array.from(scrolledLists)
       .filter(
         (list) =>
           list.isConnected && (list.scrollLeft !== 0 || list.scrollTop !== 0),
@@ -574,8 +575,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         x: list.scrollLeft,
         y: list.scrollTop,
       }))
-      .filter(({ selector }) => selector.length <= config.listSelectorMaxChars),
-  });
+      .filter((list) => {
+        if (list.selector.length > config.listSelectorMaxChars) return false;
+        bytes += new TextEncoder().encode(JSON.stringify(list)).length;
+        return bytes <= config.scrolledListsMaxBytes;
+      });
+    return { x: window.scrollX, y: window.scrollY, lists };
+  };
   const scrollList = (scrolled: unknown): void => {
     if (
       !record(scrolled) ||
@@ -1222,6 +1228,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
 
 const PRELUDE_LIMITS = {
   scrolledListsMax: CANVAS_SCROLLED_LISTS_MAX,
+  scrolledListsMaxBytes: CANVAS_SCROLLED_LISTS_MAX_BYTES,
   listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
 } as const;
 

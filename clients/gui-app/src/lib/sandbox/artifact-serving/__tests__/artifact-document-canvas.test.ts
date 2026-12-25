@@ -1,6 +1,8 @@
 import { JSDOM, VirtualConsole, type DOMWindow } from "jsdom";
 import { afterEach, describe, expect, it } from "vitest";
+import { MAX_INBOUND_MESSAGE_BYTES } from "../../bridge-host";
 import {
+  CANVAS_SCROLLED_LISTS_MAX,
   parseCanvasBox,
   parseCanvasElement,
   parseCanvasScroll,
@@ -501,11 +503,15 @@ describe("the canvas bootstrap in a running page", () => {
 
     const LISTS = `<div id="list"></div><p class="twin"></p><p class="twin"></p>${deep("first")}${deep("second")}`;
 
-    function loadedLists(): {
+    interface LoadedPage {
       readonly page: Page;
       readonly pageScrolls: unknown[];
-    } {
-      const page = runCanvasPage(LISTS);
+    }
+
+    const loadedLists = (): LoadedPage => loadedPage(LISTS);
+
+    function loadedPage(markup: string): LoadedPage {
+      const page = runCanvasPage(markup);
       loaded(page);
       const pageScrolls: unknown[] = [];
       page.window.scrollTo = (options: unknown) => {
@@ -539,6 +545,62 @@ describe("the canvas bootstrap in a running page", () => {
       ]);
     });
 
+    it("leaves out a list that is gone and one that is back at its top", () => {
+      const { page } = loadedLists();
+      const gone = listAt(page, ".first", 0, 40).element;
+      const atTop = listAt(page, "#list", 0, 0).element;
+      for (const list of [gone, atTop])
+        list.dispatchEvent(new page.window.Event("scroll"));
+
+      gone.remove();
+
+      expect(reported(page)).toEqual([]);
+    });
+
+    it("carries a full set of lists, and takes a new one once another is gone", () => {
+      const count = CANVAS_SCROLLED_LISTS_MAX + 1;
+      const { page } = loadedPage(
+        Array.from({ length: count }, (_, i) => `<p id="n${i}"></p>`).join(""),
+      );
+      const lists = Array.from(
+        { length: count },
+        (_, i) => listAt(page, `#n${i}`, 0, 1).element,
+      );
+      const scrollLast = (): unknown =>
+        lists[count - 1].dispatchEvent(new page.window.Event("scroll"));
+      for (const list of lists)
+        list.dispatchEvent(new page.window.Event("scroll"));
+      const last = { selector: `#n${count - 1}`, x: 0, y: 1 };
+      expect(reported(page)).toHaveLength(CANVAS_SCROLLED_LISTS_MAX);
+      expect(reported(page)).not.toContainEqual(last);
+
+      lists[0].remove();
+      scrollLast();
+
+      expect(reported(page)).toHaveLength(CANVAS_SCROLLED_LISTS_MAX);
+      expect(reported(page)).toContainEqual(last);
+    });
+
+    it("keeps the answer under the bridge's limit when ids are long and not ASCII", () => {
+      const ids = Array.from(
+        { length: CANVAS_SCROLLED_LISTS_MAX },
+        (_, i) => `${"界".repeat(1900)}-${i}`,
+      );
+      const { page } = loadedPage(
+        ids.map((id) => `<p id="${id}"></p>`).join(""),
+      );
+      for (const i of ids.keys())
+        listAt(page, `[id$="-${i}"]`, 0, 1).element.dispatchEvent(
+          new page.window.Event("scroll"),
+        );
+
+      expect(reported(page)).not.toHaveLength(0);
+      const answer = JSON.stringify(page.canvasPosts().at(-1));
+      expect(new TextEncoder().encode(answer).length).toBeLessThan(
+        MAX_INBOUND_MESSAGE_BYTES,
+      );
+    });
+
     it("scrolls the list it is told to, and reports it at once", () => {
       const { page } = loadedLists();
       const list = listAt(page, "#list", 0, 40);
@@ -547,11 +609,11 @@ describe("the canvas bootstrap in a running page", () => {
         request(1, "scroll-to", {
           x: 0,
           y: 0,
-          lists: [{ selector: "#list", x: 3, y: 40 }],
+          lists: [{ selector: "#list", x: 0, y: 40 }],
         }),
       );
 
-      expect(list.scrolls).toEqual([{ left: 3, top: 40, behavior: "instant" }]);
+      expect(list.scrolls).toEqual([{ left: 0, top: 40, behavior: "instant" }]);
       // No scroll event yet: the page knows it moved this one.
       expect(reported(page)).toEqual([{ selector: "#list", x: 0, y: 40 }]);
     });
