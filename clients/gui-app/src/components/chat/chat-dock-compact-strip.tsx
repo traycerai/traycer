@@ -3,6 +3,7 @@ import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-r
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { cn } from "@/lib/utils";
+import { watchAfterLayout, type AfterLayoutWatch } from "@/lib/dom/after-layout";
 import {
   use,
   useCallback,
@@ -14,6 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   chatDockKey,
@@ -1169,28 +1171,53 @@ const WORDS_TAKE_SPARE_PX = 4;
  * minimum, and come back once there is room for them again. Both sides of
  * the comparison are independent of which form is drawn (`wordsNeeded`,
  * `pillRoom`), and the spare it asks for before taking the words back keeps
- * a width from settling on both. Measured after every commit, when the line
- * resizes and when fonts load.
+ * a width from settling on both. Measured after the layout that follows every
+ * commit, before it is painted, when the line resizes and when fonts load.
  *
  * "Measured against the line" is the one fact a render cannot compute, which
- * is why this sets state from a layout effect (see the latch below).
+ * is why this sets state from the page as laid out (see the latch below).
  */
 function useWordsFit(pill: HTMLDivElement | null, hasWords: boolean): boolean {
   const [shown, setShown] = useState(true);
   const line = pill === null ? null : pill.parentElement;
-  const measure = useCallback(() => {
-    if (pill === null || line === null) return;
+  /** What the page as drawn now answers, or `null` while it has no words. */
+  const read = useCallback((): (() => void) | null => {
+    if (pill === null || line === null) return null;
     const needed = wordsNeeded(pill);
-    if (needed === null) return;
+    if (needed === null) return null;
     const room = pillRoom(line);
-    setShown((was) =>
-      was
-        ? needed <= room + WORDS_KEEP_SLACK_PX
-        : needed + WORDS_TAKE_SPARE_PX <= room,
-    );
+    return () => {
+      setShown((was) =>
+        was
+          ? needed <= room + WORDS_KEEP_SLACK_PX
+          : needed + WORDS_TAKE_SPARE_PX <= room,
+      );
+    };
   }, [pill, line]);
+  const measure = useCallback(() => {
+    read()?.();
+  }, [read]);
+  const afterCommit = useRef<AfterLayoutWatch | null>(null);
   useLayoutEffect(() => {
-    if (hasWords) measure();
+    if (line === null || !hasWords) return undefined;
+    // A fold is drawn in the frame the measurement is taken in, never one
+    // frame after the words it replaces.
+    const watch = watchAfterLayout([line], () => {
+      const answer = read();
+      if (answer === null) return null;
+      return () => {
+        flushSync(answer);
+      };
+    });
+    afterCommit.current = watch;
+    return () => {
+      afterCommit.current = null;
+      watch.stop();
+    };
+  }, [line, hasWords, read]);
+  // Every commit can change what the line holds without resizing it.
+  useLayoutEffect(() => {
+    afterCommit.current?.again();
   });
   useEffect(() => {
     if (line === null || !hasWords) return undefined;

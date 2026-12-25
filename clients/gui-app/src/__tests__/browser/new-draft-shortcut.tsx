@@ -36,6 +36,7 @@ import { EpicSessionControllerBridge } from "@/providers/epic-session-controller
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
+import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -64,8 +65,13 @@ import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remot
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  DESKTOP_RETENTION_PROFILE,
+  setRetentionProfile,
+} from "@/stores/replica-memory/retention-profile";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -132,6 +138,18 @@ if (!noFolder) {
 if (new URLSearchParams(window.location.search).get("view") === "detailed") {
   setDefaultDetailedView(true);
 }
+
+// `?kept=1`: only the shown tab stays mounted, so every switch builds the
+// arriving task's surface, as the app does for a tab past the ones it keeps.
+if (new URLSearchParams(window.location.search).get("kept") === "1") {
+  setRetentionProfile({
+    ...DESKTOP_RETENTION_PROFILE,
+    retainedTopLevelSurfaces: 1,
+  });
+}
+// `?strip=left`: the task list beside the tasks, as the app's shell draws it.
+const sideStrip =
+  new URLSearchParams(window.location.search).get("strip") === "left";
 
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
 
@@ -645,6 +663,11 @@ useAuthStore.getState().setSignedIn(
   { userId: FIXTURE_USER_ID, username: "Shortcut User" },
   ownerTeam ? TEAM_SHAREABLE : [],
 );
+// `?dock=chips`: the rows above the message box folded into its line's chips.
+// After sign-in: the layout is kept per account.
+if (new URLSearchParams(window.location.search).get("dock") === "chips") {
+  useLayoutStore.getState().applyPreset("compact");
+}
 const firstDraftId = seedStartPage();
 if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
@@ -707,6 +730,9 @@ export function AppSurface(): ReactElement {
       <div className="flex h-safe-dvh flex-col">
         <div className="relative flex min-h-0 flex-1 overflow-clip">
           <DndContext>
+            {sideStrip ? (
+              <SideTabStrip edge="left" ownsTitleBar={false} />
+            ) : null}
             <TopLevelSurfaceActivationProvider>
               <TopLevelTabHost />
             </TopLevelSurfaceActivationProvider>
