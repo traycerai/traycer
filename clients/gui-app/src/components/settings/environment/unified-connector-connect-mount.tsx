@@ -29,9 +29,16 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  githubInView,
+  openGithubAccountList,
+  retireGithubAccounts,
+  wantGithubPage,
+} from "@/stores/settings/github-accounts-store";
+import {
   bindUnifiedConnectorConnectRuntime,
   connectUnifiedConnectorService,
 } from "./unified-connector-connect";
+import { useWantedGithubPage } from "./use-wanted-github-page";
 import {
   restoreConnectorReturns,
   deliverConnectorReturn,
@@ -52,12 +59,16 @@ export function UnifiedConnectorConnectMount(): null {
   );
   const launch = useConnectorLauncher();
   const handOver = useEnvironmentHandOver();
+  useWantedGithubPage();
   const runtime = useEffectEvent((): ConnectorRuntime | null => {
     if (!runner?.connectorReturnStore || !auth || !authorized) return null;
     const chosen = auth.chosenSignIn();
     if (!chosen.userId || !chosen.sessionFamily || chosen.userId !== viewerId)
       return null;
     const scope = { userId: chosen.userId, familyId: chosen.sessionFamily };
+    const showGithub = (environmentId: string): void => {
+      if (!githubInView(environmentId)) wantGithubPage(environmentId);
+    };
     return {
       scope,
       store: runner.connectorReturnStore,
@@ -76,6 +87,11 @@ export function UnifiedConnectorConnectMount(): null {
           authorizesCloudCapability(state.status)
         );
       },
+      openGithubAccounts: (environmentId, cloud, askers) => {
+        openGithubAccountList(environmentId, cloud, askers);
+        showGithub(environmentId);
+      },
+      showGithub,
       refresh: async (environmentId, connected, githubChanged, fresh) => {
         if (githubChanged) {
           const grants = { queryKey: ["auth", "sandbox-grants"] };
@@ -167,6 +183,7 @@ function subscribeConnectorWindow(
     subscription = null;
     published = undefined;
     retireSignedOutConnections();
+    retireGithubAccounts();
     const version = ++generation;
     if (unsettled || (status === "signed-in" && !runtime())) return;
     // Mobile drains its cold delivery synchronously during subscription.

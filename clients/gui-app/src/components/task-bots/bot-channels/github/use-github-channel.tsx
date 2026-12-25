@@ -48,8 +48,6 @@ interface GithubChannelArgs {
   readonly hostId: string;
   /** Null where the server has no GitHub. */
   readonly service: MentionService | null;
-  /** The bot's new name while it is typed, which an automatic name follows. */
-  readonly title: string | null;
   readonly canEdit: boolean;
   /** Something else about the bot is being saved. */
   readonly locked: boolean;
@@ -85,7 +83,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
     github: environment.github,
     listed: service.installs.length > 0,
     environment: environment.name,
-    names: githubBotNames(service, args.title),
+    names: githubBotNames(service),
     reach: reachShown(stored, { adding, saving: reachSave.pending }),
     triggers,
   };

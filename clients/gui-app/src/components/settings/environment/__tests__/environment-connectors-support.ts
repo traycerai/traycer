@@ -53,10 +53,10 @@ export const GITHUB_RETURN_PATHS = {
   choose: (attemptId: string) => `${RETURNS_BASE}/${attemptId}/choose`,
 } as const;
 
-/** The capability GitHub's list read, prepare and start each carry. */
+/** The capabilities GitHub's list read, prepare and start each carry. */
 export const GITHUB_CAPABILITY_HEADER = {
   name: "x-traycer-host-capabilities",
-  value: "github-connect",
+  value: "github-connect,github-account-list",
 } as const;
 
 export const GITHUB_SELECTION_VERSION = "5".repeat(64);
@@ -138,6 +138,7 @@ export function githubSelection(row: GithubConnectorSummary) {
     selectionVersion: row.github.selectionVersion,
     offer: { tools: null, events: row.events.status },
     actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+    github: { trip: "connect" },
   } as const;
 }
 
@@ -215,6 +216,14 @@ export function managedGithubServer(account: GithubConnectorAccount) {
       oauth: { present: true },
     },
   };
+}
+
+/** Chooses "Disconnect from …" in the "⋯" of an account's own line. */
+export function chooseDisconnect(line: HTMLElement): void {
+  fireEvent.keyDown(within(line).getByRole("button", { name: /^More for / }), {
+    key: "Enter",
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Disconnect from / }));
 }
 
 /** Answers the open Disconnect question with its own Disconnect. */

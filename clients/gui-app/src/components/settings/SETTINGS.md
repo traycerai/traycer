@@ -1031,9 +1031,7 @@ Account; the rest is the app itself.
   everywhere stops each of them first, one in use too, ending its running
   work, which the verification dialog says, and signs out even when a stop
   fails: a toast then names the sandboxes that may still be running, the
-  person's own that are only being created or waking among them. Above the
-  list, **GitHub for bots and sandboxes** shows the person's own linked GitHub login with
-  **Unlink**, the same on every environment and only while they are linked.
+  person's own that are only being created or waking among them.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between
@@ -1341,13 +1339,21 @@ says so and can only be cancelled again.
 **Tools** opens the switches in the row (`connector-tools-panel.tsx`), staged
 until **Save changes**. There is no shared Mixed switch. Reading never changes a
 toggle. Each provider keeps its existing cache and discovery polling.
-GitHub's row (`github-list-row.tsx`) has a line for each account, with that
-account's Tools and Disconnect in its own ⋯; GitHub's own ⋯ links the person's
-account or connects another one. A signed-in Teams row adds **Add to a team**,
+GitHub's row (`github-list-row.tsx`) has a line for each account
+(`github-account-line.tsx`), with **Change repositories**, **Agents** and
+**Disconnect** in its own ⋯. **Add account** lists the accounts the person's
+GitHub user reaches (`github-account-list-dialog.tsx`), and one of them connects
+without a browser. A person has one GitHub user per environment: GitHub's own ⋯
+switches or unlinks theirs, after a question that says what goes with it
+(`github-questions.tsx`). What GitHub is busy with is kept beside the page
+(`stores/settings/github-accounts-store.ts`), so it goes on when the page
+closes; the view in front asks its questions. Every line's words and buttons
+come from the protocol's `github-account-view.ts`, which the dashboard shares.
+A signed-in Teams row adds **Add to a team**,
 which opens Microsoft Teams, beside Reconnect until the row is connected. After
 that press the page rereads the services on each return to the app until Teams
-is connected. It does the same while a GitHub account is suspended, but a Connect
-view doesn't.
+is connected. It does the same while a GitHub account waits for something on
+GitHub's own page, but a Connect view doesn't.
 Disconnect asks first and ends the sign-in; for a pasted credential, or a server
 that needs none, it removes the server, or disconnects the whole service where
 its events are connected. Someone who can't change connectors sees tiles that
@@ -5162,7 +5168,13 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       even if the independent `autoJudge.set` line cannot save an effort and
       hides the footer. Below the `get` effort line it makes no effort claim.
       The rail commits only a provider that can run here. One that cannot
-      shows its sign-in or install steps and saves nothing.
+      shows its sign-in or install steps and saves nothing. A provider the
+      host never judges on (`canJudge: false` on its `agent.gui.listHarnesses`
+      row) is not listed at all: no rail entry, no models in a search
+      (`listsHarness` on the picker's `embedding`, `harnessCanJudge`). A judge
+      already stored on it keeps its face and gets the amber
+      `unsupported-harness` line, and as a last pick it reads "Can't judge
+      here" and opens the picker.
       - **Its effort footer is the judge's Effort control** (`withReasoning`
         on while the host's negotiated `autoJudge.set` is `1.3` or later,
         `autoJudgeSetStoresReasoningEffort`, AND the seed is the pick on
@@ -5277,10 +5289,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       none. `last` can run when `judgeWarningCause` over it, with
       `blocked: null`, finds nothing. Two findings that check cannot make
       before a save, and the save's echo corrects both in one round trip with
-      its amber line: the host's own `unsupported-harness` verdict, which the
-      host computes only for the stored selection; and a model the machine
-      no longer offers, known only once that provider's models load, which
-      the card does not wait on before it can be clicked.
+      its amber line: the `unsupported-harness` verdict of a host too old to
+      send `canJudge`, computed only for the stored selection; and a model the
+      machine no longer offers, known only once that provider's models load,
+      which the card does not wait on before it can be clicked.
       - A host that cannot store a selection (`autoJudge.set` unsupported,
         said in one line) shows its row's face at full opacity, inert, with
         the picker disabled.

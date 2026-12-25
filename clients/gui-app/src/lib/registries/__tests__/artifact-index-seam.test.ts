@@ -11,8 +11,7 @@ import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair
 
 // The pin itself is not under test: the constant is moved per case.
 const pin = vi.hoisted(() => ({ supported: true }));
-vi.mock("@traycer-clients/shared/host-transport/served-stream-majors", () => ({
-  CLIENT_SERVED_STREAM_MAJORS: {},
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
   get TASK_STATE_SELECTION_SUPPORTED() {
     return pin.supported;
   },

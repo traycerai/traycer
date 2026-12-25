@@ -26,6 +26,8 @@ import {
   draftsDeleteResponseSchema,
   draftsFindFilesRequestSchema,
   draftsFindFilesResponseSchema,
+  draftsReadFileRequestSchema,
+  draftsReadFileResponseSchema,
   draftsListRequestSchema,
   draftsListRequestSchemaV21,
   draftsListRequestSchemaV22,
@@ -435,6 +437,14 @@ export const draftsFindFilesV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: draftsFindFilesRequestSchema,
   responseSchema: draftsFindFilesResponseSchema,
+});
+
+/** An attached file from the caller's own cloud drafts. No computer serves it. */
+export const draftsReadFileV10 = defineRpcContract({
+  method: "drafts.readFile",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: draftsReadFileRequestSchema,
+  responseSchema: draftsReadFileResponseSchema,
 });
 
 /**

@@ -1,6 +1,6 @@
 import { lruMemoize, weakMapMemoize } from "reselect";
 import { useSyncExternalStore } from "react";
-import type { HostNotificationsCloudFeedRowV114 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV115 } from "@traycer/protocol/host/notifications/contracts";
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
 import {
   isDroppedNotification,
@@ -120,9 +120,9 @@ export function joinMarkerPatch(
 /** One copy row under a delta: `null` when hidden, patched when a patch
  * names it, else the row itself. */
 export function copyRowUnderDelta(
-  row: HostNotificationsCloudFeedRowV114,
+  row: HostNotificationsCloudFeedRowV115,
   delta: CopyDeltaJoin | null,
-): HostNotificationsCloudFeedRowV114 | null {
+): HostNotificationsCloudFeedRowV115 | null {
   if (delta === null) return row;
   if (delta.hiddenIds.has(row.entryId)) return null;
   const patch = delta.patches.get(row.entryId);
@@ -132,10 +132,10 @@ export function copyRowUnderDelta(
 
 const patchedCopyRow = weakMapMemoize(
   (
-    row: HostNotificationsCloudFeedRowV114,
+    row: HostNotificationsCloudFeedRowV115,
     readAt: number | null,
     resolvedAt: number | null,
-  ): HostNotificationsCloudFeedRowV114 => {
+  ): HostNotificationsCloudFeedRowV115 => {
     const entry = joinMarkerPatch(row.entry, { readAt, resolvedAt });
     return entry === row.entry ? row : { ...row, entry };
   },
@@ -148,7 +148,7 @@ export function copyRowsUnderDelta(
   delta: CopyDeltaJoin | null,
 ): CloudCopyRows {
   if (delta === null) return copyRows;
-  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV114>> = {};
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV115>> = {};
   for (const [key, row] of Object.entries(copyRows)) {
     if (row === undefined) continue;
     const kept = copyRowUnderDelta(row, delta);

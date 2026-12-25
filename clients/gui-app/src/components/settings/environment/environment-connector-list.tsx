@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
-  type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_LIST_COPY as COPY,
@@ -114,8 +114,9 @@ export function EnvironmentConnectorList(props: {
       }),
     ),
   ].filter((entry) => entry !== null);
+  const touchedSet = new Set(touched);
   const fresh = entries.flatMap(({ key, row }) =>
-    row?.attempted === true && !touched.includes(key) ? [key] : [],
+    row?.attempted === true && !touchedSet.has(key) ? [key] : [],
   );
   if (fresh.length > 0) setTouched([...fresh, ...touched]);
   const found = searched
@@ -125,7 +126,7 @@ export function EnvironmentConnectorList(props: {
     [
       ...touched,
       ...CONNECTOR_LIST_SERVICES.map(({ id }) => id).filter(
-        (id) => !touched.includes(id),
+        (id) => !touchedSet.has(id),
       ),
     ].map((key, index) => [key, index]),
   );
@@ -331,46 +332,67 @@ function serviceCategory(catalogueId: string | null): string | null {
   );
 }
 
+/** Whether something of GitHub's is being connected here, or just failed to. */
+function githubAttempted({
+  attempt,
+  listOpen,
+  connects,
+}: GithubListing["connection"]): boolean {
+  return attempt !== null || listOpen || connects.length > 0;
+}
+
+function githubConnected(
+  accounts: readonly GithubConnectorAccount[],
+  { legacy }: GithubListing,
+): boolean {
+  return (
+    githubStandsConnected(accounts) ||
+    legacy.some(
+      (server) => connectorConfigured(server) || connectorSwitchedOff(server),
+    )
+  );
+}
+
+function githubWords(
+  accounts: readonly GithubConnectorAccount[],
+  { managed, legacy }: GithubListing,
+): readonly string[] {
+  return [
+    ...accounts.map((account) => account.accountLogin ?? ""),
+    ...managed.map((server) => server.managedGithub?.accountLogin ?? ""),
+    ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
+  ];
+}
+
 function githubEntry(
   github: GithubListing,
   page: ConnectorRowPage,
 ): Entry | null {
   const { connection, managed, legacy } = github;
-  const row: EnvironmentConnectorSummary | undefined = connection.row;
-  const accounts = connection.row?.github.accounts ?? [];
-  const { attempt } = connection;
+  const { row } = connection;
+  const accounts = row?.github.accounts ?? [];
+  const attempted = githubAttempted(connection);
   const holds = accounts.length + managed.length + legacy.length > 0;
-  if (!github.hasService && !holds && attempt === null) return null;
-  const connected =
-    githubStandsConnected(accounts) ||
-    legacy.some(
-      (server) => connectorConfigured(server) || connectorSwitchedOff(server),
-    );
+  if (!github.hasService && !holds && !attempted) return null;
+  const connected = githubConnected(accounts, github);
   const category = serviceCategory(GITHUB);
-  const connecting = attempt !== null && attempt.state.kind !== "failed";
   return {
     key: GITHUB,
     name: "GitHub",
     category,
-    words: [
-      "GitHub",
-      category ?? "",
-      ...accounts.map((account) => account.accountLogin ?? ""),
-      ...managed.map((server) => server.managedGithub?.accountLogin ?? ""),
-      ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
-    ],
-    connect: page.canEdit ? () => connection.connect(null) : null,
+    words: ["GitHub", category ?? "", ...githubWords(accounts, github)],
+    connect: page.canEdit ? connection.connect : null,
     // Accounts that couldn't be read are a line in the list, not an offer.
     row:
-      holds || attempt !== null || row === undefined
+      holds || attempted || row === undefined
         ? {
             rank:
-              attempt !== null || (holds && !connected)
-                ? NEEDS_THE_PERSON
-                : SETTLED,
-            connecting,
+              attempted || (holds && !connected) ? NEEDS_THE_PERSON : SETTLED,
+            connecting:
+              connection.waiting ||
+              connection.connects.some(({ code }) => code === null),
             connected,
-            attempted: attempt !== null,
+            attempted,
             content: (
               <GithubListRow
                 page={page}

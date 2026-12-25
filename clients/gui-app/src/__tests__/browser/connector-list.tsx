@@ -7,10 +7,16 @@ import type {
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  GithubConnectorAccount,
+  GithubSignIn,
+} from "@traycer/protocol/environment/connector-installs";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
+import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import "@/lib/theme-applier";
 import "@/index.css";
 import {
@@ -26,7 +32,10 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real Connectors page and the real connect flow over fake server
- * answers. `?scene=` picks what is connected, `?role=viewer` who looks.
+ * answers. `?scene=` picks what is connected, `?role=viewer` who looks,
+ * `?environment=` its name, "Personal" for the person's own, `?agents=all` a
+ * computer with every agent, and `?visit` a bot's settings that sent the person
+ * to connect GitHub.
  */
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
@@ -38,6 +47,12 @@ interface ConnectorListProbe {
   readonly finish: (id: string, account: string, bots: number) => void;
   /** Ends it with the service's tools alone connected. */
   readonly finishTools: (id: string) => void;
+  /** Moves GitHub as the server would. A reread shows it. */
+  readonly github: (
+    accounts: readonly GithubConnectorAccount[],
+    signIn: GithubSignIn | null,
+    bots: number,
+  ) => void;
   readonly attempts: () => readonly string[];
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
   readonly rereadPage: () => Promise<void>;
@@ -51,6 +66,8 @@ declare global {
 
 const query = new URLSearchParams(window.location.search);
 const viewer = query.get("role") === "viewer";
+const environmentName = query.get("environment");
+const personal = environmentName === "Personal";
 const world = new ConnectorListWorld();
 
 const ACME_OAUTH = {
@@ -75,6 +92,42 @@ const ACME_FILES = {
   authType: "NO_AUTH",
 } as const;
 
+const REPOSITORIES = Array.from(
+  { length: 300 },
+  (_, index) => `service-${String(index + 1)}`,
+);
+
+function signedIn(status: GithubSignIn["status"]): GithubSignIn {
+  return {
+    status,
+    login: "samlee",
+    version: "5".repeat(64),
+    severalUsers: false,
+  };
+}
+
+/** What the viewer's own GitHub user can connect. */
+function listAccounts(logins: readonly string[]): void {
+  world.answer("accounts", {
+    kind: "result",
+    result: {
+      login: "samlee",
+      version: "5".repeat(64),
+      accounts: logins.map((accountLogin, index) => ({
+        installationId: String(index + 1),
+        accountLogin,
+        accountType: "Organization",
+        repositorySelection: "selected",
+        repositoryCount: 12,
+        state: "available",
+        linkId: null,
+        manageUrl: "https://github.com/settings/installations/1",
+        alsoIn: [],
+      })),
+    },
+  });
+}
+
 /** What is connected, by the name the page's address gives. */
 const SCENES: Readonly<Record<string, () => void>> = {
   empty: () => undefined,
@@ -86,6 +139,10 @@ const SCENES: Readonly<Record<string, () => void>> = {
     world.connect("sentry", "Acme", 1);
     world.connect("notion", null, 0);
     world.addCustom({ ...ACME_FILES, signedIn: true, on: true });
+  },
+  pair: () => {
+    world.connect("slack", "Acme", 3);
+    world.connect("sentry", "Acme", 1);
   },
   services: () => {
     world.connect("gitlab", "Acme", 2);
@@ -132,6 +189,33 @@ const SCENES: Readonly<Record<string, () => void>> = {
       }),
       githubAccount(5, "acme-infra", { repositorySelection: "all" }),
     ];
+    world.signIn = signedIn("linked");
+  },
+  githubLinked: () => {
+    world.accounts = [
+      githubAccount(1, "acme", {
+        installationId: "1",
+        repositoryCount: 412,
+        toolsServerId: "66666666-0000-4000-8000-000000000001",
+      }),
+    ];
+    world.signIn = signedIn("linked");
+    world.answer("accounts/1/repositories", {
+      kind: "result",
+      result: {
+        names: REPOSITORIES,
+        more: true,
+        manageUrl: "https://github.com/settings/installations/1",
+        alsoIn: ["Acme Team", "Launch", "Docs"],
+      },
+    });
+  },
+  githubKnown: () => {
+    world.signIn = signedIn("known");
+    listAccounts([
+      "acme",
+      ...Array.from({ length: 30 }, (_, index) => `acme-${String(index + 1)}`),
+    ]);
   },
   twoTrips: () => {
     world.oneTrip = false;
@@ -145,7 +229,7 @@ SCENES[query.get("scene") ?? "empty"]?.();
 
 const SOURCE: ConfigurationSource = {
   kind: "pool",
-  configuration: "team",
+  configuration: personal ? "personal" : "team",
   environmentId: ENVIRONMENT_ID,
   roomId: "room-a",
   providerHandle: "handle-a",
@@ -153,6 +237,18 @@ const SOURCE: ConfigurationSource = {
 };
 
 const base = new ConnectorPageRunner({
+  environments:
+    environmentName === null
+      ? []
+      : [
+          {
+            environmentId: ENVIRONMENT_ID,
+            roomId: SOURCE.roomId,
+            ownerKind: personal ? "user" : "organization",
+            ownerId: "owner-a",
+            label: environmentName,
+          },
+        ],
   localHost: {
     hostId: HOST_ID,
     websocketUrl: "ws://127.0.0.1:9/connector-list",
@@ -225,6 +321,9 @@ const TOOLS = [
   "delete_document",
 ];
 const unreadTools = query.get("tools") === "unread";
+const agents = ORDERED_PROVIDERS.map(({ providerId }) => providerId).filter(
+  (id) => id === "codex" || query.get("agents") === "all",
+);
 recordNegotiatedHostManifest(HOST_ID, {
   "providers.list": { major: 1, minor: 0 },
 });
@@ -236,7 +335,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       "providers.list": (request) => {
         if (request.native === null)
           return {
-            providers: [providerState("codex", ["global"])],
+            providers: agents.map((id) => providerState(id, ["global"])),
             native: null,
           };
         if (unreadTools) throw new Error("The tools can't be read.");
@@ -284,6 +383,11 @@ window.__connectorList = {
   },
   finish: (id, account, bots) => world.finish(id, account, bots),
   finishTools: (id) => world.finishTools(id),
+  github: (accounts, signIn, bots) => {
+    world.accounts = accounts;
+    world.signIn = signIn;
+    world.setBots("github", bots);
+  },
   attempts: () => [...saved.keys()],
   deliver: (delivery) => {
     for (const handler of deliveries) handler(delivery);
@@ -301,5 +405,18 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={<UnifiedConnectorConnectMount />}
+    page={
+      query.has("visit") ? (
+        <EnvironmentMcpServersPage
+          visit={{
+            catalogueId: "github",
+            environmentId: ENVIRONMENT_ID,
+            onReturn: () => undefined,
+          }}
+        />
+      ) : (
+        <EnvironmentMcpServersPage />
+      )
+    }
   />,
 );

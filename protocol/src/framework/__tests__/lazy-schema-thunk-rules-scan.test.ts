@@ -128,6 +128,30 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks chatServiceReaderSchema.safeParse (protocol/src/environment/connector-chat-services.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks rowReaderSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields, one with a constant catch, with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks listeningLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "method-on-non-schema admitted.includes (protocol/src/host/factory-dashboard/schemas.ts)",
     {
       count: 1,
@@ -352,17 +376,17 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
   [
     "method-on-non-schema PROVIDER_AUTH_STATUS_SCHEMA.catch (protocol/src/host/provider-schemas.ts)",
     {
-      count: 5,
+      count: 6,
       reason:
-        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.catch` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy)",
+        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.catch` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy, the sixth the listHarnesses@10.1 freeze copy)",
     },
   ],
   [
     "method-on-non-schema PROVIDER_AUTH_STATUS_SCHEMA.optional (protocol/src/host/provider-schemas.ts)",
     {
-      count: 5,
+      count: 6,
       reason:
-        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.optional` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy)",
+        "an alias of PROVIDER_AUTH_STATUS_SCHEMA_V20; `.optional` clones (the third site is the listHarnesses@9.1 freeze copy, the fourth the listHarnesses@9.2 freeze copy, the fifth the listHarnesses@10.0 freeze copy, the sixth the listHarnesses@10.1 freeze copy)",
     },
   ],
   [
@@ -1516,7 +1540,7 @@ describe("allow-list premises", () => {
     );
   });
 
-  it("absoluteHostPathSchema, sha256HexSchema, commentClientIdSchema and the two connector-mentions schemas are each a lazySchema with no callback-running method in its initialiser", () => {
+  it("absoluteHostPathSchema, sha256HexSchema, commentClientIdSchema, the two connector-mentions schemas and the three connector readers are each a lazySchema with no callback-running method in its initialiser", () => {
     for (const { file, name } of [
       {
         file: "protocol/src/host/workspace/unary-schemas.ts",
@@ -1537,6 +1561,18 @@ describe("allow-list premises", () => {
       {
         file: "protocol/src/environment/connector-mentions.ts",
         name: "connectorGitlabConnectedSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-chat-services.ts",
+        name: "chatServiceReaderSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-places.ts",
+        name: "rowReaderSchema",
+      },
+      {
+        file: "protocol/src/persistence/epic/outside-conversation.ts",
+        name: "listeningLevelSchema",
       },
     ]) {
       const initializer = topLevelInitializer(file, name);

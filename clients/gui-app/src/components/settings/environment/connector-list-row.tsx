@@ -1,5 +1,6 @@
-import { useRef, useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowUpRight,
   Check,
   CircleAlert,
   Clock,
@@ -17,6 +18,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -173,6 +175,12 @@ export function ConnectorStatus(props: {
 
 export interface ConnectorMenuItem {
   readonly label: string;
+  /** What else it changes, under its label. */
+  readonly detail?: string | null;
+  /** It leaves the app for the service's own page. */
+  readonly external?: boolean;
+  /** A line parts it from the items above it. */
+  readonly separated?: boolean;
   /** Whether it opens a panel in this row, which then takes focus. */
   readonly opensPanel: boolean;
   readonly destructive: boolean;
@@ -229,16 +237,26 @@ export function ConnectorMenu(props: {
         }}
       >
         {props.items.map((item) => (
-          <DropdownMenuItem
-            key={item.label}
-            variant={item.destructive ? "destructive" : "default"}
-            onSelect={() => {
-              openedPanel.current = item.opensPanel;
-              if (trigger.current !== null) item.onSelect(trigger.current);
-            }}
-          >
-            {item.label}
-          </DropdownMenuItem>
+          <Fragment key={item.label}>
+            {item.separated === true ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem
+              variant={item.destructive ? "destructive" : "default"}
+              onSelect={() => {
+                openedPanel.current = item.opensPanel;
+                if (trigger.current !== null) item.onSelect(trigger.current);
+              }}
+            >
+              <span className="flex min-w-0 flex-1 flex-col">
+                {item.label}
+                {item.detail ? (
+                  <span className="text-ui-xs text-muted-foreground">
+                    {item.detail}
+                  </span>
+                ) : null}
+              </span>
+              {item.external === true ? <ArrowUpRight aria-hidden /> : null}
+            </DropdownMenuItem>
+          </Fragment>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -240,7 +240,7 @@ describe("GitHub Connect over the return wire", () => {
       expect(leaked(harness)).not.toContain(secret);
   });
 
-  it("starts one attempt for two quick presses of Connect another account", async () => {
+  it("starts one attempt for two quick presses of Add account", async () => {
     const world = newWorld([githubAccount(1, {})]);
     const { harness, wire, runtime } = await mountGithubReturns(
       world,
@@ -249,11 +249,7 @@ describe("GitHub Connect over the return wire", () => {
     );
     renderPage(harness);
     const github = await githubItem();
-    fireEvent.keyDown(
-      within(github).getByRole("button", { name: "More for GitHub" }),
-      { key: "Enter" },
-    );
-    const add = screen.getByRole("menuitem", { name: CONNECT_ANOTHER });
+    const add = within(github).getByRole("button", { name: CONNECT_ANOTHER });
 
     fireEvent.click(add);
     fireEvent.click(add);
@@ -598,19 +594,19 @@ describe("an account line's Reconnect", () => {
     renderPage(harness);
     const github = await githubItem();
 
-    choose(accountItem(github, "octo-2"), "Cancel request");
+    choose(accountItem(github, "octo-2"), "Stop waiting");
     await waitFor(() =>
       expect(requestsTo(harness, "POST", cancelPath)).toHaveLength(1),
     );
     expect(githubHeld(github)).toBe(true);
-    const reconnect = within(accountItem(github, "octo-1")).getByRole(
+    const unsuspend = within(accountItem(github, "octo-1")).getByRole(
       "button",
       {
-        name: "Reconnect",
+        name: "Unsuspend on GitHub",
       },
     );
-    expect(reconnect).toHaveProperty("disabled", false);
-    fireEvent.click(reconnect);
+    expect(unsuspend).toHaveProperty("disabled", false);
+    fireEvent.click(unsuspend);
 
     expect(openConnectorAuthorization).toHaveBeenCalledExactlyOnceWith(
       suspended.manageUrl,
@@ -637,20 +633,17 @@ describe("an account line's Reconnect", () => {
     );
     renderPage(harness);
     const line = accountItem(await githubItem(), "octo-1");
-    const reconnect = { name: "Reconnect" };
-    within(line).getByRole("button", reconnect);
+    const unsuspend = { name: "Unsuspend on GitHub" };
     await settled(harness);
-    expect(within(line).queryByText("Connected")).toBeNull();
+    fireEvent.click(within(line).getByRole("button", unsuspend));
+    const standing = () => within(line).getByRole("status").textContent;
+    expect(standing()).not.toContain("Connected");
 
     answerWithAccounts(harness, [githubAccount(1, {})], false);
     fireEvent.focus(window);
 
-    expect(await within(line).findByText("Connected")).toBeTruthy();
-    expect(within(line).queryByRole("button", reconnect)).toBeNull();
-
-    await settled(harness);
-    fireEvent.focus(window);
-    expect(harness.queryClient.isFetching()).toBe(0);
+    await waitFor(() => expect(standing()).toMatch(/^Connected/u));
+    expect(within(line).queryByRole("button", unsuspend)).toBeNull();
   });
 
   it.each([
@@ -706,7 +699,7 @@ describe("an account line's Reconnect", () => {
     const reconnect = within(accountItem(github, "octo-1")).getByRole(
       "button",
       {
-        name: "Reconnect",
+        name: "Reconnect octo-1",
       },
     );
     fireEvent.click(reconnect);
@@ -727,10 +720,16 @@ describe("an account line's Reconnect", () => {
     );
 
     // Opening GitHub takes no write slot, so only the line is freed.
-    await waitFor(() => expect(reconnect).toHaveProperty("disabled", false));
+    await waitFor(() =>
+      expect(
+        within(accountItem(github, "octo-1")).getByRole("button", {
+          name: "Unsuspend on GitHub",
+        }),
+      ).toHaveProperty("disabled", false),
+    );
     // The attempt still holds GitHub's own actions.
     expect(
-      within(github).queryByRole("button", { name: "More for GitHub" }),
+      within(github).queryByRole("button", { name: CONNECT_ANOTHER }),
     ).toBeNull();
     expect(spinningButtons(github)).toEqual([]);
 
@@ -758,23 +757,18 @@ describe("an account line's Reconnect", () => {
       "editor",
       {},
     );
-    answerWithAccounts(harness, accounts, true);
     renderPage(harness);
     const github = await githubItem();
 
     if (line === null) pressConnect(github);
-    else choose(accountItem(github, line), "Reconnect");
+    else choose(accountItem(github, line), `Reconnect ${line}`);
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
 
     expect(wire.prepares()).toHaveLength(1);
-    const { selection } = wire.prepares()[0].body;
-    expect(
-      typeof selection === "object" &&
-        selection !== null &&
-        "githubLinkId" in selection
-        ? selection.githubLinkId
-        : undefined,
-    ).toBe(linkId);
+    expect(wire.prepares()[0].body.selection).toHaveProperty(
+      "github",
+      linkId === undefined ? { trip: "connect" } : { trip: "connect", linkId },
+    );
   });
 
   it("names the pressed line's account when the press is refused", async () => {
@@ -798,13 +792,12 @@ describe("an account line's Reconnect", () => {
             : null,
       },
     );
-    answerWithAccounts(harness, accounts, true);
     renderPage(harness);
     const github = await githubItem();
 
     fireEvent.click(
       within(accountItem(github, "octo-2")).getByRole("button", {
-        name: "Reconnect",
+        name: "Reconnect octo-2",
       }),
     );
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
@@ -840,7 +833,7 @@ describe("what else a GitHub Connect may answer", () => {
     expect(offeredBy(github)).toEqual(["Try again", "Dismiss"]);
   });
 
-  it("takes GitHub's menu away while an attempt waits, so no second attempt starts", async () => {
+  it("takes GitHub's button away while an attempt waits, so no second attempt starts", async () => {
     const world = newWorld([githubAccount(1, {})]);
     const { harness, wire, runtime } = await mountGithubReturns(
       world,
@@ -853,7 +846,7 @@ describe("what else a GitHub Connect may answer", () => {
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
 
     expect(
-      within(github).queryByRole("button", { name: "More for GitHub" }),
+      within(github).queryByRole("button", { name: CONNECT_ANOTHER }),
     ).toBeNull();
     expect(wire.prepares()).toHaveLength(1);
     expect(runtime.opened).toHaveLength(1);

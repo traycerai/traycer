@@ -11,7 +11,6 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -20,13 +19,14 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
 
 const router = createRouter({
   routeTree: createRootRoute(),
   history: createMemoryHistory(),
 });
 
-/** The real Connectors page, once its runner is signed in. */
+/** A real Connectors page, once its runner is signed in. */
 export function ConnectorPageHarness(props: {
   readonly queryClient: QueryClient;
   readonly runner: IRunnerHost;
@@ -35,6 +35,7 @@ export function ConnectorPageHarness(props: {
   readonly source: ConfigurationSource;
   /** What the app mounts beside the page. */
   readonly beside: ReactNode;
+  readonly page: ReactNode;
 }): ReactNode {
   const { signedIn } = props;
   const [ready, setReady] = useState(false);
@@ -60,14 +61,14 @@ export function ConnectorPageHarness(props: {
           fallback={null}
         >
           <RouterContextProvider router={router}>
-            <TooltipProvider>
-              {props.beside}
-              <ConfigurationSourceContext value={props.source}>
-                <main>
-                  <EnvironmentMcpServersPage />
-                </main>
-              </ConfigurationSourceContext>
-            </TooltipProvider>
+            <ThemeProvider>
+              <TooltipProvider>
+                {props.beside}
+                <ConfigurationSourceContext value={props.source}>
+                  <main>{props.page}</main>
+                </ConfigurationSourceContext>
+              </TooltipProvider>
+            </ThemeProvider>
           </RouterContextProvider>
         </HostRuntimeProvider>
       </RunnerHostProvider>

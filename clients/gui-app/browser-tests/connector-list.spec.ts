@@ -146,24 +146,79 @@ test("bots that couldn't be read show as Unknown", async ({ page }) => {
   ).toBeVisible();
 });
 
+/** Nothing in the page's connectors, or in an open window, is past its edge. */
+async function expectNothingBeyond(page: Page): Promise<void> {
+  const beyond = await page.evaluate(() => ({
+    page:
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+    content: [
+      ...document.querySelectorAll(
+        "li[data-connector] *, [role='dialog'], [role='dialog'] *",
+      ),
+    ]
+      .filter((element) => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.right > window.innerWidth + 0.5;
+      })
+      .map((element) => element.textContent),
+  }));
+  expect(beyond).toEqual({ page: 0, content: [] });
+}
+
 for (const width of [320, 390, 768, 1280]) {
   test(`nothing scrolls sideways at ${String(width)} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await open(page, "settled");
     await expect(buttonIn(page, "slack", "3 bots")).toBeVisible();
+    await expectNothingBeyond(page);
 
-    const beyond = await page.evaluate(() => ({
-      page:
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth,
-      connectors: [...document.querySelectorAll("li[data-connector] *")]
-        .filter((element) => {
-          const box = element.getBoundingClientRect();
-          return box.width > 0 && box.right > window.innerWidth + 0.5;
-        })
-        .map((element) => element.textContent),
-    }));
-    expect(beyond).toEqual({ page: 0, connectors: [] });
+    // GitHub's row in each state an account can be in.
+    await open(page, "github");
+    await expect(
+      connector(page, "github").getByText("acme-infra").first(),
+    ).toBeVisible();
+    await expectNothingBeyond(page);
+  });
+}
+
+for (const size of [
+  { width: 390, height: 640 },
+  { width: 1280, height: 600 },
+]) {
+  test(`GitHub's long lists scroll inside their window at ${String(size.width)} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    await open(page, "githubKnown");
+    await buttonIn(page, "github", "Connect GitHub").click();
+    const accounts = page.getByRole("dialog");
+    await expect(
+      accounts.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expectNothingBeyond(page);
+    const lastAccount = accounts.getByText("acme-30", { exact: true });
+    await expect(lastAccount).not.toBeInViewport();
+    await lastAccount.scrollIntoViewIfNeeded();
+    await expect(lastAccount).toBeInViewport({ ratio: 1 });
+    await expect(
+      accounts.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+
+    await open(page, "githubLinked");
+    await buttonIn(page, "github", "412 repositories").click();
+    const repositories = page.getByRole("dialog");
+    const done = repositories.getByRole("button", {
+      name: "Done",
+      exact: true,
+    });
+    await expect(done).toBeInViewport({ ratio: 1 });
+    await expectNothingBeyond(page);
+    const more = repositories.getByText("and 112 more", { exact: true });
+    await expect(more).not.toBeInViewport();
+    await more.scrollIntoViewIfNeeded();
+    await expect(more).toBeInViewport({ ratio: 1 });
+    await expect(done).toBeInViewport({ ratio: 1 });
   });
 }
 
@@ -243,6 +298,40 @@ test("Having trouble? works from the keyboard, and Enter return code puts focus 
   await page.keyboard.press("Enter");
   await expect(field).toHaveCount(0);
   await expectFocusIn(page, "sentry");
+});
+
+test("GitHub's list takes focus, and gives it back to Connect", async ({
+  page,
+}) => {
+  await open(page, "githubKnown");
+  const connect = buttonIn(page, "github", "Connect GitHub");
+  await connect.press("Enter");
+  await expect(page.getByRole("dialog").locator(":focus")).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(connect).toBeFocused();
+});
+
+test("an account's windows give focus back to what opened them", async ({
+  page,
+}) => {
+  await open(page, "githubLinked");
+  const names = buttonIn(page, "github", "412 repositories");
+  await names.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(names).toBeFocused();
+
+  const more = buttonIn(page, "github", "More for acme");
+  await more.press("Enter");
+  await expect(item(page, "Change repositories")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "Agents")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
 });
 
 test("a row's ⋯ menu works from the keyboard and gets focus back", async ({

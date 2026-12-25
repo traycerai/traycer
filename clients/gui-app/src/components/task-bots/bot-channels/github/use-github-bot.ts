@@ -162,8 +162,6 @@ export function githubMenuAccounts(
 /** The bot's name in each account that knows it. */
 export function githubBotNames(
   service: MentionService,
-  /** A title being typed, which an automatic name follows. */
-  title: string | null,
 ): readonly GithubBotName[] {
   return service.workspaces.map((workspace) => ({
     installKey: workspace.installKey,
@@ -173,10 +171,7 @@ export function githubBotNames(
         ({ installKey }) => installKey === workspace.installKey,
       )?.accountDisplayName ??
       workspace.installKey,
-    name:
-      title !== null && workspace.followsDisplayName === true
-        ? title
-        : workspace.mentionName,
+    name: workspace.mentionName,
   }));
 }
 

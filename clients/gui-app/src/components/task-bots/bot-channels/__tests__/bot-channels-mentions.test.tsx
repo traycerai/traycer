@@ -511,7 +511,7 @@ describe("bot mention settings", () => {
     expect(within(reopened).getByText("@traycerai Reviewer 3")).toBeTruthy();
   });
 
-  it("keeps a taken workspace name open on Escape and Save", async () => {
+  it("keeps a taken name open with the reason, and drops it when left again", async () => {
     const server = serverFor(undefined);
     const user = userEvent.setup();
     mount(server, EDITABLE);
@@ -530,16 +530,17 @@ describe("bot mention settings", () => {
     server.state.mentionNameFailure = { kind: "mention_taken" };
     await user.clear(input);
     await user.type(input, "Occupied");
-    await user.keyboard("{Enter}");
-    await screen.findByText("Taken in Linear · Traycer");
     await user.keyboard("{Escape}");
     await screen.findByText("Taken in Linear · Traycer");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Taken in Linear · Traycer");
     expect(screen.getByRole("dialog", { name: "Linear" })).toBeTruthy();
-    expect(opsOf(server, "mention-name.check").length).toBeGreaterThanOrEqual(
-      2,
+
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Linear" })).toBeNull(),
     );
+    const reopened = await openService("Linear");
+    expect(within(reopened).getByText("@traycerai Triage Bot 2")).toBeTruthy();
+    expect(opsOf(server, "mention-name.check")).toHaveLength(1);
     expect(opsOf(server, "mention-name.update")).toHaveLength(0);
   });
 
@@ -748,6 +749,8 @@ describe("bot mention settings", () => {
     await waitFor(() =>
       expect(opsOf(server, "mentions.update")).toHaveLength(1),
     );
+    // The write reads the mentions again itself.
+    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(2));
 
     server.state.mentions = [
       {
@@ -765,7 +768,7 @@ describe("bot mention settings", () => {
       },
     ];
     await mounted.queryClient.invalidateQueries();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(2));
+    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(3));
 
     expect(screen.getByText("Alpha second team")).toBeTruthy();
     expect(screen.queryByText("team:alpha-second")).toBeNull();

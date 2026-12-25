@@ -28,6 +28,7 @@ import {
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
   confirmDisconnect,
+  chooseDisconnect,
   githubAccount,
   withHeldConnectorNotifications,
 } from "./environment-connectors-support";
@@ -58,11 +59,7 @@ import {
   wireRefusal,
 } from "./connector-return-runtime-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
-import {
-  choose,
-  chooseTrouble,
-  connectorNamed,
-} from "./connector-list-test-support";
+import { chooseTrouble, connectorNamed } from "./connector-list-test-support";
 
 const SERVERS_READ = `GET ${MCP_SERVERS_PATH}`;
 const SAVED_ATTEMPT_ID = "66666666-6666-4666-8666-666666666666";
@@ -101,7 +98,7 @@ describe("Connect on one service while another one's change is reread", () => {
       target: "a GitHub install",
       provider: "github",
       row: "GitHub",
-      button: "Connect another account",
+      button: "Add account",
     },
   ])("$target", ({ provider, row, button }) => {
     it.each([
@@ -499,7 +496,7 @@ describe("a GitHub removal on a list that was replaced", () => {
 
     await withHeldConnectorNotifications(async () => {
       await landReread(harness, reread);
-      choose(accountItem(scope, "octo-1"), "Disconnect");
+      chooseDisconnect(accountItem(scope, "octo-1"));
       confirmDisconnect();
     });
 
