@@ -126,7 +126,6 @@ import {
 } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
-import { SlackMark } from "@/components/icons/slack-mark";
 import {
   externalHeadDetail,
   externalNoteSentence,
@@ -136,6 +135,7 @@ import {
   slackSenderName,
 } from "@/components/chat/external-sender-label";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
+import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -912,7 +912,11 @@ function SlackMessageDisplayView({
   return (
     <div className="flex w-full flex-col gap-1.5 rounded-lg border border-border/40 px-4 py-3">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
-        <SlackMark className="size-3.5 shrink-0 text-muted-foreground" />
+        <ConnectorMarkImage
+          id="slack"
+          className="size-3.5 shrink-0"
+          fallback={null}
+        />
         <span className="sr-only">Slack message from</span>
         <span
           data-chat-find-unit={chatFindMessageSenderUnitId(messageId)}
