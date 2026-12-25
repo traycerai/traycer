@@ -43,6 +43,8 @@ export interface UnsentSend {
   readonly reason: string | null;
   /** `null` while the chat cannot send. */
   readonly retry: (() => void) | null;
+  /** A pressed Retry is still getting the message ready. */
+  readonly retrying: boolean;
   readonly edit: () => void;
   readonly remove: () => void;
 }

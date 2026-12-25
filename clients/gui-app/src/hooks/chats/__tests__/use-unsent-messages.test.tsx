@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { useStore } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -30,7 +31,10 @@ import {
   useUnsentMessages,
   useUnsentSends,
 } from "@/hooks/chats/use-unsent-messages";
-import { NO_FILES } from "@/lib/composer/message-files";
+import {
+  NO_FILES,
+  type MessageFilesOutcome,
+} from "@/lib/composer/message-files";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   persistKey,
@@ -124,6 +128,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   harness.handle.dispose();
+  toast.dismiss();
   localStorage.clear();
   useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
   useComposerDraftStore.setState({ drafts: {} });
@@ -206,11 +211,19 @@ interface MountedUnsent {
   };
 }
 
+const suppliedNow = (): Promise<MessageFilesOutcome> =>
+  Promise.resolve({ kind: "supplied", files: NO_FILES });
+
 function mountUnsent(canAct: boolean): MountedUnsent {
+  return mountUnsentWith(canAct, () => false, suppliedNow);
+}
+
+function mountUnsentWith(
+  canAct: boolean,
+  isQueueEditOpen: () => boolean,
+  supplyFiles: () => Promise<MessageFilesOutcome>,
+): MountedUnsent {
   const draftTarget = plainRestoreTarget(IDENTITY.epicId, IDENTITY.chatId);
-  const isQueueEditOpen = () => false;
-  const supplyFiles = () =>
-    Promise.resolve({ kind: "supplied" as const, files: NO_FILES });
   return renderHook(() => {
     const state = useStore(harness.handle.store);
     const messages = useUnsentMessages({ state, userId: "user-1", ...ADDRESS });
@@ -223,6 +236,8 @@ function mountUnsent(canAct: boolean): MountedUnsent {
       draftTarget,
       isQueueEditOpen,
       supplyFiles,
+      send: ({ messageId }, content) =>
+        harness.handle.store.getState().retryUnsentMessage(messageId, content),
     });
     return { ids: messages.map(({ messageId }) => messageId), offers };
   });
@@ -307,6 +322,20 @@ describe("a send lost to a reconnect", () => {
     expect(mountUnsent(true).result.current.ids).toEqual([messageId]);
   });
 
+  it("stays in this window when storage refuses it", () => {
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    const messageId = loseTwice();
+    const hook = mountUnsent(true);
+    expect(hook.result.current.ids).toEqual([messageId]);
+    act(() => offerFor(hook, messageId).remove());
+    expect(hook.result.current.ids).toEqual([]);
+    setItem.mockRestore();
+  });
+
   it("is dropped once the host shows the message after all", () => {
     const messageId = loseTwice();
     const hook = mountUnsent(true);
@@ -374,6 +403,28 @@ describe("Retry", () => {
     expect(hook.result.current.ids).toEqual([messageId]);
   });
 
+  it("shows it is working while the message's files are read, and sends once", async () => {
+    const messageId = loseTwice();
+    const files = Promise.withResolvers<MessageFilesOutcome>();
+    const hook = mountUnsentWith(
+      true,
+      () => false,
+      () => files.promise,
+    );
+    act(() => offerFor(hook, messageId).retry?.());
+    expect(offerFor(hook, messageId).retrying).toBe(true);
+    act(() => offerFor(hook, messageId).retry?.());
+
+    await act(async () => {
+      files.resolve({ kind: "supplied", files: NO_FILES });
+      await files.promise;
+    });
+    await waitFor(() => expect(sends()).toHaveLength(3));
+    answer("rejected", "The folder is gone.");
+    await waitFor(() => expect(offerFor(hook, messageId).retrying).toBe(false));
+    expect(sends()).toHaveLength(3);
+  });
+
   it("is not offered while the chat cannot send", () => {
     const messageId = loseTwice();
     expect(offerFor(mountUnsent(false), messageId).retry).toBeNull();
@@ -396,6 +447,17 @@ describe("Edit", () => {
     );
     expect(readStagedWorktreeIntent(STAGING_KEY)).toEqual(INTENT);
     expect(hook.result.current.ids).toEqual([]);
+  });
+
+  it("keeps the message, and says why, while a queued message is being edited", () => {
+    const messageId = loseTwice();
+    const hook = mountUnsentWith(true, () => true, suppliedNow);
+    act(() => offerFor(hook, messageId).edit());
+
+    expect(hook.result.current.ids).toEqual([messageId]);
+    expect(toast.getToasts()).toMatchObject([
+      { title: "Finish editing the queued message first." },
+    ]);
   });
 
   it.each([

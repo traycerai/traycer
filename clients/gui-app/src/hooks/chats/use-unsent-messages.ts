@@ -1,13 +1,21 @@
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import type { UnsentSend } from "@/components/chat/waiting-send-context";
 import { mergedIntoDraft } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
+  sendableContent,
   suppliedOrTold,
   type MessageFilesOutcome,
+  type SendableContent,
 } from "@/lib/composer/message-files";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import type {
   ChatSessionState,
   ChatSessionStoreHandle,
@@ -53,6 +61,11 @@ interface UnsentSendsInput {
   readonly supplyFiles: (
     content: UnsentMessage["content"],
   ) => Promise<MessageFilesOutcome>;
+  /** Sends a prepared retry, asking first where it would switch folders. */
+  readonly send: (
+    message: UnsentMessage,
+    content: SendableContent,
+  ) => boolean | Promise<boolean>;
 }
 
 const NO_UNSENT_MESSAGES: readonly UnsentMessage[] = [];
@@ -120,33 +133,56 @@ export function useUnsentSends(
   input: UnsentSendsInput,
 ): ReadonlyMap<string, UnsentSend> | null {
   const { messages, handle, hostId, epicId, chatId, canAct } = input;
-  const { draftTarget, isQueueEditOpen, supplyFiles } = input;
-  const preparing = useRef(new Set<string>());
+  const { draftTarget, isQueueEditOpen, supplyFiles, send } = input;
+  const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
+  const pressed = useRef(new Set<string>());
+  // Preparing takes time, and the message goes out as the chat stands then.
+  const sendNow = useRef(send);
+  useLayoutEffect(() => {
+    sendNow.current = send;
+  }, [send]);
 
   const retry = useCallback(
-    async (message: UnsentMessage): Promise<void> => {
+    (message: UnsentMessage): void => {
       const { messageId } = message;
-      if (preparing.current.has(messageId)) return;
-      preparing.current.add(messageId);
-      try {
+      if (pressed.current.has(messageId)) return;
+      pressed.current.add(messageId);
+      setRetrying(new Set(pressed.current));
+      const lifetime = captureAccountWriteLifetime();
+      const prepareAndSend = async (): Promise<void> => {
         const files = suppliedOrTold(
           await supplyFiles(message.content),
           "message",
         );
-        if (files !== null)
-          handle.store.getState().retryUnsentMessage(messageId, files);
-      } finally {
-        preparing.current.delete(messageId);
-      }
+        if (files === null) return;
+        const inlined = await reinlineRefusedSendContent({
+          content: message.content,
+          hostId,
+        });
+        const content = sendableContent(inlined.content, files);
+        if (!accountWriteLifetimeCurrent(lifetime)) return;
+        const sent = content !== null && sendNow.current(message, content);
+        if (sent === false) toast("Message not sent. Try again.");
+        // Waits on the folder question; the person who dismisses it knows.
+        await sent;
+      };
+      void prepareAndSend().finally(() => {
+        pressed.current.delete(messageId);
+        setRetrying(new Set(pressed.current));
+      });
     },
-    [handle.store, supplyFiles],
+    [hostId, supplyFiles],
   );
 
   const edit = useCallback(
     (messageId: string): void => {
       const message = readUnsentMessage(messageId);
       const address = draftTarget.resolve();
-      if (message === null || address === null || isQueueEditOpen()) return;
+      if (message === null || address === null) return;
+      if (isQueueEditOpen()) {
+        toast("Finish editing the queued message first.");
+        return;
+      }
       const wasEmpty = !contentIsSubmittable(
         readComposerDraftSnapshot(address).content,
       );
@@ -196,11 +232,12 @@ export function useUnsentSends(
         message.messageId,
         {
           reason: message.reason,
-          retry: canAct ? () => void retry(message) : null,
+          retry: canAct ? () => retry(message) : null,
+          retrying: retrying.has(message.messageId),
           edit: () => edit(message.messageId),
           remove: () => dropUnsentMessages([message.messageId]),
         },
       ]),
     );
-  }, [canAct, edit, messages, retry]);
+  }, [canAct, edit, messages, retry, retrying]);
 }

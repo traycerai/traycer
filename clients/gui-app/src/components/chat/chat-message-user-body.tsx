@@ -1327,9 +1327,16 @@ function UnsentSendActions({
         variant="muted"
         size="xs"
         aria-label="Retry unsent message"
-        disabled={unsent.retry === null}
+        disabled={unsent.retry === null || unsent.retrying}
         onClick={unsent.retry ?? undefined}
       >
+        {unsent.retrying ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId="unsent-retry-spinner"
+            variant={undefined}
+          />
+        ) : null}
         Retry
       </Button>
       <Button

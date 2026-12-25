@@ -198,7 +198,10 @@ import type {
   OpenChatQueuedPromptItem,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBinding,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
@@ -508,6 +511,7 @@ import {
   useUnsentMessages,
   useUnsentSends,
 } from "@/hooks/chats/use-unsent-messages";
+import type { UnsentMessage } from "@/stores/chats/unsent-message-store";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
 import { useOpenChangeHost } from "./use-open-change-host";
 import {
@@ -705,6 +709,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import {
   messageFiles,
   NO_FILES,
+  type SendableContent,
   sendableOrTold,
   suppliedOrTold,
   type SuppliedFiles,
@@ -4552,10 +4557,14 @@ type GatedChatSend = {
 };
 
 // The folders a gated send would commit: the chat's staged pick for a send,
-// or, for a queued message's edit, that message's own folders as saving it
+// the message's own for one sent again from its "Not sent" copy, or, for a queued message's edit, that message's own folders as saving it
 // would leave them. `messageId` tells a row that began from one removed.
 type GatedSendFolders =
   | { readonly kind: "staged" }
+  | {
+      readonly kind: "unsent";
+      readonly worktreeIntent: WorktreeIntent | null;
+    }
   | {
       readonly kind: "queue-edit";
       readonly queueItemId: string;
@@ -6013,22 +6022,6 @@ function useChatTileSessionViewModel(
     !servedByPool && ownerAnswer === true,
     profile !== null,
   );
-  const supplyUnsentFiles = useCallback(
-    (content: Parameters<ChatFilesSupply>[0]) =>
-      supplyChatFiles(content, takeWritePress()),
-    [supplyChatFiles, takeWritePress],
-  );
-  const unsentSends = useUnsentSends({
-    messages: unsentMessages,
-    handle,
-    hostId: viewModelHostId,
-    epicId: currentEpicId,
-    chatId: node.id,
-    canAct: canAct && !isCopy,
-    draftTarget: restoreDraftTarget,
-    isQueueEditOpen,
-    supplyFiles: supplyUnsentFiles,
-  });
   const stopPending = Object.values(state.pendingActions).some(
     (action) => action.action === "stop",
   );
@@ -6762,8 +6755,11 @@ function useChatTileSessionViewModel(
   // `null` when the queued message whose edit it judges has left the queue.
   const judgeGatedSend = useCallback(
     (folders: GatedSendFolders): GatedSendJudgement | null => {
-      const binding = state.worktreeBinding;
-      if (folders.kind === "staged") {
+      if (folders.kind !== "queue-edit") {
+        const binding =
+          folders.kind === "staged"
+            ? state.worktreeBinding
+            : handle.store.getState().worktreeBinding;
         const stagedKey: WorktreeStagingKey = {
           surface: "owner",
           hostId: activeHostId,
@@ -6771,7 +6767,10 @@ function useChatTileSessionViewModel(
           ownerKind: "chat",
           ownerId: node.id,
         };
-        const draft = readStagedWorktreeIntent(stagedKey);
+        const draft =
+          folders.kind === "staged"
+            ? readStagedWorktreeIntent(stagedKey)
+            : folders.worktreeIntent;
         // A person's send while a turn runs never stops it, in any view: its
         // host runs it once the turn has ended, so, as for a queued row, its
         // disclosure leaves the turn out.
@@ -6909,6 +6908,49 @@ function useChatTileSessionViewModel(
     },
     [judgeGatedSend, node.id],
   );
+
+  const sendUnsent = useCallback(
+    (
+      { messageId, settings, deliveryPolicy, worktreeIntent }: UnsentMessage,
+      content: SendableContent,
+    ): boolean | Promise<boolean> =>
+      submitThroughRebindGate({
+        submit: {
+          content,
+          files: NO_FILES,
+          contentText: "",
+          attachments: [],
+          settings,
+          deliveryPolicy,
+          restore: { content, browserAnnotations: [] },
+          restartConfirmed: false,
+        },
+        fromEviction: false,
+        dispatch: () =>
+          !personWriteBlockedNow() &&
+          handle.store.getState().retryUnsentMessage(messageId, content),
+        refusal: NO_LIVE_SEND_REFUSAL,
+        folders: { kind: "unsent", worktreeIntent },
+      }).accepted,
+    [handle.store, personWriteBlockedNow, submitThroughRebindGate],
+  );
+  const supplyUnsentFiles = useCallback(
+    (content: Parameters<ChatFilesSupply>[0]) =>
+      supplyChatFiles(content, takeWritePress()),
+    [supplyChatFiles, takeWritePress],
+  );
+  const unsentSends = useUnsentSends({
+    messages: unsentMessages,
+    handle,
+    hostId: viewModelHostId,
+    epicId: currentEpicId,
+    chatId: node.id,
+    canAct: canAct && !isCopy && !taskMoving,
+    draftTarget: restoreDraftTarget,
+    isQueueEditOpen,
+    supplyFiles: supplyUnsentFiles,
+    send: sendUnsent,
+  });
 
   const submitBoundSandboxMessage = useBoundSandboxSend({
     epicId: currentEpicId,

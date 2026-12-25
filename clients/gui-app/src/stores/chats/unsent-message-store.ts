@@ -133,31 +133,41 @@ function withImagesByHash(
   return visit(sent);
 }
 
+/**
+ * Sets the state, and answers whether it was saved. Storage that throws
+ * leaves this window's state set.
+ */
+function saved(
+  state: Pick<UnsentMessageState, "messages" | "unsavedIds">,
+): boolean {
+  try {
+    useUnsentMessageStore.setState(state);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Keeps a message that did not go through. Answers whether it was saved. */
 export function keepUnsentMessage(message: UnsentMessage): boolean {
   const { messageId } = message;
-  const kept = {
-    ...message,
-    content: withImagesByHash(message.content, message.restoreContent),
-  };
+  const { messages: held, unsavedIds } = useUnsentMessageStore.getState();
   const messages = {
-    ...useUnsentMessageStore.getState().messages,
-    [messageId]: kept,
+    ...held,
+    [messageId]: {
+      ...message,
+      content: withImagesByHash(message.content, message.restoreContent),
+    },
   };
-  const { unsavedIds } = useUnsentMessageStore.getState();
-  try {
-    useUnsentMessageStore.setState({
+  if (
+    saved({
       messages,
       unsavedIds: new Set([...unsavedIds].filter((id) => id !== messageId)),
-    });
+    })
+  )
     return true;
-  } catch {
-    useUnsentMessageStore.setState({
-      messages,
-      unsavedIds: new Set([...unsavedIds, messageId]),
-    });
-    return false;
-  }
+  saved({ messages, unsavedIds: new Set([...unsavedIds, messageId]) });
+  return false;
 }
 
 export function readUnsentMessage(messageId: string): UnsentMessage | null {
@@ -173,7 +183,7 @@ export function dropUnsentMessages(messageIds: Iterable<string>): void {
     [...messageIds].filter((id) => Object.hasOwn(state.messages, id)),
   );
   if (dropped.size === 0) return;
-  useUnsentMessageStore.setState({
+  saved({
     messages: Object.fromEntries(
       Object.entries(state.messages).filter(([id]) => !dropped.has(id)),
     ),

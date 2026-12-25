@@ -387,11 +387,7 @@ import {
   readUnsentMessage,
 } from "@/stores/chats/unsent-message-store";
 import type { Attachment } from "@/lib/composer/types";
-import {
-  sendableContent,
-  type SendableContent,
-  type SuppliedFiles,
-} from "@/lib/composer/message-files";
+import type { SendableContent } from "@/lib/composer/message-files";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   collectAnnotationImageHashes,
@@ -2827,10 +2823,11 @@ export interface ChatSessionState {
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
   /**
-   * Sends a "Not sent" message again as it first went out. It stays saved
-   * until the host has it.
+   * Sends a "Not sent" message again as it first went out, with `content` its
+   * document and image bytes. It stays saved until the host has it. Answers
+   * whether it went out.
    */
-  retryUnsentMessage: (messageId: string, files: SuppliedFiles) => void;
+  retryUnsentMessage: (messageId: string, content: SendableContent) => boolean;
   /**
    * Gives a seeded message that is not to be sent back to the composer, the way
    * a refused send comes back.
@@ -7351,59 +7348,40 @@ export function createChatSessionStoreWithNotificationDependencies(
       return { clientActionId: sentClientActionId, messageId };
     };
 
-    const retryingUnsentIds = new Set<string>();
-    const retryUnsent = async (
+    const retryUnsent = (
       messageId: string,
-      files: SuppliedFiles,
-    ): Promise<void> => {
+      content: SendableContent,
+    ): boolean => {
       const message = readUnsentMessage(messageId);
       if (
         message === null ||
-        retryingUnsentIds.has(messageId) ||
-        !canSendAction(get)
-      )
-        return;
-      const lifetime = captureAccountWriteLifetime();
-      retryingUnsentIds.add(messageId);
-      try {
-        const inlined = await reinlineRefusedSendContent({
-          content: message.content,
-          hostId: options.hostId,
-        });
-        const content = sendableContent(inlined.content, files);
-        if (
-          content === null ||
-          disposed ||
-          !draftWriteStillCurrent(lifetime) ||
-          readUnsentMessage(messageId) === null ||
-          Object.values(get().pendingActions).some(
-            (action) => action.messageId === messageId,
-          )
+        !canSendAction(get) ||
+        Object.values(get().pendingActions).some(
+          (action) => action.messageId === messageId,
         )
-          return;
-        dispatchMessage({
-          clientActionId: uuidv4(),
-          messageId,
-          content,
-          attachments: [
-            ...buildAttachmentsFromJSONContent(content),
-            ...message.browserAnnotations,
-          ],
-          sender: message.sender,
-          settings: message.settings,
-          deliveryPolicy: message.deliveryPolicy,
-          restore: {
-            content: message.restoreContent,
-            browserAnnotations: message.browserAnnotations,
-          },
-          accountContext: message.accountContext,
-          sentFromHostId: message.sentFromHostId,
-          worktreeIntent: message.worktreeIntent,
-          resent: true,
-        });
-      } finally {
-        retryingUnsentIds.delete(messageId);
-      }
+      )
+        return false;
+      const sent = dispatchMessage({
+        clientActionId: uuidv4(),
+        messageId,
+        content,
+        attachments: [
+          ...buildAttachmentsFromJSONContent(content),
+          ...message.browserAnnotations,
+        ],
+        sender: message.sender,
+        settings: message.settings,
+        deliveryPolicy: message.deliveryPolicy,
+        restore: {
+          content: message.restoreContent,
+          browserAnnotations: message.browserAnnotations,
+        },
+        accountContext: message.accountContext,
+        sentFromHostId: message.sentFromHostId,
+        worktreeIntent: message.worktreeIntent,
+        resent: true,
+      });
+      return sent !== null;
     };
 
     /**
@@ -17750,9 +17728,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         return sent;
       },
 
-      retryUnsentMessage: (messageId, files) => {
-        void retryUnsent(messageId, files);
-      },
+      retryUnsentMessage: retryUnsent,
       setCurrentComposerSettings: (settings) => {
         set((state) => {
           if (
