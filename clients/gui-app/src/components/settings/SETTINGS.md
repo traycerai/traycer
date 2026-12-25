@@ -1625,8 +1625,8 @@ who never joined, the preview has its three rows as before. The preview asks
 for the computers in its query (`include=computers`), as an older service
 refuses a body key it doesn't know.
 
-**What Secrets asks for.** One list answers every reader of
-`environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
+**What Secrets asks for.** One list answers every reader of the
+whole `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
 It leaves out who holds each secret and each removal's per-host progress
 (`omit=holders,removal_targets`), and adds each key's type and limits, failed
 cleanups, what computers get of each secret and value dates

@@ -9,6 +9,10 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // one of them a second time. The library is patched for it
 // (`patches/@legendapp%2Flist@3.3.4.patch`). The fixture is
 // `src/__tests__/browser/legend-list-show-rows.tsx`.
+//
+// A list whose scroller goes where it is sent shows its rows before the next
+// paint. The rows stay unseen while it stands elsewhere, so here it comes to
+// rest a little short until a few frames have painted.
 
 /** What a press at the middle of the list would have landed on in one frame. */
 type Landing = "row" | "list" | "scroller" | "outside";
@@ -17,6 +21,8 @@ interface Opening {
   /** One entry for each frame in which the rows were built and unseen. */
   readonly unseen: Landing[];
   shown: boolean;
+  /** The frames so far in which the rows were built and unseen. */
+  frames: number;
 }
 
 declare global {
@@ -27,6 +33,35 @@ declare global {
 }
 
 const ROWS = 40;
+/** How far short of its target a held scroller stands. */
+const SHORT_PX = 20;
+/** The unseen frames a held scroller gives. */
+const UNSEEN_FRAMES = 3;
+
+/** Every scroller stops short until the rows were unseen for some frames. Runs in the page. */
+function stopShort({
+  short,
+  frames,
+}: {
+  readonly short: number;
+  readonly frames: number;
+}): void {
+  const goTo: unknown = Reflect.get(Element.prototype, "scrollTo");
+  if (typeof goTo !== "function") throw new Error("no scrollTo to hold");
+  Element.prototype.scrollTo = function (
+    this: Element,
+    ...args: unknown[]
+  ): void {
+    const to = args.at(0);
+    const held = (window.__opening?.frames ?? 0) < frames;
+    if (!held || typeof to !== "object" || to === null) {
+      Reflect.apply(goTo, this, args);
+      return;
+    }
+    const top = Number(Reflect.get(to, "top") ?? this.scrollTop) - short;
+    Reflect.apply(goTo, this, [{ ...to, top }]);
+  };
+}
 
 /** The ways rows come to be built unseen. */
 const WAYS = [
@@ -38,6 +73,10 @@ type Way = (typeof WAYS)[number];
 
 async function openPage(page: Page, way: Way): Promise<void> {
   await page.setViewportSize({ width: 1000, height: 800 });
+  await page.addInitScript(stopShort, {
+    short: SHORT_PX,
+    frames: UNSEEN_FRAMES,
+  });
   await page.goto(fixture("legend-list-show-rows"));
   await page.waitForFunction(() => window.__setRows !== undefined);
   if (way.before === null) return;
@@ -61,7 +100,7 @@ function followRows({
   readonly listId: string;
   readonly press: boolean;
 }): void {
-  const opening: Opening = { unseen: [], shown: false };
+  const opening: Opening = { unseen: [], shown: false, frames: 0 };
   window.__opening = opening;
   const landing = (list: Element): Landing => {
     const { left, top, width, height } = list.getBoundingClientRect();
@@ -78,6 +117,7 @@ function followRows({
     if (list && rows) {
       opening.shown = rows.style.opacity === "1";
       performance.mark(opening.shown ? "rows-shown" : "rows-unseen");
+      if (!opening.shown) opening.frames += 1;
       if (!opening.shown && press) opening.unseen.push(landing(list));
     }
     if (!opening.shown) requestAnimationFrame(tick);
@@ -184,14 +224,26 @@ for (const way of WAYS) {
 }
 
 // The chat puts its own classes and styles on the list. One that made the
-// content box a stacking context would let presses through to unseen rows.
+// content box a stacking context would let presses through to unseen rows. The
+// chat opens where the person had left it: one that follows its end sends the
+// list there with a command of its own, and that shows the rows.
 test("a press reaches no unseen row of a chat that opens", async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 800 });
-  await page.addInitScript(followRows, {
+  await page.addInitScript(stopShort, {
+    short: SHORT_PX,
+    frames: UNSEEN_FRAMES,
+  });
+  await page.goto(
+    `${fixture("courier-old-chat-eye")}?history=unfolded&uneven=60&held&leftAt=assistant:message-uneven-assistant-50-turn`,
+  );
+  await page.waitForFunction(() => window.__eyeProbe?.ready === true);
+  await page.evaluate(() => window.__eyeProbe?.chooseView(true));
+  await expect(page.getByTestId("chat-tile")).toBeVisible();
+  await page.evaluate(followRows, {
     listId: "chat-messages-scroll",
     press: true,
   });
-  await page.goto(`${fixture("chat-scroll-model")}?tail=200`);
+  await page.evaluate(() => window.__eyeProbe?.answer());
   await rowsShown(page);
   await expectNoRowPressed(page);
 });

@@ -169,6 +169,20 @@ function touchInit(input: {
   };
 }
 
+/** A finger on the page while another one rests elsewhere in the app. */
+function besideRestingFinger(input: {
+  readonly pointerId: number;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly buttons: number;
+}): Record<string, unknown> {
+  return {
+    ...touchInit(input),
+    pointerId: input.pointerId,
+    isPrimary: false,
+  };
+}
+
 function mouseInit(input: {
   readonly clientX: number;
   readonly clientY: number;
@@ -329,13 +343,13 @@ function appliedTouchSessions(
   };
 }
 
-function renderNativeTouchTile(
+function mountNativeTouchTile(
   line: { readonly major: number; readonly minor: number },
-  options: NativeTouchTileOptions,
+  sessions: BrowserSessionsState,
 ): FakeStreamSession {
   hookState.streamClient = new ScreencastLineStreamClient(true, line);
   renderPeekTile(
-    <BrowserSessionsContext.Provider value={appliedTouchSessions(options)}>
+    <BrowserSessionsContext.Provider value={sessions}>
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
         visible={hookState.visible}
@@ -347,7 +361,14 @@ function renderNativeTouchTile(
       />
     </BrowserSessionsContext.Provider>,
   );
-  const stream = liveStream();
+  return liveStream();
+}
+
+function renderNativeTouchTile(
+  line: { readonly major: number; readonly minor: number },
+  options: NativeTouchTileOptions,
+): FakeStreamSession {
+  const stream = mountNativeTouchTile(line, appliedTouchSessions(options));
   presentLiveFrame(stream);
   return stream;
 }
@@ -786,16 +807,183 @@ describe("BrowserPeekTile touch translation", () => {
     expect(frames[1]?.slice(1)).not.toEqual(frames[0]?.slice(1));
   });
 
-  it("does not start native touch for a non-primary contact without an active primary", () => {
+  it("sends a drag made while another finger rests elsewhere in the app", () => {
     const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const overlay = overlayButton();
+    const finger = (clientY: number, buttons: number) =>
+      besideRestingFinger({ pointerId: 4, clientX: 400, clientY, buttons });
+    fireEvent.pointerDown(overlay, finger(300, 1));
     emitArmed(stream);
-    fireEvent.pointerDown(overlayButton(), {
-      ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
-      pointerId: 4,
-      isPrimary: false,
-    });
+    fireEvent.pointerMove(overlay, finger(360, 1));
+    fireEvent.pointerUp(overlay, finger(360, 0));
 
-    expect(pointerFrames(stream, "touchStart")).toHaveLength(0);
+    expect(
+      stream.sentFrames.flatMap((frame) =>
+        frame.kind === "pointer" ? [frame.type] : [],
+      ),
+    ).toEqual(["touchStart", "touchMove", "touchEnd"]);
+  });
+
+  it("sends a tap made while another finger rests elsewhere in the app", () => {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const overlay = overlayButton();
+    const finger = (buttons: number) =>
+      besideRestingFinger({
+        pointerId: 4,
+        clientX: 400,
+        clientY: 300,
+        buttons,
+      });
+    fireEvent.pointerDown(overlay, finger(1));
+    emitArmed(stream);
+    fireEvent.pointerUp(overlay, finger(0));
+
+    expect(
+      stream.sentFrames.flatMap((frame) =>
+        frame.kind === "pointer" ? [frame.type] : [],
+      ),
+    ).toEqual(["touchStart", "touchEnd"]);
+  });
+
+  it("sends both fingers of a pinch made while another finger rests elsewhere in the app", () => {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const overlay = overlayButton();
+    const finger = (pointerId: number, clientX: number, buttons: number) =>
+      besideRestingFinger({ pointerId, clientX, clientY: 300, buttons });
+    fireEvent.pointerDown(overlay, finger(10, 300, 1));
+    emitArmed(stream);
+    fireEvent.pointerDown(overlay, finger(11, 500, 1));
+    fireEvent.pointerMove(overlay, finger(10, 200, 1));
+    fireEvent.pointerMove(overlay, finger(11, 600, 1));
+    fireEvent.pointerUp(overlay, finger(10, 200, 0));
+    fireEvent.pointerUp(overlay, finger(11, 600, 0));
+
+    const [first, second] = pointerFrames(stream, "touchStart").map(
+      (frame) => frame.touchId,
+    );
+    expect(second).not.toBe(first);
+    for (const type of ["touchStart", "touchMove", "touchEnd"])
+      expect(pointerFrames(stream, type).map((frame) => frame.touchId)).toEqual(
+        [first, second],
+      );
+  });
+
+  it.each(["pointerUp", "pointerCancel"] as const)(
+    "sends the next finger beside a resting one after the one before it ended by %s",
+    (ending) => {
+      const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+      const overlay = overlayButton();
+      const finger = (pointerId: number, buttons: number) =>
+        besideRestingFinger({
+          pointerId,
+          clientX: 400,
+          clientY: 300,
+          buttons,
+        });
+      fireEvent.pointerDown(overlay, finger(4, 1));
+      emitArmed(stream);
+      fireEvent[ending](overlay, finger(4, 0));
+      fireEvent.pointerDown(overlay, finger(5, 1));
+
+      expect(pointerFrames(stream, "touchStart")).toHaveLength(2);
+    },
+  );
+
+  it("takes its window listeners for lifts off when it unmounts with a finger still down", () => {
+    renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const liftListeners = (calls: typeof added.mock.calls) =>
+      calls.filter(
+        ([type]) => type === "pointerup" || type === "pointercancel",
+      );
+    fireEvent.pointerDown(
+      overlayButton(),
+      besideRestingFinger({
+        pointerId: 4,
+        clientX: 400,
+        clientY: 300,
+        buttons: 1,
+      }),
+    );
+    const listening = liftListeners(added.mock.calls);
+    expect(listening.map(([type]) => type)).toEqual([
+      "pointerup",
+      "pointercancel",
+    ]);
+
+    cleanup();
+
+    expect(liftListeners(removed.mock.calls)).toEqual(
+      expect.arrayContaining(listening),
+    );
+  });
+
+  it("notes a tap beside a resting finger as lost while the page cannot take it", () => {
+    const stream = mountNativeTouchTile(
+      CURRENT_SCREENCAST_LINE,
+      appliedTouchSessions({}),
+    );
+    const overlay = overlayButton();
+    const finger = (pointerId: number, buttons: number) =>
+      besideRestingFinger({
+        pointerId,
+        clientX: 400,
+        clientY: 300,
+        buttons,
+      });
+    expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
+    fireEvent.pointerDown(overlay, finger(4, 1));
+    presentLiveFrame(stream);
+    fireEvent.pointerUp(overlay, finger(4, 0));
+    fireEvent(imeInput(), insertTextEvent("after the lost tap"));
+    emitArmed(stream);
+
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "insertText"),
+    ).toEqual([]);
+  });
+
+  it("sends a tap beside a resting finger after a pinch zoomed only the picture", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    // The agent holds the size, and this host lets a person use the page too.
+    const stream = mountNativeTouchTile(CURRENT_SCREENCAST_LINE, {
+      ...appliedTouchSessions({ fitOwnerId: null, agentDriven: true }),
+      supportsSharedAgentInput: true,
+    });
+    presentLiveFrame(stream);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    const gate = overlayButton();
+    const image = screen.getByAltText("Browser screencast");
+    const frame = image.closest("div.shrink-0");
+    // The pinch captures both fingers here, so their lifts arrive here too.
+    const pinchCapture = image.closest("div.overflow-auto")?.parentElement;
+    if (!(frame instanceof HTMLDivElement) || !pinchCapture)
+      throw new Error("expected the painted native preview frame");
+    const before = frame.style.width;
+    const finger = (pointerId: number, clientX: number, buttons: number) =>
+      besideRestingFinger({ pointerId, clientX, clientY: 100, buttons });
+
+    fireEvent.pointerDown(gate, finger(10, 100, 1));
+    emitArmed(stream);
+    fireEvent.pointerDown(gate, finger(11, 200, 1));
+    fireEvent.lostPointerCapture(gate, finger(10, 100, 1));
+    fireEvent.pointerMove(pinchCapture, finger(11, 300, 1));
+    fireEvent.pointerUp(pinchCapture, finger(10, 100, 0));
+    fireEvent.pointerUp(pinchCapture, finger(11, 300, 0));
+    expect(frame.style.width).not.toBe(before);
+    fireEvent.pointerDown(gate, finger(12, 400, 1));
+    fireEvent.pointerUp(gate, finger(12, 400, 0));
+
+    expect(
+      stream.sentFrames.flatMap((sent) =>
+        sent.kind === "pointer" ? [sent.type] : [],
+      ),
+    ).toEqual(["touchStart", "touchCancel", "touchStart", "touchEnd"]);
   });
 
   it("keeps an agent-held preview pinch local to its painted frame", async () => {
