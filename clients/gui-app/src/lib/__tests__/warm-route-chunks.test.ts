@@ -1,21 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routeChunkWarmers } from "@/lib/warm-route-chunks";
 
-const EPIC_MODULES = [
-  "@/routes/epics-layout-route-components",
-  "@/routes/epic-tab-route-components",
-  "@/components/epic-tabs/epic-surface",
-];
+const EPIC_MODULES = ["@/components/epic-tabs/epic-surface"];
 
 const DESKTOP_MODULES = [
   ...EPIC_MODULES,
-  "@/routes/draft-route-components",
   "@/components/home-focus/home-focus-view",
   "@/components/home/landing-draft-surface",
   "@/providers/draft-surface-provider",
   "@/components/epics/history-surface",
   "@/components/settings/settings-surface",
   "@/components/sample-workspace/sample-workspace-surface",
+];
+
+// The task page, and the Start Page that imports it.
+const TASK_PAGE_MODULES = [
+  "@/components/epic-tabs/epic-surface",
+  "@/components/home/landing-draft-surface",
 ];
 
 // Every warmed module is replaced by a stub that records its own evaluation,
@@ -76,13 +77,39 @@ describe("warmRouteChunks", () => {
     mobile.setMobileApp(false);
   });
 
-  it("warms every surface at idle on desktop, without waiting for a render", async () => {
-    const { warmRouteChunks } = await loadWarmer(false, []);
+  it("warms every surface but the task page at idle on desktop, and that one once the window has drawn", async () => {
+    const { warmRouteChunks, releaseTaskPageWarmUp } = await loadWarmer(
+      false,
+      [],
+    );
 
     warmRouteChunks();
     await settleImports();
     expect([...imported]).toEqual([]);
     await vi.runAllTimersAsync();
+    await settleImports();
+    expect([...imported].toSorted()).toEqual(
+      DESKTOP_MODULES.filter(
+        (module) => !TASK_PAGE_MODULES.includes(module),
+      ).toSorted(),
+    );
+
+    releaseTaskPageWarmUp();
+    await vi.runAllTimersAsync();
+    await settleImports();
+    expect([...imported].toSorted()).toEqual([...DESKTOP_MODULES].toSorted());
+  });
+
+  it("warms every surface on desktop in one idle moment when the window has drawn before it", async () => {
+    const { warmRouteChunks, releaseTaskPageWarmUp } = await loadWarmer(
+      false,
+      [],
+    );
+
+    warmRouteChunks();
+    releaseTaskPageWarmUp();
+    // A busy window's next idle moment can be 2 s away.
+    await vi.runOnlyPendingTimersAsync();
     await settleImports();
 
     expect([...imported].toSorted()).toEqual([...DESKTOP_MODULES].toSorted());
@@ -141,12 +168,16 @@ describe("warmRouteChunks", () => {
     };
     process.on("unhandledRejection", onUnhandled);
     try {
-      const { warmRouteChunks } = await loadWarmer(false, missing);
+      const { warmRouteChunks, releaseTaskPageWarmUp } = await loadWarmer(
+        false,
+        missing,
+      );
       // The warmer's own logger instance: `loadWarmer` resets the module graph.
       const { appLogger } = await import("@/lib/logger");
       const warn = vi.spyOn(appLogger, "warn");
 
       warmRouteChunks();
+      releaseTaskPageWarmUp();
       await vi.runAllTimersAsync();
       await settleImports();
       // Node reports an unhandled rejection only after the microtask queue
@@ -181,18 +212,13 @@ describe("warmRouteChunks", () => {
 describe("routeChunkWarmers", () => {
   it("pins the exact phone warmer list, in order", () => {
     expect(routeChunkWarmers(true).map((warmer) => warmer.module)).toEqual([
-      "@/routes/epics-layout-route-components",
-      "@/routes/epic-tab-route-components",
       "@/components/epic-tabs/epic-surface",
     ]);
   });
 
   it("pins the exact desktop warmer list, in order", () => {
     expect(routeChunkWarmers(false).map((warmer) => warmer.module)).toEqual([
-      "@/routes/epics-layout-route-components",
-      "@/routes/epic-tab-route-components",
       "@/components/epic-tabs/epic-surface",
-      "@/routes/draft-route-components",
       "@/components/home-focus/home-focus-view",
       "@/components/home/landing-draft-surface",
       "@/providers/draft-surface-provider",
