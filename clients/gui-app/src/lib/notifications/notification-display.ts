@@ -1003,6 +1003,7 @@ function activationRoute(
     case "legacy":
       return parsed.payload;
     case "chatLink":
+    case "connectorLink":
     case "unknown":
       return null;
   }

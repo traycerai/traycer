@@ -107,6 +107,7 @@ import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
+import { NewBotWindowHost } from "./new-bot-window";
 import {
   connectorApprovalWait,
   type ConnectorApprovalWait,
@@ -213,17 +214,21 @@ export function EnvironmentMcpServersPage(props: {
       />
     );
   }
+  const page = (
+    <EnvironmentMcpServers
+      key={`${configurationKey}:${services.viewKey}`}
+      services={services}
+      visit={props.visit}
+    />
+  );
+  if (props.visit !== undefined) return page;
   return (
     <>
-      <EnvironmentMcpServers
-        key={`${configurationKey}:${services.viewKey}`}
-        services={services}
-        visit={props.visit}
-      />
+      <NewBotWindowHost>{page}</NewBotWindowHost>
       {/* Beside the list, which is drawn anew when the sign-in is renewed: what
           the person has typed in a bot's window must outlive that. A page the
           window opens itself is a visit. */}
-      {props.visit === undefined ? <BotOverSettings /> : null}
+      <BotOverSettings />
     </>
   );
 }

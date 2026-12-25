@@ -6,16 +6,15 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
-import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { useUsageBotStatus } from "@/components/task-bots/use-usage-bot-status";
-import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
-import { holdEpicSession } from "@/lib/epics/epic-parking-open-tabs";
-import { EpicSessionProvider } from "@/providers/epic-session-provider";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { HeldTaskSession } from "./held-task-session";
+import { HELD_TASK_DEADLINE_MS } from "./held-task-deadline";
 
 interface HeldBot {
   readonly taskId: string;
@@ -32,24 +31,15 @@ export function BotOverSettings(): ReactNode {
     return null;
   const { taskId, holderId, botChatId, botOwnerKey, opening } = target;
   return (
-    <HeldTask
+    <OpenedBot
       key={opening}
       bot={{ taskId, holderId, botChatId, botOwnerKey, opening }}
     />
   );
 }
 
-/** Holds the bot's task open, as its tab would, for as long as it is drawn. */
-function HeldTask({ bot }: { readonly bot: HeldBot }): ReactNode {
+function OpenedBot({ bot }: { readonly bot: HeldBot }): ReactNode {
   const { taskId, holderId, opening } = bot;
-  useLayoutEffect(() => {
-    const release = holdEpicSession(taskId, holderId);
-    setEpicSurfaceVisibility(taskId, holderId, true);
-    return () => {
-      setEpicSurfaceVisibility(taskId, holderId, false);
-      release();
-    };
-  }, [taskId, holderId]);
   const drawn = useRef(false);
   useLayoutEffect(() => {
     drawn.current = true;
@@ -63,11 +53,9 @@ function HeldTask({ bot }: { readonly bot: HeldBot }): ReactNode {
     };
   }, [opening]);
   return (
-    <EpicSessionProvider epicId={taskId} tabId={holderId}>
-      <EpicViewTabContext.Provider value={holderId}>
-        <BotOnceReady bot={bot} />
-      </EpicViewTabContext.Provider>
-    </EpicSessionProvider>
+    <HeldTaskSession taskId={taskId} holderId={holderId}>
+      <BotOnceReady bot={bot} />
+    </HeldTaskSession>
   );
 }
 
@@ -77,7 +65,11 @@ function BotOnceReady({ bot }: { readonly bot: HeldBot }): ReactNode {
   // Once drawn, the window itself says what becomes of the bot.
   const [ready, setReady] = useState(false);
   if (status === "ready" && !ready) setReady(true);
-  const failed = status === "failed" && !ready;
+  const late = useLoadDeadline(
+    status === "pending" && !ready ? bot.holderId : null,
+    HELD_TASK_DEADLINE_MS,
+  );
+  const failed = (status === "failed" || late) && !ready;
   useEffect(() => {
     if (!failed) return;
     toast("Couldn't open this bot");

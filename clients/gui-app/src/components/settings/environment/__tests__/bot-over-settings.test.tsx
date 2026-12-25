@@ -195,7 +195,7 @@ describe("a bot opened over Settings", () => {
 
       expect(await screen.findByText("Couldn't open this bot")).toBeDefined();
       expect(targetOpen()).toBe(false);
-      expect(editBot()).toHaveProperty("disabled", false);
+      expect(editBot().getAttribute("aria-disabled")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
     },
   );
