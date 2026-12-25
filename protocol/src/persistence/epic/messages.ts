@@ -373,6 +373,11 @@ const externalWriterSchema = lazySchema(() =>
       })
       .nullable(),
     approvedOnly: z.boolean(),
+    /**
+     * The account is linked and the bot has no team: the owner of a personal
+     * bot, who counts as yes whatever `answer` holds. Absent for anyone else.
+     */
+    linkedOwner: z.literal(true).optional(),
     place: z.object({
       title: z.string().nullable(),
       url: z.string().nullable(),

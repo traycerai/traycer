@@ -2646,6 +2646,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                       "approvedOnly": {
                                         "type": "boolean"
                                       },
+                                      "linkedOwner": {
+                                        "type": "boolean",
+                                        "const": true
+                                      },
                                       "place": {
                                         "type": "object",
                                         "properties": {

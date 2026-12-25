@@ -605,6 +605,7 @@ describe("chat.subscribe external user message compatibility", () => {
         service: { kind: "silent" },
         answer: null,
         approvedOnly: false,
+        linkedOwner: true,
         place: { title: "#support", url: null },
       },
     };
