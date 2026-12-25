@@ -198,6 +198,7 @@ class FrameTreeHarness {
           this.webContents.emit("ipc-message", {}, GUEST_EMBED_ANSWER_CHANNEL, {
             id: question.id,
             isEmbed: this.isEmbeddedPageAt(question),
+            place: null,
           });
         },
       },
@@ -3247,7 +3248,12 @@ describe("a wheel turn on a tab whose next page is loading", () => {
     await expect(tab.turn(viewerWheel(BESIDE))).resolves.toEqual(VIEWER_OK);
 
     expect(tab.harness.asked).toEqual([
-      { id: expect.any(String), ...BESIDE, hasNestedEmbed: false },
+      {
+        id: expect.any(String),
+        ...BESIDE,
+        hasNestedEmbed: false,
+        again: null,
+      },
     ]);
   });
 

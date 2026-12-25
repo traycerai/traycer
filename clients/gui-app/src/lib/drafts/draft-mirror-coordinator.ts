@@ -47,7 +47,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import {
-  registerExtraImageRootSource,
+  registerContentRootSource,
   registerExtraImageSizeSource,
 } from "@/lib/composer/landing-image-budget";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
@@ -1798,6 +1798,7 @@ function installLandingSuccessor(
       .drafts.some((draft) => draft.id === document.draftId);
   if (!ofItsOwn && rekeyLandingTabInPlace(document)) {
     takeDeletedPlace(predecessorId, document.draftId);
+    deletedDraftTabs.delete(predecessorId);
     return true;
   }
   const wasActive = ofItsOwn ? undefined : deletedDraftTabs.get(predecessorId);
@@ -3746,15 +3747,7 @@ function mirroredComposerContents(): ReadonlyArray<JsonContent> {
   return contents;
 }
 
-registerExtraImageRootSource({
-  hashes: () => {
-    const hashes: string[] = [];
-    for (const content of mirroredComposerContents()) {
-      hashes.push(...blobHashesFromContent(content));
-    }
-    return hashes;
-  },
-});
+registerContentRootSource({ contents: mirroredComposerContents });
 
 /**
  * What those same documents DECLARE their images weigh.

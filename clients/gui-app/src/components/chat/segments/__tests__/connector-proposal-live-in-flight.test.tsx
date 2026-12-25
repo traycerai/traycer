@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   installLiveHarness,
   proposalDirectory,
@@ -146,7 +147,9 @@ describe.each([
       await settled(card);
       expect(wireCalls(wire, "start")).toHaveLength(starts);
       expect(card.runner.launchUrls).toEqual([]);
-      expect(screen.queryByText("Connect GitHub to Personal")).toBeNull();
+      expect(
+        screen.queryByText(markedLine("Connect GitHub to Personal")),
+      ).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
     });
 

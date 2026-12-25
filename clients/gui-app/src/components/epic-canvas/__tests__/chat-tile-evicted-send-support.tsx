@@ -47,7 +47,8 @@ import {
   installLegendListViewportMetrics,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { setHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
-import { composerContentImageRootHashes } from "@/lib/composer/composer-content-image-roots";
+import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
+import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
   subscribeSentChatMessages,
   type SentChatMessage,
@@ -195,6 +196,11 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
+/** The settings every opened stream's chat has. Reset for every test. */
+export const hostChatSettings: { current: ChatRunSettings } = {
+  current: SETTINGS,
+};
+
 export function draftOf(text: string): JsonContent {
   return {
     type: "doc",
@@ -292,6 +298,7 @@ function installChatStreams(): void {
       },
       sameTurnSteeringProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
+      autoPermissionModeProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -361,7 +368,7 @@ export function openStreamInTurn(
           archivedAt: null,
           pinnedUserProviderHandle: null,
           isTitleEditedByUser: false,
-          settings: SETTINGS,
+          settings: hostChatSettings.current,
           activeSessionChain: null,
           claudePendingWakes: [],
           messages: [
@@ -791,7 +798,7 @@ export function rowsWithText(text: string): HTMLElement[] {
 }
 
 export function imageRootHeld(): boolean {
-  return composerContentImageRootHashes().includes(HASH);
+  return heldComposerContents().flatMap(blobHashesFromContent).includes(HASH);
 }
 
 export function textInContent(content: JsonContent): string {
@@ -852,6 +859,7 @@ export function resetEvictedSendFixture(): void {
   layoutPhaseProbe.current = null;
   streams.length = 0;
   snapshotMessages.length = 0;
+  hostChatSettings.current = SETTINGS;
   hydrates.length = 0;
   installChatStreams();
   epicHarness.install(SEED, "editor");

@@ -652,7 +652,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
         verb,
         gesture,
         timeoutMs,
-        ...(verb === "suspend" && force === true
+        ...((verb === "suspend" || verb === "stop") && force === true
           ? [false, answerOnceRecorded === true, true]
           : answerOnceRecorded === true
             ? [waitForCapacity === true, true]

@@ -5,11 +5,16 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import {
+  activateTile,
+  leaveEveryTile,
+} from "@/stores/tile-find/test-support/activate-tile";
 import { PdfComments } from "../pdf-comments";
 
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
@@ -45,12 +50,12 @@ const scope = {
   sha256: "a".repeat(64),
 };
 
-function Surface() {
+function Surface(props: { readonly tileId: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
   return (
     <>
       <PdfComments
-        scope={scope}
+        scope={{ ...scope, tileId: props.tileId }}
         containerRef={containerRef}
         ready
         rotation={0}
@@ -67,16 +72,21 @@ function Surface() {
   );
 }
 
-function openComments(): HTMLElement {
-  render(<Surface />);
-  const page = screen.getByTestId("pdf-test-page");
+/** One tile's PDF with its comments on, and the page its pins are drawn on. */
+function openCommentsIn(tileId: string): HTMLElement {
+  const view = within(render(<Surface tileId={tileId} />).container);
+  const page = view.getByTestId("pdf-test-page");
   page.getBoundingClientRect = () => new DOMRect(10, 20, 200, 300);
   Object.defineProperties(page, {
     clientWidth: { value: 200 },
     clientHeight: { value: 300 },
   });
-  fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+  fireEvent.click(view.getByRole("button", { name: /^Comments/ }));
   return page;
+}
+
+function openComments(): HTMLElement {
+  return openCommentsIn(scope.tileId);
 }
 
 afterEach(() => {
@@ -85,6 +95,7 @@ afterEach(() => {
   useCommentThreadsStore.getState().setActiveThread(scope.epicId, null);
   document.getSelection()?.removeAllRanges();
   useAnchoredDraftStore.getState().clearDrafts();
+  leaveEveryTile();
 });
 
 it("uses the selected text and page coordinates for the comment draft", () => {
@@ -157,18 +168,20 @@ it.each([0, 15])(
   },
 );
 
+const savedThread = {
+  threadId: "saved",
+  resolved: false,
+  data: {
+    anchorKind: "element" as const,
+    artboard: "Page 1",
+    elementId: scope.sha256 + ":pdf:1000:1000:6000:2000",
+    label: "Page 1 · Forecast",
+  },
+};
+
 it("opens a saved pin and reveals it from the sidebar only on its revision", () => {
   feed.threads = [
-    {
-      threadId: "saved",
-      resolved: false,
-      data: {
-        anchorKind: "element",
-        artboard: "Page 1",
-        elementId: scope.sha256 + ":pdf:1000:1000:6000:2000",
-        label: "Page 1 · Forecast",
-      },
-    },
+    savedThread,
     {
       threadId: "earlier",
       resolved: false,
@@ -201,3 +214,32 @@ it("opens a saved pin and reveals it from the sidebar only on its revision", () 
   });
   expect(scroll).toHaveBeenCalledWith({ top: 65, left: 80 });
 });
+
+it.each(["pdf-tile", "pdf-tile-second"])(
+  "scrolls only the pane a pin was pressed in, of two that show the PDF: %s",
+  (pressed) => {
+    feed.threads = [savedThread];
+    const panes = ["pdf-tile", "pdf-tile-second"].map((tileId) => {
+      const page = openCommentsIn(tileId);
+      const container = page.parentElement;
+      if (container === null) throw new Error("Missing viewer container");
+      const scroll = vi.fn();
+      container.scrollBy = scroll;
+      return { tileId, page, scroll };
+    });
+    // The press makes its pane the active one, as it does in the app.
+    act(() => activateTile(pressed, scope.artifactId));
+
+    for (const { tileId, page } of panes)
+      if (tileId === pressed)
+        fireEvent.click(
+          within(page).getByRole("button", {
+            name: "Show comment on Page 1 · Forecast",
+          }),
+        );
+
+    expect(panes.map(({ scroll }) => scroll.mock.calls.length > 0)).toEqual(
+      panes.map(({ tileId }) => tileId === pressed),
+    );
+  },
+);
