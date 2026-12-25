@@ -62,6 +62,7 @@ import {
   DEFAULT_TILE_PLACEMENT_SETTINGS,
   useSettingsStore,
 } from "@/stores/settings/settings-store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
@@ -426,6 +427,21 @@ export function chatInstancesOnCanvas(chatId: string): string[] {
         ref !== undefined && ref.id === chatId ? [ref.instanceId] : [],
       ),
   );
+}
+
+/** Closes `instanceId` in `tabId` as closing its tab does. */
+export function closeChatTab(tabId: string, instanceId: string): void {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const pane =
+    canvas === undefined
+      ? undefined
+      : collectPanes(canvas.root).find((candidate) =>
+          candidate.tabInstanceIds.includes(instanceId),
+        );
+  if (pane === undefined) throw new Error(`no open tile ${instanceId}`);
+  act(() => {
+    useEpicCanvasStore.getState().closeCanvasTab(tabId, pane.id, instanceId);
+  });
 }
 
 /**

@@ -45,7 +45,8 @@ import {
 const TWO_COLUMN_MENU_MIN_AVAILABLE_PX = 520;
 const VIEW_MENU_CONTENT_CLASS =
   "w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-64 overflow-y-auto";
-const VIEW_MENU_MAX_HEIGHT = "min(70vh, 28rem)";
+const VIEW_MENU_MAX_HEIGHT =
+  "min(70vh, 28rem, var(--radix-dropdown-menu-content-available-height))";
 
 function typeSummary(kinds: readonly EpicArtifactKind[]): string {
   if (kinds.length === 0) return "All";

@@ -146,6 +146,8 @@ interface ViewportEntry {
   /** The looks for embedded pages in closed roots, one after the other. */
   frameLook: Promise<void>;
   isFrameLookQueued: boolean;
+  /** Asks the page for its size once more; set while an answer is awaited. */
+  askSizeAgain: (() => void) | null;
   work: Promise<void>;
 }
 
@@ -985,6 +987,7 @@ export class BrowserViewViewport {
       rescaling: false,
       frameLook: Promise.resolve(),
       isFrameLookQueued: false,
+      askSizeAgain: null,
       work: Promise.resolve(),
     };
     if (
@@ -1125,7 +1128,9 @@ export class BrowserViewViewport {
 
   /** The tab shows another document now. */
   noteDocumentReplaced(entry: BrowserViewEntry): void {
-    this.states.get(entry)?.mouseAim.dropHeld();
+    const state = this.states.get(entry);
+    state?.mouseAim.dropHeld();
+    state?.askSizeAgain?.();
   }
 
   /** Whether recovery changed page zoom after navigation published status. */
@@ -1638,16 +1643,32 @@ export class BrowserViewViewport {
       : geometry;
   }
 
+  /**
+   * Asks the page's frame: `webContents.executeJavaScript` holds a script back
+   * until the page has loaded. The frame's answer is lost when the tab changes
+   * to another document, which is then asked instead.
+   */
   private evaluateGeometry(
     entry: BrowserViewEntry,
     expression: string,
   ): Promise<BrowserViewportGeometry> {
+    const state = this.states.get(entry);
+    if (state === undefined)
+      return Promise.reject(
+        new Error("The browser tab is no longer available."),
+      );
+    const answer = Promise.withResolvers<unknown>();
+    const ask = (): void => {
+      const page = entry.webContents.mainFrame ?? entry.webContents;
+      page
+        .executeJavaScript(expression, false)
+        .then(answer.resolve, answer.reject);
+    };
+    state.askSizeAgain = ask;
     return withinViewportDeadline(
       async (signal) => {
-        const value = await entry.webContents.executeJavaScript(
-          expression,
-          false,
-        );
+        ask();
+        const value = await answer.promise;
         signal.throwIfAborted();
         const parsed = browserViewportGeometrySchema.safeParse(value);
         if (!parsed.success)
@@ -1655,7 +1676,10 @@ export class BrowserViewViewport {
         return parsed.data;
       },
       () => new Error("The browser did not apply its viewport in time."),
-    );
+    ).finally(() => {
+      // A layout that gave up can leave its read waiting beside the next one's.
+      if (state.askSizeAgain === ask) state.askSizeAgain = null;
+    });
   }
 
   private present(

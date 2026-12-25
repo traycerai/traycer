@@ -12,8 +12,13 @@ import {
 } from "@/components/settings/secrets/__tests__/secrets-page-environment-test-support";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import { personalPoolSource } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { describe, expect, it, vi } from "vitest";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  personalPoolSource,
+  requireTeamHostBinding,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { otherComputerClient } from "@/hooks/environment/__tests__/other-computer";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 
 /**
@@ -116,5 +121,40 @@ describe("Retry cleanup while the computer has not read the removal", () => {
     expect(versionReads()).toBeGreaterThan(before + 1);
     await settled(page.harness);
     expect(page.state.readNowReceived).toBe(1);
+  });
+
+  it("reads what the computers did only once the app's active one has read the removal too", async () => {
+    const { page, row, handOver, versionReads } = await openWaitingKey(
+      [host("dev-box", "requested", false)],
+      false,
+    );
+    handOver.resolve();
+    // The page is another computer's than the app's active one.
+    const binding = requireTeamHostBinding();
+    const own = binding.hostClient.createRequester(mockRemoteHostEntry);
+    const activeAnswer = openGate();
+    const active = otherComputerClient(async () => {
+      await activeAnswer.promise;
+      return { applied: true };
+    });
+    vi.spyOn(own, "createRequesterForHostId").mockReturnValue(active);
+    Object.assign(binding, {
+      hostClient: own,
+      hostId: mockRemoteHostEntry.hostId,
+    });
+    const before = versionReads();
+
+    await userEvent.setup().click(retryButton(row));
+
+    await waitFor(() => expect(page.state.readNowReceived).toBe(1));
+    await drawn();
+    expect(versionReads()).toBe(before + 1);
+    expect(retryButton(row)).toHaveProperty("disabled", true);
+
+    activeAnswer.resolve();
+    await waitFor(() =>
+      expect(retryButton(row)).toHaveProperty("disabled", false),
+    );
+    expect(versionReads()).toBeGreaterThan(before + 1);
   });
 });

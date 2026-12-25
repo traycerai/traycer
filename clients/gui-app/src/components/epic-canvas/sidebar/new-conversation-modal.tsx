@@ -2104,6 +2104,7 @@ function ComputerNewConversationModalBody(
   const workspaceControls = (
     <ActiveHostWorkspaceControls
       sandboxStaging={sandboxStaging}
+      folderless={false}
       disabled={false}
       stagingKey={stagingKey}
       layout="inline"

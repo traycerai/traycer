@@ -101,6 +101,7 @@ import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { externalSenderName } from "@/components/chat/external-sender-label";
 import type {
   AssistantTurnMeta,
@@ -474,13 +475,13 @@ function requestStampVersion(
  * `agentMessageReceipt` as an ordinary row update that leaves the block's
  * status and timestamp alone. Without `blocksVersion` those are all
  * `turnSignature` sees, so a card would keep its cached sent segment; both
- * stamps are hashed here. A setup proposal stamp, a trigger proposal stamp,
- * and an async request stamp (`block.request`, which opens and settles without
- * a status change) land the same way and are included too. Dismissing a
- * connector proposal flips `dismissed` on the same block without a status
- * change, so that stamp is hashed too, as are the stamps of a bot's outside
- * conversations: a post goes from checking to posted or failed on a settled
- * call. Every other tool call keeps the cheap `0`.
+ * stamps are hashed here. A setup proposal stamp, a trigger proposal stamp, a
+ * webhook stamp, and an async request stamp (`block.request`, which opens and
+ * settles without a status change) land the same way and are included too.
+ * Dismissing a connector proposal flips `dismissed` on the same block without a
+ * status change, so that stamp is hashed too, as are the stamps of a bot's
+ * outside conversations: a post goes from checking to posted or failed on a
+ * settled call. Every other tool call keeps the cheap `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -490,7 +491,7 @@ function toolCallBlockContentVersion(
   const proposal = block.sandboxSetupProposal;
   const connectorProposal = block.connectorProposal;
   const triggerProposal =
-    block.triggerProposal ?? block.deferredTriggerProposal;
+    block.triggerProposal ?? block.deferredTriggerProposal ?? block.webhook;
   const requestVersion = requestStampVersion(block);
   const outside = [
     block.connectorPost,
@@ -676,6 +677,8 @@ type TurnStoppedEventInfo = TurnStoppedInfo;
 interface TurnLifecycleTiming {
   readonly startedAt: number | null;
   readonly endedAt: number | null;
+  /** The turn ended by itself: not stopped, interrupted or failed. */
+  readonly completed: boolean;
 }
 
 /**
@@ -702,7 +705,11 @@ function turnLifecycleTimingFromEvents(
     if (event.turnId === null) continue;
     switch (event.type) {
       case "turn.started":
-        out.set(event.turnId, { startedAt: event.timestamp, endedAt: null });
+        out.set(event.turnId, {
+          startedAt: event.timestamp,
+          endedAt: null,
+          completed: false,
+        });
         break;
       case "turn.completed":
       case "turn.stopped":
@@ -710,11 +717,13 @@ function turnLifecycleTimingFromEvents(
         const current = out.get(event.turnId) ?? {
           startedAt: null,
           endedAt: null,
+          completed: false,
         };
         if (current.endedAt === null) {
           out.set(event.turnId, {
             startedAt: current.startedAt,
             endedAt: event.timestamp,
+            completed: event.type === "turn.completed",
           });
         }
         break;
@@ -724,6 +733,108 @@ function turnLifecycleTimingFromEvents(
     }
   }
   return out;
+}
+
+/**
+ * The turn that took in each webhook request, by the request's message id, for
+ * the turns that ended by themselves: the latest turn started on it, or the one
+ * it was steered into. A turn in `running` is not over, whatever its events say.
+ * A request whose turn a person wrote into after it is left out: what the turn
+ * did from there on can be about either.
+ */
+function finishedWebhookTurns(input: {
+  readonly messages: ReadonlyArray<OpenMessage>;
+  readonly events: ReadonlyArray<OpenChatEvent>;
+  readonly lifecycles: ReadonlyMap<string, TurnLifecycleTiming>;
+  readonly running: ReadonlyArray<string | null>;
+}): ReadonlyMap<string, string> {
+  const { messages, events, lifecycles, running } = input;
+  const kinds = new Map<string, WebhookTurnMessageKind>();
+  for (const message of messages) {
+    if (message.role === "user") {
+      kinds.set(message.messageId, webhookTurnMessageKind(message.message));
+    }
+  }
+  if (![...kinds.values()].includes("request")) return NO_FINISHED_TURNS;
+  const turnOf = new Map(
+    startedTurns(events).filter(([id]) => kinds.get(id) === "request"),
+  );
+  const followedByPerson = new Set<string>();
+  for (const { messageId, turnKey, byAgent } of steeredMessages(messages)) {
+    const kind = kinds.get(messageId) ?? (byAgent ? "other" : "person");
+    if (kind === "request" && !turnOf.has(messageId)) {
+      turnOf.set(messageId, turnKey);
+    }
+    if (kind !== "person") continue;
+    for (const [request, turn] of turnOf) {
+      if (turn === turnKey) followedByPerson.add(request);
+    }
+  }
+  return new Map(
+    [...turnOf].filter(
+      ([request, turnKey]) =>
+        !followedByPerson.has(request) &&
+        !running.includes(turnKey) &&
+        lifecycles.get(turnKey)?.completed === true,
+    ),
+  );
+}
+
+/** Each turn started on a message, with the message's id before it, in order. */
+function startedTurns(
+  events: ReadonlyArray<OpenChatEvent>,
+): ReadonlyArray<readonly [string, string]> {
+  return events.flatMap(({ type, messageId, turnId }) =>
+    type === "turn.started" && messageId !== null && turnId !== null
+      ? [[messageId, turnId] as const]
+      : [],
+  );
+}
+
+/** The messages each turn took in while it ran, in order. */
+function steeredMessages(messages: ReadonlyArray<OpenMessage>): ReadonlyArray<{
+  readonly messageId: string;
+  readonly turnKey: string;
+  readonly byAgent: boolean;
+}> {
+  return messages.flatMap((message) =>
+    message.role !== "assistant"
+      ? []
+      : message.blocks.flatMap((block) =>
+          block.type !== "steer"
+            ? []
+            : [
+                {
+                  messageId: block.messageId,
+                  turnKey: assistantTurnKey(message),
+                  byAgent: block.sender?.type === "agent",
+                },
+              ],
+        ),
+  );
+}
+
+type WebhookTurnMessageKind = "request" | "person" | "other";
+
+function webhookTurnMessageKind(
+  message: OpenUserMessage["message"],
+): WebhookTurnMessageKind {
+  if (message.kind === "user" || message.kind === "slack") return "person";
+  return message.kind === "external" && message.webhook !== undefined
+    ? "request"
+    : "other";
+}
+
+/** `rows`, with each webhook request that is done with naming its turn. */
+function withFinishedTurns(
+  rows: ReadonlyArray<ChatMessageModel>,
+  finished: ReadonlyMap<string, string>,
+): ReadonlyArray<ChatMessageModel> {
+  if (finished.size === 0) return rows;
+  return rows.map((row) => {
+    const turnKey = finished.get(row.id);
+    return turnKey === undefined ? row : { ...row, finishedInTurn: turnKey };
+  });
 }
 
 /**
@@ -781,6 +892,7 @@ const NO_DEDUPLICATED_IMAGE_TARGETS: ReadonlyMap<
   AssistantMarkdownImageTarget
 > = new Map();
 const NO_STEERED_IDS: ReadonlySet<string> = new Set();
+const NO_FINISHED_TURNS: ReadonlyMap<string, string> = new Map();
 const NO_QUEUED_PROMPT_IDS: ReadonlySet<string> = new Set();
 const NO_UNANSWERED_SEND_IDS: ReadonlySet<string> = new Set();
 const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
@@ -1567,8 +1679,24 @@ export function useRenderedMessages(
     ],
   );
 
+  const finishedTurns = useMemo(
+    () =>
+      finishedWebhookTurns({
+        messages: input.messages,
+        events: input.events,
+        lifecycles: turnLifecycleTimingByTurnKey,
+        running: [activeTurnId, liveTurnKey],
+      }),
+    [
+      input.messages,
+      input.events,
+      turnLifecycleTimingByTurnKey,
+      activeTurnId,
+      liveTurnKey,
+    ],
+  );
   const persisted = useMemo(() => {
-    return renderPersistedMessages({
+    const rows = renderPersistedMessages({
       messages: partition.settled,
       userMessagesById,
       profileLabelsByTurnKey,
@@ -1587,7 +1715,9 @@ export function useRenderedMessages(
       epicId,
       chatId: ownerId,
     });
+    return withFinishedTurns(rows, finishedTurns);
   }, [
+    finishedTurns,
     partition,
     userMessagesById,
     profileLabelsByTurnKey,
@@ -4424,6 +4554,7 @@ function renderUserMessage(
  * Who a user row names. The host stores a message from outside under the
  * chat's owner, who did not write it, so its writer is read from the message:
  * their name, no picture, and a key of their own where a member has their id.
+ * No person wrote a webhook's request, so it has its webhook's name and no key.
  */
 function userRowSenderFields(
   message: OpenUserMessage,
@@ -4436,7 +4567,10 @@ function userRowSenderFields(
       ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
     };
   }
-  const { sender } = message.message;
+  const { sender, webhook } = message.message;
+  if (webhook !== undefined) {
+    return { senderLabel: connectorHeaderLabel(webhook.name) };
+  }
   const name = externalSenderName(sender);
   return {
     senderLabel: name,
@@ -6158,6 +6292,7 @@ function toolCallSegment(
     ...(block.deferredTriggerProposal === undefined
       ? {}
       : { deferredTriggerProposal: block.deferredTriggerProposal }),
+    ...(block.webhook === undefined ? {} : { webhook: block.webhook }),
     ...(block.triggerProposal === undefined
       ? {}
       : { triggerProposal: block.triggerProposal }),
@@ -6248,6 +6383,7 @@ const BLOCK_HANDLERS: {
     // as a second proposal alongside it.
     (block.triggerProposal === undefined &&
       block.deferredTriggerProposal === undefined &&
+      block.webhook === undefined &&
       traycerToolName(block.toolName) === "traycer_propose_trigger")
       ? null
       : toolCallSegment(block),

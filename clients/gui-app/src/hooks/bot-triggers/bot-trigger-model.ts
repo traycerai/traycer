@@ -94,7 +94,8 @@ export function isBotKey(bot: ConnectorBotKey): boolean {
 
 /**
  * The server filters bindings to the environment's current installs.
- * Only channel providers have a separate section in the dialog.
+ * Channel providers have a separate section in the dialog, and a bot's
+ * webhooks are drawn from their own read (`BotWebhooks`).
  */
 export function visibleTriggerServices(
   services: readonly BotTriggerServiceAdvertisement[],
@@ -103,8 +104,8 @@ export function visibleTriggerServices(
     (service) =>
       connectorProviderIdSchema.safeParse(service.provider).success &&
       !CHANNEL_PROVIDERS.has(service.provider) &&
-      (service.provider === "webhook" ||
-        service.descriptor.triggers.some((def) => !def.addressesBot)),
+      service.provider !== "webhook" &&
+      service.descriptor.triggers.some((def) => !def.addressesBot),
   );
 }
 
@@ -137,19 +138,10 @@ export function serviceLabels(service: BotTriggerServiceAdvertisement) {
   return { provider, account, serviceName };
 }
 
-/** Webhook has no Connectors row. Every other unconnected trigger service does. */
-export function linksToConnectors(provider: ConnectorProviderId): boolean {
-  return provider !== "webhook";
-}
-
-/**
- * The webhook endpoint owns its binding. Generic binding writes, including
- * removal, are refused. Other disconnected services can show retained rows.
- */
+/** A disconnected service can show the rows it retained. */
 export function showsStoredTriggers(
   service: BotTriggerServiceAdvertisement,
 ): boolean {
-  if (service.provider === "webhook") return false;
   if (!service.connected) return true;
   return service.installKey !== null && isIdentifier(service.installKey);
 }

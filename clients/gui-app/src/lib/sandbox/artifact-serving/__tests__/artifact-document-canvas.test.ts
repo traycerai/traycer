@@ -8,6 +8,7 @@ import {
   type ArtifactDocumentOptions,
 } from "../artifact-document";
 import { buildHtmlViewerPrelude } from "../../html-viewer-bootstrap";
+import { buildPageFindPrelude } from "../../page-find-prelude";
 
 const NONCE = "canvas-doc-nonce";
 const STAMP = "data-traycer-pos";
@@ -99,7 +100,7 @@ describe("the canvas bootstrap is a separate script", () => {
   it("follows the ordinary bootstrap and precedes the page", () => {
     const composed = buildArtifactDocument(html, optionsFor(true));
     const scripts = scriptsOf(composed);
-    expect(scripts).toHaveLength(2);
+    expect(scripts).toHaveLength(3);
     expect(scripts[1]).toContain("traycer/canvas/hit-test");
     expect(scripts[1]).toContain(JSON.stringify(NONCE));
     expect(scripts[0]).not.toContain("traycer/canvas/");
@@ -152,12 +153,13 @@ describe("an ordinary document is untouched by the canvas option", () => {
   );
 
   it.each(pages)(
-    "carries only the viewer prelude after the bootstrap, no stamps and no canvas channel: %s",
+    "carries only the viewer and find preludes after the bootstrap, no stamps and no canvas channel: %s",
     (html) => {
       const composed = buildArtifactDocument(html, optionsFor(undefined));
-      const scripts = scriptsOf(composed);
-      expect(scripts).toHaveLength(2);
-      expect(scripts[1]).toBe(buildHtmlViewerPrelude());
+      expect(scriptsOf(composed)).toHaveLength(3);
+      expect(composed).toContain(
+        buildHtmlViewerPrelude() + buildPageFindPrelude(),
+      );
       expect(composed).not.toContain(STAMP);
       expect(composed).not.toContain("traycer/canvas/");
       expect(composed).not.toContain("canvasBootstrap");

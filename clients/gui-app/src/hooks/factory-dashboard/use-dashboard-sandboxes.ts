@@ -11,6 +11,7 @@ import {
   type TaskSandboxView,
 } from "@/hooks/usage-analytics/use-task-sandbox-view";
 import type { SandboxUsagePaging } from "@/components/usage-analytics/sandbox-usage-summary";
+import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
 import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 
 const METHOD = "host.usage.sandboxSummary";
@@ -24,6 +25,8 @@ export interface DashboardSandboxes {
   readonly hasNone: boolean;
   /** The rows are by charge, though time awake was asked for. */
   readonly byChargeInstead: boolean;
+  /** `null` unless the charges could not be read. */
+  readonly onRetry: (() => void) | null;
   readonly paging: SandboxUsagePaging;
 }
 
@@ -48,6 +51,7 @@ export function useDashboardSandboxes(
     reporting: taskSandboxReporting(taskData),
   });
   const { hosts } = taskData;
+  const { retry } = list;
   const known = taskData.membershipResolved && taskData.listAvailable;
   const view = useTaskSandboxView({
     summary: list.summary,
@@ -69,6 +73,7 @@ export function useDashboardSandboxes(
       hosts.kind === "hosts" &&
       hosts.hosts.every((host) => host.sandboxEnd === null),
     byChargeInstead: sortBy === "awake" && list.summary?.sortedBy === "charge",
+    onRetry: retry === null ? null : () => retryDashboardRead(hostId, retry),
     paging: list.paging,
   };
 }
