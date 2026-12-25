@@ -273,13 +273,15 @@ describe("a webhook's text", () => {
   async function typed(): Promise<{
     readonly user: UserEvent;
     readonly row: HTMLElement;
+    readonly server: Server;
   }> {
-    const user = open(serverWith([ALERTS, BACKUPS]));
+    const server = serverWith([ALERTS, BACKUPS]);
+    const user = open(server);
     const row = await openRow(user, "Alerts");
     fireEvent.change(textbox(row, "What to do"), {
       target: { value: "Half typed" },
     });
-    return { user, row };
+    return { user, row, server };
   }
 
   const LEAVES: ReadonlyArray<
@@ -346,7 +348,7 @@ describe("a webhook's text", () => {
     );
   });
 
-  it("turns Ask in chat and Add by hand off while something is typed", async () => {
+  it("asks about what was typed before Ask in chat closes the settings", async () => {
     recordNegotiatedStreamMethodVersions(
       HOST_ID,
       new Map([
@@ -357,17 +359,42 @@ describe("a webhook's text", () => {
       ]),
     );
     onTestFinished(resetNegotiatedStreamVersions);
-    const { row } = await typed();
-    const off = (name: string): boolean =>
-      screen.getByRole("button", { name }).hasAttribute("disabled");
+    const { user, row } = await typed();
+    const ask = screen.getByRole("button", { name: "Ask in chat" });
 
-    await waitFor(() => expect(off("Ask in chat")).toBe(true));
-    expect(off("Add by hand")).toBe(true);
-    fireEvent.change(textbox(row, "What to do"), {
-      target: { value: ALERTS.instruction },
-    });
-    expect(off("Add by hand")).toBe(false);
-    expect(off("Ask in chat")).toBe(false);
+    await user.click(ask);
+    const question = await screen.findByTestId("confirm-destructive-dialog");
+    await user.click(
+      within(question).getByRole("button", { name: "Keep editing" }),
+    );
+    expect(textbox(row, "What to do").value).toBe("Half typed");
+
+    await user.click(ask);
+    await user.click(
+      within(await screen.findByTestId("confirm-destructive-dialog")).getByRole(
+        "button",
+        { name: "Discard" },
+      ),
+    );
+    await waitFor(() =>
+      expect(useBotSettingsDialogStore.getState().target).toBeNull(),
+    );
+  });
+
+  it("keeps what was typed through Add by hand, until another webhook takes its place", async () => {
+    const { user, row, server } = await typed();
+
+    await user.click(screen.getByRole("button", { name: "Add by hand" }));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(textbox(row, "What to do").value).toBe("Half typed");
+
+    await pressAddWebhook(user);
+    const question = await screen.findByTestId("confirm-destructive-dialog");
+    expect(opsOf(server, "webhooks.create")).toHaveLength(0);
+    await user.click(within(question).getByRole("button", { name: "Discard" }));
+    await waitFor(() =>
+      expect(opsOf(server, "webhooks.create")).toHaveLength(1),
+    );
   });
 
   it("keeps what was typed in a row while another trigger's form is open, saves and closes", async () => {

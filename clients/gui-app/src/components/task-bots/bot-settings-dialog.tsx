@@ -500,15 +500,14 @@ interface BotSettingsFormProps {
 /** Whether a connector section holds an edit it has not sent. */
 function connectorsHold(connectors: BotConnectorForms | null): boolean {
   if (connectors === null) return false;
-  const { channels, mentions, triggers, webhooks } = connectors;
+  const { channels, mentions, triggers } = connectors;
   return (
     channels.saveBlocked ||
     mentions.saveBlocked ||
     triggers.saveBlocked ||
     channels.writes.length > 0 ||
     mentions.writes.length > 0 ||
-    triggers.writes.length > 0 ||
-    webhooks.draft !== null
+    triggers.writes.length > 0
   );
 }
 

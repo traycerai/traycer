@@ -44,7 +44,10 @@ export interface BotWebhooksForm extends WebhookDraftForm {
   readonly offered: boolean;
   readonly adding: boolean;
   readonly addFailure: string | null;
-  /** Adds one at once, open and ready to copy; calls `added` when it is there. */
+  /**
+   * Adds one at once, open and ready to copy, in place of the row that was
+   * open; calls `added` when it is there.
+   */
   readonly add: (added: () => void) => void;
   readonly openId: string | null;
   /** Opens or closes its row, from `opener`. */
@@ -105,7 +108,7 @@ export function useBotWebhooksForm(args: {
     offered,
     adding: adding.busy,
     addFailure: adding.failure,
-    add: adding.add,
+    add: (added) => leave(() => adding.add(added), null),
     openId: view.openId,
     toggle: (bindingId, opener) =>
       leave(
