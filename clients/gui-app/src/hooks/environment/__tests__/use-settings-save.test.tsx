@@ -347,8 +347,6 @@ interface MutableAuthnState {
   itemReadResponsesReturned: number;
   /** The service's answer to an item put or delete; null answers it saved. */
   itemWriteAnswer: EnvironmentTransportAnswer | null;
-  /** While set, the service's answer to an item delete, its puts unchanged. */
-  itemDeleteAnswer: Promise<EnvironmentTransportAnswer> | null;
   /** The computer's provider rows, as its `providers.list` answers them. */
   listedProviders: ProviderCliState[];
   /** The items the computer names for its acts; undefined as a computer before 10.15 answers. */
@@ -519,7 +517,6 @@ function makeSaveHarness(overrides: {
     originSignInChecks: 0,
     itemReadResponsesReturned: 0,
     itemWriteAnswer: null,
-    itemDeleteAnswer: null,
     listedProviders: [providerMutationState(PROVIDER_ID)],
     listedEnvironmentItems: undefined,
     listedMcpServers: null,
@@ -559,8 +556,6 @@ function makeSaveHarness(overrides: {
       ) {
         hostEvents.push(`write:${request.method}`);
         if (state.itemWriteAnswer !== null) return state.itemWriteAnswer;
-        if (request.method === "DELETE" && state.itemDeleteAnswer !== null)
-          return state.itemDeleteAnswer;
         if (
           request.headers[EXPECTED_HOST_ID_HEADER] === HOST_ID &&
           !request.url.includes(`/environments/${state.hostEnvironmentId}/`)
@@ -2535,18 +2530,12 @@ function variableRows(): string {
     .join(", ");
 }
 
-/** Edits one field of a saved variable's row, or presses its Remove. */
-function editVariable(
-  key: string,
-  edit: { readonly field: "Name" | "Value"; readonly to: string } | null,
-): void {
-  if (edit === null) {
-    fireEvent.click(screen.getByRole("button", { name: `Remove ${key}` }));
-    return;
-  }
-  const input = screen.getByLabelText(`${edit.field} for ${key}`);
-  fireEvent.change(input, { target: { value: edit.to } });
-  fireEvent.blur(input);
+/** The rows, and the name typed for a variable that is still being added. */
+function variableRowsAndDraft(): string {
+  const draft = screen.queryByLabelText("New variable name");
+  return draft instanceof HTMLInputElement && draft.value !== ""
+    ? `${variableRows()}, adding ${draft.value}`
+    : variableRows();
 }
 
 function ProviderVariables(): ReactNode {
@@ -2600,27 +2589,48 @@ describe("every value a Personal computer's setting draws, from the press until 
   const VARIABLE_CHANGES = [
     {
       change: "set",
-      edit: { field: "Value", to: "new-value" },
-      rows: (key: string) => `${key}=new-value`,
+      press: (key: string): void => {
+        const input = screen.getByLabelText(`Value for ${key}`);
+        fireEvent.change(input, { target: { value: "new-value" } });
+        fireEvent.blur(input);
+      },
+      drawn: (key: string) => [`${key}=new-value`],
       listed: (key: string) => [{ key, value: "new-value" }],
     },
     {
-      change: "renamed",
-      edit: { field: "Name", to: "RENAMED" },
-      rows: () => "RENAMED=old-value",
-      listed: () => [{ key: "RENAMED", value: "old-value" }],
+      change: "added",
+      press: (): void => {
+        fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
+        fireEvent.change(screen.getByLabelText("New variable value"), {
+          target: { value: "added-value" },
+        });
+        fireEvent.change(screen.getByLabelText("New variable name"), {
+          target: { value: "ADDED" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
+      },
+      drawn: (key: string) => [
+        `${key}=old-value, adding ADDED`,
+        `${key}=old-value, ADDED=added-value`,
+      ],
+      listed: (key: string) => [
+        { key, value: "old-value" },
+        { key: "ADDED", value: "added-value" },
+      ],
     },
     {
       change: "removed",
-      edit: null,
-      rows: () => "",
+      press: (key: string): void => {
+        fireEvent.click(screen.getByRole("button", { name: `Remove ${key}` }));
+      },
+      drawn: () => [""],
       listed: () => [],
     },
   ] as const;
 
   it.each(VARIABLE_CHANGES)(
     "a provider variable $change",
-    async ({ edit, rows, listed }) => {
+    async ({ press, drawn: after, listed }) => {
       const harness = makeSaveHarness({ ownerKind: "user" });
       const withVariables = (
         envOverrides: ProviderCliState["envOverrides"],
@@ -2635,9 +2645,9 @@ describe("every value a Personal computer's setting draws, from the press until 
       await screen.findByLabelText("Value for CODEX_API_KEY");
       const computer = deferred<void>();
       harness.state.readNowGate = computer.promise;
-      const drawn = drawnFromNow(variableRows);
+      const drawn = drawnFromNow(variableRowsAndDraft);
 
-      editVariable("CODEX_API_KEY", edit);
+      press("CODEX_API_KEY");
       await waitFor(() =>
         expect(harness.hostEvents).toContain("request:environment.readNow"),
       );
@@ -2651,69 +2661,25 @@ describe("every value a Personal computer's setting draws, from the press until 
       );
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-      expect(drawn).toEqual(["CODEX_API_KEY=old-value", rows("CODEX_API_KEY")]);
+      expect(drawn).toEqual([
+        "CODEX_API_KEY=old-value",
+        ...after("CODEX_API_KEY"),
+      ]);
     },
   );
 
-  it("a provider variable renamed, its old name's removal refused", async () => {
-    const harness = makeSaveHarness({ ownerKind: "user" });
-    const withVariables = (
-      envOverrides: ProviderCliState["envOverrides"],
-    ): ProviderCliState[] => [
-      { ...providerMutationState(PROVIDER_ID), envOverrides },
-    ];
-    const old = { key: "CODEX_API_KEY", value: "old-value" };
-    harness.state.listedProviders = withVariables([old]);
-    const removal = deferred<EnvironmentTransportAnswer>();
-    harness.state.itemDeleteAnswer = removal.promise;
-    render(harness.wrapper({ children: <ProviderVariables /> }));
-    await waitForPreparedReads(harness, "env_override");
-    await screen.findByLabelText("Value for CODEX_API_KEY");
-    const computer = deferred<void>();
-    harness.state.readNowGate = computer.promise;
-    // Rows by their labels: a row whose save failed keeps the typed text.
-    const rowLabels = (): string =>
-      screen
-        .getAllByLabelText(/^Name for /)
-        .map((field) => field.getAttribute("aria-label"))
-        .join(", ");
-    const drawn = drawnFromNow(rowLabels);
-
-    editVariable("CODEX_API_KEY", { field: "Name", to: "RENAMED" });
-    await waitFor(() => expect(harness.hostEvents).toContain("write:DELETE"));
-    // The new name is saved and the old one's removal is still out.
-    expect(variableRows()).toBe("RENAMED=old-value");
-    removal.resolve({ status: 422, text: "{}" });
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "The settings request was refused.",
-    );
-    await waitForSaveToEnd(harness);
-    harness.state.listedProviders = withVariables([
-      old,
-      { key: "RENAMED", value: "old-value" },
-    ]);
-    computer.resolve(undefined);
-    await waitFor(() => expect(keptProviderSaves.store.getState()).toEqual([]));
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-
-    expect(drawn).toEqual([
-      "Name for CODEX_API_KEY",
-      "Name for CODEX_API_KEY, Name for RENAMED",
-    ]);
-  });
-
   it.each(VARIABLE_CHANGES)(
     "a shell variable $change",
-    async ({ edit, rows, listed }) => {
+    async ({ press, drawn: after, listed }) => {
       const { harness } = shellVariableComputer();
       render(harness.wrapper({ children: <ShellVariables /> }));
       await screen.findByLabelText("Value for FOO");
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
       const computer = deferred<void>();
       harness.state.readNowGate = computer.promise;
-      const drawn = drawnFromNow(variableRows);
+      const drawn = drawnFromNow(variableRowsAndDraft);
 
-      editVariable("FOO", edit);
+      press("FOO");
       await waitFor(() =>
         expect(harness.hostEvents).toContain("request:environment.readNow"),
       );
@@ -2725,7 +2691,7 @@ describe("every value a Personal computer's setting draws, from the press until 
       );
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-      expect(drawn).toEqual(["FOO=old-value", rows("FOO")]);
+      expect(drawn).toEqual(["FOO=old-value", ...after("FOO")]);
     },
   );
 
