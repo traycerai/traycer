@@ -1288,6 +1288,9 @@ export function useLandingComposerActions(
   const [preparing, setPreparing] = useState<{
     readonly retryActionId: string | null;
   } | null>(null);
+  const [supplyingAttemptId, setSupplyingAttemptId] = useState<string | null>(
+    null,
+  );
 
   // Single create path shared by the chat and staged-sandbox flows so the
   // epic.create request (epic light + repos + workspaces + folded chat) - and
@@ -2861,6 +2864,7 @@ export function useLandingComposerActions(
         showMessageFilesRefusal(outcome, "message");
         draftRuntimeRegistry.complete(attempt);
       };
+      setSupplyingAttemptId(attempt.id);
       // Every exit settles the attempt: one left open keeps the draft
       // submitting and refuses its next Send. `complete` is scoped to this
       // attempt, so a newer one is untouched.
@@ -2882,7 +2886,12 @@ export function useLandingComposerActions(
             },
           );
           draftRuntimeRegistry.complete(attempt);
-        });
+        })
+        .finally(() =>
+          setSupplyingAttemptId((current) =>
+            current === attempt.id ? null : current,
+          ),
+        );
     },
     [flushThenFinalize, prepareFixFile, submitClient, supplyMessageFiles],
   );
@@ -4120,7 +4129,8 @@ export function useLandingComposerActions(
       isPending:
         createEpic.isPending ||
         attachEnvironment.isPending ||
-        preparing !== null,
+        preparing !== null ||
+        supplyingAttemptId !== null,
       retryingActionId: preparing?.retryActionId ?? null,
       ownerReadPending:
         localOwnership.isPending && localOwnership.fetchStatus === "fetching",
@@ -4130,6 +4140,7 @@ export function useLandingComposerActions(
       beginTask,
       retryOpening,
       preparing,
+      supplyingAttemptId,
       attachEnvironment.isPending,
       createEpic.isPending,
       localOwnership.fetchStatus,

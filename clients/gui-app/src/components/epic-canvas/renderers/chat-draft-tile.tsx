@@ -2354,12 +2354,16 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       )
         return;
       const submitHostId = current.hostId;
-      if (!current.submission && submitHostId !== activeHostId) {
+      const toolbarState = toolbarStore.getState();
+      const settings = buildChatRunSettings(toolbarState);
+      if (
+        !current.submission &&
+        (submitHostId !== activeHostId ||
+          (ownsWorkspace && (!settings.model || !workspaceReady)))
+      ) {
         setProblem("Check the model and task folders before sending.");
         return;
       }
-      const toolbarState = toolbarStore.getState();
-      const settings = buildChatRunSettings(toolbarState);
       const written = buildSubmittedChatJSONContent(
         current.content,
         pickerStore.getState().knownSlashCommands,
@@ -2375,10 +2379,6 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       let sendWorktreeIntent: WorktreeIntent | null = null;
       let deferWorktreeProvisioning = false;
       if (!current.submission && ownsWorkspace) {
-        if (!settings.model || !workspaceReady) {
-          setProblem("Check the model and task folders before sending.");
-          return;
-        }
         const prepared = prepareWorkspaceSend({
           epicId,
           current,

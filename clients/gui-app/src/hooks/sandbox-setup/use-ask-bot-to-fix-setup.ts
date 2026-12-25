@@ -23,7 +23,7 @@ type AskedSandboxSetupBot = "taken" | "refused" | "elsewhere";
 
 /** The way to ask the bot that wrote a setup. */
 export interface AskSandboxSetupBot {
-  /** A promise where the chat first asks the person, settled by their answer. */
+  /** A promise where the chat has to see to the log or ask the person first. */
   readonly send: (
     prompt: string,
     log: SandboxSetupFixLog | null,
@@ -61,6 +61,7 @@ export function useAskBotToFixSetup(input: {
     readonly buildId: string;
     readonly outcome: AskedSandboxSetupBot;
   } | null>(null);
+  const [answerDue, setAnswerDue] = useState(false);
   const fix = usePressCapturedMutation(
     () => {
       if (auth === null || ask === null)
@@ -92,11 +93,15 @@ export function useAskBotToFixSetup(input: {
       onSuccess: (log) => {
         const asked = latestAsk.current?.send(fixPrompt, log) ?? "refused";
         if (typeof asked === "string") settle(asked);
-        else void asked.then(settle);
+        else {
+          setAnswerDue(true);
+          void asked.then(settle).finally(() => setAnswerDue(false));
+        }
       },
       onError: () => settle("refused"),
     });
   };
+  const isPending = fix.isPending || answerDue;
   const outcome =
     last !== null && last.buildId === build?.buildId ? last.outcome : null;
   return {
@@ -105,11 +110,11 @@ export function useAskBotToFixSetup(input: {
       build?.failureKind === "script" && ask !== null
         ? () => askToFix(build)
         : null,
-    isPending: fix.isPending,
+    isPending,
     /** What became of the last ask, where it was about `build`. */
     outcome,
     /** Why it can't be asked right now, while an ask is still to be made. */
     offReason:
-      fix.isPending || outcome === "taken" ? null : (ask?.offReason ?? null),
+      isPending || outcome === "taken" ? null : (ask?.offReason ?? null),
   };
 }
