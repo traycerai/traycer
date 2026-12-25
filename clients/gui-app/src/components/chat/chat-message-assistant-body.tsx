@@ -110,7 +110,10 @@ import {
 } from "@/components/courier/courier-lines";
 import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
-import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
+import {
+  courierSegmentKey,
+  isBarePost,
+} from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import {
@@ -1001,9 +1004,7 @@ interface CourierTextItemProps {
 function CourierTextItem(props: CourierTextItemProps) {
   const { id, segment } = props;
   const post = segment.connectorPost;
-  return post === undefined ||
-    segment.markdown.length > 0 ||
-    post.files.length > 0 ? (
+  return post === undefined || !isBarePost(segment) ? (
     <CourierTextBubble {...props} />
   ) : (
     <ChatBlockNavigationAnchor blockId={id} className="w-fit max-w-full">
