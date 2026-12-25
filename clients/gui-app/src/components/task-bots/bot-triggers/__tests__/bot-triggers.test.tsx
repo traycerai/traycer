@@ -1261,7 +1261,7 @@ function triggerDef(
 }
 
 describe("Triggers parameter labels", () => {
-  it("shows all seven approved filter labels across string and list fields in the Triggers form", async () => {
+  it("shows the approved filter labels across string and list fields in the Triggers form", async () => {
     const jiraRow = stored({
       id: "j1",
       provider: "jira",
@@ -1312,20 +1312,6 @@ describe("Triggers parameter labels", () => {
         },
       },
       {
-        provider: "pagerduty",
-        installKey: "P1",
-        accountName: null,
-        connected: true,
-        descriptor: {
-          scopeKinds: ["service"],
-          triggers: [
-            triggerDef("incident_triggered", "Incident triggered", [
-              { key: "urgencies", type: "string-list", required: false },
-            ]),
-          ],
-        },
-      },
-      {
         ...SENTRY,
         descriptor: {
           scopeKinds: ["project"],
@@ -1353,15 +1339,12 @@ describe("Triggers parameter labels", () => {
     );
     await cancelForm(user);
 
-    for (const [service, event, label] of [
-      ["Linear", "Issue updated", "State type"],
-      ["PagerDuty", "Incident triggered", "Urgency"],
-    ]) {
-      const trigger = await openService(service);
-      await user.click(within(trigger).getByRole("checkbox", { name: event }));
-      expect(screen.getByRole("textbox", { name: label })).toBeTruthy();
-      await cancelForm(user);
-    }
+    const linear = await openService("Linear");
+    await user.click(
+      within(linear).getByRole("checkbox", { name: "Issue updated" }),
+    );
+    expect(screen.getByRole("textbox", { name: "State type" })).toBeTruthy();
+    await cancelForm(user);
 
     // Sentry's new trigger starts with "Issue created" ticked.
     await openService("Sentry");

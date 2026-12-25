@@ -15,6 +15,8 @@ export interface BotConnectorCountsScope {
   readonly scopeKeys: readonly string[];
   readonly want: string;
   readonly levels?: readonly string[] | undefined;
+  readonly serviceIds?: readonly string[] | undefined;
+  readonly priorityIds?: readonly string[] | undefined;
 }
 
 function compareText(left: string, right: string): number {
@@ -122,9 +124,11 @@ export const botConnectorQueryKeys = {
     asked.installKey,
     asked.want,
     asked.scopeKeys,
-    asked.levels === undefined || asked.levels.length === 0
-      ? null
-      : [...new Set(asked.levels)].sort(compareText),
+    ...[asked.levels, asked.serviceIds, asked.priorityIds].map((only) =>
+      only === undefined || only.length === 0
+        ? null
+        : [...new Set(only)].sort(compareText),
+    ),
   ],
   mentions: (
     scope: BotConnectorReadScope,

@@ -79,6 +79,7 @@ import "@/lib/theme-applier";
 import "@/index.css";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { createPageQueryClient } from "./page-query-client";
+import { pagerDutyTriggerAnswers } from "./pagerduty-trigger-world";
 import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
 
 /**
@@ -1240,21 +1241,30 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
   }),
 ).slice(0, SLACK_BINDING_COUNT);
 const connectorOperations: string[] = [];
-/** `&settings-triggers=<scene>` gives the bot Sentry triggers, see the world. */
+/** `&settings-triggers=<scene>` gives the bot Sentry or PagerDuty triggers, see their worlds. */
 const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
+const TRIGGER_BOT = {
+  taskId: EPIC_ID,
+  botOwnerKey: OWNER_ID,
+  botChatId: IDLE_BOT_ID,
+};
 const TRIGGER_WORLD =
   SETTINGS_TRIGGERS === null
     ? null
     : triggerFormWorld({
         scene: SETTINGS_TRIGGERS,
         long: PARAMS.has("settings-triggers-long"),
-        botKey: {
-          taskId: EPIC_ID,
-          botOwnerKey: OWNER_ID,
-          botChatId: IDLE_BOT_ID,
-        },
+        botKey: TRIGGER_BOT,
         viewerId: VIEWER_ID,
       });
+const PAGERDUTY_ANSWER =
+  SETTINGS_TRIGGERS?.startsWith("pagerduty") === true
+    ? pagerDutyTriggerAnswers({
+        scene: SETTINGS_TRIGGERS,
+        botKey: TRIGGER_BOT,
+        viewerId: VIEWER_ID,
+      })
+    : null;
 /** The Slack rules as the server holds them: the dialog sends each change. */
 let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
 /** `&settings-slow-writes` holds each channel write until the probe lets it go. */
@@ -1475,8 +1485,9 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
-    const sentry = TRIGGER_WORLD?.answer(request) ?? null;
-    if (sentry !== null) return sentry;
+    const answered =
+      PAGERDUTY_ANSWER?.(request) ?? TRIGGER_WORLD?.answer(request) ?? null;
+    if (answered !== null) return answered;
     const answer = connectorAnswer(request);
     if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
       return new Promise((resolve) => {
