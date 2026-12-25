@@ -754,6 +754,83 @@ describe("useChatTitleSearch carried rows", () => {
   });
 });
 
+describe("useChatTitleSearch reading a kept page again", () => {
+  /** Reads the pages asked after `after` again, past the query's retries. */
+  async function readAgain(after: string | null): Promise<void> {
+    const cursor = `"after":${JSON.stringify(after)}`;
+    act(() => {
+      void host.queryClient.refetchQueries({
+        predicate: (query) => JSON.stringify(query.queryKey).includes(cursor),
+      });
+    });
+    await advance(10_000);
+  }
+
+  it("fails, not answers no rows, when an empty page cannot be read again", async () => {
+    const { result } = mount(requestFor({ scopes: ["exclude"] }));
+    await settle();
+    expect(ids(result.current)).toEqual([]);
+
+    host.script = () => ({ kind: "throw", error: rpcFailure("RPC_ERROR") });
+    await readAgain(null);
+
+    const failed = result.current;
+    if (failed.kind !== "failed") throw new Error(`got ${failed.kind}`);
+    const before = recordedSearches(host).length;
+
+    const gate = Promise.withResolvers<PageReply>();
+    host.script = () => ({ kind: "hold", promise: gate.promise });
+    act(() => {
+      failed.retry();
+    });
+    await advance(0);
+    expect(recordedSearches(host)).toHaveLength(before + 1);
+    expect(result.current).toEqual({ kind: "loading" });
+
+    gate.resolve(pageOf(bots(1, "live", false), null));
+    await advance(0);
+    expect(ids(result.current)).toEqual(["live-0"]);
+    expect(readyOf(result.current).more).toEqual({ kind: "none" });
+  });
+
+  it("keeps the rows when a page cannot be read again, and its retry asks for that page", async () => {
+    host.pageSize = 1;
+    host.rows = bots(2, "live", false);
+    const { result } = mount(requestFor({ scopes: ["exclude"] }));
+    await settle();
+    const first = readyOf(result.current);
+    if (first.more.kind !== "available") throw new Error("no second page");
+    const next = first.more;
+    act(() => {
+      next.load();
+    });
+    await advance(0);
+
+    host.script = () => ({ kind: "throw", error: rpcFailure("RPC_ERROR") });
+    await readAgain("o1");
+
+    const failed = readyOf(result.current);
+    expect(failed.rows.map((row) => row.chatId)).toEqual(["live-0", "live-1"]);
+    if (failed.more.kind !== "failed") throw new Error("not failed");
+    const before = recordedSearches(host).length;
+
+    host.script = null;
+    const more = failed.more;
+    act(() => {
+      more.retry();
+    });
+    await advance(0);
+
+    expect(
+      recordedSearches(host)
+        .slice(before)
+        .map((search) => search.select.after),
+    ).toEqual(["o1"]);
+    expect(ids(result.current)).toEqual(["live-0", "live-1"]);
+    expect(readyOf(result.current).more).toEqual({ kind: "none" });
+  });
+});
+
 describe("useChatTitleSearch quiet period", () => {
   it("asks nothing until the debounce after the last edit, though an edit was undone", async () => {
     const gate = Promise.withResolvers<PageReply>();

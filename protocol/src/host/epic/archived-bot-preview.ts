@@ -1,10 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineRpcContract } from "@traycer/protocol/framework/versioned-rpc";
-import {
-  chatAppearanceMarkSchema,
-  chatAppearanceSchema,
-} from "@traycer/protocol/host/epic/chat-appearance";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 export const ARCHIVED_BOT_PREVIEW_PAGE_ROWS = 3;
@@ -65,17 +62,8 @@ const rowSchema = lazySchema(() =>
         .refine((title) => utf8ByteLength(title) <= MAX_TITLE_BYTES),
       archivedAt: millisSchema.nullable(),
       updatedAt: millisSchema,
-      appearance: chatAppearanceSchema
-        .pick({
-          mark: true,
-          color: true,
-          eyewear: true,
-          accessory: true,
-          createdColor: true,
-        })
-        .strict()
-        .extend({ mark: chatAppearanceMarkSchema.strict().nullable() })
-        .nullable(),
+      // The chat row's own schema, so a part a bot's look gains is carried too.
+      appearance: chatAppearanceSchema.nullable(),
       archivedThreadCount: z.number().int().nonnegative(),
     })
     .refine((row) => row.title.length > 0 || row.archivedThreadCount > 0, {

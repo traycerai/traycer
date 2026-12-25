@@ -555,6 +555,7 @@ function answerOf(args: {
       const restarts = args.restarting && index === args.staleAt;
       return unansweredPage(args, index, result.isError && !restarts);
     }
+    if (result.isError) return unrefreshedPage(args, index);
     answered.push(result.data);
   }
   const rows = answeredRows(results);
@@ -591,6 +592,26 @@ function unansweredPage(
     return failed ? { kind: "failed", retry } : LOADING;
   }
   return ready(rows, failed ? { kind: "failed", retry } : MORE_LOADING);
+}
+
+/**
+ * The answer when page `index` holds an earlier read and asking it again
+ * failed: the rows held stay, with the failure after them. With no row held
+ * it is the failure alone, because the earlier read cannot say that nothing
+ * matches now.
+ */
+function unrefreshedPage(
+  args: {
+    readonly results: ReadonlyArray<HostQueryResult<SearchPage>>;
+    readonly retry: (index: number) => void;
+  },
+  index: number,
+): ChatTitleSearch {
+  const retry = (): void => args.retry(index);
+  const asking = args.results[index].isFetching;
+  const rows = answeredRows(args.results);
+  if (rows.length === 0) return asking ? LOADING : { kind: "failed", retry };
+  return ready(rows, asking ? MORE_LOADING : { kind: "failed", retry });
 }
 
 /**

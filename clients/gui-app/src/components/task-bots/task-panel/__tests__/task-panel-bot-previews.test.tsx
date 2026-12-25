@@ -47,6 +47,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { LoadedSpriteSheet } from "@/components/task-bots/use-task-sprite-sheet-source";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
@@ -88,6 +89,26 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
   (
     await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
   ).cloudChatQueriesMock(importOriginal),
+);
+const SPRITE_SHEET = "robots.avatars-4x2.png";
+
+// The task holds one sheet: a look that names it draws from it.
+vi.mock(
+  "@/components/task-bots/use-task-sprite-sheet-source",
+  async (importOriginal) => {
+    const sheet: LoadedSpriteSheet = {
+      columns: 4,
+      rows: 2,
+      url: "blob:robots",
+    };
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/task-bots/use-task-sprite-sheet-source")
+      >()),
+      useTaskSpriteSheet: (_taskId: string | null, fileName: string) =>
+        fileName === SPRITE_SHEET ? sheet : null,
+    };
+  },
 );
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
@@ -693,5 +714,33 @@ describe("a task whose list coverage is being widened", () => {
     });
     expect(previewIds()).not.toContain("b00-t3");
     expect(archivedIds()).toEqual(["ab00", "ab01"]);
+  });
+});
+
+describe("an archived bot whose look names a sheet icon", () => {
+  it("draws that icon in its row, not the mascot", async () => {
+    mountRootsPanel(active(), {}, SHOWN, {
+      ...BOTH,
+      rows: [
+        {
+          ...archivedRoot("ab00", 5_000, "Archived ab00", 0),
+          appearance: {
+            mark: null,
+            color: null,
+            sprite: { sheet: SPRITE_SHEET, cell: 5 },
+          },
+        },
+      ],
+    });
+
+    await waitFor(() => {
+      expect(archivedIds()).toEqual(["ab00"]);
+    });
+    const mark = within(
+      screen.getByTestId("task-panel-archived-bot-row"),
+    ).getByTestId("bot-mascot-ab00");
+
+    expect(mark.querySelector('[data-slot="bot-sprite"]')).not.toBeNull();
+    expect(mark.querySelector('svg[data-slot="bot-mascot"]')).toBeNull();
   });
 });

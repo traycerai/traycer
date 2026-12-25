@@ -606,6 +606,23 @@ describe("a title search that failed", () => {
     expect(openedTiles().some((tile) => tile.id === BOT_ID)).toBe(true);
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
+
+  it("says so with Retry, not that nothing matches, when an empty answer cannot be read again", async () => {
+    await search("needle");
+    await screen.findByTestId(EMPTY);
+
+    panel.titleHandler = () => Promise.reject(rpcFailure("RPC_ERROR"));
+    await act(async () => {
+      await queryClient.refetchQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("epic.listChatRecords"),
+      });
+    });
+
+    await screen.findByText(FAILED);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByTestId(EMPTY)).toBeNull();
+  });
 });
 
 describe("text too long to search for titles", () => {

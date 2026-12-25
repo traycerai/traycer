@@ -92,14 +92,6 @@ describe("epic.previewArchivedBots@1.0", () => {
     { ...row, archivedThreadCount: Number.MAX_SAFE_INTEGER + 1 },
     { ...row, title: "", archivedThreadCount: 0 },
     { ...row, title: "💬".repeat(1_025) },
-    { ...row, appearance: { ...row.appearance, routing: "extra" } },
-    {
-      ...row,
-      appearance: {
-        ...row.appearance,
-        mark: { ...row.appearance.mark, extra: true },
-      },
-    },
   ])("declines an invalid display row %#", (value) => {
     expect(
       previewArchivedBotsResponseSchema.safeParse({
@@ -108,6 +100,39 @@ describe("epic.previewArchivedBots@1.0", () => {
         next: null,
       }).success,
     ).toBe(false);
+  });
+
+  it.each([
+    { ...row.appearance, routing: "extra" },
+    { ...row.appearance, mark: { ...row.appearance.mark, extra: true } },
+  ])(
+    "accepts a row and drops a part of its look it does not know %#",
+    (look) => {
+      const parsed = previewArchivedBotsResponseSchema.parse({
+        ...firstPage,
+        rows: [{ ...row, appearance: look }],
+        next: null,
+      });
+
+      expect(parsed).toMatchObject({ kind: "page" });
+      expect(parsed.kind === "page" ? parsed.rows : []).toStrictEqual([row]);
+    },
+  );
+
+  it("accepts a row whose look names a sheet icon, and keeps it", () => {
+    const appearance = {
+      ...row.appearance,
+      sprite: { sheet: "robots.avatars-4x2.png", cell: 5 },
+    };
+    const parsed = previewArchivedBotsResponseSchema.parse({
+      ...firstPage,
+      rows: [{ ...row, appearance }],
+      next: null,
+    });
+
+    expect(parsed.kind === "page" ? parsed.rows : []).toStrictEqual([
+      { ...row, appearance },
+    ]);
   });
 
   it.each([
@@ -379,6 +404,7 @@ describe("epic.previewArchivedBots@1.0", () => {
           eyewear: appearanceText,
           accessory: appearanceText,
           createdColor: appearanceText.slice(0, 32),
+          sprite: { sheet: "\u0001".repeat(255), cell: 63 },
         },
       })),
     };
