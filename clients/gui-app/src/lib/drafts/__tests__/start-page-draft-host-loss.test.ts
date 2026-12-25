@@ -87,6 +87,12 @@ async function openSyncedDraft(): Promise<
   (frame: DraftDocument | null) => void
 > {
   const subscribed = Promise.withResolvers<void>();
+  const listed = Promise.withResolvers<void>();
+  onTestFinished(
+    useLandingDraftStore.subscribe(() => {
+      if (draftContent(DRAFT_ID) !== undefined) listed.resolve();
+    }),
+  );
   const stream = drivenDraftStreamClient(() => subscribed.resolve());
   const row: DraftDocument = landingDocument(DRAFT_ID, 1, "fix the login bug");
   acquireDraftMirrorSession({
@@ -106,7 +112,8 @@ async function openSyncedDraft(): Promise<
     timing: { debounceMs: 0, maxWaitMs: 0 },
   });
   await subscribed.promise;
-  await vi.waitFor(() => expect(draftContent(DRAFT_ID)).toEqual(MESSAGE));
+  await listed.promise;
+  expect(draftContent(DRAFT_ID)).toEqual(MESSAGE);
   useLandingDraftStore.getState().openDraft(DRAFT_ID);
   tabCommandCoordinator.activateTab({
     kind: "draft",

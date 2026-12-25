@@ -104,18 +104,25 @@ export function endStartPageOpeningBeforeCopy(draftId: string): boolean {
 }
 
 /**
- * The draft goes on under the id `fork` gives it. A start that ended goes with
- * it, for its line above the composer.
+ * The draft goes on under the id `fork` gives it, and what was typed goes with
+ * it: once the create is out, its answer finds nothing here to add a second
+ * time. A start that ended goes along for its line above the composer.
  */
 export function forkWithStartPageOpening(
   draftId: string,
   fork: () => string | null,
 ): void {
   const opening = readStartPageOpening(draftId);
-  endStartPageOpeningBeforeCopy(draftId);
+  const free = endStartPageOpeningBeforeCopy(draftId);
   const nextId = fork();
-  if (opening?.phase.kind === "ended")
+  if (opening?.phase.kind === "ended") {
     keepStartPageOpening({ ...opening, draftId: nextId ?? draftId });
+    return;
+  }
+  const held = free ? null : readStartPageOpening(draftId);
+  if (held === null || nextId === null) return;
+  dropStartPageOpening(draftId);
+  addTypedToDraft({ ...held, draftId: nextId });
 }
 
 /** Follows each Start page's first message from its stage to its task or back. */

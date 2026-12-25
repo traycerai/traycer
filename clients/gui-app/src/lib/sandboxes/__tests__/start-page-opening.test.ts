@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import { openDesktopPreferences } from "@/lib/persist/preference-storage";
@@ -20,6 +21,7 @@ import {
   deliverStartPageOpening,
   endStartPageOpeningBeforeCopy,
   followStartPageOpenings,
+  forkWithStartPageOpening,
 } from "@/lib/sandboxes/start-page-opening";
 import { readWindowUnsyncedEdits } from "@/lib/windows/window-unsynced-edits";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
@@ -162,6 +164,24 @@ function unanswered(): SentCreate {
   return sent;
 }
 
+function copyTheDraft(): void {
+  forkWithStartPageOpening(DRAFT_ID, () => forkLandingDraftInPlace(DRAFT_ID));
+}
+
+/** The draft is copied while its create is out. */
+function copiedWhileSending(): SentCreate {
+  waiting();
+  const sent = createGoesOut();
+  copyTheDraft();
+  return sent;
+}
+
+function copiedThenAnswerLost(): void {
+  const { attempt } = copiedWhileSending();
+  loseStartPageAnswer(DRAFT_ID, TASK, MESSAGE);
+  draftRuntimeRegistry.complete(attempt);
+}
+
 let stopFollowing: () => void = () => undefined;
 
 beforeEach(() => {
@@ -182,6 +202,8 @@ afterEach(() => {
   useComposerDraftStore.setState({ drafts: {} });
   draftRuntimeRegistry.resetForTesting();
   resetLandingDraftsForTests();
+  // A copied draft's old id stays retired in storage.
+  window.localStorage.clear();
   useAuthStore.setState({
     status: "signed-out",
     profile: null,
@@ -493,6 +515,77 @@ describe("a draft about to be copied", () => {
 
     expect(readStartPageOpening(DRAFT_ID)).toBe(before);
     expect(savedDraft()).toEqual(MESSAGE);
+  });
+});
+
+describe("a draft copied once its create is out", () => {
+  it.each([
+    [
+      "the create succeeds",
+      () => {
+        const { attempt } = copiedWhileSending();
+        deliverStartPageOpening(DRAFT_ID, TASK);
+        draftRuntimeRegistry.complete(attempt);
+      },
+    ],
+    [
+      "the create fails",
+      () => {
+        const { attempt } = copiedWhileSending();
+        draftRuntimeRegistry.complete(attempt);
+      },
+    ],
+    [
+      "the answer is then lost and the task exists",
+      () => {
+        copiedThenAnswerLost();
+        taskTurnsOutToExist();
+      },
+    ],
+    [
+      "the answer is then lost and there is no task",
+      () => {
+        copiedThenAnswerLost();
+        taskTurnsOutNotToExist();
+      },
+    ],
+    [
+      "the answer was already lost and the task exists",
+      () => {
+        unanswered();
+        copyTheDraft();
+        taskTurnsOutToExist();
+      },
+    ],
+    [
+      "the answer was already lost and there is no task",
+      () => {
+        unanswered();
+        copyTheDraft();
+        taskTurnsOutNotToExist();
+      },
+    ],
+  ])("has the message and typed text once when %s", (_name, run) => {
+    run();
+
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts.map(({ content }) => content)).toEqual([BOTH]);
+    const [copy] = drafts;
+    expect(copy.id).not.toBe(DRAFT_ID);
+    expect(chatDraft().content).not.toEqual(TYPED);
+    expect(readStartPageOpening(DRAFT_ID)).toBeNull();
+    expect(readStartPageOpening(copy.id)).toBeNull();
+  });
+
+  it("keeps the typed text for the old draft when the copy is refused", () => {
+    waiting();
+    const { attempt } = createGoesOut();
+
+    forkWithStartPageOpening(DRAFT_ID, () => null);
+
+    expect(readStartPageOpening(DRAFT_ID)?.typed).toEqual(TYPED);
+    draftRuntimeRegistry.complete(attempt);
+    expect(savedDraft()).toEqual(BOTH);
   });
 });
 
