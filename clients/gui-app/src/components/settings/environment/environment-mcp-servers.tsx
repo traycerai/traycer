@@ -22,7 +22,6 @@ import { useConfigurationKey } from "@/components/settings/environment/use-confi
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -39,12 +38,10 @@ import {
 import {
   isManagedElsewhere,
   ownedCatalogueId,
-  reconnectConnectStep,
-  sameInstallSnapshot,
   unifiedConnectStep,
 } from "./connector-selection";
+import { AddToTeamButton } from "./add-to-team-button";
 import { connectFromSettings } from "./unified-connector-connect";
-import type { ConnectorReconnect } from "./use-connector-reconnect";
 import { useConnectorReturn } from "./use-connector-return";
 import {
   ConnectorReturnCancel,
@@ -161,7 +158,6 @@ import { DISCONNECT_FAILED } from "./use-server-writes";
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
-  readonly reconnect?: ConnectorReconnect;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
@@ -1065,7 +1061,6 @@ function EnvironmentMcpServers({
       cloud: origin,
       read: target.kind === "service" ? renderedRead : null,
       target,
-      forBots: [],
       name: label,
       current: () =>
         pageCurrent() &&
@@ -1273,21 +1268,6 @@ function EnvironmentMcpServers({
       opener,
     );
   };
-  const reconnectService = (
-    service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
-  ): void => {
-    if (environmentId === null || service.catalogueId === "github") return;
-    if (reconnectConnectStep(service).kind !== "start") return;
-    begin(
-      { kind: "service", row: service, reconnect: true },
-      connectorCatalogueName(service.catalogueId) ??
-        entry?.name ??
-        service.catalogueId,
-      entry,
-      null,
-    );
-  };
   const pressListedConnector = (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -1488,7 +1468,7 @@ function EnvironmentMcpServers({
           }}
           pageCurrent={pageCurrent}
           runService={runService}
-          reconnectService={reconnectService}
+          onAddToTeam={openedAddToTeam}
           pressListedConnector={pressListedConnector}
         />
         {writeDialogs}
@@ -1648,10 +1628,7 @@ function VisitTarget(props: {
     entry: ConnectorCatalogueEntry | undefined,
     opener: HTMLElement | null,
   ) => void;
-  readonly reconnectService: (
-    service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
-  ) => void;
+  readonly onAddToTeam: () => void;
   readonly pressListedConnector: (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -1689,17 +1666,14 @@ function VisitTarget(props: {
       disabled={!props.canEdit || unavailable}
       pending={props.pending}
       onRetry={props.onRetry}
+      onAddToTeam={props.onAddToTeam}
       onPress={() => {
         if (
           service === undefined ||
           !props.pageCurrent() ||
-          (!visit.reconnect && unifiedConnectStep(service).kind === "done")
+          unifiedConnectStep(service).kind === "done"
         )
           return;
-        if (visit.reconnect) {
-          props.reconnectService(service, entry);
-          return;
-        }
         // A visit never disconnects, so its press has no button to return to.
         if (server === undefined) props.runService(service, entry, null);
         else {
@@ -1729,15 +1703,13 @@ function connectorVisitState(input: {
   readonly connection: ReturnView | null;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
-  readonly reconnected: boolean;
   readonly pending: boolean;
   readonly disabled: boolean;
 }) {
-  const { connection, service, ready, reconnected, pending, disabled } = input;
+  const { connection, service, ready, pending, disabled } = input;
   const complete =
     !connection &&
     ready &&
-    reconnected &&
     service !== undefined &&
     connectorServiceConnection(service) === "connected";
   return {
@@ -1747,55 +1719,6 @@ function connectorVisitState(input: {
     showRefresh: !ready || service === undefined,
     continueDisabled: !ready || disabled || pending || complete,
   };
-}
-
-/** Whether the install changed since a `reconnect` began; true without one. */
-function useReconnected(
-  visit: ConnectorVisit,
-  ready: boolean,
-  service: EnvironmentConnectorSummary | undefined,
-): boolean {
-  const { reconnect } = visit;
-  const unread = ready && reconnect?.before === "unread";
-  const keepInstall = useEffectEvent(() => {
-    reconnect?.update({
-      before:
-        service !== undefined &&
-        connectorServiceConnection(service) === "connected"
-          ? service.actionSnapshot.install
-          : "unconnected",
-    });
-  });
-  useLayoutEffect(() => {
-    if (unread) keepInstall();
-  }, [unread]);
-  if (reconnect === undefined || reconnect.before === "unconnected")
-    return true;
-  return (
-    reconnect.before !== "unread" &&
-    !sameInstallSnapshot(service?.actionSnapshot.install, reconnect.before)
-  );
-}
-
-/**
- * The press that asked for a `reconnect` opens the service's page itself, once;
- * the visit's own button is for opening it again.
- */
-function useOpenedByReconnect(
-  visit: ConnectorVisit,
-  state: { readonly active: boolean; readonly continueDisabled: boolean },
-  open: () => void,
-): void {
-  const { reconnect } = visit;
-  const mayOpen =
-    reconnect?.opened === false && !state.active && !state.continueDisabled;
-  const openPage = useEffectEvent(() => {
-    reconnect?.update({ opened: true });
-    open();
-  });
-  useEffect(() => {
-    if (mayOpen) openPage();
-  }, [mayOpen]);
 }
 
 /** A focused Connect visit must never run the row's Disconnect action. */
@@ -1808,9 +1731,9 @@ function ConnectorVisitStep(props: {
   readonly pending: boolean;
   readonly onPress: () => void;
   readonly onRetry: () => void;
+  readonly onAddToTeam: () => void;
 }): ReactNode {
   const { visit, ready, service, pending } = props;
-  const reconnected = useReconnected(visit, ready, service);
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -1820,7 +1743,6 @@ function ConnectorVisitStep(props: {
     connection,
     service,
     ready,
-    reconnected,
     pending,
     disabled: props.disabled,
   });
@@ -1857,10 +1779,14 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
-  useOpenedByReconnect(visit, state, () => {
-    held.current = true;
-    props.onPress();
-  });
+  // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
+  // team yet, and only Connect repairs that.
+  const addToTeam =
+    service !== undefined &&
+    "teamsAddUrl" in service &&
+    service.events?.status === "awaiting_approval"
+      ? service.teamsAddUrl
+      : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-ring/50 bg-foreground/5 p-3">
       <div className="flex items-center gap-3">
@@ -1895,9 +1821,20 @@ function ConnectorVisitStep(props: {
               Refresh
             </Button>
           ) : null}
+          {addToTeam === undefined ? null : (
+            <AddToTeamButton
+              url={addToTeam}
+              disabled={state.continueDisabled}
+              size="sm"
+              variant="default"
+              className={undefined}
+              onOpen={props.onAddToTeam}
+            />
+          )}
           <Button
             type="button"
             size="sm"
+            variant={addToTeam === undefined ? "default" : "outline"}
             ref={button}
             disabled={state.continueDisabled}
             onClick={() => {

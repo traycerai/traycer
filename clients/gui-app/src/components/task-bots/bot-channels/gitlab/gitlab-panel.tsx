@@ -15,13 +15,15 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
 import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
-import { chatRow } from "@/components/task-bots/chat-rows";
+import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotServiceAudienceQuery } from "@/hooks/bot-connectors/use-bot-service-audience";
 import type { GitlabWrite } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { displayTitle } from "@/lib/display-title";
 import { BotEditorOverlay } from "../../bot-editor-overlay";
 import { ChannelTitle } from "../channel-row";
 import { ChannelSubmenu } from "../channel-submenu";
@@ -116,7 +118,7 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
         <PanelRow
           title="Mentions"
           detail={
-            <Receiver bot={channel.bot} name={name}>
+            <Receiver bot={channel.bot} receiverChatId={null} name={name}>
               {unconnectedMentions(bot).length === 0 ? null : (
                 <span className="text-warning-foreground">
                   <Button
@@ -146,7 +148,7 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
           key={projectId}
           title={label}
           detail={
-            <Receiver bot={channel.bot} name={name}>
+            <Receiver bot={channel.bot} receiverChatId={null} name={name}>
               <span className="text-warning-foreground">
                 {gitlabMissingLine(reason)}
               </span>
@@ -233,28 +235,54 @@ function PanelRow(props: {
   );
 }
 
+function receiverLabel(
+  isBot: boolean,
+  name: string,
+  role: "bot" | "agent" | "thread" | "artifact-chat" | null,
+  title: string,
+): string {
+  if (isBot) return name;
+  if (role === null) return "Another chat";
+  if (role === "thread") return "A Traycer thread";
+  return displayTitle(title, role === "bot" ? "bot" : "agent");
+}
+
 /** Who a row starts, then whatever the row adds to it. */
 function Receiver(props: {
   readonly bot: ConnectorBotKey;
+  readonly receiverChatId: string | null;
   readonly name: string;
   readonly children: ReactNode;
 }): ReactNode {
-  const { bot, name, children } = props;
+  const { bot, receiverChatId, name, children } = props;
+  const chatId = receiverChatId ?? bot.botChatId;
+  const isBot = receiverChatId === null || chatId === bot.botChatId;
+  const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const chat = useMaybeEpicStore(
-    (state) => chatRow(state.chats.byId, bot.botChatId),
+    (state) => chatRow(state.chats.byId, chatId),
     null,
   );
+  const label = receiverLabel(isBot, name, role, chat?.title ?? "");
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
       <span aria-hidden className="flex shrink-0">
-        <BotMascot
-          chatId={bot.botChatId}
-          appearance={chat?.appearance ?? null}
-          size={14}
+        <TaskChatMark
+          chat={{ chatId, ownerUserId: null, hostId: null }}
+          className="size-3.5"
+          fallback={
+            isBot ? (
+              <BotMascot
+                chatId={bot.botChatId}
+                appearance={chat?.appearance ?? null}
+                size={14}
+              />
+            ) : null
+          }
+          mascotSize={14}
         />
       </span>
       <span className="min-w-0 truncate">
-        {name}
+        {label}
         {children === null ? null : <> · {children}</>}
       </span>
     </span>
@@ -269,12 +297,16 @@ function TriggerRow(props: {
   readonly onPaused: (paused: boolean) => void;
 }): ReactNode {
   const { trigger, onPaused } = props;
-  const { label, place, paused } = trigger;
+  const { label, place, paused, receiverChatId } = trigger;
   return (
     <PanelRow
       title={label}
       detail={
-        <Receiver bot={props.bot} name={props.name}>
+        <Receiver
+          bot={props.bot}
+          receiverChatId={receiverChatId}
+          name={props.name}
+        >
           {place}
         </Receiver>
       }

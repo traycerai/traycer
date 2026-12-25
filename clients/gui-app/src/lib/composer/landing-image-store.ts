@@ -522,6 +522,24 @@ export function startDraftFileWrite(): DraftFileWrite {
   };
 }
 
+/**
+ * Keeps a file on this device while `run` is under way. It stays after that where a
+ * draft or a held message names it by then.
+ */
+export async function withFileOnDevice<T>(
+  hash: string,
+  bytes: ImageBytes,
+  run: () => Promise<T>,
+): Promise<T> {
+  const write = startDraftFileWrite();
+  try {
+    await write.put(hash, bytes);
+    return await run();
+  } finally {
+    write.end();
+  }
+}
+
 /** Keeps the files under `hashes` through every sweep until the returned release. */
 export function holdDraftFiles(hashes: ReadonlyArray<string>): () => void {
   const { hold, end } = openWriteHold();

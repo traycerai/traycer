@@ -16,6 +16,8 @@ import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-stagi
 import * as shared from "./main-owns-retirement.fixture";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 export const ACCOUNT = shared.ACCOUNT_A.id;
 export const LANDING = shared.MOUNTED_STAGING_SLOT;
@@ -268,6 +270,7 @@ async function mountStagingComposer(
       onSideChat: null,
       targetHostId: hostId,
       queueEditTargetId: null,
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => false,
     });
     return createElement(ComposerSendButton, {
@@ -337,7 +340,7 @@ export async function openStagingSend(
   });
   const dispatch = (input: ChatComposerSubmitInput): boolean =>
     handle.store.getState().sendMessage({
-      content: input.content,
+      content: sendable(input.content),
       sender: { type: "user", userId: ACCOUNT },
       settings: input.settings,
       attachments: input.attachments,
@@ -365,6 +368,7 @@ export async function openStagingSend(
         const content = { type: "doc", content: [] };
         dispatch({
           content,
+          files: NO_FILES,
           contentText: "",
           settings: {
             harnessId: "codex",

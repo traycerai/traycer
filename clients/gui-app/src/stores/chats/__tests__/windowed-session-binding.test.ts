@@ -110,6 +110,7 @@ import type {
   OpenChatEvent,
   OpenMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * # The wait-for-tail rule
@@ -11352,11 +11353,13 @@ describe("a person's reaction a windowed snapshot does not show", () => {
     callbacks.onConnectionStatus("open", null, null, null);
     callbacks.onWindowedSnapshot(windowedAtTail());
     harness.handle.store.getState().sendMessage({
-      content: personReactionContent({
-        onMessageId,
-        onBlockId: "block-1",
-        emoji,
-      }),
+      content: sendable(
+        personReactionContent({
+          onMessageId,
+          onBlockId: "block-1",
+          emoji,
+        }),
+      ),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],

@@ -1,4 +1,7 @@
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { useState } from "react";
 import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -8,16 +11,21 @@ import {
   type BotGitlabWrites,
 } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
 import { gitlabView, type GitlabView } from "./gitlab-channel-model";
 import { useGitlabConnect } from "./use-gitlab-connect";
 
 export interface GitlabChannel {
   readonly bot: ConnectorBotKey;
+  /** GitLab's last answer. */
+  readonly answer: GitlabBotResponse | undefined;
   readonly view: GitlabView;
   readonly writes: BotGitlabWrites;
   readonly editable: boolean;
   /** Removing outlives the bot's sandbox, which locks everything else. */
   readonly removable: boolean;
+  /** The bot's computer is known to be older than outside conversations. */
+  readonly hostTooOld: boolean;
   /**
    * Puts the bot on GitLab. Where there is no connection it connects first, in
    * Connectors when this person can't from here. Null while nothing here may
@@ -33,6 +41,15 @@ export interface GitlabChannel {
   readonly retryRead: () => void;
 }
 
+function isHostTooOld(chatLine: SchemaVersion | null): boolean {
+  return (
+    chatLine !== null &&
+    (chatLine.major < 1 ||
+      (chatLine.major === 1 &&
+        chatLine.minor < CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR))
+  );
+}
+
 /** GitLab in a bot's Channels. Each action applies at once, without Save. */
 export function useGitlabChannel(args: {
   readonly bot: ConnectorBotKey;
@@ -45,6 +62,9 @@ export function useGitlabChannel(args: {
 }): GitlabChannel {
   const { bot, removable, openConnectors } = args;
   const editable = removable && !args.sandboxRemoved;
+  const hostTooOld = isHostTooOld(
+    useNegotiatedStreamMethodVersion(args.hostId, "chat.subscribe"),
+  );
   const descriptors = useBotTriggerDescriptorsQuery(bot, true);
   const offered =
     descriptors.data?.providers.some(
@@ -85,6 +105,7 @@ export function useGitlabChannel(args: {
     : () => settle(writes.write({ op: "add" }));
   return {
     bot,
+    answer: data,
     view: gitlabView({
       offered,
       answer: data,
@@ -97,6 +118,7 @@ export function useGitlabChannel(args: {
     writes,
     editable,
     removable,
+    hostTooOld,
     add:
       editable && data !== undefined && !(unconnected && connect.reading)
         ? () => {

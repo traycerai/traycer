@@ -3,10 +3,9 @@ import { ArrowUpRight, Copy, Pencil, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import {
-  AttemptActions,
+  AttemptWaysOn,
   CopyMessageButton,
   ReturnCodeEntry,
-  TroubleMenu,
 } from "@/components/settings/environment/connector-attempt";
 import {
   attemptPhase,
@@ -15,6 +14,7 @@ import {
 import { attemptFailure } from "@/components/settings/environment/connector-list-model";
 import { ConnectorLine } from "@/components/settings/environment/connector-list-row";
 import {
+  canCancelReturn,
   dismissFailedReturn,
   returnActions,
   returnNotice,
@@ -23,6 +23,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import type { BotGitlabWrites } from "@/hooks/bot-connectors/use-bot-gitlab";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
 import { BOT_CHANNELS_COPY } from "../bot-channels-copy";
@@ -33,6 +34,7 @@ import {
   type ServiceRowAction,
   type ServiceRowStatus,
 } from "../service-row";
+import { useCodeEntry } from "../use-slack-row";
 import {
   gitlabBotLine,
   gitlabFailureLine,
@@ -65,21 +67,25 @@ export function GitlabRow(props: GitlabRowProps): ReactNode {
       return null;
     case "unread":
       return (
-        <PlainRow tone="attention" text={BOT_CHANNELS_COPY.loadFailed}>
-          <ServiceRowButton
-            quiet={false}
-            disabled={channel.reading}
-            onClick={channel.retryRead}
-          >
-            {BOT_CHANNELS_COPY.retry}
-          </ServiceRowButton>
-        </PlainRow>
+        <PlainRow
+          tone="attention"
+          text={BOT_CHANNELS_COPY.loadFailed}
+          actions={
+            <ServiceRowButton
+              quiet={false}
+              disabled={channel.reading}
+              onClick={channel.retryRead}
+            >
+              {BOT_CHANNELS_COPY.retry}
+            </ServiceRowButton>
+          }
+          end={null}
+          below={null}
+        />
       );
     case "old":
       return (
-        <PlainRow tone="plain" text="">
-          {null}
-        </PlainRow>
+        <PlainRow tone="plain" text="" actions={null} end={null} below={null} />
       );
     case "attempt":
       return (
@@ -87,36 +93,52 @@ export function GitlabRow(props: GitlabRowProps): ReactNode {
       );
     case "refused":
       return (
-        <PlainRow tone="attention" text={view.line}>
-          <TryAgain onPress={channel.add} />
-          <CloseButton
-            label={COPY.dismiss}
-            disabled={false}
-            onPress={channel.dismissRefusal}
-          />
-        </PlainRow>
+        <PlainRow
+          tone="attention"
+          text={view.line}
+          actions={<TryAgain onPress={channel.add} />}
+          end={
+            <CloseButton
+              label={COPY.dismiss}
+              disabled={false}
+              onPress={channel.dismissRefusal}
+            />
+          }
+          below={null}
+        />
       );
     case "adding":
       return (
-        <PlainRow tone="waiting" text="Adding to GitLab">
-          {null}
-        </PlainRow>
+        <PlainRow
+          tone="waiting"
+          text="Adding to GitLab"
+          actions={null}
+          end={null}
+          below={null}
+        />
       );
     case "failed": {
       const { url } = view.failure;
       return (
-        <PlainRow tone="attention" text={gitlabFailureLine(view.failure)}>
-          {url === null ? (
-            <TryAgain onPress={channel.add} />
-          ) : (
-            <OpenGitlab url={url} />
-          )}
-          <CloseButton
-            label={COPY.dismiss}
-            disabled={!removable || writes.holder !== null}
-            onPress={() => void writes.write({ op: "remove" })}
-          />
-        </PlainRow>
+        <PlainRow
+          tone="attention"
+          text={gitlabFailureLine(view.failure)}
+          actions={
+            url === null ? (
+              <TryAgain onPress={channel.add} />
+            ) : (
+              <OpenGitlab url={url} />
+            )
+          }
+          end={
+            <CloseButton
+              label={COPY.dismiss}
+              disabled={!removable || writes.holder !== null}
+              onPress={() => void writes.write({ op: "remove" })}
+            />
+          }
+          below={null}
+        />
       );
     }
     case "on":
@@ -126,12 +148,36 @@ export function GitlabRow(props: GitlabRowProps): ReactNode {
 
 /** GitLab's row while the bot isn't on it, so it opens nothing. */
 function PlainRow(
-  props: ServiceRowStatus & { readonly children: ReactNode },
+  props: ServiceRowStatus & {
+    readonly actions: ReactNode;
+    readonly end: ReactNode;
+    readonly below: ReactNode;
+  },
 ): ReactNode {
-  const { text, tone, children } = props;
+  const { text, tone, actions, end, below } = props;
+  const phone = useBotEditorSheet();
+  const phoneActions =
+    phone && actions !== null ? (
+      <div className="flex flex-wrap gap-2 empty:hidden">{actions}</div>
+    ) : null;
   return (
-    <ServiceRow provider="gitlab" status={{ text, tone }} menu={null}>
-      {children}
+    <ServiceRow
+      provider="gitlab"
+      status={{ text, tone }}
+      menu={null}
+      below={
+        phoneActions !== null || below !== null ? (
+          <div className="flex min-w-0 flex-col gap-2 empty:hidden">
+            {phoneActions}
+            {below}
+          </div>
+        ) : null
+      }
+    >
+      <div className="flex items-center gap-1.5 empty:hidden">
+        {phone ? null : actions}
+        {end}
+      </div>
     </ServiceRow>
   );
 }
@@ -167,11 +213,12 @@ function CloseButton(props: {
   readonly disabled: boolean;
   readonly onPress: () => void;
 }): ReactNode {
+  const phone = useBotEditorSheet();
   return (
     <Button
       type="button"
       variant="muted"
-      size="icon-sm-touch"
+      size={phone ? "icon-sm-touch" : "icon"}
       aria-label={props.label}
       disabled={props.disabled}
       onClick={props.onPress}
@@ -181,80 +228,101 @@ function CloseButton(props: {
   );
 }
 
-function AttemptRow(props: {
+function FailedAttemptRow(props: {
   readonly view: ReturnView;
   readonly environment: string | null;
 }): ReactNode {
   const { view } = props;
-  /** The approval whose code is being typed. The next one starts without. */
-  const [typing, setTyping] = useState<number | null>(null);
-  const phase = attemptPhase(view);
-  if (phase === "failed") {
-    const failure = attemptFailure(view, {
-      catalogueId: "gitlab",
-      name: GITLAB,
-      environment: props.environment,
-    });
-    return (
-      <PlainRow tone="attention" text={failure.line}>
-        {failure.message === null ? null : (
-          <CopyMessageButton
-            message={failure.message}
-            describedBy={undefined}
-          />
-        )}
-        {failure.retry ? (
-          <TryAgain onPress={returnActions(view).again} />
-        ) : null}
+  const failure = attemptFailure(view, {
+    catalogueId: "gitlab",
+    name: GITLAB,
+    environment: props.environment,
+  });
+  return (
+    <PlainRow
+      tone="attention"
+      text={failure.line}
+      actions={
+        failure.message === null && !failure.retry ? null : (
+          <>
+            {failure.message === null ? null : (
+              <CopyMessageButton
+                message={failure.message}
+                describedBy={undefined}
+              />
+            )}
+            {failure.retry ? (
+              <TryAgain onPress={returnActions(view).again} />
+            ) : null}
+          </>
+        )
+      }
+      end={
         <CloseButton
           label={COPY.dismiss}
           disabled={false}
           onPress={() => dismissFailedReturn(view)}
         />
-      </PlainRow>
+      }
+      below={null}
+    />
+  );
+}
+
+function attemptBelow(
+  codeView: ReturnView | null,
+  onCloseCode: () => void,
+  notice: string | null,
+): ReactNode {
+  if (codeView !== null)
+    return (
+      <ReturnCodeEntry view={codeView} name={GITLAB} onBack={onCloseCode} />
     );
-  }
-  const waiting = phase === "waiting";
-  const entering = waiting && typing === view.phase;
-  const status = attemptStatus(view, phase, GITLAB, COPY.waiting(GITLAB));
-  const notice = entering ? null : returnNotice(view);
-  const enterCode = (): void => setTyping(view.phase);
+  if (notice === null) return null;
   return (
-    <div className="flex min-w-0 flex-col">
-      <PlainRow
-        tone={status.tone === "busy" ? "waiting" : "attention"}
-        text={status.line}
-      >
-        {waiting ? (
-          <>
-            {entering ? null : (
-              <TroubleMenu view={view} onEnterCode={enterCode} />
-            )}
-            <CloseButton
-              label={COPY.cancel}
-              disabled={false}
-              onPress={returnActions(view).cancel}
-            />
-          </>
-        ) : (
-          <AttemptActions view={view} onEnterCode={enterCode} />
-        )}
-      </PlainRow>
-      {entering ? (
-        <div className="px-3 pb-3 sm:pl-16">
-          <ReturnCodeEntry
-            view={view}
-            name={GITLAB}
-            onBack={() => setTyping(null)}
-          />
-        </div>
-      ) : null}
-      {notice === null ? null : (
-        <div role="alert" className="px-3 pb-3 sm:pl-16">
-          <ConnectorLine tone="failed">{notice}</ConnectorLine>
-        </div>
-      )}
+    <div role="alert">
+      <ConnectorLine tone="failed">{notice}</ConnectorLine>
     </div>
+  );
+}
+
+function AttemptRow(props: {
+  readonly view: ReturnView;
+  readonly environment: string | null;
+}): ReactNode {
+  const { view } = props;
+  const code = useCodeEntry(view);
+  const phase = attemptPhase(view);
+  if (phase === "failed") return <FailedAttemptRow {...props} />;
+  const status = attemptStatus(view, phase, GITLAB, COPY.waiting(GITLAB));
+  const notice = code.view === null ? returnNotice(view) : null;
+  const showCancel =
+    phase !== "connecting" &&
+    phase !== "choosing" &&
+    phase !== "cancel-failed" &&
+    !(phase === "checking" && view.state.kind === "rereading");
+  const cancelDisabled =
+    phase === "cancelling" || (phase === "checking" && !canCancelReturn(view));
+  return (
+    <PlainRow
+      tone={status.tone === "busy" ? "waiting" : "attention"}
+      text={status.line}
+      actions={
+        code.view === null ? (
+          <AttemptWaysOn view={view} onEnterCode={code.open} />
+        ) : null
+      }
+      end={
+        showCancel ? (
+          <CloseButton
+            label={COPY.cancel}
+            disabled={cancelDisabled}
+            onPress={returnActions(view).cancel}
+          />
+        ) : null
+      }
+      below={attemptBelow(code.view, code.close, notice)}
+    />
   );
 }
 
@@ -278,7 +346,12 @@ function BotRow(
           setAnchor,
           onPress: () => setOpen(!open),
         }}
-        status={gitlabBotLine(connection, bot, triggers.rows)}
+        status={gitlabBotLine(
+          connection,
+          bot,
+          triggers.rows,
+          channel.hostTooOld,
+        )}
       >
         <BotMenu
           channel={channel}

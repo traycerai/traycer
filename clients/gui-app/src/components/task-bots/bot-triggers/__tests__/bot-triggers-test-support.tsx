@@ -30,6 +30,12 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorBindingStateWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  NO_PLACES,
+  answerPlaces,
+  isPlacesRequest,
+  type PlacesState,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
   BotConnectorSettingsClientContext,
@@ -265,7 +271,7 @@ export interface OptionsPage {
   readonly nextCursor: string | null;
 }
 
-export interface ServerState {
+export interface ServerState extends PlacesState {
   bindings: ConnectorBindingDetails[];
   descriptors: ConnectorTriggerDescriptors | null;
   supportsPause: boolean;
@@ -461,6 +467,7 @@ export function createServer(init: Partial<ServerState>): Server {
     listAnswerHold: null,
     optionsHolds: [],
     webhook: null,
+    ...NO_PLACES,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -500,7 +507,9 @@ export function createServer(init: Partial<ServerState>): Server {
         );
         return { kind: "ok", answer: { op: "bindings.remove" } };
       default:
-        return webhookAnswer(state, request);
+        return isPlacesRequest(request)
+          ? answerPlaces(state, request)
+          : webhookAnswer(state, request);
     }
   };
   const respond = async (
@@ -729,6 +738,8 @@ export interface MountOptions {
   readonly onConnectors: (provider: string) => void;
   readonly editStoredRows?: boolean;
   readonly canEdit?: boolean;
+  /** Given, the section offers "Ask in chat", as the editor does. */
+  readonly onAsk: (() => void) | undefined;
   /** When set, this client is the session instead of `server.client`. */
   readonly client?: FakeClient;
 }
@@ -740,6 +751,7 @@ export const BASE: MountOptions = {
   bot: BOT,
   services: [LINEAR],
   onConnectors: () => undefined,
+  onAsk: undefined,
 };
 
 function Harness(props: MountOptions) {
@@ -795,7 +807,7 @@ function Harness(props: MountOptions) {
       <BotTriggersSection
         controller={controller}
         bot={props.bot}
-        saveMode="button"
+        onAsk={props.onAsk}
         projectOff={() => false}
         startScope={() => null}
         onConnectors={props.onConnectors}
@@ -887,10 +899,23 @@ export async function githubCards(): Promise<
   return [first, second];
 }
 
+/**
+ * A button that sends the held trigger writes: the section's "Save" for a
+ * changed trigger, else a new trigger's "Add". Each sends them all.
+ */
 export function saveButton(): HTMLButtonElement {
-  const element = screen.getByRole("button", { name: "Save" });
+  const element =
+    screen.queryByRole("button", { name: "Save" }) ??
+    screen.getAllByRole("button", { name: "Add" })[0];
   if (!(element instanceof HTMLButtonElement)) throw new Error("Save");
   return element;
+}
+
+/** No "Add" or "Save" that is drawn can be pressed. */
+export function nothingCanBeSent(): boolean {
+  return screen
+    .queryAllByRole("button", { name: /^(Add|Save)$/ })
+    .every((button) => button.hasAttribute("disabled"));
 }
 
 export function namedInput(name: string): HTMLInputElement {

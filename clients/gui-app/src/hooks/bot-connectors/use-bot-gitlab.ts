@@ -12,7 +12,7 @@ import type {
 } from "@traycer/protocol/environment/gitlab-bots";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
-import type { ConnectorForBot } from "@/components/settings/environment/connector-return-broker";
+import type { ConnectorForBot } from "@/components/chat/segments/connector-proposal-connect";
 import {
   liveSignIn,
   type BotConnectorSignIn,
@@ -254,9 +254,15 @@ export function useBotGitlabWrites(
 }
 
 /** What a Connect from a bot's chat carries, so that this bot goes on GitLab. */
-export function useGitlabForBots(
+export function useGitlabForBot(
   bot: ConnectorBotKey | null,
-): readonly ConnectorForBot[] {
+): ConnectorForBot | null {
   const { addConnected } = useBotGitlabWrites(bot ?? UNKEYED_BOT, false);
-  return bot === null ? [] : [{ bot, connected: () => void addConnected() }];
+  if (bot === null) return null;
+  return {
+    bot,
+    ended: (end) => {
+      if (end === "connected") void addConnected();
+    },
+  };
 }

@@ -11,6 +11,7 @@ import {
   laterTime,
   type CourierDayWalk,
 } from "@/components/courier/courier-transcript-projection";
+import { isExternalNoteLine } from "@/components/chat/external-sender-label";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
@@ -547,6 +548,66 @@ function isGroupChat(
   );
 }
 
+type HydratedRow = Extract<TranscriptListRow, { readonly kind: "hydrated" }>;
+
+function endRun(walk: Walk, marks: MutableMarks): void {
+  closeRun(walk.run, marks);
+  walk.run = null;
+}
+
+/**
+ * Whether `row` is the divider of a closed fold, which draws no bubble. A
+ * divider, closed or open, stands between runs as a day does.
+ */
+function atClosedFold(
+  walk: Walk,
+  row: HydratedRow,
+  marks: MutableMarks,
+): boolean {
+  const head = row.outsideFold?.head ?? null;
+  if (head === null) return false;
+  endRun(walk, marks);
+  if (head.open) return false;
+  if (isSeen(walk.unseen, courierRowTime(row.model))) marks.unreadMore = false;
+  return true;
+}
+
+function walkMessage(
+  walk: Walk,
+  input: {
+    readonly row: HydratedRow;
+    readonly floor: number;
+    readonly authorship: Authorship;
+  },
+  marks: MutableMarks,
+): void {
+  const { row, floor, authorship } = input;
+  const message = row.model;
+  if (message.role === "assistant") {
+    walkTurn(walk, { key: row.key, message, floor }, marks);
+    return;
+  }
+  // A line naming the chats that wrote to the bot, or what happened in a
+  // place outside, stands between runs as a day does: no time, no face, no
+  // bubble.
+  if (courierExchangeOf(message) !== null || isExternalNoteLine(message)) {
+    endRun(walk, marks);
+    return;
+  }
+  const at = courierRowTime(message);
+  if (message.role !== "user") {
+    endRun(walk, marks);
+    marks.runEnd.add(row.key);
+    return;
+  }
+  if (isSeen(walk.unseen, at)) marks.unreadMore = false;
+  const side = marks.group ? personSide(message, authorship) : "you";
+  walkPersonRow(walk, { key: row.key, at, messageId: message.id, side }, marks);
+  if (isPersonBubble(message)) {
+    placeTime(marks.personBubbleTime, message.id, personBubbleTime(message));
+  }
+}
+
 /**
  * Runs and day separators over the rows as the list draws them, in render
  * order. A system row or a placeholder closes a run, and a system row is a run
@@ -591,11 +652,13 @@ export function courierThreadMarks(
   };
   const now = context.now;
   let previousMessageId: string | null = null;
+  let afterFold = false;
 
   for (const row of rows) {
+    if (afterFold) endRun(walk, marks);
+    afterFold = row.kind === "hydrated" && row.outsideFold?.end === true;
     if (row.kind !== "hydrated") {
-      closeRun(walk.run, marks);
-      walk.run = null;
+      endRun(walk, marks);
       previousMessageId = null;
       marks.unreadMore = true;
       continue;
@@ -611,38 +674,10 @@ export function courierThreadMarks(
     const opened = courierDayOpened(walk.days, message);
     if (opened !== null) {
       marks.dayBefore.set(row.key, courierDayLabel(opened, now));
-      closeRun(walk.run, marks);
-      walk.run = null;
+      endRun(walk, marks);
     }
-
-    if (message.role === "assistant") {
-      walkTurn(walk, { key: row.key, message, floor }, marks);
-      continue;
-    }
-    // A line naming the chats that wrote to the bot stands between runs as a
-    // day does: no time, no face, no bubble.
-    if (courierExchangeOf(message) !== null) {
-      closeRun(walk.run, marks);
-      walk.run = null;
-      continue;
-    }
-    const at = courierRowTime(message);
-    if (message.role !== "user") {
-      closeRun(walk.run, marks);
-      walk.run = null;
-      marks.runEnd.add(row.key);
-      continue;
-    }
-    if (isSeen(walk.unseen, at)) marks.unreadMore = false;
-    const side = marks.group ? personSide(message, authorship) : "you";
-    walkPersonRow(
-      walk,
-      { key: row.key, at, messageId: message.id, side },
-      marks,
-    );
-    if (isPersonBubble(message)) {
-      placeTime(marks.personBubbleTime, message.id, personBubbleTime(message));
-    }
+    if (atClosedFold(walk, row, marks)) continue;
+    walkMessage(walk, { row, floor, authorship }, marks);
   }
   closeRun(walk.run, marks);
   return {

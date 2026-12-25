@@ -1,7 +1,12 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import {
   BOT,
@@ -12,6 +17,7 @@ import {
   GITLAB_NAME,
   gitlabBot,
   mount,
+  mountInTask,
   opsOf,
   STAMP,
   type GitlabBot,
@@ -21,6 +27,10 @@ import { setupBotChannelsHooks } from "../../__tests__/bot-channels-support";
 import { GITLAB_EVENTS, gitlabTrigger, onGitlab } from "./gitlab-test-support";
 
 setupBotChannelsHooks();
+
+afterEach(() => {
+  coolAllEpics();
+});
 
 function server(differs: Partial<GitlabBot>): Server {
   return createServer({
@@ -82,6 +92,65 @@ describe("what starts a bot on GitLab", () => {
       { ...BOT, bindingId: "b-hears", updatedAt: STAMP, paused: true },
       { ...BOT, bindingId: "b-pause", updatedAt: STAMP, paused: false },
     ]);
+  });
+
+  it("names the worker, thread, missing chat or bot each trigger starts", async () => {
+    const task = warmTask(BOT.taskId, [
+      chatProjection(BOT.botChatId, {
+        title: "Stored Bot",
+        chatKind: "bot",
+      }),
+      chatProjection("worker-1", {
+        title: "Pipeline watch",
+        chatKind: "agent",
+        parentId: BOT.botChatId,
+      }),
+      chatProjection("thread-1", {
+        title: "Release notes",
+        chatKind: "thread",
+        threadOf: BOT.botChatId,
+      }),
+    ]);
+    const gitlab = server({});
+    gitlab.state.bindings = [
+      {
+        ...gitlabTrigger(
+          "b-worker",
+          "project:42",
+          "merge_request.opened",
+          false,
+        ),
+        receiverChatId: "worker-1",
+      },
+      {
+        ...gitlabTrigger("b-thread", "project:43", "pipeline.failed", false),
+        receiverChatId: "thread-1",
+      },
+      {
+        ...gitlabTrigger("b-unknown", "all", "pipeline.failed", false),
+        receiverChatId: "missing-chat",
+      },
+      {
+        ...gitlabTrigger("b-bot", "all", "merge_request.opened", false),
+        receiverChatId: null,
+      },
+    ];
+    const user = userEvent.setup();
+    mountInTask(gitlab, EDITABLE, task);
+    await user.click(
+      await screen.findByRole("button", { name: "GitLab settings" }),
+    );
+    const panel = await screen.findByRole("dialog", { name: "GitLab" });
+
+    expect(
+      await within(panel).findByText("Pipeline watch · acme/web"),
+    ).toBeTruthy();
+    expect(within(panel).queryByText("Triage Bot · acme/web")).toBeNull();
+    expect(
+      within(panel).getByText("A Traycer thread · acme/infra"),
+    ).toBeTruthy();
+    expect(within(panel).getByText("Another chat · All projects")).toBeTruthy();
+    expect(within(panel).getByText("Triage Bot · All projects")).toBeTruthy();
   });
 
   it("offers no pause where the server has none", async () => {

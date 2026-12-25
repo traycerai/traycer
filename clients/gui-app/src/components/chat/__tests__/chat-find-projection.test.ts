@@ -1261,7 +1261,7 @@ describe("chat find projection", () => {
     expect(joined).not.toContain(descriptionOnly);
   });
 
-  it("counts a started background command's command, under its own card, and no header text", () => {
+  it("counts a started background command's name and, under its own card, its command", () => {
     const assistant: ChatMessageModel = {
       ...makeMessage(21, "assistant"),
       segments: [startedCommand("shell-1", null)],
@@ -1277,6 +1277,10 @@ describe("chat find projection", () => {
 
     expect(row.units).toEqual([
       expect.objectContaining({
+        unitId: chatFindSegmentUnitId("shell-1"),
+        text: "deploy watcher",
+      }),
+      expect.objectContaining({
         unitId,
         text: "tail -f deploy.log",
         owningChain: [deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, unitId)],
@@ -1284,7 +1288,7 @@ describe("chat find projection", () => {
     ]);
   });
 
-  it("counts the command a restart ran, under its own card", () => {
+  it("counts a restart's name and, under its own card, the command it ran", () => {
     const assistant: ChatMessageModel = {
       ...makeMessage(21, "assistant"),
       segments: [
@@ -1314,6 +1318,10 @@ describe("chat find projection", () => {
     const unitId = chatFindBackgroundCommandUnitId("shell-2");
 
     expect(row.units).toEqual([
+      expect.objectContaining({
+        unitId: chatFindSegmentUnitId("shell-2"),
+        text: "deploy watcher",
+      }),
       expect.objectContaining({
         unitId,
         text: "tail -F deploy.log",
@@ -2810,5 +2818,60 @@ describe("chat find projection: a person's reaction row", () => {
     expect(withReaction[0]).toEqual(without[0]);
     expect(withReaction[2]).toEqual(without[1]);
     expect(withReaction[0]?.units.length).toBeGreaterThan(0);
+  });
+});
+
+describe("chat find projection of what came from a place outside", () => {
+  function unitTexts(message: ChatMessageModel): ReadonlyArray<string> {
+    return buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    ).flatMap((row) => row.units.map((unit) => unit.text));
+  }
+
+  it("reads a note's writer and not its words", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(1, "user"),
+        externalMessage: {
+          sender: { displayName: "Priya Shah", provider: "slack" },
+          replyable: true,
+          late: false,
+          note: { kind: "deleted" },
+        },
+      }),
+    ).toEqual(["Priya Shah"]);
+  });
+
+  it("reads what a request to hear more asks for", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(2, "assistant"),
+        segments: [
+          {
+            ...sendTool("listen", ""),
+            agentMessageSend: null,
+            request: {
+              ...stampOf("listen-request", null, null),
+              listening: {
+                provider: "slack",
+                place: {
+                  id: "C-alerts",
+                  name: "#sentry-alerts",
+                  kind: "public",
+                },
+                thread: null,
+                threadTitle: null,
+                level: "everything",
+                posts: null,
+                receiver: null,
+              },
+            },
+          },
+        ],
+      }),
+    ).toEqual(["#sentry-alerts: Everything"]);
   });
 });

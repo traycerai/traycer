@@ -53,13 +53,16 @@ export interface BotMentionsForm {
   /** The read that failed answered not found. */
   readonly notFound: boolean;
   readonly pending: boolean;
-  /** Nothing has answered yet. */
-  readonly loading: boolean;
   readonly unavailable: boolean;
   readonly saveBlocked: boolean;
   readonly writes: readonly BotSettingsFieldWrite[];
   readonly retry: () => void;
   readonly discard: () => void;
+  /**
+   * Puts the stored values back after a write that did not land. A refused
+   * name stays in its field, beside the reason.
+   */
+  readonly revert: () => void;
   readonly refreshNames: () => Promise<void>;
   readonly leave: (next: () => void) => void;
   readonly show: (service: MentionService) => void;
@@ -91,15 +94,6 @@ function withoutRetiredNames(
           nameFollowsTitle(workspace.mentionName, rename.title)),
     ),
   }));
-}
-
-/** What the bot answers in isn't known yet. */
-function isFirstRead(
-  descriptors: { readonly isPending: boolean },
-  mentions: { readonly isPending: boolean },
-  supported: boolean,
-): boolean {
-  return descriptors.isPending || (supported && mentions.isPending);
 }
 
 function useMentionReads(bot: ConnectorBotKey) {
@@ -149,7 +143,6 @@ function useMentionReads(bot: ConnectorBotKey) {
     answersChats: Boolean(mentions.data?.chatMentions),
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
-    loading: isFirstRead(descriptors, mentions, supported),
     live:
       rename === null
         ? live
@@ -227,7 +220,6 @@ export function useBotMentions(
     answersChats,
     notFound,
     pending,
-    loading,
     live,
   } = useMentionReads(bot);
   const editable = canEdit && viewer.ready && !failed && !pending;
@@ -238,7 +230,7 @@ export function useBotMentions(
     removalsOnly,
   );
 
-  // Re-read both cache entries at the point of use. Save may have awaited
+  // Re-read both cache entries at the point of use. A write may have awaited
   // other writes, including writes that invalidate all connector reads.
   function currentRows() {
     for (const key of [descriptorKey, queryKey]) {
@@ -281,13 +273,27 @@ export function useBotMentions(
   const refresh = () =>
     refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
 
+  function keepChanges(keep: (change: MentionDraft) => boolean) {
+    update((current) => ({
+      ...current,
+      changes: new Map([...current.changes].filter(([, item]) => keep(item))),
+    }));
+  }
   function close(next: () => void) {
     update((current) => ({ ...current, open: null }));
+    // "Only in" left with no place picked is no choice.
+    keepChanges(
+      (change) => change.state !== "narrowed" || change.scopes.length > 0,
+    );
     next();
   }
   function leave(next: () => void) {
     if (names.lostTarget || (!names.editing && !names.pending)) close(next);
-    else
+    else if (!names.pending && names.editing?.error) {
+      // It was refused and the reason is shown: leaving drops it.
+      names.giveUp();
+      close(next);
+    } else
       void names.accept().then((ok) => {
         if (ok) close(next);
       });
@@ -317,7 +323,7 @@ export function useBotMentions(
       return { ...current, changes, labels };
     });
   }
-  // Off and on again before a Save gives back what is stored, places included.
+  // Off and on again before the write gives back what is stored, places included.
   function toggle(service: MentionService, on: boolean) {
     const stored = live.find(
       (item) => item.identity === service.identity,
@@ -341,26 +347,23 @@ export function useBotMentions(
       field: "Mention name",
       write: names.save,
     });
-  if (draft.changes.size > 0)
+  // "Only in" with no place picked yet stays held and is not sent.
+  const sendable = [...draft.changes].flatMap(([provider, change]) => {
+    const write = mentionWrite(bot, provider, change);
+    return write === null ? [] : [{ provider, change, write }];
+  });
+  if (sendable.length > 0)
     writes.push({
       phase: "mentions",
       field: "Channels",
       write: async () => {
         const saved = await Promise.all(
-          [...draft.changes].map(async ([provider, change]) => {
-            const write = mentionWrite(bot, provider, change);
-            if (!write || !mayEdit(change.identity)) {
-              return false;
-            }
+          sendable.map(async ({ change, write }) => {
+            if (!mayEdit(change.identity)) return false;
             try {
               await sendBotConnectorRead(viewer, {
                 op: "mentions.update",
                 write,
-              });
-              update((current) => {
-                const changes = new Map(current.changes);
-                if (changes.get(provider) === change) changes.delete(provider);
-                return { ...current, changes };
               });
               return true;
             } catch {
@@ -368,8 +371,18 @@ export function useBotMentions(
             }
           }),
         );
-        await refreshBotConnectorReads(client, {
-          queryKey: botConnectorQueryKeys.bindings(viewer, bot),
+        await Promise.all([
+          refreshMentions(),
+          refreshBotConnectorReads(client, {
+            queryKey: botConnectorQueryKeys.bindings(viewer, bot),
+          }),
+        ]);
+        // Landed or not, each row now shows what is stored.
+        update((current) => {
+          const changes = new Map(current.changes);
+          for (const { provider, change } of sendable)
+            if (changes.get(provider) === change) changes.delete(provider);
+          return { ...current, changes };
         });
         return saved.every(Boolean);
       },
@@ -383,28 +396,22 @@ export function useBotMentions(
     failed,
     notFound,
     pending,
-    loading,
     unavailable,
     writes,
     saveBlocked:
       names.pending ||
       names.lostTarget ||
-      (writes.length > 0 &&
-        (!editable ||
-          unavailable ||
-          [...draft.changes].some(
-            ([provider, item]) => !mentionWrite(bot, provider, item),
-          ))),
+      // After a failed read the writes go through and answer that they failed.
+      (writes.length > 0 && !failed && (!editable || unavailable)),
     retry: () => void refresh(),
     refreshNames: refreshMentions,
     discard: () => {
       names.discardUnavailable();
-      update((current) => ({
-        ...current,
-        changes: new Map(
-          [...current.changes].filter(([, item]) => valid(item)),
-        ),
-      }));
+      keepChanges(valid);
+    },
+    revert: () => {
+      names.revert();
+      keepChanges(() => false);
     },
     leave,
     toggle,

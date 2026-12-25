@@ -49,7 +49,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
+  externalHeadDetail,
+  externalNoteSentence,
   externalSenderName,
+  isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
 } from "@/components/chat/external-sender-label";
@@ -99,6 +102,7 @@ import {
   THREAD_OPENING_FIND_ID,
 } from "@/components/courier/courier-find-units";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import { drawnPlaceLine } from "@/components/courier/courier-places";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
@@ -728,7 +732,13 @@ function textCard(
       managedCommand.event === "restarted"
         ? managedCommand.effectiveCommand
         : asked;
-    return { cardId: commandUnitId, texts: [{ unitId: commandUnitId, text }] };
+    return {
+      cardId: commandUnitId,
+      texts: [
+        { unitId, text: searchableLine(managedCommand.description) },
+        { unitId: commandUnitId, text },
+      ],
+    };
   }
   return null;
 }
@@ -741,9 +751,16 @@ function toolCard(
     const proposal = proposalFindText(segment, false);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
-  const { input, requestId, secret, settlement } = segment.request;
+  const { input, listening, requestId, secret, settlement } = segment.request;
   if (secret !== null) {
     return { cardId: requestId, texts: secretCardFindTexts(requestId, secret) };
+  }
+  if (listening !== undefined) {
+    const subject = { kind: "listening", listening } as const;
+    return {
+      cardId: requestId,
+      texts: permissionCardFindTexts(requestId, subject, settlement),
+    };
   }
   return input === null
     ? null
@@ -854,6 +871,16 @@ function personMessageSearchUnits(
   // `text` segments mirror that content, so also projecting them would
   // double-count every match with a phantom unit that has no anchor to paint.
   // Project the content unit alone so the count matches what actually renders.
+  // A note's line draws who did it and no message of theirs.
+  if (isExternalNoteLine(message)) {
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindMessageSenderUnitId(message.id),
+        text: messageSenderText(message),
+        owningChain: [],
+      }),
+    ]);
+  }
   // A reply's quote is drawn apart, one line of it: the rest of what it quotes
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
@@ -903,11 +930,21 @@ function personMessageSearchUnits(
 }
 
 function messageSenderText(message: ChatMessageModel): string {
-  if (message.externalMessage !== undefined)
-    return externalSenderName(message.externalMessage.sender);
+  const external = message.externalMessage;
+  if (external !== undefined) return externalSenderText(external);
   return message.slackMessage === undefined
     ? ""
     : slackSenderName(message.slackMessage);
+}
+
+/** The head of an outside message; of a note, only who did it. */
+function externalSenderText(
+  external: NonNullable<ChatMessageModel["externalMessage"]>,
+): string {
+  const { note } = external;
+  return note === undefined
+    ? `${externalSenderName(external.sender)}${externalHeadDetail(external)}`
+    : (externalNoteSentence(external, note, "", "").who ?? "");
 }
 
 /** A note's card: what the person wrote, and on a canvas what it points at. */
@@ -1153,14 +1190,7 @@ function segmentSearchUnits(
     );
   }
   if (segment.kind === "tool") {
-    return compactUnits([
-      chatFindUnit({
-        unitId: chatFindSegmentUnitId(segment.id),
-        text: toolSegmentSearchText(segment).join("\n"),
-        owningChain: parentChain,
-      }),
-      genericToolImageGallerySearchUnit(segment, parentChain),
-    ]);
+    return toolSearchUnits(segment, reading, parentChain);
   }
 
   return compactUnits([
@@ -1170,6 +1200,30 @@ function segmentSearchUnits(
       owningChain: parentChain,
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
+  ]);
+}
+
+/** A call's own card, or the text of the post it made. */
+function toolSearchUnits(
+  segment: ToolSegment,
+  reading: ChatFindUnitReading,
+  parentChain: ReadonlyArray<ChatCollapsibleKey>,
+): ReadonlyArray<ChatFindUnit> {
+  const post = segment.connectorPost;
+  const text =
+    post === undefined
+      ? toolSegmentSearchText(segment)
+      : textSegmentSearchText(
+          { markdown: post.text ?? "", isStreaming: false },
+          reading,
+        );
+  return compactUnits([
+    chatFindUnit({
+      unitId: chatFindSegmentUnitId(segment.id),
+      text: text.join("\n"),
+      owningChain: parentChain,
+    }),
+    genericToolImageGallerySearchUnit(segment, parentChain),
   ]);
 }
 
@@ -1366,6 +1420,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [];
   // So does a dashboard preview: what it says is read live.
   if (dashboardPreviewRequestId(segment) !== null) return [];
+  // A place given to an agent names what others wrote or are called.
+  if (drawnPlaceLine(segment.connectorLine) !== null) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
@@ -1374,7 +1430,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [searchableLine(segment.skillChange.name)];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
-  // Its line names it by a description; the command is a unit of its own.
+  // Its name and its command are units of its card (`textCard`).
   if (segment.managedCommand !== null) return [];
   // Its card shows the picture, and what was asked for in a fold.
   if (segment.toolName === "image_generation") return [];

@@ -571,7 +571,7 @@ function installHandoffDraft(args: {
       args.recovery?.settings ??
       useComposerRunSettingsStore
         .getState()
-        .getGlobalRunSettings(readComposerHostIdSnapshot()),
+        .getGlobalRunSettings(readComposerHostIdSnapshot(null)),
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
     returnedSandbox: args.returnedSandbox,

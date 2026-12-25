@@ -1,4 +1,12 @@
-import { Fragment, useId, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, X } from "lucide-react";
 import type {
   BotChannel,
@@ -20,9 +28,12 @@ import {
   slackHandleFieldHints,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
-import type {
-  BotChannelsForm,
-  SlackChannelRow,
+import { BotListeningPanel } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
+import { useBotListening } from "@/components/task-bots/bot-channels/listening/use-bot-listening";
+import {
+  inChatService,
+  type BotChannelsForm,
+  type SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -37,6 +48,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { BotEditorOverlay } from "../bot-editor-overlay";
+import { useSlackAppArrivalRefresh } from "@/hooks/bot-connectors/use-bot-slack-app";
 import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
@@ -56,21 +68,16 @@ import {
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
-import type { MentionService } from "./mention-model";
-import { AddServices, type AddableService } from "./add-services";
+import type { MentionProvider, MentionService } from "./mention-model";
 import { GitlabRow } from "./gitlab/gitlab-channel";
 import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
-import {
-  useGitlabChannel,
-  type GitlabChannel,
-} from "./gitlab/use-gitlab-channel";
+import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
 import { ChannelSubmenu } from "./channel-submenu";
-import {
-  SlackAppChannel,
-  type BotChannelConnectOptions,
-} from "./slack-app-channel";
+import { AddServices, type AddableService } from "./add-services";
+import { ServiceRow } from "./service-row";
+import { SlackServiceRow } from "./slack-row";
 import { TelegramChannel } from "./telegram-channel";
-import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
+import type { SlackRow } from "./use-slack-row";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
 
@@ -110,6 +117,23 @@ function LoadFailed(props: {
   );
 }
 
+/**
+ * Leaving a text field, or Enter in it, is what sends its text. A field that
+ * goes with its menu never hears the blur, so its text is sent then.
+ */
+function useCommitProps(commit: () => void) {
+  const onGone = useEffectEvent(commit);
+  useEffect(() => () => onGone(), []);
+  return {
+    onBlur: commit,
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      commit();
+    },
+  };
+}
+
 function HandleField(props: {
   readonly text: string;
   readonly taken: boolean;
@@ -118,11 +142,21 @@ function HandleField(props: {
   readonly onChange: (text: string) => void;
 }): ReactNode {
   const inputId = useId();
-  const hints = slackHandleFieldHints(props);
-  const { invalid, formatHint, showFormatHint } = hints;
-  const handle = handleOfInput(props.text);
-  const described =
-    props.taken || showFormatHint ? props.descriptionId : undefined;
+  const [typed, setTyped] = useState<string | null>(null);
+  const text = typed ?? props.text;
+  const taken = props.taken && typed === null;
+  const { invalid, formatHint, showFormatHint } = slackHandleFieldHints({
+    text,
+    taken,
+    disabled: props.disabled,
+  });
+  const handle = handleOfInput(text);
+  const described = taken || showFormatHint ? props.descriptionId : undefined;
+  const commitProps = useCommitProps(() => {
+    if (typed === null || !isValidHandle(handle)) return;
+    setTyped(null);
+    props.onChange(typed);
+  });
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={inputId}>{BOT_CHANNELS_COPY.handle}</Label>
@@ -132,19 +166,20 @@ function HandleField(props: {
         </InputGroupAddon>
         <InputGroupInput
           id={inputId}
-          value={props.text}
+          value={text}
           disabled={props.disabled}
           aria-invalid={invalid}
           aria-describedby={described}
-          onChange={(event) => props.onChange(event.target.value)}
+          onChange={(event) => setTyped(event.target.value)}
+          {...commitProps}
         />
       </InputGroup>
-      {props.taken ? (
+      {taken ? (
         <p id={props.descriptionId} className="text-ui-xs text-destructive">
           {SLACK_REFUSAL_COPY.handle_taken}
         </p>
       ) : null}
-      {!props.taken && showFormatHint ? (
+      {!taken && showFormatHint ? (
         <p
           id={props.descriptionId}
           className={
@@ -168,7 +203,21 @@ function ChannelRules(props: {
   readonly onChange: (selection: SlackChannelSelection) => void;
 }): ReactNode {
   const { row, locked } = props;
-  const { selection } = row;
+  // Picks that start on nothing yet, and an emoji still being typed.
+  const [unfinished, setUnfinished] = useState<SlackChannelSelection | null>(
+    null,
+  );
+  const selection = unfinished ?? row.selection;
+  const pick = (next: SlackChannelSelection): void => {
+    const finished = isValidSelection(next);
+    setUnfinished(finished ? null : next);
+    if (finished) props.onChange(next);
+  };
+  const commitProps = useCommitProps(() => {
+    if (unfinished !== null) pick(unfinished);
+  });
+  const startsOnNothing =
+    !selection.mention && !selection.everyMessage && !selection.emoji;
   return (
     <div className="flex flex-col gap-2">
       {props.onRemove !== null ? (
@@ -186,21 +235,19 @@ function ChannelRules(props: {
           label={BOT_CHANNELS_COPY.mention}
           checked={selection.mention}
           disabled={locked}
-          onChange={(mention) => props.onChange({ ...selection, mention })}
+          onChange={(mention) => pick({ ...selection, mention })}
         />
         <TriggerCheckbox
           label={BOT_CHANNELS_COPY.everyMessage}
           checked={selection.everyMessage}
           disabled={locked}
-          onChange={(everyMessage) =>
-            props.onChange({ ...selection, everyMessage })
-          }
+          onChange={(everyMessage) => pick({ ...selection, everyMessage })}
         />
         <TriggerCheckbox
           label={BOT_CHANNELS_COPY.emoji}
           checked={selection.emoji}
           disabled={locked}
-          onChange={(emoji) => props.onChange({ ...selection, emoji })}
+          onChange={(emoji) => pick({ ...selection, emoji })}
         />
       </div>
       {selection.emoji ? (
@@ -211,9 +258,15 @@ function ChannelRules(props: {
           disabled={locked}
           aria-invalid={!isValidEmojiInput(selection.emojiName)}
           onChange={(event) =>
-            props.onChange({ ...selection, emojiName: event.target.value })
+            setUnfinished({ ...selection, emojiName: event.target.value })
           }
+          {...commitProps}
         />
+      ) : null}
+      {startsOnNothing ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          Pick at least one.
+        </p>
       ) : null}
       {props.onRemove !== null ? (
         <Button
@@ -275,6 +328,8 @@ function SlackPicker(props: {
   const descriptionId = useId();
   const refusal = form.slackRefusal;
   const { onRules } = props;
+  // Adding a channel turns Slack on, which needs a handle.
+  const addLocked = locked || !isValidHandle(handleOfInput(form.handleText));
   const handleField = (
     <HandleField
       text={form.handleText}
@@ -315,6 +370,7 @@ function SlackPicker(props: {
         <DesktopSlackRows
           form={form}
           locked={locked}
+          addLocked={addLocked}
           removeLocked={props.removeLocked}
         />
       ) : null}
@@ -354,7 +410,7 @@ function SlackPicker(props: {
               </Button>
             );
           })}
-          <SlackChoices form={form} locked={locked} />
+          <SlackChoices form={form} locked={addLocked} />
         </>
       ) : null}
     </>
@@ -429,18 +485,17 @@ function ChannelSheet(props: {
 }
 
 interface ChannelSectionProps {
-  /** The bot's own computer. */
-  readonly hostId: string;
+  /** The bot's own app in Slack. */
+  readonly slack: SlackRow;
+  readonly gitlab: GitlabChannel;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
-  readonly renamed?: boolean;
   readonly sandboxRemoved?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   readonly onConnect: (
-    provider: ChannelService,
+    provider: BotChannelProvider | MentionProvider,
     success: () => void,
-    options: BotChannelConnectOptions | undefined,
   ) => void;
 }
 
@@ -472,32 +527,23 @@ function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { form, mentions } = props;
   const { channels } = form;
-  const { sandboxRemoved, removeLocked } = channelLocks(props);
-  const gitlab = useGitlabChannel({
-    bot: form.bot,
-    hostId: props.hostId,
-    removable: !removeLocked,
-    sandboxRemoved,
-    openConnectors: (connected) =>
-      props.onConnect("gitlab", connected, undefined),
-  });
   useRenamedBotMentionsQuery(
     form.bot,
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
-  // Slack and Telegram draw from the channels read, GitLab from its own, the
-  // rest from the mentions read, so none hides another by failing.
+  // Slack and Telegram draw from the channels read, the rest from the
+  // mentions read, so neither hides the other by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
   const mentionPart =
     mentions.services.length > 0 ||
     mentions.unavailable ||
     mentions.failed ||
     mentions.pending ||
-    gitlab.view.kind !== "none";
+    props.gitlab.view.kind !== "none";
   if (!mentionPart && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
-        {sandboxRemoved ? <SandboxRemovedLine /> : null}
+        {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
         {chats === null ? (
           <ChannelsReadStatus channels={channels} />
         ) : (
@@ -506,12 +552,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       </div>
     );
   return (
-    <ChannelList
-      {...props}
-      gitlab={gitlab}
-      channels={chats ?? []}
-      chatsRead={chats !== null}
-    />
+    <ChannelList {...props} channels={chats ?? []} chatsRead={chats !== null} />
   );
 }
 
@@ -530,7 +571,7 @@ function MentionStatus({
       {mentions.failed && !(sandboxRemoved && mentions.notFound) ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
-      {mentions.pending ? (
+      {mentions.pending && mentions.services.length === 0 ? (
         <span role="status" className="text-ui-xs text-muted-foreground">
           Loading mentions…
         </span>
@@ -573,76 +614,47 @@ function ownSlackShown(
   return data === undefined || "installKey" in data;
 }
 
-interface ServiceEntry {
+interface ListedService {
   readonly provider: ChannelService;
-  /** The bot is in this chat service. */
-  readonly chats: boolean;
   readonly row: ReactNode;
-}
-
-function gitlabRows(
-  props: ChannelSectionProps,
-  gitlab: GitlabChannel,
-): ServiceEntry[] {
-  if (!hasGitlabRow(gitlab.view)) return [];
-  return [
-    {
-      provider: "gitlab",
-      chats: false,
-      row: <GitlabRow channel={gitlab} name={props.profile ?? ""} />,
-    },
-  ];
-}
-
-function gitlabTiles({ view, add }: GitlabChannel): AddableService[] {
-  return view.kind === "tile"
-    ? [{ provider: "gitlab", disabled: add === null, onPress: () => add?.() }]
-    : [];
-}
-
-/**
- * One service is added at a time, so none is offered while GitLab's row is
- * still being settled.
- */
-function offersServices(
-  props: ChannelSectionProps,
-  { view }: GitlabChannel,
-): boolean {
-  const { form, mentions } = props;
-  return !(
-    channelLocks(props).sandboxRemoved ||
-    form.channels.isPending ||
-    mentions.loading ||
-    view.kind === "loading" ||
-    isGitlabUnsettled(view)
-  );
 }
 
 function ChannelList(
   props: ChannelSectionProps & {
-    readonly gitlab: GitlabChannel;
     readonly channels: readonly BotChannel[];
-    /** The channels read has a usable answer. */
+    /** The channels read has a usable answer; without one only mentions draw. */
     readonly chatsRead: boolean;
   },
 ): ReactNode {
-  const { form, gitlab, channels, mentions, chatsRead } = props;
+  const { form, slack, gitlab, channels, mentions, chatsRead } = props;
   const { panel } = form;
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [list, setList] = useState<HTMLElement | null>(null);
+  useSlackAppArrivalRefresh(form.slackApp);
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
   const mentionProps = {
     bot: form.bot,
     profile: props.profile ?? "",
-    renamed: props.renamed === true,
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
+  const slackState = form.slackApp.query.data?.state;
+  const listening = useBotListening({
+    bot: form.bot,
+    provider: "slack",
+    connected: slackState === undefined ? null : slackState === "connected",
+    disabled: props.disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
     return {
@@ -652,19 +664,23 @@ function ChannelList(
       onPress: () => setPanel(expanded ? null : provider),
     };
   }
-  /** Until the two reads agree, the mentions' row is the only one. */
-  function listedWithMentions(provider: BotChannelProvider): boolean {
-    return mentions.services.some((service) => service.provider === provider);
+  function addable(
+    provider: AddableService["provider"],
+    disabled: boolean,
+    onPress: () => void,
+  ): AddableService | null {
+    return sandboxRemoved ? null : { provider, disabled, onPress };
   }
-  function chatRow(entry: BotChannel): ServiceEntry | null {
+  function chatRow(entry: BotChannel): ListedService | AddableService | null {
     const { provider } = entry;
-    if (listedWithMentions(provider)) return null;
+    // Until the two reads agree, the mentions' row is the only one.
+    if (mentions.services.some((service) => service.provider === provider))
+      return null;
     if (sandboxRemoved && entry.state === "connected" && !entry.enabled)
       return null;
     if (entry.state === "connected" && provider === "telegram")
       return {
         provider,
-        chats: true,
         row: (
           <ChannelRow provider={provider} menu={chatMenu(provider)}>
             <ChannelRowDetails>
@@ -673,10 +689,26 @@ function ChannelList(
           </ChannelRow>
         ),
       };
+    if (provider === "telegram") {
+      const menu = chatMenu(provider);
+      return menu.expanded && !sandboxRemoved
+        ? {
+            provider,
+            row: (
+              <ServiceRow
+                provider={provider}
+                status={{ text: "Not in Telegram yet", tone: "plain" }}
+                menu={menu}
+              >
+                {null}
+              </ServiceRow>
+            ),
+          }
+        : addable(provider, locked || menu.disabled, menu.onPress);
+    }
     if (entry.state === "connected" && provider === "slack")
       return {
         provider,
-        chats: true,
         row: (
           <ChannelRow provider={provider} menu={chatMenu(provider)}>
             <SlackRowControls
@@ -688,16 +720,29 @@ function ChannelList(
           </ChannelRow>
         ),
       };
-    return null;
+    // Discord and Teams are answered with the mentions once connected.
+    if (
+      entry.state === "connected" ||
+      (provider !== "slack" && !mentions.answersChats)
+    )
+      return null;
+    return addable(provider, locked, () =>
+      props.onConnect(provider, mentions.retry),
+    );
   }
-  function mentionRow(service: MentionService): ServiceEntry | null {
+  function mentionRow(
+    service: MentionService,
+  ): ListedService | AddableService | null {
     const { provider, choice } = service;
-    if (choice === null || (sandboxRemoved && !service.answers)) return null;
+    if (choice === null)
+      return addable(provider, mentionRowLocked, () =>
+        props.onConnect(provider, mentions.retry),
+      );
+    if (sandboxRemoved && !service.answers) return null;
     const on = choice.state !== "removed";
     const expanded = mentions.active === service;
     return {
       provider,
-      chats: on && (provider === "discord" || provider === "teams"),
       row: (
         <ChannelRow
           provider={provider}
@@ -733,67 +778,42 @@ function ChannelList(
       ),
     };
   }
-  function ownSlackRow(): ServiceEntry {
+  function ownSlack(): ListedService | AddableService | null {
+    if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
+    if (slack.state === null)
+      return addable("slack", locked || slack.busy, () => slack.press("add"));
     return {
       provider: "slack",
-      chats: form.slackApp.query.data?.state === "connected",
       row: (
-        <ChannelRow provider="slack" menu={null}>
-          <SlackAppChannel
-            slackApp={form.slackApp}
-            locked={removeLocked}
-            onConnect={props.onConnect}
-            onHandle={() => form.setPanel("slack")}
-          />
-        </ChannelRow>
+        <SlackServiceRow
+          slack={slack}
+          state={slack.state}
+          locked={removeLocked}
+          menu={listening.menu}
+        />
       ),
     };
   }
-  function connectTile(
-    provider: Exclude<ChannelService, "gitlab">,
-    disabled: boolean,
-  ): AddableService {
+  function onGitlab(): ListedService | AddableService | null {
+    const { view, add } = gitlab;
+    if (view.kind === "tile")
+      return addable("gitlab", add === null, () => add?.());
+    if (!hasGitlabRow(view)) return null;
     return {
-      provider,
-      disabled,
-      onPress: () => props.onConnect(provider, mentions.retry, undefined),
+      provider: "gitlab",
+      row: <GitlabRow channel={gitlab} name={props.profile ?? ""} />,
     };
   }
-  function chatTile({ provider, state }: BotChannel): AddableService | null {
-    if (state === "connected" || listedWithMentions(provider)) return null;
-    if (provider === "telegram")
-      return {
-        provider,
-        disabled: locked,
-        // Its tile can fold away, so the panel hangs from the list.
-        onPress: () => {
-          setAnchor(list);
-          setPanel(provider);
-        },
-      };
-    // Discord and Teams are answered with the mentions once connected.
-    return provider === "slack" || mentions.answersChats
-      ? connectTile(provider, locked)
-      : null;
-  }
-  const rows: ServiceEntry[] = [
-    ...(chatsRead && ownSlackShown(form, sandboxRemoved)
-      ? [ownSlackRow()]
-      : []),
-    ...channels.flatMap((entry) => chatRow(entry) ?? []),
-    ...mentions.services.flatMap((service) => mentionRow(service) ?? []),
-    ...gitlabRows(props, gitlab),
-  ].sort((left, right) => placeOf(left.provider) - placeOf(right.provider));
-  const addable = offersServices(props, gitlab)
-    ? [
-        ...channels.flatMap((entry) => chatTile(entry) ?? []),
-        ...mentions.services.flatMap(({ provider, choice }) =>
-          choice === null ? [connectTile(provider, mentionRowLocked)] : [],
-        ),
-        ...gitlabTiles(gitlab),
-      ]
-    : [];
-  const teams = addable.find(({ provider }) => provider === "teams");
+  const own = ownSlack();
+  const services = [
+    own,
+    ...channels.map(chatRow),
+    ...mentions.services.map(mentionRow),
+    onGitlab(),
+  ].filter((service) => service !== null);
+  const rows = services
+    .filter((service) => "row" in service)
+    .sort((left, right) => placeOf(left.provider) - placeOf(right.provider));
   const active = channels.find((entry) => entry.provider === panel);
   return (
     <section
@@ -807,35 +827,20 @@ function ChannelList(
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
-      {gitlab.view.kind === "loading" && !mentions.loading ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-      ) : null}
-      <div ref={setList} tabIndex={-1} className="outline-none">
-        <AddServices
-          services={addable}
-          inChatService={rows.some(({ chats }) => chats)}
-        >
-          {rows.map(({ provider, row }) => (
-            <Fragment key={provider}>{row}</Fragment>
-          ))}
-        </AddServices>
-      </div>
-      {teams !== undefined && form.canEdit ? (
-        <div className="flex empty:hidden">
-          <BotAddToTeam
-            hostId={props.hostId}
-            disabled={teams.disabled}
-            buttonClassName="pointer-coarse:min-h-11"
-            onAdded={mentions.retry}
-          >
-            {null}
-          </BotAddToTeam>
-        </div>
-      ) : null}
+      <AddServices
+        services={
+          isGitlabUnsettled(gitlab.view)
+            ? []
+            : services.filter((service) => "onPress" in service)
+        }
+        inChatService={
+          (own !== null && "row" in own) || inChatService(channels, mentions)
+        }
+      >
+        {rows.map(({ provider, row }) => (
+          <Fragment key={provider}>{row}</Fragment>
+        ))}
+      </AddServices>
       {mentions.active ? (
         <MentionPanel
           {...mentionProps}
@@ -848,6 +853,9 @@ function ChannelList(
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
+      {listening.panel === null ? null : (
+        <BotListeningPanel {...listening.panel} />
+      )}
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}
@@ -864,7 +872,7 @@ function ChannelList(
 }
 
 /** Chat services first, then code and issues. */
-const SERVICE_ORDER: readonly ChannelService[] = [
+const SERVICE_ORDER: readonly ListedService["provider"][] = [
   "slack",
   "discord",
   "teams",
@@ -874,7 +882,7 @@ const SERVICE_ORDER: readonly ChannelService[] = [
   "linear",
   "jira",
 ];
-function placeOf(provider: ChannelService): number {
+function placeOf(provider: ListedService["provider"]): number {
   return SERVICE_ORDER.indexOf(provider);
 }
 
@@ -897,11 +905,15 @@ function SlackRowControls(props: {
   const { provider, installKey } = entry;
   const on = enabled(entry, form);
   const handle = handleOfInput(form.handleText);
+  // A refused handle stays in the menu's field; the bot has the stored one.
+  const shown = form.slackRefusal === null ? handle : (entry.handle ?? "");
+  // What turning it on would start is in the channel rules.
+  const rulesMissing = !on && form.channelList !== "ready";
   return (
     <>
       {on ? (
         <ChannelRowDetails>
-          {handle === "" ? null : <TypedText {...handleTextOf(handle)} />}
+          {shown === "" ? null : <TypedText {...handleTextOf(shown)} />}
           {form.rows.map((row) => (
             <span
               key={row.id}
@@ -915,18 +927,19 @@ function SlackRowControls(props: {
       <ChannelSwitch
         provider={provider}
         checked={on}
-        disabled={props.locked || slackBlocked(form, provider)}
+        disabled={props.locked || rulesMissing || slackBlocked(form, provider)}
         onChange={(next) => {
+          // Slack needs a handle it takes, and the menu holds the field and
+          // the reason Slack refused it.
+          const usable = isValidHandle(handle);
+          if (next && (!usable || form.slackRefusal !== null)) props.openMenu();
+          if (next && !usable) return;
           form.setInstall(
             entry,
             next
               ? { provider, installKey, enabled: true, handle }
               : { provider, installKey, enabled: false, handle: null },
           );
-          // Save waits for a handle Slack takes, and the menu holds the field
-          // and the reason Slack refused it.
-          if (next && (!isValidHandle(handle) || form.slackRefusal !== null))
-            props.openMenu();
         }}
       />
     </>
@@ -1044,10 +1057,12 @@ function UnavailableChannels({
 function DesktopSlackRows({
   form,
   locked,
+  addLocked,
   removeLocked,
 }: {
   readonly form: BotChannelsForm;
   readonly locked: boolean;
+  readonly addLocked: boolean;
   readonly removeLocked: boolean;
 }): ReactNode {
   const [adding, setAdding] = useState(false);
@@ -1074,7 +1089,7 @@ function DesktopSlackRows({
             size="sm"
             className="self-start"
             disabled={
-              locked ||
+              addLocked ||
               !form.options.data?.some(
                 (option) =>
                   !form.rows.some((row) => row.scopeKey === option.key),
@@ -1091,7 +1106,7 @@ function DesktopSlackRows({
         >
           <SlackChoices
             form={form}
-            locked={locked}
+            locked={addLocked}
             onAdded={() => setAdding(false)}
           />
         </PopoverContent>
@@ -1198,7 +1213,7 @@ function SlackHandle({
   if (editing || !isValidHandle(handle) || form.slackRefusal !== null)
     return (
       <div
-        ref={editing ? focusHandle : undefined}
+        ref={editing || form.slackRefusal !== null ? focusHandle : undefined}
         onFocusCapture={() => setEditing(true)}
       >
         {field}

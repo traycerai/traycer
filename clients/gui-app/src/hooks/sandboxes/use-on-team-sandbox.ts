@@ -6,14 +6,9 @@ import {
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
+import { directoryHostOwner, type HostOwnerRead } from "@/lib/host/host-owner";
 
 const LOCAL_OWNER_SOURCE = Symbol("local-host-owner");
-
-/** Who owns a computer: a team or a person, by id. */
-export interface HostOwnerRead {
-  readonly kind: "team" | "user";
-  readonly id: string;
-}
 
 /**
  * Who owns `hostId`, or `null` while that is not known. Remote ownership
@@ -34,13 +29,9 @@ export function useHostOwner(hostId: string | null): HostOwnerRead | null {
     | typeof LOCAL_OWNER_SOURCE
     | null => {
     if (hostId === null) return null;
-    const entry = readHostDirectoryEntry(hostId);
-    if (entry === null) return null;
-    if (entry.kind === "local") return LOCAL_OWNER_SOURCE;
-    if (!isRemoteHostDirectoryEntry(entry)) return null;
-    if (entry.owner !== null) return `${entry.owner.kind}:${entry.owner.id}`;
-    const teamId = entry.sandbox?.ownerTeamId ?? null;
-    return teamId === null ? null : `team:${teamId}`;
+    const owner = directoryHostOwner(hostId);
+    if (owner === null) return null;
+    return owner === "local" ? LOCAL_OWNER_SOURCE : `${owner.kind}:${owner.id}`;
   }, [hostId]);
   const source = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const local = source === LOCAL_OWNER_SOURCE;

@@ -38,6 +38,7 @@ import {
   type TranscriptFoldChange,
   type TranscriptFoldLoad,
   type TranscriptFoldLoadResult,
+  type TranscriptFoldResult,
   type TranscriptFoldState,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection-fold-state";
 import {
@@ -2534,6 +2535,326 @@ describe("c. events: interrupt_restart steer lifecycle retractions", () => {
       { mayDecline: false },
       "the named user appears afterward",
     );
+  });
+});
+
+type ContinuedFold = Extract<
+  TranscriptFoldResult,
+  { readonly continued: true }
+>;
+
+interface CapturedFold {
+  /** The state object the fold was handed, not a JSON copy of it. */
+  readonly prior: TranscriptFoldState;
+  readonly result: ContinuedFold;
+}
+
+function applyCapturedFold(
+  store: RowFoldStore,
+  change: RowFoldChangeInput,
+): CapturedFold {
+  const captured: { fold: CapturedFold | null } = { fold: null };
+  const applied = store.applyWith(
+    {
+      name: "captured",
+      fold: function* (prior, foldChange) {
+        const result = yield* foldTranscriptRows(prior, foldChange);
+        if (result.continued) captured.fold = { prior, result };
+        return result;
+      },
+      foldInMemory: CURRENT_ROW_FOLD_BUILD.foldInMemory,
+    },
+    change,
+  );
+  expect(applied.continued, applied.reason ?? "continued").toBe(true);
+  const fold = captured.fold;
+  if (fold === null) {
+    throw new Error("expected an incremental fold run, not a full rebuild");
+  }
+  return fold;
+}
+
+/** An assistant turn holding one text block and a steer of each named message. */
+function steeringTurn(
+  turnId: string,
+  ts: number,
+  steeredMessageIds: readonly string[],
+): Message {
+  return assistantMessage(
+    `a-${turnId}`,
+    turnId,
+    ts,
+    [
+      textBlock(ts),
+      ...steeredMessageIds.map((messageId) =>
+        steerBlock(ts, `q-${turnId}-${messageId}`, messageId, "safe_point"),
+      ),
+    ],
+    { turnProfile: false, startedAt: ts },
+  );
+}
+
+describe("c. events: foldTranscriptRows copies a prior list map only to edit it", () => {
+  it("hands back the prior's own maps after changes that edit none of them", () => {
+    const store = new RowFoldStore("chat-copy-untouched-maps");
+    const ids = Array.from({ length: 1000 }, (_, index) => `u${index}`);
+    store.apply({
+      upserts: [
+        ...ids.map((id, index) => userMessage(id, 1000 + index, null)),
+        steeringTurn("bulk", 3000, ids),
+        steeringTurn("run", 3001, []),
+      ],
+      removes: [],
+      events: [
+        ...ids.map((id, index) =>
+          turnEvent("turn.stopped", 3100 + index, `stopped-${id}`, id),
+        ),
+        steerRequestedEvent(5000, "bulk", "queued-1", "u1"),
+        steerRequestedEvent(5001, "bulk", "queued-2", "u2"),
+      ],
+      activeTurnId: "run",
+    });
+
+    const changes: readonly RowFoldChangeInput[] = [
+      {
+        upserts: [steeringTurn("run", 3001, [])],
+        removes: [],
+        events: [],
+        activeTurnId: "run",
+      },
+      {
+        upserts: [],
+        removes: [],
+        events: [
+          pauseOpenEvent("approval.requested", 6000, "run", {
+            approvalId: "approval-1",
+            blockId: null,
+          }),
+        ],
+        activeTurnId: "run",
+      },
+      emptyChange("run"),
+    ];
+    for (const change of changes) {
+      const { prior, result } = applyCapturedFold(store, change);
+      expect(Object.keys(prior.steerTargets)).toHaveLength(1000);
+      expect(Object.keys(prior.stopTriggers)).toHaveLength(1000);
+      expect(prior.completedSteer.messageIds).toEqual(["u1", "u2"]);
+      expect(result.state.steerTargets).toBe(prior.steerTargets);
+      expect(result.state.stopTriggers).toBe(prior.stopTriggers);
+      expect(result.state.completedSteer).toBe(prior.completedSteer);
+    }
+  });
+
+  it("copies only the map a change edits", () => {
+    const store = new RowFoldStore("chat-copy-one-map");
+    store.apply({
+      upserts: [
+        userMessage("u1", 1000, null),
+        userMessage("u2", 1001, null),
+        userMessage("u3", 1002, null),
+        steeringTurn("t1", 1003, ["u1", "u2"]),
+      ],
+      removes: [],
+      events: [
+        turnEvent("turn.stopped", 1004, "t8", "u3"),
+        steerRequestedEvent(1005, "t1", "queued-1", "u3"),
+      ],
+      activeTurnId: null,
+    });
+
+    const steered = applyCapturedFold(store, {
+      upserts: [steeringTurn("t2", 1006, ["u1"])],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+    expect(steered.result.state.steerTargets).not.toBe(
+      steered.prior.steerTargets,
+    );
+    expect(Object.keys(steered.result.state.steerTargets)).toHaveLength(2);
+    expect(steered.result.state.steerTargets.u1).toEqual(["t1", "t2"]);
+    expect(steered.result.state.stopTriggers).toBe(steered.prior.stopTriggers);
+    expect(steered.result.state.completedSteer).toBe(
+      steered.prior.completedSteer,
+    );
+
+    const stopped = applyCapturedFold(store, {
+      upserts: [],
+      removes: [],
+      events: [turnEvent("turn.stopped", 1007, "t9", "u3")],
+      activeTurnId: null,
+    });
+    expect(stopped.result.state.stopTriggers).not.toBe(
+      stopped.prior.stopTriggers,
+    );
+    expect(stopped.result.state.stopTriggers).toEqual({ u3: ["t8", "t9"] });
+    expect(stopped.result.state.steerTargets).toBe(stopped.prior.steerTargets);
+    expect(stopped.result.state.completedSteer).toBe(
+      stopped.prior.completedSteer,
+    );
+  });
+
+  it("keeps the other turn's steer of a message when one turn's steer is removed", () => {
+    const store = new RowFoldStore("chat-copy-steer-remove");
+    store.apply({
+      upserts: [
+        userMessage("u1", 1000, null),
+        steeringTurn("t1", 1001, ["u1"]),
+        steeringTurn("t2", 1002, ["u1"]),
+      ],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    const { result } = applyCapturedFold(store, {
+      upserts: [steeringTurn("t2", 1002, [])],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    expect(result.state.steerTargets).toEqual({ u1: ["t1"] });
+    assertRowParity(store, "steer removed");
+  });
+
+  it("moves a steer target emptied and refilled in one change behind the others", () => {
+    const store = new RowFoldStore("chat-copy-steer-empty-refill");
+    store.apply({
+      upserts: [
+        userMessage("u1", 1000, null),
+        userMessage("u2", 1001, null),
+        steeringTurn("t1", 1002, ["u1"]),
+        steeringTurn("t2", 1003, ["u2"]),
+      ],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    const { result } = applyCapturedFold(store, {
+      upserts: [steeringTurn("t1", 1002, []), steeringTurn("t3", 1004, ["u1"])],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    expect(result.state.steerTargets).toEqual({ u2: ["t2"], u1: ["t3"] });
+    expect(Object.keys(result.state.steerTargets)).toEqual(["u2", "u1"]);
+    assertRowParity(store, "steer refilled");
+  });
+
+  it("keeps the steered user's record on a turn described again only for its walked state", () => {
+    const store = new RowFoldStore("chat-copy-late-turn");
+    store.apply({
+      upserts: [
+        userMessage("u1", 1000, anchor("a")),
+        userMessage("u2", 1001, null),
+        steeringTurn("t1", 1002, ["u2"]),
+      ],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    // Only the session anchor the walk carries into t1 moves.
+    const { result } = applyCapturedFold(store, {
+      upserts: [userMessage("u1", 1000, anchor("b"))],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    const turnUnit = result.units.find(
+      (unit) => unit.unitKey === turnRowUnitKey("t1"),
+    );
+    expect(turnUnit?.messages.map((message) => message.messageId)).toEqual([
+      "a-t1",
+      "u2",
+    ]);
+    assertRowParity(store, "late turn");
+  });
+
+  it("leaves EMPTY_TRANSCRIPT_FOLD_STATE as it was after a fold that adds to every list", () => {
+    const store = new RowFoldStore("chat-copy-empty-state");
+    store.apply({
+      upserts: [
+        userMessage("u1", 1000, null),
+        userMessage("u2", 1001, null),
+        steeringTurn("t1", 1002, ["u1"]),
+      ],
+      removes: [],
+      events: [
+        turnEvent("turn.stopped", 1003, "t8", "u2"),
+        steerRequestedEvent(1004, "t1", "queued-1", "u2"),
+      ],
+      activeTurnId: null,
+    });
+
+    expect(EMPTY_TRANSCRIPT_FOLD_STATE).toEqual({
+      version: TRANSCRIPT_FOLD_STATE_VERSION,
+      factsVersion: TRANSCRIPT_MESSAGE_FOLD_FACTS_VERSION,
+      activeTurnId: null,
+      messagesThrough: null,
+      eventsThrough: null,
+      region: {
+        from: null,
+        anchorBefore: null,
+        lastUserTimestampBefore: null,
+        spanKeysBefore: [],
+        spanKeysMarkedElsewhere: [],
+      },
+      openTurnKeys: [],
+      steerTargets: {},
+      completedSteer: { messageIds: [], requestMessageIdByQueueItemId: {} },
+      stopTriggers: {},
+      setup: { windowCount: 0, openWindow: false, cardAnchors: [] },
+    });
+  });
+
+  it("moves every turn's steer targets when one change describes many turns", () => {
+    const store = new RowFoldStore("chat-copy-many-turns");
+    const oldTargets: readonly (readonly string[])[] = [
+      ["a1", "a2"],
+      ["b1"],
+      ["c1", "c2", "c3"],
+      ["shared", "d1"],
+      ["shared", "e1", "e2"],
+    ];
+    const userIds = [
+      ...new Set(oldTargets.flat()),
+      ...oldTargets.map((_, index) => `n${index}`),
+    ];
+    store.apply({
+      upserts: [
+        ...userIds.map((id, index) => userMessage(id, 1000 + index, null)),
+        ...oldTargets.map((targets, index) =>
+          steeringTurn(`t${index}`, 2000 + index, targets),
+        ),
+      ],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    const { result } = applyCapturedFold(store, {
+      upserts: oldTargets.map((_, index) =>
+        steeringTurn(`t${index}`, 2000 + index, [`n${index}`]),
+      ),
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    expect(result.state.steerTargets).toEqual({
+      n0: ["t0"],
+      n1: ["t1"],
+      n2: ["t2"],
+      n3: ["t3"],
+      n4: ["t4"],
+    });
+    assertRowParity(store, "many turns");
   });
 });
 

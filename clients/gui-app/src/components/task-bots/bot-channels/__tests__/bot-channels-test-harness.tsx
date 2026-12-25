@@ -3,6 +3,8 @@ import { useState, type ReactNode } from "react";
 import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import { useGitlabChannel } from "@/components/task-bots/bot-channels/gitlab/use-gitlab-channel";
+import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import { useBotMentions } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import {
   connectRequests,
@@ -26,6 +28,12 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
   useHostClientForHostId: () => null,
   useHostDirectoryEntryForHostId: () => null,
 }));
+// The row's way to Slack's own page needs the host runtime, which this tree
+// does not mount.
+vi.mock(
+  "@/hooks/bot-connectors/use-slack-page",
+  () => import("./slack-page-mock"),
+);
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
 async function saveAll(
@@ -60,6 +68,30 @@ function Harness(props: HarnessOptions): ReactNode {
     mentionOpen: mentions.active !== null,
     canEdit: props.canEdit,
   });
+  const slack = useSlackRow({
+    bot: form.bot,
+    botName: props.botName,
+    hostId: props.hostId,
+    slackApp: form.slackApp,
+    canEdit: form.canEdit,
+    onRename: () => undefined,
+    onHandle: () => form.setPanel("slack"),
+  });
+  const connect: NonNullable<HarnessOptions["onConnect"]> = (
+    provider,
+    success,
+  ) => {
+    connectRequests.push(provider);
+    if (props.onConnect !== undefined) props.onConnect(provider, success);
+    else success();
+  };
+  const gitlab = useGitlabChannel({
+    bot: form.bot,
+    hostId: props.hostId,
+    removable: form.canEdit && !props.saving,
+    sandboxRemoved: false,
+    openConnectors: (connected) => connect("gitlab", connected),
+  });
   const allWrites = [...form.writes, ...mentions.writes];
   const read = readOf(form);
   async function onSave(): Promise<void> {
@@ -72,19 +104,13 @@ function Harness(props: HarnessOptions): ReactNode {
   return (
     <>
       <BotChannelsSection
-        hostId={props.hostId}
+        slack={slack}
         form={form}
         mentions={mentions}
         profile={props.botName}
         disabled={props.saving}
-        onConnect={(provider, success, options) => {
-          connectRequests.push(provider);
-          if (props.onConnect !== undefined) {
-            props.onConnect(provider, success, options);
-            return;
-          }
-          success();
-        }}
+        gitlab={gitlab}
+        onConnect={connect}
       />
       <span>{read}</span>
       <span>{`list ${form.channelList}`}</span>

@@ -130,7 +130,12 @@ export function useGitlabConnect(args: {
               lifetime,
               captured: rendered,
               row,
-              forBots: [{ bot, connected }],
+              forBot: {
+                bot,
+                ended: (end) => {
+                  if (end === "connected") connected();
+                },
+              },
               // A failed attempt stays on the row with a line of its own.
               refused: (code, failed) => {
                 if (failed === null) refused(connectRefusalLine(code));

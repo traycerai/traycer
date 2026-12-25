@@ -1,5 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import {
@@ -23,6 +27,17 @@ import {
 } from "./gitlab-test-support";
 
 setupBotChannelsHooks();
+
+afterEach(() => {
+  resetNegotiatedStreamVersions();
+});
+
+function negotiateChatSubscribe(minor: number): void {
+  recordNegotiatedStreamMethodVersions(
+    EDITABLE.hostId,
+    new Map([["chat.subscribe", { major: 1, minor }]]),
+  );
+}
 
 const OPENED = "merge_request.opened";
 const ENDED = { ...GITLAB_CONNECTION, state: "ended" as const };
@@ -138,6 +153,51 @@ describe("GitLab's row", () => {
         descriptors: [GITLAB_EVENTS],
         gitlab,
         bindings: triggers,
+      });
+      mount(server, EDITABLE);
+      await screen.findByRole("button", { name: "GitLab settings" });
+
+      await waitFor(() => expect(rowLine()).toBe(line));
+    },
+  );
+
+  it.each<{
+    readonly stand: string;
+    readonly minor: number;
+    readonly gitlab: GitlabBotResponse;
+    readonly line: string;
+  }>([
+    {
+      stand: "1.70 asks for an update first",
+      minor: 70,
+      gitlab: onGitlab(
+        gitlabBot({ mentions: [DOCS], missing: [NOT_IN_INFRA] }),
+      ),
+      line: "Update Traycer on this computer first.",
+    },
+    {
+      stand: "1.71 shows the normal row",
+      minor: 71,
+      gitlab: onGitlab(gitlabBot({})),
+      line: "@reviewer-acme",
+    },
+    {
+      stand: "1.70 yields to ended access",
+      minor: 70,
+      gitlab: {
+        connection: ENDED,
+        bot: gitlabBot({ mentions: [DOCS], missing: [NOT_IN_INFRA] }),
+      },
+      line: "GitLab ended the access",
+    },
+  ])(
+    "for negotiated chat.subscribe, $stand",
+    async ({ minor, gitlab, line }) => {
+      negotiateChatSubscribe(minor);
+      const server = createServer({
+        channels: [],
+        descriptors: [GITLAB_EVENTS],
+        gitlab,
       });
       mount(server, EDITABLE);
       await screen.findByRole("button", { name: "GitLab settings" });

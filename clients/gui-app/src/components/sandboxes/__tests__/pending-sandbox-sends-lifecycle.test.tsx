@@ -173,6 +173,7 @@ import {
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -204,6 +205,7 @@ import {
   clearSandboxPageRequest,
   useSandboxPageRequestStore,
 } from "@/stores/sandboxes/sandbox-page-request-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 afterEach(() => {
   act(() => useSetupAfter.setState(new Map(), true));
@@ -2444,7 +2446,9 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     });
     expect(readStagedSandbox(taskSurface)).toBeNull();
     expect(
-      useSurfaceHostSelectionStore.getState().selections[taskSurface],
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey("epic-1")
+      ],
     ).toBe(TASK_PIN_HOST);
     // A rest is nobody's gesture: nothing opens on its own.
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
@@ -2568,7 +2572,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       useStagedSandboxStore.getState().stage(taskSurface, otherSandbox);
       useSurfaceHostSelectionStore
         .getState()
-        .setSelection(taskSurface, "other-sbx-host");
+        .setSelection(newBotSurfaceKey("epic-1"), "other-sbx-host");
     });
 
     answerSandboxRows([rowIn("suspended")], FRESH + 1);
@@ -2581,7 +2585,9 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       target: otherSandbox,
     });
     expect(
-      useSurfaceHostSelectionStore.getState().selections[taskSurface],
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey("epic-1")
+      ],
     ).toBe("other-sbx-host");
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
@@ -2679,7 +2685,9 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
     ).toMatchObject({ content: MESSAGE_CONTENT, settings: PICKED_SETTINGS });
     expect(
-      useSurfaceHostSelectionStore.getState().selections[taskSurface],
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey("epic-1")
+      ],
     ).toBe(SANDBOX_HOST);
     // Awake: the pick is the host itself, as the picker makes it, and the
     // task draft records the sandbox for its composer to decide on.
@@ -3674,7 +3682,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         initialMessage: {
           messageId: "message-credit-blocked",
           clientActionId: "action-credit-blocked",
-          content: MESSAGE_CONTENT,
+          content: sendable(MESSAGE_CONTENT),
           sender: { type: "user", userId: AUTHENTICATED_USER_FIXTURE_ID },
           settings: PICKED_SETTINGS,
           accountContext: { type: "PERSONAL" },
@@ -3748,7 +3756,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         initialMessage: {
           messageId: `message-credit-list-${listState}`,
           clientActionId: `action-credit-list-${listState}`,
-          content: MESSAGE_CONTENT,
+          content: sendable(MESSAGE_CONTENT),
           sender: {
             type: "user",
             userId: AUTHENTICATED_USER_FIXTURE_ID,
@@ -3827,7 +3835,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       initialMessage: {
         messageId: "saved-message-id",
         clientActionId: "saved-action-id",
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         sender: { type: "user", userId: "user-1" },
         settings: PICKED_SETTINGS,
         accountContext: { type: "PERSONAL" },
@@ -5994,7 +6002,7 @@ describe("a task deleted while its message waits on a sandbox", () => {
       initialMessage: {
         messageId: "saved-message-id",
         clientActionId: "saved-action-id",
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         sender: { type: "user", userId: "user-1" },
         settings: PICKED_SETTINGS,
         accountContext: { type: "PERSONAL" },

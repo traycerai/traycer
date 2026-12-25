@@ -6,6 +6,7 @@ import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
+  addTile,
   BOT,
   DISABLED_SLACK,
   ENABLED_SLACK,
@@ -24,7 +25,6 @@ import {
   inputNamed,
   handleInput,
   isChecked,
-  serviceTile,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
@@ -36,7 +36,7 @@ setupBotChannelsHooks();
 async function createTelegramBot(user: UserEvent): Promise<void> {
   await closeSlackService(user);
   await sectionLoaded();
-  await user.click(await serviceTile(user, "Telegram"));
+  await user.click(await addTile(user, "Telegram"));
   await user.click(await screen.findByRole("button", { name: "Create bot" }));
   const close = screen.queryByRole("button", { name: "Close Telegram" });
   if (close !== null) await user.click(close);
@@ -286,10 +286,12 @@ describe("a connected bot's channels", () => {
     mount(server, EDITABLE);
 
     const general = await openSlackRule(user, "general");
-    const mention = within(general).getByRole("checkbox", { name: "Mention" });
-    await user.click(mention);
+    const every = within(general).getByRole("checkbox", {
+      name: "Every message",
+    });
+    await user.click(every);
     expect(pendingFields()).toBe("Channels");
-    await user.click(mention);
+    await user.click(every);
 
     expect(pendingFields()).toBe("");
     await closeSlackService(user);
@@ -358,35 +360,38 @@ describe("a connected bot's channels", () => {
     });
   });
 
-  it("blocks Save while a reaction has no usable name, or a binding no trigger", async () => {
+  it("holds no rule while a reaction has no usable name, or a binding no trigger", async () => {
     const server = createServer(enabled);
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
     const general = await openSlackRule(user, "general");
-    expect(buttonNamed("Save").disabled).toBe(false);
     await user.click(within(general).getByRole("checkbox", { name: "Emoji" }));
-    expect(buttonNamed("Save").disabled).toBe(true);
+    expect(pendingFields()).toBe("");
     const name = within(general).getByRole("textbox", { name: "Emoji" });
-    await user.type(name, "two words");
-    expect(buttonNamed("Save").disabled).toBe(true);
+    await user.type(name, "two words{Enter}");
+    expect(pendingFields()).toBe("");
     expect(name.getAttribute("aria-invalid")).toBe("true");
     await user.clear(name);
     await user.type(name, ":eyes:");
-    expect(buttonNamed("Save").disabled).toBe(false);
+    // Typed text is not held until it is entered.
+    expect(pendingFields()).toBe("");
+    await user.keyboard("{Enter}");
+    expect(pendingFields()).toBe("Channels");
 
     await user.click(within(general).getByRole("checkbox", { name: "Emoji" }));
+    expect(pendingFields()).toBe("");
     await user.click(
       within(general).getByRole("checkbox", { name: "Mention" }),
     );
-    expect(buttonNamed("Save").disabled).toBe(true);
+    expect(pendingFields()).toBe("");
     await user.click(
       within(general).getByRole("checkbox", { name: "Every message" }),
     );
-    expect(buttonNamed("Save").disabled).toBe(false);
+    expect(pendingFields()).toBe("Channels");
   });
 
-  it("renames the handle on Save, and blocks Save for a handle Slack cannot take", async () => {
+  it("holds a renamed handle once it is entered, and none Slack cannot take", async () => {
     const server = createServer(enabled);
     const user = userEvent.setup();
     mount(server, EDITABLE);
@@ -396,8 +401,7 @@ describe("a connected bot's channels", () => {
       within(service).getByRole("button", { name: "Edit handle" }),
     );
     await user.clear(handleInput());
-    await user.type(handleInput(), "has space");
-    expect(buttonNamed("Save").disabled).toBe(true);
+    await user.type(handleInput(), "has space{Enter}");
     expect(pendingFields()).toBe("");
     await screen.findByText(
       "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.",
@@ -406,6 +410,8 @@ describe("a connected bot's channels", () => {
     expect(handleInput().getAttribute("aria-describedby")).not.toBeNull();
     await user.clear(handleInput());
     await user.type(handleInput(), "@night-watch");
+    expect(pendingFields()).toBe("");
+    await user.keyboard("{Enter}");
     expect(pendingFields()).toBe("Handle");
     await closeSlackService(user);
     await user.click(buttonNamed("Save"));
@@ -502,7 +508,7 @@ describe("a connected bot's channels", () => {
               }),
             );
           }
-          await user.type(handleInput(), "2");
+          await user.type(handleInput(), "2{Enter}");
           await waitFor(() => expect(screen.queryByText(guidance)).toBeNull());
           expect(handleInput().getAttribute("aria-invalid")).toBe("false");
         } else {

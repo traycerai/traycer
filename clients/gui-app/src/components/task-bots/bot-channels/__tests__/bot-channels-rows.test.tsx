@@ -9,19 +9,21 @@ import type {
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  addTile,
   BOT,
   chatMention,
   connectRequests,
   createServer,
   EDITABLE,
   ENABLED_SLACK,
+  GITLAB_CONNECTION,
+  gitlabBot,
   isChecked,
   mount,
   NOT_CONNECTED_SLACK,
   opsOf,
   pendingFields,
   sectionLoaded,
-  serviceTile,
   UNCONNECTED_GITHUB,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -93,7 +95,7 @@ async function saveAndReread(
 }
 
 describe("the channel list", () => {
-  it("lists the bot's services in one order and offers the rest to add", async () => {
+  it("draws the services the bot is in as rows in one order, and the rest as tiles to add", async () => {
     const server = createServer({
       channels: [
         TELEGRAM,
@@ -104,15 +106,17 @@ describe("the channel list", () => {
       descriptors: [
         { ...UNCONNECTED_GITHUB, provider: "jira" },
         { ...GITHUB_DESCRIPTOR, provider: "linear" },
+        { ...UNCONNECTED_GITHUB, provider: "gitlab" },
         UNCONNECTED_GITHUB,
       ],
       mentions: [{ ...GITHUB_CHOICE, provider: "linear" }],
+      gitlab: { connection: GITLAB_CONNECTION, bot: gitlabBot({}) },
       chatMentions: [chatMention("teams")],
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const section = await sectionLoaded();
-    await screen.findByRole("switch", { name: "Linear" });
+    await screen.findByRole("button", { name: "Teams" });
 
     expect(
       within(section)
@@ -120,9 +124,21 @@ describe("the channel list", () => {
           /^(Slack|Discord|Teams|Telegram|GitHub|GitLab|Linear|Jira)$/,
         )
         .map((title) => title.textContent),
-    ).toEqual(["Teams", "Telegram", "Linear"]);
+    ).toEqual(["Teams", "Telegram", "GitLab", "Linear"]);
+    await addTile(user, "Slack");
+    expect(
+      within(screen.getByRole("group", { name: "Add" }))
+        .getAllByRole("button")
+        .map((tile) => tile.getAttribute("aria-label")),
+    ).toEqual([
+      "Add to Slack",
+      "Add to GitHub",
+      "Add to Jira",
+      "Add to Discord",
+    ]);
+    expect(screen.queryByRole("switch", { name: "Telegram" })).toBeNull();
 
-    await user.click(await serviceTile(user, "Discord"));
+    await user.click(screen.getByRole("button", { name: "Add to Discord" }));
 
     expect(connectRequests).toEqual(["discord"]);
   });
@@ -134,7 +150,8 @@ describe("the channel list", () => {
       offered: false,
     },
     {
-      answer: "offers both to add when answered",
+      answer:
+        "offers a tile for both when answered, off for a person who cannot edit",
       chatMentions: [],
       offered: true,
     },
@@ -147,16 +164,15 @@ describe("the channel list", () => {
       descriptors: [UNCONNECTED_GITHUB],
       chatMentions,
     });
-    // An editor's Teams row also asks the bot's computer, which is not here.
     mount(server, { ...EDITABLE, canEdit: false });
     await sectionLoaded();
     await screen.findByRole("button", { name: "Add to GitHub" });
 
     for (const name of ["Discord", "Teams"]) {
       expect(screen.queryByText(name) !== null).toBe(offered);
-      expect(
-        screen.queryByRole("button", { name: `Add to ${name}` }) !== null,
-      ).toBe(offered);
+      const tile = screen.queryByRole("button", { name: `Add to ${name}` });
+      expect(tile !== null).toBe(offered);
+      expect(tile?.hasAttribute("disabled") ?? true).toBe(true);
     }
   });
 
@@ -169,12 +185,13 @@ describe("the channel list", () => {
       descriptors: [UNCONNECTED_GITHUB],
       chatMentions: [chatMention("discord")],
     });
+    const user = userEvent.setup();
     mount(server, EDITABLE);
     const section = await sectionLoaded();
 
     await screen.findByRole("switch", { name: "Discord" });
     expect(within(section).getAllByText("Discord")).toHaveLength(1);
-    await serviceTile(userEvent.setup(), "Slack");
+    await addTile(user, "Slack");
     expect(screen.queryByRole("button", { name: "Add to Discord" })).toBeNull();
   });
 
@@ -203,7 +220,7 @@ describe("the channel list", () => {
     await user.type(input, "Helper{Enter}");
     await waitFor(() => expect(input.hasAttribute("disabled")).toBe(true));
 
-    await user.click(await serviceTile(user, "Jira"));
+    await user.click(await addTile(user, "Jira"));
     expect(connectRequests).toEqual(["jira"]);
     await user.click(switchNamed("Discord"));
     expect(isChecked(switchNamed("Discord"))).toBe(true);

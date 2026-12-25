@@ -41,6 +41,7 @@ import {
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   closeBotSettings,
+  openBotConfirm,
   openBotSettings,
   openUsageBotSettings,
   useBotSettingsDialogStore,
@@ -202,6 +203,8 @@ interface Mounted {
   readonly deletes: string[];
   /** The chat of each `epic.setChatArchived` the host received, in order. */
   readonly archives: string[];
+  /** Resolves once no write of the window's is in flight. */
+  readonly writesSettled: () => Promise<void>;
   readonly store: OpenedStoreForTest["store"];
   readonly viewTabId: string;
   /** Ends this task's session and publishes `writeSessionEnded`. */
@@ -408,6 +411,10 @@ function mountScenario(scenario: Scenario): Mounted {
     descriptions,
     deletes,
     archives,
+    writesSettled: () =>
+      waitFor(() => {
+        expect(queryClient.isMutating()).toBe(0);
+      }),
     store: epic.store,
     viewTabId,
     endSession: epic.dispose,
@@ -485,6 +492,7 @@ describe("a bot's settings dialog, with no Memory field", () => {
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
     const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
 
     // A field's heading is its label, or the caption above its controls.
     const profileHeadings = Array.from(
@@ -504,16 +512,20 @@ describe("a bot's settings dialog, with no Memory field", () => {
       name: "Channels",
     });
     expect(
-      within(channels).getByRole("button", { name: "Add to Slack" }),
+      await within(channels).findByRole("button", { name: "Add to Slack" }),
     ).toBeTruthy();
     expect(within(dialog).queryByText("Runs on")).toBeNull();
   });
 
-  it("enables Save at once, with no read to wait on", async () => {
+  it("keeps Save off until something changes, with no read to wait on", async () => {
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
 
     const save = screen.getByRole("button", { name: "Save" });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Release captain" },
+    });
 
     expect(save.hasAttribute("disabled")).toBe(false);
   });
@@ -531,16 +543,13 @@ describe("a bot's settings dialog, with no Memory field", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
   }
 
-  it("saves an edited name and mascot: the dialog closes once both land, with no run-settings request and no error toast", async () => {
+  it("saves an edited name and mascot: the window stays open once both land, with no run-settings request and no error toast", async () => {
     const mounted = mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
 
     editNameAndMascot();
 
-    // The dialog closes only when every write has landed.
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
+    await expectLanded(mounted);
     expect(mounted.renames).toEqual(["Release captain"]);
     // Every request the host saw, opening included: the host supports the
     // run-settings methods, and none of them was sent.
@@ -691,16 +700,14 @@ describe("a bot's Description field", () => {
     expect(field().disabled).toBe(false);
   });
 
-  it("saves an edit trimmed, and closes once it lands", async () => {
+  it("saves an edit trimmed", async () => {
     const mounted = mountWith({ description: STORED }, {});
     await screen.findByRole("dialog");
 
     fireEvent.change(field(), { target: { value: "  Triages issues \n" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
+    await expectLanded(mounted);
     expect(mounted.descriptions).toEqual(["Triages issues"]);
   });
 
@@ -711,9 +718,7 @@ describe("a bot's Description field", () => {
     fireEvent.change(field(), { target: { value: "   " } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
+    await expectLanded(mounted);
     expect(mounted.descriptions).toEqual([null]);
   });
 
@@ -722,11 +727,10 @@ describe("a bot's Description field", () => {
     await screen.findByRole("dialog");
 
     fireEvent.change(field(), { target: { value: ` ${STORED} ` } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(true);
     expect(mounted.requested).not.toContain("epic.setChatDescription");
   });
 
@@ -780,18 +784,51 @@ describe("a bot's Description field", () => {
   });
 });
 
-/** Delete bot is off, and the form's note (`note`) says why and is what describes the button. */
-function expectDeleteBotOff(note: string): void {
-  const button = screen.getByRole("button", { name: "Delete bot" });
-  expect(button.hasAttribute("disabled")).toBe(true);
-  expect(button.getAttribute("aria-describedby")).toBe(
-    screen.getByText(note).id,
-  );
+/** The window stays open with every write landed and nothing left to save. */
+async function expectLanded(mounted: Mounted): Promise<void> {
+  await mounted.writesSettled();
+  await waitFor(() => {
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+}
+
+/** Opens a confirm as the bot's row menu does, in place of what is open. */
+function openConfirm(
+  view: "archive" | "delete",
+  botId: string,
+  opener: HTMLElement | null,
+): void {
+  act(() => {
+    closeBotSettings();
+  });
+  act(() => {
+    openBotConfirm({
+      taskId: TASK_ID,
+      botChatId: botId,
+      view,
+      opener,
+      releaseAnchor: null,
+    });
+  });
+}
+
+/** The delete confirm says why it cannot run, and Delete is off. */
+function expectDeleteOff(confirm: HTMLElement, reason: string): void {
+  expect(
+    within(confirm).getByTestId("confirm-blocked-reason").textContent,
+  ).toBe(reason);
+  expect(
+    within(confirm)
+      .getByRole("button", { name: "Delete" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
 }
 
 async function openDeleteConfirm(): Promise<HTMLElement> {
-  await screen.findByRole("dialog");
-  fireEvent.click(screen.getByRole("button", { name: "Delete bot" }));
+  openConfirm("delete", BOT_ID, null);
   return screen.findByRole("dialog", { name: "Delete Release helper?" });
 }
 
@@ -858,8 +895,7 @@ describe("a bot's Archive bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
   async function openArchiveConfirm(): Promise<HTMLElement> {
-    await screen.findByRole("dialog");
-    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    openConfirm("archive", BOT_ID, null);
     return screen.findByRole("dialog", { name: "Archive Release helper?" });
   }
 
@@ -892,15 +928,7 @@ describe("a bot's Archive bot", () => {
       ),
     );
     const release = mounted.holdArchive(BOT_ID);
-    await screen.findByRole("dialog");
-
-    const archive = screen.getByRole("button", { name: "Archive bot" });
-
-    expect(archive.hasAttribute("disabled")).toBe(false);
-    fireEvent.click(archive);
-    const confirm = await screen.findByRole("dialog", {
-      name: "Archive Release helper?",
-    });
+    const confirm = await openArchiveConfirm();
     const archiveRequested = mounted.whenArchiveRequested(BOT_ID);
     fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
     await archiveRequested;
@@ -910,27 +938,32 @@ describe("a bot's Archive bot", () => {
   });
 });
 
-describe("closing a confirmation opened from Bot settings", () => {
+describe("closing a confirmation opened from a bot's row", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
   it.each([
-    { button: "Archive bot", confirm: "Archive Release helper?" },
-    { button: "Delete bot", confirm: "Delete Release helper?" },
+    { view: "archive" as const, confirm: "Archive Release helper?" },
+    { view: "delete" as const, confirm: "Delete Release helper?" },
   ])(
-    "returns focus to $button, pressed without focus, on Cancel and Escape",
-    async ({ button, confirm }) => {
-      mountScenario(scenarioOf(ownFamily, {}));
+    "returns focus to the $view confirm's opener, on Cancel and Escape",
+    async ({ view, confirm }) => {
+      mountScenario(
+        scenarioOf(ownFamily, {
+          alongside: <button type="button">Row actions</button>,
+        }),
+      );
       await screen.findByRole("dialog");
       const user = userEvent.setup();
       for (const close of [
         () => user.click(screen.getByRole("button", { name: "Cancel" })),
         () => user.keyboard("{Escape}"),
       ]) {
-        const name = screen.getByRole("textbox", { name: "Name" });
-        act(() => name.focus());
-        expect(document.activeElement).toBe(name);
-        const opener = screen.getByRole("button", { name: button });
-        fireEvent.click(opener);
+        act(() => {
+          closeBotSettings();
+        });
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        const opener = screen.getByRole("button", { name: "Row actions" });
+        openConfirm(view, BOT_ID, opener);
         const dialog = await screen.findByRole("dialog", { name: confirm });
         await close();
         await waitFor(() => expect(dialog.isConnected).toBe(false));
@@ -943,7 +976,7 @@ describe("closing a confirmation opened from Bot settings", () => {
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
-  it("names what goes with the bot, deletes the worker, the thread and then the bot, and closes the settings", async () => {
+  it("names what goes with the bot, deletes the worker, the thread and then the bot, and closes the confirm", async () => {
     const mounted = mountScenario(scenarioOf(ownFamily, {}));
 
     const confirm = await openDeleteConfirm();
@@ -1050,42 +1083,37 @@ describe("a bot's Delete bot", () => {
 
   it.each([
     {
-      why: "the bot is someone else's",
-      chats: botFamily({ bot: NOT_THEIRS, thread: {} }),
-      notInTree: [] as string[],
-      note: "Delete bot: Only the bot's owner can delete it.",
-    },
-    {
       why: "a thread under the bot is someone else's",
       chats: botFamily({ bot: {}, thread: NOT_THEIRS }),
       notInTree: [] as string[],
-      note: "Delete bot: Someone else has a chat under this bot.",
+      reason: "Someone else has a chat under this bot.",
     },
     {
       why: "the bot has no row in the task's tree yet",
       chats: ownFamily,
       notInTree: [BOT_ID],
-      note: "Delete bot: It is still loading.",
+      reason: "It is still loading.",
     },
     {
       why: "another bot is directly under it",
       chats: [...ownFamily, nestedBot(BOT_ID)],
       notInTree: [] as string[],
-      note: "Delete bot: Another bot is under this one.",
+      reason: "Another bot is under this one.",
     },
     {
       why: "another bot is under its worker",
       chats: [...ownFamily, nestedBot(WORKER_ID)],
       notInTree: [] as string[],
-      note: "Delete bot: Another bot is under this one.",
+      reason: "Another bot is under this one.",
     },
-  ])("is off, with the form's note saying why, when $why", async (row) => {
+  ])("is off, with the confirm saying why, when $why", async (row) => {
     const mounted = mountScenario(
       scenarioOf(row.chats, { notInTree: row.notInTree }),
     );
-    await screen.findByRole("dialog");
 
-    expectDeleteBotOff(row.note);
+    const confirm = await openDeleteConfirm();
+
+    expectDeleteOff(confirm, row.reason);
     expect(mounted.deletes).toEqual([]);
   });
 
@@ -1107,8 +1135,7 @@ describe("a bot's Delete bot", () => {
   it("releases an archived bot when its task session ends before the archive arrives", async () => {
     const first = mountScenario(scenarioOf([botChat({})], {}));
     const releaseFirstArchive = first.holdArchive(BOT_ID);
-    await screen.findByRole("dialog");
-    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    openConfirm("archive", BOT_ID, null);
     const firstConfirm = await screen.findByRole("dialog", {
       name: "Archive Release helper?",
     });
@@ -1129,15 +1156,14 @@ describe("a bot's Delete bot", () => {
     cleanup();
     closeBotSettings();
     const reopened = mountScenario(scenarioOf([botChat({})], {}));
-    await screen.findByRole("dialog");
-    expect(screen.queryByText("Delete bot: It is being archived.")).toBeNull();
+    const deleteConfirm = await openDeleteConfirm();
     expect(
-      screen
-        .getByRole("button", { name: "Delete bot" })
+      within(deleteConfirm)
+        .getByRole("button", { name: "Delete" })
         .hasAttribute("disabled"),
     ).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+    openConfirm("archive", BOT_ID, null);
     const secondConfirm = await screen.findByRole("dialog", {
       name: "Archive Release helper?",
     });
@@ -1191,7 +1217,7 @@ describe("a bot's Delete bot", () => {
     },
   );
 
-  it("is off while a delete of the bot runs, even in a reopened dialog, and each chat is requested once", async () => {
+  it("is off while a delete of the bot runs, even in a reopened confirm, and each chat is requested once", async () => {
     const mounted = mountScenario(scenarioOf(ownFamily, {}));
     const { release } = await pressDeleteHolding(mounted, WORKER_ID);
 
@@ -1199,12 +1225,9 @@ describe("a bot's Delete bot", () => {
       closeBotSettings();
     });
     expect(screen.queryByRole("dialog")).toBeNull();
-    act(() => {
-      openBotSettings(TASK_ID, BOT_ID, null, null);
-    });
-    await screen.findByRole("dialog");
+    const reopened = await openDeleteConfirm();
 
-    expectDeleteBotOff("Delete bot: It is being deleted.");
+    expectDeleteOff(reopened, "It is being deleted.");
     release();
 
     await waitFor(() => {
@@ -1224,9 +1247,9 @@ describe("a bot's Delete bot", () => {
           pendingCreation(state, [NEW_CHAT_ID]),
         );
       });
-      await screen.findByRole("dialog");
+      const confirm = await openDeleteConfirm();
 
-      expectDeleteBotOff("Delete bot: “New helper” is still being created.");
+      expectDeleteOff(confirm, "“New helper” is still being created.");
 
       act(() => {
         seedTask(
@@ -1237,7 +1260,7 @@ describe("a bot's Delete bot", () => {
         mounted.store.setState((state) => pendingCreation(state, []));
       });
 
-      expectDeleteBotOff("Delete bot: Another bot is under this one.");
+      expectDeleteOff(confirm, "Another bot is under this one.");
       expect(mounted.deletes).toEqual([]);
     });
 
@@ -1268,14 +1291,7 @@ describe("a bot's Delete bot", () => {
 
     it("refuses an Archive confirmation when that same bot starts deleting", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
-      act(() => {
-        closeBotSettings();
-      });
-      act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID, null, null);
-      });
-      await screen.findByRole("dialog");
-      fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+      openConfirm("archive", SIBLING_ID, null);
       const confirm = await screen.findByRole("dialog", {
         name: "Archive Docs helper?",
       });
@@ -1302,14 +1318,7 @@ describe("a bot's Delete bot", () => {
 
     it("allows an independent bot to archive", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
-      act(() => {
-        closeBotSettings();
-      });
-      act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID, null, null);
-      });
-      await screen.findByRole("dialog");
-      fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+      openConfirm("archive", SIBLING_ID, null);
       const confirm = await screen.findByRole("dialog", {
         name: "Archive Docs helper?",
       });
@@ -1328,20 +1337,9 @@ describe("a bot's Delete bot", () => {
       botChat({ id: SIBLING_ID, title: "Docs helper" }),
     ];
 
-    /** Opens `botId`'s settings in place of whatever is open. */
-    function openSettingsOf(botId: string): void {
-      act(() => {
-        closeBotSettings();
-      });
-      act(() => {
-        openBotSettings(TASK_ID, botId, null, null);
-      });
-    }
-
-    /** Presses Archive bot and then Archive in the Docs helper's confirm. */
+    /** Presses Archive in the Docs helper's confirm. */
     async function archiveDocsHelper(): Promise<HTMLElement> {
-      await screen.findByRole("dialog");
-      fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+      openConfirm("archive", SIBLING_ID, null);
       const confirm = await screen.findByRole("dialog", {
         name: "Archive Docs helper?",
       });
@@ -1355,28 +1353,33 @@ describe("a bot's Delete bot", () => {
       });
     };
 
-    function expectOtherBotAvailable(): void {
+    async function expectOtherBotAvailable(): Promise<void> {
+      const deletion = await openDeleteConfirm();
       expect(
-        screen
-          .getByRole("button", { name: "Delete bot" })
+        within(deletion)
+          .getByRole("button", { name: "Delete" })
           .hasAttribute("disabled"),
       ).toBe(false);
-      const archive = screen.getByRole("button", { name: "Archive bot" });
-      expect(archive.hasAttribute("disabled")).toBe(false);
+      openConfirm("archive", BOT_ID, null);
+      const archive = await screen.findByRole("dialog", {
+        name: "Archive Release helper?",
+      });
+      expect(
+        within(archive)
+          .getByRole("button", { name: "Archive" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
     }
 
     it("keeps another bot available while this bot is being archived", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       const release = mounted.holdArchive(SIBLING_ID);
-      openSettingsOf(SIBLING_ID);
       await archiveDocsHelper();
       await waitFor(() => {
         expect(mounted.archives).toEqual([SIBLING_ID]);
       });
 
-      openSettingsOf(BOT_ID);
-      await screen.findByRole("dialog");
-      expectOtherBotAvailable();
+      await expectOtherBotAvailable();
 
       release();
       projectArchived(mounted);
@@ -1384,13 +1387,12 @@ describe("a bot's Delete bot", () => {
       await waitFor(() => {
         expect(useBotLeavingStore.getState().leaving).toEqual({});
       });
-      expectOtherBotAvailable();
+      await expectOtherBotAvailable();
     });
 
     it("keeps the archived bot recorded as leaving until the task shows it archived", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       const release = mounted.holdArchive(SIBLING_ID);
-      openSettingsOf(SIBLING_ID);
       await archiveDocsHelper();
       await waitFor(() => {
         expect(mounted.archives).toEqual([SIBLING_ID]);
@@ -1403,9 +1405,7 @@ describe("a bot's Delete bot", () => {
       expect(useBotLeavingStore.getState().leaving).toEqual({
         [`${TASK_ID}\u0000${SIBLING_ID}`]: "archive",
       });
-      openSettingsOf(BOT_ID);
-      await screen.findByRole("dialog");
-      expectOtherBotAvailable();
+      await expectOtherBotAvailable();
 
       projectArchived(mounted);
 
@@ -1418,7 +1418,6 @@ describe("a bot's Delete bot", () => {
       const failedArchives = [SIBLING_ID];
       const mounted = mountScenario(scenarioOf(pair, { failedArchives }));
       const release = mounted.holdArchive(SIBLING_ID);
-      openSettingsOf(SIBLING_ID);
       const confirm = await archiveDocsHelper();
       await waitFor(() => {
         expect(mounted.archives).toEqual([SIBLING_ID]);
@@ -1434,9 +1433,7 @@ describe("a bot's Delete bot", () => {
       );
       expect(useBotLeavingStore.getState().leaving).toEqual({});
       failedArchives.length = 0;
-      openSettingsOf(SIBLING_ID);
-      await screen.findByRole("dialog");
-      fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+      openConfirm("archive", SIBLING_ID, null);
       const retryConfirm = await screen.findByRole("dialog", {
         name: "Archive Docs helper?",
       });
@@ -1449,8 +1446,7 @@ describe("a bot's Delete bot", () => {
 
     it("refuses an Archive when another bot came to sit under the bot after the confirm opened, and stops and archives nothing", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
-      await screen.findByRole("dialog");
-      fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+      openConfirm("archive", BOT_ID, null);
       const confirm = await screen.findByRole("dialog", {
         name: "Archive Release helper?",
       });
@@ -1529,9 +1525,7 @@ describe("a bot's Delete bot", () => {
         [leavingKey]: "delete",
       });
 
-      openSettingsOf(BOT_ID);
-      await screen.findByRole("dialog");
-      expectDeleteBotOff("Delete bot: It is being deleted.");
+      expectDeleteOff(await openDeleteConfirm(), "It is being deleted.");
       expect(mounted.deletes).toEqual([BOT_ID, THREAD_ID]);
       expect(mounted.archives).toEqual([]);
 
@@ -1542,19 +1536,20 @@ describe("a bot's Delete bot", () => {
       expect(useBotLeavingStore.getState().leaving).toEqual({});
     });
 
-    it("says the bot is being archived when its own settings are reopened", async () => {
+    it("says the bot is being archived when its delete confirm is opened", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       mounted.holdArchive(SIBLING_ID);
-      openSettingsOf(SIBLING_ID);
       await archiveDocsHelper();
       await waitFor(() => {
         expect(mounted.archives).toEqual([SIBLING_ID]);
       });
 
-      openSettingsOf(SIBLING_ID);
-      await screen.findByRole("dialog");
+      openConfirm("delete", SIBLING_ID, null);
+      const confirm = await screen.findByRole("dialog", {
+        name: "Delete Docs helper?",
+      });
 
-      expectDeleteBotOff("Delete bot: It is being archived.");
+      expectDeleteOff(confirm, "It is being archived.");
     });
   });
 });

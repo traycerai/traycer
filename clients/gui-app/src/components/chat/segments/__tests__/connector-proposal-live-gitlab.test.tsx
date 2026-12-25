@@ -34,17 +34,17 @@ async function pressConnect(catalogueId: string) {
   });
   fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
   await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
-  return { server, forBots: connect.mock.calls[0][0].forBots };
+  return { server, forBot: connect.mock.calls[0][0].forBot };
 }
 
 describe("a connect card in a bot's chat", () => {
   it("sends the bot with a GitLab Connect, and adds it once connected", async () => {
-    const { server, forBots } = await pressConnect("gitlab");
-    expect(forBots.map(({ bot }) => bot)).toEqual([BOT]);
+    const { server, forBot } = await pressConnect("gitlab");
+    expect(forBot?.bot).toEqual(BOT);
     expect(opsOf(server, "gitlab.add")).toHaveLength(0);
 
     act(() => {
-      for (const { connected } of forBots) connected();
+      forBot?.ended("connected");
     });
 
     await waitFor(() =>
@@ -55,8 +55,8 @@ describe("a connect card in a bot's chat", () => {
   });
 
   it("sends no bot with another service's Connect", async () => {
-    const { forBots } = await pressConnect("slack");
+    const { forBot } = await pressConnect("slack");
 
-    expect(forBots).toEqual([]);
+    expect(forBot).toBeNull();
   });
 });

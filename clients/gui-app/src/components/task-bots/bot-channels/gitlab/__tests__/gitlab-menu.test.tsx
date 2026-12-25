@@ -236,6 +236,26 @@ describe("Remove from GitLab", () => {
     },
   );
 
+  it("opens with no description when the bot has neither triggers nor names", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_EVENTS],
+      gitlab: onGitlab(gitlabBot({ version: null, names: [] })),
+      bindings: [],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await waitFor(() => expect(opsOf(server, "bindings.list")).toHaveLength(1));
+
+    const dialog = await askToRemove(user);
+
+    expect(removeButton(dialog)).toHaveProperty("disabled", false);
+    expect(dialog.textContent).toBe(
+      "Remove Triage Bot from GitLab?CancelRemove",
+    );
+    expect(dialog.querySelector("p")).toBeNull();
+  });
+
   it("removes the bot, reads its triggers again and offers GitLab once more", async () => {
     const server = namedServer();
     const user = userEvent.setup();

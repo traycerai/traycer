@@ -20,6 +20,8 @@ export interface GitlabTrigger extends Pick<
 > {
   readonly label: string;
   readonly place: string;
+  /** The chat this trigger starts, or null for the bot itself. */
+  readonly receiverChatId: string | null;
 }
 
 export interface GitlabTriggers {
@@ -54,7 +56,16 @@ export function useGitlabTriggers(
         ? ALL_PROJECTS
         : (gitlabPlaceLabel(connection, scopeKey) ??
           unnamedPlace("gitlab", scopeKey));
-    return [{ id, paused, updatedAt, label: labels.join(", "), place }];
+    return [
+      {
+        id,
+        paused,
+        updatedAt,
+        label: labels.join(", "),
+        place,
+        receiverChatId: binding.receiverChatId ?? null,
+      },
+    ];
   });
   const unread = isError && !isFetching ? "failed" : "reading";
   return {

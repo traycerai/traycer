@@ -15,14 +15,16 @@ import { useRelativeTimestamp } from "@/lib/relative-time";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import type {
   NeedsYouItem as NeedsYouItemData,
-  NeedsYouReason,
+  FiledNeedsYouReason,
 } from "@/stores/notifications/needs-you-items";
 
-const REASON_TONE: Readonly<Record<NeedsYouReason, IndicatorTone>> = {
+const REASON_TONE: Readonly<Record<FiledNeedsYouReason, IndicatorTone>> = {
   approval: APPROVAL_TONE,
   reply: INTERVIEW_TONE,
   // A secret request lights the same pending-approval glyph as a command.
   secret: APPROVAL_TONE,
+  credits: APPROVAL_TONE,
+  sign_in: APPROVAL_TONE,
 };
 
 /**

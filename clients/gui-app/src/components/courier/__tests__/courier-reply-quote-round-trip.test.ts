@@ -18,6 +18,7 @@ import {
   clearCourierReply,
   setCourierReply,
 } from "@/stores/courier/courier-reply-store";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 /**
  * A reply from the box to the message it answers: the reply the box holds is
@@ -50,6 +51,7 @@ function sendFromBox(): JsonContent {
   );
   void result.current({
     content: TYPED,
+    files: NO_FILES,
     contentText: "Thanks",
     attachments: [],
     settings: PICKED_SETTINGS,

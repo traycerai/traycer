@@ -14,6 +14,8 @@ type GitlabFailure = NonNullable<GitlabBot["failure"]>;
 export const ALL_PROJECTS = "All projects";
 /** Beside a project the bot is set to and Connectors no longer lists. */
 export const PROJECT_OFF_NOTE = "Not connected";
+/** Shown when the bot's computer is too old for GitLab conversations. */
+export const HOST_TOO_OLD_LINE = "Update Traycer on this computer first.";
 
 function counted(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
@@ -74,9 +76,11 @@ export function gitlabBotLine(
   connection: GitlabConnection | null,
   bot: GitlabBot,
   triggers: readonly Pick<ConnectorBindingDetails, "paused">[],
+  hostTooOld: boolean,
 ): ServiceRowStatus {
   if (connection?.state === "ended")
     return { tone: "attention", text: "GitLab ended the access" };
+  if (hostTooOld) return { tone: "attention", text: HOST_TOO_OLD_LINE };
   const off = unconnectedMentions(bot);
   if (off.length > 0)
     return {
