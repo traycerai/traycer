@@ -72,8 +72,9 @@ import "@/index.css";
  * A BOT'S CONVERSATION WITH PEOPLE IN SLACK, in real Chrome: the real
  * `ChatMessages` under the bubble view's skin. `?view=` picks what it shows:
  * `rows`, `fold`, `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
- * `cant`, `added`, `dismissed`), `lines`, `lines-permissions` and `raise`.
- * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
+ * `cant`, `added`, `dismissed`), `lines`, `lines-permissions` and `raise`;
+ * `github` shows people on GitHub instead. `&long=1` gives the channel, or the
+ * repository, a 60-letter name and the writer a 40-letter one.
  */
 const { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID } = REQUEST_IDS;
 const HOST_ID = "host-a";
@@ -88,6 +89,13 @@ const LONG = PARAMS.get("long") === "1";
 const CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
   : "#eng";
+const REPOSITORY = {
+  id: "repo:1001",
+  name: LONG
+    ? "acme-platform/checkout-payments-and-invoicing-reliability-kit"
+    : "acme/web",
+  kind: "project",
+} as const;
 const WRITER = LONG ? "Priyadarshini Venkataraghavan-Shah Iyer" : "Priya Shah";
 const START = new Date().setHours(10, 2, 0, 0);
 const MINUTE = 60_000;
@@ -252,6 +260,68 @@ function rowsTranscript(): ChatMessage[] {
   ];
 }
 
+/** A comment on conversation #42, with what GitHub says of its writer's access. */
+function comment(index: number, message: Said, access: string): ChatMessage {
+  const row = outside(index, message);
+  const { externalMessage } = row;
+  if (externalMessage === undefined) throw new Error("not an outside message");
+  return {
+    ...row,
+    externalMessage: {
+      ...externalMessage,
+      sender: {
+        ...externalMessage.sender,
+        provider: "github",
+        detail: `${access} ${REPOSITORY.name}.`,
+      },
+      place: {
+        ...place(`issuecomment-${String(index)}`),
+        ...REPOSITORY,
+        thread: "#42",
+        threadTitle: "Empty cart crashes checkout",
+      },
+    },
+  };
+}
+
+function githubAnswer(id: string, text: string, thread: string): ToolSegment {
+  const segment = post(id, text, POSTED);
+  const { connectorPost } = segment;
+  if (connectorPost === undefined) throw new Error("not a post");
+  return {
+    ...segment,
+    connectorPost: {
+      ...connectorPost,
+      provider: "github",
+      place: REPOSITORY,
+      thread,
+    },
+  };
+}
+
+function githubTranscript(): ChatMessage[] {
+  return [
+    comment(
+      0,
+      { ...said(WRITER, "Why does checkout crash?"), ended: true },
+      "Admin access to",
+    ),
+    turn(1, [githubAnswer("first", "An empty cart has no first item.", "#42")]),
+    comment(
+      2,
+      said(WRITER, "Can you open a pull request for that?"),
+      "Admin access to",
+    ),
+    turn(3, [githubAnswer("line", "Done: #319.", "#42/discussion_r987")]),
+    comment(
+      4,
+      said("dan-kim", "Can you merge my fix for this?"),
+      "No write access to",
+    ),
+    turn(5, [githubAnswer("asked", "I’ll check with the team first.", "#42")]),
+  ];
+}
+
 function foldTranscript(): ChatMessage[] {
   return [
     outside(0, {
@@ -378,6 +448,7 @@ function raiseTranscript(): ChatMessage[] {
 function transcript(): ChatMessage[] {
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
   if (VIEW === "fold") return foldTranscript();
+  if (VIEW === "github") return githubTranscript();
   if (VIEW === "raise") return raiseTranscript();
   if (VIEW.startsWith("lines")) return linesTranscript();
   return rowsTranscript();
@@ -612,6 +683,7 @@ const SCOPE = {
   computerOutOfReach: false,
   hostVersion: null,
   client: null,
+  imageWaitsFor: null,
 };
 
 function Conversation(): ReactNode {

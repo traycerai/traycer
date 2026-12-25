@@ -1,6 +1,6 @@
 import type { DeferredTriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { beforeEach, describe, expect, it } from "vitest";
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   focusedEncodedBytes,
   neutralToolCallCopy,
@@ -1082,27 +1082,43 @@ describe("focused-copies tool calls", () => {
     expect(artifactWins.sandboxSetupProposal).toBeUndefined();
   });
 
-  it("copies a dashboard preview as the request it answers and nothing else of the call", () => {
-    const preview = parseTool({
-      blockId: "t-dashboard-preview",
-      toolName: "mcp__traycer_a2a__traycer_dashboard",
-      inputSummary: "PRIVATE-RAW-SUMMARY",
-      inputDetail: {
-        kind: "fields",
-        entries: [
-          { key: "action", label: "Action", value: "change" },
-          { key: "requestId", label: "Request", value: "request-1" },
-          { key: "edits", label: "Edits", value: "PRIVATE-EDITS" },
-        ],
-      },
-    });
+  it.each([
+    {
+      names: { requestId: "request-1" },
+      made: { by: "request", requestId: "request-1" },
+    },
+    {
+      names: { preview: "true", operationId: "operation-1" },
+      made: { by: "operation", operationId: "operation-1" },
+    },
+  ])(
+    "copies a dashboard preview $made.by and nothing else of the call",
+    ({ names, made }) => {
+      const preview = parseTool({
+        blockId: "t-dashboard-preview",
+        toolName: "mcp__traycer_a2a__traycer_dashboard",
+        inputSummary: "PRIVATE-RAW-SUMMARY",
+        inputDetail: {
+          kind: "fields",
+          entries: [
+            { key: "action", label: "Action", value: "change" },
+            ...Object.entries(names).map(([key, value]) => ({
+              key,
+              label: key,
+              value,
+            })),
+            { key: "widgets", label: "Widgets", value: "PRIVATE-WIDGETS" },
+          ],
+        },
+      });
 
-    const copy = toolCallCopy(preview);
+      const copy = toolCallCopy(preview);
 
-    expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
-    expect(dashboardPreviewRequestId(copy)).toBe("request-1");
-    expect(singleSliceModel(copy).drawnIds).toEqual(["t-dashboard-preview"]);
-  });
+      expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
+      expect(dashboardPreviewCall(copy)).toEqual(made);
+      expect(singleSliceModel(copy).drawnIds).toEqual(["t-dashboard-preview"]);
+    },
+  );
 
   it("emits only the exact allowed top-level keys", () => {
     const copy = toolCallCopy(

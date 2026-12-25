@@ -69,13 +69,15 @@ type Rig = {
 };
 
 type TicketRecord = Extract<EpicArtifactRecord, { kind: "ticket" }>;
+/** A 1.6 ticket, which names an assignee. */
+type OlderTicketRecord = TicketRecord & { readonly assignee: string };
 
-function artifact(
+function olderArtifact(
   id: string,
   parentId: string | null,
   revision: number,
   values: Partial<TicketRecord>,
-): TicketRecord {
+): OlderTicketRecord {
   return {
     id,
     kind: "ticket",
@@ -216,11 +218,13 @@ function openRig(
           meta: { title: "Synthetic task", updatedAt: 1000 },
         },
         artifactRecords: [
-          artifact(rootId, null, 1, {}),
+          olderArtifact(rootId, null, 1, {}),
           ...(withChild
-            ? [artifact(childId, moveCascade ? otherId : rootId, 1, {})]
+            ? [olderArtifact(childId, moveCascade ? otherId : rootId, 1, {})]
             : []),
-          ...(moveCascade || neighbor ? [artifact(otherId, null, 1, {})] : []),
+          ...(moveCascade || neighbor
+            ? [olderArtifact(otherId, null, 1, {})]
+            : []),
         ],
       });
       if (snapshot.kind !== "snapshot")
@@ -304,7 +308,7 @@ function ownTombstone(
   parentId: string | null,
 ): EpicDeletedArtifactRecord {
   return deleted(
-    artifact(id, parentId, 3, {
+    olderArtifact(id, parentId, 3, {
       title: field === "rename" ? savedTitle : "Old title",
       status: field === "status" ? 1 : 0,
     }),
@@ -380,7 +384,7 @@ function deleteTombstones(
   if (field === "move" && scope === "direct") memberParent = otherId;
   const tombstones = [ownTombstone(field, memberId, memberParent)];
   if (scope === "cascade")
-    tombstones.push(deleted(artifact(rootId, null, 3, {})));
+    tombstones.push(deleted(olderArtifact(rootId, null, 3, {})));
   return tombstones;
 }
 
@@ -553,7 +557,7 @@ it("keeps the affirmative Delete bit from the real dispatcher in a pool receipt"
     await rig.delta(
       2,
       [],
-      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+      [deleted(olderArtifact(rootId, null, 3, { title: savedTitle }))],
     );
     expect(receipt(rig, renameId)?.state).toBe("committed");
     expect(
@@ -879,7 +883,7 @@ it("keeps a peer's contrary field value as Replaced even when a later Delete rem
   try {
     await rig.delta(
       2,
-      [artifact(rootId, null, 2, { title: "Peer title" })],
+      [olderArtifact(rootId, null, 2, { title: "Peer title" })],
       [],
     );
     expect(receipt(rig, renameId)?.state).toBe("superseded");
@@ -888,7 +892,7 @@ it("keeps a peer's contrary field value as Replaced even when a later Delete rem
     await rig.delta(
       3,
       [],
-      [deleted(artifact(rootId, null, 3, { title: "Peer title" }))],
+      [deleted(olderArtifact(rootId, null, 3, { title: "Peer title" }))],
     );
     await expect(
       rig.handle.store.getState().waitForWriteCommand(deletion.id),
@@ -913,7 +917,7 @@ it("does not preserve a receipt when the tombstone itself carries a contrary fie
     await rig.delta(
       2,
       [],
-      [deleted(artifact(rootId, null, 3, { title: "Peer title" }))],
+      [deleted(olderArtifact(rootId, null, 3, { title: "Peer title" }))],
     );
     deletion.answer({ hostId: host, deleted: true });
     await rig.handle.flush();
@@ -973,7 +977,7 @@ it("keeps a peer removal Replaced when it arrives before local Delete dispatch",
     await rig.delta(
       2,
       [],
-      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+      [deleted(olderArtifact(rootId, null, 3, { title: savedTitle }))],
     );
     expect(requiredReceipt(rig, renameId).state).toBe("superseded");
     expect(
@@ -1031,8 +1035,8 @@ it("does not attribute an out-of-confirmed-scope disappearance to a successful D
       2,
       [],
       [
-        deleted(artifact(rootId, null, 3, {})),
-        deleted(artifact(otherId, null, 3, { title: savedTitle })),
+        deleted(olderArtifact(rootId, null, 3, {})),
+        deleted(olderArtifact(otherId, null, 3, { title: savedTitle })),
       ],
     );
     await expect(
@@ -1069,7 +1073,7 @@ it.each([
     await rig.delta(
       2,
       [],
-      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+      [deleted(olderArtifact(rootId, null, 3, { title: savedTitle }))],
     );
     deletion.answer(answer);
     await rig.handle.flush();
@@ -1120,7 +1124,7 @@ it("does not associate an epic-title receipt with artifact Delete", async () => 
     });
     deletion.answer({ hostId: host, deleted: true });
     await rig.handle.flush();
-    await rig.delta(2, [], [deleted(artifact(rootId, null, 3, {}))]);
+    await rig.delta(2, [], [deleted(olderArtifact(rootId, null, 3, {}))]);
     await expect(
       rig.handle.store.getState().waitForWriteCommand(deletion.id),
     ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
@@ -1264,7 +1268,7 @@ async function settleRename(
   await rig.delta(
     evidence.seq,
     [
-      artifact(evidence.artifactId, evidence.parentId, 3, {
+      olderArtifact(evidence.artifactId, evidence.parentId, 3, {
         title: evidence.title,
       }),
     ],
@@ -1381,7 +1385,7 @@ it("defers a landed TTL that expires before either Delete event", async () => {
     await rig.delta(
       2,
       [],
-      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+      [deleted(olderArtifact(rootId, null, 3, { title: savedTitle }))],
     );
     await expect(
       rig.handle.store.getState().waitForWriteCommand(deletion.id),
@@ -1435,8 +1439,8 @@ it("releases a timed-out cascade candidate as soon as a fresh frame proves the c
     // The records transaction proves survival before the delayed Delete answer.
     await rig.delta(
       2,
-      [artifact(childId, otherId, 2, {})],
-      [deleted(artifact(rootId, null, 3, {}))],
+      [olderArtifact(childId, otherId, 2, {})],
+      [deleted(olderArtifact(rootId, null, 3, {}))],
     );
     deletion.answer({ hostId: host, deleted: true });
     await rig.handle.flush();
@@ -1479,7 +1483,7 @@ it("defers a landed TTL that expires between affirmative answer and matching rem
     await rig.delta(
       2,
       [],
-      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+      [deleted(olderArtifact(rootId, null, 3, { title: savedTitle }))],
     );
     await expect(
       rig.handle.store.getState().waitForWriteCommand(deletion.id),

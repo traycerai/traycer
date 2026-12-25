@@ -1046,7 +1046,7 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     if (authRuntime === null)
       throw new Error("verified auth fixture is unavailable");
     const { binding } = authRuntime;
-    const later = renderHook(() => useEnvironmentListQuery(true), {
+    const later = renderHook(() => useEnvironmentListQuery("at-once"), {
       wrapper: ({ children }) => (
         <QueryClientProvider client={client}>
           <RunnerHostContext.Provider

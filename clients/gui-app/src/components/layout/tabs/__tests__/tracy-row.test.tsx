@@ -72,6 +72,7 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
                 pendingFork: false,
                 unreadDone: true,
                 unreadCount: null,
+                unreadWorthReading: true,
               },
             },
       chats: {},

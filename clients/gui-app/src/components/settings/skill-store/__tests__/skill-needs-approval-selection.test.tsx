@@ -343,9 +343,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     expect(within(strip).getByText("2 selected")).toBeTruthy();
   });
 
-  it.each(["succeeds", "fails"] as const)(
-    "stops remaining bulk writes and emits no leaked toast when sign-in ends while item 1 %s",
-    async (firstOutcome) => {
+  it.each(["succeed", "fail"] as const)(
+    "stops remaining bulk writes and emits no leaked toast when sign-in ends while those on their way %s",
+    async (outcome) => {
       const shell = shellWithSettlement([
         newSkillProposal(
           "deploy",
@@ -359,8 +359,18 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
           "Sort bugs.",
           minutesAgo(60),
         ),
+        // Six are sent side by side, so two more are still to be sent.
+        ...["audit", "backup", "changelog", "docs", "errors", "flags"].map(
+          (skillId) =>
+            ordinaryChangeSkill(
+              skillId,
+              `${skillId}-w1`,
+              "Steps.",
+              minutesAgo(30),
+            ),
+        ),
       ]);
-      if (firstOutcome === "fails") {
+      if (outcome === "fail") {
         shell.onWrite = () => ({
           status: 500,
           body: { code: "internal_error" },
@@ -401,7 +411,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       const releaseWrite = shell.hold("write");
       try {
         await user.click(within(strip).getByRole("button", { name: "Accept" }));
-        await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+        await waitFor(() => expect(shell.callsTo("write")).toHaveLength(6));
 
         activeSignIn = signedOutSignIn;
         act(() =>
@@ -418,7 +428,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       }
 
       await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-      expect(shell.callsTo("write")).toHaveLength(1);
+      expect(shell.callsTo("write")).toHaveLength(6);
       expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(0);
     },
   );

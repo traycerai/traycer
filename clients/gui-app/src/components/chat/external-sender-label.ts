@@ -1,14 +1,17 @@
 import type {
   ExternalMessageNote,
   ExternalMessagePlace,
-  OutsidePlace,
   OutsidePostCount,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
-import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import {
+  conversationName,
+  conversationNumber,
+  placeName,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import {
   connectorHeaderLabel,
@@ -125,11 +128,13 @@ export function externalEventLines(event: ExternalEvent): {
   };
 }
 
+type NamedPlace = Pick<ExternalMessagePlace, "kind" | "name" | "thread">;
+
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
+function outsidePlaceLabel(place: NamedPlace): string {
   return place.kind === "direct"
     ? "direct message"
-    : connectorHeaderLabel(place.name);
+    : conversationName(connectorHeaderLabel(place.name), place.thread);
 }
 
 /** The writer and the place, "Priya Shah · #eng". */
@@ -143,11 +148,25 @@ export function externalWriterAndPlace(external: ExternalMessage): string {
     .join(" · ");
 }
 
-/** What follows the writer's name on a message's row: the place, then the service's line about the writer. */
+const NO_WRITE_ACCESS =
+  /^No (write access to (?:this repository|\S+))\.(?: |$)/;
+
+/**
+ * What a row says about the writer. GitHub has a line about everyone's access,
+ * which is for the bot: a row draws only the one that says "No write access".
+ */
+function writerDetail(sender: ExternalMessage["sender"]): string {
+  const detail = connectorHeaderLabel(sender.detail ?? "");
+  if (sender.provider !== "github") return detail;
+  const access = NO_WRITE_ACCESS.exec(detail)?.[1];
+  return access === undefined ? "" : `no ${access}`;
+}
+
+/** What follows the writer's name on a message's row: the place, then what the service says about the writer. */
 export function externalHeadDetail(external: ExternalMessage): string {
   return [
     external.place === undefined ? "" : outsidePlaceLabel(external.place),
-    connectorHeaderLabel(external.sender.detail ?? ""),
+    writerDetail(external.sender),
   ]
     .filter((part) => part.length > 0)
     .map((part) => ` · ${part}`)
@@ -225,9 +244,7 @@ function levelWords(
 }
 
 /** " in #eng", or nothing where the message names no place. */
-function inPlace(
-  place: Pick<OutsidePlace, "kind" | "name"> | undefined,
-): string {
+function inPlace(place: NamedPlace | undefined): string {
   if (place === undefined) return "";
   if (place.kind === "direct") return " in a direct message";
   return ` in ${placeName(outsidePlaceLabel(place), place.kind)}`;
@@ -246,17 +263,18 @@ export function postsIn24h(posts: OutsidePostCount): string {
   return `${count.toLocaleString()}${more ? "+" : ""} posts in 24 h`;
 }
 
-type HeardPlace = Pick<
-  ExternalMessagePlace,
-  "kind" | "name" | "thread" | "threadTitle"
->;
+type HeardPlace = NamedPlace & Pick<ExternalMessagePlace, "threadTitle">;
 
 /** The place a level is set for: the thread by its first message, else the channel. */
 export function heardPlace(place: HeardPlace | undefined): string {
   if (place === undefined) return placeName("", null);
   if (place.thread !== null) {
     const title = connectorHeaderLabel(place.threadTitle ?? "");
-    return `${title.length === 0 ? "a thread" : `“${title}”`}${inPlace(place)}`;
+    if (title.length > 0) return `“${title}”${inPlace(place)}`;
+    // Its number names the conversation; another thread has no name of its own.
+    return conversationNumber(place.thread) === null
+      ? `a thread${inPlace(place)}`
+      : outsidePlaceLabel(place);
   }
   return place.kind === "direct"
     ? "direct messages"

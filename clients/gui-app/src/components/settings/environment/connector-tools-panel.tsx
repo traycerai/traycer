@@ -27,6 +27,7 @@ import {
 import { ConnectorLine } from "./connector-list-row";
 import { mcpItemValue, providersUsing } from "./mcp-servers-model";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
+import { focusConnectorMenu } from "./use-connector-focus";
 
 type ToolListQuery = UseQueryResult<McpListData, HostRpcError>;
 
@@ -64,11 +65,7 @@ function ToolsPanelFrame(props: {
             size="icon"
             aria-label="Close"
             onClick={(event) => {
-              // Back to the menu that opened it, before this button is gone.
-              event.currentTarget
-                .closest("[data-connector]")
-                ?.querySelector<HTMLElement>("[data-connector-menu]")
-                ?.focus();
+              focusConnectorMenu(event.currentTarget);
               props.onClose();
             }}
           >

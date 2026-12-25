@@ -489,13 +489,15 @@ describe("the menu of the row", () => {
       buttons: ["GitHub settings", "Review on GitHub", "More for GitHub"],
     },
     {
-      why: "a working account beside one with Dismiss",
+      why: "a working account beside an approved one to connect",
       accounts: [
         ACME,
         {
           ...LABS,
-          status: "disconnected" as const,
+          status: "awaiting_approval" as const,
+          statusReason: "github_install_approved" as const,
           reason: "installed_not_connected" as const,
+          viewerCanFinish: true,
         },
       ],
       installed: [ACME],

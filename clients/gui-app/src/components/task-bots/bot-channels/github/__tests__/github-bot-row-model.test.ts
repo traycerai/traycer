@@ -267,13 +267,6 @@ describe("the only account, stopped", () => {
       message: false,
     },
     {
-      name: "installed on GitHub, not connected",
-      over: { status: "disconnected", reason: "installed_not_connected" },
-      text: "acme · Installed on GitHub, not connected",
-      button: "Connect",
-      message: false,
-    },
-    {
       name: "waiting for an owner",
       over: {
         status: "awaiting_approval",
@@ -290,6 +283,18 @@ describe("the only account, stopped", () => {
         statusReason: "github_install_approved",
       },
       text: "acme · Approved on GitHub",
+      button: "Connect",
+      message: false,
+    },
+    {
+      name: "approved by an owner, installed and not connected",
+      over: {
+        status: "awaiting_approval",
+        statusReason: "github_install_approved",
+        reason: "installed_not_connected",
+        viewerCanFinish: true,
+      },
+      text: "acme · Installed on GitHub, not connected",
       button: "Connect",
       message: false,
     },
@@ -348,6 +353,19 @@ describe("accounts beside one that works", () => {
     status: "disconnected",
     reason: "declined",
   });
+  const installed = githubAccount(7, {
+    accountLogin: "acme-installed",
+    status: "disconnected",
+    reason: "installed_not_connected",
+  });
+
+  const approvedInstalled = githubAccount(8, {
+    accountLogin: "acme-yes",
+    status: "awaiting_approval",
+    statusReason: "github_install_approved",
+    reason: "installed_not_connected",
+    viewerCanFinish: true,
+  });
 
   it("keeps the row openable and tells the stopped one first", () => {
     const github = { accounts: [working, newPermissions, suspended] };
@@ -366,23 +384,91 @@ describe("accounts beside one that works", () => {
     ]);
   });
 
-  it("tells an approved request ready to finish beside a working account", () => {
-    expect(
-      githubBotRowView(standing({ github: { accounts: [working, approved] } })),
-    ).toMatchObject({
-      kind: "stopped",
-      status: { text: "acme-approved · Approved on GitHub" },
-      answers: true,
+  it.each([
+    {
+      what: "ready to finish",
+      request: approved,
+      text: "acme-approved · Approved on GitHub",
+    },
+    {
+      what: "whose app is installed already",
+      request: approvedInstalled,
+      text: "acme-yes · Installed on GitHub, not connected",
+    },
+  ])(
+    "tells an approved request $what beside a working account",
+    ({ request, text }) => {
+      expect(
+        githubBotRowView(
+          standing({ github: { accounts: [working, request] } }),
+        ),
+      ).toMatchObject({
+        kind: "stopped",
+        status: { text },
+        stopped: { action: { label: "Connect" } },
+        answers: true,
+      });
+    },
+  );
+
+  it("tells an approved, installed request before one that waits", () => {
+    const github = { accounts: [waiting, approvedInstalled] };
+    expect(githubBotRowView(standing({ github }))).toMatchObject({
+      status: { text: "acme-yes · Installed on GitHub, not connected" },
     });
   });
 
-  it("says nothing of a request that waits or was declined", () => {
-    expect(
-      githubBotRowView(
-        standing({ github: { accounts: [working, waiting, declined] } }),
-      ),
-    ).toEqual(plain("@traycerai Reviewer"));
+  it("says nothing of a request that waits or was declined, or of an account only installed", () => {
+    const github = { accounts: [installed, working, waiting, declined] };
+    expect(githubBotRowView(standing({ github }))).toEqual(
+      plain("@traycerai Reviewer"),
+    );
+    expect(githubStoppedAccounts({ github, environment: "Acme Team" })).toEqual(
+      [],
+    );
   });
+
+  it.each([
+    {
+      name: "a suspended account, sent after",
+      accounts: [installed, suspended],
+      text: "acme · Suspended on GitHub",
+      told: ["acme: Suspended on GitHub"],
+    },
+    {
+      name: "a suspended account, sent before",
+      accounts: [suspended, installed],
+      text: "acme · Suspended on GitHub",
+      told: ["acme: Suspended on GitHub"],
+    },
+    {
+      name: "a request that waits, sent after",
+      accounts: [installed, waiting],
+      text: "Waiting for a GitHub owner",
+      told: [`${waiting.accountLogin}: Waiting for a GitHub owner`],
+    },
+    {
+      name: "a request that waits, sent before",
+      accounts: [waiting, installed],
+      text: "Waiting for a GitHub owner",
+      told: [`${waiting.accountLogin}: Waiting for a GitHub owner`],
+    },
+  ])(
+    "keeps the line for $name, beside an account only installed",
+    ({ accounts, text, told }) => {
+      const github = { accounts };
+      expect(githubBotRowView(standing({ github }))).toMatchObject({
+        kind: "stopped",
+        status: { text },
+        answers: false,
+      });
+      expect(
+        githubStoppedAccounts({ github, environment: "Acme Team" }).map(
+          ({ name, line }) => `${name}: ${line}`,
+        ),
+      ).toEqual(told);
+    },
+  );
 });
 
 describe("a row while Connect hasn't told the accounts", () => {
@@ -421,14 +507,28 @@ describe("a row while Connect hasn't told the accounts", () => {
 });
 
 describe("a bot without a row", () => {
-  it("is offered GitHub with a connection to make when there is no account", () => {
-    expect(
-      githubBotRowView(standing({ github: { accounts: [] }, listed: false })),
-    ).toEqual({
-      kind: "addable",
-      connected: false,
-    });
-  });
+  it.each<{ name: string; accounts: readonly GithubConnectorAccount[] }>([
+    { name: "there is no account", accounts: [] },
+    {
+      name: "the only account is installed on GitHub and not connected",
+      accounts: [
+        account({
+          status: "disconnected",
+          reason: "installed_not_connected",
+        }),
+      ],
+    },
+  ])(
+    "is offered GitHub with a connection to make when $name",
+    ({ accounts }) => {
+      expect(
+        githubBotRowView(standing({ github: { accounts }, listed: false })),
+      ).toEqual({
+        kind: "addable",
+        connected: false,
+      });
+    },
+  );
 
   it.each<{ name: string; github: GithubBotStanding["github"] }>([
     { name: "a working account", github: { accounts: [account({})] } },

@@ -34,6 +34,7 @@ import {
   githubToolsAlone,
   hasGithubTools,
   listedBots,
+  serverWithEnabled,
 } from "./connector-list-model";
 import {
   ConnectorMenu,
@@ -54,6 +55,7 @@ import { GithubAvatar } from "./github-avatar";
 import { OnGithub } from "./github-dialog";
 import { GithubUnlinkQuestion } from "./github-questions";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { focusConnectorMenu } from "./use-connector-focus";
 import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
@@ -420,12 +422,13 @@ function HandAddedLine(props: {
     fence: null,
     onIssue: page.onIssue,
   };
-  const { switching, setServerEnabled } = useServerSwitch(writes);
+  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
   // A right that returns must not bring back a question its loss took away.
   if (opener !== null && !page.canEdit) setOpener(null);
-  const off = connectorSwitchedOff(server);
+  const effectiveServer = serverWithEnabled(server, shown);
+  const off = connectorSwitchedOff(effectiveServer);
   const address = connectorAddress(server);
   const difference = page.differences.get(server.serverId);
   return (
@@ -462,12 +465,14 @@ function HandAddedLine(props: {
               disabled={
                 switching ||
                 removing ||
-                !canToggleConnector(server, page.held || busy)
+                !canToggleConnector(effectiveServer, page.held || busy)
               }
-              onClick={() => setServerEnabled(true)}
+              onClick={(event) => {
+                focusConnectorMenu(event.currentTarget);
+                setServerEnabled(true);
+              }}
             >
               {LIST_COPY.turnOn}
-              {switching ? <MutedAgentSpinner /> : null}
             </Button>
           ) : null}
           {page.canEdit ? (
@@ -481,8 +486,8 @@ function HandAddedLine(props: {
                   onSelect: setOpener,
                 },
               ]}
-              pending={removing}
-              held={switching}
+              pending={switching || removing}
+              held={page.held || busy}
             />
           ) : null}
         </>

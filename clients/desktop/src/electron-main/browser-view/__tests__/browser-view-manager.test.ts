@@ -35,6 +35,7 @@ import {
   type BrowserDownloadItem,
 } from "../browser-download";
 import { BrowserViewManager } from "../browser-view-manager";
+import { BrowserDebugSession } from "../debug/browser-debug-session";
 import { observeNativeTabClosed } from "../native-tab-close-observer";
 import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
@@ -1940,6 +1941,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         tabId: BASE_TILE_KEY.pageSessionId,
         registrationId: capability.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command,
       });
     }
@@ -2600,6 +2602,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: REMOTE_POINTER_MOVE,
       }),
     ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
@@ -2628,6 +2631,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: {
           ...REMOTE_POINTER_MOVE,
           frameDocument: {
@@ -2673,6 +2677,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         harness.manager.dispatchElectronTabCdp({
           ...capability,
           target: { kind: "root" },
+          sendsFingerPairs: false,
           command: {
             kind: "cdpEvaluate",
             expression,
@@ -2733,6 +2738,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     await harness.manager.dispatchElectronTabCdp({
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { ...command, type: "touchStart", frameDocument: null },
       refusal: () => null,
     });
@@ -2741,6 +2747,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command,
         refusal: () => {
           refusalChecks += 1;
@@ -2757,6 +2764,77 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
   });
 
+  it("forwards sendsFingerPairs to touchArrived on root touch dispatch", async () => {
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const touchArrived = vi.spyOn(
+      BrowserDebugSession.prototype,
+      "touchArrived",
+    );
+    onTestFinished(() => {
+      touchArrived.mockRestore();
+    });
+    const sendTouch = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      y: number,
+      sendsFingerPairs: boolean,
+    ) =>
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        sendsFingerPairs,
+        command: {
+          kind: "cdpDispatchTouchEvent",
+          type,
+          touchPoints:
+            type === "touchEnd"
+              ? []
+              : [
+                  { id: 1, x: 100, y },
+                  { id: 2, x: 180, y },
+                ],
+          modifiers: null,
+          timestamp: null,
+          frameDocument: null,
+        },
+        refusal: noRefusal,
+      });
+
+    await sendTouch("touchStart", 200, true);
+    await sendTouch("touchMove", 140, true);
+    await sendTouch("touchEnd", 140, true);
+    const pairedMoves = view.debugger.commands.filter(
+      (cmd) =>
+        cmd.method === "Input.dispatchTouchEvent" &&
+        cmd.params["type"] === "touchMove",
+    ).length;
+
+    await sendTouch("touchStart", 200, false);
+    await sendTouch("touchMove", 140, false);
+    await sendTouch("touchEnd", 140, false);
+    const unpairedMoves =
+      view.debugger.commands.filter(
+        (cmd) =>
+          cmd.method === "Input.dispatchTouchEvent" &&
+          cmd.params["type"] === "touchMove",
+      ).length - pairedMoves;
+
+    expect(touchArrived.mock.calls.map(([, paired]) => paired)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect([pairedMoves, unpairedMoves]).toEqual([3, 1]);
+  });
+
   it("refuses touchStart after its document changes", async () => {
     const harness = createHarnessWithOptions({ focusGuardWindow: true });
     const { capability, view } = await attachNativeTab(
@@ -2769,6 +2847,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: {
           kind: "cdpDispatchTouchEvent",
           type: "touchStart",
@@ -2812,6 +2891,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       await harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: REMOTE_POINTER_MOVE,
         refusal: noRefusal,
       });
@@ -2858,12 +2938,26 @@ describe("BrowserViewManager native tab lifecycle", () => {
             preparedPresses.push(expression);
             prepared.resolve();
             return {
-              result: { value: { allowed: true, clientX: 40, clientY: 55 } },
+              result: {
+                value: {
+                  allowed: true,
+                  clientX: 40,
+                  clientY: 55,
+                  hadFocus: false,
+                },
+              },
             };
           }
           if (expression.includes("?.pinchPolicy(")) {
             return {
-              result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+              result: {
+                value: {
+                  allowed: true,
+                  isKept: false,
+                  minScale: 1,
+                  maxScale: 5,
+                },
+              },
             };
           }
           if (expression.includes("?.doubleTapPolicy(")) {
@@ -2919,6 +3013,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           harness.manager.dispatchElectronTabCdp({
             ...capability,
             target: { kind: "root" },
+            sendsFingerPairs: false,
             command: {
               kind: "cdpDispatchTouchEvent",
               type,
@@ -3204,6 +3299,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       const result = await harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: {
           kind: "cdpApplyTextEdit",
           operation: {
@@ -3229,6 +3325,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         harness.manager.dispatchElectronTabCdp({
           ...capability,
           target: { kind: "root" },
+          sendsFingerPairs: false,
           command: {
             kind: "cdpApplyTextEdit",
             operation: {
@@ -3291,6 +3388,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     const dispatch = harness.manager.dispatchElectronTabCdp({
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: {
         kind: "cdpApplyTextEdit",
         operation: {
@@ -3368,6 +3466,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         harness.manager.dispatchElectronTabCdp({
           ...capability,
           target: { kind: "root" },
+          sendsFingerPairs: false,
           command,
           refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
         }),
@@ -3402,6 +3501,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     const dispatch = harness.manager.dispatchElectronTabCdp({
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: {
         ...REMOTE_POINTER_MOVE,
         frameDocument: {
@@ -3464,6 +3564,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: REMOTE_POINTER_PRESS,
       }),
     ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: false });
@@ -3509,6 +3610,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       refusal: noRefusal,
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: REMOTE_POINTER_MOVE,
     });
     await view.debugger.until(() =>
@@ -3573,6 +3675,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: move,
       });
     const firstMove = dispatchMove();
@@ -4274,6 +4377,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command,
       });
     await expect(dispatch(REMOTE_POINTER_MOVE)).resolves.toMatchObject({
@@ -4409,6 +4513,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       registrationId: provisioned.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
 
@@ -4563,6 +4668,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       });
     const enableCount = () =>
@@ -4615,6 +4721,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
     expect(interceptions()).toEqual([{ enabled: true }]);
@@ -4686,6 +4793,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
 
@@ -5045,6 +5153,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
     view.debugger.emitDetach("target closed");
@@ -5171,6 +5280,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
 
@@ -5219,6 +5329,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       });
     await expect(dispatch()).resolves.toMatchObject({
@@ -5434,6 +5545,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           refusal: noRefusal,
           ...capability,
           target: { kind: "root" },
+          sendsFingerPairs: false,
           command,
         });
       }
@@ -5577,6 +5689,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpNavigate", url: "file:///etc/passwd" },
       }),
     ).resolves.toMatchObject({
@@ -5595,6 +5708,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpNavigate", url: "https://example.com/next" },
     });
     expect(
@@ -6277,6 +6391,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: "stale-registration",
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({
@@ -6290,6 +6405,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: firstReady.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
@@ -7565,6 +7681,7 @@ describe("BrowserViewManager annotation session", () => {
         tabId: BASE_TILE_KEY.pageSessionId,
         registrationId: capability.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({ ok: true });
@@ -8861,6 +8978,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
@@ -8938,6 +9056,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         registrationId: first.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({
@@ -9597,6 +9716,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
     expect(guest.debugger.isAttached()).toBe(true);
@@ -10590,6 +10710,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     return {
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command,
       refusal: noRefusal,
     };

@@ -22,6 +22,7 @@ export function UsageBotMascot(props: {
         <BotMascot
           chatId={bot.botChatId}
           appearance={bot.appearance ?? null}
+          taskId={bot.taskId}
           size="sm"
         />
       }

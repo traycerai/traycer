@@ -136,6 +136,7 @@ import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
+import { ConversationWords } from "@/components/chat/conversation-words";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import { ExternalEventCard } from "@/components/chat/external-event-card";
 import {
@@ -193,7 +194,9 @@ import {
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   type HeldSend,
+  type UnsentSend,
   useHeldSend,
+  useUnsentSend,
   useWaitingSend,
   type WaitingSendOffer,
 } from "./waiting-send-context";
@@ -489,8 +492,13 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
             data-chat-find-unit={senderUnitId}
             className={cn("min-w-0 truncate", !courierSkin && "flex-1")}
           >
-            <ExternalWriter name={externalSenderName(external.sender)} />
-            {externalHeadDetail(external)}
+            <ConversationWords
+              lead={
+                <ExternalWriter name={externalSenderName(external.sender)} />
+              }
+              text={externalHeadDetail(external)}
+              tail={null}
+            />
           </span>
         ) : (
           <span
@@ -1468,7 +1476,8 @@ function UserMessageDisplayView({
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
   // place of its time from then until the bot takes it.
   const held = useHeldSend(message.id);
-  const status = bubbleStatus(message, actions, held);
+  const unsent = useUnsentSend(message.id);
+  const status = bubbleStatus(message, actions, held, unsent);
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1621,6 +1630,7 @@ function UserMessageDisplayView({
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
       <HeldSendActions held={held} />
+      <UnsentSendActions unsent={unsent} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
@@ -1632,8 +1642,9 @@ function bubbleStatus(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
   held: HeldSend | undefined,
+  unsent: UnsentSend | undefined,
 ): UserRowStatus | null {
-  return held ? null : userRowStatus(message, actions);
+  return held || unsent ? null : userRowStatus(message, actions);
 }
 
 function HeldSendActions({
@@ -1656,6 +1667,59 @@ function HeldSendActions({
           Cancel
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+function UnsentSendActions({
+  unsent,
+}: {
+  readonly unsent: UnsentSend | undefined;
+}): ReactNode {
+  if (!unsent) return null;
+  return (
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
+      <span
+        aria-hidden={unsent.reason === null}
+        className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+      >
+        {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
+      </span>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Retry unsent message"
+        disabled={unsent.retry === null || unsent.retrying}
+        onClick={unsent.retry ?? undefined}
+      >
+        {unsent.retrying ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId="unsent-retry-spinner"
+            variant={undefined}
+          />
+        ) : null}
+        Retry
+      </Button>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Edit unsent message"
+        onClick={unsent.edit}
+      >
+        Edit
+      </Button>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Delete unsent message"
+        onClick={unsent.remove}
+      >
+        Delete
+      </Button>
     </div>
   );
 }

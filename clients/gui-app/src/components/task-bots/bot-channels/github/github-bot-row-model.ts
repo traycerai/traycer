@@ -154,8 +154,12 @@ function stoppedAccount(
     : { ...told, action };
 }
 
-/** 0 for an account that stopped, 1 for one that works or is ready to finish,
- * 2 for a request nobody answered with a yes, null for one with nothing to say. */
+/**
+ * 0 for an account that stopped, 1 for one that works or is ready to finish,
+ * 2 for a request nobody answered with a yes, null for one with nothing to say.
+ * One that is only installed on GitHub has nothing to say here, as it isn't
+ * connected and Connect offers it; a request an owner said yes to still counts.
+ */
 function trouble(
   account: GithubConnectorAccount,
   { tone }: GithubAccountView,
@@ -163,9 +167,8 @@ function trouble(
   const { status, reason } = account;
   if (status === "connected") return reason === "new_permissions" ? 1 : null;
   if (reason === "declined") return 2;
-  if (reason === "installed_not_connected") return 1;
   if (status === "awaiting_approval") return tone === "waiting" ? 2 : 1;
-  return 0;
+  return reason === "installed_not_connected" ? null : 0;
 }
 
 /**

@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import { githubAccount } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import {
   opsOf,
   type Server,
@@ -324,13 +325,18 @@ describe("the bot's names", () => {
 });
 
 describe("the rest of the panel", () => {
-  it("tells of an account that stopped", async () => {
+  it("tells of an account that stopped, and not of one only installed", async () => {
     const suspended: GithubConnectorAccount = {
       ...LABS,
       status: "disconnected",
       reason: "suspended",
     };
-    world.state.accounts = [ACME, suspended];
+    const installed: GithubConnectorAccount = {
+      ...githubAccount(3, { accountLogin: "acme-docs" }),
+      status: "disconnected",
+      reason: "installed_not_connected",
+    };
+    world.state.accounts = [ACME, installed, suspended];
     const user = userEvent.setup();
 
     const panel = await openPanel(
@@ -342,6 +348,7 @@ describe("the rest of the panel", () => {
 
     within(panel).getByText("acme-labs");
     within(panel).getByText("Suspended on GitHub");
+    expect(within(panel).queryByText("acme-docs")).toBeNull();
   });
 
   it("asks about GitHub's own audience and people", async () => {

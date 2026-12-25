@@ -1,6 +1,7 @@
 import { draftAwaitsSandbox } from "@/components/host/sandbox-starts";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { newBotBoxOpen } from "@/lib/sandboxes/opening-tile-place";
+import { forgetPlacementPick } from "@/lib/sandboxes/returned-sandbox";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -11,6 +12,7 @@ import {
   announceSurfaceHostPick,
   newBotSurfaceKey,
   newBotTaskOfStage,
+  newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 
@@ -84,6 +86,7 @@ export function dropEmptyNewBotPick(epicId: string): void {
   const auth = getHostBindingSnapshot()?.auth ?? null;
   if (draftOccupied(epicId) || draftAwaitsSandbox(auth, epicId, null)) return;
   releaseNewBotHost(epicId);
+  forgetPlacementPick(newConversationSurfaceKey(epicId));
 }
 
 /**

@@ -353,6 +353,23 @@ describe("the reread before a changed connector's line", () => {
     },
   );
 
+  it("keeps the hand-added row's refusal when services answer first and the server list then fails", async () => {
+    const { harness, services, servers } = await refuseOnce(CUSTOM_NAME, "mcp");
+    const failed = json(500, {});
+    answerWith(harness, SERVERS_READ, failed);
+
+    // Services settles while the server list read is still in flight; the gate
+    // must not clear the refusal before the server list finishes.
+    services.release(null);
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
+
+    servers.release(failed);
+    expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
+    await settled(harness);
+    expect(screen.getAllByText(LIST_CHANGED_LINE)).toHaveLength(1);
+    expect(spinners(document.body)).toEqual([]);
+  });
+
   it.each(rows)(
     "lets $row start again after the page closed during the reread",
     async ({ row, provider }) => {

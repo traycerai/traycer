@@ -1953,6 +1953,7 @@ describe("<CurrentTasksSection />", () => {
           pendingInterview: true,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       renderSection();

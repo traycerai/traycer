@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReactNode } from "react";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -27,6 +34,7 @@ import {
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -147,6 +155,20 @@ const teamDirectory = {
 let runtime: OwnEnvironmentAuthRuntime;
 let transport: OwnEnvironmentTransport;
 let route: OwnEnvironmentRoute;
+/** What authn answers the secrets list with; a case replaces it. */
+let secretsAnswer: () => Response;
+
+/** A row as a server older than `view=connector` sends it: every field. */
+const secretRow = authnSecretRowFixture({
+  id: secret.secretId,
+  name: secret.name,
+  kind: secret.kind,
+  protocol: secret.kind,
+  hosts: secret.destinations,
+  currentVersionId: secret.currentVersionId,
+  updatedAt: secret.updatedAt,
+  variables: [],
+});
 
 function mountChecklist(
   handlers: MockHandlerMap<HostRpcRegistry>,
@@ -177,16 +199,24 @@ function mountChecklist(
 
 function GuideSecretCard(): ReactNode {
   const checklist = useGettingStartedChecklist();
-  const done = checklist.entries.find((entry) => entry.card.id === "secret")
-    ?.presentation.done;
+  const entry = checklist.entries.find(({ card }) => card.id === "secret");
   return (
-    <output data-testid="guide-secret-card">{String(done === true)}</output>
+    <output data-testid="guide-secret-card">
+      {entry === undefined ? "not shown" : String(entry.presentation.done)}
+    </output>
   );
 }
 
 function GuideRail(): ReactNode {
   const complete = useGettingStartedGuideIsComplete();
   return <output data-testid="guide-in-rail">{String(!complete)}</output>;
+}
+
+/** The query strings of the secrets-list requests, in order. */
+function secretListQueries(): string[] {
+  return transport.requests
+    .filter((request) => request.url.pathname.endsWith("/secrets"))
+    .map((request) => request.url.search);
 }
 
 function authnRequestsFor(path: string): string[] {
@@ -196,6 +226,7 @@ function authnRequestsFor(path: string): string[] {
 }
 
 beforeEach(async () => {
+  secretsAnswer = () => jsonResponse(200, { secrets: [secretRow] });
   route = (request) => {
     const path = request.url.pathname;
     const environmentId = path.split("/")[4];
@@ -214,20 +245,7 @@ beforeEach(async () => {
       return jsonResponse(200, { viewer: { effectiveRole: "editor" } });
     }
     if (path.endsWith("/secrets") && request.method === "GET") {
-      return jsonResponse(200, {
-        secrets: [
-          authnSecretRowFixture({
-            id: secret.secretId,
-            name: secret.name,
-            kind: secret.kind,
-            protocol: secret.kind,
-            hosts: secret.destinations,
-            currentVersionId: secret.currentVersionId,
-            updatedAt: secret.updatedAt,
-            variables: [],
-          }),
-        ],
-      });
+      return secretsAnswer();
     }
     return undefined;
   };
@@ -312,6 +330,24 @@ describe("the Guide's secret card through authn", () => {
     expect(hostSecrets).toEqual([]);
   });
 
+  it("leaves the card out on a computer in no environment, and asks for no secrets", async () => {
+    mountChecklist(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: null }),
+        "providers.list": () => ({ providers: [], native: null }),
+      },
+      true,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("guide-secret-card").textContent).toBe(
+        "not shown",
+      );
+    });
+    expect(authnRequestsFor("/secrets")).toEqual([]);
+  });
+
   it("checks Personal's secret on the cloud with no computer, from the account's environment list", async () => {
     mountTestSelectionAuthority({ hosts: [] });
     mountChecklist({}, false);
@@ -322,6 +358,105 @@ describe("the Guide's secret card through authn", () => {
     expect(authnRequestsFor("/" + PERSONAL_ID + "/secrets")).toEqual([
       "/api/v3/environments/" + PERSONAL_ID + "/secrets",
     ]);
+  });
+
+  /** The rail and the card on the cloud with no computer, both on Personal. */
+  function mountRailAndCard(): {
+    readonly queryClient: QueryClient;
+    readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
+  } {
+    mountTestSelectionAuthority({ hosts: [] });
+    hostBoundary.client = null;
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+      <OwnEnvironmentAuthProvider binding={runtime.binding}>
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      </OwnEnvironmentAuthProvider>
+    );
+    render(
+      <>
+        <GuideRail />
+        <GuideSecretCard />
+      </>,
+      { wrapper },
+    );
+    return { queryClient, wrapper };
+  }
+
+  function card(): string | null {
+    return screen.getByTestId("guide-secret-card").textContent;
+  }
+
+  it("asks the shorter list once for the rail and the card, and follows a first and a last secret", async () => {
+    secretsAnswer = () => jsonResponse(200, { secrets: [] });
+    const { queryClient } = mountRailAndCard();
+    await waitFor(() => {
+      expect(secretListQueries()).toHaveLength(1);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(card()).toBe("false");
+    expect(secretListQueries()).toEqual(["?view=connector"]);
+
+    secretsAnswer = () => jsonResponse(200, { secrets: [secretRow] });
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => {
+      expect(card()).toBe("true");
+    });
+
+    secretsAnswer = () => jsonResponse(200, { secrets: [] });
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => {
+      expect(card()).toBe("false");
+    });
+    expect(new Set(secretListQueries())).toEqual(new Set(["?view=connector"]));
+  });
+
+  it("asks the shorter list again when a save has read the whole list itself", async () => {
+    const { wrapper } = mountRailAndCard();
+    // Saved where no page holds the whole list, as in a chat.
+    const save = renderHook(() => useSecretsListNow(), { wrapper });
+    await waitFor(() => {
+      expect(card()).toBe("true");
+    });
+
+    // The last secret is removed, and the save reads the whole list.
+    secretsAnswer = () => jsonResponse(200, { secrets: [], removed: [] });
+    await act(() =>
+      save.result.current.readNow(PERSONAL_ID, () =>
+        Promise.resolve({ secrets: [], removed: [] }),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(card()).toBe("false");
+    });
+  });
+
+  it("reads an older server's full rows, and a failed read as not started until a later one answers", async () => {
+    secretsAnswer = () => jsonResponse(503, {});
+    const { queryClient } = mountRailAndCard();
+    await waitFor(() => {
+      expect(secretListQueries()).toHaveLength(1);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(card()).toBe("false");
+
+    // Ignoring `view=connector`, it sends the removed names beside the rows.
+    secretsAnswer = () =>
+      jsonResponse(200, {
+        secrets: [secretRow],
+        removed: [{ id: "removed-1", name: "OLD_KEY" }],
+      });
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(() => {
+      expect(card()).toBe("true");
+    });
+    expect(new Set(secretListQueries())).toEqual(new Set(["?view=connector"]));
   });
 
   /** The Guide on the cloud with no computer, this computer the first host. */

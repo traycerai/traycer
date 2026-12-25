@@ -114,6 +114,7 @@ declare global {
   interface Window {
     __tailFrames?: { frames: Frame[]; stop: () => void };
     __burstProbe: {
+      setView: (view: "bots" | "detailed") => void;
       runBurst: (steps: readonly BurstStep[]) => Promise<void>;
       hiddenRows: () => {
         readonly agent: readonly string[];

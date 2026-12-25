@@ -35,6 +35,7 @@ export function defaultFactoryDashboard(epicId: string): FactoryDashboardV2 {
     })),
     notices: [],
     previews: [],
+    previewCalls: null,
     requests: [],
   };
 }

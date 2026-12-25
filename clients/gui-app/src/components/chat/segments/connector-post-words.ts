@@ -1,13 +1,21 @@
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { capitalized } from "@/components/chat/external-sender-label";
-import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import {
+  conversationName,
+  conversationNumber,
+  placeName,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 
 /** Where a post went, as its line names it: the service, for a place it gave no name. */
-export function postPlaceName({ place, provider }: ConnectorPostStamp): string {
-  return place.name.length === 0
-    ? connectorProviderLabel(provider)
-    : place.name;
+export function postPlaceName({
+  place,
+  provider,
+  thread,
+}: ConnectorPostStamp): string {
+  return (
+    conversationName(place.name, thread) || connectorProviderLabel(provider)
+  );
 }
 
 /** Why a post did not go out, as its line says it. */
@@ -22,8 +30,12 @@ export function postFailureText(
       return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
     case "place_archived":
       return `${name || capitalized(placeName(name, kind))} is archived`;
-    case "refused":
-      return post.reason ?? `${service} refused it`;
+    case "refused": {
+      const reason = post.reason ?? `${service} refused it`;
+      return conversationNumber(post.thread) === null
+        ? reason
+        : `Not sent to ${postPlaceName(post)}. ${reason}`;
+    }
     case "no_answer":
     case null:
       return `${service} didn’t answer`;

@@ -6196,9 +6196,9 @@ describe("ported: update-progress marker (T16)", () => {
 
   interface RunWithReadings {
     readonly failure: unknown;
-    /** Both `null` when the run never got to a check under the lock. */
-    readonly recordAtFirstLockedCheck: string | null;
-    readonly markerAtFirstLockedCheck: HostUpdateProgress | null;
+    /** Both `null` when the run never got to a check of the host. */
+    readonly recordAtFirstCheck: string | null;
+    readonly markerAtFirstCheck: HostUpdateProgress | null;
   }
 
   /**
@@ -6224,8 +6224,8 @@ describe("ported: update-progress marker (T16)", () => {
       clock.mockRestore();
     });
     const recordPath = updateAttemptRecordPath(currentHome.value);
-    let recordAtFirstLockedCheck: string | null = null;
-    let markerAtFirstLockedCheck: HostUpdateProgress | null = null;
+    let recordAtFirstCheck: string | null = null;
+    let markerAtFirstCheck: HostUpdateProgress | null = null;
     let checks = 0;
     mocks.observeAttemptRecoveryEvidence.mockImplementation(async () => {
       const reading = readings[checks];
@@ -6233,9 +6233,9 @@ describe("ported: update-progress marker (T16)", () => {
       if (reading === undefined) {
         throw new Error("the host was checked more often than expected");
       }
-      if (checks === 2) {
-        recordAtFirstLockedCheck = await readFile(recordPath, "utf8");
-        markerAtFirstLockedCheck = mocks.disk.current;
+      if (checks === 1) {
+        recordAtFirstCheck = await readFile(recordPath, "utf8");
+        markerAtFirstCheck = mocks.disk.current;
       }
       checksTookMs += checkTakesMs;
       return observationOfReading(reading);
@@ -6248,43 +6248,36 @@ describe("ported: update-progress marker (T16)", () => {
       () => null,
       (caught: unknown) => caught,
     );
-    return { failure, recordAtFirstLockedCheck, markerAtFirstLockedCheck };
+    return { failure, recordAtFirstCheck, markerAtFirstCheck };
   }
 
-  /** Nothing was written from the first check under the lock on. */
-  async function expectLeftAsAtFirstLockedCheck(
-    run: RunWithReadings,
-  ): Promise<void> {
-    expect(run.recordAtFirstLockedCheck).not.toBeNull();
+  /** Nothing was written from the first check of the host on. */
+  async function expectLeftAsAtFirstCheck(run: RunWithReadings): Promise<void> {
+    expect(run.recordAtFirstCheck).not.toBeNull();
     expect(
       await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
-    ).toBe(run.recordAtFirstLockedCheck);
+    ).toBe(run.recordAtFirstCheck);
     expect((await requireRecord()).phase).toBe("verifying");
     expect(phaseTrace()).not.toContain("failed");
-    expect(run.markerAtFirstLockedCheck).toMatchObject({
+    expect(run.markerAtFirstCheck).toMatchObject({
       state: "updating",
       targetVersion: "2.0.0",
     });
-    expect(mocks.disk.current).toEqual(run.markerAtFirstLockedCheck);
+    expect(mocks.disk.current).toEqual(run.markerAtFirstCheck);
   }
 
-  /** The completion's lock is taken by another command after `checks` checks. */
-  function refuseCompletionLockAfter(checks: number): void {
-    let refused = false;
+  /** The completion that follows `checks` checks of the host throws `error`. */
+  function failCompletionAfter(checks: number, error: Error): void {
+    let failed = false;
     mocks.beforeAttemptMutation.mockImplementation(async () => {
       if (
-        refused ||
+        failed ||
         mocks.observeAttemptRecoveryEvidence.mock.calls.length !== checks
       ) {
         return;
       }
-      refused = true;
-      throw cliError({
-        code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-        message: "another command holds the CLI lock",
-        details: null,
-        exitCode: 1,
-      });
+      failed = true;
+      throw error;
     });
   }
 
@@ -6349,7 +6342,7 @@ describe("ported: update-progress marker (T16)", () => {
       },
     });
     expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(6);
-    await expectLeftAsAtFirstLockedCheck(run);
+    await expectLeftAsAtFirstCheck(run);
   });
 
   it("a completion that does not confirm the host does not start the time limit again", async () => {
@@ -6370,7 +6363,7 @@ describe("ported: update-progress marker (T16)", () => {
       details: { outcome: "host-not-verified", reason: "host-rpc-unreachable" },
     });
     expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(6);
-    await expectLeftAsAtFirstLockedCheck(run);
+    await expectLeftAsAtFirstCheck(run);
   });
 
   it.each<{
@@ -6405,41 +6398,68 @@ describe("ported: update-progress marker (T16)", () => {
       expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(
         readings.length,
       );
-      await expectLeftAsAtFirstLockedCheck(run);
+      await expectLeftAsAtFirstCheck(run);
     },
   );
 
-  it("a second completion that throws leaves the record unconcluded and names the code", async () => {
-    refuseCompletionLockAfter(3);
+  it.each<{ readonly label: string; readonly readings: HostReading[] }>([
+    { label: "first", readings: ["healthy"] },
+    { label: "second", readings: ["healthy", "unanswered", "healthy"] },
+  ])(
+    "a $label completion that throws leaves the record unconcluded and names the code",
+    async ({ readings }) => {
+      failCompletionAfter(
+        readings.length,
+        cliError({
+          code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+          message: "another command holds the CLI lock",
+          details: null,
+          exitCode: 1,
+        }),
+      );
 
-    const run = await runUpdateWithReadings(
-      ["healthy", "unanswered", "healthy"],
-      0,
-    );
+      const run = await runUpdateWithReadings(readings, 0);
 
-    expect(run.failure).toMatchObject({
-      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
-      exitCode: 1,
-      details: {
-        outcome: "completion-error",
-        reason: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-      },
-    });
-    await expectLeftAsAtFirstLockedCheck(run);
-  });
+      expect(run.failure).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+        exitCode: 1,
+        details: {
+          environment: ENVIRONMENT,
+          version: "2.0.0",
+          outcome: "completion-error",
+          reason: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+        },
+      });
+      await expectLeftAsAtFirstCheck(run);
+    },
+  );
 
-  it("a first completion that throws still fails the update with its own error", async () => {
-    refuseCompletionLockAfter(1);
+  it("a completion that throws an unknown error keeps its text to the log", async () => {
+    const text = "EIO: i/o error, open '/home/someone/.traycer/lock'";
+    failCompletionAfter(1, new Error(text));
 
     const run = await runUpdateWithReadings(["healthy"], 0);
 
-    expect(run.failure).toMatchObject({ code: CLI_ERROR_CODES.CLI_LOCK_BUSY });
-    const record = await requireRecord();
-    expect(record.phase).toBe("failed");
-    expect(record.error).toMatchObject({
-      code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-      phase: "verifying",
+    const { failure } = run;
+    if (!(failure instanceof CliError)) {
+      throw new Error("expected a CliError");
+    }
+    expect(failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+      exitCode: 1,
     });
+    expect(failure.details).toEqual({
+      environment: ENVIRONMENT,
+      version: "2.0.0",
+      outcome: "completion-error",
+      reason: "unexpected-error",
+    });
+    expect(failure.message).not.toContain(text);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ errorMessage: text }),
+    );
+    await expectLeftAsAtFirstCheck(run);
   });
 
   it("Q11 control: a GENUINE verification timeout still stamps `failed`", async () => {

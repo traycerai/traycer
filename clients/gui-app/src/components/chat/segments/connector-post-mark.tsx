@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ArrowUpRight, CircleAlert, Paperclip, X } from "lucide-react";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { ConversationWords } from "@/components/chat/conversation-words";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import {
   useChatTileSession,
@@ -57,7 +58,11 @@ export function ConnectorPostMark(props: {
             variant={undefined}
           />
           <span className="min-w-0 truncate">
-            Checking that {postPlaceName(post)} got this
+            <ConversationWords
+              lead={null}
+              text={`Checking that ${postPlaceName(post)} got this`}
+              tail={null}
+            />
           </span>
         </p>
       );
@@ -75,7 +80,11 @@ function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
     <>
       <ExternalProviderMark provider={provider} />
       <span className="min-w-0 truncate">
-        Sent to {postPlaceName(props.post)}
+        <ConversationWords
+          lead={null}
+          text={`Sent to ${postPlaceName(props.post)}`}
+          tail={null}
+        />
       </span>
     </>
   );

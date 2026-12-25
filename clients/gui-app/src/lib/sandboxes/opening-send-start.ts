@@ -25,6 +25,7 @@ export function openingTileOf(
     instanceId,
     content,
     settings,
+    accountFollowsDefault: send.accountFollowsDefault,
     createdAt,
     typed: null,
     selection: null,
