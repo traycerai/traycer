@@ -1588,10 +1588,14 @@ export const toolCallBlockSchemaPreConnectorLine = lazySchema(() =>
 );
 
 /** The event a bot's message answers: the id of that event's own message. */
-export const toolCallAnswersEventSchema = lazySchema(() =>
+const toolCallAnswersEventSchema = lazySchema(() =>
   z.object({ messageId: z.string().min(1).max(255) }),
 );
 export type ToolCallAnswersEvent = z.infer<typeof toolCallAnswersEventSchema>;
+/** One this build can't read is no answer to an event, and never costs its block. */
+export const toolCallAnswersEventStampSchema = lazySchema(() =>
+  toolCallAnswersEventSchema.optional().catch(undefined),
+);
 
 export const toolCallBlockSchema = lazySchema(() =>
   toolCallBlockWithDeferredTrigger
@@ -1601,7 +1605,7 @@ export const toolCallBlockSchema = lazySchema(() =>
        * Absent when the message answers no event, or more than one was open and
        * the bot named none.
        */
-      answersEvent: toolCallAnswersEventSchema.optional(),
+      answersEvent: toolCallAnswersEventStampSchema,
     })
     .refine(
       holdsStandaloneDeferredTrigger,

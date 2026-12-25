@@ -414,7 +414,7 @@ export const externalUserMessageSchema = lazySchema(() =>
     /** One this build can't read leaves the message as its text. */
     event: externalEventSchema.optional().catch(undefined),
     /** The delivery that brought it, as the bot's usage names its last one. */
-    deliveryId: z.string().min(1).max(255).optional(),
+    deliveryId: z.string().min(1).max(255).optional().catch(undefined),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;

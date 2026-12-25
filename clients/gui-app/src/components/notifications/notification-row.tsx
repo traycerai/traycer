@@ -882,6 +882,8 @@ const HOST_KIND_GLYPHS: Record<
   "setup.image.failed": FAILED_CHAT,
   // Waits for the reader to save it, as an invitation waits for an answer.
   "setup.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
+  "bot.told": NEUTRAL_BELL,
+  "connector.approved": { icon: CheckCircle2, colorClassName: SUCCESS_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,

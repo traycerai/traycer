@@ -52,7 +52,7 @@ import {
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
   toolCallPersonReactionSchema,
-  toolCallAnswersEventSchema,
+  toolCallAnswersEventStampSchema,
   toolCallNextStepsSchema,
   toolCallSkillChangeSchema,
   externalReplyStampSchema,
@@ -710,7 +710,7 @@ export const toolCallCompletedEventSchema = lazySchema(() =>
       // Host-stamped on an accepted call (`chat.subscribe@1.71`). Optional for
       // the same reason as `quotedPersonMessage`.
       connectorLine: connectorLineStampSchema,
-      answersEvent: toolCallAnswersEventSchema.optional(),
+      answersEvent: toolCallAnswersEventStampSchema,
     })
     .refine(
       holdsStandaloneDeferredTrigger,
