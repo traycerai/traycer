@@ -148,6 +148,7 @@ describe("connector mention choices", () => {
     const labelled = { ...connected, label: "acme/one", state: "ready" };
     const listing = {
       mentions: [],
+      canEdit: false,
       chatMentions: [chat, { provider: "matrix", rooms: 2 }],
       gitlabConnected: [
         connected,
@@ -159,6 +160,7 @@ describe("connector mention choices", () => {
 
     expect(connectorMentionsResponseSchema.parse(listing)).toStrictEqual({
       mentions: [],
+      canEdit: false,
       chatMentions: [chat],
       gitlabConnected: [connected, labelled],
     });

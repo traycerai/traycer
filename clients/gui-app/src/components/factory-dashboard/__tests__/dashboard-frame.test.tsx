@@ -354,7 +354,7 @@ describe("Reset all tabs", () => {
     });
   });
 
-  it("shows the newer tabs when they changed since they were read", async () => {
+  it("stays open with the newer tabs when they changed since they were read", async () => {
     const dashboard = await open(BUILT_IN_TABS, null);
     await choose(dashboard, "Reset all tabs to default");
     // An agent adds a tab the open dashboard has not read.
@@ -368,6 +368,17 @@ describe("Reset all tabs", () => {
       screen.getByRole("button", { name: "Reset all tabs" }),
     );
 
-    expect(await screen.findByRole("tab", { name: "Releases" })).toBeDefined();
+    await waitFor(() => expect(description()).toContain("removes Releases."));
+
+    await dashboard.user.click(
+      screen.getByRole("button", { name: "Reset all tabs" }),
+    );
+
+    await waitFor(() =>
+      expect(tabTitles()).toEqual(["Overview", "Work", "Usage"]),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: /^Reset all tabs/ }),
+    ).toBeNull();
   });
 });

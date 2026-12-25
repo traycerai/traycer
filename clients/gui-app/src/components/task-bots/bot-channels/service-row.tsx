@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronRight,
+  CircleAlert,
   Clock,
   MoreHorizontal,
   type LucideIcon,
@@ -50,7 +51,7 @@ export interface ServiceRowStatus {
 
 const STATUS_ICONS: Readonly<
   Partial<Record<ServiceRowStatus["tone"], LucideIcon>>
-> = { asked: Clock, done: Check };
+> = { asked: Clock, attention: CircleAlert, done: Check };
 
 const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   plain: "text-muted-foreground",

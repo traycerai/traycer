@@ -551,6 +551,7 @@ function Organization(props: { readonly children: ReactNode }): ReactNode {
       supported: true,
       hostSupport: true,
       userId: USER_ID,
+      createsTeamLabels: true,
       ...LABEL_VIEW,
       register: () => () => undefined,
       openDialog: setDialog,

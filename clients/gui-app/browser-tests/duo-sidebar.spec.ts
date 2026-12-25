@@ -15,6 +15,7 @@ test.use({
 const drawer = (page: Page) => page.getByTestId("mobile-nav-drawer");
 const strip = (page: Page) => page.getByTestId("side-tab-strip");
 const showButton = (page: Page) => page.getByTestId("mobile-sidebar-button");
+const taskRows = (page: Page) => strip(page).getByTestId("mobile-nav-task-row");
 
 /** Turns the screen, whose clock column is at the right only on its side. */
 async function turn(page: Page, upright: boolean): Promise<void> {
@@ -56,7 +57,10 @@ test("the button docks the sidebar and only the button hides it", async ({
   expect(await contentWidth(page)).toBe(628);
   await page.screenshot({ path: testInfo.outputPath("docked.png") });
 
-  await strip(page).getByRole("tab").nth(2).tap();
+  // The wide sidebar lists History's tasks, not the window's open tabs.
+  await expect(taskRows(page).first()).toBeVisible();
+  await expect(strip(page).getByRole("tab")).toHaveCount(0);
+  await taskRows(page).nth(2).tap();
   await swipeHorizontally(page, 200, 20, 400);
   await swipeHorizontally(page, 8, 200, 400);
   await expect(strip(page)).toBeInViewport();
@@ -104,19 +108,14 @@ test("a swipe carries the sidebar over the content and a task pick closes it", a
 
   await swipeHorizontally(page, 8, 200, 400);
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
-  await strip(page).getByRole("tab").nth(2).tap();
+  await taskRows(page).nth(2).tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
   await expect(showButton(page)).toBeVisible();
 
   // The task already on screen, whose pick changes no surface.
   await swipeHorizontally(page, 8, 200, 400);
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
-  await strip(page).getByRole("tab", { selected: true }).tap();
-  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
-
-  await swipeHorizontally(page, 8, 200, 400);
-  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
-  await strip(page).getByTestId("history-button").tap();
+  await strip(page).locator("[data-open-task]").tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
 });
 

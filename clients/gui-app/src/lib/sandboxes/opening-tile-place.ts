@@ -3,9 +3,11 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   readOpeningSend,
   type OpeningSend,
+  useOpeningSendStore,
 } from "@/stores/sandboxes/opening-send-store";
 
 export interface OpeningTilePlace {
@@ -41,6 +43,30 @@ export function openingTilePlace(
       return { epicId, tabId, paneId: pane.id, instanceId, name: tile.name };
   }
   return null;
+}
+
+/**
+ * Whether a box for the task's next bot is still open: the dialog, or an ended
+ * chat's tile. A closed task tab keeps its tiles for a return, out of sight.
+ */
+export function newBotBoxOpen(epicId: string): boolean {
+  const { request } = useNewConversationModalOpenStore.getState();
+  if (request?.epicId === epicId) return true;
+  const { openTabOrder } = useEpicCanvasStore.getState();
+  return Object.values(useOpeningSendStore.getState().byChatId).some(
+    (opening) => {
+      if (opening.epicId !== epicId || !endedAsNewBotBox(opening)) return false;
+      const place = openingTilePlace(opening);
+      return place !== null && openTabOrder.includes(place.tabId);
+    },
+  );
+}
+
+/** Whether the opening's tile is a box for the task's next bot by now. */
+export function endedAsNewBotBox({
+  ended,
+}: Pick<OpeningSend, "ended">): boolean {
+  return ended !== null && ended !== "returning";
 }
 
 /** Puts another chat, on its way or on its computer, where the opening tile stood. */

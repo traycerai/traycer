@@ -1243,7 +1243,7 @@ describe("the bot settings dialog's Slack row", () => {
     await waitFor(() => expect(slackPage.trips).toHaveLength(1));
     const [trip] = slackPage.trips;
 
-    act(() => trip.onEnd("connected"));
+    act(() => trip.onEnd("connected", false));
 
     expect(
       await within(dialog).findByRole("button", { name: "More for Slack" }),

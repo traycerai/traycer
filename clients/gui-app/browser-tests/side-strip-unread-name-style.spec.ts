@@ -50,17 +50,12 @@ async function setCompletionUnread(
   );
 }
 
-async function open(page: Page, phone: boolean): Promise<void> {
-  await page.goto(`${MARKS}${phone ? "&form=expanded&home=1" : ""}`);
+async function open(page: Page): Promise<void> {
+  await page.goto(MARKS);
   await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
 }
 
-function nameFor(page: Page, id: string, phone: boolean): Locator {
-  if (phone)
-    return page
-      .getByTestId(`tab-epic-fixture-${id}`)
-      .getByTestId("side-tab-title")
-      .locator(".header-tab-title-text");
+function nameFor(page: Page, id: string): Locator {
   return page
     .locator("[data-task-list-row]")
     .filter({ has: page.getByTestId(`tab-epic-fixture-${id}`) })
@@ -95,12 +90,12 @@ async function assertStyle(
     .toBe(color);
 }
 
-async function assertReadStates(page: Page, phone: boolean): Promise<void> {
-  const read = nameFor(page, "untouched", phone);
+async function assertReadStates(page: Page): Promise<void> {
+  const read = nameFor(page, "untouched");
   const full = await colorToken(page, "foreground");
   const readTone = await readNameToneColor(page);
   await page.mouse.move(1, 1);
-  await assertStyle(nameFor(page, "renamed", phone), WEIGHT.unread, full);
+  await assertStyle(nameFor(page, "renamed"), WEIGHT.unread, full);
   await assertStyle(read, WEIGHT.read, readTone);
   expect(await read.evaluate((node) => getComputedStyle(node).color)).not.toBe(
     full,
@@ -111,9 +106,7 @@ async function assertReadStates(page: Page, phone: boolean): Promise<void> {
   await page.mouse.move(1, 1);
   await assertStyle(read, WEIGHT.read, readTone);
 
-  const focusTarget = phone
-    ? page.getByTestId("tab-epic-fixture-untouched")
-    : read.locator("xpath=ancestor::*[@role='tab']");
+  const focusTarget = read.locator("xpath=ancestor::*[@role='tab']");
   await focusTarget.focus();
   await page.keyboard.press("Shift");
   await expect
@@ -146,14 +139,14 @@ async function assertReadStates(page: Page, phone: boolean): Promise<void> {
 test("desktop task names show unread weight and read name tones across interaction states", async ({
   page,
 }) => {
-  await open(page, false);
-  await assertReadStates(page, false);
+  await open(page);
+  await assertReadStates(page);
 
   await activate(page, "fixture-everything");
   await page.mouse.move(1, 1);
   await setWidth(page, 192);
   const row = page.locator('[data-task-list-row="fixture-untouched"]');
-  const name = nameFor(page, "untouched", false);
+  const name = nameFor(page, "untouched");
   const marks = row.getByTestId("task-row-marks");
   const readTone = await readNameToneColor(page);
   const full = await colorToken(page, "foreground");
@@ -169,45 +162,4 @@ test("desktop task names show unread weight and read name tones across interacti
   const afterX = (await marks.boundingBox())?.x;
   expect(afterX).toBeDefined();
   expect(Math.abs((beforeX ?? 0) - (afterX ?? 0))).toBeLessThan(1);
-});
-
-test("phone open-tab names retain their row tone for Home and task states", async ({
-  page,
-}) => {
-  await open(page, true);
-  await assertReadStates(page, true);
-
-  const home = page.getByTestId("tab-home").getByTestId("side-tab-title");
-  const full = await colorToken(page, "foreground");
-  await expect
-    .poll(() => home.evaluate((node) => getComputedStyle(node).color))
-    .toBe(full);
-  expect(await home.evaluate((node) => getComputedStyle(node).color)).not.toBe(
-    await readNameToneColor(page),
-  );
-});
-
-test("a read inactive phone row stays at full strength in its drag overlay", async ({
-  page,
-}) => {
-  await open(page, true);
-  await activate(page, "fixture-everything");
-  const row = page.getByTestId("tab-epic-fixture-untouched");
-  const box = await row.boundingBox();
-  if (box === null) throw new Error("read task row has no layout box");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 18, box.y + box.height / 2, {
-    steps: 4,
-  });
-  const overlay = page.getByTestId("header-tab-drag-overlay");
-  await expect(overlay).toBeVisible();
-  const name = overlay.getByTestId("side-tab-title");
-  await expect
-    .poll(() => name.evaluate((node) => getComputedStyle(node).fontWeight))
-    .toBe("400");
-  await expect
-    .poll(() => name.evaluate((node) => getComputedStyle(node).color))
-    .toBe(await colorToken(page, "foreground"));
-  await page.mouse.up();
 });

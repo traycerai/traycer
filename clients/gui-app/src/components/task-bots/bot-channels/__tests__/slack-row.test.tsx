@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   SlackAppRefusal,
   SlackAppState,
@@ -15,6 +15,8 @@ import type {
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import * as returnBroker from "@/components/settings/environment/connector-return-broker";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import {
   BOT,
@@ -36,6 +38,7 @@ import {
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 import { slackPage } from "./slack-page-mock";
 
@@ -83,14 +86,26 @@ function connectAnswer(slackApp: SlackAppState): BotConnectorSettingsResult {
   return { kind: "ok", answer: { op: "slack-app.connect", slackApp } };
 }
 
-/** Ends a trip to Slack's page that the row asked for. */
+/**
+ * Ends a trip to Slack's page that the row asked for: there, or with a Cancel
+ * pressed in the app.
+ */
 function endTrip(
   index: number,
-  end: "connected" | "cancelled" | "failed",
+  end:
+    | "connected"
+    | "cancelled"
+    | "failed"
+    | "attempt_failed"
+    | "cancelled here",
 ): void {
   const trip = slackPage.trips.at(index);
   if (trip === undefined) throw new Error(`no trip ${index}`);
-  act(() => trip.onEnd(end));
+  act(() =>
+    end === "cancelled here"
+      ? trip.onEnd("cancelled", true)
+      : trip.onEnd(end, false),
+  );
 }
 
 /** The tile that adds the bot to Slack; null while Slack has a row. */
@@ -273,6 +288,29 @@ describe("a Connect that fails", () => {
     expect(screen.queryByText(CONNECT_FAILED)).toBeNull();
   });
 
+  it("ends it on the server too on Dismiss, which may go on with it", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [slackService({})],
+      onSlackAppConnect: () => ({ kind: "unavailable" }),
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await user.click(await findTile());
+    await screen.findByText(CONNECT_FAILED);
+
+    await user.click(buttonNamed("Dismiss"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([
+      {
+        op: "chat-services.update",
+        write: { ...BOT, provider: "slack", action: "dismiss" },
+      },
+    ]);
+  });
+
   it("says nothing when the app was made all the same", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -445,31 +483,6 @@ describe("a Connect that needs Slack's own page", () => {
     expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
   });
 
-  it.each([
-    [
-      "names the bot, which the server says waits",
-      [
-        slackService({
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
-        }),
-      ],
-      BOT.botChatId,
-    ],
-    ["names no bot where the server says nothing of a wait", null, null],
-  ] as const)("%s", async (_title, afterConnect, waitingBot) => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      slackApp: SIGN_IN,
-      onSlackAppConnect: () => {
-        server.state.chatServices = afterConnect;
-        return SIGN_IN;
-      },
-    });
-    await addUntilTheTrip(server);
-
-    expect(slackPage.trips[0]).toMatchObject({ waitingBot });
-  });
-
   it("offers Slack again once the trip is cancelled, and the next press opens the page", async () => {
     const server = pageFirst(NOT_CONNECTED_SLACK, SIGN_IN);
     await addUntilTheTrip(server);
@@ -503,7 +516,7 @@ describe("a Connect that needs Slack's own page", () => {
       slackApp: NONE,
       chatServices: [
         slackService({
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
           requestText: "Please approve",
         }),
       ],
@@ -524,7 +537,11 @@ describe("a Connect that needs Slack's own page", () => {
     ).not.toBeNull();
     expect(buttonNamed("Finish in Slack")).not.toBeNull();
     expect(buttonNamed("Copy request")).not.toBeNull();
-    expect(buttonNamed("Cancel")).not.toBeNull();
+
+    await user.click(buttonNamed("Dismiss"));
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
   });
 
   function attemptView(
@@ -557,6 +574,7 @@ describe("a Connect that needs Slack's own page", () => {
     slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
     const view = await addUntilTheTrip(server);
     const user = userEvent.setup();
+    slackPage.onCancel = () => false;
 
     await user.click(buttonNamed("Cancel"));
     slackPage.attempt = attemptView({ kind: "cancel-retry" }, null);
@@ -639,6 +657,452 @@ describe("a Connect that needs Slack's own page", () => {
     expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
     expect(slackPage.trips).toHaveLength(1);
   });
+
+  const WORKSPACE_WAIT = slackService({
+    waiting: { for: "workspace", turnedDown: false },
+    requestText: "Please approve",
+  });
+
+  const DISMISS = {
+    op: "chat-services.update",
+    write: { ...BOT, provider: "slack", action: "dismiss" },
+  } as const;
+
+  /** Connect begins a wait, which the server holds until it is dismissed. */
+  function waitingServer(chatServices: readonly ChatService[]): Server {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      slackApp: SIGN_IN,
+      chatServices,
+      onSlackAppConnect: () => {
+        server.state.chatServices = [WORKSPACE_WAIT];
+        return SIGN_IN;
+      },
+      onChatServiceUpdate: (write) => {
+        if (write.action === "dismiss") {
+          server.state.chatServices = [slackService({})];
+        }
+        return null;
+      },
+    });
+    return server;
+  }
+
+  it.each<[string, (server: Server) => void, Array<typeof DISMISS>]>([
+    ["ends the trip and the wait on Cancel", () => undefined, [DISMISS]],
+    [
+      "ends the wait once when the canceled trip tells the row",
+      () => endTrip(0, "cancelled"),
+      [DISMISS],
+    ],
+    [
+      "dismisses nothing when the server has ended the wait itself",
+      (server) => {
+        server.state.chatServices = [slackService({})];
+      },
+      [],
+    ],
+  ])("%s", async (_title, whileCanceling, updates) => {
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    slackPage.onCancel = () => {
+      slackPage.attempt = null;
+      whileCanceling(server);
+      return true;
+    };
+    const user = userEvent.setup();
+
+    await user.click(buttonNamed("Cancel"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual(updates);
+    expect(screen.queryByText("Waiting for approval")).toBeNull();
+  });
+
+  it("ends the wait that Add began when Slack's page cancels the trip", async () => {
+    const server = waitingServer([slackService({})]);
+    await addUntilTheTrip(server);
+
+    endTrip(0, "cancelled");
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
+  });
+
+  it("keeps the wait when another row canceled the trip", async () => {
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+
+    endTrip(0, "cancelled here");
+    slackPage.attempt = null;
+    view.rerender(EDITABLE, server);
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  /** A Finish in Slack trip that is open, with the person on Slack's page. */
+  async function finishUntilTheTrip(server: Server) {
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    await user.click(
+      await screen.findByRole("button", { name: "Finish in Slack" }),
+    );
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(1);
+    });
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    expect(screen.getByText("Waiting for Slack")).not.toBeNull();
+    return user;
+  }
+
+  it("ends only the Finish in Slack trip before the person is back", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await finishUntilTheTrip(server);
+
+    await user.click(buttonNamed("Cancel"));
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(buttonNamed("Finish in Slack")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("ends the wait with the Finish in Slack trip once the person is back", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await finishUntilTheTrip(server);
+    act(() => {
+      fireEvent.focus(window);
+    });
+    await screen.findByText("Waiting for approval");
+
+    await user.click(buttonNamed("Cancel"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
+  });
+
+  it("keeps the admins' wait when Finish in Slack joined the trip that Slack's page then cancels", async () => {
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    act(() => {
+      fireEvent.focus(window);
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Finish in Slack" }),
+    );
+    expect(slackPage.trips).toHaveLength(2);
+
+    slackPage.attempt = null;
+    endTrip(0, "cancelled");
+    endTrip(1, "cancelled");
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    await waitFor(() => {
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  /** A Finish in Slack whose attempt failed. */
+  async function failedFinish(server: Server, code: string) {
+    const spy = vi
+      .spyOn(returnBroker, "dismissFailedReturn")
+      .mockImplementation(() => {
+        slackPage.attempt = null;
+      });
+    onTestFinished(() => spy.mockRestore());
+    const user = await finishUntilTheTrip(server);
+    slackPage.attempt = attemptView(
+      { kind: "failed" },
+      { code, reason: null, approvalUrl: null },
+    );
+    endTrip(0, "attempt_failed");
+    return user;
+  }
+
+  it("takes only a failed Finish in Slack off the row on ✕", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await failedFinish(server, "connector_provider_refused");
+    expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
+
+    await user.click(buttonNamed("Dismiss"));
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(buttonNamed("Finish in Slack")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("ends the wait on the first ✕ once Slack's request page ran out", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await failedFinish(server, "connector_state_expired");
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+
+    await user.click(buttonNamed("Cancel"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
+  });
+
+  it("starts Finish in Slack again on Try again", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await failedFinish(server, "connector_provider_refused");
+
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(2);
+    });
+    expect(opsOf(server, "slack-app.connect")).toEqual([]);
+  });
+
+  it("neither shows nor cancels another bot's trip", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    slackPage.own = false;
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    const onCancel = vi.fn(() => true);
+    slackPage.onCancel = onCancel;
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Having trouble?" }),
+    ).toBeNull();
+    await user.click(buttonNamed("Cancel"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, "cancelled" | "cancelled here", Array<typeof DISMISS>]>([
+    ["on Slack's page", "cancelled", [DISMISS]],
+    ["in the app", "cancelled here", []],
+  ])(
+    "settles an Add canceled %s after its row has closed",
+    async (_title, end, updates) => {
+      const server = waitingServer([slackService({})]);
+      const view = await addUntilTheTrip(server);
+      view.unmount();
+      const before = server.requests.length;
+
+      endTrip(0, end);
+
+      await waitFor(() => {
+        expect(view.queryClient.isFetching()).toBe(0);
+        expect(view.queryClient.isMutating()).toBe(0);
+        expect(opsOf(server, "chat-services.update")).toEqual(updates);
+      });
+      expect(server.requests.slice(before).map(({ op }) => op)).toContain(
+        "chat-services.list",
+      );
+    },
+  );
+
+  it("ends the wait on Cancel again in a window opened during the trip", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    slackPage.attempt = attemptView({ kind: "cancel-retry" }, null);
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    expect(slackPage.trips).toEqual([]);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Cancel again" }),
+    );
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
+  });
+
+  it("keeps the admins' wait on Cancel again where the first Cancel came before the person was back", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await finishUntilTheTrip(server);
+    slackPage.onCancel = () => {
+      slackPage.attempt = attemptView({ kind: "cancel-retry" }, null);
+      return false;
+    };
+    await user.click(buttonNamed("Cancel"));
+    const again = await screen.findByRole("button", { name: "Cancel again" });
+    act(() => {
+      fireEvent.focus(window);
+    });
+    slackPage.onCancel = () => {
+      slackPage.attempt = null;
+      return true;
+    };
+
+    await user.click(again);
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("keeps an open Having trouble? menu open as the person comes back", async () => {
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    const user = userEvent.setup();
+    await user.click(buttonNamed("Having trouble?"));
+    const menu = await screen.findByRole("menu");
+
+    act(() => {
+      fireEvent.focus(window);
+    });
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(screen.getByRole("menu")).toBe(menu);
+  });
+
+  it.each<[string, (runnerHost: MockRunnerHost) => void]>([
+    [
+      "the window takes focus",
+      () => {
+        fireEvent.focus(window);
+      },
+    ],
+    [
+      "a woken computer is unlocked",
+      (runnerHost) => {
+        runnerHost.emitSystemResumed({
+          backgroundedForMs: null,
+          screenLocked: false,
+        });
+      },
+    ],
+  ])(
+    "says Waiting for approval once %s, and still goes on when the trip works",
+    async (_title, comeBack) => {
+      let answers = 0;
+      const server = createServer({
+        channels: [NOT_CONNECTED_SLACK],
+        slackApp: SIGN_IN,
+        onSlackAppConnect: () => {
+          answers += 1;
+          if (answers > 1) return CONNECTED;
+          server.state.chatServices = [WORKSPACE_WAIT];
+          return SIGN_IN;
+        },
+      });
+      const view = await addUntilTheTrip(server);
+      slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+      view.rerender(EDITABLE, server);
+
+      expect(screen.getByText("Waiting for Slack")).not.toBeNull();
+      expect(buttonNamed("Having trouble?")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+
+      act(() => comeBack(view.runnerHost));
+
+      expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+      expect(buttonNamed("Copy request")).not.toBeNull();
+      expect(buttonNamed("Finish in Slack")).not.toBeNull();
+      expect(buttonNamed("Having trouble?")).not.toBeNull();
+      expect(more()).not.toBeNull();
+      expect(buttonNamed("Cancel")).not.toBeNull();
+
+      slackPage.attempt = null;
+      server.state.chatServices = [slackService({})];
+      endTrip(0, "connected");
+
+      await inSlack();
+      expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    ["opens the same trip's page again", false, "openAgain"],
+    ["restarts the trip once its link can't be reused", true, "restart"],
+  ] as const)("Finish in Slack %s", async (_title, copyLimit, way) => {
+    const ways = { openAgain: vi.fn(), restart: vi.fn() };
+    const actions = returnBroker.returnActions;
+    const spy = vi
+      .spyOn(returnBroker, "returnActions")
+      .mockImplementation((view) => ({ ...actions(view), ...ways }));
+    onTestFinished(() => spy.mockRestore());
+    slackPage.attempt = {
+      ...attemptView({ kind: "waiting", copied: false }, null),
+      copyLimit,
+    };
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      slackApp: SIGN_IN,
+      chatServices: [WORKSPACE_WAIT],
+      onSlackAppConnect: () => SIGN_IN,
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Finish in Slack" }),
+    );
+
+    expect(await screen.findByText("Waiting for Slack")).not.toBeNull();
+    expect(slackPage.trips).toHaveLength(1);
+    expect(ways[way]).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a bot renamed while it is in Slack", () => {
+  const renamedOptions = { ...EDITABLE, botName: "Release Bot" };
+
+  beforeEach(() => {
+    useBotRenameStore.setState({ renames: new Map() });
+    vi.useFakeTimers();
+  });
+
+  /** The row under the old name, then the rename noted. */
+  async function renameInSlack(): Promise<Server> {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+    });
+    mount(server, renamedOptions);
+    await advance(100);
+    expect(screen.getByText("@Triage Bot")).not.toBeNull();
+    act(() => {
+      useBotRenameStore
+        .getState()
+        .note(BOT.taskId, BOT.botChatId, renamedOptions.botName);
+    });
+    return server;
+  }
+
+  it("shows the new name at once and reads until Slack has it", async () => {
+    const server = await renameInSlack();
+    expect(screen.getByText("@Release Bot")).not.toBeNull();
+    const before = reads(server);
+    await advance(6_100);
+    expect(reads(server)).toBe(before + 2);
+
+    server.state.slackApp = { ...CONNECTED, name: renamedOptions.botName };
+    await advance(3_000);
+    const settled = reads(server);
+    expect(settled).toBe(before + 3);
+    await advance(20_000);
+    expect(reads(server)).toBe(settled);
+    expect(screen.getByText("@Release Bot")).not.toBeNull();
+  });
+
+  it("after 15 seconds shows the name Slack has, and stops reading", async () => {
+    const server = await renameInSlack();
+    await advance(14_000);
+    expect(screen.getByText("@Release Bot")).not.toBeNull();
+
+    await advance(1_100);
+    expect(screen.getByText("@Triage Bot")).not.toBeNull();
+    const stopped = reads(server);
+    await advance(20_000);
+    expect(reads(server)).toBe(stopped);
+  });
 });
 
 describe("the presses that go to chat-services", () => {
@@ -675,7 +1139,7 @@ describe("the presses that go to chat-services", () => {
       slackApp: { state: "waiting", installKey: INSTALL_KEY },
       chatServices: [
         slackService({
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
       ],
     });
@@ -706,7 +1170,7 @@ describe("the presses that go to chat-services", () => {
       chatServiceUpdateFailure: { kind: "unavailable" },
       chatServices: [
         slackService({
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
           requestText: "Please approve",
         }),
       ],
@@ -770,7 +1234,7 @@ describe("Add again and Try again when somebody has to connect Slack first", () 
       {
         slackApp: NONE,
         facts: {
-          waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: true },
           whoCanConnect: "Dana Reed",
         },
         button: "Try again",
@@ -782,7 +1246,7 @@ describe("Add again and Try again when somebody has to connect Slack first", () 
       {
         slackApp: NONE,
         facts: {
-          waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: true },
           reconnect: true,
         },
         button: "Try again",
@@ -822,6 +1286,35 @@ describe("Add again and Try again when somebody has to connect Slack first", () 
       expect(opsOf(server, "chat-services.update")).toEqual([]);
     },
   );
+});
+
+describe("a bot's owner who may not change the connectors", () => {
+  it("is told whom to ask on a press, and Dismiss brings the tile back without a write", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [
+        slackService({
+          canEdit: false,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await user.click(await findTile());
+
+    await screen.findByText("Dana Reed can let you add it to Slack.");
+    expect(buttonNamed("Copy request").disabled).toBe(false);
+
+    await user.click(buttonNamed("Dismiss"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "slack-app.connect")).toEqual([]);
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
 });
 
 describe("Add again on a bot removed in Slack", () => {
@@ -993,7 +1486,7 @@ describe("a Connect still running", () => {
     expect(tile()).not.toBeNull();
   });
 
-  it("offers Slack's install page, reads again on focus, and ends on Cancel", async () => {
+  it("offers Slack's install page, reads again on focus, and ends on Dismiss", async () => {
     vi.useFakeTimers();
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -1020,7 +1513,7 @@ describe("a Connect still running", () => {
     expect(reads(server)).toBe(before + 1);
 
     act(() => {
-      fireEvent.click(buttonNamed("Cancel"));
+      fireEvent.click(buttonNamed("Dismiss"));
     });
     await advance(10);
     expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
@@ -1029,11 +1522,14 @@ describe("a Connect still running", () => {
 });
 
 describe("a Cancel that fails", () => {
-  it.each<SlackAppState>([
-    { state: "creating", installKey: INSTALL_KEY },
-    { state: "waiting", installKey: INSTALL_KEY },
-    { state: "install", installKey: INSTALL_KEY, url: INSTALL_URL },
-  ])("says so while $state, and the next press cancels", async (slackApp) => {
+  it.each<[SlackAppState, string]>([
+    [{ state: "creating", installKey: INSTALL_KEY }, "Cancel"],
+    [{ state: "waiting", installKey: INSTALL_KEY }, "Cancel"],
+    [
+      { state: "install", installKey: INSTALL_KEY, url: INSTALL_URL },
+      "Dismiss",
+    ],
+  ])("says so while %o, and the next press cancels", async (slackApp, end) => {
     vi.useFakeTimers();
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -1044,7 +1540,7 @@ describe("a Cancel that fails", () => {
     await advance(10);
 
     act(() => {
-      fireEvent.click(buttonNamed("Cancel"));
+      fireEvent.click(buttonNamed(end));
     });
     // Past the next read of an app still being made, which changes nothing.
     await advance(3_100);
@@ -1071,7 +1567,7 @@ describe("✕ on a row the server remembers without an install", () => {
     ],
     [
       "Cancel",
-      { waiting: { for: "workspace", turnedDown: false, finishUrl: null } },
+      { waiting: { for: "workspace", turnedDown: false } },
       "Waiting for approval",
     ],
   ])("is %s, and tells chat-services", async (name, facts, line) => {
