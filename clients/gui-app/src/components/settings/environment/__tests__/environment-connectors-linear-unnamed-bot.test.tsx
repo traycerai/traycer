@@ -284,21 +284,6 @@ describe("the bot Linear's menu names", () => {
     ]);
   });
 
-  it("only names the bot when the server lists no choices", async () => {
-    await mountConnected("team", {
-      kind: "bot",
-      bot: keyOf(REVIEWER),
-      name: "Reviewer",
-      stored: true,
-      canChange: true,
-    });
-    openMenu();
-
-    fireEvent.click(entry(`${SETTING} · Reviewer`));
-
-    expect(choices()).toEqual([]);
-  });
-
   it("keeps two bots of one name apart, and saves the one picked", async () => {
     const mounted = await mountConnected(
       "team",

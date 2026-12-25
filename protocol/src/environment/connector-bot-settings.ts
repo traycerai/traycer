@@ -561,14 +561,13 @@ export const connectorUnnamedBotResponseReaderSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     unnamedBotSchema.strip().extend({
       bot: connectorBotKeySchema.strip(),
-      /** Absent from a server that doesn't list them yet. */
       choices: z
         .array(
           unnamedBotChoiceSchema
             .strip()
             .extend({ bot: connectorBotKeySchema.strip() }),
         )
-        .optional(),
+        .max(2_000),
     }),
     unnamedNobodySchema.strip(),
     unnamedNoneSchema.strip(),

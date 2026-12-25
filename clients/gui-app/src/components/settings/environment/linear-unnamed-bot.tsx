@@ -48,7 +48,7 @@ function unnamedBotSetting(input: {
     ...setting,
     value: read.name,
     choices:
-      input.mayChange && read.canChange && choices !== undefined
+      input.mayChange && read.canChange
         ? {
             chosen: usageBotKey(read.bot),
             options: choices.map(({ bot, name, appearance }) => ({

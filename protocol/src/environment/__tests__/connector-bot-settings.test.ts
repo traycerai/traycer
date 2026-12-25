@@ -31,7 +31,10 @@ import {
   readSentryRule,
   sentryRuleById,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  BotChannel,
+  ConnectorUnnamedBotResponse,
+} from "@traycer/protocol/environment/connector-bot-settings";
 
 const NOT_CONNECTED = { provider: "slack", state: "not_connected" } as const;
 
@@ -632,7 +635,7 @@ describe("the answer about Linear's unnamed bot", () => {
       answer,
     );
     const later = { ...bot, later: true };
-    expect(
+    const read: ConnectorUnnamedBotResponse =
       connectorUnnamedBotResponseReaderSchema.parse({
         ...answer,
         later: true,
@@ -640,14 +643,14 @@ describe("the answer about Linear's unnamed bot", () => {
           bot: later,
           choices: [{ ...choice, bot: later, later: true }],
         }),
-      }),
-    ).toStrictEqual(answer);
+      });
+    expect(read).toStrictEqual(answer);
   });
 
-  it("is read from a server that doesn't list the choices", () => {
-    expect(connectorUnnamedBotResponseReaderSchema.parse(older)).toStrictEqual(
-      older,
-    );
+  it("refuses a bot answer that omits choices", () => {
+    expect(
+      connectorUnnamedBotResponseReaderSchema.safeParse(older).success,
+    ).toBe(false);
   });
 });
 
