@@ -28,7 +28,10 @@ import {
 } from "@/hooks/factory-dashboard/use-agent-statuses";
 import { useDashboardUsageQuery } from "@/hooks/factory-dashboard/use-dashboard-usage-query";
 import { useThreadBotNames } from "@/hooks/factory-dashboard/use-thread-bot-names";
-import { useWorkAgentsQuery } from "@/hooks/factory-dashboard/use-work-agents-query";
+import {
+  useAgentsFollowFigures,
+  useWorkAgentsQuery,
+} from "@/hooks/factory-dashboard/use-work-agents-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
   agentCell,
@@ -73,13 +76,19 @@ function useAgentsRead(
   columns: readonly FactoryAgentsWidgetColumn[],
 ): AgentsRead {
   const scope = useDashboardTabScope();
-  const { client, epicId, hostId, open, range } = scope;
+  const { client, epicId, hostId, labelFilter, open, range } = scope;
   const supported = useHostSupportsMethod(hostId, "host.work.agents");
   const agents = useWorkAgentsQuery({
     client,
     epicId,
     range,
     enabled: open && supported,
+  });
+  useAgentsFollowFigures({
+    epicId,
+    // A label filter hides the table.
+    enabled: open && supported && labelFilter.length === 0,
+    reread: () => void agents.refetch({ cancelRefetch: false }),
   });
   const usage = useDashboardUsageQuery(scope, {
     withPrior: false,

@@ -201,6 +201,7 @@ async function messagePlace(
     userId,
     epicId,
     settings,
+    accountFollowsDefault: send.accountFollowsDefault,
     createdAt,
     ...newBotPlace(send),
   };
@@ -345,7 +346,7 @@ function keepTyped(
  * that is gone. `false` while main cannot say whether that one may be made.
  */
 function addToStartPageDraft(
-  { sendId, settings }: OpeningSend,
+  { sendId, settings, accountFollowsDefault }: OpeningSend,
   blocks: ReadonlyArray<JsonContent>,
 ): boolean {
   const returned = readReturnedStartPageDraft(sendId);
@@ -365,6 +366,7 @@ function addToStartPageDraft(
         selection: null,
         lastTouchedAt: Date.now(),
         settings,
+        accountFollowsDefault,
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         closed: true,
         returnedSandbox: null,

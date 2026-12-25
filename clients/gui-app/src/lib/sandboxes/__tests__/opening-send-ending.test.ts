@@ -74,6 +74,7 @@ import {
   usePendingSandboxSendStore,
   type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { openingTileOf } from "@/lib/sandboxes/opening-send-start";
 
 const SEND_ID = "send-1";
 const CHAT_ID = pendingSandboxSendChatId(SEND_ID);
@@ -549,4 +550,42 @@ describe("the tile an ended start leaves", () => {
     expect(readOpeningSend(CHAT_ID)).toBeNull();
     expect(newBotText()).toBe(BOTH);
   });
+});
+
+describe("typed text kept in a draft of its own for a send with no account chosen", () => {
+  it.each([
+    { sent: { accountFollowsDefault: true as const }, followsDefault: true },
+    { sent: {}, followsDefault: false },
+  ])(
+    "follows the default account: $followsDefault",
+    async ({ sent, followsDefault }) => {
+      const send = await hold({ ...sent, epicConfirmed: false });
+      // Recorded as the app records it, from the held send.
+      clearOpeningSends();
+      const tile = { ...openingTileOf(send), name: "New chat" };
+      useEpicCanvasStore.setState({
+        canvasByTabId: { "tab-1": canvas([SPEC_A, tile]) },
+      });
+      holdOpeningText(CHAT_ID, doc("and then the tests"));
+      // The message's own draft is gone by the time the typed text needs one.
+      const drop = usePendingSandboxSendStore.subscribe(({ sends }) => {
+        if (Object.hasOwn(sends, SEND_ID)) return;
+        useLandingDraftStore
+          .getState()
+          .deleteDraft(pendingSandboxRecoveryDraftId(SEND_ID));
+      });
+      onTestFinished(drop);
+
+      returnPendingSandboxSend(SEND_ID);
+
+      await expect.poll(() => readOpeningSend(CHAT_ID)).toBeNull();
+      const typed = useLandingDraftStore
+        .getState()
+        .drafts.find(
+          ({ id }) => id === pendingSandboxRecoveryDraftId(`${SEND_ID}:typed`),
+        );
+      expect(textOf(typed?.content)).toBe("and then the tests");
+      expect(typed?.accountFollowsDefault === true).toBe(followsDefault);
+    },
+  );
 });

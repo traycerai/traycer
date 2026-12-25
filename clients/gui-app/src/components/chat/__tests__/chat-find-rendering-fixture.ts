@@ -26,5 +26,6 @@ export const PLAIN_FIND_RENDERING: Parameters<typeof buildChatFindRows>[3] = {
     ofChat: (chatId) => chatId,
     ofDocument: (document) => document.title ?? "",
     threadsFrom: () => [],
+    idsNamed: () => [],
   },
 };

@@ -7625,64 +7625,77 @@ describe("<ProvidersSettingsPanel />", () => {
       });
     });
 
-    it("lists a disabled localSignIn first with its dropdown switch and sends profileId ambient when switched on", async () => {
-      providerMocks.useRealProfileEnablementMutation = true;
-      const base = codePasteReauthProviderState();
-      await renderLocalSignInHostPage({
-        hostId: "local-disabled-host",
-        getProvider: () => ({
-          ...base,
-          profiles: base.profiles.filter(
-            (entry) => entry.profileId !== "ambient",
-          ),
-          localSignIn: {
-            status: "disabled",
-            needsSignIn: false,
-            disabledProfile: disabledAmbientProfile(),
-          },
-        }),
-        handlers: {
-          "providers.setProfileEnabled": (request) => ({
-            profileId: request.profileId,
-            enabled: request.enabled,
+    it.each(["authenticated", "unauthenticated"] as const)(
+      "lists a disabled localSignIn found %s first with its dropdown switch and sends profileId ambient when switched on",
+      async (authStatus) => {
+        providerMocks.useRealProfileEnablementMutation = true;
+        const base = codePasteReauthProviderState();
+        await renderLocalSignInHostPage({
+          hostId: "local-disabled-host",
+          getProvider: () => ({
+            ...base,
+            profiles: base.profiles.filter(
+              (entry) => entry.profileId !== "ambient",
+            ),
+            localSignIn: {
+              status: "disabled",
+              needsSignIn: false,
+              disabledProfile: {
+                ...disabledAmbientProfile(),
+                auth: {
+                  status: authStatus,
+                  badgeText: null,
+                  label: null,
+                  detail: null,
+                },
+              },
+            },
           }),
-        },
-        run: async ({ messenger }) => {
-          const menuItems = screen.getAllByRole("menuitem");
-          expect(menuItems[0]?.textContent).toContain(
-            "Local sign-in on dev-box",
-          );
-          expect(screen.queryByRole("button", { name: /^Sign in/ })).toBeNull();
-
-          const dropdownSwitch = within(
-            screen.getByRole("group", {
-              name: "Local sign-in on dev-box profile controls",
+          handlers: {
+            "providers.setProfileEnabled": (request) => ({
+              profileId: request.profileId,
+              enabled: request.enabled,
             }),
-          ).getByRole("switch", {
-            name: "Allow agents to use Local sign-in on dev-box",
-          });
-          expect(dropdownSwitch.getAttribute("aria-checked")).toBe("false");
-          fireEvent.click(dropdownSwitch);
-
-          await waitFor(() =>
+          },
+          run: async ({ messenger }) => {
+            const menuItems = screen.getAllByRole("menuitem");
+            expect(menuItems[0]?.textContent).toContain(
+              "Local sign-in on dev-box",
+            );
             expect(
-              messenger.calls.filter(
+              screen.queryByRole("button", { name: /^Sign in/ }),
+            ).toBeNull();
+
+            const dropdownSwitch = within(
+              screen.getByRole("group", {
+                name: "Local sign-in on dev-box profile controls",
+              }),
+            ).getByRole("switch", {
+              name: "Allow agents to use Local sign-in on dev-box",
+            });
+            expect(dropdownSwitch.getAttribute("aria-checked")).toBe("false");
+            fireEvent.click(dropdownSwitch);
+
+            await waitFor(() =>
+              expect(
+                messenger.calls.filter(
+                  (call) => call.method === "providers.setProfileEnabled",
+                ),
+              ).toHaveLength(1),
+            );
+            expect(
+              messenger.calls.find(
                 (call) => call.method === "providers.setProfileEnabled",
-              ),
-            ).toHaveLength(1),
-          );
-          expect(
-            messenger.calls.find(
-              (call) => call.method === "providers.setProfileEnabled",
-            )?.params,
-          ).toEqual({
-            providerId: "codex",
-            profileId: "ambient",
-            enabled: true,
-          });
-        },
-      });
-    });
+              )?.params,
+            ).toEqual({
+              providerId: "codex",
+              profileId: "ambient",
+              enabled: true,
+            });
+          },
+        });
+      },
+    );
 
     it("opens with Work selected when localSignIn has disabledProfile and Work is usable, while keeping localSignIn first in the list", async () => {
       const base = codePasteReauthProviderState();

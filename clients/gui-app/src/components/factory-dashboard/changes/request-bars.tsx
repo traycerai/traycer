@@ -168,7 +168,7 @@ const END_LABELS: Readonly<Record<RequestPhase, string>> = {
   queued: "Cancel request",
   waiting: "Cancel request",
   working: "Cancel request",
-  answered: "Dismiss",
+  noPreview: "Dismiss",
   failed: "Dismiss",
 };
 
@@ -190,8 +190,8 @@ function barTitle(
       return <>Your request waits in the queue of {agent(false)}</>;
     case "working":
       return <>{agent(true)} is working on your change</>;
-    case "answered":
-      return <>{agent(true)} answered in chat</>;
+    case "noPreview":
+      return <>No preview from {agent(false)} yet</>;
     case "failed":
       return <>{agent(true)} could not make this change</>;
   }

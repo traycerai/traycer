@@ -10,9 +10,14 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { FactoryDashboardPersonEdit } from "@traycer/protocol/host/factory-dashboard";
+import type {
+  FactoryDashboardPersonEdit,
+  FactoryDashboardV2,
+} from "@traycer/protocol/host/factory-dashboard";
+import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
@@ -44,6 +49,7 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 }));
 
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { DashboardPreviewCard } from "@/components/chat/segments/dashboard-preview-card";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -79,7 +85,7 @@ function card() {
     <QueryClientProvider client={queryClient}>
       <EpicViewTabContext value={viewTabId}>
         <DashboardPreviewCard
-          requestId="request-1"
+          call={{ by: "request", requestId: "request-1" }}
           renderRequest={undefined}
           fallback={<p>ordinary tool row</p>}
         />
@@ -88,49 +94,82 @@ function card() {
   );
 }
 
-/** The agent's finished call that answered the request, as the chat draws it. */
-function finishedCall(status: "completed" | "errored") {
+type CallStatus = "completed" | "errored" | "streaming";
+
+/** An agent's change of the dashboard, as its chat draws the call. */
+function changeCall(
+  input: Readonly<Record<string, string>>,
+  status: CallStatus,
+) {
+  return (
+    <ToolSegment
+      headerFindUnitId={null}
+      id="call-1"
+      toolName="mcp__traycer_a2a__traycer_dashboard"
+      inputSummary={null}
+      inputDetail={{
+        kind: "fields",
+        entries: Object.entries({ action: "change", ...input }).map(
+          ([key, value]) => ({ key, label: key, value }),
+        ),
+      }}
+      imageResults={[]}
+      artifact={null}
+      mcpApp={null}
+      feedbackDraft={null}
+      skillChange={null}
+      error={null}
+      agentMessageSend={null}
+      managedCommand={null}
+      agentMessageReceipt={null}
+      agentMessageDelivery={null}
+      status={status}
+      isStreaming={status === "streaming"}
+      endState={null}
+      stopped={false}
+      progress={null}
+      backgroundOutput={null}
+      backgroundTask={false}
+      startedAt={0}
+      durationMs={null}
+      variant="row"
+    />
+  );
+}
+
+/** Calls in the chat of the agent that made them, a region for each. */
+function chatOf(
+  agentId: string,
+  calls: Readonly<Record<string, ReactElement>>,
+) {
   return (
     <QueryClientProvider client={queryClient}>
       <EpicViewTabContext value={viewTabId}>
         <ChatExpansionTestProviders tileInstanceId="tile-1">
-          <ToolSegment
-            headerFindUnitId={null}
-            id="call-1"
-            toolName="mcp__traycer_a2a__traycer_dashboard"
-            inputSummary={null}
-            inputDetail={{
-              kind: "fields",
-              entries: [
-                { key: "action", label: "Action", value: "change" },
-                { key: "requestId", label: "Request", value: "request-1" },
-              ],
+          <ChatTranscriptProvider
+            value={{
+              chatId: agentId,
+              hostId: DASHBOARD_HOST_ID,
+              payerHostId: DASHBOARD_HOST_ID,
             }}
-            imageResults={[]}
-            artifact={null}
-            mcpApp={null}
-            feedbackDraft={null}
-            skillChange={null}
-            error={null}
-            agentMessageSend={null}
-            managedCommand={null}
-            agentMessageReceipt={null}
-            agentMessageDelivery={null}
-            status={status}
-            isStreaming={false}
-            endState={null}
-            stopped={false}
-            progress={null}
-            backgroundOutput={null}
-            backgroundTask={false}
-            startedAt={0}
-            durationMs={null}
-            variant="row"
-          />
+          >
+            {Object.entries(calls).map(([name, call]) => (
+              <section key={name} aria-label={name}>
+                {call}
+              </section>
+            ))}
+          </ChatTranscriptProvider>
         </ChatExpansionTestProviders>
       </EpicViewTabContext>
     </QueryClientProvider>
   );
+}
+
+/** The agent's finished call that answered the request. */
+function finishedCall(status: CallStatus) {
+  return chatOf("agent-canvas", {
+    answer: changeCall({ requestId: "request-1" }, status),
+  });
 }
 
 async function requested(): Promise<void> {
@@ -378,5 +417,188 @@ describe("the preview card in the chat", () => {
     // Counted once the first write has settled: a second would be here by now.
     await screen.findByText("You kept this dashboard preview");
     expect(host.writes()).toEqual(["create", "keep"]);
+  });
+});
+
+describe("a change a person asked for in the chat", () => {
+  const RENAME_WORK: FactoryDashboardPersonEdit[] = [
+    { op: "renameTab", tabId: "work", title: "Deliveries" },
+  ];
+  const asked = (operationId: string) => ({ preview: "true", operationId });
+  const call = (name: string) => within(screen.getByRole("region", { name }));
+  const CARD = "dashboard-preview-card";
+
+  it("draws the card, and saves the change with Keep", async () => {
+    const requestId = host.previewAskedInChat(
+      { agentId: "agent-canvas", operationId: "hide-tokens" },
+      HIDE_TOKENS,
+    );
+    render(
+      chatOf("agent-canvas", {
+        asked: changeCall(asked("hide-tokens"), "completed"),
+      }),
+    );
+    await waiting();
+    expect(button("Open preview")).toBeDefined();
+    expect(button("Discard")).toBeDefined();
+
+    fireEvent.click(button("Keep"));
+
+    await screen.findByText("You kept this dashboard preview");
+    expect(host.request(requestId).state).toBe("kept");
+  });
+
+  it("answers its own preview and leaves the chat's other one waiting", async () => {
+    const agentId = "agent-canvas";
+    const first = host.previewAskedInChat(
+      { agentId, operationId: "hide-tokens" },
+      HIDE_TOKENS,
+    );
+    const second = host.previewAskedInChat(
+      { agentId, operationId: "rename-work" },
+      RENAME_WORK,
+    );
+    render(
+      chatOf(agentId, {
+        first: changeCall(asked("hide-tokens"), "completed"),
+        second: changeCall(asked("rename-work"), "completed"),
+      }),
+    );
+    await call("first").findByText("Preview of Usage is ready");
+    await call("second").findByText(/^Preview of .*Deliveries.* is ready$/);
+
+    fireEvent.click(call("second").getByRole("button", { name: "Discard" }));
+
+    await call("second").findByText("You discarded this dashboard preview");
+    expect(host.request(second).state).toBe("discarded");
+    expect(host.request(first).state).toBe("preview");
+    expect(call("first").getByRole("button", { name: "Keep" })).toBeDefined();
+  });
+
+  it("is not taken for another agent's change with the same operation id", async () => {
+    const other = host.previewAskedInChat(
+      { agentId: "agent-boot", operationId: "change-1" },
+      RENAME_WORK,
+    );
+    const own = host.previewAskedInChat(
+      { agentId: "agent-canvas", operationId: "change-1" },
+      HIDE_TOKENS,
+    );
+    render(
+      chatOf("agent-canvas", {
+        asked: changeCall(asked("change-1"), "completed"),
+      }),
+    );
+    await waiting();
+
+    fireEvent.click(button("Discard"));
+
+    await screen.findByText("You discarded this dashboard preview");
+    expect(host.request(own).state).toBe("discarded");
+    expect(host.request(other).state).toBe("preview");
+    await readAgain();
+    expect(queryButton("Keep")).toBeNull();
+  });
+
+  it("reads as closed when its preview was answered before", async () => {
+    const requestId = host.previewAskedInChat(
+      { agentId: "agent-canvas", operationId: "hide-tokens" },
+      HIDE_TOKENS,
+    );
+    host.answer("keep", requestId);
+    render(
+      chatOf("agent-canvas", {
+        asked: changeCall(asked("hide-tokens"), "completed"),
+      }),
+    );
+
+    await screen.findByText("This dashboard request is closed");
+    expect(queryButton("Keep")).toBeNull();
+  });
+
+  it.each<{
+    readonly what: string;
+    readonly said: (dashboard: FactoryDashboardV2) => FactoryDashboardV2;
+  }>([
+    {
+      what: "a computer that does not say which call made a preview",
+      said: (dashboard) => ({ ...dashboard, previewCalls: null }),
+    },
+    {
+      what: "such a computer once no preview waits",
+      said: (dashboard) => ({ ...dashboard, previews: [], previewCalls: null }),
+    },
+    {
+      what: "a call whose preview the dashboard does not list",
+      said: (dashboard) => ({ ...dashboard, previews: [] }),
+    },
+    {
+      what: "a call that fits two waiting previews",
+      said: (dashboard) => ({
+        ...dashboard,
+        previewCalls: dashboard.previews.map(({ requestId }) => ({
+          operationId: "hide-tokens",
+          requestId,
+        })),
+      }),
+    },
+  ])("draws no card for $what", async ({ said }) => {
+    const agentId = "agent-canvas";
+    host = createDashboardChangesHost({
+      tabs: BUILT_IN_TABS,
+      overrides: {
+        "host.factory.dashboard.get": () => said(host.dashboard()),
+      },
+    });
+    mocks.host = host;
+    host.previewAskedInChat(
+      { agentId, operationId: "hide-tokens" },
+      HIDE_TOKENS,
+    );
+    host.previewAskedInChat(
+      { agentId, operationId: "rename-work" },
+      RENAME_WORK,
+    );
+    render(
+      chatOf(agentId, { asked: changeCall(asked("hide-tokens"), "completed") }),
+    );
+    await waitFor(() => expect(lastRead()).toBe("success"));
+    await readAgain();
+
+    expect(screen.queryByTestId(CARD)).toBeNull();
+    expect(call("asked").getByText(/dashboard/i)).toBeDefined();
+  });
+
+  it.each<{
+    readonly what: string;
+    readonly input: Readonly<Record<string, string>>;
+    readonly status: CallStatus;
+  }>([
+    { what: "failed", input: {}, status: "errored" },
+    { what: "still runs", input: {}, status: "streaming" },
+    {
+      what: "was saved without a preview",
+      input: { preview: "false" },
+      status: "completed",
+    },
+    {
+      what: "only brought a tab back",
+      input: { tabs: JSON.stringify([{ op: "bringBack", tabId: "usage" }]) },
+      status: "completed",
+    },
+  ])("draws no card when the call $what", async ({ input, status }) => {
+    host.previewAskedInChat(
+      { agentId: "agent-canvas", operationId: "hide-tokens" },
+      HIDE_TOKENS,
+    );
+    render(
+      chatOf("agent-canvas", {
+        other: changeCall({ ...asked("hide-tokens"), ...input }, status),
+        asked: changeCall(asked("hide-tokens"), "completed"),
+      }),
+    );
+
+    await call("asked").findByText("Preview of Usage is ready");
+    expect(call("other").queryByTestId(CARD)).toBeNull();
   });
 });

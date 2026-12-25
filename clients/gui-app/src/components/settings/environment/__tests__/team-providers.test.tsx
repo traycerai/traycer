@@ -38,6 +38,7 @@ import {
   personalPoolSource,
   poolSource,
   registerBorrowableRemoteSession,
+  setTeamPageHostDirectoryAvailability,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
@@ -155,6 +156,7 @@ function seedLegacyProviderRecords(
   harness.queryClient.setQueryDefaults(queryKey, { staleTime: Infinity });
   harness.queryClient.setQueryData<EnvironmentProfileRecords>(queryKey, {
     profileSyncEnabled: false,
+    environmentRevision: null,
     providers: [],
     removedProfiles: [],
     providerKeys: [],
@@ -1053,6 +1055,8 @@ describe("Provider settings for an environment", () => {
       );
       negotiateMethodsOn(studioHost.hostId, negotiated);
       registerBorrowableRemoteSession(studioHost.hostId);
+      // This window has no route to the first computer: it is offline here.
+      setTeamPageHostDirectoryAvailability(primaryHost.hostId, false);
       seedLegacyProviderRecords(harness, source);
       render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 

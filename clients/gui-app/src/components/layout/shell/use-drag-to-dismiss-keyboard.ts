@@ -9,6 +9,7 @@ import {
   verticalScrollTargetForDownwardDrag,
   type DirectionalCommitLimits,
 } from "@/components/layout/shell/shell-gestures";
+import { blurUnmarked, clearMark } from "@/lib/dom/blur-unmarked";
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**
@@ -282,6 +283,8 @@ export function useDragToDismissKeyboard(): void {
     // under the finger before it sends a tap's click, and sends none when that
     // has moved, so the button that was tapped would do nothing.
     const dismissOnceClicked = (entry: Element | null): void => {
+      // Before the wait: Android takes the focus itself just ahead of the click.
+      if (stillFocused(entry)) clearMark(entry);
       const landed = (): void => {
         forgetTapsClick();
         dismiss(entry);
@@ -295,15 +298,16 @@ export function useDragToDismissKeyboard(): void {
     };
 
     const dismiss = (entry: Element | null): void => {
-      // Compared, not merely re-checked. "Some text entry is still focused" is
-      // satisfied by a DIFFERENT one, so a picker or route change that
-      // autofocuses its own field mid-gesture would have its field blurred by a
-      // gesture aimed at the field before it. Only the entry this gesture
-      // started on may be dismissed, and only while it still holds focus.
-      if (entry === null) return;
-      if (document.activeElement !== entry) return;
-      if (entry instanceof HTMLElement) entry.blur();
+      if (stillFocused(entry)) blurUnmarked(entry);
     };
+
+    // Compared, not merely re-checked. "Some text entry is still focused" is
+    // satisfied by a DIFFERENT one, so a picker or route change that
+    // autofocuses its own field mid-gesture would have its field blurred by a
+    // gesture aimed at the field before it. Only the entry this gesture
+    // started on may be dismissed, and only while it still holds focus.
+    const stillFocused = (entry: Element | null): entry is HTMLElement =>
+      entry instanceof HTMLElement && document.activeElement === entry;
 
     const handleTouchCancel = (): void => {
       tap = null;
