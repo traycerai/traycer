@@ -1,0 +1,64 @@
+import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
+import type {
+  DeferredTriggerProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
+import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
+import type { ToolSegment } from "@/stores/composer/chat-store";
+
+/** The words a trigger's card shows for its event. */
+export type ProposedEventLabelReader = (
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+) => string;
+
+/** Find's unit in the card of a connector or a trigger a bot proposed. */
+export function proposalFindUnitId(blockId: string): string {
+  return `proposal:${blockId}`;
+}
+
+/** What a proposed trigger's card names besides its event. */
+export function triggerProposalText(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): {
+  readonly name: string;
+  readonly scope: string;
+  readonly filters: ReadonlyArray<string>;
+} {
+  return {
+    name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
+    scope: "state" in proposal ? proposal.scopeKey : proposal.scopeLabel,
+    filters: Object.entries(proposal.filters).map(
+      ([key, value]) =>
+        `${triggerParameterLabel(key)} · ${
+          Array.isArray(value) ? value.join(", ") : String(value)
+        }`,
+    ),
+  };
+}
+
+/**
+ * The words find counts in a proposal's card, `null` where the block has none.
+ * Only a bot's conversation still draws a card the person dismissed.
+ */
+export function proposalFindText(
+  segment: Pick<
+    ToolSegment,
+    "connectorProposal" | "deferredTriggerProposal" | "triggerProposal"
+  >,
+  isBotConversation: boolean,
+  eventLabel: ProposedEventLabelReader,
+): string | null {
+  const { connectorProposal } = segment;
+  if (connectorProposal !== undefined) {
+    return connectorProposal.dismissed && !isBotConversation
+      ? null
+      : connectorCatalogueName(connectorProposal.catalogueId);
+  }
+  const trigger = segment.deferredTriggerProposal ?? segment.triggerProposal;
+  if (trigger === undefined) return null;
+  const dismissed =
+    "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
+  if (dismissed && !isBotConversation) return null;
+  const { filters, name, scope } = triggerProposalText(trigger);
+  return [name, scope, eventLabel(trigger), ...filters].join("\n");
+}

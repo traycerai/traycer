@@ -2,13 +2,24 @@ import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { memo, useCallback, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { AddSecretDialog } from "@/components/settings/secrets/add-secret-dialog";
 import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
+import {
+  SecretComputersContext,
+  secretComputersById,
+} from "@/components/settings/secrets/secret-computers";
 import { SecretRow } from "@/components/settings/secrets/secret-row";
 import { EnvironmentSecretsPage } from "@/components/settings/secrets/secrets-page-environment";
 import { SecretsListReadFailure } from "@/components/settings/secrets/secrets-list-layout";
@@ -19,6 +30,7 @@ import {
   useEnvironmentSecretsAccess,
   useEnvironmentSecretsWriter,
   useSecretsCapabilitiesAfterPromotion,
+  useSecretsReachComputers,
   type SecretsForm,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import {
@@ -43,6 +55,7 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
 import {
   PERSONAL_SECRETS_READ_FAILED,
   SECRETS_ADD_LABEL,
+  SECRETS_CURSOR_LINE,
 } from "@/lib/sandboxes/secrets-page-copy";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
@@ -328,6 +341,12 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
     form === "released" ? isListedSecret : isEnvironmentListedSecret,
   );
   const access = useEnvironmentSecretsAccess(configurationClient);
+  const reach = useSecretsReachComputers(configurationClient);
+  const listed = list.data?.secrets;
+  const computers = useMemo(
+    () => ({ reach, byId: secretComputersById(listed) }),
+    [reach, listed],
+  );
   const audience = useSecretsAudience();
   const reread = useSecretsReread(props.hostId);
   // One owner for the environment form's focus, across its loading, error,
@@ -344,7 +363,7 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
     addSecret,
     !released,
   );
-  return (
+  const content = (
     <section
       ref={region}
       tabIndex={released ? undefined : -1}
@@ -392,6 +411,19 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
           onChanged={reread}
         />
       ) : null}
+      {reach ? (
+        <p
+          className="max-w-[72ch] text-ui-xs text-muted-foreground"
+          data-testid="secrets-cursor-line"
+        >
+          {SECRETS_CURSOR_LINE}
+        </p>
+      ) : null}
     </section>
+  );
+  return (
+    <SecretComputersContext.Provider value={computers}>
+      {content}
+    </SecretComputersContext.Provider>
   );
 }

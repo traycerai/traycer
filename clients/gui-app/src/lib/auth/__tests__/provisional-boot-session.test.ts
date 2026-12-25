@@ -1462,7 +1462,7 @@ describe("AuthService provisional boot session", () => {
         const bearer = authHeader.startsWith("Bearer ")
           ? authHeader.slice("Bearer ".length)
           : authHeader;
-        if (url.endsWith("/api/v3/user/sessions")) {
+        if (url.endsWith("/api/v3/user/sessions?include=sandbox")) {
           listSessionsCalls += 1;
           return status(401);
         }
@@ -1565,7 +1565,7 @@ describe("AuthService provisional boot session", () => {
         const bearer = authHeader.startsWith("Bearer ")
           ? authHeader.slice("Bearer ".length)
           : authHeader;
-        if (url.endsWith("/api/v3/user/sessions")) {
+        if (url.endsWith("/api/v3/user/sessions?include=sandbox")) {
           listSessionsCalls += 1;
           return status(401);
         }
@@ -2188,7 +2188,7 @@ describe("AuthService provisional boot session", () => {
         const bearer = authHeader.startsWith("Bearer ")
           ? authHeader.slice("Bearer ".length)
           : authHeader;
-        if (url.endsWith("/api/v3/user/sessions")) {
+        if (url.endsWith("/api/v3/user/sessions?include=sandbox")) {
           listSessionsCalls += 1;
           return status(401);
         }

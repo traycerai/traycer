@@ -16,34 +16,28 @@ export function ChangeHostDialogMount(props: {
   readonly tabId: string;
 }): ReactNode {
   const { tabId } = props;
-  const request = useChangeHostDialogStore((state) =>
-    state.request?.chat.tabId === tabId ? state.request : null,
-  );
+  const request = useChangeHostDialogStore((state) => state.byTabId[tabId]);
   const chatId = request?.chat.chatId ?? null;
   const chatOpen = useEpicCanvasStore((state) =>
     Object.values(state.canvasByTabId[tabId]?.tilesByInstanceId ?? {}).some(
       (tile) => tile !== undefined && isTileOfChat(tile, chatId),
     ),
   );
-  const closed = request !== null && !chatOpen;
+  const closed = request !== undefined && !chatOpen;
   useEffect(() => {
-    if (closed) closeChangeHost();
-  }, [closed]);
-  useEffect(
-    () => () => {
-      const open = useChangeHostDialogStore.getState().request;
-      if (open?.chat.tabId === tabId) closeChangeHost();
-    },
-    [tabId],
-  );
-  if (request === null || closed) return null;
+    if (closed) closeChangeHost(tabId);
+  }, [closed, tabId]);
+  useEffect(() => () => closeChangeHost(tabId), [tabId]);
+  if (request === undefined || closed) return null;
+  const { epicId, sourceHostId } = request.chat;
   return (
     <MobileTileOpenTargetContext value={request.mobileTarget}>
       <ChangeHostDialog
+        key={JSON.stringify([tabId, epicId, chatId, sourceHostId])}
         chat={request.chat}
         name={request.name}
         pickedHostId={request.pickedHostId}
-        onClose={closeChangeHost}
+        onClose={() => closeChangeHost(tabId)}
       />
     </MobileTileOpenTargetContext>
   );

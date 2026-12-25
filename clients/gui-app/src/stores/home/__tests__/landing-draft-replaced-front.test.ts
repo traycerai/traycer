@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type {
@@ -7,6 +15,10 @@ import type {
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { landingDraftKey, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  captureUnhandledRejections,
+  drainRejections,
+} from "@/lib/drafts/__tests__/unhandled-rejections";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { tabRefKey } from "@/stores/tabs/layout";
@@ -19,6 +31,7 @@ import {
   acquireDraftMirrorSession,
   releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
+  settleLandingAppliesForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
@@ -40,6 +53,27 @@ const ACCOUNT_A = "replaced-front-account-a";
 const ACCOUNT_B = "replaced-front-account-b";
 const HOST = OWNER_HOST_ID;
 const OLD_ID = "replaced-front-old";
+
+/** Refuses to grow the stored drafts, as a full storage does. */
+function refuseLongLandingDraftWrites(): {
+  readonly refusals: () => number;
+  readonly restore: () => void;
+} {
+  const key = landingDraftKey(ACCOUNT_A);
+  const storedLength = window.localStorage.getItem(key)?.length ?? 0;
+  const setItem = Storage.prototype.setItem.bind(window.localStorage);
+  let refusals = 0;
+  const spy = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation((writeKey, value) => {
+      if (writeKey === key && value.length > storedLength) {
+        refusals += 1;
+        throw new DOMException("storage quota exceeded", "QuotaExceededError");
+      }
+      setItem(writeKey, value);
+    });
+  return { refusals: () => refusals, restore: () => spy.mockRestore() };
+}
 
 function typed(value: string): JsonContent {
   return {
@@ -191,13 +225,10 @@ async function loadOldDraft(): Promise<ControlledStream> {
     [],
     HOST,
   );
-  await vi.waitFor(() => {
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.some((draft) => draft.id === OLD_ID),
-    ).toBe(true);
-  });
+  await settleLandingAppliesForTests();
+  expect(
+    useLandingDraftStore.getState().drafts.some((draft) => draft.id === OLD_ID),
+  ).toBe(true);
   openTab(OLD_ID, "old draft text");
   return stream;
 }
@@ -206,15 +237,14 @@ async function loadRows(
   rows: readonly Extract<DraftDocument, { kind: "landing" }>[],
 ): Promise<ControlledStream> {
   const stream = await startSession(rows, [], HOST);
-  await vi.waitFor(() => {
-    expect(
-      rows.every((row) =>
-        useLandingDraftStore
-          .getState()
-          .drafts.some((draft) => draft.id === row.draftId),
-      ),
-    ).toBe(true);
-  });
+  await settleLandingAppliesForTests();
+  expect(
+    rows.every((row) =>
+      useLandingDraftStore
+        .getState()
+        .drafts.some((draft) => draft.id === row.draftId),
+    ),
+  ).toBe(true);
   return stream;
 }
 
@@ -968,16 +998,10 @@ describe("a replacement after an open draft is deleted", () => {
 
   it("keeps the replacement in front when another background draft is deleted between frames", async () => {
     const background = landingDocument("background-y", 1, "background Y");
-    const stream = await startSession(
-      [landingDocument(OLD_ID, 1, "old draft text"), background],
-      [],
-      HOST,
-    );
-    await vi.waitFor(() => {
-      expect(
-        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
-      ).toEqual(expect.arrayContaining([OLD_ID, "background-y"]));
-    });
+    const stream = await loadRows([
+      landingDocument(OLD_ID, 1, "old draft text"),
+      background,
+    ]);
     vi.useFakeTimers();
     openTab("background-y", "background Y");
     openTab(OLD_ID, "old draft text");
@@ -1061,6 +1085,60 @@ describe("a replacement after an open draft is deleted", () => {
         OLD_ID,
       );
       if (mobile) expect(resumableLandingDraftId()).toBe(OLD_ID);
+    },
+  );
+
+  it.each([
+    { label: "delete frame", listingTombstone: false, pendingText: true },
+    { label: "delete frame", listingTombstone: false, pendingText: false },
+    { label: "listed tombstone", listingTombstone: true, pendingText: true },
+    { label: "listed tombstone", listingTombstone: true, pendingText: false },
+  ])(
+    "handles full storage for $label with pendingText=$pendingText",
+    async ({ listingTombstone, pendingText }) => {
+      const stream = await loadOldDraft();
+      vi.useFakeTimers();
+      const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
+      if (runtime === null) throw new Error("expected the draft runtime");
+      if (pendingText)
+        runtime.setSnapshot(
+          typed("all editor words survive full storage"),
+          null,
+        );
+      else runtime.setSelection({ from: 4, to: 4 });
+
+      const storage = refuseLongLandingDraftWrites();
+      const unhandled = captureUnhandledRejections();
+      onTestFinished(() => {
+        unhandled.stop();
+        storage.restore();
+      });
+      if (listingTombstone) {
+        releaseDraftMirrorSession(HOST);
+        await startSession([], [OLD_ID], HOST);
+      } else {
+        emitDelete(stream, OLD_ID, 1);
+        await flushFrameWork(20);
+      }
+
+      expect(storage.refusals()).toBeGreaterThan(0);
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === OLD_ID);
+      if (pendingText) {
+        expectOpenInFront(OLD_ID, "all editor words survive full storage", [
+          OLD_ID,
+        ]);
+        if (draft === undefined) throw new Error("expected the open draft");
+        expect(draft.generation).toBeGreaterThan(draft.syncedGeneration);
+      } else {
+        expect(stripIds()).not.toContain(OLD_ID);
+        expect(draft).toBeUndefined();
+      }
+
+      vi.useRealTimers();
+      await drainRejections();
+      expect(unhandled.seen).toEqual([]);
     },
   );
 
