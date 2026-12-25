@@ -304,7 +304,7 @@ describe("every new head is the registry's canonical line", () => {
     expect(
       hostStreamRpcRegistry["sessionImport.run"][1].versions[3].contract,
     ).toBe(sessionImportRunV13);
-    expect(hostStreamRpcRegistry["providers.changed"][1].latestMinor).toBe(2);
+    expect(hostStreamRpcRegistry["providers.changed"][1].latestMinor).toBe(3);
     expect(hostStreamRpcRegistry["drafts.subscribe"][1].latestMinor).toBe(1);
   });
 });
@@ -974,7 +974,7 @@ describe("frozen stream frames reject commandcode, live counterparts accept it",
     );
   });
 
-  it("providers.changed 1.1 rejects a commandcode `changed` frame; 1.2's live frame takes it", () => {
+  it("providers.changed 1.1 rejects a commandcode `changed` frame; 1.2 takes it", () => {
     const frame = (id: string) => ({
       kind: "changed",
       providerId: id,
@@ -986,10 +986,10 @@ describe("frozen stream frames reject commandcode, live counterparts accept it",
     expect(
       providersChangedServerFrameSchemaV11.safeParse(frame(NEW_ID)).success,
     ).toBe(false);
-    const live =
+    const v12 =
       hostStreamRpcRegistry["providers.changed"][1].versions[2].contract
         .serverFrameSchema;
-    expect(live.safeParse(frame(NEW_ID)).success).toBe(true);
+    expect(v12.safeParse(frame(NEW_ID)).success).toBe(true);
   });
 
   it("sessionImport.scan/run frozen frames reject commandcode; 1.3 accepts it", () => {

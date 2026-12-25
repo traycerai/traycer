@@ -9,6 +9,7 @@ import {
   PROVIDER_INVALIDATIONS,
 } from "@/hooks/providers/invalidations";
 import {
+  setHostAnnouncesEnvironmentStatus,
   useProvidersChangedHost,
   useProvidersChangedHostIds,
 } from "@/hooks/providers/use-providers-changed-host";
@@ -22,7 +23,10 @@ import {
 } from "@/lib/host/stream-runtime-context";
 import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
+import {
+  queryRereader,
+  rereadMountedQueries,
+} from "@/lib/host/reread-mounted-queries";
 
 const HEALTHY_SESSION_RESET_MS = 30_000;
 
@@ -105,6 +109,14 @@ function ProvidersChangedSubscription(): ReactNode {
       }
     };
 
+    const setAnnouncesStatus = (announces: boolean): void => {
+      setHostAnnouncesEnvironmentStatus(queryClient, hostId, announces);
+    };
+    const rereadEnvironmentStatus = queryRereader(
+      queryClient,
+      hostQueryKeys.methodScope(hostId, "environment.status"),
+    );
+
     function openClient(): void {
       if (disposed) return;
       let client: ProvidersChangedStreamClient | null = null;
@@ -116,6 +128,11 @@ function ProvidersChangedSubscription(): ReactNode {
           reopenScheduler.resetBackoff();
           refreshProviderQueries(providerId);
         },
+        onEnvironmentStatusChanged: () => {
+          if (currentClient !== client) return;
+          setAnnouncesStatus(true);
+          rereadEnvironmentStatus();
+        },
         onConnectionStatus: (status, reason) => {
           if (currentClient !== client) return;
           if (status === "open") {
@@ -125,6 +142,7 @@ function ProvidersChangedSubscription(): ReactNode {
             refreshProviderQueries(null);
             return;
           }
+          setAnnouncesStatus(false);
           if (status !== "closed") return;
           if (
             openedAtMs !== 0 &&
@@ -144,6 +162,7 @@ function ProvidersChangedSubscription(): ReactNode {
       reopenScheduler.dispose();
       currentClient?.close();
       currentClient = null;
+      setAnnouncesStatus(false);
       hostConnection.release();
     };
   }, [hostId, queryClient, unsupported, wsStreamClient]);

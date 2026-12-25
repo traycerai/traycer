@@ -1573,6 +1573,7 @@ import {
   providersChangedV10,
   providersChangedV11,
   providersChangedV12,
+  providersChangedV13,
 } from "@traycer/protocol/host/providers-changed-stream";
 import { cloudRecoveredV10 } from "@traycer/protocol/host/cloud-recovered-stream";
 import {
@@ -18072,11 +18073,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // first minor whose `changed` frame may name Antigravity. A host must not
   // emit that id to a @1.0 subscriber - the frame is an invalidation signal,
   // so withholding it costs a peer nothing it could have acted on. @1.1 is
-  // frozen in turn at the twenty-one ids `1.5.0` shipped, and @1.2 is the
-  // first that may name a later provider.
+  // frozen in turn at the twenty-one ids `1.5.0` shipped, @1.2 at those and
+  // Command Code. @1.3 also says when the host's `environment.status` changed.
   "providers.changed": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: providersChangedV10,
@@ -18086,6 +18087,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         2: {
           contract: providersChangedV12,
+        },
+        3: {
+          contract: providersChangedV13,
         },
       },
     },

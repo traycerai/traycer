@@ -1,9 +1,14 @@
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { planesHaveLocal } from "@/components/settings/move/cohort-rows";
 import { planesFromStatus } from "@/components/settings/move/status-planes";
 import type { ThisComputer } from "@/components/settings/move/this-computer";
 import { teamOwnsHost } from "@/components/settings/environment/environment-picker-model";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
-import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import {
+  type EnvironmentRead,
+  useAnnouncedEnvironmentStatusRead,
+  useEnvironmentStatusRead,
+} from "@/hooks/environment/use-environment-reads";
 import { moveIsPastTheAccept } from "@/lib/environment/move-in-progress";
 
 /**
@@ -61,6 +66,27 @@ export function useThisComputersMove(
     computer.hostId,
     enabled,
   );
+  return useMoveFromStatus(computer, enabled, status);
+}
+
+/** {@link useThisComputersMove} for a reader mounted as long as the window is. */
+export function useThisComputersMoveAnnounced(
+  computer: ThisComputer,
+  enabled: boolean,
+): ThisComputersMove {
+  const status = useAnnouncedEnvironmentStatusRead(
+    computer.client,
+    computer.hostId,
+    enabled,
+  );
+  return useMoveFromStatus(computer, enabled, status);
+}
+
+function useMoveFromStatus(
+  computer: ThisComputer,
+  enabled: boolean,
+  status: EnvironmentRead<EnvironmentStatusResponseV14>,
+): ThisComputersMove {
   const teamOwned = useTeamOwnedOnAccount(computer.hostId);
   if (!enabled || computer.hostId === null) return "unknown";
   if (teamOwned) return "team";

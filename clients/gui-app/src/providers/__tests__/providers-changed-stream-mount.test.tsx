@@ -90,6 +90,7 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
 }));
 
 vi.mock("@/hooks/providers/use-providers-changed-host", () => ({
+  setHostAnnouncesEnvironmentStatus: () => undefined,
   useProvidersChangedHost: () => undefined,
   useProvidersChangedHostIds: () => ["host-A"],
 }));

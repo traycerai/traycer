@@ -10,6 +10,8 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
  */
 interface ProvidersChangedHosts {
   readonly holds: Map<string, number>;
+  /** The held computers whose connected stream says when their status changed. */
+  readonly announcingStatus: Set<string>;
   readonly listeners: Set<() => void>;
   snapshot: ReadonlyArray<string>;
 }
@@ -23,6 +25,7 @@ function providersChangedHostsFor(
   if (existing !== undefined) return existing;
   const created: ProvidersChangedHosts = {
     holds: new Map(),
+    announcingStatus: new Set(),
     listeners: new Set(),
     snapshot: [],
   };
@@ -88,5 +91,43 @@ export function useProvidersChangedHostIds(): ReadonlyArray<string> {
     [hosts],
   );
   const getSnapshot = useCallback(() => hosts.snapshot, [hosts]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function setHostAnnouncesEnvironmentStatus(
+  queryClient: QueryClient,
+  hostId: string,
+  announces: boolean,
+): void {
+  const hosts = providersChangedHostsFor(queryClient);
+  if (hosts.announcingStatus.has(hostId) === announces) return;
+  if (announces) hosts.announcingStatus.add(hostId);
+  else hosts.announcingStatus.delete(hostId);
+  for (const listener of hosts.listeners) listener();
+}
+
+/**
+ * Whether this window now hears when `hostId`'s `environment.status` changes.
+ * A host that says so says it once at the start of every subscription, so one
+ * such message on the current connection proves both that the host can and that
+ * it is listening for the next change. An open stream alone proves neither.
+ */
+export function useHostAnnouncesEnvironmentStatus(
+  hostId: string | null,
+): boolean {
+  const hosts = providersChangedHostsFor(useQueryClient());
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      hosts.listeners.add(listener);
+      return () => {
+        hosts.listeners.delete(listener);
+      };
+    },
+    [hosts],
+  );
+  const getSnapshot = useCallback(
+    () => hostId !== null && hosts.announcingStatus.has(hostId),
+    [hosts, hostId],
+  );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
