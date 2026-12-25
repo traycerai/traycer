@@ -24392,6 +24392,7 @@ describe("<ChatTile />", () => {
           first,
           { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
           null,
+          "owner-1",
         );
       }
 
@@ -24400,6 +24401,7 @@ describe("<ChatTile />", () => {
         first: SandboxSummary,
         node: typeof CHAT_ARTIFACT & { readonly ownerUserId?: string },
         tabId: string | null,
+        creator: "owner-1" | "somebody-else",
       ) {
         installResolvedToolbarCatalog();
         setLegendListScrollContainerScrollHeightOverride(700);
@@ -24431,7 +24433,7 @@ describe("<ChatTile />", () => {
           [teamSubscription(100)],
         );
         cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
-        cloudChatListTestState.creatorUserId = "owner-1";
+        cloudChatListTestState.creatorUserId = creator;
         cloudChatListTestState.ownerUserId = "env_team";
         const mounted = mountedPoolWire(node, true, tabId, null);
         const sessionOf = (hostId: string): FakeStreamSession => {
@@ -24607,6 +24609,7 @@ describe("<ChatTile />", () => {
           teamRow("awake"),
           CHAT_ARTIFACT,
           tabId,
+          "owner-1",
         );
         const ownerKey = () =>
           Object.values(
@@ -25183,6 +25186,44 @@ describe("<ChatTile />", () => {
 
         expect(screen.queryByText("Host copy")).toBeNull();
       });
+
+      it.each(["suspending", "resuming"] as const)(
+        "promises a viewer no send on a next step while the sandbox is %s",
+        async (state) => {
+          setCourierDetailedView(CHAT_ARTIFACT.id, true);
+          const chat = await mountTeamSandboxTile(
+            teamRow(state),
+            { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
+            null,
+            "somebody-else",
+          );
+          const frame = poolWindowedSnapshot({
+            ownerUserId: "env_team",
+            messageText: "Cloud copy",
+            additionalMessages: [
+              openMessageSchema.parse(nextStepsAssistantMessage()),
+            ],
+          });
+          await chat.emit(POOL_HOST_ID, {
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              access: {
+                role: "viewer",
+                ownerUserId: "env_team",
+                canAct: false,
+              },
+            },
+          });
+          const button = getButtonContainingText(
+            "/implementation-validation all",
+          );
+
+          expect(button.disabled).toBe(true);
+          expect(button.getAttribute("aria-disabled")).toBeNull();
+          expect(document.body.textContent).not.toContain("You can send");
+        },
+      );
 
       describe("a person's own sandbox's chat", () => {
         /**
