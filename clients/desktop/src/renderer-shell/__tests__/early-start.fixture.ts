@@ -64,6 +64,8 @@ export interface Page {
   readonly asked: string[];
   readonly unanswered: Set<Promise<unknown>>;
   readonly notices: Array<() => void>;
+  /** A question that reaches main only `until` then. */
+  slow: { readonly channel: string; readonly until: Promise<void> } | null;
   exposed: DesktopPreloadBridge | null;
 }
 
@@ -122,15 +124,20 @@ export function electronOf(page: Page) {
     ipcRenderer: {
       invoke: (channel: string, ...args: unknown[]): Promise<unknown> => {
         page.asked.push(channel);
-        const answer = Promise.resolve()
-          .then(() => electron.handlers.get(channel)?.(event(), ...args))
-          .then((value) => structuredClone(value));
-        const over = (): void => {
-          page.unanswered.delete(answer);
+        const send = (): Promise<unknown> => {
+          const answer = Promise.resolve()
+            .then(() => electron.handlers.get(channel)?.(event(), ...args))
+            .then((value) => structuredClone(value));
+          const over = (): void => {
+            page.unanswered.delete(answer);
+          };
+          page.unanswered.add(answer);
+          answer.then(over, over);
+          return answer;
         };
-        page.unanswered.add(answer);
-        answer.then(over, over);
-        return answer;
+        return page.slow?.channel === channel
+          ? page.slow.until.then(send)
+          : send();
       },
       on: (channel: string, listener: Listener) => {
         const listeners = page.listeners.get(channel) ?? new Set();
@@ -404,6 +411,7 @@ export async function startMain(): Promise<Main> {
         asked: [],
         unanswered: new Set(),
         notices: [],
+        slow: null,
         exposed: null,
       };
       opened.set(windowId, page);

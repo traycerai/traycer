@@ -203,6 +203,11 @@ export function askEarly(bridge: DesktopPreloadBridge): {
     stored.drop();
     session.drop();
   };
+  // Main does not announce a window's own write to it.
+  const forgetTabs = (): void => {
+    tabs.drop();
+    tabsWritable.drop();
+  };
   const served: DesktopPreloadBridge = {
     ...bridge,
     getLastKnownLocalHostId: () => localHostId.take(),
@@ -234,10 +239,15 @@ export function askEarly(bridge: DesktopPreloadBridge): {
         ...perWindowState,
         capabilities: () => capabilities.take(),
         get: () => tabs.take(),
-        update: (patch) =>
-          Object.keys(patch).length === 0
-            ? tabsWritable.take()
-            : perWindowState.update(patch),
+        update: (patch) => {
+          if (Object.keys(patch).length === 0) return tabsWritable.take();
+          forgetTabs();
+          return perWindowState.update(patch);
+        },
+        clear: () => {
+          forgetTabs();
+          return perWindowState.clear();
+        },
       },
     },
   };

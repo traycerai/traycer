@@ -18,6 +18,7 @@ import {
   world,
   type Main,
 } from "./early-start.fixture";
+import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import { markHostRemovedByUser } from "../../electron-main/host/host-removal-state";
 import type { ReactNode } from "react";
 import type { DesktopPreloadBridge } from "../desktop-runner-host";
@@ -51,16 +52,21 @@ function drawn(): Drawing {
 
 /**
  * Starts `windowId`'s page. `meanwhile` runs once main has answered what the
- * page's first module asks, while the app's code is still loading.
+ * page's first module asks, while the app's code is still loading. The
+ * question `slow` names is answered only after the first drawing.
  */
 async function startWindow(
   windowId: string,
   start: {
     readonly asksEarly: boolean;
     readonly meanwhile: () => void | Promise<void>;
+    readonly slow: string | null;
   },
 ): Promise<StartedWindow> {
   const page = main.openWindow(windowId);
+  const firstDrawing = Promise.withResolvers<void>();
+  if (start.slow !== null)
+    page.slow = { channel: start.slow, until: firstDrawing.promise };
   const drawings: Drawing[] = [];
   const draw = (): void => {
     drawings.push(drawn());
@@ -137,6 +143,7 @@ async function startWindow(
     },
     { timeout: 150_000 },
   );
+  firstDrawing.resolve();
   return { drawings };
 }
 
@@ -175,6 +182,7 @@ const STARTS = [
     when: "nothing changes",
     before: NOTHING,
     meanwhile: NOTHING,
+    slow: null,
     drawnAtOnce: true,
     ends: { tabs: [savedTab.name], shows: ALICE },
   },
@@ -185,13 +193,23 @@ const STARTS = [
       await knowLocalHost();
     },
     meanwhile: NOTHING,
+    slow: null,
     drawnAtOnce: true,
+    ends: { tabs: [savedTab.name], shows: ALICE },
+  },
+  {
+    when: "main reads the account's settings slowly",
+    before: NOTHING,
+    meanwhile: NOTHING,
+    slow: RunnerHostInvoke.desktopStateLoadAccount,
+    drawnAtOnce: false,
     ends: { tabs: [savedTab.name], shows: ALICE },
   },
   {
     when: "the person had removed this computer's host",
     before: markHostRemovedByUser,
     meanwhile: NOTHING,
+    slow: null,
     drawnAtOnce: true,
     ends: { tabs: [], shows: "Traycer was removed" },
   },
@@ -201,6 +219,7 @@ const STARTS = [
       vi.stubGlobal("fetch", () => Promise.reject(new TypeError("no network")));
     },
     meanwhile: NOTHING,
+    slow: null,
     drawnAtOnce: true,
     ends: { tabs: [savedTab.name], shows: ALICE },
   },
@@ -216,6 +235,7 @@ const STARTS = [
       );
     },
     meanwhile: NOTHING,
+    slow: null,
     drawnAtOnce: true,
     ends: { tabs: [savedTab.name], shows: "Sign in" },
   },
@@ -225,6 +245,7 @@ const STARTS = [
       world.credentials = () => Promise.reject(new Error("unreadable"));
     },
     meanwhile: NOTHING,
+    slow: null,
     drawnAtOnce: false,
     ends: { tabs: [], shows: "Could not read saved credentials" },
   },
@@ -232,6 +253,7 @@ const STARTS = [
     when: "another window signs Alice out meanwhile",
     before: NOTHING,
     meanwhile: () => signOutElsewhere(main),
+    slow: null,
     drawnAtOnce: false,
     ends: { tabs: [], shows: "Welcome to Traycer" },
   },
@@ -239,6 +261,7 @@ const STARTS = [
     when: "another window signs Bob in meanwhile",
     before: NOTHING,
     meanwhile: () => signInElsewhere(main, BOB),
+    slow: null,
     drawnAtOnce: false,
     ends: { tabs: [], shows: BOB },
   },
@@ -252,12 +275,13 @@ describe("a window's start", () => {
     ]),
   )(
     "ends on the same page when $when: $form",
-    async ({ before, meanwhile, asksEarly, drawnAtOnce, ends }) => {
+    async ({ before, meanwhile, slow, asksEarly, drawnAtOnce, ends }) => {
       await before();
       main = await startMain();
       const { drawings } = await startWindow("window-a", {
         asksEarly,
         meanwhile,
+        slow,
       });
       const end = {
         tabs: ends.tabs,

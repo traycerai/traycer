@@ -130,6 +130,21 @@ describe("a window of an account it has seen before", () => {
     ).toHaveLength(SIGN_IN_QUESTIONS.length);
   });
 
+  it("gives each answer once, and asks main the second time", async () => {
+    const { page, bridge, served, holdAccount } = await startPage("window-a");
+    holdAccount();
+    await settled(page);
+    const before = page.asked.length;
+    await appQuestions(served);
+    const first = page.asked.slice(before);
+    await appQuestions(served);
+    const second = page.asked.slice(before);
+    await appQuestions(bridge);
+
+    expect(first).toEqual([]);
+    expect(second).toEqual(page.asked.slice(before + second.length));
+  });
+
   it("hears whether its tabs can be saved before main's next batch of saves is due", async () => {
     const { page, bridge, holdAccount } = await startPage("window-a");
     holdAccount();
@@ -141,19 +156,42 @@ describe("a window of an account it has seen before", () => {
     expect(answer?.capabilities).toEqual(main.windows.capabilities());
   });
 
-  it("reads its own write back, which main does not announce to it", async () => {
+  it.each([{ first: "the page's first script" }, { first: "the app" }])(
+    "reads its own write back, which main does not announce to it, when $first asked for the tabs first",
+    async ({ first }) => {
+      const { page, bridge, served, holdAccount } = await startPage("window-a");
+      if (first === "the app") await appQuestions(served);
+      holdAccount();
+      await settled(page);
+      if (first !== "the app") await appQuestions(served);
+      const { landingAdmissionId } = await bridge.windows.perWindowState.get();
+      const { perWindowState } = served.windows;
+      const written = await perWindowState.update({
+        ...(landingAdmissionId === undefined ? {} : { landingAdmissionId }),
+        epicTabs: [savedTab, movedTab],
+      });
+
+      expect((await perWindowState.get()).epicTabs).toEqual([
+        savedTab,
+        movedTab,
+      ]);
+      expect((await perWindowState.update({}))?.revision).toBe(
+        written?.revision,
+      );
+    },
+  );
+
+  it("asks for its tabs again once it has cleared them", async () => {
     const { page, served, holdAccount } = await startPage("window-a");
     holdAccount();
     await settled(page);
-    const { landingAdmissionId } = (await appQuestions(served)).tabs;
-    await served.windows.perWindowState.update({
-      ...(landingAdmissionId === undefined ? {} : { landingAdmissionId }),
-      epicTabs: [savedTab, movedTab],
-    });
+    const askedEarly = page.asked.length;
+    await served.windows.perWindowState.clear();
+    await served.windows.perWindowState.get();
 
-    expect((await served.windows.perWindowState.get()).epicTabs).toEqual([
-      savedTab,
-      movedTab,
+    expect(page.asked.slice(askedEarly)).toEqual([
+      RunnerHostInvoke.perWindowStateClear,
+      RunnerHostInvoke.perWindowStateGet,
     ]);
   });
 
