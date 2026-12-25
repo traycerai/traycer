@@ -425,6 +425,7 @@ describe("the transcript a move carries", () => {
       openWindow: () => ({
         store: beside.store,
         acceptMessage: () => undefined,
+        closeStream: () => undefined,
         setVisible: () => undefined,
         dispose: beside.dispose,
       }),

@@ -746,21 +746,22 @@ function courierRowView({
     (transcript.invalidated ||
       ordinal >= fetchStart ||
       ordinal === transcriptTailEnd(transcript) - 1);
-  // The index alone decides such a row, and one that left the view has no body
-  // to wait for, so neither a saved place nor the greeting keeps its space.
-  const leftOutOfIndex = (entry: RowSkeletonEntry): boolean =>
-    transcript !== null &&
-    transcript.focused !== null &&
-    focusedIndexLeavesOut(entry, exchangePeers);
+  const inFocusedIndex = transcript !== null && transcript.focused !== null;
+  // Such a row has no body to wait for, so neither a saved place nor the
+  // greeting keeps its space.
+  const leftTheView = (entry: RowSkeletonEntry): boolean =>
+    inFocusedIndex && entry.focusedClass === "none";
+  const indexHides = (entry: RowSkeletonEntry): boolean =>
+    courierHidesUnloadedRow(entry) ||
+    (inFocusedIndex && focusedIndexLeavesOut(entry, exchangePeers));
   const hidesIndexedRow = (entry: RowSkeletonEntry): boolean =>
-    leftOutOfIndex(entry) ||
-    (canHide(entry) &&
-      (courierHidesUnloadedRow(entry) || rememberedOmitted(entry)));
+    leftTheView(entry) ||
+    (canHide(entry) && (indexHides(entry) || rememberedOmitted(entry)));
   return {
     withheldRowIds,
     hidesIndexedRow,
     hidesUnloadedRow: (entry, ordinal) => {
-      if (entry !== null && leftOutOfIndex(entry)) return true;
+      if (entry !== null && leftTheView(entry)) return true;
       if (!canHide(entry)) return false;
       if (
         ordinal >= tailStart &&
@@ -771,7 +772,7 @@ function courierRowView({
         return !holdsSavedPlace(entry);
       }
       if (entry === null) return false;
-      if (courierHidesUnloadedRow(entry)) return true;
+      if (indexHides(entry)) return true;
       return (
         !holdsSavedPlace(entry) &&
         (rememberedOmitted(entry) || hidesSilentLiveRow(entry, ordinal))

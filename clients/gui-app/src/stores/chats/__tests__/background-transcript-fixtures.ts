@@ -128,8 +128,18 @@ export function chat(input: {
   const behindStore =
     input.behind === "one-session" ? screenStore : chatStore().store;
   const releases: (() => void)[] = [];
-  const hold = vi.fn((_ordinal: number) => {
-    const release = vi.fn();
+  // Writes to the store, as the real hold does, so that store's listeners run
+  // while the row is still being held.
+  const writeHeld = (next: (held: readonly number[]) => number[]): void => {
+    behindStore.setState((state) => ({
+      heldReadOrdinals: next(state.heldReadOrdinals),
+    }));
+  };
+  const hold = vi.fn((ordinal: number) => {
+    writeHeld((held) => [...held, ordinal]);
+    const release = vi.fn(() => {
+      writeHeld((held) => held.filter((at) => at !== ordinal));
+    });
     releases.push(release);
     return release;
   });
@@ -155,6 +165,7 @@ export function chat(input: {
   };
   return {
     screenStore,
+    behindStore,
     transcripts,
     open,
     hold,

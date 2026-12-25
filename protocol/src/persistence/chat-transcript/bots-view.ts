@@ -50,7 +50,7 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 12;
+export const BOTS_VIEW_RULE_VERSION = 13;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 type SandboxCardSource = Pick<
@@ -234,7 +234,8 @@ function rootCardBlockIndex(
   }
 }
 
-function nestsUnderCard(block: OpenContentBlock): boolean {
+/** Whether the app draws a block inside the card it names as its parent. */
+export function nestsUnderCard(block: OpenContentBlock): boolean {
   switch (block.type) {
     case "text":
     case "reasoning":

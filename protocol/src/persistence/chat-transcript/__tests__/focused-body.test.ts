@@ -9,7 +9,10 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/focused-body";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { personRecordCopy } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
-import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import {
+  isTextLeftOut,
+  richTextCopy,
+} from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import type { FocusedTurnSlice } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
@@ -253,7 +256,7 @@ describe("focusedTurnBody", () => {
     );
   });
 
-  it("keeps a person steer's content whole, and strips an agent steer's sender", () => {
+  it("keeps a person steer's content whole, and marks an agent steer's text left out", () => {
     const personDoc = {
       type: "doc",
       content: [
@@ -335,14 +338,12 @@ describe("focusedTurnBody", () => {
       reply: { expectsReply: false },
       inReplyTo: null,
     });
-    // Another agent's words are drawn on its line, filtered as rich text.
-    expect(agentSteerCopy.content).toEqual(
-      richTextCopy(agentSteerCopy.content),
-    );
-    expect(JSON.stringify(agentSteerCopy.content)).toContain("agent words");
+    // No record holds this steer: the row is drawn from the block.
+    expect(isTextLeftOut(agentSteerCopy.content)).toBe(true);
 
     const json = JSON.stringify(body.records);
     for (const marker of [
+      "agent words",
       "PRIVATE-N",
       "PRIVATE-R",
       "PRIVATE-IN",
@@ -390,14 +391,16 @@ describe("focusedTurnBody", () => {
       reply: { expectsReply: true, responseId: "PRIVATE-REPLY" },
     };
 
-    it("copies another agent's steered message by who sent it and what it said", () => {
+    it("copies another agent's steered message by who sent it, its text marked left out", () => {
       const { messages } = steeredBody("msg-a1", otherAgent, "agent words");
       const body = buildTurnBody(messages, [], "t-1", false);
       const copy = body.records.find((record) => record.messageId === "msg-a1");
 
-      const json = JSON.stringify(copy);
-      expect(json).toContain("agent words");
+      if (copy?.role !== "user") throw new Error("expected the record");
+      expect(isTextLeftOut(copy.message.content)).toBe(true);
+      const json = JSON.stringify(body.records);
       expect(json).toContain("agent-1");
+      expect(json).not.toContain("agent words");
       expect(json).not.toContain("PRIVATE-");
     });
 
@@ -1103,6 +1106,30 @@ describe("focusedTurnBody declines", () => {
     expect(focusedTurnBody({ ...input, models: new Map() })).toEqual({
       declined: "missing-input",
     });
+  });
+
+  it("declines when the copy would name other agents or place the recovery actions elsewhere", () => {
+    const input = turnInputOf(
+      [assistantTurnWith([sendToPerson({ blockId: "send-1" })], "t-other", {})],
+      [],
+      "t-other",
+      false,
+    );
+    const model = input.models.get(0);
+    if (model === undefined) throw new Error("expected a model");
+
+    for (const other of [
+      { exchangeAgentIds: ["bot-2"] },
+      { manualRungAnchorId: "error-1" },
+      { routingSettledNoticeId: "notice-1" },
+    ]) {
+      expect(
+        focusedTurnBody({
+          ...input,
+          models: new Map([[0, { ...model, ...other }]]),
+        }),
+      ).toEqual({ declined: "other-order" });
+    }
   });
 
   it("declines a turn holding a recovery reply", () => {

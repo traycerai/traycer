@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
+import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
+  BOT,
   bubbleRow,
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
@@ -12,6 +15,7 @@ import {
   userRow,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { advanceLegendListFrames } from "@/components/chat/__tests__/legend-list-test-environment";
+import { transientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   skeletonEntry,
   span,
@@ -177,6 +181,28 @@ describe("rows that leave a Focused index", () => {
     expect(list.request(next)).toBeNull();
   });
 
+  it("removes a transient live copy at once", async () => {
+    const prompt = userRow(0, "Ship it", DAY);
+    const kept = send(1, "assistant:kept", "All checks passed.", false);
+    const live: ChatMessage = {
+      ...send(2, "assistant:run", "Waiting on workers.", true),
+      persistentMessageId: transientLiveAssistantMessageId("run"),
+    };
+    const rows = [prompt, kept, live];
+    const window = focusedWindow(rows, [prompt, kept], rows.map(entryFor));
+    const list = await drawn(rows, window);
+    expect(screen.getByText("Waiting on workers.")).toBeTruthy();
+
+    act(() => {
+      list.mounted.update({ transcriptWindow: leaveOut(window, [2], null) });
+    });
+
+    expect(screen.queryByText("Waiting on workers.")).toBeNull();
+    expect(placeholders()).toEqual([]);
+    await settle();
+    expect(placeholders()).toEqual([]);
+  });
+
   it("removes a settled part of the turn that is still running", async () => {
     const prompt = userRow(0, "Ship it", DAY);
     const settled = send(1, "assistant:run", "Looking now.", false);
@@ -281,4 +307,56 @@ describe("telling the tile the rows are on the page", () => {
     await settle();
     expect(onRowsDrawn).toHaveBeenCalled();
   });
+});
+
+describe("the row that ends a new bot's greeting turn", () => {
+  /** Another agent's message, as the Focused index names it: no body, no peer. */
+  function agentNote(row: ChatMessage): RowSkeletonEntry {
+    return {
+      ...entryFor(row),
+      sentByAgent: true,
+      focusedClass: "exchange",
+      focusedExchangeAgentIds: [TRAYCER_SYSTEM_SENDER_AGENT_ID],
+    };
+  }
+
+  const greeting: ChatMessage = {
+    ...userRow(0, "Greet them", DAY),
+    id: botGreetingMessageId(BOT),
+    agentSenderInfo: {
+      agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+      senderTitle: null,
+      expectReply: false,
+      responseId: null,
+    },
+  };
+  const hello = send(1, "assistant:hello", "Hi there.", false);
+  const ending = userRow(2, "First note", DAY + 20_000);
+  const reply = send(3, "assistant:reply", "Noted.", false);
+  const later = userRow(4, "Second note", DAY + 40_000);
+  const last = send(5, "assistant:last", "All done.", false);
+  const rows = [greeting, hello, ending, reply, later, last];
+  const loaded = [greeting, hello, reply, last];
+  const skeleton: RowSkeletonEntry[] = rows.map((row) => {
+    if (row === ending || row === later) return agentNote(row);
+    return {
+      ...entryFor(row),
+      focusedClass: row === greeting ? "full" : "drawn",
+    };
+  });
+  const inFocused = focusedWindow(rows, loaded, skeleton);
+
+  it.each([
+    ["a Focused index", inFocused],
+    ["the index of every row", { ...inFocused, focused: null }],
+  ])(
+    "keeps its placeholder and is asked for over %s",
+    async (_index, window) => {
+      const list = await drawn(loaded, window);
+
+      expect(screen.getByText("All done.")).toBeTruthy();
+      expect(placeholders()).toEqual(["2"]);
+      expect(list.request(window)).toEqual({ fromOrdinal: 2, toOrdinal: 3 });
+    },
+  );
 });

@@ -8,7 +8,10 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
-import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
+import {
+  useChatExchangePeers,
+  useCourierExchangePeers,
+} from "@/components/courier/use-courier-exchange-peers";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import type { ToolSegment } from "@/stores/composer/chat-store";
@@ -19,6 +22,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
 import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
 
@@ -285,6 +289,35 @@ describe("useCourierExchangePeers", () => {
       exchangePeers: peers,
     });
     expect(projected).toEqual([]);
+  });
+});
+
+describe("useChatExchangePeers", () => {
+  /** The peers of `chatId` with no conversation scope around the hook. */
+  function unscoped(handle: OpenEpicStoreHandle, chatId: string) {
+    return renderHook(() => useChatExchangePeers(chatId), {
+      wrapper: ({ children }) => (
+        <EpicSessionContext value={handle}>
+          <TeammateTaskBotsContext value={teammateBots}>
+            {children}
+          </TeammateTaskBotsContext>
+        </EpicSessionContext>
+      ),
+    }).result.current;
+  }
+
+  it.each([
+    ["the bot's chat", BOT],
+    ["its thread", THREAD],
+  ])("answers for %s as the conversation's own hook does", (_case, chatId) => {
+    const { result, handle } = setup(chatId, BOT, []);
+    expect(result.current.size).toBeGreaterThan(0);
+    expect(unscoped(handle, chatId)).toEqual(result.current);
+  });
+
+  it("names nobody for a chat the task does not hold", () => {
+    const { handle } = setup(BOT, BOT, []);
+    expect(unscoped(handle, "elsewhere").size).toBe(0);
   });
 });
 

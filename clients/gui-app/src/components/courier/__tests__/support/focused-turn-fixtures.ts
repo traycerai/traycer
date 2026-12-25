@@ -1376,6 +1376,30 @@ export function drawnView(
   peers: CourierExchangePeers,
   cut: number | null,
 ): DrawnView {
+  const rendered = renderedRows(messages, events);
+  // The app draws a converted chat's old part classic, whole.
+  const isOld = (row: ChatMessage): boolean =>
+    cut !== null && row.createdAt < cut;
+  const old = rendered.filter(isOld);
+  const projected = projectCourierTranscript({
+    exchangePeers: peers,
+    messages: rendered.filter((row) => !isOld(row)),
+    judgingApprovalIds: new Set(),
+  });
+  const joined = [...old, ...joinCourierLinesAcrossRows(projected, () => true)];
+  return {
+    projectedIds: [...old, ...projected].map((row) => row.id),
+    rows: joined.map(drawnRow),
+    joinedIds: joined.map((row) => row.id),
+    marks: pairCourierReactions(rendered),
+  };
+}
+
+/** The chat's rows as the app builds them, before the focused view projects them. */
+export function renderedRows(
+  messages: readonly Message[],
+  events: readonly ChatEvent[],
+): readonly ChatMessage[] {
   const input: RenderedMessagesInput = {
     messages: [...messages],
     events: [...events],
@@ -1396,22 +1420,7 @@ export function drawnView(
   );
   const rendered = result.current;
   unmount();
-  // The app draws a converted chat's old part classic, whole.
-  const isOld = (row: ChatMessage): boolean =>
-    cut !== null && row.createdAt < cut;
-  const old = rendered.filter(isOld);
-  const projected = projectCourierTranscript({
-    exchangePeers: peers,
-    messages: rendered.filter((row) => !isOld(row)),
-    judgingApprovalIds: new Set(),
-  });
-  const joined = [...old, ...joinCourierLinesAcrossRows(projected, () => true)];
-  return {
-    projectedIds: [...old, ...projected].map((row) => row.id),
-    rows: joined.map(drawnRow),
-    joinedIds: joined.map((row) => row.id),
-    marks: pairCourierReactions(rendered),
-  };
+  return rendered;
 }
 
 function drawnRow(row: ChatMessage): unknown {
@@ -1419,13 +1428,16 @@ function drawnRow(row: ChatMessage): unknown {
   // Details open from a bubble of the bot's own words.
   const hasBubble = row.segments.some((segment) => segment.kind === "text");
   // Traycer's own rows never draw their message's words: an answer is drawn
-  // from the request's block.
-  const fromTraycer = row.agentSenderInfo?.agentId === SYSTEM;
+  // from the request's block. Nor does a row drawn as a line, which names who
+  // wrote to the bot (`CourierBotExchangeLine`).
+  const exchange = courierExchangeOf(row);
+  const drawsNoWords =
+    exchange !== null || row.agentSenderInfo?.agentId === SYSTEM;
   return {
     id: row.id,
     persistentMessageId: row.persistentMessageId,
     role: row.role,
-    content: fromTraycer ? null : row.content,
+    content: drawsNoWords ? null : row.content,
     structuredContent: fromPerson ? row.structuredContent : null,
     createdAt: row.createdAt,
     sentAt: row.sentAt,
@@ -1437,8 +1449,8 @@ function drawnRow(row: ChatMessage): unknown {
     routingSettledNoticeId: row.routingSettledNoticeId,
     agentSenderId: row.agentSenderInfo?.agentId,
     assistantMeta: hasBubble ? row.assistantMeta : null,
-    exchange: courierExchangeOf(row),
-    segments: fromTraycer
+    exchange,
+    segments: drawsNoWords
       ? []
       : row.segments.map((segment) => drawnSegment(row, segment)),
   };

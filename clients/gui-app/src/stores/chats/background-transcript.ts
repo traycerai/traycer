@@ -1,12 +1,15 @@
 import type { StoreApi } from "zustand";
 import { placeholderRowHeight } from "@/components/chat/chat-transcript-placeholder-height";
-import { courierHidesUnloadedRow } from "@/components/courier/courier-transcript-projection";
+import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
+import {
+  courierHidesUnloadedRow,
+  focusedIndexLeavesOut,
+} from "@/components/courier/courier-transcript-projection";
 import { whenIdle } from "@/lib/when-idle";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
 import {
   EAGER_TAIL_ROW_COUNT,
-  isRowLeftOut,
   isTailHydrated,
   transcriptIndexOf,
   type TranscriptIndex,
@@ -24,8 +27,10 @@ const SCREEN_ROW_MAX_PX = 160;
 export interface BackgroundTranscriptSession {
   /** The chat's session with the window of the view on screen. */
   readonly store: StoreApi<ChatSessionState>;
-  /** Absent on a published copy, which has one window. */
+  /** `undefined` for a chat with one view, a published copy included. */
   readonly transcripts: ChatTranscriptViews | undefined;
+  /** The task's bots and threads, whose messages Focused draws. */
+  readonly exchangePeers: CourierExchangePeers;
 }
 
 /**
@@ -36,6 +41,7 @@ export interface BackgroundTranscriptSession {
 export function lastScreenOrdinals(
   window: TranscriptWindow,
   screenHeightPx: number,
+  exchangePeers: CourierExchangePeers,
 ): readonly number[] {
   const ordinals: number[] = [];
   let height = 0;
@@ -49,7 +55,9 @@ export function lastScreenOrdinals(
     const entry = window.skeleton[ordinal] ?? null;
     if (
       window.focused !== null &&
-      (isRowLeftOut(window, ordinal) || courierHidesUnloadedRow(entry))
+      entry !== null &&
+      (focusedIndexLeavesOut(entry, exchangePeers) ||
+        courierHidesUnloadedRow(entry))
     )
       continue;
     ordinals.push(ordinal);
@@ -77,37 +85,51 @@ export function loadTranscriptInBackground(
   index: TranscriptIndex,
   screenHeightPx: number,
 ): () => void {
-  const { store, transcripts } = session;
+  const { store, transcripts, exchangePeers } = session;
   if (transcripts === undefined) return () => undefined;
   let cancelIdle: (() => void) | null = null;
   let waitedFor: TranscriptWindow["spans"] | null = null;
-  let held: {
-    readonly epoch: number;
-    readonly releases: readonly (() => void)[];
-  } | null = null;
+  let heldEpoch: number | null = null;
+  let releases: readonly (() => void)[] = [];
 
   const releaseHeld = (): void => {
-    const releases = held?.releases ?? [];
-    held = null;
-    for (const release of releases) release();
+    const due = releases;
+    releases = [];
+    for (const release of due) release();
   };
   const holdLastScreen = (): void => {
     if (!transcripts.ready(index)) return;
     const other = transcripts.storeOf(index).getState();
     const { transcriptWindow } = other;
+    // An index still arriving does not say which rows draw nothing.
+    if (!isLoaded(transcriptWindow)) return;
     // One window can serve both views, and the reader's own place holds that.
     if (transcriptIndexOf(transcriptWindow) !== index) return;
-    if (held?.epoch === transcriptWindow.epoch) return;
+    if (heldEpoch === transcriptWindow.epoch) return;
+    // Before the holds change: each one writes to the store this listens to.
+    heldEpoch = transcriptWindow.epoch;
     // Another epoch numbers its rows anew.
     releaseHeld();
-    held = {
-      epoch: transcriptWindow.epoch,
-      releases: lastScreenOrdinals(transcriptWindow, screenHeightPx).map(
-        (ordinal) => other.holdTranscriptOrdinal(ordinal),
-      ),
-    };
+    releases = lastScreenOrdinals(
+      transcriptWindow,
+      screenHeightPx,
+      exchangePeers,
+    ).map((ordinal) => other.holdTranscriptOrdinal(ordinal));
   };
-  const stopHolding = transcripts.subscribe(holdLastScreen);
+  // `transcripts` tells when another store serves the view, and only that store
+  // tells when its index is complete or its epoch changes.
+  let followed: StoreApi<ChatSessionState> | null = null;
+  let stopFollowing = (): void => undefined;
+  const followOther = (): void => {
+    const other = transcripts.storeOf(index);
+    if (other !== followed) {
+      stopFollowing();
+      followed = other;
+      stopFollowing = other.subscribe(holdLastScreen);
+    }
+    holdLastScreen();
+  };
+  let stopViews = (): void => undefined;
 
   const openWhenIdle = (): void => {
     const { transcriptWindow } = store.getState();
@@ -126,7 +148,8 @@ export function loadTranscriptInBackground(
     cancelIdle = whenIdle(() => {
       stopWatching();
       transcripts.open(index);
-      holdLastScreen();
+      stopViews = transcripts.subscribe(followOther);
+      followOther();
     });
   };
   const stopWatching = store.subscribe(openWhenIdle);
@@ -134,8 +157,9 @@ export function loadTranscriptInBackground(
 
   return () => {
     stopWatching();
-    stopHolding();
     cancelIdle?.();
+    stopViews();
+    stopFollowing();
     releaseHeld();
   };
 }

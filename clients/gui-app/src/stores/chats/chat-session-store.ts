@@ -4676,6 +4676,8 @@ interface BuiltChatSessionStore {
   readonly handle: ChatSessionStoreHandle;
   /** Seats a message the chat's session was told the host accepted. */
   readonly seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"];
+  /** Ends the stream and keeps the transcript, until a retry opens another. */
+  readonly closeStream: () => void;
 }
 
 /** What a store may answer for, and the names it holds its memory under. */
@@ -6507,8 +6509,8 @@ function buildChatSessionStore(
 
     const drainBufferedDeltasBeforeWindowedSnapshot = (
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      currentWindow: TranscriptWindow,
     ): void => {
-      const currentWindow = get().transcriptWindow;
       if (
         snapshot.transcriptEpoch === currentWindow.epoch &&
         snapshot.indexRevision !== null &&
@@ -14393,7 +14395,10 @@ function buildChatSessionStore(
         // not replay covered deltas, and deferred writes for another turn never
         // mutate an older published turn. Skip a same-epoch straggler whose
         // transcript tail `seatWindowedSnapshot` will refuse.
-        drainBufferedDeltasBeforeWindowedSnapshot(frame.snapshot);
+        drainBufferedDeltasBeforeWindowedSnapshot(
+          frame.snapshot,
+          windowInIndex(get().transcriptWindow, focusedIndex),
+        );
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
         // (`applyWindowedSnapshot` and `applyRangeResponse`) and leaving one
@@ -19511,7 +19516,14 @@ function buildChatSessionStore(
     },
     dispose: () => store.getState().dispose(),
   };
-  return { handle, seatAcceptedMessage };
+  return {
+    handle,
+    seatAcceptedMessage,
+    closeStream: () => {
+      closeStreamClient();
+      store.setState({ connectionStatus: "closed" });
+    },
+  };
 }
 
 /** The windows of a session's two views; `null` for one that keeps to its own. */
@@ -19551,7 +19563,7 @@ function openTranscriptWindow(
   index: TranscriptIndex,
   notificationDependencies: ChatSessionNotificationDependencies,
 ): TranscriptWindowStore {
-  const { handle, seatAcceptedMessage } = buildChatSessionStore(
+  const { handle, seatAcceptedMessage, closeStream } = buildChatSessionStore(
     {
       ...options,
       transcriptViews: { ...transcriptViews, opensIn: index },
@@ -19573,6 +19585,7 @@ function openTranscriptWindow(
   return {
     store: handle.store,
     acceptMessage: seatAcceptedMessage,
+    closeStream,
     setVisible: (visible) => handle.setSurfaceVisibility("session", visible),
     dispose: handle.dispose,
   };

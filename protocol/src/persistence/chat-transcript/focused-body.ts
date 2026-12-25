@@ -29,7 +29,7 @@ import {
   projectTranscriptRows,
   type TranscriptRowDescriptor,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import { textLeftOut } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import {
   personMessageOf,
   personReactionOf,
@@ -66,9 +66,9 @@ import type {
  *   card lists (`foldedEditIds`), whole until served;
  * - the cards those blocks nest under, as stubs with a constant name, so the
  *   app nests and lifts as on the full turn;
- * - every steer, with the record it steered in: a person's and another
- *   agent's with their text, Traycer's own with its identity
- *   (`personRecordCopy`);
+ * - every steer, with the record it steered in: a person's with its text,
+ *   another agent's with its text marked left out, Traycer's own with its
+ *   identity (`personRecordCopy`);
  * - an empty text block in place of each slice whose blocks were all left
  *   out, so every slice keeps its chunk index and row id;
  * - a stub of each block a late artifact card was placed by, with its times,
@@ -270,8 +270,8 @@ export function focusedTurnBody(
     record === null ? [] : [record],
   );
   if (records.length !== envelopes.length) return { declined: "envelope" };
-  if (!drawsAlike(input, records)) return { declined: "other-order" };
   const events = eventCopies(input.events);
+  if (!drawsAlike(input, records, events)) return { declined: "other-order" };
 
   // What every slice of the turn shows alike, digested once: the reduced
   // records whole (each part, its card chain, its record, the turn's times
@@ -300,10 +300,15 @@ export function focusedTurnBody(
   };
 }
 
-/** Whether the reduced records draw each slice's parts as the full turn does. */
+/**
+ * Whether the reduced records and events draw each slice as the full turn
+ * does: its parts in order, the agents its lines name, and the error and the
+ * notice the recovery actions go by.
+ */
 function drawsAlike(
   input: FocusedTurnInput,
   records: readonly AssistantRecord[],
+  events: readonly OpenChatEvent[],
 ): boolean {
   const kept = new Map(
     records
@@ -318,24 +323,27 @@ function drawsAlike(
     })),
     blocksById: kept,
     harnessId: input.records[0]?.sender.harnessId ?? null,
-    events: input.events,
+    events,
   });
   if (reduced === "unknown") return false;
   for (const [chunkIndex, model] of input.models) {
     const other = reduced.get(chunkIndex);
-    if (other === undefined || other.focusedClass !== model.focusedClass) {
-      return false;
-    }
-    const drawn = displayOrder(model);
-    const drawnReduced = displayOrder(other);
     if (
-      drawn.length !== drawnReduced.length ||
-      drawn.some((id, index) => id !== drawnReduced[index])
+      other === undefined ||
+      other.focusedClass !== model.focusedClass ||
+      other.manualRungAnchorId !== model.manualRungAnchorId ||
+      other.routingSettledNoticeId !== model.routingSettledNoticeId ||
+      !sameIds(other.exchangeAgentIds, model.exchangeAgentIds) ||
+      !sameIds(displayOrder(other), displayOrder(model))
     ) {
       return false;
     }
   }
   return true;
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 /** The turn's steered records as the focused view is sent them. */
@@ -751,9 +759,8 @@ export function emptyStub(
  * A steer block. Who wrote it comes from its steered record when one
  * survives, else from the block; a block from before it carried its sender
  * names no one, and the app draws it as a person's. A person's carries its
- * text whole, as their own message does. An agent's carries it when its row
- * reads it here: one with a record reads it there, and one from Traycer is not
- * drawn.
+ * text whole, as their own message does. Another agent's has its text marked
+ * left out, as its record does; one from Traycer is not drawn.
  */
 export function steerCopy(
   block: SteerBlock,
@@ -764,11 +771,8 @@ export function steerCopy(
   let content: SteerBlock["content"] = { type: "doc" };
   if (sender?.type !== "agent") {
     content = block.content;
-  } else if (
-    steered === undefined &&
-    sender.agentId !== TRAYCER_SYSTEM_SENDER_AGENT_ID
-  ) {
-    content = richTextCopy(block.content);
+  } else if (sender.agentId !== TRAYCER_SYSTEM_SENDER_AGENT_ID) {
+    content = textLeftOut();
   }
   return {
     blockId: block.blockId,

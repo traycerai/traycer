@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { crossQuestionQuote } from "@/lib/chats/cross-question-quote";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
   assembleFocusedTurn,
   type FocusedPartBlocks,
 } from "@traycer/protocol/persistence/chat-transcript/focused-body";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
+import { isTextLeftOut } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
@@ -16,6 +18,7 @@ import {
   PEER_SETS,
   reduceChat,
   reducedRowDigests,
+  renderedRows,
   SIBLING,
 } from "./support/focused-turn-fixtures";
 
@@ -82,6 +85,34 @@ function waitingQuotes(messages: readonly OpenMessage[]): unknown {
         ),
   );
 }
+
+it("tells an agent's message whose text the copy left out from an empty one", () => {
+  const leftOut = FOCUSED_FIXTURES.flatMap((fixture) => {
+    const reduced = reduceChat(fixture.messages, fixture.events, fixture.cut);
+    const whole = new Map(
+      renderedRows(fixture.messages, fixture.events).map((row) => [
+        row.id,
+        row.content,
+      ]),
+    );
+    return renderedRows(reduced.messages, reduced.events).filter(
+      (row) =>
+        row.agentSenderInfo !== null &&
+        row.agentSenderInfo.agentId !== TRAYCER_SYSTEM_SENDER_AGENT_ID &&
+        row.content !== whole.get(row.id),
+    );
+  });
+
+  // From a record, and from a steer block no record holds.
+  expect(new Set(leftOut.map((row) => row.agentMessage === null))).toEqual(
+    new Set([true, false]),
+  );
+  for (const { structuredContent } of leftOut) {
+    expect(structuredContent !== null && isTextLeftOut(structuredContent)).toBe(
+      true,
+    );
+  }
+});
 
 describe.each(FOCUSED_FIXTURES)("focused view: $name", (fixture) => {
   it("reduces each turn, or declines it for its reason", () => {

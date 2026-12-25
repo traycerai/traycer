@@ -62,7 +62,10 @@ import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-c
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
-import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import {
+  richTextCopy,
+  textLeftOut,
+} from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import {
   personMessageOf,
   personReactionOf,
@@ -1448,8 +1451,9 @@ export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
  *   identity only. One carrying a person's answer to a request (a
  *   `request-answer:` id) is drawn from the request's settlement; any other
  *   is not drawn. The text is the instruction Traycer wrote for the agent;
- * - a message another agent sent: who sent it, when, and its text. It is a
- *   line naming its sender while that agent is one of the task's bots;
+ * - a message another agent sent: who sent it and when, its text marked left
+ *   out (`textLeftOut`). It is a line naming its sender while that agent is
+ *   one of the task's bots, and not drawn otherwise;
  * - `null` for a record whose card draws more than these: another agent's
  *   under a request answer's id, and an agent's payload under a person's name.
  *
@@ -1463,14 +1467,15 @@ export function personRecordCopy(record: UserRecord): UserRecord | null {
       : recordCopy(record, payloadCopy(message));
   }
   if (sender.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
-    return recordCopy(record, neutralPayload(message.kind, sender.agentId));
+    return recordCopy(
+      record,
+      neutralPayload(message.kind, sender.agentId, { type: "doc" }),
+    );
   }
   if (isRequestAnswerMessageId(record.messageId)) return null;
   return recordCopy(
     record,
-    message.kind === "agent"
-      ? agentPayloadCopy(sender.agentId, richTextCopy(message.content))
-      : payloadCopy(message),
+    neutralPayload(message.kind, sender.agentId, textLeftOut()),
   );
 }
 
@@ -1629,20 +1634,14 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
 }
 
 /**
- * A message of a kind with nothing in it, for a row drawn as its identity. An
- * agent's names its sender, by the sender's own id.
+ * A message of a kind with only `content` in it, for a row drawn as its
+ * identity. An agent's names its sender, by the sender's own id.
  */
 function neutralPayload(
   kind: UserPayload["kind"],
   senderAgentId: string,
+  content: JsonContent,
 ): UserPayload {
-  const content: Every<JsonContent> = {
-    type: "doc",
-    attrs: undefined,
-    content: undefined,
-    marks: undefined,
-    text: undefined,
-  };
   switch (kind) {
     case "user": {
       const copy: Every<PersonPayload> = {

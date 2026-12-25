@@ -426,6 +426,7 @@ import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useBackgroundTranscript } from "@/hooks/chats/use-background-transcript";
+import { useChatExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import { useEpicChatStarter } from "@/hooks/chats/use-epic-chat-starter";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
@@ -3020,12 +3021,13 @@ function useOtherViewInBackground(input: {
   readonly loaded: boolean;
   readonly surfaceVisible: boolean;
 }): () => void {
-  const switchOffered = useCourierViewSwitchOffered(input.handle.chatId);
-  const other = input.courierSkin ? "detailed" : "focused";
+  const { chatId, transcripts } = input.handle;
+  const switchOffered = useCourierViewSwitchOffered(chatId);
   return useBackgroundTranscript({
     store: input.transcriptSession,
-    transcripts: input.handle.transcripts,
-    other: switchOffered ? other : null,
+    transcripts: switchOffered ? transcripts : undefined,
+    exchangePeers: useChatExchangePeers(chatId),
+    onScreen: input.courierSkin ? "focused" : "detailed",
     shown: input.loaded && input.surfaceVisible,
   });
 }
@@ -4562,7 +4564,11 @@ function selectImportedSourceProvider(session: ChatSessionState) {
 
 function selectTranscriptEmpty(session: ChatSessionState): boolean {
   return (
-    session.transcriptWindow.rowCount === 0 && session.messages.length === 0
+    session.transcriptWindow.rowCount === 0 &&
+    session.messages.length === 0 &&
+    // The Focused index lists no settled setup card, and a chat that has one
+    // is not empty.
+    (session.transcriptDerived?.setupCardWindows.length ?? 0) === 0
   );
 }
 

@@ -883,6 +883,11 @@ export interface ChatMessage {
   readonly workingVerbSeed?: string;
   id: string;
   role: ChatMessageRole;
+  /**
+   * The row's words as plain text. Empty on another agent's message whose
+   * text the focused view was not sent: `structuredContent` says so
+   * (`isTextLeftOut`).
+   */
   content: string;
   segments: ReadonlyArray<MessageSegment>;
   /**

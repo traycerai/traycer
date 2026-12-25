@@ -450,7 +450,7 @@ function exchangeReceiverOf(block: ToolCallBlock): string | null {
  * or to have failed. One still going out, or cut off before its result, is
  * neither.
  */
-export function hasSendOutcome(block: ToolCallBlock): boolean {
+function hasSendOutcome(block: ToolCallBlock): boolean {
   const delivery = block.agentMessageDelivery?.state;
   if (delivery === "failed" || delivery === "expired") return true;
   if (block.status === "completed") return true;

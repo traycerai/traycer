@@ -5,14 +5,18 @@
  *   annotations, since editing it sends back what the row holds;
  * - a person's `slack` or `external` message: only what its bubble draws;
  * - Traycer's own request answer: identity only;
- * - any other agent's message, or a person-sent `agent` kind: `null`, the row
- *   is sent whole.
+ * - any other agent's message: its sender and time, its text marked left out;
+ * - one under a request answer's id, or a person-sent `agent` kind: `null`,
+ *   the row is sent whole.
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { personRecordCopy as personRecordCopyOrNull } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
-import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import {
+  isTextLeftOut,
+  richTextCopy,
+} from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
@@ -488,6 +492,39 @@ describe("focused-copies person record by sender", () => {
       },
     );
     expect(personRecordCopyOrNull(record)).toBeNull();
+  });
+
+  it("marks another agent's text left out, apart from an empty message", () => {
+    const reply = { expectsReply: true, responseId: "r1" };
+    const record = userMessageWith(
+      "m-agent",
+      {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Bot",
+        reply,
+        inReplyTo: null,
+      },
+      helloContent,
+      {
+        message: {
+          kind: "agent",
+          content: helloContent,
+          fromAgentId: "agent-1",
+          senderTitle: "Bot",
+          senderHarnessId: "claude",
+          reply,
+        },
+      },
+    );
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+
+    expect(isTextLeftOut(copy.message.content)).toBe(true);
+    expect(isTextLeftOut({ type: "doc" })).toBe(false);
+    expect(copy.sender).toMatchObject({ type: "agent", agentId: "agent-1" });
+    expect(copy.timestamp).toBe(record.timestamp);
+    expect(JSON.stringify(copy)).not.toContain("hello");
   });
 
   it("copies a system agent message that is not a request answer without its text", () => {

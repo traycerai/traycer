@@ -26,8 +26,8 @@ export interface ChatTranscriptViews {
    */
   storeOf(index: TranscriptIndex): StoreApi<ChatSessionState>;
   /**
-   * Starts the stream of a view that has no window of its own yet. Calling it
-   * again does nothing.
+   * Starts the stream of a view that has no window of its own yet, or one that
+   * closed for good. Calling it again while the stream lives does nothing.
    */
   open(index: TranscriptIndex): void;
   /**
@@ -44,6 +44,8 @@ export interface ChatTranscriptViews {
 export interface TranscriptWindowStore {
   readonly store: StoreApi<ChatSessionState>;
   readonly acceptMessage: ChatStreamCallbacks["onMessageAccepted"];
+  /** Ends its stream and keeps its rows. */
+  readonly closeStream: () => void;
   /** Whether any surface shows the chat, for how often its stream is folded. */
   readonly setVisible: (visible: boolean) => void;
   readonly dispose: () => void;
@@ -244,6 +246,8 @@ export function createChatTranscriptViews(input: {
   // The connection a window was last opened on, so one that cannot be built is
   // tried once per connection.
   let triedOn: number | null = null;
+  // The same for a stream that closed for good beside a session that is open.
+  let restartedOn: number | null = null;
   let visible = true;
   let disposed = false;
 
@@ -358,6 +362,34 @@ export function createChatTranscriptViews(input: {
     tell();
   };
 
+  /** Opens the window's stream again under the rows it holds. */
+  const restartStream = (): void => {
+    if (opened === null || session.getState().connectionStatus !== "open") {
+      return;
+    }
+    if (opened.window.store.getState().connectionStatus === "open") return;
+    try {
+      opened.window.store.getState().retryKeepingTranscript();
+    } catch (cause) {
+      input.onOpenFailed(cause);
+    }
+  };
+  const windowStreamClosed = (): boolean =>
+    opened?.window.store.getState().connectionStatus === "closed";
+  /**
+   * A stream that closed for good is opened again once per connection of the
+   * session: nothing else on screen tells the person that it closed.
+   */
+  const restartClosedStream = (): void => {
+    const { connectionStatus, connectionEpoch } = session.getState();
+    if (connectionStatus !== "open" || restartedOn === connectionEpoch) return;
+    restartedOn = connectionEpoch;
+    // After the store's own write, which is what reported the close.
+    queueMicrotask(() => {
+      if (windowStreamClosed()) restartStream();
+    });
+  };
+
   function onWindowChange(state: ChatSessionState): void {
     if (disposed) return;
     if (opened?.index === "focused" && !focusedServes && state.snapshotLoaded) {
@@ -368,22 +400,17 @@ export function createChatTranscriptViews(input: {
         focusedServes = drawable(state);
       }
     }
+    if (windowStreamClosed()) restartClosedStream();
     publish();
   }
 
   const stopSession = session.subscribe((state, previous) => {
     if (disposed) return;
-    if (
-      opened !== null &&
-      state.connectionStatus === "open" &&
-      previous.connectionStatus !== "open" &&
-      opened.window.store.getState().connectionStatus === "closed"
-    ) {
-      try {
-        opened.window.store.getState().retryKeepingTranscript();
-      } catch (cause) {
-        input.onOpenFailed(cause);
-      }
+    // The window's stream follows the session's: it ends when that one closes
+    // for good, and does not sit out a wait of its own once that one is back.
+    if (state.connectionStatus !== previous.connectionStatus) {
+      if (state.connectionStatus === "open") restartStream();
+      if (state.connectionStatus === "closed") opened?.window.closeStream();
     }
     openMissingWindow();
     publish();
@@ -394,8 +421,10 @@ export function createChatTranscriptViews(input: {
       storeOf,
       ready,
       open: (index) => {
-        if (disposed || asked.has(index)) return;
+        if (disposed) return;
         asked.add(index);
+        if (opened === null) triedOn = null;
+        if (opened?.index === index && windowStreamClosed()) restartStream();
         openMissingWindow();
         publish();
       },

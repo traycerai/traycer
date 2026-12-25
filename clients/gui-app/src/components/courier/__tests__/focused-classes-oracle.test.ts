@@ -767,7 +767,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       [],
       null,
     );
-    expect(BOTS_VIEW_RULE_VERSION).toBe(12);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(13);
     expect(
       classes[
         descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)

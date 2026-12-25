@@ -21952,6 +21952,40 @@ describe("<ChatTile />", () => {
       });
     });
 
+    it("stays fixed while the only row so far is a settled setup card the Focused index does not list", async () => {
+      recordFixed(EPIC_ID);
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => {
+        liveHandle().store.setState((session) => ({
+          snapshotLoaded: true,
+          messages: [],
+          transcriptDerived: {
+            latestAssistantUsage: null,
+            pinnedTodo: null,
+            pinnedTaskTodoItems: [],
+            latestForkableAssistantMessageId: null,
+            restorableSetupInterruption: null,
+            interviewAnswerability: [],
+            latestAssistantAuthFailureTurnKey: null,
+            setupCardWindows: [
+              {
+                createdAt: 4,
+                windowIndex: 0,
+                isActive: false,
+                hasCreatingEvent: true,
+              },
+            ],
+          },
+          transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
+        }));
+      });
+      await settleLegendList();
+
+      expect(recordedMode()).toBe("fixed");
+    });
+
     it("turns to none in the Detailed view too, where no greeting is drawn", async () => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       recordFixed(EPIC_ID);
