@@ -28,6 +28,7 @@ import {
 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { observeArtifactBodyEditorMount } from "@/lib/registries/epic-session-body-carry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   registerRecordingBodyEditorHandoff,
@@ -375,6 +376,17 @@ export interface ReleaseRig {
   ) => Promise<void>;
   /** The computer the window is on takes what was sent and answers it. */
   readonly sameComputerAnswers: () => Promise<void>;
+  /** The pool ends the document: a terminal answer on its subscription. */
+  readonly poolEndsDocument: () => Promise<void>;
+  /** The person opens the tile again, and its editor mounts as the app's tile mounts it. */
+  readonly reopenTileAsItsEditorMounts: () => void;
+  /**
+   * The pool serves its copy on a subscription the window opened after the
+   * pool ended the document. False when the window opened none.
+   */
+  readonly poolServesAgain: (position: number) => Promise<boolean>;
+  /** The pool ends the document again, on the newest subscription the window opened. */
+  readonly poolEndsNewestSubscription: () => Promise<void>;
   /** That computer's lane drops. */
   readonly sameComputerAway: () => void;
   /** Its lane comes back and serves the same document, as it is there now. */
@@ -753,11 +765,14 @@ export async function openReleaseRig(
   };
   // The person closed the document's tile: nothing shows or writes the body.
   const tileClosed = { now: false };
+  // From the first `reopenTileAsItsEditorMounts` on, the tile mounts its
+  // editor through the app's own function, as the app's tile does.
+  const mountsAsTheTile = { now: false };
   const followTile = () => {
     if (tileClosed.now) return;
     const current = registry.peek(epicId);
-    const shownBy =
-      registry.heldArtifactBody(epicId, artifactId)?.source ?? current;
+    const heldSource = registry.heldArtifactBody(epicId, artifactId)?.source;
+    const shownBy = heldSource ?? current;
     if (shownBy === null) return;
     if (shownBy === tile.handle) {
       tile.ensureHandoff();
@@ -768,7 +783,18 @@ export async function openReleaseRig(
       .getState()
       .acquireArtifactBodyLease(artifactId);
     // The tile shows the seeded spec as a spec.
-    const unmount = shownBy.observeMountedBody?.(artifactId, "spec");
+    // The app's tile mounts an editor only for a body it has.
+    const unmount =
+      mountsAsTheTile.now &&
+      current !== null &&
+      shownBy.store.getState().getArtifactFragment(artifactId) !== null
+        ? observeArtifactBodyEditorMount(
+            artifactId,
+            "spec",
+            current,
+            heldSource,
+          )
+        : shownBy.observeMountedBody?.(artifactId, "spec");
     let unregisterHandoff: (() => void) | null = null;
     let unsubscribeForBody: (() => void) | null = null;
     const ensureHandoff = (): boolean => {
@@ -1675,6 +1701,49 @@ export async function openReleaseRig(
         sendAck(source.lane, source.guid, sourceDoc, undefined);
         await source.worker.flush();
       });
+      await flushAll();
+    },
+    poolEndsDocument: async () => {
+      const { lane, worker } = pool();
+      refuseBodyLane(lane);
+      await act(async () => worker.flush());
+      await flushAll();
+    },
+    reopenTileAsItsEditorMounts: () => {
+      tileClosed.now = false;
+      mountsAsTheTile.now = true;
+      followTile();
+    },
+    poolServesAgain: async (position) => {
+      const current = pool();
+      await flushAll();
+      const reopened = current.session.bodyLanes.findLast(
+        (lane) =>
+          lane.artifactId === artifactId &&
+          !lane.closed &&
+          lane !== current.lane,
+      );
+      if (reopened === undefined) return false;
+      poolSession = { ...current, lane: reopened };
+      poolTaken = 0;
+      await act(async () => {
+        sendDoc(reopened, current.guid, poolDoc, {
+          position,
+          receipt: undefined,
+        });
+        await current.worker.flush();
+      });
+      await flushAll();
+      return true;
+    },
+    poolEndsNewestSubscription: async () => {
+      const current = pool();
+      const newest = current.session.bodyLanes.findLast(
+        (lane) => lane.artifactId === artifactId && !lane.closed,
+      );
+      assertTestFixture(newest, "the window has no open subscription");
+      refuseBodyLane(newest);
+      await act(async () => current.worker.flush());
       await flushAll();
     },
     sameComputerAway: () =>
