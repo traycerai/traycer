@@ -22,6 +22,7 @@ import { useConfigurationKey } from "@/components/settings/environment/use-confi
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -153,6 +154,8 @@ import { DISCONNECT_FAILED } from "./use-server-writes";
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
+  /** True once per visit, however often its page is drawn or read again. */
+  readonly claimStart: () => boolean;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
@@ -1750,12 +1753,26 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
+  const awaitingApproval = service?.events?.status === "awaiting_approval";
+  const press = () => {
+    if (held.current) return;
+    held.current = true;
+    props.onPress();
+  };
+  // The person already pressed the service, so its page opens without another
+  // press. Whatever stops that first start leaves the rest to the button.
+  const startVisit = useEffectEvent(() => {
+    if (!visit.claimStart()) return;
+    if (state.active || state.continueDisabled || awaitingApproval) return;
+    press();
+  });
+  useEffect(() => {
+    if (ready) startVisit();
+  }, [ready]);
   // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
   // team yet, and only Connect repairs that.
   const addToTeam =
-    service !== undefined &&
-    "teamsAddUrl" in service &&
-    service.events?.status === "awaiting_approval"
+    awaitingApproval && "teamsAddUrl" in service
       ? service.teamsAddUrl
       : undefined;
   return (
@@ -1808,11 +1825,7 @@ function ConnectorVisitStep(props: {
             variant={addToTeam === undefined ? "default" : "outline"}
             ref={button}
             disabled={state.continueDisabled}
-            onClick={() => {
-              if (held.current) return;
-              held.current = true;
-              props.onPress();
-            }}
+            onClick={press}
           >
             Continue in browser{pending ? <MutedAgentSpinner /> : null}
           </Button>
