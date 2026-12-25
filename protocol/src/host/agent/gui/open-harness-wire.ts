@@ -74,6 +74,7 @@ import {
   fileChangeCompletedEventSchema,
   fileChangeStartedEventSchema,
   imageResolutionUpdatedEventSchema,
+  connectorLineStampedEventSchema,
   requestStampedEventSchema,
   interviewErroredEventSchema,
   interviewRequestedEventSchema,
@@ -602,6 +603,7 @@ export const openRuntimeEventSchema = lazySchema(() =>
       interviewRequestedEventSchema,
     ),
     requestStampedEventSchema,
+    connectorLineStampedEventSchema,
   ]),
 );
 export type OpenRuntimeEvent = z.infer<typeof openRuntimeEventSchema>;

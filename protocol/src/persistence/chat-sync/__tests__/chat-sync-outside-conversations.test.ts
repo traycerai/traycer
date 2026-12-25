@@ -7,13 +7,17 @@ import {
   encodeChatShard,
 } from "@traycer/protocol/persistence/chat-sync/shard";
 import { CHAT_SYNC_SCHEMA_VERSION } from "@traycer/protocol/persistence/chat-sync/version";
-import { toolCallBlockSchemaPreOutsideConversations } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  approvalBlockSchemaPreOutsideConversations,
+  toolCallBlockSchemaPreOutsideConversations,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
 import {
   assistantRow,
   toolCallBlock,
 } from "../../../host/agent/gui/__tests__/chat-subscribe-frame-fixtures";
 import {
+  APPROVAL_BLOCK,
   EXTERNAL_MESSAGE,
   externalRow,
   STAMPS,
@@ -56,6 +60,33 @@ describe("chat-sync and conversations outside Traycer", () => {
       expect(view.value).not.toHaveProperty(key);
     }
     expect(older.encode(view)).toMatchObject(STAMPS);
+    expect(older.encode(view)).toEqual(raw);
+  });
+
+  it("lets a reader without the connector line write an approval out unchanged", () => {
+    const stamped = {
+      ...APPROVAL_BLOCK,
+      connectorLine: STAMPS.connectorLine,
+    };
+    const [message] = chatShardReaderSchema.parse(
+      publish(assistantRow([stamped])),
+    ).messages;
+    if (message.value?.role !== "assistant") {
+      throw new Error("expected the assistant message");
+    }
+    const raw = message.value.blocks[0].raw;
+    const older = definePreservedVariant({
+      discriminant: "type",
+      knownVariants: ["approval"],
+      knownSchema: approvalBlockSchemaPreOutsideConversations,
+      label: "content block",
+    });
+    const view = older.parse(raw);
+
+    expect(view.value).not.toHaveProperty("connectorLine");
+    expect(older.encode(view)).toMatchObject({
+      connectorLine: STAMPS.connectorLine,
+    });
     expect(older.encode(view)).toEqual(raw);
   });
 
