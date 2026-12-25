@@ -26,6 +26,18 @@ export const connectorProposalStampSchema = lazySchema(() =>
       })
       .optional()
       .catch(undefined),
+    /**
+     * The proposal is to add the bot to one place in a service it is in
+     * already: a group, a server, a team. A person has to do that there.
+     * `name` is what the bot called the place; `added` once the bot is in it.
+     */
+    place: z
+      .object({
+        name: z.string().min(1).max(512),
+        state: z.enum(["asked", "added"]),
+      })
+      .optional()
+      .catch(undefined),
   }),
 );
 

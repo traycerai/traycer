@@ -256,6 +256,8 @@ interface ServerState {
   channelUpdateGate: Promise<void> | null;
   /** Holds each bindings.update until its answer is released. */
   bindingUpdateGate: Promise<void> | null;
+  /** Holds each bindings.create until it settles. */
+  bindingCreateGate: Promise<void> | null;
   /** Holds each audience save until it settles. */
   audienceUpdateGate: Promise<void> | null;
   /** When set, the bindings read lists only the rows of this install. */
@@ -1375,6 +1377,7 @@ export function createServer(init: Partial<ServerState>): Server {
     telegramReadGate: null,
     channelUpdateGate: null,
     bindingUpdateGate: null,
+    bindingCreateGate: null,
     audienceUpdateGate: null,
     listedInstall: null,
     onBindingUpdateFailure: null,
@@ -1465,7 +1468,10 @@ export function createServer(init: Partial<ServerState>): Server {
       await state.bindingUpdateGate;
       return committed;
     }
-    const gate = gateFor(state, request);
+    const gate =
+      request.op === "bindings.create"
+        ? state.bindingCreateGate
+        : gateFor(state, request);
     if (gate !== null) await gate;
     if (request.op === "bindings.remove") {
       state.removalAnsweredAt = requests.length;

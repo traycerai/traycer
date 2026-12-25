@@ -10,7 +10,9 @@ import {
   openDialogAtTab,
   saveButton,
   setupDialogChannelsHooks,
+  writesSettled,
 } from "./bot-settings-dialog-channels-support";
+import { GITHUB_DESCRIPTOR } from "./bot-settings-dialog-trigger-support";
 import {
   act,
   fireEvent,
@@ -19,13 +21,15 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { toast } from "sonner";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
   NOT_CONNECTED_SLACK,
   binding,
+  buttonOf,
   createServer,
   opsOf,
   isChecked,
@@ -47,6 +51,43 @@ import {
 import { connectorVisit } from "./connector-settings-visit-mock";
 
 setupDialogChannelsHooks();
+
+vi.mock("sonner", () => ({
+  toast: {
+    error: vi.fn(),
+    success: vi.fn(),
+    message: vi.fn(),
+    warning: vi.fn(),
+    dismiss: vi.fn(),
+    getToasts: vi.fn(() => []),
+  },
+}));
+
+beforeEach(() => {
+  vi.mocked(toast.error).mockClear();
+});
+
+const TELEGRAM = {
+  provider: "telegram",
+  state: "connected",
+  installKey: "TG1",
+  enabled: true,
+  handle: "triage_bot",
+} as const;
+
+/** GitHub with mentions that can be narrowed to a repository. */
+const MENTIONED_GITHUB = {
+  ...GITHUB_DESCRIPTOR,
+  bindingSchema: {
+    ...GITHUB_DESCRIPTOR.bindingSchema,
+    mentionScope: {
+      key: "all" as const,
+      label: "All connected repositories",
+      narrowKind: "repo" as const,
+    },
+  },
+  installs: [GITHUB_DESCRIPTOR.installs[0]],
+};
 
 /** The cancel of each trip the Slack row asked for, counted as it is called. */
 const slackTrips = vi.hoisted(() => ({
@@ -84,16 +125,6 @@ vi.mock(
   () => import("./connector-settings-visit-mock"),
 );
 
-/** The bindings read fails from now on, and the app reads it again. */
-async function takeBindingsDown(server: Server): Promise<void> {
-  server.state.bindingsFailure = { kind: "unavailable" };
-  await act(async () => {
-    await dialogState.queryClient.invalidateQueries({
-      queryKey: ["bot-connector-settings", "bindings"],
-    });
-  });
-}
-
 async function openSlackSheet(
   user: UserEvent,
   dialog: HTMLElement,
@@ -102,6 +133,26 @@ async function openSlackSheet(
   if (open !== null) return open;
   await user.click(within(dialog).getByRole("button", { name: "Slack" }));
   return screen.findByRole("dialog", { name: "Slack" });
+}
+
+/** Slack's handle field, holding `text` that has not been sent. */
+async function typeHandle(
+  user: UserEvent,
+  dialog: HTMLElement,
+  text: string,
+): Promise<HTMLElement> {
+  const sheet = await openSlackSheet(user, dialog);
+  await user.click(within(sheet).getByRole("button", { name: "Edit handle" }));
+  const handle = within(sheet).getByRole("textbox", { name: "Handle" });
+  await user.clear(handle);
+  await user.type(handle, text);
+  return handle;
+}
+
+/** A mouse button goes down on `element`, and no release follows. */
+function pressDown(element: HTMLElement, button: number): void {
+  fireEvent.pointerDown(element, { button });
+  fireEvent.mouseDown(element, { button });
 }
 
 async function openGeneralRule(
@@ -169,7 +220,7 @@ describe("the bot settings dialog's Channels section", () => {
         .getAttribute("aria-selected"),
     ).toBe("true");
     await user.click(
-      within(returnedDialog).getByRole("tab", { name: "Profile" }),
+      within(returnedDialog).getByRole("tab", { name: /^Profile/ }),
     );
     expect(
       within(returnedDialog).getByRole("textbox", { name: "Name" }),
@@ -182,13 +233,13 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "bindings.update")).toEqual([]);
   });
 
-  it("keeps the default Profile draft while switching tabs, and Cancel sends no writes", async () => {
+  it("keeps a Profile draft while switching tabs, and Cancel puts it back with no writes", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "profile");
 
     const dialog = await screen.findByRole("dialog");
-    const profile = within(dialog).getByRole("tab", { name: "Profile" });
+    const profile = within(dialog).getByRole("tab", { name: /^Profile/ });
     expect(profile.getAttribute("aria-selected")).toBe("true");
     const name = within(dialog).getByRole("textbox", { name: "Name" });
     fireEvent.change(name, { target: { value: "Release captain" } });
@@ -197,20 +248,522 @@ describe("the bot settings dialog's Channels section", () => {
     await within(dialog).findByRole("region", { name: "Channels" });
     await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
     await within(dialog).findByRole("region", { name: "Triggers" });
-    await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
+    await user.click(within(dialog).getByRole("tab", { name: /^Profile/ }));
 
     expect(
       within(dialog).getByRole("textbox", { name: "Name" }),
     ).toHaveProperty("value", "Release captain");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    expect(
+      within(dialog).getByRole("textbox", { name: "Name" }),
+    ).toHaveProperty("value", "Triage Bot");
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
     expect(opsOf(server, "bindings.update")).toEqual([]);
     expect(opsOf(server, "channels.update")).toEqual([]);
     expect(opsOf(server, "bindings.create")).toEqual([]);
     expect(opsOf(server, "bindings.state")).toEqual([]);
+  });
+
+  it("sends a Telegram setting as it is changed", async () => {
+    const server = createServer({ channels: [TELEGRAM] });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("switch", { name: "Telegram" }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    expect(opsOf(server, "channels.update")).toMatchObject([
+      {
+        op: "channels.update",
+        write: {
+          ...KEY,
+          provider: "telegram",
+          installKey: "TG1",
+          enabled: false,
+        },
+      },
+    ]);
+  });
+
+  it("holds Channels' controls off while a change is sent, so the next one waits for it", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({ channels: [ENABLED_SLACK, TELEGRAM] });
+    server.state.channelUpdateGate = gate.promise;
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const dialog = await screen.findByRole("dialog");
+    const slack = await within(dialog).findByRole("switch", { name: "Slack" });
+    await user.click(slack);
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    expect(buttonOf(slack).disabled).toBe(true);
+    const telegram = within(dialog).getByRole("switch", { name: "Telegram" });
+    const telegramRemoveOff = async () => {
+      await user.click(
+        within(dialog).getByRole("button", { name: "More for Telegram" }),
+      );
+      const remove = await screen.findByRole("menuitem", { name: "Remove" });
+      const off = remove.getAttribute("aria-disabled") === "true";
+      await user.keyboard("{Escape}");
+      return off;
+    };
+    expect(buttonOf(telegram).disabled).toBe(true);
+    expect(await telegramRemoveOff()).toBe(true);
+    await user.click(telegram);
+    expect(opsOf(server, "channels.update")).toHaveLength(1);
+
+    server.state.channelUpdateGate = null;
+    gate.resolve();
+    await waitFor(() => expect(buttonOf(telegram).disabled).toBe(false));
+    expect(await telegramRemoveOff()).toBe(false);
+    await user.click(telegram);
+
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toMatchObject([
+        { write: { provider: "slack" } },
+        { write: { provider: "telegram" } },
+      ]),
+    );
+  });
+
+  it("keeps a refused handle and its reason, and does not send it again with the next change", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      descriptors: [MENTIONED_GITHUB],
+      mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+      chatMentions: [],
+      channelUpdateFailure: {
+        kind: "channel_refused",
+        code: "paid_plan_required",
+      },
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const dialog = await screen.findByRole("dialog");
+    const sheet = await openSlackSheet(user, dialog);
+    await user.click(
+      within(sheet).getByRole("button", { name: "Edit handle" }),
+    );
+    const handle = within(sheet).getByRole("textbox", { name: "Handle" });
+    await user.clear(handle);
+    await user.type(handle, "night-watch{Enter}");
+    await screen.findByText("A paid Slack plan is required.");
+    await writesSettled();
+    await user.click(screen.getByRole("button", { name: "Close Slack" }));
+    server.state.channelUpdateFailure = null;
+
+    await user.click(
+      await within(dialog).findByRole("switch", { name: "GitHub" }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "mentions.update")).toHaveLength(1),
+    );
+    await writesSettled();
+
+    expect(opsOf(server, "channels.update")).toMatchObject([
+      { write: { provider: "slack", handle: "night-watch" } },
+    ]);
+    const reopened = await openSlackSheet(user, dialog);
+    expect(screen.getByText("A paid Slack plan is required.")).toBeTruthy();
+    const editor = within(reopened).queryByRole("button", {
+      name: "Edit handle",
+    });
+    if (editor !== null) await user.click(editor);
+    expect(
+      within(reopened).getByRole("textbox", { name: "Handle" }),
+    ).toHaveProperty("value", "night-watch");
+  });
+
+  it('does not send "Only in" with no place picked, and sends another change beside it', async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      descriptors: [MENTIONED_GITHUB],
+      mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+      chatMentions: [],
+      options: [{ key: "repo:1", label: "Repo One" }],
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "GitHub" }),
+    );
+    const github = await screen.findByRole("dialog", { name: "GitHub" });
+    const place = await within(github).findByRole("button", {
+      name: "Repo One",
+    });
+    await user.click(place);
+    await waitFor(() =>
+      expect(opsOf(server, "mentions.update")).toHaveLength(1),
+    );
+    await writesSettled();
+    await waitFor(() => expect(buttonOf(place).disabled).toBe(false));
+    // Unticking the only place leaves "Only in" with none.
+    await user.click(place);
+    await writesSettled();
+    expect(opsOf(server, "mentions.update")).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    await writesSettled();
+    expect(opsOf(server, "mentions.update")).toHaveLength(1);
+    await user.click(within(dialog).getByRole("button", { name: "GitHub" }));
+    const again = await screen.findByRole("dialog", { name: "GitHub" });
+    expect(
+      within(again)
+        .getByRole("button", { name: "Repo One" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("sends nothing with no event left to start on, and shows the stored pick when the menu opens again", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [STORED],
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const rule = await openGeneralRule(user, dialog);
+
+    await user.click(within(rule).getByRole("checkbox", { name: "Mention" }));
+
+    expect(within(rule).getByText("Pick at least one.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Close Slack" }));
+    await writesSettled();
+    expect(opsOf(server, "bindings.update")).toEqual([]);
+    const again = await openGeneralRule(user, dialog);
+    expect(
+      isChecked(within(again).getByRole("checkbox", { name: "Mention" })),
+    ).toBe(true);
+    expect(screen.queryByText("Pick at least one.")).toBeNull();
+  });
+
+  it("sends a typed handle on Escape, and a typed emoji name when its menu closes", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [STORED],
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const sheet = await openSlackSheet(user, dialog);
+    await user.click(
+      within(sheet).getByRole("button", { name: "Edit handle" }),
+    );
+    const handle = within(sheet).getByRole("textbox", { name: "Handle" });
+    await user.clear(handle);
+    await user.type(handle, "night-watch");
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toMatchObject([
+        { write: { handle: "night-watch" } },
+      ]),
+    );
+    await writesSettled();
+
+    const rule = await openGeneralRule(user, dialog);
+    await user.click(within(rule).getByRole("checkbox", { name: "Emoji" }));
+    await user.type(
+      within(rule).getByRole("textbox", { name: "Emoji" }),
+      "tada",
+    );
+    expect(opsOf(server, "bindings.update")).toEqual([]);
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.update")).toMatchObject([
+        {
+          binding: {
+            triggers: [
+              { kind: "thread_reply" },
+              { kind: "mention" },
+              { kind: "reaction", parameters: { emoji: "tada" } },
+            ],
+          },
+        },
+      ]),
+    );
+  });
+
+  it.each([
+    {
+      name: "another service's switch",
+      op: "mentions.update" as const,
+      control: () => screen.getByRole("switch", { name: "GitHub" }),
+    },
+    {
+      name: "Remove #general",
+      op: "bindings.remove" as const,
+      control: () => screen.getByRole("button", { name: "Remove #general" }),
+    },
+  ])(
+    "sends a typed handle and the press on $name right after it",
+    async ({ op, control }) => {
+      const server = createServer({
+        channels: [ENABLED_SLACK],
+        bindings: [STORED],
+        descriptors: [MENTIONED_GITHUB],
+        mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+        chatMentions: [],
+      });
+      const user = userEvent.setup();
+      openDialogAtTab(server, OWNER_ID, false, "channels");
+      const dialog = await screen.findByRole("dialog");
+      const sheet = await openSlackSheet(user, dialog);
+      await within(sheet).findByRole("button", { name: "Remove #general" });
+      await user.click(
+        within(sheet).getByRole("button", { name: "Edit handle" }),
+      );
+      const handle = within(sheet).getByRole("textbox", { name: "Handle" });
+      await user.clear(handle);
+      await user.type(handle, "night-watch");
+
+      await user.click(control());
+
+      await waitFor(() => expect(opsOf(server, op)).toHaveLength(1));
+      await writesSettled();
+      expect(opsOf(server, "channels.update")).toMatchObject([
+        { write: { provider: "slack", handle: "night-watch" } },
+      ]);
+    },
+  );
+
+  it.each([
+    {
+      name: "a right-click",
+      press: (element: HTMLElement) => {
+        pressDown(element, 2);
+        fireEvent.contextMenu(element);
+      },
+    },
+    {
+      name: "a Ctrl+click on a Mac",
+      press: (element: HTMLElement) => {
+        pressDown(element, 0);
+        fireEvent.contextMenu(element);
+      },
+    },
+    {
+      name: "a middle-button press",
+      press: (element: HTMLElement) => pressDown(element, 1),
+    },
+    {
+      name: "a press that ends in another window",
+      press: (element: HTMLElement) => {
+        pressDown(element, 0);
+        fireEvent.blur(window);
+      },
+    },
+  ])(
+    "sends a change made after $name whose release never comes",
+    async ({ press }) => {
+      const server = createServer({ channels: [ENABLED_SLACK] });
+      const user = userEvent.setup();
+      openDialogAtTab(server, OWNER_ID, false, "channels");
+      const dialog = await screen.findByRole("dialog");
+      const handle = await typeHandle(user, dialog, "night-watch");
+
+      press(handle);
+      await user.keyboard("{Enter}");
+
+      await waitFor(() =>
+        expect(opsOf(server, "channels.update")).toMatchObject([
+          { write: { handle: "night-watch" } },
+        ]),
+      );
+    },
+  );
+
+  it("holds a change back while the main button is down, until its release", async () => {
+    const server = createServer({ channels: [ENABLED_SLACK] });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const handle = await typeHandle(user, dialog, "night-watch");
+
+    pressDown(handle, 0);
+    await user.keyboard("{Enter}");
+    // A write counts as soon as it is made, so none has been.
+    expect(dialogState.queryClient.isMutating()).toBe(0);
+    expect(opsOf(server, "channels.update")).toEqual([]);
+
+    fireEvent.pointerUp(handle, { button: 0 });
+
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toMatchObject([
+        { write: { handle: "night-watch" } },
+      ]),
+    );
+  });
+
+  it.each([
+    {
+      name: "says in a toast that a handle was refused",
+      failure: { kind: "channel_refused", code: "handle_taken" } as const,
+      said: [["Couldn't save Handle."]],
+    },
+    {
+      name: "says nothing of a handle that was saved",
+      failure: null,
+      said: [],
+    },
+  ])("$name after the window closed", async ({ failure, said }) => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      channelUpdateGate: gate.promise,
+      channelUpdateFailure: failure,
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    await typeHandle(user, dialog, "night-watch{Enter}");
+    await user.click(screen.getByRole("button", { name: "Close Slack" }));
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+
+    // The first Escape waits for the write; the second closes at once.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toast.error).not.toHaveBeenCalled();
+
+    act(() => gate.resolve());
+    await writesSettled();
+
+    expect(vi.mocked(toast.error).mock.calls).toEqual(said);
+  });
+
+  it.each([
+    { name: "a taken handle", stored: ENABLED_SLACK, renames: true },
+    { name: "a refused switch-on", stored: DISABLED_SLACK, renames: false },
+  ])(
+    "opens Slack's menu on the reason after $name, with focus in the field",
+    async ({ stored, renames }) => {
+      const server = createServer({
+        channels: [stored],
+        channelUpdateFailure: {
+          kind: "channel_refused",
+          code: "handle_taken",
+        },
+      });
+      const user = userEvent.setup();
+      openDialogAtTab(server, OWNER_ID, false, "channels");
+      const dialog = await screen.findByRole("dialog");
+      if (renames) {
+        const sheet = await openSlackSheet(user, dialog);
+        await user.click(
+          within(sheet).getByRole("button", { name: "Edit handle" }),
+        );
+        const handle = within(sheet).getByRole("textbox", { name: "Handle" });
+        await user.clear(handle);
+        await user.type(handle, "night-watch{Enter}");
+      } else {
+        const slack = within(dialog).getByRole("switch", { name: "Slack" });
+        await waitFor(() => expect(buttonOf(slack).disabled).toBe(false));
+        await user.click(slack);
+      }
+
+      await screen.findByText("That handle is taken in Slack.");
+      await writesSettled();
+      const menu = screen.getByRole("dialog", { name: "Slack" });
+      expect(document.activeElement).toBe(
+        within(menu).getByRole("textbox", { name: "Handle" }),
+      );
+      // The open window says it itself.
+      expect(toast.error).not.toHaveBeenCalled();
+      // The row shows what is stored: the old handle, or Slack still off.
+      expect(within(dialog).queryByText("@triage-bot") !== null).toBe(renames);
+      expect(
+        isChecked(within(dialog).getByRole("switch", { name: "Slack" })),
+      ).toBe(renames);
+    },
+  );
+
+  it("sends nothing later after a mention name fails beside a mentions change", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      descriptors: [MENTIONED_GITHUB],
+      mentions: [
+        {
+          provider: "github",
+          state: "everywhere",
+          scopes: [],
+          names: [
+            {
+              installKey: "G1",
+              scopeKey: null,
+              mentionName: "Reviewer",
+              workspaceKey: "a".repeat(64),
+              workspaceLabel: "acme-org",
+              followsDisplayName: false,
+            },
+          ],
+        },
+      ],
+      chatMentions: [],
+      options: [{ key: "repo:1", label: "Repo One" }],
+      mentionNameUpdateFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "GitHub" }),
+    );
+    const github = await screen.findByRole("dialog", { name: "GitHub" });
+    const place = await within(github).findByRole("button", {
+      name: "Repo One",
+    });
+    await user.click(
+      within(github).getByRole("button", { name: "Edit mention name" }),
+    );
+    const field = await within(github).findByRole("textbox", {
+      name: "Mention name",
+    });
+    await waitFor(() => expect(field).toHaveProperty("value", "Reviewer"));
+    await user.clear(field);
+    await user.type(field, "Night Watch");
+
+    await user.click(place);
+    expect(opsOf(server, "mentions.update")).toEqual([]);
+    await user.type(field, "{Enter}");
+
+    await screen.findByText(/^Couldn't save/);
+    await writesSettled();
+    const sent = () => [
+      opsOf(server, "mention-name.update").length,
+      opsOf(server, "mentions.update").length,
+    ];
+    expect(sent()).toEqual([1, 0]);
+    // The stored name is back, so the menu closes.
+    expect(within(github).getByText("@traycerai Reviewer")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Close GitHub" }));
+    expect(screen.queryByRole("dialog", { name: "GitHub" })).toBeNull();
+    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    await writesSettled();
+    expect(sent()).toEqual([1, 0]);
   });
 
   it("re-reads shared bindings before enabling a switched Slack install", async () => {
@@ -234,23 +787,16 @@ describe("the bot settings dialog's Channels section", () => {
         previousReads,
       ),
     );
-    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
+    const slack = within(dialog).getByRole("switch", { name: "Slack" });
+    await waitFor(() => expect(slack.hasAttribute("disabled")).toBe(true));
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
     await screen.findByText("Couldn't load Channels.");
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    expect(saveButton().disabled).toBe(true);
-    expect(opsOf(server, "channels.update")).toEqual([]);
 
-    await user.click(within(dialog).getByRole("button", { name: "Slack" }));
     server.state.bindingsFailure = null;
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    await within(screen.getByRole("dialog", { name: "Slack" })).findByRole(
-      "button",
-      { name: "Add channel" },
-    );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    await waitFor(() => expect(saveButton().disabled).toBe(false));
-    await user.click(saveButton());
+    await waitFor(() => expect(slack.hasAttribute("disabled")).toBe(false));
+    expect(opsOf(server, "channels.update")).toEqual([]);
+    await user.click(slack);
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
     );
@@ -261,7 +807,7 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "bindings.remove")).toEqual([]);
   });
 
-  it("requires the retained disabled Slack rules read before Save can reactivate the install", async () => {
+  it("cannot turn Slack on while the retained rules failed to load", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       bindings: [STORED],
@@ -270,24 +816,17 @@ describe("the bot settings dialog's Channels section", () => {
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
     await screen.findByText("Couldn't load Channels.");
-    expect(opsOf(server, "bindings.update")).toEqual([]);
-    expect(opsOf(server, "bindings.remove")).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    expect(saveButton().disabled).toBe(true);
+    const slack = within(dialog).getByRole("switch", { name: "Slack" });
+    expect(slack.hasAttribute("disabled")).toBe(true);
+    await user.click(slack);
+    expect(opsOf(server, "channels.update")).toEqual([]);
 
-    await user.click(within(dialog).getByRole("button", { name: "Slack" }));
     server.state.bindingsFailure = null;
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    await within(screen.getByRole("dialog", { name: "Slack" })).findByRole(
-      "button",
-      { name: "Add channel" },
-    );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    await waitFor(() => expect(saveButton().disabled).toBe(false));
-    await user.click(saveButton());
+    await waitFor(() => expect(slack.hasAttribute("disabled")).toBe(false));
+    await user.click(slack);
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
     );
@@ -318,59 +857,30 @@ describe("the bot settings dialog's Channels section", () => {
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Slack" }));
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Slack" })).getByRole(
-        "button",
-        {
-          name: "Add channel",
-        },
-      ),
-    );
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-        "button",
-        { name: "#general" },
-      ),
-    );
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Slack" })).getByRole(
-        "button",
-        {
-          name: "Add channel",
-        },
-      ),
-    );
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-        "button",
-        { name: "#random" },
-      ),
-    );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
+    const addChannel = async (name: string): Promise<void> => {
+      await user.click(
+        within(screen.getByRole("dialog", { name: "Slack" })).getByRole(
+          "button",
+          { name: "Add channel" },
+        ),
+      );
+      await user.click(
+        within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
+          "button",
+          { name },
+        ),
+      );
+    };
 
-    await user.click(saveButton());
-    await screen.findByText("Couldn't save Channels. Save again to retry.");
-    expect(opsOf(server, "bindings.create")).toHaveLength(2);
-    expect(server.state.bindings).toHaveLength(2);
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "bindings"],
-      });
-    });
-
-    await waitFor(() => expect(server.state.bindings).toHaveLength(2));
-    const storedScopes = server.state.bindings.map(
-      (binding) => binding.scopeKey,
-    );
-    expect(new Set(storedScopes)).toEqual(
-      new Set(["channel:C1", "channel:C2"]),
-    );
+    await addChannel("#general");
+    await screen.findByText("Couldn't save Channels.");
+    await writesSettled();
+    expect(opsOf(server, "channels.update")).toEqual([]);
     const removedRuleId = server.state.bindings.find(
       (row) => row.scopeKey === "channel:C1",
     )?.id;
     if (removedRuleId === undefined)
       throw new Error("#general rule was not recovered");
-    await user.click(within(dialog).getByRole("button", { name: "Slack" }));
     await user.click(
       await screen.findByRole("button", {
         name: "Starts on for #general: Mention",
@@ -382,9 +892,11 @@ describe("the bot settings dialog's Channels section", () => {
         { name: "Remove #general" },
       ),
     );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    await user.click(saveButton());
-
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.remove")).toHaveLength(1),
+    );
+    await writesSettled();
+    await addChannel("#random");
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
     );
@@ -402,9 +914,12 @@ describe("the bot settings dialog's Channels section", () => {
       removedRuleId,
     );
     expect(opsOf(server, "bindings.create")).toHaveLength(2);
+    expect(server.state.bindings.map((row) => row.scopeKey)).toEqual([
+      "channel:C2",
+    ]);
   });
 
-  it("draws the section for the bot's full key, and Save sends the edited channel and closes", async () => {
+  it("draws the section for the bot's full key, and sends a ticked rule at once with the window open", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
       bindings: [STORED],
@@ -420,17 +935,15 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "channels.list")).toEqual([
       { op: "channels.list", bot: KEY },
     ]);
-    expect(saveButton().disabled).toBe(false);
     await user.click(
       within(rule).getByRole("checkbox", { name: "Every message" }),
     );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    await user.click(saveButton());
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.update")).toHaveLength(1),
+    );
+    await writesSettled();
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
     expect(opsOf(server, "bindings.update")).toEqual([
       {
         op: "bindings.update",
@@ -446,66 +959,7 @@ describe("the bot settings dialog's Channels section", () => {
     ]);
   });
 
-  it("holds Save and the dialog open through a bindings outage, then sends the kept edit on Retry and closes", async () => {
-    const server = createServer({
-      channels: [ENABLED_SLACK],
-      bindings: [STORED],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "channels");
-
-    const dialog = await screen.findByRole("dialog");
-    const rule = await openGeneralRule(user, dialog);
-    await user.click(
-      within(rule).getByRole("checkbox", { name: "Every message" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    expect(saveButton().disabled).toBe(false);
-    await takeBindingsDown(server);
-
-    await waitFor(() => expect(saveButton().disabled).toBe(true));
-    expect(screen.getByRole("dialog")).not.toBeNull();
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-      taskId: EPIC_ID,
-      botChatId: BOT_ID,
-    });
-    server.state.bindingsFailure = null;
-    await user.click(within(dialog).getByRole("button", { name: "Slack" }));
-    const slackSheet = await screen.findByRole("dialog", { name: "Slack" });
-    await within(slackSheet).findByText("Couldn't load Channels.");
-    await user.click(within(slackSheet).getByRole("button", { name: "Retry" }));
-    await within(slackSheet).findByRole("button", { name: "Add channel" });
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-
-    const reopenedRule = await openGeneralRule(user, dialog);
-    expect(
-      isChecked(
-        within(reopenedRule).getByRole("checkbox", { name: "Every message" }),
-      ),
-    ).toBe(true);
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    expect(saveButton().disabled).toBe(false);
-    await user.click(saveButton());
-
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(opsOf(server, "bindings.update")).toEqual([
-      {
-        op: "bindings.update",
-        binding: {
-          ...STORED,
-          triggers: [
-            { kind: "thread_reply", parameters: {} },
-            { kind: "mention", parameters: {} },
-            { kind: "every_message", parameters: {} },
-          ],
-        },
-      },
-    ]);
-  });
-
-  it("keeps the dialog open and the edit when a channel write fails, and says which field", async () => {
+  it("puts a rule back and says which field when a channel write fails", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
       bindings: [STORED],
@@ -519,28 +973,23 @@ describe("the bot settings dialog's Channels section", () => {
     await user.click(
       within(rule).getByRole("checkbox", { name: "Every message" }),
     );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    await user.click(saveButton());
-
-    await screen.findByText("Couldn't save Channels. Save again to retry.");
+    await screen.findByText("Couldn't save Channels.");
+    await writesSettled();
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       taskId: EPIC_ID,
       botChatId: BOT_ID,
     });
+    await user.click(screen.getByRole("button", { name: "Close Slack" }));
     const reopenedRule = await openGeneralRule(user, dialog);
     expect(
       isChecked(
         within(reopenedRule).getByRole("checkbox", { name: "Every message" }),
       ),
-    ).toBe(true);
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
+    ).toBe(false);
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
 
-  it("does not let a held Channels Save close a reopened dialog or erase its edit", async () => {
+  it("does not let an earlier window's held write close a reopened window or end its own write", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({
       channels: [ENABLED_SLACK],
@@ -555,11 +1004,13 @@ describe("the bot settings dialog's Channels section", () => {
       within(rule).getByRole("checkbox", { name: "Every message" }),
     );
     await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    await user.click(saveButton());
     await waitFor(() =>
       expect(opsOf(server, "bindings.update")).toHaveLength(1),
     );
 
+    // The first Escape waits for the write; the second closes at once.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeNull();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     act(() => openBotSettings(EPIC_ID, BOT_ID, null, null));
@@ -570,14 +1021,19 @@ describe("the bot settings dialog's Channels section", () => {
     const mention = within(reopenedRule).getByRole("checkbox", {
       name: "Mention",
     });
+    const second = Promise.withResolvers<void>();
+    server.state.bindingUpdateGate = second.promise;
     await user.click(mention);
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.update")).toHaveLength(2),
+    );
     expect(isChecked(mention)).toBe(false);
 
     await act(async () => {
       gate.resolve();
       await gate.promise;
     });
-    await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(1));
 
     expect(screen.getByRole("dialog", { name: "Slack" })).not.toBeNull();
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
@@ -585,6 +1041,13 @@ describe("the bot settings dialog's Channels section", () => {
       botChatId: BOT_ID,
     });
     expect(isChecked(mention)).toBe(false);
+    expect(mention).toHaveProperty("disabled", true);
+
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    await writesSettled();
   });
   it("connects Telegram from the list of services and draws the connected row", async () => {
     const server = createServer({
@@ -707,39 +1170,24 @@ describe("a Save that lost to another writer in another workspace", () => {
 
     const dialog = await screen.findByRole("dialog");
     const general = await openGeneralRule(user, dialog);
-    await user.click(
-      within(general).getByRole("checkbox", { name: "Every message" }),
-    );
-    const slack = screen.getByRole("dialog", { name: "Slack" });
-    await user.click(
-      within(slack).getByRole("button", { name: "Add channel" }),
-    );
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-        "button",
-        { name: "#random" },
-      ),
-    );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
     const before = {
       channels: opsOf(server, "channels.list").length,
       bindings: opsOf(server, "bindings.list").length,
     };
-    await user.click(saveButton());
+    await user.click(
+      within(general).getByRole("checkbox", { name: "Every message" }),
+    );
 
-    await screen.findByText("Couldn't save Channels. Save again to retry.");
+    await screen.findByText("Couldn't save Channels.");
+    await writesSettled();
     expect(opsOf(server, "channels.list").length).toBeGreaterThan(
       before.channels,
     );
     expect(opsOf(server, "bindings.list").length).toBeGreaterThan(
       before.bindings,
     );
-    await within(dialog).findByText(/Connection changed/);
-    const discard = within(dialog).getByRole("button", {
-      name: "Discard unavailable edits",
-    });
-    expect(saveButton().disabled).toBe(true);
-    await user.click(discard);
+    const close = screen.queryByRole("button", { name: "Close Slack" });
+    if (close !== null) await user.click(close);
     const refreshedSlack = await openSlackSheet(user, dialog);
     await within(refreshedSlack).findByRole("button", {
       name: "Starts on for #third: Mention",
@@ -754,32 +1202,15 @@ describe("a Save that lost to another writer in another workspace", () => {
         { name: "#random" },
       ),
     );
-    await user.click(screen.getByRole("button", { name: "Close Slack" }));
-    const sentBefore = server.requests.length;
-    await user.click(saveButton());
-
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    const refreshedWrites = server.requests
-      .slice(sentBefore)
-      .filter(
-        (request) =>
-          request.op.startsWith("bindings.") && !request.op.endsWith(".list"),
-      );
-    expect(refreshedWrites.map((request) => request.op)).toEqual([
-      "bindings.create",
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.create")).toHaveLength(1),
+    );
+    await writesSettled();
+    expect(opsOf(server, "bindings.create")).toMatchObject([
+      { binding: { scopeKey: "channel:C2", installKey: "T2" } },
     ]);
-    expect(
-      refreshedWrites.find((request) => request.op === "bindings.create"),
-    ).toMatchObject({ binding: { scopeKey: "channel:C2", installKey: "T2" } });
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
     expect(opsOf(server, "bindings.remove")).toEqual([]);
-    expect(
-      opsOf(server, "bindings.create").map(
-        (request) => request.binding.installKey,
-      ),
-    ).toEqual(["T1", "T2"]);
     expect(
       server.state.bindings.filter(
         (row) => row.scopeKey === "channel:C2" && row.installKey === "T2",
