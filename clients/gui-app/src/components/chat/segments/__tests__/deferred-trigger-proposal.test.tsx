@@ -102,10 +102,7 @@ type Role = "editor" | "viewer" | "reader";
 type View = "detailed" | "focused";
 type State = DeferredTriggerProposalStamp["state"];
 
-const VIEWS = [
-  { view: "detailed", decline: "Not now" },
-  { view: "focused", decline: "Dismiss" },
-] as const;
+const VIEWS = [{ view: "detailed" }, { view: "focused" }] as const;
 
 function stamped(
   state: State,
@@ -173,8 +170,8 @@ async function mount(
   return session;
 }
 
-function declineOf(name: string): HTMLButtonElement {
-  return screen.getByRole<HTMLButtonElement>("button", { name });
+function declineButton(): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>("button", { name: "Not now" });
 }
 
 /** Runs a store change that re-renders mounted cards. */
@@ -217,7 +214,7 @@ afterEach(() => {
 });
 
 describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
-  const { view, decline } = target;
+  const { view } = target;
   const attending = true;
 
   describe("for someone who cannot approve", () => {
@@ -264,7 +261,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
       });
 
       expect(screen.getByText(PASSIVE)).not.toBeNull();
-      expect(declineOf(decline).disabled).toBe(true);
+      expect(declineButton().disabled).toBe(true);
       expect(screen.queryByText("Needs you")).toBeNull();
       expect(screen.queryAllByRole("button", { name: ACTIONS })).toEqual([]);
       expect(resolveFrames(session)).toEqual([]);
@@ -272,7 +269,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
       change(() => attend(session, SURFACE));
       await flush();
 
-      expect(declineOf(decline).disabled).toBe(false);
+      expect(declineButton().disabled).toBe(false);
       expect(resolveFrames(session)).toEqual([RESOLVE_FRAME]);
       expect(screen.getByText(PASSIVE)).not.toBeNull();
     });
@@ -301,7 +298,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
       expect(screen.queryByText(FAILED)).toBeNull();
       expect(screen.queryByText("Needs you")).toBeNull();
       expect(screen.queryByText(SCOPE_UNAVAILABLE)).toBeNull();
-      expect(declineOf(decline).disabled).toBe(false);
+      expect(declineButton().disabled).toBe(false);
     });
 
     it("keeps a private failure across a blur, with the decline disabled", async () => {
@@ -314,11 +311,11 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
 
       change(() => blur(session, SURFACE));
       expect(screen.getByText(FAILED)).not.toBeNull();
-      expect(declineOf(decline).disabled).toBe(true);
+      expect(declineButton().disabled).toBe(true);
 
       change(() => attend(session, SURFACE));
       expect(screen.getByText(FAILED)).not.toBeNull();
-      expect(declineOf(decline).disabled).toBe(false);
+      expect(declineButton().disabled).toBe(false);
     });
 
     it("keeps the decline and the waiting line while the stream is reconnecting", async () => {
@@ -331,7 +328,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
       change(() => dropConnection(session));
 
       expect(screen.getByText(PASSIVE)).not.toBeNull();
-      expect(declineOf(decline).disabled).toBe(true);
+      expect(declineButton().disabled).toBe(true);
     });
 
     it("shows the loading status once the host is checking, drops it on a blur and does not bring it back", async () => {
@@ -352,7 +349,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
       change(() => blur(session, SURFACE));
       expect(screen.queryByText(CHECKING)).toBeNull();
       expect(screen.getByText(PASSIVE)).not.toBeNull();
-      expect(declineOf(decline).disabled).toBe(true);
+      expect(declineButton().disabled).toBe(true);
 
       change(() => attend(session, SURFACE));
       expect(screen.queryByText(CHECKING)).toBeNull();
@@ -396,7 +393,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
         expect(screen.queryByText("Needs you") !== null).toBe(
           view === "focused",
         );
-        expect(declineOf(decline).disabled).toBe(false);
+        expect(declineButton().disabled).toBe(false);
         expect(screen.queryAllByRole("button", { name: ACTIONS })).toEqual([]);
       },
     );
@@ -410,8 +407,8 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
           attending,
         });
 
-        fireEvent.click(declineOf(decline));
-        fireEvent.click(declineOf(decline));
+        fireEvent.click(declineButton());
+        fireEvent.click(declineButton());
 
         const sent = dismissFrames(session);
         expect(sent).toHaveLength(1);
@@ -439,18 +436,18 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
           view,
           attending,
         });
-        fireEvent.click(declineOf(decline));
+        fireEvent.click(declineButton());
         const [first] = dismissFrames(session);
         change(() => holdConnection(session));
         if (timing === "during")
           ackDismissal(session, { status: "accepted", code: null });
-        expect(declineOf(decline).disabled).toBe(true);
+        expect(declineButton().disabled).toBe(true);
         change(() => continueConnection(session));
         await flush();
         if (timing === "after")
           ackDismissal(session, { status: "accepted", code: null });
-        expect(declineOf(decline).disabled).toBe(true);
-        fireEvent.click(declineOf(decline));
+        expect(declineButton().disabled).toBe(true);
+        fireEvent.click(declineButton());
         expect(dismissFrames(session)).toEqual([first]);
         expect(resolveFrames(session)).toHaveLength(2);
       },
@@ -464,7 +461,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
           view,
           attending,
         });
-        fireEvent.click(declineOf(decline));
+        fireEvent.click(declineButton());
         const reject = () =>
           ackDismissal(session, {
             status: "rejected",
@@ -472,14 +469,14 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
           });
         change(() => holdConnection(session));
         if (timing === "during") reject();
-        expect(declineOf(decline).disabled).toBe(true);
+        expect(declineButton().disabled).toBe(true);
         change(() => continueConnection(session));
         await flush();
         if (timing === "after") reject();
         expect(dismissFrames(session)).toHaveLength(1);
-        expect(declineOf(decline).disabled).toBe(false);
+        expect(declineButton().disabled).toBe(false);
         expect(screen.queryByText(COULD_NOT_DISMISS)).toBeNull();
-        fireEvent.click(declineOf(decline));
+        fireEvent.click(declineButton());
         const sent = dismissFrames(session);
         expect(sent).toHaveLength(2);
         expect(sent[1].clientActionId).not.toBe(sent[0].clientActionId);
@@ -492,15 +489,15 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
         view,
         attending,
       });
-      fireEvent.click(declineOf(decline));
+      fireEvent.click(declineButton());
 
       change(() => blur(session, SURFACE));
       change(() => attend(session, SURFACE));
-      expect(declineOf(decline).disabled).toBe(true);
+      expect(declineButton().disabled).toBe(true);
       ackDismissal(session, { status: "accepted", code: null });
-      fireEvent.click(declineOf(decline));
+      fireEvent.click(declineButton());
 
-      expect(declineOf(decline).disabled).toBe(true);
+      expect(declineButton().disabled).toBe(true);
       expect(dismissFrames(session)).toHaveLength(1);
     });
 
@@ -515,13 +512,13 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
           view,
           attending,
         });
-        fireEvent.click(declineOf(decline));
+        fireEvent.click(declineButton());
 
         ackDismissal(session, { status: "rejected", code });
 
-        expect(declineOf(decline).disabled).toBe(false);
+        expect(declineButton().disabled).toBe(false);
         expect(screen.queryByText(COULD_NOT_DISMISS) !== null).toBe(says);
-        fireEvent.click(declineOf(decline));
+        fireEvent.click(declineButton());
         expect(dismissFrames(session)).toHaveLength(2);
       },
     );
@@ -534,7 +531,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
         view,
         attending,
       });
-      fireEvent.click(declineOf(decline));
+      fireEvent.click(declineButton());
       ackDismissal(session, { status: "rejected", code: null });
       change(() =>
         snapshot(session, {
@@ -550,7 +547,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
         }),
       );
       expect(screen.queryByText(COULD_NOT_DISMISS)).toBeNull();
-      expect(declineOf(decline).disabled).toBe(false);
+      expect(declineButton().disabled).toBe(false);
     });
 
     it.each([
@@ -572,7 +569,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
           attending,
         });
         change(() => emitStatus(session, BLOCK_ID, "failed"));
-        fireEvent.click(declineOf(decline));
+        fireEvent.click(declineButton());
 
         change(() =>
           snapshot(session, {
@@ -582,7 +579,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
         );
 
         expect(screen.queryByText(FAILED) !== null).toBe(keepsStatus);
-        expect(declineOf(decline).disabled).toBe(keepsDismissal);
+        expect(declineButton().disabled).toBe(keepsDismissal);
       },
     );
   });

@@ -684,6 +684,29 @@ describe("Webhook in Connectors", () => {
     expect(heading.classList.contains("normal-case")).toBe(true);
   });
 
+  it("opens its bots from the same button as a connector's row, each with its Edit", async () => {
+    const page = await mountPage("editor", "/");
+    page.usage.webhooks = webhooksOf(["one", "two"]);
+    page.show();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "2 bots" }),
+    );
+
+    const row = connectorNamed("Webhook");
+    expect(row.querySelector("[data-connector-status]")?.textContent).toBe(
+      "Connected",
+    );
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Edit two" }),
+    );
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: TASK,
+      botChatId: "two",
+      initialTab: "triggers",
+    });
+  });
+
   it("stays a tile when the webhook bots were never read", async () => {
     const page = await mountPage("editor", "/");
     page.usage.webhooks = UNREAD_WEBHOOKS;

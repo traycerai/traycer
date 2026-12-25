@@ -3,6 +3,10 @@ import {
   type ChatLink,
 } from "@traycer-clients/shared/platform/chat-link";
 import {
+  parseConnectorLink,
+  type ConnectorLink,
+} from "@traycer-clients/shared/platform/connector-link";
+import {
   parseConnectorReturn,
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
@@ -43,6 +47,9 @@ const AUTH_CALLBACK_PATH = "auth/callback";
  * optimization. Login still completes poll-only if it never fires.
  */
 export type AuthReturnSignalHandler = () => void;
+
+/** A link that opens a place in the app. */
+export type AppLink = ChatLink | ConnectorLink;
 
 /**
  * Whether `uri` is a `traycer://auth/callback` deep link (ignoring any query).
@@ -104,15 +111,15 @@ export function connectorReturnScheme(): string | null {
  * The protocol registration is unchanged from the redirect era; only the
  * handler is demoted. A `traycer://auth/callback` deep link fires the
  * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
- * payload and drives no exchange. Connector returns, chat links and the
- * address that opens Settings at Webhook each use a separate handler. The last
- * is told whether it arrived while the app runs (`live`) or is among the
- * arguments it started with.
+ * payload and drives no exchange. Connector returns, links to a place in the
+ * app and the address that opens Settings at Webhook each use a separate
+ * handler. The last is told whether it arrived while the app runs (`live`) or
+ * is among the arguments it started with.
  */
 export function registerDeepLinkHandling(
   handler: AuthReturnSignalHandler,
   onConnectorReturn: (delivery: ConnectorReturnDelivery) => void,
-  onChatLink: (link: ChatLink) => void,
+  onAppLink: (link: AppLink) => void,
   onWebhookLink: (link: WebhookConnectorLink, live: boolean) => void,
 ): void {
   if (process.defaultApp) {
@@ -131,9 +138,11 @@ export function registerDeepLinkHandling(
       handler();
       return;
     }
-    const link = parseChatLink(uri, PROTOCOL_SCHEME);
+    const link =
+      parseChatLink(uri, PROTOCOL_SCHEME) ??
+      parseConnectorLink(uri, PROTOCOL_SCHEME);
     if (link !== null) {
-      onChatLink(link);
+      onAppLink(link);
       return;
     }
     const webhookLink = parseWebhookConnectorLink(uri, PROTOCOL_SCHEME);

@@ -3,11 +3,14 @@ import {
   chatServiceAnswerReaderSchema,
   chatServicesOf,
   chatServicesResponseReaderSchema,
+  waitingBotsResponseReaderSchema,
   type ChatService,
+  type WaitingBot,
 } from "@traycer/protocol/environment/connector-chat-services";
 
 const SERVICE: ChatService = {
   provider: "slack",
+  canEdit: false,
   account: "Acme",
   reconnect: false,
   whoCanConnect: null,
@@ -15,9 +18,9 @@ const SERVICE: ChatService = {
   waiting: {
     for: "workspace",
     turnedDown: false,
-    finishUrl: "https://slack.com/finish",
   },
   permissions: null,
+  permissionsTurnedDown: true,
   pausedSince: null,
   removed: false,
   requestText: "Please approve Traycer.",
@@ -87,19 +90,40 @@ describe("reading a bot's chat services", () => {
     expect(bot.services).toEqual([{ ...SERVICE, everything: ["", "#eng"] }]);
   });
 
-  it("refuses a finishUrl that is not https", () => {
-    const answer = {
-      service: {
-        ...SERVICE,
-        waiting: {
-          ...SERVICE.waiting,
-          finishUrl: "http://slack.com/finish",
-        },
-      },
-      openUrl: null,
-    };
+  it("refuses an openUrl that is not https", () => {
+    const answer = { service: SERVICE, openUrl: "http://slack.com/finish" };
 
     expect(chatServiceAnswerReaderSchema.safeParse(answer).success).toBe(false);
+  });
+});
+
+describe("reading an environment's waiting bots", () => {
+  const WAITING: WaitingBot = {
+    ...BOT,
+    taskId: "task-1",
+    provider: "slack",
+    title: "Reviewer",
+    for: "workspace",
+    canEdit: true,
+  };
+
+  it("drops the fields it does not know, and only the bots it cannot read", () => {
+    const unreadable = { ...WAITING, provider: "matrix" };
+
+    expect(
+      waitingBotsResponseReaderSchema.parse({
+        later: 1,
+        bots: [unreadable, { ...WAITING, later: 1 }],
+      }),
+    ).toEqual({ bots: [WAITING] });
+  });
+
+  it("keeps a bot whose reason to wait it does not know, away from the workspace's", () => {
+    const { bots } = waitingBotsResponseReaderSchema.parse({
+      bots: [{ ...WAITING, for: "organisation" }],
+    });
+
+    expect(bots).toEqual([{ ...WAITING, for: "bot" }]);
   });
 });
 

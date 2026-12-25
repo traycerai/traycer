@@ -1,5 +1,6 @@
 import type { ChatFileEditApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 
 /**
  * What an approval says, with nothing said twice.
@@ -138,6 +139,41 @@ function singleDetailText(detail: ToolInputDetail | null): string | null {
   if (detail.kind === "command") return detail.command;
   return detail.entries.length === 1
     ? (detail.entries.at(0)?.value ?? null)
+    : null;
+}
+
+/** How Codex names a call of any tool of the Traycer server. */
+const CODEX_TRAYCER_CALL = "mcp:traycer_a2a";
+
+/** The question a host asks before a bot posts in a chat service. */
+export interface AskedPost {
+  /** "Post in #run-4?" */
+  readonly question: string;
+  /** All that the call sends. Null when the question says it all. */
+  readonly sends: string | null;
+}
+
+/**
+ * The question in a `traycer_post` approval's description: its first line, and
+ * under a blank line all that the call sends. Null for any other call, and
+ * from a host that asks no question.
+ */
+export function askedPost(
+  toolName: string | null,
+  description: string | null,
+): AskedPost | null {
+  if (
+    toolName === null ||
+    description === null ||
+    (toolName !== CODEX_TRAYCER_CALL &&
+      traycerToolName(toolName) !== "traycer_post")
+  ) {
+    return null;
+  }
+  const end = description.indexOf("\n\n");
+  const question = end === -1 ? description : description.slice(0, end);
+  return question.endsWith("?") && !question.includes("\n")
+    ? { question, sends: end === -1 ? null : description.slice(end + 2) }
     : null;
 }
 

@@ -17,9 +17,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { ConnectorListMark } from "./connector-mark";
 
 /**
@@ -43,6 +47,7 @@ export function ConnectorRow(props: {
   return (
     <li
       data-connector={props.connector}
+      data-settings-anchor={connectorAnchor(props.connector)}
       tabIndex={-1}
       className={cn("min-w-0 outline-none", fresh && "connector-row-connected")}
     >
@@ -188,6 +193,15 @@ export interface ConnectorMenuItem {
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
 
+/** An entry of a row's "⋯" that opens a list of its own. */
+export interface ConnectorMenuList {
+  readonly label: string;
+  /** The list's menu items. */
+  readonly list: ReactNode;
+}
+
+export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuList;
+
 /** A row's "⋯" itself, for whichever menu it opens. */
 export function ConnectorMenuButton({
   name,
@@ -220,7 +234,7 @@ export function ConnectorMenuButton({
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
   readonly name: string;
-  readonly items: readonly ConnectorMenuItem[];
+  readonly items: readonly ConnectorMenuEntry[];
   /** A write of this row's own is on its way. */
   readonly pending: boolean;
   /** Something else holds the row's actions for now. */
@@ -256,18 +270,25 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {props.items.map((item) => (
-          <DropdownMenuItem
-            key={item.label}
-            variant={item.destructive ? "destructive" : "default"}
-            onSelect={() => {
-              openedPanel.current = item.opensPanel;
-              if (trigger.current !== null) item.onSelect(trigger.current);
-            }}
-          >
-            {item.label}
-          </DropdownMenuItem>
-        ))}
+        {props.items.map((item) =>
+          "list" in item ? (
+            <DropdownMenuSub key={item.label}>
+              <DropdownMenuSubTrigger>{item.label}</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : (
+            <DropdownMenuItem
+              key={item.label}
+              variant={item.destructive ? "destructive" : "default"}
+              onSelect={() => {
+                openedPanel.current = item.opensPanel;
+                if (trigger.current !== null) item.onSelect(trigger.current);
+              }}
+            >
+              {item.label}
+            </DropdownMenuItem>
+          ),
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -284,7 +305,11 @@ export function ConnectorTile(props: {
 }): ReactNode {
   const { name, onPress, held } = props;
   return (
-    <li data-connector={props.connector} className="min-w-0">
+    <li
+      data-connector={props.connector}
+      data-settings-anchor={connectorAnchor(props.connector)}
+      className="min-w-0"
+    >
       <ConnectorTileButton
         connector={props.connector}
         name={name}

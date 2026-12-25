@@ -1,15 +1,21 @@
 import {
   approvalCardText,
+  askedPost,
   nameIsWholeInput,
   type ApprovalCardText,
+  type AskedPost,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type {
   ChatRequestSecret,
   ChatRequestSettlement,
+  ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ChatRequestListening } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ChatRequestChange,
+  ChatRequestListening,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   heardPlace,
   postsIn24h,
@@ -54,7 +60,8 @@ export function listeningVolume(listening: ChatRequestListening): string {
 /**
  * What a call's card says of it. `call` names a tool and its input; a shell
  * call, or one named by its whole input, shows the `command` alone; one with
- * no name has only its `description`, if any.
+ * no name has only its `description`, if any. A bot's `post` is asked in its
+ * host's own words.
  */
 export type ToolPermissionText =
   | {
@@ -63,6 +70,11 @@ export type ToolPermissionText =
       readonly isShellCall: boolean;
     }
   | { readonly kind: "description"; readonly description: string | null }
+  | {
+      readonly kind: "post";
+      readonly post: AskedPost;
+      readonly input: ToolInputDetail | null;
+    }
   | {
       readonly kind: "call";
       readonly name: string;
@@ -82,6 +94,8 @@ export function toolPermissionText(
   if (toolName === null) {
     return { kind: "description", description: segment.description };
   }
+  const post = askedPost(toolName, segment.description);
+  if (post !== null) return { kind: "post", post, input: segment.inputDetail };
   if (nameIsWholeInput(toolName, segment.inputDetail)) {
     return { kind: "command", command: toolName, isShellCall: false };
   }
@@ -106,6 +120,7 @@ export function decidedApprovalCall(
 ): string {
   const { description, inputDetail, inputSummary, toolName } = approval;
   return (
+    askedPost(toolName, description)?.question ??
     toolHeaderLine(toolName, inputSummary, inputDetail) ??
     toolName ??
     description ??
@@ -120,11 +135,17 @@ export function approvalReasonFindUnitId(lineFindUnitId: string): string {
 
 /** What the person's answer to a permission names of the call. */
 export function answeredCallSubject(
-  call: Pick<ApprovalSegment, "toolName" | "inputSummary" | "inputDetail">,
+  call: Pick<
+    ApprovalSegment,
+    "toolName" | "description" | "inputSummary" | "inputDetail"
+  >,
 ): string {
   return call.inputDetail?.kind === "command"
     ? call.inputDetail.command
-    : (call.inputSummary ?? call.toolName ?? "Permission");
+    : (askedPost(call.toolName, call.description)?.question ??
+        call.inputSummary ??
+        call.toolName ??
+        "Permission");
 }
 
 /** The person's words on a permission they denied. */
@@ -135,7 +156,7 @@ export function denialNote(
 }
 
 /**
- * Find's units in a permission or secret card: what is asked for, what stands
+ * Find's units in a permission, change or secret card: what is asked for, what stands
  * under it, and the person's note. The card marks them and the projection
  * counts them, so what is counted is what can be lit; the card's fixed words
  * are in none.
@@ -168,6 +189,23 @@ export function permissionCardFindTexts(
   ];
 }
 
+/** The question before a change in a service, as its card draws it. */
+export function changeCardFindTexts(
+  requestId: string,
+  change: ChatRequestChange,
+): ReadonlyArray<FindUnitText> {
+  return [
+    {
+      unitId: requestCardFindUnitId(requestId, "asked"),
+      text: change.question,
+    },
+    {
+      unitId: requestCardFindUnitId(requestId, "details"),
+      text: change.subject,
+    },
+  ];
+}
+
 function permissionCardWords(subject: PermissionSubject): {
   readonly asked: string;
   readonly details: string;
@@ -184,6 +222,8 @@ function permissionCardWords(subject: PermissionSubject): {
       return { asked: text.command, details: "" };
     case "description":
       return { asked: searchableLine(text.description ?? ""), details: "" };
+    case "post":
+      return { asked: text.post.question, details: text.post.sends ?? "" };
     case "call":
       return {
         asked: text.name,

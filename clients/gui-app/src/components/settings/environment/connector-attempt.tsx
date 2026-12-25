@@ -14,8 +14,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import { attemptPhase, attemptStatus } from "./connector-attempt-status";
-import { attemptFailure } from "./connector-list-model";
+import { ATTEMPT_LOOKS, type AttemptLook } from "./attempt-look";
+import { attemptPhase } from "./connector-attempt-status";
+import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
+import {
+  attemptFailure,
+  listedBots,
+  type ConnectorBots,
+} from "./connector-list-model";
 import {
   ConnectorLine,
   ConnectorRowHead,
@@ -29,12 +35,15 @@ import {
   returnNotice,
   type ReturnView,
 } from "./connector-return-broker";
-import { ConnectorReturnPicker } from "./connector-return-controls";
+import { ConnectorReturnPicker } from "./connector-return-picker";
 import { useKnownConfigurationName } from "./mcp-servers-model";
+import { useAttempt, type OpenAttempt } from "./use-attempt";
 import { useReturnCode } from "./use-return-code";
+import { useRowPanel } from "./use-row-panel";
 
 /** Copies what the person can send to whoever has to act. */
 export function CopyMessageButton(props: {
+  readonly look: AttemptLook;
   readonly message: string;
   /** Names the account, where several lines have this button. */
   readonly describedBy: string | undefined;
@@ -48,6 +57,7 @@ export function CopyMessageButton(props: {
     <Button
       type="button"
       variant="outline"
+      {...ATTEMPT_LOOKS[props.look]}
       aria-describedby={props.describedBy}
       onClick={() => copy(props.message)}
     >
@@ -57,7 +67,11 @@ export function CopyMessageButton(props: {
   );
 }
 
-function CancelAttempt({ view }: { readonly view: ReturnView }): ReactNode {
+function CancelAttempt(props: {
+  readonly view: ReturnView;
+  readonly look: AttemptLook;
+}): ReactNode {
+  const { view, look } = props;
   const phase = attemptPhase(view);
   if (
     phase === "failed" ||
@@ -72,6 +86,7 @@ function CancelAttempt({ view }: { readonly view: ReturnView }): ReactNode {
     <Button
       type="button"
       variant="ghost"
+      {...ATTEMPT_LOOKS[look]}
       disabled={cancelling || (phase === "checking" && !canCancelReturn(view))}
       onClick={returnActions(view).cancel}
     >
@@ -84,6 +99,7 @@ function CancelAttempt({ view }: { readonly view: ReturnView }): ReactNode {
 /** The other ways on, for somebody whose browser trip didn't work out. */
 export function TroubleMenu(props: {
   readonly view: ReturnView;
+  readonly look: AttemptLook;
   readonly onEnterCode: () => void;
 }): ReactNode {
   const { view } = props;
@@ -92,7 +108,7 @@ export function TroubleMenu(props: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline">
+        <Button type="button" variant="outline" {...ATTEMPT_LOOKS[props.look]}>
           {COPY.havingTrouble}
         </Button>
       </DropdownMenuTrigger>
@@ -116,6 +132,7 @@ export function TroubleMenu(props: {
 
 interface AttemptActionsProps {
   readonly view: ReturnView;
+  readonly look: AttemptLook;
   readonly onEnterCode: () => void;
 }
 
@@ -125,19 +142,22 @@ export function AttemptActions(props: AttemptActionsProps): ReactNode {
   // Opening has only Cancel; keeping it outside the fragment lets focus move
   // onto the first way-on button once one mounts beside Cancel.
   if (phase === "opening" || phase === "cancelling") {
-    return <CancelAttempt view={props.view} />;
+    return <CancelAttempt view={props.view} look={props.look} />;
   }
   return (
     <>
-      <AttemptWaysOn {...props} />
-      <CancelAttempt view={props.view} />
+      <AttemptWaysOn {...props} onCancel={returnActions(props.view).cancel} />
+      <CancelAttempt view={props.view} look={props.look} />
     </>
   );
 }
 
 /** The same without Cancel, for a row that has its own. */
-export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
-  const { view } = props;
+export function AttemptWaysOn(
+  props: AttemptActionsProps & { readonly onCancel: () => void },
+): ReactNode {
+  const { view, look } = props;
+  const controls = ATTEMPT_LOOKS[look];
   const actions = returnActions(view);
   switch (attemptPhase(view)) {
     case "failed":
@@ -152,6 +172,7 @@ export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
         <Button
           type="button"
           variant="outline"
+          {...controls}
           disabled={view.busy}
           onClick={actions.refresh}
         >
@@ -160,13 +181,18 @@ export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
       );
     case "cancel-failed":
       return (
-        <Button type="button" variant="outline" onClick={actions.cancel}>
+        <Button
+          type="button"
+          variant="outline"
+          {...controls}
+          onClick={props.onCancel}
+        >
           {COPY.cancelAgain}
         </Button>
       );
     case "codes-spent":
       return (
-        <Button type="button" onClick={actions.restart}>
+        <Button type="button" {...controls} onClick={actions.restart}>
           {COPY.startAgain}
         </Button>
       );
@@ -176,6 +202,7 @@ export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
           <Button
             type="button"
             variant="outline"
+            {...controls}
             disabled={view.busy || view.copyLimit}
             onClick={() => actions.submit({ kind: "copy" })}
           >
@@ -183,6 +210,7 @@ export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
           </Button>
           <Button
             type="button"
+            {...controls}
             disabled={view.busy || view.copyLimit}
             onClick={actions.openAgain}
           >
@@ -191,7 +219,9 @@ export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
         </>
       );
     case "waiting":
-      return <TroubleMenu view={view} onEnterCode={props.onEnterCode} />;
+      return (
+        <TroubleMenu view={view} look={look} onEnterCode={props.onEnterCode} />
+      );
   }
 }
 
@@ -207,10 +237,12 @@ function shownReturnCode(typed: string): string {
 /** Where the code from the browser's last page is typed. */
 export function ReturnCodeEntry(props: {
   readonly view: ReturnView;
+  readonly look: AttemptLook;
   readonly name: string;
   readonly onBack: () => void;
 }): ReactNode {
   const { view, name } = props;
+  const controls = ATTEMPT_LOOKS[props.look];
   const inputId = useId();
   const input = useRef<HTMLInputElement>(null);
   const [edited, setEdited] = useState(false);
@@ -264,10 +296,15 @@ export function ReturnCodeEntry(props: {
               lookup(field.value);
             }}
           />
-          <Button type="submit" disabled={!recognised}>
+          <Button type="submit" {...controls} disabled={!recognised}>
             {COPY.connect}
           </Button>
-          <Button type="button" variant="ghost" onClick={props.onBack}>
+          <Button
+            type="button"
+            variant="ghost"
+            {...controls}
+            onClick={props.onBack}
+          >
             {COPY.back}
           </Button>
         </div>
@@ -287,24 +324,12 @@ export function ReturnCodeEntry(props: {
   );
 }
 
-interface AttemptProps {
-  readonly view: ReturnView;
-  /** The connector's name as its row shows it. */
+export function AttemptStatus(props: {
+  readonly attempt: OpenAttempt;
+  /** The connector's name as its row or card shows it. */
   readonly title: string;
-  readonly catalogueId: string | null;
-}
-
-/** A connector's row while it is being connected. */
-export function ConnectorAttempt(props: AttemptProps): ReactNode {
-  const { view, title, catalogueId } = props;
-  /** The approval whose code is being typed. The next one starts without. */
-  const [typing, setTyping] = useState<number | null>(null);
-  const name = connectorShortName(catalogueId, title);
-  const phase = attemptPhase(view);
-  if (phase === "failed") return null;
-  const entering = typing === view.phase && phase === "waiting";
-  const status = attemptStatus(view, phase, name, COPY.waiting(name));
-  const notice = returnNotice(view);
+}): ReactNode {
+  const { view, phase, status, entering } = props.attempt;
   // Linear's admin-only page never returns here. The next start avoids it.
   const offersNonAdmin =
     phase === "waiting" &&
@@ -312,61 +337,126 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
     view.catalogueId === "linear" &&
     view.asksForEvents;
   return (
+    <ConnectorStatus name={props.title} tone={status.tone} line={status.line}>
+      {offersNonAdmin ? (
+        <>
+          {" · "}
+          <Button
+            type="button"
+            variant="plain-link"
+            size="inline-xs"
+            className="underline"
+            onClick={returnActions(view).restart}
+          >
+            {COPY.notAnAdmin}
+          </Button>
+        </>
+      ) : null}
+    </ConnectorStatus>
+  );
+}
+
+/** What an open attempt asks for beyond its actions, and what went wrong. */
+export function AttemptPanel(props: {
+  readonly attempt: OpenAttempt;
+  readonly look: AttemptLook;
+}): ReactNode {
+  const { view, name, phase, entering, back } = props.attempt;
+  if (entering)
+    return (
+      <ReturnCodeEntry
+        view={view}
+        look={props.look}
+        name={name}
+        onBack={back}
+      />
+    );
+  const notice = returnNotice(view);
+  return (
+    <>
+      {phase === "choosing" ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-ui-sm">
+          <ConnectorReturnPicker view={view} />
+        </div>
+      ) : null}
+      {notice === null ? null : (
+        <span role="alert">
+          <ConnectorLine tone="failed">{notice}</ConnectorLine>
+        </span>
+      )}
+    </>
+  );
+}
+
+interface AttemptProps {
+  readonly view: ReturnView;
+  /** The connector's name as its row shows it. */
+  readonly title: string;
+  readonly catalogueId: string | null;
+  /** The bots of a connection that is being repaired. */
+  readonly bots: ConnectorBots;
+}
+
+/** "1 bot" on an attempt's row, and the list it opens. */
+function useAttemptBots({ bots, catalogueId }: AttemptProps): {
+  readonly button: ReactNode;
+  readonly list: ReactNode;
+} {
+  const [open, setOpen] = useRowPanel(bots);
+  const listed = open === "bots" ? listedBots(bots) : null;
+  return {
+    button: (
+      <ConnectorBotsButton
+        usedBy={bots}
+        whenNone={null}
+        expanded={open === "bots"}
+        onToggle={() => setOpen(open === "bots" ? null : "bots")}
+      />
+    ),
+    list:
+      listed === null ? null : (
+        <ConnectorRowPanel>
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId={catalogueId}
+            canEdit={false}
+          />
+        </ConnectorRowPanel>
+      ),
+  };
+}
+
+/** A connector's row while it is being connected. */
+export function ConnectorAttempt(props: AttemptProps): ReactNode {
+  const { view, title, catalogueId } = props;
+  const attempt = useAttempt(view, connectorShortName(catalogueId, title));
+  const bots = useAttemptBots(props);
+  if (attempt === null) return null;
+  const { phase, entering } = attempt;
+  return (
     <>
       <ConnectorRowHead
         name={title}
         catalogueId={catalogueId}
         wraps={phase === "waiting" || phase === "browser-failed"}
-        status={
-          <ConnectorStatus name={title} tone={status.tone} line={status.line}>
-            {offersNonAdmin ? (
-              <>
-                {" · "}
-                <Button
-                  type="button"
-                  variant="plain-link"
-                  size="inline-xs"
-                  className="underline"
-                  onClick={returnActions(view).restart}
-                >
-                  {COPY.notAnAdmin}
-                </Button>
-              </>
-            ) : null}
-          </ConnectorStatus>
-        }
+        status={<AttemptStatus attempt={attempt} title={title} />}
         actions={
           entering ? null : (
-            <AttemptActions
-              view={view}
-              onEnterCode={() => setTyping(view.phase)}
-            />
+            <>
+              {bots.button}
+              <AttemptActions
+                view={view}
+                look="row"
+                onEnterCode={attempt.enterCode}
+              />
+            </>
           )
         }
       />
-      {entering ? (
-        <ConnectorRowPanel>
-          <ReturnCodeEntry
-            view={view}
-            name={name}
-            onBack={() => setTyping(null)}
-          />
-        </ConnectorRowPanel>
-      ) : null}
-      {phase === "choosing" ? (
-        <ConnectorRowPanel>
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-ui-sm">
-            <ConnectorReturnPicker view={view} />
-          </div>
-        </ConnectorRowPanel>
-      ) : null}
-      {entering || notice === null ? null : (
-        <ConnectorRowPanel>
-          <span role="alert">
-            <ConnectorLine tone="failed">{notice}</ConnectorLine>
-          </span>
-        </ConnectorRowPanel>
-      )}
+      <ConnectorRowPanel>
+        <AttemptPanel attempt={attempt} look="row" />
+      </ConnectorRowPanel>
+      {entering ? null : bots.list}
     </>
   );
 }
@@ -375,49 +465,55 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
 export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
   const environment = useKnownConfigurationName();
+  const bots = useAttemptBots(props);
   const failure = attemptFailure(view, {
     catalogueId,
     name: title,
     environment,
   });
   return (
-    <ConnectorRowHead
-      name={title}
-      catalogueId={catalogueId}
-      wraps={failure.message !== null}
-      status={
-        <ConnectorStatus
-          name={title}
-          tone={failure.waitsForSomeone ? "waiting" : "failed"}
-          line={failure.line}
-        >
-          {null}
-        </ConnectorStatus>
-      }
-      actions={
-        <>
-          {failure.message === null ? null : (
-            <CopyMessageButton
-              message={failure.message}
-              describedBy={undefined}
-            />
-          )}
-          {failure.retry ? (
-            <Button type="button" onClick={returnActions(view).again}>
-              {COPY.tryAgain}
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="muted"
-            size="icon"
-            aria-label={COPY.dismiss}
-            onClick={() => dismissFailedReturn(view)}
+    <>
+      <ConnectorRowHead
+        name={title}
+        catalogueId={catalogueId}
+        wraps={failure.message !== null}
+        status={
+          <ConnectorStatus
+            name={title}
+            tone={failure.waitsForSomeone ? "waiting" : "failed"}
+            line={failure.line}
           >
-            <X />
-          </Button>
-        </>
-      }
-    />
+            {null}
+          </ConnectorStatus>
+        }
+        actions={
+          <>
+            {bots.button}
+            {failure.message === null ? null : (
+              <CopyMessageButton
+                look="row"
+                message={failure.message}
+                describedBy={undefined}
+              />
+            )}
+            {failure.retry ? (
+              <Button type="button" onClick={returnActions(view).again}>
+                {COPY.tryAgain}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="muted"
+              size="icon"
+              aria-label={COPY.dismiss}
+              onClick={() => dismissFailedReturn(view)}
+            >
+              <X />
+            </Button>
+          </>
+        }
+      />
+      {bots.list}
+    </>
   );
 }

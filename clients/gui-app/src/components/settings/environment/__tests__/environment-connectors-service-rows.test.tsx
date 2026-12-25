@@ -1106,7 +1106,10 @@ describe("a Connect visit over the return runtime", () => {
     expect(connectorReturnSteps(harness, 0)).toEqual(steps);
     expect(runtime.opened).toHaveLength(1);
 
-    await userEvent.click(screen.getByRole("button", { name: "Open again" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Having trouble?" }),
+    );
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open again" }));
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
 
@@ -1116,9 +1119,9 @@ describe("a Connect visit over the return runtime", () => {
       .mockRejectedValueOnce(new Error("no browser"))
       .mockResolvedValue(undefined);
     const { wire } = await mountSlackVisit({ connected: false, launch });
-    await screen.findByText("Couldn't open your browser. Try again.");
+    await screen.findByText("Couldn't open your browser");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await screen.findByRole("button", { name: "Open again" });
+    await screen.findByRole("button", { name: "Having trouble?" });
     expect(launch).toHaveBeenCalledTimes(2);
     expect(wire.starts()).toHaveLength(1);
 

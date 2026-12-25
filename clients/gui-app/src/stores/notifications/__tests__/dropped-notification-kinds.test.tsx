@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
+import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type { HostNotificationsCloudFeedRowV115 } from "@traycer/protocol/host/notifications/contracts";
+import { HOST_OPERATION_BOT_REPLY } from "@traycer/protocol/host/notifications/payloads";
+import {
+  displayCloudSnapshotArrivals,
+  resetNotificationFeedDisplayReceiptsForTests,
+} from "@/lib/notifications/notification-display";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -167,6 +173,7 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
+    resetNotificationFeedDisplayReceiptsForTests();
     useCloudNotificationsStore.getState().reset();
     applyHost([], { unreadCount: 0, attentionCount: 0 });
   });
@@ -244,5 +251,103 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
     );
 
     expect(readCenter()).toEqual(ONE_AGENT_FAILURE);
+  });
+
+  it("shows and counts bot.told and connector.approved while dropping a bot's finished row", async () => {
+    const botTold: HostNotificationFeedEntry = {
+      id: "bot-told-1",
+      updatedAt: 30,
+      readAt: null,
+      kind: "bot.told",
+      sourceRef: "bot-told-1",
+      severity: "done",
+      outcome: "completed",
+      epicId: "epic-1",
+      chatId: "bot-1",
+      payload: {
+        kind: "bot_told",
+        epicId: "epic-1",
+        chatId: "bot-1",
+        messageId: "answer-1",
+        title: "Incident triage found a cause",
+        message: "Carts reach summary without a total.",
+        sender: { chatKind: "bot", mascot: "docs-bot" },
+      },
+    };
+    const connectorApproved: HostNotificationFeedEntry = {
+      id: "connector-approved-1",
+      updatedAt: 20,
+      readAt: null,
+      kind: "connector.approved",
+      sourceRef: "connector-approved-1",
+      severity: "done",
+      outcome: "completed",
+      epicId: null,
+      chatId: null,
+      payload: {
+        kind: "connector_approved",
+        environmentId: "env-1",
+        catalogueId: "sentry",
+        title: "A Sentry admin approved Acme",
+        message: "Sentry",
+      },
+    };
+    const botFinished: HostNotificationFeedEntry = {
+      id: "bot-finished-1",
+      updatedAt: 10,
+      readAt: null,
+      kind: "host.operation.finished",
+      sourceRef: "bot-finished-1",
+      severity: "done",
+      outcome: "completed",
+      epicId: "bot-1",
+      chatId: null,
+      payload: {
+        kind: "bot_conversation",
+        event: "bot.reply",
+        operation: HOST_OPERATION_BOT_REPLY,
+        title: "Tracy",
+        message: "Reply in thread",
+        botId: "bot-1",
+        conversationId: "conv-1",
+        threadId: "thread-1",
+        messageId: "m-1",
+        authorUserId: null,
+        mention: false,
+      },
+    };
+    const cloudRows = [
+      cloudRow(botTold),
+      {
+        ...cloudRow(connectorApproved),
+        presentation: { epicTitle: null, chatTitle: null },
+      },
+      cloudRow(botFinished),
+    ];
+    const shownTitles: string[] = [];
+
+    await displayCloudSnapshotArrivals(cloudRows, {
+      showNotification: (request) => {
+        shownTitles.push(request.title);
+        return Promise.resolve<NotificationShowOutcome>("presented");
+      },
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: cloudRows,
+      summary: { totalCount: 3, unreadCount: 3, attentionCount: 0 },
+      version: 3,
+    });
+
+    expect(shownTitles).toEqual([
+      "Incident triage found a cause",
+      "A Sentry admin approved Acme",
+    ]);
+    expect(readCenter()).toMatchObject({
+      bell: { kind: "quietDot" },
+      unread: 2,
+    });
   });
 });

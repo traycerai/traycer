@@ -12,7 +12,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ExternalMessageEvent,
+  ExternalMessagePlace,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   useChatMessageActions,
@@ -31,6 +34,7 @@ import {
   scene,
   settle,
   userRow,
+  type Mounted,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
@@ -508,6 +512,36 @@ function reactedOutside(displayName: string, at: number): OpenMessage {
   };
 }
 
+/** What a trigger brought: one event, or several told in one message. */
+function broughtByTrigger(
+  messageId: string,
+  at: number,
+  batch: ExternalMessageEvent["batch"],
+): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName: null, provider: "sentry", standing: "app" },
+      replyable: false,
+      late: false,
+      event: {
+        title: batch === null ? "TypeError in checkout" : "2 issues",
+        url: "https://acme.sentry.io/issues/42/",
+        reference: "CHECKOUT-42",
+        facts: ["checkout"],
+        triggers: [],
+        batch,
+      },
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
 /** The rows the app makes of `messages` for the viewer, who can name nobody. */
 function rowsOf(
   messages: ReadonlyArray<OpenMessage>,
@@ -672,6 +706,59 @@ describe("messages from outside, in a bot's thread", () => {
     expect(document.querySelector("[data-courier-author]")).toBeNull();
   });
 
+  it.each([
+    { name: "an event", batch: null },
+    {
+      name: "several events",
+      batch: { count: 2, firstAt: 60_000, lastAt: 120_000 },
+    },
+  ])("gives nobody a face for $name a trigger brought", async ({ batch }) => {
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([broughtByTrigger("brought", 120, batch)]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("brought").textContent).toContain(
+      batch === null ? "TypeError in checkout" : "2 issues",
+    );
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+  });
+
+  it("gives nobody a face and starts on the left for an event without event details", async () => {
+    const withoutDetails: OpenMessage = {
+      role: "user",
+      messageId: "older-event",
+      sender: { type: "user", userId: VIEWER_ID },
+      message: {
+        kind: "external",
+        content: CONTENT,
+        sender: { displayName: null, provider: "sentry", standing: "app" },
+        replyable: false,
+        late: false,
+      },
+      timestamp: 120,
+      sessionAnchor: null,
+    };
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([withoutDetails]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("older-event").textContent).toContain("Sentry · Event");
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    const column = displayColumnOf("older-event");
+    expect(column.classList.contains("items-start")).toBe(true);
+    expect(column.classList.contains("items-end")).toBe(false);
+  });
+
   it.each(["env_team", VIEWER_ID])(
     "gives a webhook's request no face and names its webhook in a reply's quote where the chat's owner is %s",
     async (ownerUserId) => {
@@ -698,6 +785,168 @@ describe("messages from outside, in a bot's thread", () => {
       ).toBe("Dan Kim");
     },
   );
+});
+
+type OutsideSender = Extract<
+  Extract<OpenMessage, { readonly role: "user" }>["message"],
+  { readonly kind: "external" }
+>["sender"];
+
+/** A message that came in from Slack as `sender`, stored under the viewer. */
+function sentAs(messageId: string, sender: OutsideSender): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender,
+      replyable: true,
+      late: false,
+      place: ENG,
+    },
+    timestamp: 1,
+    sessionAnchor: null,
+  };
+}
+
+const MAIN_BOT = "bot-main";
+
+describe.each([
+  ["a worker's chat", { chatKind: "agent", parentId: MAIN_BOT }],
+  ["a thread", { chatKind: "thread", threadOf: MAIN_BOT }],
+] as const)("messages in the Detailed view of %s", (_chat, record) => {
+  async function drawDetailed(
+    messages: ReadonlyArray<OpenMessage>,
+  ): Promise<Mounted> {
+    const mounted = mount({
+      ...scene(null, rowsOf(messages)),
+      courierSkin: false,
+    });
+    const store = __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store;
+    if (store === undefined) throw new Error("the task is not warm");
+    act(() => {
+      store.setState(({ chats }) => ({
+        chats: {
+          allIds: [MAIN_BOT, BOT],
+          byId: {
+            [MAIN_BOT]: { ...chats.byId[BOT], id: MAIN_BOT },
+            [BOT]: { ...chats.byId[BOT], ...record },
+          },
+        },
+      }));
+    });
+    await settle();
+    return mounted;
+  }
+
+  function nameLineOf(id: string, words: string): HTMLElement {
+    const line = within(rowOfMessage(id)).getByText(
+      (_, element) =>
+        element?.hasAttribute("data-chat-find-unit") === true &&
+        element.textContent === words,
+    ).parentElement;
+    if (line === null) throw new Error(`${words} stands on no line`);
+    return line;
+  }
+
+  function sideOf(id: string): "start" | "end" {
+    const { classList } = displayColumnOf(id);
+    expect(classList.contains("items-start")).toBe(
+      !classList.contains("items-end"),
+    );
+    return classList.contains("items-start") ? "start" : "end";
+  }
+
+  it("stands what a person wrote outside at the start: their picture, then their mark, name and time over the message", async () => {
+    await drawDetailed([sentFromOutside(VIEWER_ID, "Dan Kim", 1)]);
+
+    const row = within(rowOfMessage("Dan Kim"));
+    const picture = row.getByTestId("person-avatar");
+    expect(picture.textContent).toBe("DK");
+    const nameLine = nameLineOf("Dan Kim", "Dan Kim · #eng");
+    expect(within(nameLine).getByRole("img", { name: "Slack" })).toBeTruthy();
+    expect(nameLine.querySelector("time")).toBeTruthy();
+    expect(picture.compareDocumentPosition(nameLine)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(nameLine.compareDocumentPosition(displayColumnOf("Dan Kim"))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(sideOf("Dan Kim")).toBe("start");
+  });
+
+  it("leaves the reader's and a teammate's messages at the end", async () => {
+    await drawDetailed([
+      sentBy(VIEWER_ID, "mine", 1),
+      sentBy("user-dana", "theirs", 2),
+      sentFromOutside(VIEWER_ID, "Dan Kim", 3),
+    ]);
+
+    expect(sideOf("mine")).toBe("end");
+    expect(sideOf("theirs")).toBe("end");
+  });
+
+  it("gives a line saying what happened there no picture", async () => {
+    await drawDetailed([reactedOutside("Dan Kim", 1)]);
+
+    const row = rowOfMessage("Dan Kim");
+    expect(row.textContent).toContain("Dan Kim reacted 👍");
+    expect(within(row).queryByTestId("person-avatar")).toBeNull();
+    expect(row.querySelector("[data-user-message-display]")).toBeNull();
+  });
+
+  it.each([
+    [
+      "an app",
+      { displayName: "Deploybot", provider: "slack", standing: "app" },
+      "Deploybot · #eng",
+    ],
+    [
+      "an event that names no one",
+      { displayName: null, provider: "slack" },
+      "Slack · Event · #eng",
+    ],
+  ] as const)(
+    "leaves a message from %s at the end, with no picture",
+    async (_from, sender, name) => {
+      await drawDetailed([sentAs("event", sender)]);
+
+      expect(nameLineOf("event", name)).toBeTruthy();
+      expect(
+        within(rowOfMessage("event")).queryByTestId("person-avatar"),
+      ).toBeNull();
+      expect(sideOf("event")).toBe("end");
+    },
+  );
+
+  it("shows a webhook's request under no one, with an outside writer's message at the start", async () => {
+    await drawDetailed([
+      sentToWebhook(VIEWER_ID, 1),
+      sentFromOutside(VIEWER_ID, "Dan Kim", 2),
+    ]);
+
+    const request = rowOfMessage("request");
+    expect(request.textContent).toContain("Disk is full");
+    expect(within(request).queryByTestId("person-avatar")).toBeNull();
+    expect(request.querySelector("[data-outside-writer]")).toBeNull();
+    expect(
+      within(rowOfMessage("Dan Kim")).getByTestId("person-avatar").textContent,
+    ).toBe("DK");
+  });
+
+  it("draws one picture of the outside writer once the bubbles are back", async () => {
+    const mounted = await drawDetailed([
+      sentFromOutside(VIEWER_ID, "Dan Kim", 1),
+    ]);
+    mounted.update({ courierSkin: true });
+    await settle();
+
+    expect(
+      within(rowOfMessage("Dan Kim")).getAllByTestId("person-avatar"),
+    ).toHaveLength(1);
+  });
 });
 
 describe("messages from outside, read by somebody other than the bot's owner", () => {
