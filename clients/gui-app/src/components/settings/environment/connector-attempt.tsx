@@ -15,7 +15,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { attemptPhase, attemptStatus } from "./connector-attempt-status";
-import { attemptFailure } from "./connector-list-model";
+import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
+import { attemptFailure, type ConnectorBots } from "./connector-list-model";
 import {
   ConnectorLine,
   ConnectorRowHead,
@@ -32,6 +33,7 @@ import {
 import { ConnectorReturnPicker } from "./connector-return-controls";
 import { useKnownConfigurationName } from "./mcp-servers-model";
 import { useReturnCode } from "./use-return-code";
+import { useRowPanel } from "./use-row-panel";
 
 /** Copies what the person can send to whoever has to act. */
 export function CopyMessageButton(props: {
@@ -284,6 +286,31 @@ interface AttemptProps {
   /** The connector's name as its row shows it. */
   readonly title: string;
   readonly catalogueId: string | null;
+  /** The bots of a connection that is being repaired. */
+  readonly bots: ConnectorBots;
+}
+
+/** "1 bot" on an attempt's row, and the list it opens. */
+function useAttemptBots({ bots, catalogueId }: AttemptProps): {
+  readonly button: ReactNode;
+  readonly list: ReactNode;
+} {
+  const [open, setOpen] = useRowPanel(bots);
+  return {
+    button: (
+      <ConnectorBotsButton
+        bots={bots}
+        expanded={open === "bots"}
+        onToggle={() => setOpen(open === "bots" ? null : "bots")}
+      />
+    ),
+    list:
+      open === "bots" && Array.isArray(bots) ? (
+        <ConnectorRowPanel>
+          <ConnectorBotList bots={bots} catalogueId={catalogueId} />
+        </ConnectorRowPanel>
+      ) : null,
+  };
 }
 
 /** A connector's row while it is being connected. */
@@ -292,6 +319,7 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
   /** The approval whose code is being typed. The next one starts without. */
   const [typing, setTyping] = useState<number | null>(null);
   const name = connectorShortName(catalogueId, title);
+  const bots = useAttemptBots(props);
   const phase = attemptPhase(view);
   if (phase === "failed") return null;
   const entering = typing === view.phase && phase === "waiting";
@@ -329,10 +357,13 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
         }
         actions={
           entering ? null : (
-            <AttemptActions
-              view={view}
-              onEnterCode={() => setTyping(view.phase)}
-            />
+            <>
+              {bots.button}
+              <AttemptActions
+                view={view}
+                onEnterCode={() => setTyping(view.phase)}
+              />
+            </>
           )
         }
       />
@@ -359,6 +390,7 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
           </span>
         </ConnectorRowPanel>
       )}
+      {entering ? null : bots.list}
     </>
   );
 }
@@ -367,49 +399,54 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
 export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
   const environment = useKnownConfigurationName();
+  const bots = useAttemptBots(props);
   const failure = attemptFailure(view, {
     catalogueId,
     name: title,
     environment,
   });
   return (
-    <ConnectorRowHead
-      name={title}
-      catalogueId={catalogueId}
-      wraps={failure.message !== null}
-      status={
-        <ConnectorStatus
-          name={title}
-          tone={failure.waitsForSomeone ? "waiting" : "failed"}
-          line={failure.line}
-        >
-          {null}
-        </ConnectorStatus>
-      }
-      actions={
-        <>
-          {failure.message === null ? null : (
-            <CopyMessageButton
-              message={failure.message}
-              describedBy={undefined}
-            />
-          )}
-          {failure.retry ? (
-            <Button type="button" onClick={returnActions(view).again}>
-              {COPY.tryAgain}
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="muted"
-            size="icon"
-            aria-label={COPY.dismiss}
-            onClick={() => dismissFailedReturn(view)}
+    <>
+      <ConnectorRowHead
+        name={title}
+        catalogueId={catalogueId}
+        wraps={failure.message !== null}
+        status={
+          <ConnectorStatus
+            name={title}
+            tone={failure.waitsForSomeone ? "waiting" : "failed"}
+            line={failure.line}
           >
-            <X />
-          </Button>
-        </>
-      }
-    />
+            {null}
+          </ConnectorStatus>
+        }
+        actions={
+          <>
+            {bots.button}
+            {failure.message === null ? null : (
+              <CopyMessageButton
+                message={failure.message}
+                describedBy={undefined}
+              />
+            )}
+            {failure.retry ? (
+              <Button type="button" onClick={returnActions(view).again}>
+                {COPY.tryAgain}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="muted"
+              size="icon"
+              aria-label={COPY.dismiss}
+              onClick={() => dismissFailedReturn(view)}
+            >
+              <X />
+            </Button>
+          </>
+        }
+      />
+      {bots.list}
+    </>
   );
 }

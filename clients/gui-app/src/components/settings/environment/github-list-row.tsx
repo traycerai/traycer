@@ -149,9 +149,15 @@ function GithubHead(
       view={attempt}
       title="GitHub"
       catalogueId="github"
+      bots={null}
     />
   ) : (
-    <ConnectorAttempt view={attempt} title="GitHub" catalogueId="github" />
+    <ConnectorAttempt
+      view={attempt}
+      title="GitHub"
+      catalogueId="github"
+      bots={null}
+    />
   );
 }
 

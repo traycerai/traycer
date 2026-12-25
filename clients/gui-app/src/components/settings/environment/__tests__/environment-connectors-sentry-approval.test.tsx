@@ -1,0 +1,487 @@
+import {
+  authnWritesSince,
+  openConnectorAuthorization,
+} from "./environment-mcp-servers-test-support";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import {
+  CONNECTOR_ACCESS_ENDED,
+  SENTRY_APPROVAL_ENDED,
+  type ConnectorApproval,
+  type EnvironmentConnectorSummary,
+  type SentryWaitingReason,
+} from "@traycer/protocol/environment/connector-installs";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  WIRE_LAUNCH_NONCE,
+  WIRE_PHASE_ID,
+  connectorReturnSteps,
+  mountConnectorReturns,
+  wireEnvelope,
+  wireRefusal,
+} from "./connector-return-runtime-test-support";
+import {
+  choose,
+  connectorNamed,
+  expectTile,
+  isTile,
+  menuOf,
+  offeredBy,
+  standingOf,
+  waitForOffer,
+} from "./connector-list-test-support";
+import { BASE, EMPTY_ACTION_SNAPSHOT } from "./environment-connectors-support";
+import {
+  OneBotUsageClient,
+  SENTRY_ACTION_SNAPSHOT,
+  SERVICES_READ,
+  disconnectRoute,
+  holdNext,
+  mountServiceRows,
+  press,
+  sentryServiceRow,
+  settled,
+  slackServiceRow,
+  type HeldAnswer,
+} from "./environment-connectors-plain-row-support";
+import {
+  recordAppLoggerCalls,
+  type TeamPageHarness,
+} from "./team-configuration-test-support";
+
+const OLD_LINK = `https://platform.example.test/sentry/approve/${"a".repeat(43)}`;
+const NEW_LINK = `https://platform.example.test/sentry/approve/${"b".repeat(43)}`;
+const RENEW_ROUTE = `POST ${BASE}/connector-installs/sentry/request/renew`;
+const WAITING = "Waiting for a Sentry admin · Acme";
+const LINK_ENDED = "The link has ended · Acme";
+const APPROVED = "A Sentry admin approved Acme";
+const APPROVAL_ENDED = "Sentry approval ended";
+
+function approval(url: string | null, yours: boolean): ConnectorApproval {
+  return {
+    url,
+    endsAt: new Date(Date.now() + 60_000).toISOString(),
+    yours,
+  };
+}
+
+function waiting(
+  statusReason: SentryWaitingReason,
+  sent: ConnectorApproval | null,
+): EnvironmentConnectorSummary {
+  return sentryServiceRow({
+    status: "awaiting_approval",
+    statusReason,
+    approval: sent,
+    tools: null,
+  });
+}
+
+const accessEnded = sentryServiceRow({
+  status: "disconnected",
+  statusReason: CONNECTOR_ACCESS_ENDED,
+  approval: null,
+  tools: null,
+});
+
+/** Sentry as a person finds it before anyone connected it. */
+const notConnected: EnvironmentConnectorSummary = {
+  ...accessEnded,
+  events: { status: "disconnected", installs: [] },
+  actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+};
+
+const approvalEnded = sentryServiceRow({
+  status: "connected",
+  statusReason: SENTRY_APPROVAL_ENDED,
+  approval: null,
+  tools: null,
+});
+
+/** Sentry's row beside whatever `others` lists; `change` is what the next read answers. */
+function mountSentry(
+  role: "editor" | "viewer",
+  first: EnvironmentConnectorSummary,
+  others: readonly EnvironmentConnectorSummary[],
+) {
+  let sentry = first;
+  const harness = mountServiceRows(role, () => [...others, sentry]);
+  return {
+    harness,
+    change: (next: EnvironmentConnectorSummary) => {
+      sentry = next;
+    },
+  };
+}
+
+function renderPage(harness: TeamPageHarness): void {
+  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+}
+
+/** The page where the bots of a connector can be opened, which needs a router. */
+async function renderPageWithBots(
+  harness: TeamPageHarness,
+  client: OneBotUsageClient,
+): Promise<void> {
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => (
+        <harness.Wrapper>
+          <BotConnectorSettingsClientContext value={client}>
+            <EnvironmentMcpServersPage />
+          </BotConnectorSettingsClientContext>
+        </harness.Wrapper>
+      ),
+    }),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await router.load();
+  render(<RouterProvider router={router} />);
+}
+
+/** Sentry's row once the list says `line` of it. */
+async function sentryRow(line: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const row = connectorNamed("Sentry");
+    expect(standingOf(row)).toBe(line);
+    return row;
+  });
+}
+
+function jsonAnswer(status: number, body: unknown): EnvironmentTransportAnswer {
+  return { status, text: JSON.stringify(body) };
+}
+
+function requestsOf(harness: TeamPageHarness, route: string): number {
+  return harness.cloudRequests.filter(
+    (request) => `${request.method} ${new URL(request.url).pathname}` === route,
+  ).length;
+}
+
+describe("Sentry's row while its admin has to approve", () => {
+  it("copies the message with the link, and Cancel disconnects at once without opening Sentry", async () => {
+    const { harness, change } = mountSentry(
+      "editor",
+      waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+      [],
+    );
+    harness.cloudResponses.set(disconnectRoute("sentry"), () => {
+      change(notConnected);
+      return jsonAnswer(200, {
+        status: "disconnected",
+        sentryUninstallUrl: "https://sentry.io/settings/acme/sentry-apps/",
+      });
+    });
+    userEvent.setup();
+    renderPage(harness);
+    const row = await sentryRow(WAITING);
+    expect(offeredBy(row)).toEqual(["Copy message", "Cancel"]);
+
+    choose(row, "Copy message");
+    await within(row).findByRole("button", { name: "Copied" });
+    expect(await navigator.clipboard.readText()).toContain(OLD_LINK);
+
+    const before = harness.cloudRequests.length;
+    choose(row, "Cancel");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitForOffer(() => expectTile("Sentry"));
+    await settled(harness);
+    expect(authnWritesSince(harness, before)).toEqual([
+      {
+        method: "POST",
+        path: `${BASE}/connector-services/sentry/disconnect`,
+        body: { actionSnapshot: SENTRY_ACTION_SNAPSHOT },
+      },
+    ]);
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("says so when Cancel is refused", async () => {
+    const { harness } = mountSentry(
+      "editor",
+      waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+      [],
+    );
+    harness.cloudResponses.set(disconnectRoute("sentry"), () =>
+      jsonAnswer(409, {}),
+    );
+    renderPage(harness);
+
+    choose(await sentryRow(WAITING), "Cancel");
+
+    expect(await screen.findByText("Couldn't cancel")).toBeTruthy();
+    expect(standingOf(connectorNamed("Sentry"))).toBe(WAITING);
+  });
+
+  it.each([
+    { who: "a teammate of the person who asked", role: "editor" as const },
+    { who: "a viewer", role: "viewer" as const },
+  ])("offers $who no message", async ({ role }) => {
+    const { harness } = mountSentry(
+      role,
+      waiting(
+        "sentry_admin_requested",
+        role === "viewer" ? null : approval(OLD_LINK, false),
+      ),
+      [],
+    );
+    renderPage(harness);
+
+    const row = await sentryRow(WAITING);
+    await settled(harness);
+    expect(offeredBy(row)).toEqual(role === "viewer" ? [] : ["Cancel"]);
+  });
+
+  it("says the link has ended once its time passes, without another read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { harness } = mountSentry(
+      "editor",
+      waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+      [],
+    );
+    renderPage(harness);
+    await sentryRow(WAITING);
+    await settled(harness);
+    const reads = requestsOf(harness, SERVICES_READ);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+
+    const row = await sentryRow(LINK_ENDED);
+    expect(offeredBy(row)).toEqual(["Copy new message", "Cancel"]);
+    expect(requestsOf(harness, SERVICES_READ)).toBe(reads);
+  });
+
+  it("asks for one new link for two quick presses, copies it and waits again", async () => {
+    const { harness, change } = mountSentry(
+      "editor",
+      waiting("sentry_admin_link_ended", approval(null, true)),
+      [],
+    );
+    harness.cloudResponses.set(RENEW_ROUTE, () => {
+      const renewed = approval(NEW_LINK, true);
+      change(waiting("sentry_admin_requested", renewed));
+      return jsonAnswer(200, { approval: renewed });
+    });
+    userEvent.setup();
+    renderPage(harness);
+    const row = await sentryRow(LINK_ENDED);
+    const held = holdNext(harness, RENEW_ROUTE);
+    const button = within(row).getByRole("button", {
+      name: "Copy new message",
+    });
+
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await held.asked();
+    held.release(null);
+
+    await sentryRow(WAITING);
+    await settled(harness);
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toContain(NEW_LINK),
+    );
+    expect(requestsOf(harness, RENEW_ROUTE)).toBe(1);
+  });
+
+  it("shows a refused new link as a line, and neither logs nor shows a link", async () => {
+    const logged = recordAppLoggerCalls();
+    const { harness } = mountSentry(
+      "editor",
+      waiting("sentry_admin_link_ended", approval(null, true)),
+      [],
+    );
+    harness.cloudResponses.set(RENEW_ROUTE, () =>
+      jsonAnswer(409, { approval: approval(NEW_LINK, true), url: OLD_LINK }),
+    );
+    userEvent.setup();
+    renderPage(harness);
+    await navigator.clipboard.writeText("untouched");
+
+    choose(await sentryRow(LINK_ENDED), "Copy new message");
+
+    expect(
+      await screen.findByText("Couldn't make a new link. Try again."),
+    ).toBeTruthy();
+    await settled(harness);
+    for (const link of [OLD_LINK, NEW_LINK]) {
+      expect(logged()).not.toContain(link);
+      expect(document.body.textContent).not.toContain(link);
+    }
+    expect(await navigator.clipboard.readText()).toBe("untouched");
+  });
+
+  it("starts Sentry straight from Connect once approved, though its tools are not signed in", async () => {
+    const { harness } = mountSentry(
+      "editor",
+      sentryServiceRow({
+        status: "awaiting_approval",
+        statusReason: "sentry_admin_approved",
+        approval: { url: null, endsAt: null, yours: true },
+        tools: "disconnected",
+      }),
+      [],
+    );
+    const { wire, runtime } = await mountConnectorReturns(harness, {});
+    renderPage(harness);
+    const row = await sentryRow(APPROVED);
+    const before = harness.cloudRequests.length;
+
+    choose(row, "Connect");
+
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+    expect(connectorReturnSteps(harness, before)).toContain(
+      "POST sentry/start",
+    );
+    expect(wire.starts().map((call) => call.provider)).toEqual(["sentry"]);
+  });
+
+  it("offers no Connect on a teammate's approved request", async () => {
+    const { harness } = mountSentry(
+      "editor",
+      waiting("sentry_admin_approved", {
+        url: null,
+        endsAt: null,
+        yours: false,
+      }),
+      [],
+    );
+    renderPage(harness);
+
+    const row = await sentryRow(APPROVED);
+    await settled(harness);
+    expect(offeredBy(row)).toEqual(["Cancel"]);
+  });
+
+  it("keeps its row while the list is read again after a start that waits for an admin", async () => {
+    const { harness, change } = mountSentry("editor", notConnected, []);
+    const reread = Promise.withResolvers<HeldAnswer>();
+    await mountConnectorReturns(harness, {
+      start: (call) => {
+        change(waiting("sentry_admin_requested", approval(OLD_LINK, true)));
+        reread.resolve(holdNext(harness, SERVICES_READ));
+        return wireEnvelope(call, { kind: "awaiting_approval" }, WIRE_PHASE_ID);
+      },
+    });
+    renderPage(harness);
+
+    await press("Sentry", "Connect");
+    const held = await reread.promise;
+    await held.asked();
+    expect(isTile(connectorNamed("Sentry"))).toBe(false);
+
+    held.release(null);
+    await sentryRow(WAITING);
+  });
+});
+
+describe("Sentry's row once Sentry ended the connection or its approval", () => {
+  it("says Not connected, keeps its bots, and reconnects", async () => {
+    const { harness } = mountSentry("editor", accessEnded, []);
+    const { wire } = await mountConnectorReturns(harness, {});
+    await renderPageWithBots(harness, new OneBotUsageClient("sentry"));
+    const row = await sentryRow("Not connected");
+
+    fireEvent.click(await within(row).findByRole("button", { name: "1 bot" }));
+    expect(within(row).getByText("sentry bot")).toBeTruthy();
+    expect(isTile(row)).toBe(false);
+    expect(menuOf(row)).toContain("Disconnect");
+
+    choose(row, "Reconnect");
+    await waitFor(() =>
+      expect(wire.starts().map((call) => call.provider)).toEqual(["sentry"]),
+    );
+  });
+
+  it("gives Sentry's attempt the bots button and Slack's none", async () => {
+    const { harness } = mountSentry("editor", accessEnded, [
+      slackServiceRow(null, true),
+    ]);
+    await mountConnectorReturns(harness, {});
+    await renderPageWithBots(harness, new OneBotUsageClient("slack", "sentry"));
+    await within(await sentryRow("Not connected")).findByRole("button", {
+      name: "1 bot",
+    });
+
+    await press("Slack", "Reconnect");
+    await press("Sentry", "Reconnect");
+
+    await waitForOffer(() => {
+      for (const name of ["Slack", "Sentry"])
+        expect(standingOf(connectorNamed(name))).toBe(`Waiting for ${name}`);
+    });
+    expect(
+      await within(connectorNamed("Sentry")).findByRole("button", {
+        name: "1 bot",
+      }),
+    ).toBeTruthy();
+    await settled(harness);
+    expect(
+      within(connectorNamed("Slack")).queryByRole("button", { name: "1 bot" }),
+    ).toBeNull();
+  });
+
+  it("stays connected when only the approval ended, and reconnects without asking to disconnect", async () => {
+    const { harness } = mountSentry("editor", approvalEnded, []);
+    const { wire } = await mountConnectorReturns(harness, {});
+    renderPage(harness);
+    const row = await sentryRow("Connected · Acme");
+    expect(within(row).getByText(APPROVAL_ENDED)).toBeTruthy();
+    const before = harness.cloudRequests.length;
+
+    await press("Sentry", "Reconnect");
+
+    await waitFor(() =>
+      expect(wire.starts().map((call) => call.provider)).toEqual(["sentry"]),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(requestsOf(harness, disconnectRoute("sentry"))).toBe(0);
+    expect(connectorReturnSteps(harness, before)).toContain(
+      "POST sentry/start",
+    );
+  });
+
+  it("shows a viewer both lines and no button", async () => {
+    const { harness } = mountSentry("viewer", approvalEnded, []);
+    renderPage(harness);
+
+    const row = await sentryRow("Connected · Acme");
+    await settled(harness);
+    expect(within(row).getByText(APPROVAL_ENDED)).toBeTruthy();
+    expect(offeredBy(row)).toEqual([]);
+  });
+
+  it("shows a refused Reconnect, and Dismiss brings the connected row back", async () => {
+    const { harness } = mountSentry("editor", approvalEnded, []);
+    await mountConnectorReturns(harness, {
+      prepare: () => wireRefusal(409, "connector_access_denied", null),
+    });
+    renderPage(harness);
+    await sentryRow("Connected · Acme");
+
+    await press("Sentry", "Reconnect");
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("Sentry"))).toContain("Dismiss"),
+    );
+    choose(connectorNamed("Sentry"), "Dismiss");
+
+    const row = await sentryRow("Connected · Acme");
+    expect(within(row).getByText(APPROVAL_ENDED)).toBeTruthy();
+    expect(offeredBy(row)).toContain("Reconnect");
+  });
+});

@@ -1,7 +1,13 @@
 import { z } from "zod";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
-import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import {
+  CONNECTOR_ACCESS_ENDED,
+  SENTRY_APPROVAL_ENDED,
+  type ConnectorApproval,
+  type GithubConnectorAccount,
+  type SentryWaitingReason,
+} from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import type {
   EnvironmentTransportAnswer,
@@ -34,6 +40,9 @@ const EVENTS: Readonly<
 interface ServiceState {
   tools: "connected" | "disconnected" | null;
   events: "connected" | "awaiting_approval" | "disconnected" | null;
+  /** Why its events stand as they do. A disconnected one keeps its install. */
+  reason: string | null;
+  approval: ConnectorApproval | undefined;
   account: string | null;
   /** Its tools server is saved, whether or not it is signed in. */
   saved: boolean;
@@ -104,6 +113,7 @@ export class ConnectorListWorld {
   private readonly attempts = new Map<string, string>();
   private readonly ended = new Map<string, Readonly<Record<string, unknown>>>();
   private phase = 1;
+  private links = 1;
   accounts: GithubConnectorAccount[] = [];
   countsBots = true;
   /** Whether one browser trip can collect a service's two approvals. */
@@ -118,6 +128,8 @@ export class ConnectorListWorld {
       this.services.set(id, {
         tools: offersTools ? "disconnected" : null,
         events: id in EVENTS ? "disconnected" : null,
+        reason: null,
+        approval: undefined,
         account: null,
         saved: false,
         on: true,
@@ -136,8 +148,47 @@ export class ConnectorListWorld {
       service.saved = true;
     }
     if (service.events !== null) service.events = "connected";
+    service.reason = null;
+    service.approval = undefined;
     service.account = account;
     if (service.events !== null) this.setBots(id, bots);
+  }
+
+  /** Its organization's admin has to approve, as `reason` tells. */
+  askSentryAdmin(
+    reason: SentryWaitingReason,
+    account: string,
+    request: { readonly yours: boolean; readonly endsInMs: number },
+  ): void {
+    const asked = reason === "sentry_admin_requested";
+    this.change("sentry", {
+      events: "awaiting_approval",
+      reason,
+      account,
+      approval: {
+        url: asked ? adminLink(1) : null,
+        endsAt:
+          reason === "sentry_admin_approved"
+            ? null
+            : new Date(Date.now() + request.endsInMs).toISOString(),
+        yours: request.yours,
+      },
+    });
+  }
+
+  /** Sentry ended the connection. Its bots still use it. */
+  loseSentry(account: string, bots: number): void {
+    this.connect("sentry", account, bots);
+    this.change("sentry", {
+      events: "disconnected",
+      reason: CONNECTOR_ACCESS_ENDED,
+    });
+  }
+
+  /** Reads go on, but its bots no longer write under their own names. */
+  endSentryApproval(account: string, bots: number): void {
+    this.connect("sentry", account, bots);
+    this.change("sentry", { reason: SENTRY_APPROVAL_ENDED });
   }
 
   change(id: string, change: Partial<ServiceState>): void {
@@ -207,6 +258,27 @@ export class ConnectorListWorld {
     if (request.method === "GET") return this.read(route);
     this.requests.push(`${request.method} ${route}`);
     if (route === "mcp-servers") return this.saveServer(request.body);
+    if (route === "connector-installs/sentry/request/renew") {
+      this.links += 1;
+      const approval: ConnectorApproval = {
+        url: adminLink(this.links),
+        endsAt: new Date(Date.now() + 24 * HOUR).toISOString(),
+        yours: true,
+      };
+      this.change("sentry", { reason: "sentry_admin_requested", approval });
+      return jsonEnvironmentAnswer({ approval });
+    }
+    if (
+      route === "connector-services/sentry/disconnect" &&
+      this.service("sentry").events === "awaiting_approval"
+    ) {
+      this.change("sentry", {
+        events: "disconnected",
+        reason: null,
+        approval: undefined,
+      });
+      return jsonEnvironmentAnswer({ status: "disconnected" });
+    }
     if (route === "items/mcp_server")
       return jsonEnvironmentAnswer({
         item: null,
@@ -350,7 +422,8 @@ export class ConnectorListWorld {
             }
           : null,
       install:
-        service.events === null || service.events === "disconnected"
+        service.events === null ||
+        (service.events === "disconnected" && service.reason === null)
           ? null
           : {
               installKey: this.installKey(id),
@@ -388,7 +461,10 @@ export class ConnectorListWorld {
                         vendorAccountLabel: service.account,
                         botAddress: null,
                         status: service.events,
-                        statusReason: null,
+                        statusReason: service.reason,
+                        ...(service.approval !== undefined && {
+                          approval: service.approval,
+                        }),
                       },
                     ],
             },
@@ -490,14 +566,28 @@ export class ConnectorListWorld {
         }),
       };
     if (operation === "relaunch") this.phase += 1;
+    const result =
+      (operation === "status" ? this.ended.get(attemptId) : undefined) ??
+      answer?.result ??
+      this.usualResult(operation, this.attempts.get(attemptId) ?? "mcp");
+    this.follow(result, this.attempts.get(attemptId));
     return jsonEnvironmentAnswer({
       attemptId,
       phaseId: `${PHASE}${String(this.phase)}`,
       expiresAtMs: Date.now() + HOUR,
-      result:
-        (operation === "status" ? this.ended.get(attemptId) : undefined) ??
-        answer?.result ??
-        this.usualResult(operation, this.attempts.get(attemptId) ?? "mcp"),
+      result,
+    });
+  }
+
+  /** Once Sentry's admin has to approve, the list's reads say so. */
+  private follow(
+    result: Readonly<Record<string, unknown>>,
+    provider: string | undefined,
+  ): void {
+    if (result.kind !== "awaiting_approval" || provider === "github") return;
+    this.askSentryAdmin("sentry_admin_requested", "Acme", {
+      yours: true,
+      endsInMs: 24 * HOUR,
     });
   }
 
@@ -514,6 +604,10 @@ export class ConnectorListWorld {
       ...AUTHORIZATIONS[provider],
     };
   }
+}
+
+function adminLink(index: number): string {
+  return `https://platform.example.test/sentry/approve/${String(index).repeat(43)}`;
 }
 
 const AUTHORIZATIONS: Readonly<

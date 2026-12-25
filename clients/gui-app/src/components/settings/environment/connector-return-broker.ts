@@ -1578,6 +1578,15 @@ class Connection {
     this.remove();
   }
 
+  /** The list's own row says who has to approve, so it is read before this ends. */
+  private async handToWaitingRow(attempt: Attempt): Promise<void> {
+    const epoch = this.epoch;
+    this.update({ kind: "pending" }, "checking", null);
+    await this.app.refresh(this.environmentId, false, false, false);
+    if (this.live() && epoch === this.epoch && this.attempt === attempt)
+      this.remove();
+  }
+
   private recoverCancellation(
     attempt: Attempt,
     envelope: ConnectorReturnEnvelope,
@@ -1775,8 +1784,11 @@ class Connection {
         await this.app.refresh(this.environmentId, false, false, false);
         return;
       case "awaiting_approval":
-        this.remove();
-        await this.app.refresh(this.environmentId, false, false, false);
+        if (this.github === null) await this.handToWaitingRow(attempt);
+        else {
+          this.remove();
+          await this.app.refresh(this.environmentId, false, false, false);
+        }
         return;
       case "choose-site":
         this.update({ kind: "sites", sites: result.sites }, null, null);

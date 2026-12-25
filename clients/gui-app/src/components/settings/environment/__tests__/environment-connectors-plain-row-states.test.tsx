@@ -11,19 +11,10 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import {
-  BotConnectorSettingsClientContext,
-  type BotConnectorSettingsClient,
-  type BotConnectorSignIn,
-} from "@/hooks/bot-connectors/bot-connector-settings-client";
-import type {
-  BotConnectorSettingsRequest,
-  BotConnectorSettingsResult,
-} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
-import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
@@ -32,10 +23,7 @@ import {
   TOOLS_ACTION_SNAPSHOT,
   confirmDisconnect,
 } from "./environment-connectors-support";
-import {
-  poolSource,
-  TEAM_TEST_VIEWER,
-} from "./team-configuration-test-support";
+import { poolSource } from "./team-configuration-test-support";
 import {
   WIRE_LAUNCH_NONCE,
   WIRE_PHASE_ID,
@@ -44,8 +32,7 @@ import {
   wireRefusal,
 } from "./connector-return-runtime-test-support";
 import {
-  SLACK_INSTALL_KEY,
-  SLACK_OWNERSHIP_GENERATION,
+  OneBotUsageClient,
   catalogueEntryById,
   connectedOAuthAuthnServer,
   defaultSlackDisconnectedService,
@@ -71,57 +58,6 @@ import {
   SLACK_DISCONNECT_PATH,
   pastedTokenServer,
 } from "./environment-connectors-plain-row-fixtures";
-
-/** Answers one bot for the named provider's install. */
-class OneBotUsageClient implements BotConnectorSettingsClient {
-  private readonly provider: "slack" | "gitlab";
-
-  constructor(provider: "slack" | "gitlab") {
-    this.provider = provider;
-  }
-
-  private readonly signInValue: BotConnectorSignIn = {
-    identity: TEAM_TEST_VIEWER,
-    session: 1,
-    credential: 1,
-  };
-
-  signIn(): BotConnectorSignIn {
-    return this.signInValue;
-  }
-
-  subscribe(): () => void {
-    return () => undefined;
-  }
-
-  send(
-    request: BotConnectorSettingsRequest,
-  ): Promise<BotConnectorSettingsResult> {
-    if (request.op !== "usage.list")
-      return Promise.resolve({ kind: "not_found" });
-    const usage: ConnectorUsageResponse = {
-      environmentId: "env-a",
-      installs: [
-        {
-          provider: this.provider,
-          installKey: SLACK_INSTALL_KEY,
-          ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
-          complete: true,
-          total: 1,
-          bots: [
-            {
-              taskId: "slack-task",
-              botOwnerKey: "slack-owner",
-              botChatId: "slack-chat",
-              title: "Slack bot",
-            },
-          ],
-        },
-      ],
-    };
-    return Promise.resolve({ kind: "ok", answer: { op: "usage.list", usage } });
-  }
-}
 
 describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
   it.each([

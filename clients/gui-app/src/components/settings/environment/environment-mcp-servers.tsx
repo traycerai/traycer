@@ -1088,6 +1088,35 @@ function EnvironmentMcpServers({
       },
     });
   };
+  /** Ends every part of a service at once, as its row stood at the press. */
+  const endService = (
+    service: EnvironmentConnectorSummary,
+    on: {
+      readonly environmentId: string;
+      readonly failed: string;
+      readonly ended: (uninstallUrl: string | null) => void;
+    },
+  ): void => {
+    const catalogueId = ownedCatalogueId(service.catalogueId);
+    if (catalogueId === null) return;
+    const release = disconnectSlot.take("disconnect");
+    if (release === null) return;
+    startPress();
+    void direct
+      .mutateAsync({
+        environmentId: on.environmentId,
+        catalogueId,
+        actionSnapshot: service.actionSnapshot,
+        read: renderedRead,
+        viewCurrent: pageCurrent,
+      })
+      .then((uninstallUrl) => {
+        setIssue(null);
+        on.ended(uninstallUrl);
+      })
+      .catch(() => setIssue({ kind: "refused", line: on.failed }))
+      .finally(release);
+  };
   /**
    * Every connected part of a service: the atomic action, or the guarded
    * tools row. Either asks first, and sends the row as it stood at the press.
@@ -1125,27 +1154,16 @@ function EnvironmentMcpServers({
         void refetchConnectorServices();
         return;
       }
-      const send = (): void => {
-        const release = disconnectSlot.take("disconnect");
-        if (release === null) return;
-        startPress();
-        void direct
-          .mutateAsync({
-            environmentId,
-            catalogueId,
-            actionSnapshot: service.actionSnapshot,
-            read: renderedRead,
-            viewCurrent: pageCurrent,
-          })
-          .then((uninstallUrl) => {
-            setIssue(null);
+      const send = (): void =>
+        endService(service, {
+          environmentId,
+          failed: DISCONNECT_FAILED,
+          ended: (uninstallUrl) => {
             // Sentry keeps our app until the person uninstalls it there.
             if (uninstallUrl !== null && pageCurrent())
               void openLink(uninstallUrl, "account", null);
-          })
-          .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
-          .finally(release);
-      };
+          },
+        });
       // No sign-in brings back a token someone pasted.
       const pasted =
         server !== undefined &&
@@ -1467,6 +1485,19 @@ function EnvironmentMcpServers({
     ): void => {
       if (environmentId !== null)
         disconnectService(service, environmentId, opener);
+    },
+    onReconnect: (service: EnvironmentConnectorSummary): void =>
+      reconnectService(
+        service,
+        CONNECTOR_CATALOGUE.find((item) => item.id === service.catalogueId),
+      ),
+    onCancelApproval: (service: EnvironmentConnectorSummary): void => {
+      if (environmentId === null) return;
+      endService(service, {
+        environmentId,
+        failed: CONNECTOR_LIST_COPY.cancelFailed,
+        ended: () => undefined,
+      });
     },
     onEdit: (
       server: ConfigurationConnectorServer,
