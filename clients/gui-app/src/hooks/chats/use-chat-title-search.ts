@@ -555,7 +555,11 @@ function answerOf(args: {
       const restarts = args.restarting && index === args.staleAt;
       return unansweredPage(args, index, result.isError && !restarts);
     }
-    if (result.isError) return unrefreshedPage(args, index);
+    // A cursor refused further on decides instead: the rows past it are not
+    // kept, and its retry starts the search over.
+    if (result.isError && args.staleAt === null) {
+      return unrefreshedPage(args, index);
+    }
     answered.push(result.data);
   }
   const rows = answeredRows(results);

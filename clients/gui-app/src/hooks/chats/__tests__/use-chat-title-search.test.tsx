@@ -829,6 +829,72 @@ describe("useChatTitleSearch reading a kept page again", () => {
     expect(ids(result.current)).toEqual(["live-0", "live-1"]);
     expect(readyOf(result.current).more).toEqual({ kind: "none" });
   });
+
+  it("drops a refused page's rows though an earlier page cannot be read again, and starts over on retry", async () => {
+    host.pageSize = 1;
+    host.rows = bots(3, "live", false);
+    let refusedOnce = false;
+    host.script = (select) => {
+      if (select.after === "o1" && !refusedOnce) {
+        refusedOnce = true;
+        return { kind: "throw", error: invalidCursor() };
+      }
+      return null;
+    };
+    const { result } = mount(requestFor({ scopes: ["exclude"] }));
+    await settle();
+    const loadMore = async (): Promise<void> => {
+      const shown = readyOf(result.current);
+      if (shown.more.kind !== "available") throw new Error("no further page");
+      const more = shown.more;
+      act(() => {
+        more.load();
+      });
+      await advance(0);
+    };
+    // Spends the one restart a refused cursor gets, then loads two pages.
+    await loadMore();
+    await advance(10_000);
+    await loadMore();
+    expect(ids(result.current)).toEqual(["live-0", "live-1"]);
+
+    host.script = (select) => ({
+      kind: "throw",
+      error: select.after === null ? rpcFailure("RPC_ERROR") : invalidCursor(),
+    });
+    const beforeRefetch = recordedSearches(host).length;
+    act(() => {
+      void host.queryClient.refetchQueries({
+        predicate: (query) => JSON.stringify(query.queryKey).includes("search"),
+      });
+    });
+    await advance(10_000);
+    expect(
+      recordedSearches(host)
+        .slice(beforeRefetch)
+        .map((search) => search.select.after),
+    ).toContain("o1");
+
+    const failed = readyOf(result.current);
+    expect(failed.rows.map((row) => row.chatId)).toEqual(["live-0"]);
+    if (failed.more.kind !== "failed") throw new Error("not failed");
+    const before = recordedSearches(host).length;
+
+    host.script = null;
+    const more = failed.more;
+    act(() => {
+      more.retry();
+    });
+    await advance(10_000);
+
+    expect(
+      recordedSearches(host)
+        .slice(before)
+        .map((search) => search.select.after),
+    ).toEqual([null]);
+    expect(ids(result.current)).toEqual(["live-0"]);
+    expect(readyOf(result.current).more.kind).toBe("available");
+  });
 });
 
 describe("useChatTitleSearch quiet period", () => {
