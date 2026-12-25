@@ -1,10 +1,13 @@
 import type { ReactNode } from "react";
-import { ArrowUpRight, Check, Copy, Trash2 } from "lucide-react";
+import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import { Button } from "@/components/ui/button";
 import { useLinearWorkspaceUrl } from "@/hooks/bot-connectors/use-linear-workspace-url";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
+import { CopyRequestButton } from "./copy-request-button";
 import { linearHandle, linearStatus } from "./linear-row-model";
 import { LinearTeams } from "./linear-teams";
 import { BotListeningPanel } from "./listening/bot-listening-panel";
@@ -38,38 +41,37 @@ export interface LinearChannelArgs {
   readonly onConnect: () => void;
 }
 
-/** Somebody who can't connect Linear asked for it: who can, and what to send them. */
+/** Somebody who can't add the bot to Linear asked for it: who can, and what to send them. */
 export function LinearRequestRow(props: {
-  readonly whoCanConnect: string;
+  readonly line: string;
   readonly text: string | null;
+  readonly onDismiss: () => void;
 }): ReactNode {
+  const phone = useBotEditorSheet();
+  const copy =
+    props.text === null ? null : (
+      <CopyRequestButton text={props.text} next size={phone ? "touch" : "sm"} />
+    );
   return (
     <ServiceRow
       provider="linear"
-      status={{
-        text: `${props.whoCanConnect} can connect Linear`,
-        tone: "plain",
-      }}
+      status={{ text: props.line, tone: "plain" }}
       menu={null}
+      below={phone ? copy : null}
     >
-      <CopyRequest text={props.text} />
+      {phone ? null : copy}
+      <div className="-mr-1.5 -ml-1 flex items-center">
+        <Button
+          type="button"
+          variant="muted"
+          size={phone ? "icon-sm-touch" : "icon"}
+          aria-label="Dismiss"
+          onClick={props.onDismiss}
+        >
+          <X aria-hidden />
+        </Button>
+      </div>
     </ServiceRow>
-  );
-}
-
-function CopyRequest(props: { readonly text: string | null }): ReactNode {
-  const { text } = props;
-  const { copied, copy } = useClipboardCopy({
-    resetMs: 2_000,
-    onSuccess: null,
-    onError: null,
-  });
-  if (text === null) return null;
-  return (
-    <ServiceRowButton quiet={false} onClick={() => copy(text)}>
-      {copied ? <Check aria-hidden /> : null}
-      {copied ? "Copied" : "Copy request"}
-    </ServiceRowButton>
   );
 }
 
