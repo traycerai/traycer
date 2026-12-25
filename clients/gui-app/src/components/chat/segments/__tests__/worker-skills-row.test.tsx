@@ -455,28 +455,77 @@ describe("what a row of workers' skill changes says", () => {
   );
 
   it.each<
-    readonly [string, readonly WorkerSkillChange[], readonly string[], string]
+    readonly [
+      string,
+      {
+        readonly changes: readonly WorkerSkillChange[];
+        /** What the {@link decision} on `notes` did. */
+        readonly as: Decision;
+        readonly listed: readonly string[];
+        readonly besideNotes: string;
+      },
+    ]
   >([
     [
       "leaves out a worker that only decided what another on the row proposed",
-      [
-        proposed("reword", 1, "notes"),
-        updated("links", 2, "drafts"),
-        decision("tidy", 3, "notes"),
-      ],
-      ["Reword steps notes minute 1", "Check links drafts minute 2"],
-      "Reword steps",
+      {
+        changes: [
+          proposed("reword", 1, "notes"),
+          updated("links", 2, "drafts"),
+          decision("tidy", 3, "notes"),
+        ],
+        as: "accepted",
+        listed: ["Reword steps notes minute 1", "Check links drafts minute 2"],
+        besideNotes: "Reword steps",
+      },
+    ],
+    [
+      "leaves out a worker that only declined what was live here at once",
+      {
+        changes: [
+          madeBy(
+            "reword",
+            1,
+            change({ skillId: "notes", version: "notes-proposed" }),
+          ),
+          updated("links", 2, "drafts"),
+          decision("tidy", 3, "notes"),
+        ],
+        as: "declined",
+        listed: ["Reword steps notes minute 1", "Check links drafts minute 2"],
+        besideNotes: "Reword steps",
+      },
+    ],
+    [
+      "counts a worker that only declined another change than the live one on the row",
+      {
+        changes: [
+          updated("reword", 1, "notes"),
+          updated("reword", 2, "drafts"),
+          decision("tidy", 3, "notes"),
+        ],
+        as: "declined",
+        listed: [
+          "Reword steps notes minute 1",
+          "Reword steps drafts minute 2",
+          "Tidy folders notes minute 3",
+        ],
+        besideNotes: "2 workers",
+      },
     ],
     [
       "counts a worker that only decided, where the proposal is not on the row",
-      [updated("links", 2, "drafts"), decision("tidy", 3, "notes")],
-      ["Check links drafts minute 2", "Tidy folders notes minute 3"],
-      "Tidy folders",
+      {
+        changes: [updated("links", 2, "drafts"), decision("tidy", 3, "notes")],
+        as: "accepted",
+        listed: ["Check links drafts minute 2", "Tidy folders notes minute 3"],
+        besideNotes: "Tidy folders",
+      },
     ],
-  ])("%s", async (_what, changes, listed, besideNotes) => {
+  ])("%s", async (_what, { changes, as, listed, besideNotes }) => {
     const user = userEvent.setup();
     const shell = new SkillStoreShell();
-    decideInStore(shell, 3, "notes", "accepted");
+    decideInStore(shell, 3, "notes", as);
     const harness = await mountDetailed(shell, turnWith([], changes));
 
     await whenHistoryDrawn(shell, harness);
