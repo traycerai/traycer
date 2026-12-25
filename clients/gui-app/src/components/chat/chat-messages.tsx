@@ -5,6 +5,7 @@ import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   sameUsedReplyNextSteps,
   usedReplyNextSteps,
+  UnsentPersonMessagesContext,
   UsedReplyNextStepsContext,
 } from "@/components/chat/segments/used-reply-next-steps";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
@@ -2296,8 +2297,12 @@ export function ChatMessages(props: ChatMessagesProps) {
   const [a2aOpenStore] = useState(() => getOrCreateA2AOpenStore(identity));
   // Once per transcript render, and kept by identity while no step's state
   // moves, so a streamed flush re-renders no step.
+  const unsent = use(UnsentPersonMessagesContext);
   const usedNextSteps = useStableValue(
-    useMemo(() => usedReplyNextSteps(props.messages), [props.messages]),
+    useMemo(
+      () => usedReplyNextSteps(props.messages, unsent),
+      [props.messages, unsent],
+    ),
     sameUsedReplyNextSteps,
   );
   return (

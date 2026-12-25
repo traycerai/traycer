@@ -8,7 +8,6 @@ import { ChatSendButton } from "@/components/chat/chat-send-button";
 import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { Button } from "@/components/ui/button";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { withMemberAdded } from "@/lib/immutable-set";
 import { useSampledNow } from "@/lib/relative-time";
 import {
   useCardFind,
@@ -74,9 +73,8 @@ function PastEventRows(props: {
   const { blockId, past, actionHandler } = props;
   const now = useSampledNow();
   const offReason = useChatSendOffReason();
-  // Off on the press itself, before the sent message reaches the transcript,
-  // which then keeps it off.
-  const [pressed, setPressed] = useState<ReadonlySet<string>>(() => new Set());
+  // Off while the person's message for it is queued, held or in the chat. The
+  // card keeps nothing of its own: a row the list dropped comes back right.
   const sent = use(UsedReplyNextStepsContext).get(blockId);
   return (
     <ul className="m-0 flex list-none flex-col p-0">
@@ -84,7 +82,7 @@ function PastEventRows(props: {
         const { title, facts } = pastEventLines(event, now);
         const tried: TriedEvent = { ...event, provider: past.provider };
         const prompt = tryEventPrompt(tried);
-        const used = pressed.has(event.id) || sent?.has(prompt) === true;
+        const used = sent?.has(prompt) === true;
         const canSend = actionHandler?.canSend === true && !used;
         return (
           <li
@@ -117,10 +115,7 @@ function PastEventRows(props: {
               offReason={actionHandler !== null && !used ? offReason : null}
               onClick={() => {
                 if (actionHandler === null || !canSend) return;
-                if (
-                  actionHandler.onSend({ id: event.id, prompt, tried }) === true
-                )
-                  setPressed((current) => withMemberAdded(current, event.id));
+                void actionHandler.onSend({ id: event.id, prompt, tried });
               }}
             >
               Try this

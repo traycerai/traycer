@@ -7,18 +7,28 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { use, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatQueuedPromptItem } from "@traycer/protocol/host/agent/gui/subscribe";
+import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import {
   ForceOpenHandle,
   type ForceOpen,
 } from "@/components/chat/__tests__/chat-find-drawn-units";
-import { recentIncidents } from "@/components/chat/__tests__/incident-fixtures";
+import {
+  offerSegment,
+  recentIncidents,
+} from "@/components/chat/__tests__/incident-fixtures";
 import { deriveInterviewCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { tryEventPrompt } from "@/components/chat/segments/past-events";
 import { PastEventsCard } from "@/components/chat/segments/past-events-card";
+import { UnsentPersonMessagesProvider } from "@/components/chat/segments/unsent-person-messages";
 import {
+  UnsentPersonMessagesContext,
+  usedReplyNextSteps,
   UsedReplyNextStepsContext,
   type UsedReplyNextSteps,
 } from "@/components/chat/segments/used-reply-next-steps";
@@ -41,6 +51,104 @@ const TITLES = PAST.events.map(({ title }) => title);
 
 let forceOpen: ForceOpen;
 
+/** The bot's row that offers the incidents, as the transcript holds it. */
+const OFFER = {
+  ...makeMessageAt(0, "assistant", NOW - 1000),
+  segments: [offerSegment(BLOCK, PAST)],
+};
+
+/** What the person's press leaves in the queue of a bot that is busy. */
+function queuedPress(
+  step: Parameters<NextStepActionHandler["onSend"]>[0],
+): ChatQueuedPromptItem {
+  if (step.tried === undefined) throw new Error("not a past incident's press");
+  return {
+    kind: "prompt",
+    queueItemId: `queued-${step.id}`,
+    messageId: `message-${step.id}`,
+    message: {
+      kind: "user",
+      content: triedEventContent(step.tried, step.prompt),
+      browserAnnotations: [],
+    },
+    sender: { type: "user", userId: "owner-1" },
+    settings: {
+      ultracode: false,
+      harnessId: "claude",
+      model: "claude-sonnet",
+      permissionMode: "supervised",
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+    },
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "next_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+}
+
+/** The card in a list that can drop its row, over a chat whose bot is busy. */
+function BusyChat(props: {
+  readonly actionHandler: NextStepActionHandler | null;
+  readonly used: UsedReplyNextSteps;
+}): ReactNode {
+  const { actionHandler } = props;
+  const [queued, setQueued] = useState<ReadonlyArray<ChatQueuedPromptItem>>([]);
+  const [drawn, setDrawn] = useState(true);
+  return (
+    <UnsentPersonMessagesProvider epicId="epic" chatId="chat" queued={queued}>
+      <button type="button" onClick={() => setDrawn((shown) => !shown)}>
+        Scroll
+      </button>
+      <button type="button" onClick={() => setQueued([])}>
+        Cancel queued
+      </button>
+      <FromTheChat used={props.used}>
+        {drawn ? (
+          <PastEventsCard
+            blockId={BLOCK}
+            past={PAST}
+            actionHandler={
+              actionHandler
+                ? {
+                    canSend: actionHandler.canSend,
+                    onSend: (step) => {
+                      const sent = actionHandler.onSend(step);
+                      if (sent === true)
+                        setQueued((held) => [...held, queuedPress(step)]);
+                      return sent;
+                    },
+                  }
+                : null
+            }
+          />
+        ) : null}
+      </FromTheChat>
+    </UnsentPersonMessagesProvider>
+  );
+}
+
+/** As the transcript derives it, on top of what was tried before. */
+function FromTheChat(props: {
+  readonly used: UsedReplyNextSteps;
+  readonly children: ReactNode;
+}): ReactNode {
+  const unsent = use(UnsentPersonMessagesContext);
+  const used = usedReplyNextSteps([OFFER], unsent);
+  return (
+    <UsedReplyNextStepsContext value={used.size > 0 ? used : props.used}>
+      {props.children}
+    </UsedReplyNextStepsContext>
+  );
+}
+
 function draw(
   actionHandler: NextStepActionHandler | null,
   used: UsedReplyNextSteps,
@@ -53,13 +161,7 @@ function draw(
         }}
       />
       <TooltipProvider>
-        <UsedReplyNextStepsContext value={used}>
-          <PastEventsCard
-            blockId={BLOCK}
-            past={PAST}
-            actionHandler={actionHandler}
-          />
-        </UsedReplyNextStepsContext>
+        <BusyChat actionHandler={actionHandler} used={used} />
       </TooltipProvider>
     </ChatExpansionTestProviders>,
   );
@@ -129,6 +231,30 @@ describe("PastEventsCard", () => {
       "page nobody, add no note, post nowhere and change nothing",
     );
     expect(prompt).not.toContain("page everyone");
+  });
+
+  it("stays used after a press with the bot busy and the row dropped and drawn again", () => {
+    const onSend = vi.fn<NextStepActionHandler["onSend"]>(() => true);
+    draw({ canSend: true, onSend }, new Map());
+    const scroll = screen.getByRole("button", { name: "Scroll" });
+
+    fireEvent.click(tryButton(TUESDAY.title));
+    fireEvent.click(scroll);
+    expect(screen.queryByTestId("past-events")).toBeNull();
+    fireEvent.click(scroll);
+
+    expect(TITLES.map(isOff)).toEqual([false, true, false]);
+    fireEvent.click(tryButton(TUESDAY.title));
+    expect(onSend).toHaveBeenCalledOnce();
+  });
+
+  it("can be pressed again once the queued message is cancelled", () => {
+    draw({ canSend: true, onSend: () => true }, new Map());
+
+    fireEvent.click(tryButton(TUESDAY.title));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel queued" }));
+
+    expect(TITLES.map(isOff)).toEqual([false, false, false]);
   });
 
   it("keeps an incident pressable after a send the chat refused", () => {

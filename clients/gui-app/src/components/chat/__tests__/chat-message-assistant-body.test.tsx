@@ -1842,10 +1842,13 @@ describe("the next steps a bot's reply offers", () => {
         REPLY_WITH_STEPS.kind === "tool"
           ? { ...REPLY_WITH_STEPS, startedAt: 100 }
           : REPLY_WITH_STEPS;
-      const used = usedReplyNextSteps([
-        { ...makeMessage(0, "assistant"), segments: [reply] },
-        { ...makeMessage(1, "user"), content: "Go ahead", createdAt: 200 },
-      ]);
+      const used = usedReplyNextSteps(
+        [
+          { ...makeMessage(0, "assistant"), segments: [reply] },
+          { ...makeMessage(1, "user"), content: "Go ahead", createdAt: 200 },
+        ],
+        [],
+      );
       render(
         <UsedReplyNextStepsContext value={used}>
           {replyView(surface, reply, { canSend: true, onSend: () => true })}

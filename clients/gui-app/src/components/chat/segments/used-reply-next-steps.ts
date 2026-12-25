@@ -13,6 +13,19 @@ import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
  */
 export type UsedReplyNextSteps = ReadonlyMap<string, ReadonlySet<string>>;
 
+/**
+ * A message of the person's that left their hands and is not a transcript row:
+ * queued behind the bot's turn, or held until a sleeping sandbox is up.
+ */
+export interface UnsentPersonMessage {
+  readonly text: string;
+  readonly sentAt: number;
+}
+
+export const UnsentPersonMessagesContext = createContext<
+  ReadonlyArray<UnsentPersonMessage>
+>([]);
+
 const NONE_USED: UsedReplyNextSteps = new Map();
 
 export const UsedReplyNextStepsContext =
@@ -20,25 +33,30 @@ export const UsedReplyNextStepsContext =
 
 /**
  * A step under a reply is used once a message the person sent after that
- * reply has exactly the step's text. The same words offered again under a
+ * reply has exactly the step's text, whether it is in the transcript or
+ * still `unsent`. The same words offered again under a
  * later reply are a fresh step there until they are sent again. "After" is
  * by when each was sent, not by row order: a message the person sent while
  * the turn still ran is drawn at the turn's start.
  */
 export function usedReplyNextSteps(
   messages: ReadonlyArray<ChatMessage>,
+  unsent: ReadonlyArray<UnsentPersonMessage>,
 ): UsedReplyNextSteps {
   // When the person last sent each text, so every step is one lookup.
   const lastSentAt = new Map<string, number>();
-  for (const message of messages) {
-    if (message.role !== "user" || message.agentSenderInfo !== null) continue;
-    const text = message.content.trim();
-    const at = message.sentAt ?? message.createdAt;
+  const note = (content: string, at: number) => {
+    const text = content.trim();
     const previous = lastSentAt.get(text);
     if (text.length > 0 && (previous === undefined || at > previous)) {
       lastSentAt.set(text, at);
     }
+  };
+  for (const message of messages) {
+    if (message.role !== "user" || message.agentSenderInfo !== null) continue;
+    note(message.content, message.sentAt ?? message.createdAt);
   }
+  for (const message of unsent) note(message.text, message.sentAt);
   if (lastSentAt.size === 0) return NONE_USED;
   const used = new Map<string, ReadonlySet<string>>();
   for (const message of messages) {
