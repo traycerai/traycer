@@ -82,8 +82,8 @@ function boxDraft(o: OpenSend) {
   return o.newBot.getState().draftPatchesByEpicId[address.epicId];
 }
 
-/** The task's New bot row as a main loaded again from disk reads it. */
-async function boxOnDisk(main: DesktopStateTestMain): Promise<unknown> {
+/** The task's New bot row as a restarted main reads it, `null` with none. */
+async function newBotRowOnDisk(main: DesktopStateTestMain): Promise<unknown> {
   const fresh = await main.reopen();
   const snapshot = await fresh.open({
     requestId: "load-again",
@@ -95,8 +95,14 @@ async function boxOnDisk(main: DesktopStateTestMain): Promise<unknown> {
   const row = isFieldRecord(rows)
     ? rows[stampDraftKey(target.accountId, address.epicId)]
     : null;
-  if (typeof row !== "string") throw new Error("expected a saved row");
-  return JSON.parse(row);
+  return typeof row === "string" ? JSON.parse(row) : null;
+}
+
+/** The task's New bot row as a main loaded again from disk reads it. */
+async function boxOnDisk(main: DesktopStateTestMain): Promise<unknown> {
+  const row = await newBotRowOnDisk(main);
+  if (row === null) throw new Error("expected a saved row");
+  return row;
 }
 
 export type { OpenSend };
@@ -108,4 +114,5 @@ export {
   mainCopyArrives,
   boxDraft,
   boxOnDisk,
+  newBotRowOnDisk,
 };
