@@ -79,6 +79,12 @@ import {
 const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
 const FRESH_VISIT_WORLD = "traycerFreshVisit";
 const BACKSPACE_KEY_CODE = 8;
+/** The scale a page's viewport tag asks for, or null when it names none. */
+const READ_INITIAL_SCALE = `(() => {
+  const tag = [...document.querySelectorAll('meta[name="viewport" i]')].at(-1);
+  const named = /initial-scale\\s*=\\s*([\\d.]+)/i.exec(tag?.content ?? "");
+  return named === null ? null : Number(named[1]);
+})()`;
 const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
 const CLEAR_DEVICE_METRICS = "Emulation.clearDeviceMetricsOverride";
 
@@ -1753,11 +1759,15 @@ export class BrowserDebugSession {
   ): Promise<void> {
     this.zoomedDrag.endGlide();
     if (override !== null) {
+      const isTakenOver = this.viewportDensityOverride === null;
       this.viewportDensityOverride = override;
       this.viewportDensityClearOwed = false;
       this.forgetDeviceMetricsOverride();
       if (!this.isAttached()) return;
-      await this.sendViewportDensity(override);
+      await Promise.all([
+        this.sendViewportDensity(override),
+        isTakenOver ? this.undoFit() : null,
+      ]);
       return;
     }
     const owed =
@@ -2163,6 +2173,35 @@ export class BrowserDebugSession {
     };
     this.viewportDensityPending = pending;
     return pending.promise;
+  }
+
+  /**
+   * Chromium fits a page that was open at the desktop's size into the phone's,
+   * so one wider than the phone comes up zoomed out. This gives it the scale its
+   * viewport tag asks for, as when it loads on the phone. A page whose tag names
+   * none loads fitted, and one the person zoomed in is above it: both stay.
+   */
+  private async undoFit(): Promise<void> {
+    const ask = (
+      method: string,
+      params: Record<string, unknown>,
+    ): Promise<Record<string, unknown> | null> =>
+      this.untilDocumentEnds(this.sendBare(method, params), undefined).then(
+        recordValue,
+        () => null,
+      );
+    const [metrics, tag] = await Promise.all([
+      ask("Page.getLayoutMetrics", {}),
+      ask("Runtime.evaluate", {
+        expression: READ_INITIAL_SCALE,
+        returnByValue: true,
+      }),
+    ]);
+    const scale = recordValue(metrics?.["cssVisualViewport"])?.["scale"];
+    const ownScale = recordValue(tag?.["result"])?.["value"];
+    if (typeof scale !== "number" || typeof ownScale !== "number") return;
+    if (scale > ownScale - 0.01) return;
+    await ask("Emulation.setPageScaleFactor", { pageScaleFactor: ownScale });
   }
 
   private forgetViewportDensityApplied(): void {
