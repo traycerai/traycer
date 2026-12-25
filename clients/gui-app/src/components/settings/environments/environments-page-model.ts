@@ -13,7 +13,6 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import {
   environmentPickValue,
   environmentSectionShown,
-  PERSONAL_PICK,
   type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
@@ -27,7 +26,7 @@ import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 export interface ThisMacEnvironmentInfo {
   readonly hostId: string;
   readonly hostName: string;
-  readonly pick: EnvironmentPick;
+  readonly pick: ResolvedEnvironmentPick;
   readonly envLabel: string;
 }
 
@@ -112,7 +111,7 @@ export function resolveThisMacEnvironment(input: {
   return {
     hostId: hereHost.hostId,
     hostName: hereHost.name,
-    pick: PERSONAL_PICK,
+    pick: RESOLVED_PERSONAL_PICK,
     envLabel: "Personal",
   };
 }

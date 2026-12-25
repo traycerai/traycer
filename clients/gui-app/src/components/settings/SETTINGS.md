@@ -715,10 +715,10 @@ Supporting pieces, all viewport-agnostic where possible:
   on interactive content: source order is the only order.
 - Below `md`, Providers and host Providers show the provider list first.
   Picking one opens its detail with a Back bar that names the provider; a phone
-  that opens a named provider directly skips the list. Local Connectors
-  keeps a Provider select. The provider detail stays mounted across
-  widths, so narrowing a window keeps the detail and any unsaved edit. Its
-  Section picker stays inside the hidden detail until a provider is chosen.
+  that opens a named provider directly skips the list. The provider detail
+  stays mounted across widths, so narrowing a window keeps the detail and any
+  unsaved edit. Its Section picker stays inside the hidden detail until a
+  provider is chosen.
   When shown, the Section dropdown names the active section and its panel names
   itself while the tab triggers are hidden. `EnvOverrideEditor` rows restack
   onto two lines below `sm` and hide the column header.
@@ -1038,18 +1038,19 @@ Account; the rest is the app itself.
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between
   Personal, teams and Local computers. It keeps the current section when
-  available and uses the same fallback as **Open settings** otherwise.
+  available and uses the same fallback as **Open settings** otherwise; the
+  `This Mac` link does too, and stays on the Environments page.
   **Manage** opens the full **Environments** directory for previews, invitations
   and moves. On a phone the card opens that directory directly. Hosts comes
   first under the card, followed by Worktrees, Providers, Connectors (id `mcp-servers`),
   Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
-  pick hides Secrets, Sandboxes, Storage and Members while keeping Providers,
-  Connectors (local `MCP` rail), Skills, Permissions, Agents, Model routing and
-  Variables & shells. `Skills` is scoped to the active environment (its cloud
-  Skill Store), and `SkillsSidebarCount` counts waiting approvals for that one
-  only. A Local computer is in no environment and shows Personal's, whatever
+  pick hides Connectors, Secrets, Sandboxes, Storage and Members while keeping
+  Providers, Skills, Permissions, Agents, Model routing and Variables & shells;
+  its own MCP servers are in Providers, under each provider's MCP tab. `Skills`
+  is scoped to the active environment (its cloud Skill Store), and
+  `SkillsSidebarCount` counts waiting approvals for that one only. A Local computer is in no environment and shows Personal's, whatever
   Traycer version it runs, and the line under the title names it as using them;
   its own folder skills are in Providers, under each provider's Skills tab.
   Browser agent access
@@ -1700,11 +1701,13 @@ and reporting to it. Shows what Personal manages here first. Nothing in
 Personal is deleted.") while any plane is not `stopped` and not fully
 `local`. `Details` opens the
 retrospective sheet (`environment.review@1.1` evidence); Got it
-records acknowledgement (`environment.review.record`) and Escape does not. A
-Local picker row's subtitle (`its own settings, not in Personal yet`,
-`partly in Personal`, `stopped using Personal`) and `Move to Personal` /
-`Finish moving` verb come from those planes (E4's slot); the row's `Local`
-badge reads "Settings on this computer only" on hover. A computer that runs a
+records acknowledgement (`environment.review.record`) and Escape does not. Its
+links open the pages that hold each group; under a Local pick the MCP servers
+open Providers on the MCP tab, and a group whose page Local doesn't have
+(secrets, setup scripts) is plain text. A Local picker row's subtitle (`its own
+settings, not in Personal yet`, `partly in Personal`, `stopped using Personal`)
+and `Move to Personal` / `Finish moving` verb come from those planes (E4's
+slot); the row's `Local` badge reads "Settings on this computer only" on hover. A computer that runs a
 team's settings (`principal.kind === "team"`) has no Local row whatever its
 planes read, and the retrospective sheet lists what is still on it without
 `Move to Personal`. The sheet tells an upload as one nobody asked for only
@@ -5780,7 +5783,7 @@ min`): "The judge didn't finish in time, so it's asking you instead."
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
-  Local row, as for Sandboxes and Secrets, the page shows the move's offer
+  Local row, as for Connectors, Sandboxes and Secrets, the page shows the move's offer
   instead (`environment/local-move-page.tsx`):
   one line on what the page gives, one on what moving adds, and Move to
   Personal, which opens the move sheet. Later storage rows go here too.
