@@ -19,6 +19,7 @@ import {
   useKeepDrawnText,
 } from "./skills-line-find";
 import type { SkillChangeStanding, SkillHome } from "./skill-change-standing";
+import { useOpenAfterMenu } from "./use-open-after-menu";
 import {
   skillOpener,
   useSkillChangeStandings,
@@ -142,10 +143,12 @@ function SkillsMenuButton(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const { skills, open, onOpenChange } = props;
+  const { triggerRef, openAfterMenu, onCloseAutoFocus } = useOpenAfterMenu();
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="muted"
           size="activity-row"
@@ -163,12 +166,14 @@ function SkillsMenuButton(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
+        onCloseAutoFocus={onCloseAutoFocus}
         className="w-max max-w-[min(90vw,36rem)] min-w-(--radix-dropdown-menu-trigger-width)"
       >
         <ChangedSkillsMenu
           skills={skills}
           byWorkers={props.byWorkers}
           home={props.home}
+          openAfterMenu={openAfterMenu}
         />
       </DropdownMenuContent>
     </DropdownMenu>
@@ -213,22 +218,24 @@ function SkillsLineWords(props: {
       {run.byWorkers === null ? (
         <Sparkles className="size-3.5 shrink-0" aria-hidden />
       ) : null}
-      <span className="flex min-w-8 shrink-9999">
-        <span
-          className={cn(
-            "text-foreground/75",
-            skills.length === 1
-              ? // A long name gives way before the words after it do.
-                "max-w-80 min-w-8 shrink-99 truncate"
-              : "shrink-0 underline decoration-foreground/30 underline-offset-2",
-          )}
-        >
-          {named}
+      {skills.length === 1 ? (
+        <span className="flex min-w-8 shrink-9999">
+          {/* A long name gives way before the words after it do. */}
+          <span className="max-w-80 min-w-8 shrink-99 truncate text-foreground/75">
+            {named}
+          </span>
+          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+            {rest}
+          </span>
         </span>
-        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+      ) : (
+        <span className="min-w-4 shrink-9999 truncate">
+          <span className="text-foreground/75 underline decoration-foreground/30 underline-offset-2">
+            {named}
+          </span>
           {rest}
         </span>
-      </span>
+      )}
       {run.byWorkers === null || skills.length > 1 ? null : (
         <span
           data-find-skip=""
