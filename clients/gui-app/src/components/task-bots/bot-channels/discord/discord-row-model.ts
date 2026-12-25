@@ -124,6 +124,8 @@ export interface DiscordRowFacts {
   readonly pending: "add" | "page" | "remove" | null;
   /** The last press on this row that did not go through. */
   readonly failed: "add" | "remove" | null;
+  /** The name that press gives the bot in the server. Null: its own. */
+  readonly askedName: string | null;
   /** The trip to Discord's page that was started for this row. */
   readonly attempt: ReturnView | null;
 }
@@ -293,7 +295,11 @@ export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
   const { entry, attempt } = facts;
   if (!facts.canEdit) return readOnly(settled(entry));
   if (facts.pending === "add")
-    return settled({ ...entry, state: { kind: "adding" } });
+    return settled({
+      ...entry,
+      name: facts.askedName ?? entry.name,
+      state: { kind: "adding" },
+    });
   if (facts.pending === "page")
     return {
       ...settled({ ...entry, state: { kind: "waiting", for: "person" } }),
@@ -313,6 +319,13 @@ export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
           ? "Couldn't cancel. Try again."
           : "Couldn't remove it. Try again.",
       ),
+    };
+  // The field is the way to ask again, and keeps what was typed.
+  if (facts.failed === "add" && state.suggestedName !== null)
+    return {
+      ...state,
+      status: failed("Couldn't add it. Try again."),
+      suggestedName: facts.askedName ?? state.suggestedName,
     };
   if (facts.failed === "add")
     return {

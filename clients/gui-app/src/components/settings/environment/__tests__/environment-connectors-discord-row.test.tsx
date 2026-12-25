@@ -176,8 +176,8 @@ describe("connecting Discord from the list", () => {
     choose(connectorsNamed("Discord")[0], "Connect");
     await pickBot("Checkout Reviewer");
     await waitFor(() => expect(discordPage.starts).toHaveLength(1));
-    const { install, trip } = discordPage.starts[0];
-    expect(install).toBeNull();
+    const { server, trip } = discordPage.starts[0];
+    expect(server).toBeNull();
     expect(trip).toMatchObject({
       botName: "Checkout Reviewer",
       serverId: null,
@@ -303,8 +303,9 @@ describe("a server that Traycer was removed from", () => {
 
     choose(await rowSaying("Removed from Acme HQ"), "Add again");
     await waitFor(() => expect(discordPage.starts).toHaveLength(1));
-    expect(discordPage.starts[0].install).toMatchObject({
-      installKey: "66666666-0000-4000-8000-000000000001",
+    expect(discordPage.starts[0].server).toMatchObject({
+      state: "removed",
+      install: { installKey: "66666666-0000-4000-8000-000000000001" },
     });
     await finishPage(ACME);
 
@@ -330,7 +331,9 @@ describe("a server whose bots answer as Traycer", () => {
 
     await waitFor(() => expect(discordPage.starts).toHaveLength(1));
     expect(discordPage.starts[0]).toMatchObject({
-      install: { installKey: "66666666-0000-4000-8000-000000000001" },
+      server: {
+        install: { installKey: "66666666-0000-4000-8000-000000000001" },
+      },
       trip: null,
     });
     expect(client.writes).toEqual([]);

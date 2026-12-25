@@ -56,6 +56,12 @@ const CONNECTOR_PROPOSAL_STAMP = {
   catalogueId: "github",
   reason: "PRIVATE-CONNECTOR-REASON",
   dismissed: true,
+  channel: {
+    state: "asked",
+    name: null,
+    url: null,
+    server: { id: "1100000000000000001", name: "Acme" },
+  },
   place: { name: "Launch team", state: "added" },
 };
 

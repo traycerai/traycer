@@ -526,6 +526,18 @@ function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
   return !slackApp.own && channels.data?.length === 0;
 }
 
+/** Whether a read other than the channels one has something to draw. */
+function drawsOtherChats({ discord, mentions }: ChannelSectionProps): boolean {
+  return (
+    discord.read.kind === "answered" ||
+    discord.read.kind === "failed" ||
+    mentions.services.length > 0 ||
+    mentions.unavailable ||
+    mentions.failed ||
+    mentions.pending
+  );
+}
+
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { form, mentions } = props;
   const { channels } = form;
@@ -536,17 +548,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // Slack and Telegram draw from the channels read, the rest from the
   // mentions read, so neither hides the other by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
-  const discord = props.discord.read;
-  const mentionPart =
-    mentions.services.length > 0 ||
-    mentions.unavailable ||
-    mentions.failed ||
-    mentions.pending;
-  if (
-    !mentionPart &&
-    (discord.kind === "absent" || discord.kind === "loading") &&
-    (chats === null || offersNothing(form))
-  )
+  if (!drawsOtherChats(props) && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
         {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}

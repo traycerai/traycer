@@ -32,6 +32,7 @@ import {
 } from "@traycer-clients/shared/environment/configuration-connector-returns";
 import { ConnectorStartRefusal } from "@traycer-clients/shared/environment/configuration-connectors";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import type { EnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
 import {
   listConfigurationMcpServers,
@@ -126,7 +127,7 @@ export interface DiscordTrip {
 /** One server of an environment that may hold several: its page is told which. */
 export interface DiscordStart {
   /** The server to install in again. Null: the person picks one. */
-  readonly install: ConnectorServiceActionSnapshot["install"];
+  readonly server: Pick<DiscordServer, "install" | "state"> | null;
   readonly trip: DiscordTrip | null;
 }
 
@@ -426,8 +427,19 @@ async function restoreRecord(
  * both. What it was offered tells a reconnect: the bots were connected then.
  */
 function savedOrigin(selection: Attempt["selection"]): Origin {
-  const { catalogueId, part, serverId, offer } = selection;
+  const { actionSnapshot, catalogueId, part, serverId, offer } = selection;
   if (catalogueId === "github") return { kind: "github", account: null };
+  if (catalogueId === "discord") {
+    const { install } = actionSnapshot;
+    const state = offer.events === "connected" ? "connected" : "removed";
+    return {
+      kind: "service",
+      catalogueId,
+      reconnect: true,
+      person: false,
+      discord: { server: install && { install, state }, trip: null },
+    };
+  }
   return catalogueId === null
     ? { kind: "custom", serverId: serverId ?? "" }
     : {
@@ -645,15 +657,20 @@ function requireCustomServer(
 
 function discordSelection(
   row: EnvironmentConnectorSummary,
-  { install, trip }: DiscordStart,
+  { server, trip }: DiscordStart,
   admission: ConnectorReturnAdmission,
 ): ConnectorReturnSelection {
   // An older service would connect the new server in the first one's place.
   if (!admission.discordBots)
     throw new SetupRefusal("connector_return_unavailable", null);
+  // What the row says is about one server, which may be another.
   return {
     ...selectedPart(row, false),
-    actionSnapshot: { ...row.actionSnapshot, install },
+    offer: {
+      tools: null,
+      events: server?.state === "connected" ? "connected" : "disconnected",
+    },
+    actionSnapshot: { tools: null, install: server?.install ?? null },
     ...(trip === null
       ? {}
       : { discord: { waitingId: trip.waitingId, botName: trip.botName } }),
@@ -770,14 +787,8 @@ function matchesCommittedInstall(
   row: EnvironmentConnectorSummary,
   expected: ConnectorServiceActionSnapshot["install"],
 ): boolean {
-  // An environment may hold several Discord servers, and its row names one.
-  if (row.catalogueId === "discord")
-    return (
-      row.events?.installs.some(
-        (install) =>
-          install.status === "connected" && install.id === expected?.installKey,
-      ) === true
-    );
+  // Discord's row names one of the environment's servers, which may be another.
+  if (row.catalogueId === "discord") return expected !== null;
   const observed = row.actionSnapshot.install;
   if (
     !expected ||

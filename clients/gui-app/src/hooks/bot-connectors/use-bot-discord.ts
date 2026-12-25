@@ -191,14 +191,14 @@ export function useDiscordRemove(
   >(() => ({ queryClient, viewer }), {
     mutationKey: botConnectorMutationKeys.writeDiscord(viewer, environmentId),
     mutationFn: async (write, pressed) => {
-      try {
-        await sendBotConnectorRead(pressed.viewer, {
-          op: "discord.remove",
-          write,
-        });
-      } finally {
-        await refreshAfter(pressed, botOf(write));
-      }
+      const sent = sendBotConnectorRead(pressed.viewer, {
+        op: "discord.remove",
+        write,
+      });
+      // A lost answer may have removed the bot all the same.
+      await sent.catch(() => undefined);
+      await refreshAfter(pressed, botOf(write));
+      await sent;
     },
   });
 }

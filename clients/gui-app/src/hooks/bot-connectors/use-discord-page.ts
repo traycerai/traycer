@@ -11,20 +11,18 @@ import {
 import { connectFromSettings } from "@/components/settings/environment/unified-connector-connect";
 import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import {
-  useConnectorServices,
   useRenderedConnectorServicesRead,
+  type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
 
 const CATALOGUE_ID = "discord";
-/** The sign-in service refuses a longer one, and a bot's own may be. */
-const PAGE_NAME_LIMIT = 256;
 
 /** `attempt_failed` leaves an attempt that says why; `failed` never got that far. */
 export type DiscordPageEnd = ReturnEnd | "failed" | "attempt_failed";
 
 export interface DiscordPageStart {
   /** The server to install in again. Null: the person picks one there. */
-  readonly install: DiscordServer["install"] | null;
+  readonly server: Pick<DiscordServer, "install" | "state"> | null;
   /** Null: a server is connected without a bot. */
   readonly trip: DiscordTrip | null;
   /** Told once, also after the surface that opened the page has closed. */
@@ -37,11 +35,6 @@ export interface DiscordPage {
   readonly open: (page: DiscordPageStart) => Promise<void>;
 }
 
-function nameForPage(name: string): string {
-  // Half of a character of two units is no character.
-  return name.slice(0, PAGE_NAME_LIMIT).replace(/[\uD800-\uDBFF]$/, "");
-}
-
 /** One trip is open per environment: the last press has it. */
 async function endOpenTrip(key: string): Promise<boolean> {
   const open = returnView(key);
@@ -49,9 +42,15 @@ async function endOpenTrip(key: string): Promise<boolean> {
   return returnActions(open).cancelAndWait();
 }
 
-/** Discord's own page, where a person picks the server a bot goes to. */
-export function useDiscordPage(environmentId: string | null): DiscordPage {
-  const services = useConnectorServices(environmentId);
+/**
+ * Discord's own page, where a person picks the server a bot goes to.
+ * `services` is what the surface has read of the environment. Reading it here
+ * would ask again for a read that failed, under a page that waits for it.
+ */
+export function useDiscordPage(
+  environmentId: string | null,
+  services: ConnectorServicesResult,
+): DiscordPage {
   const read = useRenderedConnectorServicesRead(services.answer);
   const row = services.data?.connectors.find(
     (service) => service.catalogueId === CATALOGUE_ID,
@@ -96,11 +95,8 @@ export function useDiscordPage(environmentId: string | null): DiscordPage {
         // Another server may be connected already.
         reconnect: true,
         discord: {
-          install: page.install,
-          trip:
-            page.trip === null
-              ? null
-              : { ...page.trip, botName: nameForPage(page.trip.botName) },
+          server: page.server,
+          trip: page.trip,
         },
       },
       current: () => pressed.accessCurrent() && lifetime(),

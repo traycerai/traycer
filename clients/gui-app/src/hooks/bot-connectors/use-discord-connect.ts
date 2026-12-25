@@ -16,7 +16,10 @@ import {
   useDiscordAdd,
   useDiscordRemove,
 } from "@/hooks/bot-connectors/use-bot-discord";
-import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
+import type {
+  DiscordPage,
+  DiscordPageStart,
+} from "@/hooks/bot-connectors/use-discord-page";
 
 export interface DiscordAddRequest {
   readonly bot: ConnectorBotKey;
@@ -91,10 +94,10 @@ function nameToKeep({ name, title }: DiscordBot): string | null {
  */
 export function useDiscordConnect(
   environmentId: string | null,
+  page: DiscordPage,
 ): DiscordConnect {
   const adding = useDiscordAdd(environmentId);
   const removing = useDiscordRemove(environmentId);
-  const page = useDiscordPage(environmentId);
   const [work, setWork] = useState<DiscordWork | null>(null);
   // Two presses in one frame both see the last render, so the state alone
   // would let the second one through.
@@ -126,7 +129,7 @@ export function useDiscordConnect(
       settle(started, null);
       openPage(
         { ...request, rowId: waitingId },
-        install,
+        install && { install, state: "removed" },
         { serverId: null, waitingId },
         others,
       );
@@ -156,14 +159,14 @@ export function useDiscordConnect(
 
   const openPage = (
     request: DiscordAddRequest & { readonly rowId: string },
-    install: DiscordServer["install"] | null,
+    there: DiscordPageStart["server"],
     target: AddTarget,
     others: readonly DiscordBot[],
   ): void => {
     const { bot, botName, name, rowId, server } = request;
     setWork({ kind: "add", state: "page", request });
     void page.open({
-      install,
+      server: there,
       trip: {
         bot,
         waitingId: rowId,
@@ -259,7 +262,7 @@ export function useDiscordConnect(
       if (!startOver()) return;
       openPage(
         request,
-        install,
+        { install, state: "connected" },
         { serverId: request.server.serverId, waitingId: null },
         [],
       );

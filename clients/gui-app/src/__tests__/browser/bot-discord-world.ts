@@ -18,6 +18,11 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import {
+  DISCORD_ADMIN_LINK_USER_PATH,
+  type DiscordAdminLink,
+} from "@traycer/protocol/environment/connector-discord-pages";
+import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
 import { ConnectorListWorld, ENVIRONMENT_ID } from "./connector-list-world";
 import { ConnectorPageRunner } from "./connector-page-runner";
 
@@ -36,6 +41,12 @@ const DAN_KIM: ConnectorBotPeopleResponse["people"][number] = {
   username: "dankim",
   answer: "yes",
   answeredAt: "2026-12-25T09:00:00.000Z",
+};
+/** What the sign-in service answers for a bot that waits for an admin. */
+const ADMIN_LINK: DiscordAdminLink = {
+  url: "https://platform.traycer.ai/discord/admin/link",
+  message: "Please add our bot: https://platform.traycer.ai/discord/admin/link",
+  expiresAtMs: Date.parse("2027-01-01T00:00:00.000Z"),
 };
 const WAITING_ID = "66666666-0000-4000-8000-000000000001";
 const SINCE = new Date();
@@ -73,6 +84,7 @@ export class BotDiscordWorld {
   #readsAllMessages = true;
   #unread = false;
   #people = false;
+  #waits = 0;
   /** The server that the next finished trip adds. */
   #approved: string | null = null;
   readonly runner: ConnectorPageRunner;
@@ -95,7 +107,10 @@ export class BotDiscordWorld {
     };
     const base = new ConnectorPageRunner({
       localHost: null,
-      onRequest: (request) => this.#connectors.respond(request),
+      onRequest: (request) =>
+        new URL(request.url).pathname === DISCORD_ADMIN_LINK_USER_PATH
+          ? jsonEnvironmentAnswer(ADMIN_LINK)
+          : this.#connectors.respond(request),
       answerBots: () => Promise.resolve({ kind: "unavailable" }),
     });
     this.runner = new Proxy<ConnectorPageRunner>(base, {
@@ -258,7 +273,12 @@ export class BotDiscordWorld {
         (waitingId !== null && server.name === this.#approved),
     );
     if (known === undefined) {
-      return { kind: "install_needed", waitingId: WAITING_ID, install: null };
+      this.#waits += 1;
+      return {
+        kind: "install_needed",
+        waitingId: `66666666-0000-4000-8000-00000001${String(this.#waits).padStart(4, "0")}`,
+        install: null,
+      };
     }
     this.#approved = null;
     this.#waiting = [];

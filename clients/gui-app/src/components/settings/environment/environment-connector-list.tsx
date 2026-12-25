@@ -10,6 +10,7 @@ import {
   connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
+import type { ConnectorServicesResult } from "@/hooks/environment/use-connector-services";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import {
@@ -91,6 +92,7 @@ const SETTLED = 2;
 
 export function EnvironmentConnectorList(props: {
   readonly page: ConnectorListPage;
+  readonly services: ConnectorServicesResult;
   readonly listings: readonly ConnectorListing[];
   readonly github: GithubListing;
   /** A service that is added without a browser trip, while it is added. */
@@ -105,7 +107,7 @@ export function EnvironmentConnectorList(props: {
   const { page, search } = props;
   const { environmentId } = page;
   /** Null where bots don't join Discord servers, and Discord is one row. */
-  const discord = useDiscordListing(page);
+  const discord = useDiscordListing(page, props.services);
   const [category, setCategory] = useState<ConnectorCategory>(null);
   /** The connectors this visit has connected or tried to, the latest first. */
   const [touched, setTouched] = useState<readonly string[]>([]);

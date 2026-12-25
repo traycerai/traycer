@@ -186,7 +186,10 @@ export const discordBotAddSchema = lazySchema(() =>
     .extend({
       serverId: discordServerIdSchema.nullable(),
       waitingId: discordBotIdSchema.nullable(),
-      /** Another name for this server. Null: the bot's name in Traycer. */
+      /**
+       * Another name for this server. Null: the bot's name in Traycer, which
+       * the server cuts to what a role's name may hold.
+       */
       name: discordBotNameSchema.nullable(),
     })
     .refine(

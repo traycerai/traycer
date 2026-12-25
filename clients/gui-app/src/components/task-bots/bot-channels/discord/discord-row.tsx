@@ -4,7 +4,9 @@ import {
   AttemptWaysOn,
   ReturnCodeEntry,
 } from "@/components/settings/environment/connector-attempt";
+import { CopyDiscordAdminMessage } from "@/components/settings/environment/discord-admin-message";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { DiscordAdminLinkCreate } from "@traycer/protocol/environment/connector-discord-pages";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -27,13 +29,15 @@ export interface DiscordRow {
   /** The bot's name in that server. */
   readonly name: string;
   readonly server: string | null;
-  /** What it can hear there. Null while the bot isn't in the server. */
+  /** What it can hear there. Null while it hears nothing there. */
   readonly hears: {
     readonly installKey: string;
     readonly mentionsOnly: boolean;
     /** The first of the bot's servers. */
     readonly first: boolean;
   } | null;
+  /** The wait to write to the server's admin about, while one must approve. */
+  readonly asksAdmin: DiscordAdminLinkCreate | null;
   /** A press is on its way, so no other may start. */
   readonly busy: boolean;
   readonly press: (press: DiscordPress) => void;
@@ -143,8 +147,12 @@ function DiscordServiceRow(
       }
     >
       <div className="flex items-center gap-1.5 empty:hidden">
-        {beside && code.view === null ? buttons : null}
-        <DiscordRowEnd {...props} />
+        {code.view === null ? (
+          <>
+            {beside ? buttons : null}
+            <DiscordRowEnd {...props} />
+          </>
+        ) : null}
       </div>
     </ServiceRow>
   );
@@ -158,6 +166,8 @@ function DiscordRowButtons(
   const { attempt, button } = row.state;
   if (attempt !== null)
     return <AttemptWaysOn view={attempt} onEnterCode={props.onEnterCode} />;
+  if (row.asksAdmin !== null)
+    return <CopyDiscordAdminMessage waiting={row.asksAdmin} />;
   return button === null || button.below ? null : (
     <DiscordRowButton {...props} button={button} />
   );
@@ -315,7 +325,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
           end.current?.querySelector("button")?.focus();
         }}
         title={`Remove ${botName} from Discord?`}
-        description={`It stops answering in ${row.server ?? "Discord"}. Its messages there stay. Where people wrote its name, Discord shows @deleted-role.`}
+        description={`It stops answering in ${row.server ?? "Discord"}. Its messages there stay. Where people wrote its name, Discord shows @unknown-role.`}
         cascadeSummary={null}
         blockedReason={null}
         actionLabel="Remove"

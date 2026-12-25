@@ -16,6 +16,7 @@ import {
 import { useDiscordDisconnect } from "@/hooks/bot-connectors/use-discord-disconnect";
 import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
+import type { ConnectorServicesResult } from "@/hooks/environment/use-connector-services";
 import { openNewEpic } from "@/lib/commands/actions/new-epic";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { returnActions, type ReturnView } from "./connector-return-broker";
@@ -55,6 +56,7 @@ function discordRefusal(server: DiscordServer, bot: DiscordBot): string {
     pending: null,
     failed: null,
     attempt: null,
+    askedName: null,
   }).status.text;
 }
 
@@ -82,11 +84,12 @@ function joinedServer(
  */
 export function useDiscordListing(
   page: ConnectorListPage,
+  services: ConnectorServicesResult,
 ): DiscordListing | null {
   const { environmentId, canEdit, onIssue } = page;
   const read = useDiscordServersQuery(environmentId);
-  const connect = useDiscordConnect(environmentId);
-  const discordPage = useDiscordPage(environmentId);
+  const discordPage = useDiscordPage(environmentId, services);
+  const connect = useDiscordConnect(environmentId, discordPage);
   const disconnecting = useDiscordDisconnect(environmentId);
   const list = read.data ?? null;
   const bots = useEditableBots(environmentId ?? "", canEdit && list !== null);
@@ -131,7 +134,7 @@ export function useDiscordListing(
     }
     setAgain(server);
     void discordPage.open({
-      install: server.install,
+      server,
       trip: null,
       onEnd: (end) => {
         if (end === "attempt_failed") return;

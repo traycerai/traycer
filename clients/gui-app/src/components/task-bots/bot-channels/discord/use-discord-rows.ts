@@ -11,6 +11,8 @@ import {
   useDiscordConnect,
   type DiscordWork,
 } from "@/hooks/bot-connectors/use-discord-connect";
+import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
+import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
   botInServer,
@@ -157,7 +159,10 @@ export function useDiscordRows(args: {
   const { bot, botName, canEdit } = args;
   const query = useBotDiscordQuery(bot);
   const read = query.data ?? null;
-  const connect = useDiscordConnect(read?.environmentId ?? null);
+  const environmentId = read?.environmentId ?? null;
+  const services = useConnectorServices(environmentId);
+  const page = useDiscordPage(environmentId, services);
+  const connect = useDiscordConnect(environmentId, page);
   const openLink = useOpenLink();
   const [picking, setPicking] = useState(false);
   const { attempt, busy, work } = connect;
@@ -176,6 +181,13 @@ export function useDiscordRows(args: {
       : unlisted;
   const entries = draft === null ? listed : [...listed, draft];
 
+  const workOn = (entry: BotInDiscord): DiscordWork | null =>
+    work !== null && isRowOf(entry, refOf(work)) ? work : null;
+  /** The name that the row's last add asked for. */
+  const askedName = (entry: BotInDiscord): string | null => {
+    const mine = workOn(entry);
+    return mine?.kind === "add" ? mine.request.name : null;
+  };
   const request = (entry: BotInDiscord, name: string | null) => ({
     bot,
     botName,
@@ -183,6 +195,12 @@ export function useDiscordRows(args: {
     rowId: entry.id === NEW_ROW ? null : entry.id,
     name,
   });
+  /** A bot keeps the name it was given in a server. */
+  const again = (entry: BotInDiscord) =>
+    request(
+      entry,
+      askedName(entry) ?? (entry.name === botName ? null : entry.name),
+    );
   const addTo = (server: DiscordServer | null): void =>
     connect.add({ bot, botName, server, rowId: null, name: null });
   const press = (entry: BotInDiscord, pressed: DiscordPress): void => {
@@ -199,10 +217,10 @@ export function useDiscordRows(args: {
     ) {
       const { install } = state.refusal;
       const { id: rowId, server } = entry;
-      connect.allow({ ...request(entry, null), server, rowId, install });
+      connect.allow({ ...again(entry), server, rowId, install });
       return;
     }
-    connect.add(request(entry, null));
+    connect.add(again(entry));
   };
   const leave = async (entry: BotInDiscord): Promise<void> => {
     if (trip !== null && isRowOf(entry, trip)) await connect.endTrip();
@@ -210,7 +228,12 @@ export function useDiscordRows(args: {
     else await connect.remove(bot, entry.id);
   };
 
-  const firstLive = entries.find(({ state }) => state.kind === "live");
+  // Traycer hears nothing of a server that it has lost the connection to.
+  const hearing = entries.flatMap(({ id, state }) =>
+    state.kind === "live" && state.reconnectingSince === null
+      ? [{ id, installKey: state.installKey }]
+      : [],
+  );
   const held = new Set(entries.map(({ server }) => server?.serverId));
   const servers = (read?.servers ?? []).filter(
     ({ serverId, state }) => state === "connected" && !held.has(serverId),
@@ -218,25 +241,37 @@ export function useDiscordRows(args: {
   return {
     read: rowsRead(query),
     rows: entries.map((entry) => {
-      const mine = work !== null && isRowOf(entry, refOf(work)) ? work : null;
+      const mine = workOn(entry);
       const onTrip = trip !== null && isRowOf(entry, trip);
+      const pending = pendingOf(mine, onTrip);
+      const state = discordRowState({
+        entry,
+        canEdit,
+        pending,
+        failed: mine?.state === "failed" ? mine.kind : null,
+        askedName: askedName(entry),
+        attempt: onTrip ? attempt : null,
+      });
+      const heard = hearing.find(({ id }) => id === entry.id);
       return {
         id: entry.id,
-        state: discordRowState({
-          entry,
-          canEdit,
-          pending: pendingOf(mine, onTrip),
-          failed: mine?.state === "failed" ? mine.kind : null,
-          attempt: onTrip ? attempt : null,
-        }),
+        state,
         name: entry.name,
         server: entry.server?.name ?? null,
         hears:
-          entry.state.kind === "live"
-            ? {
-                installKey: entry.state.installKey,
+          heard === undefined || pending === "remove"
+            ? null
+            : {
+                installKey: heard.installKey,
                 mentionsOnly: read?.readsAllMessages === false,
-                first: entry === firstLive,
+                first: heard === hearing[0],
+              },
+        asksAdmin:
+          state.asksAdmin && read !== null
+            ? {
+                environmentId: read.environmentId,
+                waitingId: entry.id,
+                botName: entry.name,
               }
             : null,
         busy,
