@@ -449,6 +449,8 @@ export const webhookStampSchema = lazySchema(() =>
     state: z.enum(["adding", "waiting", "done", "failed", "dismissed"]),
     /** One line, for a `failed` card. */
     reason: z.string().min(1).max(300).nullable(),
+    /** Copied into a fork, where nobody can answer it: drawn without buttons. */
+    forkedWithoutAnswer: z.literal(true).optional(),
   }),
 );
 export type WebhookStamp = z.infer<typeof webhookStampSchema>;
