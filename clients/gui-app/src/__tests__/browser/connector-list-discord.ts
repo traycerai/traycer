@@ -67,6 +67,9 @@ export class ConnectorListDiscord {
   refusal: DiscordBotRefusal["kind"] | null = null;
   readonly calls: string[] = [];
   private servers: readonly DiscordServer[] = [];
+  /** Servers and waits ever made: an id is not given out again. */
+  private joined = 0;
+  private waited = 0;
   private waiting: readonly DiscordWaitingBot[] = [];
   private failing: string | null = null;
   /** The server that the last finished page put Traycer into. */
@@ -75,7 +78,7 @@ export class ConnectorListDiscord {
   /** Puts Traycer into a server, with this many of the bots. */
   join(name: string, bots: number, change: Partial<DiscordServer>): void {
     this.served = true;
-    const index = this.servers.length + 1;
+    const index = ++this.joined;
     this.servers = [
       ...this.servers,
       {
@@ -147,7 +150,7 @@ export class ConnectorListDiscord {
       botOwnerKey,
       botChatId,
       title,
-      id: numbered("99999999", this.waiting.length + 1),
+      id: numbered("99999999", ++this.waited),
       canEdit: true,
       for: whom,
     };

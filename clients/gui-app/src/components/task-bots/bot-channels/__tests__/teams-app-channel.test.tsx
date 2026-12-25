@@ -530,6 +530,36 @@ describe("adding a bot while Teams isn't connected", () => {
     ).toBe(true);
   });
 
+  it("holds a failed trip's Dismiss while the editor saves", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({
+      advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+    });
+    const server = teamsServer(NOT_CONNECTED, {});
+    const first = open(server);
+    await pressTeams(user);
+    await screen.findByText("Waiting for Teams");
+
+    cloud.status = {
+      kind: "refused",
+      code: "connector_access_denied",
+      reason: null,
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    await screen.findByRole("button", { name: "Dismiss" });
+    first.unmount();
+
+    mount(server, { ...OPTIONS, saving: true });
+
+    expect(
+      (await screen.findByRole("button", { name: "Dismiss" })).hasAttribute(
+        "disabled",
+      ),
+    ).toBe(true);
+  });
+
   it("reads an open trip again by itself, and says what it learns", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({

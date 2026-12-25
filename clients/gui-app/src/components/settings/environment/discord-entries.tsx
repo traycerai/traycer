@@ -68,7 +68,8 @@ function workIn(
 ) {
   if (trip?.serverId === serverId)
     return <DiscordTrip trip={trip} held={held} />;
-  if (failed?.serverId === serverId) return <DiscordFailed {...failed} />;
+  if (failed?.serverId === serverId)
+    return <DiscordFailed {...failed} held={held} />;
   return null;
 }
 

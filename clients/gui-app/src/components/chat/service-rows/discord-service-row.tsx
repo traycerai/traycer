@@ -51,13 +51,13 @@ export function DiscordRowInChat({
           (shown) => shown.hears === null && isFor(shown, server),
         );
   if (row === undefined) {
-    // A server nobody is asked about here is picked on Discord's page.
-    const target = discord.picker.servers.find(
-      ({ serverId }) => serverId === server?.id,
-    );
+    // The card's server goes along, listed or not. Without one, the person
+    // picks it on Discord's page.
+    const target =
+      server === null ? null : { serverId: server.id, name: server.name };
     const add =
       discord.read.kind === "answered"
-        ? () => discord.picker.onPick(target ?? null)
+        ? () => discord.picker.onPick(target)
         : openChannels;
     return children({
       added,

@@ -880,6 +880,63 @@ describe("a bot's row for a server", () => {
     expect(within(nth(discordRows(), 0)).queryAllByRole("button")).toEqual([]);
   });
 
+  it("says on a phone that a removal failed, in place of the server's name", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    const phone = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      Object.defineProperty(matchMedia(query), "matches", {
+        value: query === "(max-width: 590px)",
+      }),
+    );
+    onTestFinished(() => {
+      phone.mockRestore();
+    });
+    const { discord, server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await screen.findByText("Alpha");
+    discord.removeGate = Promise.reject(new Error("no"));
+    discord.removeGate.catch(() => undefined);
+
+    await user.click(screen.getByRole("button", { name: "More for Discord" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Remove from Discord" }),
+    );
+    await user.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: "Remove Triage Bot from Discord?",
+        }),
+      ).getByRole("button", { name: "Remove" }),
+    );
+
+    await screen.findByText("Couldn't remove it. Try again.");
+  });
+
+  it("does not add to another server on Try again of a trip for one it lacks", async () => {
+    const trip = waitingAtDiscord();
+    discordPage.attempt = {
+      ...trip,
+      state: { kind: "failed" },
+      failure: { code: "cancelled", reason: null, approvalUrl: null },
+      discord: {
+        bot: BOT,
+        waitingId: ROW_ID,
+        botName: "Triage Bot",
+        serverId: "9",
+      },
+    };
+    const { server } = discordWith([], []);
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+
+    expect(opsOf(server, "discord.add")).toEqual([]);
+  });
+
   it("shows someone who may not edit the line and the way to Discord only", async () => {
     const { server } = discordWith(
       [

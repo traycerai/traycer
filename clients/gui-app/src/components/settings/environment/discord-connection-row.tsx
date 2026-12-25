@@ -102,6 +102,8 @@ export function DiscordFailed(props: {
   /** Null where another try can't help. */
   readonly tryAgain: (() => void) | null;
   readonly dismiss: () => void;
+  /** The window holds every control. */
+  readonly held: boolean;
 }): ReactNode {
   return (
     <DiscordRowHead
@@ -111,7 +113,11 @@ export function DiscordFailed(props: {
       next={
         <>
           {props.tryAgain === null ? null : (
-            <Button type="button" onClick={props.tryAgain}>
+            <Button
+              type="button"
+              disabled={props.held}
+              onClick={props.tryAgain}
+            >
               {COPY.tryAgain}
             </Button>
           )}
@@ -120,6 +126,7 @@ export function DiscordFailed(props: {
             variant="muted"
             size="icon"
             aria-label={COPY.dismiss}
+            disabled={props.held}
             onClick={props.dismiss}
           >
             <X aria-hidden />
@@ -152,6 +159,7 @@ export function DiscordTrip(props: {
         line={line}
         tryAgain={retry ? tryAgain : null}
         dismiss={leave}
+        held={props.held}
       />
     );
   }
@@ -296,7 +304,7 @@ function refusedIn(
 export function DiscordServerRow(props: DiscordServerProps): ReactNode {
   const { server, discord } = props;
   const refused = refusedIn(discord, server);
-  if (discord.leaving === server.install.installKey)
+  if (discord.leaving.has(server.install.installKey))
     return (
       <DiscordRowHead
         tone="busy"

@@ -89,11 +89,14 @@ const VIEW_TAB_ID = "bot-chat-outside-tab";
 const INSTANCE_ID = "bot-chat-outside-instance";
 const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
 const SLACK_PAGE = "https://slack.com/app_redirect?app=A1&team=T1";
+const DISCORD_PAGE = "https://discord.com/channels/1001";
 
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
 const SERVICE = PARAMS.get("service") === "discord" ? "discord" : "slack";
+/** Where the service of this page shows a message or a bot. */
+const SERVICE_PAGE = SERVICE === "discord" ? DISCORD_PAGE : SLACK_PAGE;
 const CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
   : "#eng";
@@ -202,7 +205,7 @@ function post(
       thread: null,
       text,
       files: [],
-      url: outcome.status === "posted" ? SLACK_PAGE : null,
+      url: outcome.status === "posted" ? SERVICE_PAGE : null,
       dismissed: false,
       ...outcome,
     },
@@ -293,7 +296,7 @@ const ASK_STATE = VIEW.startsWith("ask-") ? VIEW.slice("ask-".length) : null;
 function askTranscript(state: string): ChatMessage[] {
   const channel: NonNullable<ConnectorProposalStamp["channel"]> =
     state === "added"
-      ? { state: "added", name: "Reviewer", url: SLACK_PAGE }
+      ? { state: "added", name: "Reviewer", url: SERVICE_PAGE }
       : {
           state: "asked",
           name: null,
@@ -692,7 +695,7 @@ if (VIEW === "raise" || VIEW === "allow") {
           sender: { type: "user", userId: OWNER_ID },
           message: {
             ...externalMessage,
-            place: { ...place("vendor-0"), url: SLACK_PAGE },
+            place: { ...place("vendor-0"), url: SERVICE_PAGE },
             kind: "external",
             content: { type: "doc", content: [] },
           },

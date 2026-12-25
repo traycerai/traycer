@@ -18,6 +18,7 @@ import {
 } from "@/hooks/bot-connectors/use-discord-account";
 import {
   useDiscordConnect,
+  type DiscordAddEnded,
   type DiscordConnect,
 } from "@/hooks/bot-connectors/use-discord-connect";
 import { useDiscordDisconnect } from "@/hooks/bot-connectors/use-discord-disconnect";
@@ -41,10 +42,11 @@ const NOTHING_READ: Pick<DiscordServersResponse, "servers" | "waiting"> = {
 };
 const ADD_FAILED = "Couldn't add it. Try again.";
 
-/** The bot this visit added last, and the servers that already had it. */
+/** The bot this visit added last, and where that add ended. */
 interface LastAdd {
   readonly bot: DiscordPickedBot;
-  readonly before: readonly string[];
+  /** Null until the server has said. */
+  readonly ended: DiscordAddEnded | null;
 }
 
 function entryOf(
@@ -77,12 +79,16 @@ function joinedServer(
   servers: readonly DiscordServer[],
   last: LastAdd | null,
 ): DiscordListing["joined"] {
-  if (last === null) return null;
-  const { bot, before } = last;
+  if (last === null || last.ended === null) return null;
+  const { bot, ended } = last;
   for (const server of servers) {
     const { serverId } = server;
     const entry = entryOf(server, bot);
-    if (entry === undefined || before.includes(serverId)) continue;
+    const there =
+      ended.serverId === null
+        ? server.name === ended.serverName
+        : serverId === ended.serverId;
+    if (entry === undefined || !there) continue;
     if (entry.state === "adding" && entry.refusal !== null)
       return { serverId, bot, refused: discordRefusal(server, entry) };
     if (botAnswersIn(entry)) return { serverId, bot, refused: null };
@@ -190,8 +196,8 @@ export function useDiscordListing(
   const [lastNew, setLastNew] = useState<LastAdd | null>(null);
   /** The server whose page is open to let Traycer in again, for no one bot. */
   const [again, setAgain] = useState<DiscordServer | null>(null);
-  /** The install that a disconnect still waits for Discord on. */
-  const [leaving, setLeaving] = useState<string | null>(null);
+  /** The installs that a disconnect still waits for Discord on. */
+  const [leaving, setLeaving] = useState<ReadonlySet<string>>(new Set());
   const { servers, waiting } = query.data ?? NOTHING_READ;
   const own = useOwnAccount(page, servers.length > 0);
   const { addBot, close, picker } = useBotPicker({
@@ -199,12 +205,7 @@ export function useDiscordListing(
     servers: query.data?.servers ?? null,
     onPick: (bot, server) => {
       setAgain(null);
-      const add = {
-        bot,
-        before: servers
-          .filter((entry) => answersIn(entry, bot))
-          .map(({ serverId }) => serverId),
-      };
+      const add: LastAdd = { bot, ended: null };
       setLast(add);
       if (server === null) setLastNew(add);
       const { taskId, botOwnerKey, botChatId, title } = bot;
@@ -215,6 +216,13 @@ export function useDiscordListing(
         server,
         rowId: null,
         name: null,
+        onAnswered: (ended) => {
+          // A later pick keeps its own.
+          const answered = (now: LastAdd | null): LastAdd | null =>
+            now === add ? { bot, ended } : now;
+          setLast(answered);
+          setLastNew(answered);
+        },
       });
     },
   });
@@ -227,11 +235,11 @@ export function useDiscordListing(
     return { kind: "unread", fetching: read.fetching, retry: read.retry };
   }
   // Discord has let go of it. A server that comes back keeps its install.
-  if (
-    leaving !== null &&
-    !servers.some(({ install }) => install.installKey === leaving)
-  )
-    setLeaving(null);
+  const listedInstalls = new Set(
+    servers.map(({ install }) => install.installKey),
+  );
+  if ([...leaving].some((key) => !listedInstalls.has(key)))
+    setLeaving(new Set([...leaving].filter((key) => listedInstalls.has(key))));
 
   const refuse = (line: string): void => onIssue({ kind: "refused", line });
   const allowAgain = (server: DiscordServer): void => {
@@ -282,7 +290,8 @@ export function useDiscordListing(
       const state = await disconnecting
         .mutateAsync({ environmentId, installs: [install] })
         .catch(() => refuse("Couldn't disconnect. Try again."));
-      if (state === "ending") setLeaving(install.installKey);
+      if (state === "ending")
+        setLeaving((now) => new Set([...now, install.installKey]));
     },
     account: own.account,
     unlink: own.unlink,
@@ -371,6 +380,7 @@ function retry(
       server,
       rowId: waitingId,
       name: null,
+      onAnswered: null,
     });
   } else if (view !== null) returnActions(view).again();
 }

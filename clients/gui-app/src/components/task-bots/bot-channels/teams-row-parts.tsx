@@ -90,7 +90,7 @@ export function tripParts(
       ),
       end: {
         label: "Dismiss",
-        disabled: false,
+        disabled: locked,
         run: () => {
           teams.dismissTrip();
           return Promise.resolve(true);
