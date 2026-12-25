@@ -2,7 +2,7 @@
 // the real selection provider, board frames, comment box, pins and sender, with
 // only the pages and the computer faked.
 import { act, fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { onScreen } from "@/components/sandbox/__tests__/served-page-test-support";
 import {
   answerLost,
@@ -11,11 +11,16 @@ import {
   recordCommentVersion,
   type CommentSession,
 } from "@/lib/comments/__tests__/pending-comment-test-support";
-import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
+import {
+  createDeferred,
+  STILL_BEING_SENT_QUESTION,
+} from "@/components/comments/__tests__/comment-submit-test-support";
+import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import { editInBoardOrder } from "@/lib/comments/board-file-order";
 import { SELECT_AGAIN } from "@/lib/comments/pending-comment-text";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   BOARD,
   BOARD_HTML,
@@ -140,6 +145,87 @@ describe("a comment on an element without an id", () => {
     expect(boards.files.text(BOARD)).toBe(
       `<main><p>One</p><p data-tid="${anchor.elementId}">Two</p></main>`,
     );
+  });
+});
+
+// Below 1.4 the box stays open and sees the comment through: the computer writes
+// the element's id first, then takes the comment.
+describe("closing the tile while its comment is still being saved", () => {
+  /** A task's tab holding the tile the box is in, as `openLiveBoards` names it. */
+  function openTabHoldingTheBox() {
+    const before = useEpicCanvasStore.getState();
+    onTestFinished(() => {
+      useEpicCanvasStore.setState(before, true);
+    });
+    const tabId = before.openEpicTab(EPIC_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(tabId, {
+      id: ARTIFACT_ID,
+      instanceId: "tile-1",
+      type: "canvas",
+      name: "Canvas",
+      hostId: "host-A",
+    });
+    return {
+      close: () => closeTaskTile(EPIC_ID, tabId, "tile-1"),
+      isOpen: () =>
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          "tile-1"
+        ] !== undefined,
+    };
+  }
+
+  /** Comment pressed, and the write of the element's id not answered yet. */
+  async function commentWithTheIdWriteOut(minor: number) {
+    recordCommentVersion(minor);
+    session.handshakeMinor = minor;
+    const tile = openTabHoldingTheBox();
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const write = createDeferred<void>();
+    // Edits of a board queue behind each other, the next case's too.
+    onTestFinished(() => write.resolve());
+    const writeTheId = session.editAnswer;
+    session.editAnswer = async (request) => {
+      await write.promise;
+      return writeTheId(request);
+    };
+    await boards.press(BOARD, 1, "Needs attention");
+    await boards.until(() => expect(session.edits).toHaveLength(1));
+    return { boards, tile, write };
+  }
+
+  it("asks, and on Cancel keeps the tile, so the comment is saved and the box closes", async () => {
+    const { boards, tile, write } = await commentWithTheIdWriteOut(3);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    act(tile.close);
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(STILL_BEING_SENT_QUESTION);
+    expect(tile.isOpen()).toBe(true);
+    write.resolve();
+    await boards.until(() =>
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+      ).toBeUndefined(),
+    );
+    expect(session.sends).toHaveLength(1);
+    expect(boards.files.text(BOARD)).toBe(
+      `<main><p>One</p><p data-tid="${elementAnchor(session.sends[0]).elementId}">Two</p></main>`,
+    );
+
+    act(tile.close);
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(tile.isOpen()).toBe(false);
+  });
+
+  it("closes the tile on OK", async () => {
+    const { tile } = await commentWithTheIdWriteOut(2);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    act(tile.close);
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(STILL_BEING_SENT_QUESTION);
+    expect(tile.isOpen()).toBe(false);
   });
 });
 

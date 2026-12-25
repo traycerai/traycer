@@ -16,6 +16,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import {
   afterEach,
   beforeEach,
@@ -24,6 +25,7 @@ import {
   it,
   onTestFinished,
   vi,
+  type MockInstance,
 } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -59,6 +61,11 @@ import {
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import {
+  activateTile,
+  leaveEveryTile,
+} from "@/stores/tile-find/test-support/activate-tile";
 import {
   composerEditorAt,
   typeIntoEditor,
@@ -131,6 +138,8 @@ function popover(captureFrameDocument: (path: string) => () => boolean) {
         artifactId={ARTIFACT_ID}
         tileId={TILE_ID}
         hostClient={poolClient}
+        // The page commented on, in these trees, is what carries `data-page`.
+        isOnPage={(target) => target.closest("[data-page]") !== null}
         onCreated={() => undefined}
         onClosed={onClosed}
         captureFrameDocument={captureFrameDocument}
@@ -319,42 +328,168 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
   });
 });
 
-it("stops a declined middle press too, which closes a tab, and only that one", async () => {
+it("stops a declined middle press on the page too, and only that one", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   onTestFinished(() => confirm.mockRestore());
-  const closed = vi.fn();
-  render(<button onAuxClick={closed}>Tab</button>);
+  const acted = vi.fn();
+  render(
+    <p data-page onAuxClick={acted}>
+      Page words
+    </p>,
+  );
   storeDraft({});
   render(popover(() => () => true));
   typeIntoEditor(composerEditorAt(0), "Needs attention");
   const middlePress = () =>
     userEvent.pointer({
       keys: "[MouseMiddle]",
-      target: screen.getByRole("button", { name: "Tab" }),
+      target: screen.getByText("Page words"),
     });
 
   await middlePress();
   expect(confirm).toHaveBeenCalledOnce();
-  expect(closed).not.toHaveBeenCalled();
+  expect(acted).not.toHaveBeenCalled();
   expect(composerEditorAt(0).getText()).toBe("Needs attention");
 
   confirm.mockReturnValue(true);
   await middlePress();
-  expect(closed).toHaveBeenCalledOnce();
+  expect(acted).toHaveBeenCalledOnce();
 });
 
 it("leaves a click elsewhere alone, and asks nothing, while the comment is being saved", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   onTestFinished(() => confirm.mockRestore());
   const clicked = vi.fn();
-  render(<button onClick={clicked}>Elsewhere</button>);
+  const pressed = vi.fn();
+  render(
+    <button onClick={clicked} onPointerDown={pressed}>
+      Elsewhere
+    </button>,
+  );
   storeDraft({ submitting: true });
   renderPopover(() => () => true);
 
   await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
 
   expect(clicked).toHaveBeenCalledOnce();
+  expect(pressed).not.toHaveBeenCalled();
   expect(confirm).not.toHaveBeenCalled();
+});
+
+/**
+ * The box beside the page it is a comment on, with two controls that take it
+ * off screen, as a switch of tabs does.
+ */
+function PageAndBox() {
+  const [shown, setShown] = useState(true);
+  const toggle = () => setShown((was) => !was);
+  return (
+    <>
+      <div data-page>
+        <button type="button" onClick={toggle}>
+          Pin on the page
+        </button>
+      </div>
+      <button type="button" onClick={toggle}>
+        Elsewhere
+      </button>
+      <input aria-label="Field elsewhere" />
+      {shown ? popover(() => () => true) : null}
+    </>
+  );
+}
+
+describe("a comment with words in it", () => {
+  /** Words typed beside the page, with "Cancel" ready for any question. */
+  const writeBesidePage = (): MockInstance<Window["confirm"]> => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    storeDraft({});
+    render(<PageAndBox />);
+    typeIntoEditor(composerEditorAt(0), "Needs attention");
+    return confirm;
+  };
+  const box = () => screen.queryByRole("dialog", { name: "New comment" });
+
+  it.each([
+    { on: "a button on the page", name: "Pin on the page" },
+    { on: "a control off the page", name: "Elsewhere" },
+  ])(
+    "asks nothing at a press on $on, which acts, and keeps the words for when the box is back",
+    async ({ name }) => {
+      const confirm = writeBesidePage();
+      const control = screen.getByRole("button", { name });
+
+      await userEvent.click(control);
+      expect(box()).toBeNull();
+      await userEvent.click(control);
+
+      expect(composerEditorAt(0).getText()).toBe("Needs attention");
+      expect(confirm).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      where: "in its own tile",
+      activeTile: TILE_ID,
+      target: () => document.body,
+      asked: 1,
+    },
+    {
+      where: "in a field outside the box",
+      activeTile: TILE_ID,
+      target: () => screen.getByRole("textbox", { name: "Field elsewhere" }),
+      asked: 0,
+    },
+    {
+      where: "while another tile is the active one",
+      activeTile: "tile-2",
+      target: () => document.body,
+      asked: 0,
+    },
+  ])(
+    "asks $asked times at an Escape $where",
+    ({ activeTile, target, asked }) => {
+      onTestFinished(leaveEveryTile);
+      activateTile(activeTile, ARTIFACT_ID);
+      const confirm = writeBesidePage();
+
+      fireEvent.keyDown(target(), { key: "Escape" });
+
+      expect(confirm).toHaveBeenCalledTimes(asked);
+      expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    },
+  );
+
+  it("is hidden while another tab is in front, and has its words when its own is again", () => {
+    storeDraft({});
+    const comment = popover(() => () => true);
+    const inTab = (selected: boolean) => (
+      <TabBodySelectedContext value={selected}>
+        {comment}
+      </TabBodySelectedContext>
+    );
+    const view = render(inTab(true));
+    typeIntoEditor(composerEditorAt(0), "Needs attention");
+
+    view.rerender(inTab(false));
+    expect(box()?.classList.contains("invisible")).toBe(true);
+    view.rerender(inTab(true));
+
+    expect(box()?.classList.contains("invisible")).toBe(false);
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+  });
+});
+
+it("closes an empty box at a press off the page", async () => {
+  storeDraft({});
+  render(<button type="button">Elsewhere</button>);
+  render(popover(() => () => true));
+
+  await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+
+  expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
 });
 
 /** Opens a comment on the paragraph at `marker`, as a pick in the page does. */
