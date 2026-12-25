@@ -1,0 +1,127 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// "Listening in Slack" beside the bot's settings and as the phone's sheet: it
+// never scrolls sideways, and under long names a level and a count stay whole.
+// A picture of each is saved with the test's output path.
+
+const BOT_ID = "bot-row-idle";
+
+async function openChannels(page: Page, listening: string): Promise<Locator> {
+  await page.goto(
+    `${fixture("task-panel-bot-row")}?settings-dialog&theme=dark&settings-channels=one&settings-mentions=linear&settings-slack-app=connected&settings-listening=${listening}`,
+  );
+  await page.waitForFunction("window.__botRowProbe?.ready === true");
+  await page
+    .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
+    .getByTestId(`epic-sidebar-more-${BOT_ID}`)
+    .click();
+  await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
+  const settings = page.getByRole("dialog", { name: "Chat settings" });
+  await settings.getByRole("tab", { name: "Channels" }).click();
+  return settings;
+}
+
+async function openListening(page: Page, listening: string): Promise<Locator> {
+  const settings = await openChannels(page, listening);
+  await settings.getByRole("button", { name: "Slack", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "Listening in Slack" });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+/** How far each match's text runs past its own box. */
+function cutBy(matches: Locator): Promise<readonly number[]> {
+  return matches.evaluateAll((nodes) =>
+    nodes.map((node) => node.scrollWidth - node.clientWidth),
+  );
+}
+
+for (const form of [
+  { width: 1280, height: 800, label: "dialog" },
+  { width: 390, height: 844, label: "sheet" },
+]) {
+  test.describe(`what a bot hears in the ${form.label}`, () => {
+    test.use({
+      viewport: { width: form.width, height: form.height },
+      colorScheme: "dark",
+    });
+
+    for (const listening of ["set", "long", "none"]) {
+      test(`fits with ${listening} places`, async ({ page }, testInfo) => {
+        const panel = await openListening(page, listening);
+        const none = listening === "none";
+        await expect(
+          panel.getByText(
+            none ? "In no channels yet" : "5 channels, 12 threads",
+          ),
+        ).toBeVisible();
+        const who = panel.getByRole("radiogroup", { name: "Who can message" });
+        await expect(who).toBeVisible();
+        const people = panel.getByRole("region", {
+          name: "People you answered about",
+        });
+        await expect(people).toHaveCount(listening === "long" ? 1 : 0);
+        await nextFrames(page, 6);
+        await page.screenshot({
+          path: testInfo.outputPath(`${form.label}-${listening}.png`),
+        });
+
+        const levels = panel.getByRole("combobox");
+        await expect(levels).toHaveCount(none ? 0 : 2);
+        const whole = [
+          ...(await cutBy(panel)),
+          ...(await cutBy(levels)),
+          ...(await cutBy(panel.getByText(/posts in 24 h$/))),
+          // A thread's channel is cut before its receiver.
+          ...(await cutBy(panel.getByText("A Traycer thread"))),
+        ];
+        expect(Math.max(...whole)).toBeLessThanOrEqual(0);
+      });
+    }
+
+    test("has no title over who can message when that is refused", async ({
+      page,
+    }) => {
+      const panel = await openListening(page, "refused");
+      await expect(
+        panel.getByRole("list", { name: "What it hears" }),
+      ).toBeVisible();
+      await expect(panel.getByText("Who can message")).toBeHidden();
+    });
+
+    test("answers a press anywhere across the Slack row", async ({ page }) => {
+      const settings = await openChannels(page, "set");
+      const slack = settings.getByRole("switch", { name: "Slack" });
+      await expect(slack).toBeVisible();
+      const unanswered = await slack.evaluate((control) => {
+        const row = control.closest(".divide-y")?.firstElementChild;
+        if (!row) return null;
+        const box = row.getBoundingClientRect();
+        const across = Array.from({ length: 19 }, (_, index) =>
+          document.elementFromPoint(
+            box.left + (box.width * (index + 1)) / 20,
+            box.top + box.height / 2,
+          ),
+        );
+        // The row's own button covers whatever is no other control.
+        return across.filter((hit) => !hit?.closest("a, button")).length;
+      });
+      expect(unanswered).toBe(0);
+    });
+
+    test("fits with every channel and thread", async ({ page }, testInfo) => {
+      const panel = await openListening(page, "long");
+      await panel
+        .getByRole("button", { name: "5 channels, 12 threads" })
+        .click();
+      await expect(panel.getByRole("list", { name: "Threads" })).toBeVisible();
+      await nextFrames(page, 6);
+      await page.screenshot({
+        path: testInfo.outputPath(`${form.label}-all.png`),
+      });
+      expect(Math.max(...(await cutBy(panel)))).toBeLessThanOrEqual(0);
+    });
+  });
+}

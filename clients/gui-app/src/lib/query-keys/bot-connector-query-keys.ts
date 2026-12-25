@@ -134,6 +134,20 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  /** `set`: what somebody set or asked for. `all`: every place and thread. */
+  places: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    view: "set" | "all",
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "places",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+    view,
+  ],
   /** Every service's audience, which an older server answers as one. */
   audiences: (
     scope: BotConnectorReadScope,
@@ -276,6 +290,20 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.removePerson",
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
+    ] as const,
+  savePlaceLevel: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    at: { readonly place: string; readonly thread: string | null },
+  ) =>
+    [
+      "bot-connector-settings.savePlaceLevel",
+      hashAppQueryKey(
+        botConnectorQueryKeys.places(scope, bot, provider, "all"),
+      ),
+      at.place,
+      at.thread,
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

@@ -6,11 +6,16 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  useListeningTriggers,
+  type ListeningTriggersRead,
+} from "@/hooks/bot-triggers/use-listening-triggers";
 import {
   serviceDraftKey,
   type BotTriggersController,
@@ -36,6 +41,7 @@ export function BotTriggersSection(props: {
   const justPicked = useRef<string | null>(null);
   const viewer = useBotConnectorViewer();
   const showSave = props.saveMode === "button" && controller.phase === "ready";
+  const listening = useListeningTriggers(bot, "slack");
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -49,17 +55,13 @@ export function BotTriggersSection(props: {
       <TriggerHeading
         onAsk={props.onAsk}
         controller={controller}
+        empty={controller.bindings.length === 0 && listening.none}
         canAdd={!sandboxRemoved}
         choosing={adding === "choose"}
         onToggle={() => setAdding(adding === "choose" ? null : "choose")}
       />
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {controller.loadFailed ? (
-        <LoadFailed
-          fetching={controller.loadFetching}
-          onRetry={controller.retryLoad}
-        />
-      ) : null}
+      <LoadFailed controller={controller} listening={listening} />
       {controller.phase === "loading" ? (
         <AgentSpinningDots
           className={undefined}
@@ -107,6 +109,9 @@ export function BotTriggersSection(props: {
             />
           ))
         : null}
+      {bot === null ? null : (
+        <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
+      )}
       {showSave && controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. Save again to retry.
@@ -165,9 +170,12 @@ function UnavailableEdits(props: {
 }
 
 function LoadFailed(props: {
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
+  readonly controller: BotTriggersController;
+  readonly listening: ListeningTriggersRead;
 }) {
+  const { controller, listening } = props;
+  if (!controller.loadFailed && !listening.failed) return null;
+  const fetching = controller.loadFetching || listening.fetching;
   return (
     <div className="flex items-center gap-2">
       <span className="text-ui-xs text-destructive">
@@ -177,11 +185,14 @@ function LoadFailed(props: {
         type="button"
         variant="ghost"
         size="xs"
-        disabled={props.fetching}
-        onClick={props.onRetry}
+        disabled={fetching}
+        onClick={() => {
+          if (controller.loadFailed) controller.retryLoad();
+          if (listening.failed) listening.retry();
+        }}
       >
         Retry
-        {props.fetching ? (
+        {fetching ? (
           <AgentSpinningDots
             className="ml-1"
             testId={undefined}
@@ -196,12 +207,14 @@ function LoadFailed(props: {
 function TriggerHeading({
   onAsk,
   controller,
+  empty,
   canAdd,
   choosing,
   onToggle,
 }: {
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
+  readonly empty: boolean;
   readonly canAdd: boolean;
   readonly choosing: boolean;
   readonly onToggle: () => void;
@@ -209,9 +222,7 @@ function TriggerHeading({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-ui-sm font-medium text-foreground">
-        {onAsk !== undefined &&
-        controller.phase === "ready" &&
-        controller.bindings.length === 0
+        {onAsk !== undefined && controller.phase === "ready" && empty
           ? "No triggers"
           : "Event triggers"}
       </h2>
@@ -223,7 +234,7 @@ function TriggerHeading({
             <Button
               type="button"
               size="sm"
-              variant={controller.bindings.length === 0 ? "default" : "outline"}
+              variant={empty ? "default" : "outline"}
               disabled={onAsk === null || controller.saving}
               onClick={onAsk ?? undefined}
             >
