@@ -74,6 +74,7 @@ function Tile(props: {
       bot={props.bot}
       hostId={HOST_ID}
       canEdit={props.canEdit}
+      canWrite={props.canEdit}
       surfaceId={SURFACE}
       waitingTriggers={eligible ? waitingTriggersOf(props.session) : undefined}
     >

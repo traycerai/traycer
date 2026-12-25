@@ -106,6 +106,7 @@ const CONNECTOR = {
   connected: false,
   dismissed: false,
   showConnect: true,
+  showDismiss: true,
   reconnect: false,
   connectDisabled: false,
   dismissDisabled: false,

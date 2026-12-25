@@ -430,6 +430,7 @@ function mountForBlock(
           bot={bot}
           hostId={HOST_ID}
           canEdit={options.canEdit}
+          canWrite={options.canEdit}
         >
           <TriggerProposalLive blockId={blockId} proposal={proposal} />
         </TriggerProposalProvider>
@@ -547,6 +548,7 @@ describe("TriggerProposalLive", () => {
                 bot={input.bot}
                 hostId={HOST_ID}
                 canEdit={input.canEdit}
+                canWrite={input.canEdit}
               >
                 <AssistantMessageBody
                   turnId={null}
