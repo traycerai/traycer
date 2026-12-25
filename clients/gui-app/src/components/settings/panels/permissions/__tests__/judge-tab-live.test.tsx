@@ -1149,10 +1149,17 @@ describe("JudgeTab against the real query stack", () => {
       await user.keyboard("{Escape}");
       await user.keyboard("{Escape}");
       await waitFor(() => expect(pickerOpen()).toBe(false));
-      await flush();
-
-      expect(sentModels(fixture)).toEqual([]);
       expect(faceText()).toContain("GPT Mini");
+
+      // A write from opening or closing would have been sent ahead of this
+      // pick's.
+      await openPicker(user);
+      await user.click(
+        await screen.findByRole("option", { name: /Claude Sonnet/ }),
+      );
+      await waitFor(() => expect(fixture.held).toHaveLength(1));
+
+      expect(sentModels(fixture)).toEqual(["sonnet"]);
     });
   });
 });
