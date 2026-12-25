@@ -628,6 +628,17 @@ export const SESSION_CAPABILITY_BODY_COMPRESSION = "bodyCompression.deflate";
 export const SESSION_CAPABILITY_FINE_CREDITS = "flowControl.fineCredits";
 
 /**
+ * Advertised by a peer that sizes its bulk from the grants it gets back
+ * (`BulkSendWindow`) and, toward a peer that also advertises this, grants every
+ * {@link PACED_INBOUND_CREDIT_GRANT_BATCH} bulk frames. Both halves apply only
+ * when both peers say it: the sender holds fewer frames ungranted than
+ * {@link FINE_INBOUND_CREDIT_GRANT_BATCH}, down to what the link carries. Sent
+ * beside {@link SESSION_CAPABILITY_FINE_CREDITS}, never instead of it: a peer
+ * that knows only that tag keeps its fixed window and its grant batch.
+ */
+export const SESSION_CAPABILITY_PACED_CREDITS = "flowControl.pacedCredits";
+
+/**
  * Both peers advertise this in OPEN / OPEN_ACK to keep a session through a
  * relay-leg loss; otherwise the session behaves as before. The ledger starts
  * before negotiation, at the first transport mux frame, and is dropped if the
@@ -683,6 +694,12 @@ export const SESSION_CAPABILITY_TUNNEL_STREAMS = "tunnel.streams";
  * | new    | legacy   | 32 MiB | 256       | no — no advert, so no shrink |
  * | new    | new      | 4 MiB  | 32        | no — window is 2× the batch |
  *
+ * Two peers that both advertise {@link SESSION_CAPABILITY_PACED_CREDITS} grant
+ * every {@link PACED_INBOUND_CREDIT_GRANT_BATCH} frames, and `BulkSendWindow`
+ * sizes the window below this one, so live frames do not queue behind 4 MiB on
+ * a slow link. Its floor is twice that batch. With any other pairing both the
+ * window and the batch are the ones above.
+ *
  * HOW COMPRESSION INTERACTS, because it is obvious today and invisible later.
  * Credits meter FRAMES, not bytes, so a compressed frame still costs exactly
  * one credit while carrying ~3.6× fewer wire bytes (measured). Every byte
@@ -690,9 +707,8 @@ export const SESSION_CAPABILITY_TUNNEL_STREAMS = "tunnel.streams";
  * whatever compression makes of it:
  *
  * - Uncompressed session: 64 frames ≈ 4 MiB in flight ≈ 5.3 s of a 6 Mbps
- *   link; a 32-frame grant arrives every ≈ 2.7 s.
- * - Compressed session: 64 frames ≈ 1.1 MiB in flight ≈ 1.5 s; a grant
- *   arrives every ≈ 0.73 s.
+ *   link.
+ * - Compressed session: 64 frames ≈ 1.1 MiB in flight ≈ 1.5 s.
  *
  * Both stay comfortably above the bandwidth-delay product that bounds
  * throughput (6 Mbps × 600 ms ≈ 450 KB), so neither configuration throttles a
@@ -714,6 +730,13 @@ export const FINE_INITIAL_BULK_SEND_CREDITS = 64;
  * the skew table above for why this direction needs no negotiation.
  */
 export const FINE_INBOUND_CREDIT_GRANT_BATCH = 32;
+
+/**
+ * Inbound bulk frames consumed before granting back to a peer that advertised
+ * {@link SESSION_CAPABILITY_PACED_CREDITS}: it measures its link from these.
+ * Two, not one, halves the grant frames.
+ */
+export const PACED_INBOUND_CREDIT_GRANT_BATCH = 2;
 
 /**
  * What a peer that predates {@link SESSION_CAPABILITY_FINE_CREDITS} grants at,

@@ -157,6 +157,7 @@ import {
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
   SESSION_CAPABILITY_FINE_CREDITS,
+  SESSION_CAPABILITY_PACED_CREDITS,
   SESSION_CAPABILITY_RESUME,
   SESSION_CAPABILITY_TUNNEL_STREAMS,
   creditPayloadSchema,
@@ -4777,6 +4778,7 @@ export class RemoteSession<
       capabilities: [
         SESSION_CAPABILITY_BODY_COMPRESSION,
         SESSION_CAPABILITY_FINE_CREDITS,
+        SESSION_CAPABILITY_PACED_CREDITS,
         SESSION_CAPABILITY_RESUME,
         CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
         ...(this.dial.kind === "relay" && this.evidence !== null
@@ -5268,6 +5270,13 @@ export class RemoteSession<
       connection.scheduler.adoptNegotiatedCreditWindow(
         FINE_INITIAL_BULK_SEND_CREDITS,
       );
+    }
+    if (
+      this.dial.kind !== "local" &&
+      parsed.data.capabilities.includes(SESSION_CAPABILITY_PACED_CREDITS)
+    ) {
+      connection.scheduler.paceBulk();
+      connection.inboundCredits.grantPaced();
     }
     connection.hostInstanceId =
       this.dial.kind === "pool" ? undefined : parsed.data.hostInstanceId;
