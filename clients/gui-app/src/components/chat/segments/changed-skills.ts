@@ -16,7 +16,7 @@ export interface ChangedSkill {
   readonly name: string;
   /** `null` when its changes only waited. */
   readonly done: SkillDone | null;
-  /** How many of its changes updated it. */
+  /** How many of its changes updated it, not counting an accept. */
   readonly updates: number;
   /** Where its latest change stands, or the one that waits when there is one. */
   readonly outcome: SkillChangeOutcome;
@@ -70,7 +70,10 @@ function changedSkill(
     updates: ofSkill.filter(
       (standing) =>
         standing.outcome === "applied" &&
-        standing.change.operation === "update",
+        standing.change.operation === "update" &&
+        // It made nothing new, and the change it accepted may be counted too:
+        // one can be live here while it waits for other environments.
+        !standing.onlyDecides,
     ).length,
     outcome,
     opens,
