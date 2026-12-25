@@ -1,6 +1,6 @@
 import {
-  hostNotificationsCloudFeedRowSchemaV114 as rowSchema,
-  type HostNotificationsCloudFeedRowV114,
+  hostNotificationsCloudFeedRowSchemaV115 as rowSchema,
+  type HostNotificationsCloudFeedRowV115,
 } from "@traycer/protocol/host/notifications/contracts";
 
 /**
@@ -11,7 +11,7 @@ export function notificationRow(
   entryId: string,
   entry: Readonly<Record<string, unknown>>,
   presentation: { epicTitle: string; chatTitle: string },
-): HostNotificationsCloudFeedRowV114 {
+): HostNotificationsCloudFeedRowV115 {
   return rowSchema.parse({
     entryId,
     originHostId: "host-origin",

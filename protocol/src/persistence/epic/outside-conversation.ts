@@ -115,7 +115,10 @@ export const externalMessageEventSchema = lazySchema(() =>
 );
 export type ExternalMessageEvent = z.infer<typeof externalMessageEventSchema>;
 
-/** The outside message a block answers: the id of its own row in this chat. */
+/**
+ * The outside message a block answers: the id of its own row in this chat.
+ * Never stamped on a turn that holds anything from Traycer.
+ */
 export const answersEventSchema = lazySchema(() =>
   z.object({ messageId: z.string().min(1) }),
 );
