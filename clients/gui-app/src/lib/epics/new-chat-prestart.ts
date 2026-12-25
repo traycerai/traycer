@@ -244,6 +244,23 @@ class NewChatPrestartSlot {
   }
 
   /**
+   * Whether a Send of `launch` creates the chat under the id the draft already
+   * shows. Changes nothing, unlike `take`.
+   */
+  keepsChatId(
+    draftKey: string,
+    hostId: string,
+    launch: NewChatLaunch,
+  ): boolean {
+    const { chatId } = this.inputs;
+    if (chatId === undefined) return false;
+    return this.stream === null
+      ? !openedChatIds.has(chatId)
+      : this.stream.chatId === chatId &&
+          this.stream.identity === identityOf(draftKey, hostId, launch);
+  }
+
+  /**
    * The stream's ids, single-use: the stream leaves this slot whatever the
    * answer, and the next stream needs a new edit. Given whenever the stream
    * was opened for `launch`, answered by the host or not: the host holds its
@@ -556,6 +573,17 @@ export function takeNewChatPrestart(
   launch: NewChatLaunch,
 ): NewChatLaunchIds | null {
   return slotsByDraftKey.get(draftKey)?.take(draftKey, hostId, launch) ?? null;
+}
+
+/** Whether `takeNewChatPrestart` would leave the draft the id it shows. */
+export function newChatPrestartKeepsChatId(
+  draftKey: string,
+  hostId: string,
+  launch: NewChatLaunch,
+): boolean {
+  return (
+    slotsByDraftKey.get(draftKey)?.keepsChatId(draftKey, hostId, launch) ?? true
+  );
 }
 
 /**

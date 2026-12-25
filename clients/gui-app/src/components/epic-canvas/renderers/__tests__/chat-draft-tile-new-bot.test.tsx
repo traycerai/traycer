@@ -6,8 +6,9 @@ import {
   endDraftTileCase,
   EPIC,
   HOST,
-  locks,
   mountDraftTileRig,
+  noSendRuns,
+  pressSend,
   startDraftTileCase,
   USER,
   type MountedTileRig,
@@ -633,10 +634,8 @@ describe("ChatDraftTile New bot draft", () => {
     await untilClockless(() => composerBody().canSubmit);
     expect(composerBody().workspaceDisabledHint).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await untilClockless(
-      () => creates().length > 0 && (locks?.heldNames().length ?? 0) === 0,
-    );
+    pressSend();
+    await untilClockless(() => creates().length > 0 && noSendRuns());
     expect(creates()).toHaveLength(1);
   });
 
@@ -674,10 +673,8 @@ describe("ChatDraftTile New bot draft", () => {
     await untilClockless(
       () => runSettings().model === "model-a" && composerBody().canSubmit,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await untilClockless(
-      () => retry() !== null && (locks?.heldNames().length ?? 0) === 0,
-    );
+    pressSend();
+    await untilClockless(() => retry() !== null && noSendRuns());
     expect(requests).toHaveLength(1);
 
     claudePack = { status: "downloading", percent: 40 };
@@ -689,9 +686,7 @@ describe("ChatDraftTile New bot draft", () => {
     expect(retry()?.disabled).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await untilClockless(
-      () => requests.length === 2 && (locks?.heldNames().length ?? 0) === 0,
-    );
+    await untilClockless(() => requests.length === 2 && noSendRuns());
     expect(requests[1].chatId).toBe(requests[0].chatId);
     expect(requests[1].initialMessage).toEqual(requests[0].initialMessage);
   });
@@ -728,11 +723,11 @@ describe("ChatDraftTile New bot draft", () => {
       () => runSettings().model === "model-a" && composerBody().canSubmit,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    pressSend();
     await untilClockless(
       () =>
         screen.queryByRole("button", { name: "Retry" }) !== null &&
-        (locks?.heldNames().length ?? 0) === 0,
+        noSendRuns(),
     );
 
     act(() => {
@@ -740,9 +735,7 @@ describe("ChatDraftTile New bot draft", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await untilClockless(
-      () =>
-        tiles(rig).some((tile) => tile?.type === "chat") &&
-        (locks?.heldNames().length ?? 0) === 0,
+      () => tiles(rig).some((tile) => tile?.type === "chat") && noSendRuns(),
     );
 
     expect(requests).toHaveLength(2);
@@ -790,10 +783,8 @@ describe("ChatDraftTile New bot draft", () => {
     await untilClockless(
       () => runSettings().model === "model-a" && composerBody().canSubmit,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await untilClockless(
-      () => retry() !== null && (locks?.heldNames().length ?? 0) === 0,
-    );
+    pressSend();
+    await untilClockless(() => retry() !== null && noSendRuns());
     expect(retry()?.disabled).toBe(false);
 
     boxHolds("pending");
@@ -898,11 +889,9 @@ describe("ChatDraftTile New bot draft", () => {
     });
     await untilClockless(() => composerBody().canSubmit);
 
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    pressSend();
     await untilClockless(
-      () =>
-        tiles(rig).some((tile) => tile?.type === "chat") &&
-        (locks?.heldNames().length ?? 0) === 0,
+      () => tiles(rig).some((tile) => tile?.type === "chat") && noSendRuns(),
     );
 
     const intent = {
@@ -982,12 +971,12 @@ describe("ChatDraftTile New bot draft", () => {
     switchComputer(HOST_B);
     switchComputer(HOST_C);
     expect(useChatDrafts.getState().get(draft.id)?.hostId).toBe(HOST);
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    pressSend();
     await untilClockless(
       () =>
         (messenger.calls.some((call) => call.method === "epic.createChat") ||
           screen.queryByRole("alert") !== null) &&
-        (locks?.heldNames().length ?? 0) === 0,
+        noSendRuns(),
     );
 
     const create = messenger.calls.find(
@@ -1102,11 +1091,11 @@ describe("ChatDraftTile New bot draft", () => {
       );
       expect(controls().workspaceSeed).toEqual(selection);
 
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      pressSend();
       const request = await sent.promise;
       expect(request.workspaceMode).toBe(workspaceMode);
       expect(request.worktreeIntent).toEqual(worktreeIntent);
-      await untilClockless(() => locks?.heldNames().length === 0);
+      await untilClockless(noSendRuns);
     },
   );
 
@@ -1428,14 +1417,14 @@ describe("ChatDraftTile New bot draft", () => {
       editFolders(emptied);
       expect(seedFolders()).toEqual([]);
       expect(useChatDrafts.getState().get(draft.id)?.hostId).toBe(HOST);
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      pressSend();
 
       expect(await savedAtSend.promise).toEqual(emptied);
       expect(
         messenger.calls.find((call) => call.method === "epic.createChat")
           ?.params,
       ).toMatchObject({ hostId: HOST_C, workspaceMode: "folderless" });
-      await untilClockless(() => locks?.heldNames().length === 0);
+      await untilClockless(noSendRuns);
     },
   );
 
@@ -1473,7 +1462,7 @@ describe("ChatDraftTile New bot draft", () => {
     switchComputer(HOST_B);
     switchComputer(HOST);
     await untilClockless(() => composerBody().canSubmit);
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    pressSend();
 
     expect(await savedAtSend.promise).toBeNull();
     expect(
@@ -1481,7 +1470,7 @@ describe("ChatDraftTile New bot draft", () => {
     ).toMatchObject({
       worktreeIntent: { entries: [{ workspacePath: "/a/repo" }] },
     });
-    await untilClockless(() => locks?.heldNames().length === 0);
+    await untilClockless(noSendRuns);
   });
 
   it("refuses a New bot send with a file and no model chosen without asking or uploading to the computer", async () => {
@@ -1568,11 +1557,11 @@ describe("ChatDraftTile New bot draft", () => {
     await untilClockless(() => composerBody().canSubmit);
     expect(runSettings().model).toBe("model-a");
 
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    pressSend();
     const request = await act(() => asked.promise);
     const shownWhileSending = runSettings().model;
     answer.resolve({ chatId: draft.chatId, resolution: "created" });
-    await untilClockless(() => locks?.heldNames().length === 0);
+    await untilClockless(noSendRuns);
 
     expect(request.settings?.model).toBe("model-a");
     expect(shownWhileSending).toBe("model-a");
