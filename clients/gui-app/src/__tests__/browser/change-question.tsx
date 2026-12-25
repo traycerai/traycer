@@ -37,7 +37,9 @@ import "@/index.css";
  * `RequestChangeCard` in an open task that holds its bot, with the real saved
  * list reading a client that answers like the server. `?scene=` is one of
  * `change-ask`, `change-done`, `change-always`, `change-no`, `answer-posted`,
- * `phone-change` (the question again, for a phone's column) or `change-failed`;
+ * `phone-change` (the question again, for a phone's column), `change-failed` or
+ * `change-unsaved` (the question, whose "Always" cannot be saved). The writes of
+ * `change-unsaved` and `change-always` are answered only on `answerHeld()`;
  * `?theme=light` or `dark`. `window.__changeQuestion.show(...)` switches scenes
  * live without reloading the bundle. The words are the boards' own.
  */
@@ -54,6 +56,8 @@ declare global {
       readonly show: (next: ChangeQuestionShow) => number;
       /** What the card sent since the last `show`, in order. */
       readonly sent: () => ReadonlyArray<string>;
+      /** Answers every write the scene holds. */
+      readonly answerHeld: () => void;
     };
   }
 }
@@ -134,6 +138,7 @@ function changedLine(
   outcome: "done" | "declined" | "failed",
   line: string,
   url: string | null,
+  always: "resolve" | null,
 ): ConnectorLine {
   return {
     kind: "changed",
@@ -141,7 +146,7 @@ function changedLine(
     outcome,
     line,
     url,
-    always: null,
+    always,
   };
 }
 
@@ -170,14 +175,14 @@ function sceneOf(name: string): Scene {
       return {
         change,
         settlement: settled("allowedOnce"),
-        line: changedLine("done", done, url),
+        line: changedLine("done", done, url, null),
         saved: [],
       };
     case "change-always":
       return {
         change,
         settlement: settled("allowedOnce"),
-        line: changedLine("done", done, url),
+        line: changedLine("done", done, url, "resolve"),
         saved: [
           {
             provider: "sentry",
@@ -191,21 +196,26 @@ function sceneOf(name: string): Scene {
       return {
         change,
         settlement: settled("denied"),
-        line: changedLine("declined", "Not changed", null),
+        line: changedLine("declined", "Not changed", null, null),
         saved: [],
       };
     case "change-failed":
       return {
         change,
         settlement: settled("allowedOnce"),
-        line: changedLine("failed", "Sentry refused the change", null),
+        line: changedLine("failed", "Sentry refused the change", null, null),
         saved: [],
       };
     case "answer-posted":
       return {
         change: CHANGES.post.change,
         settlement: settled("allowedOnce"),
-        line: changedLine("done", CHANGES.post.done, CHANGES.post.change.url),
+        line: changedLine(
+          "done",
+          CHANGES.post.done,
+          CHANGES.post.change.url,
+          null,
+        ),
         saved: [],
       };
     default:
@@ -225,8 +235,21 @@ const SIGN_IN: BotConnectorSignIn = {
 function standingClient(
   rows: readonly ConnectorStandingRow[],
   sent: string[],
+  /**
+   * Null answers each write at once, and saves. A list holds each answer until
+   * it is called; a held "Always" is then answered as a failure.
+   */
+  held: Array<() => void> | null,
 ): BotConnectorSettingsClient {
   let saved = [...rows];
+  function answer(
+    result: BotConnectorSettingsResult,
+  ): Promise<BotConnectorSettingsResult> {
+    if (held === null) return Promise.resolve(result);
+    const answered = Promise.withResolvers<BotConnectorSettingsResult>();
+    held.push(() => answered.resolve(result));
+    return answered.promise;
+  }
   return {
     signIn: () => SIGN_IN,
     subscribe: () => () => undefined,
@@ -239,6 +262,7 @@ function standingClient(
         };
       } else if (request.op === "standing.allow") {
         sent.push(`allow:${request.write.action}`);
+        if (held !== null) return answer(result);
         const row = {
           provider: request.write.provider,
           action: request.write.action,
@@ -248,8 +272,9 @@ function standingClient(
         saved = [...saved, row];
         result = { kind: "ok", answer: { op: "standing.allow", row } };
       } else if (request.op === "standing.remove") {
+        sent.push("remove");
         saved = [];
-        result = { kind: "ok", answer: { op: "standing.remove" } };
+        return answer({ kind: "ok", answer: { op: "standing.remove" } });
       }
       return Promise.resolve(result);
     },
@@ -264,7 +289,12 @@ interface RunState {
   readonly client: BotConnectorSettingsClient;
 }
 
-function buildRun(revision: number, scene: string, sent: string[]): RunState {
+function buildRun(
+  revision: number,
+  scene: string,
+  sent: string[],
+  held: Array<() => void>,
+): RunState {
   const sceneState = sceneOf(scene);
   sent.length = 0;
   return {
@@ -272,7 +302,11 @@ function buildRun(revision: number, scene: string, sent: string[]): RunState {
     scene,
     sceneState,
     queryClient: createPageQueryClient(),
-    client: standingClient(sceneState.saved, sent),
+    client: standingClient(
+      sceneState.saved,
+      sent,
+      scene === "change-unsaved" || scene === "change-always" ? held : null,
+    ),
   };
 }
 
@@ -319,6 +353,7 @@ function ChangeQuestionScene(props: {
             line={run.sceneState.line}
             settlement={run.sceneState.settlement}
             session={session}
+            aside={null}
           />
         </div>
       </BotConnectorSettingsClientContext>
@@ -328,9 +363,10 @@ function ChangeQuestionScene(props: {
 
 export function ChangeQuestionFixture(): ReactNode {
   const [sent] = useState<string[]>([]);
+  const [held] = useState<Array<() => void>>([]);
   const revisionRef = useRef(0);
   const [run, setRun] = useState<RunState>(() =>
-    buildRun(0, INITIAL_SCENE, sent),
+    buildRun(0, INITIAL_SCENE, sent, held),
   );
   useEffect(() => {
     window.__changeQuestion = {
@@ -339,15 +375,18 @@ export function ChangeQuestionFixture(): ReactNode {
         useSettingsStore.getState().setTheme(next.theme);
         revisionRef.current += 1;
         const revision = revisionRef.current;
-        setRun(buildRun(revision, next.scene, sent));
+        setRun(buildRun(revision, next.scene, sent, held));
         return revision;
       },
       sent: () => [...sent],
+      answerHeld: () => {
+        for (const release of held.splice(0)) release();
+      },
     };
     return () => {
       window.__changeQuestion = undefined;
     };
-  }, [sent]);
+  }, [held, sent]);
 
   // An open question's change rides the live request; a card with no live
   // request is drawn from its stamp, as a chat opened again draws it.
@@ -366,7 +405,7 @@ export function ChangeQuestionFixture(): ReactNode {
       >
         <ProposalEditContext value>
           <TooltipProvider>
-            <main className="min-h-screen bg-background text-foreground">
+            <main className="min-h-screen bg-background p-3 text-foreground">
               <ChangeQuestionScene key={run.revision} run={run} sent={sent} />
             </main>
           </TooltipProvider>

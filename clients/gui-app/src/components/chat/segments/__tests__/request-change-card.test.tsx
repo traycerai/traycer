@@ -48,11 +48,13 @@ const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
 const standing = vi.hoisted<{
   status: BotStanding["status"];
   rows: ConnectorStandingRow[];
+  pending: boolean;
   allow: Mock<BotStanding["allow"]>;
   askAgain: Mock<BotStanding["askAgain"]>;
 }>(() => ({
   status: "ready",
   rows: [],
+  pending: false,
   allow: vi.fn<BotStanding["allow"]>(),
   askAgain: vi.fn<BotStanding["askAgain"]>(),
 }));
@@ -77,7 +79,7 @@ vi.mock("@/hooks/bot-triggers/use-bot-standing", () => ({
     status: bot === null ? "unsupported" : standing.status,
     rows: bot === null ? [] : standing.rows,
     retry: null,
-    pending: () => false,
+    pending: () => standing.pending,
     allow: standing.allow,
     askAgain: standing.askAgain,
   }),
@@ -109,8 +111,9 @@ const ORDINARY_CARD_WORDS = [
   "The agent can do this in this repo from now on without asking.",
   "It did not run.",
   "Allow once",
-  "Needs you",
 ];
+/** An answered card stays open, and no longer asks for the person. */
+const SETTLED_ABSENT_WORDS = [...ORDINARY_CARD_WORDS, "Needs you"];
 
 let session: RequestSession;
 
@@ -119,6 +122,7 @@ beforeEach(() => {
   mockSession.handle = session.handle;
   standing.status = "ready";
   standing.rows = [];
+  standing.pending = false;
   standing.allow.mockReset().mockResolvedValue(undefined);
   standing.askAgain.mockReset().mockResolvedValue(undefined);
   openLink.mockClear();
@@ -135,6 +139,8 @@ interface Drawing {
   readonly settlement: ChatRequestSettlement | null;
   readonly line: ConnectorLine | undefined;
   readonly canEdit: boolean;
+  /** The worker whose question it is, in the bot's chat. */
+  readonly worker: string | null;
 }
 
 const OPEN: Drawing = {
@@ -142,6 +148,7 @@ const OPEN: Drawing = {
   settlement: null,
   line: undefined,
   canEdit: true,
+  worker: null,
 };
 
 function card(drawing: Drawing): ReactNode {
@@ -171,7 +178,11 @@ function card(drawing: Drawing): ReactNode {
               },
             }}
             stamp={stamp}
-            forChild={null}
+            forChild={
+              drawing.worker === null
+                ? null
+                : { name: drawing.worker, onOpen: () => undefined }
+            }
           />
         </ProposalEditContext>
       </ChatAttachmentScopeContext.Provider>
@@ -190,6 +201,14 @@ function ask(
 ) {
   seatRequests(session, access, [request(over.change)]);
   return render(card(over));
+}
+
+/**
+ * An answered request the computer still keeps on the stream, because it has
+ * not written the outcome's line yet.
+ */
+function answered(settled: ChatRequestSettlement): PermissionRequest {
+  return { ...request(CHANGE), settlement: settled };
 }
 
 /** The card as a chat opened again draws it: nothing left on the stream. */
@@ -213,6 +232,21 @@ function changed(
   };
 }
 
+/** The line of a change whose question was answered "Always". */
+const ANSWERED_ALWAYS: ConnectorLine = {
+  kind: "changed",
+  provider: "sentry",
+  outcome: "done",
+  line: "Resolved in Sentry",
+  url: URL,
+  always: "resolve",
+};
+const SAVED_YES: ConnectorStandingRow = {
+  ...KEY,
+  label: "Resolve issues",
+  allowedBy: null,
+};
+
 function press(name: string): void {
   fireEvent.click(screen.getByRole("button", { name }));
 }
@@ -235,8 +269,22 @@ function waiting(): string[] {
   );
 }
 
+function isHeld(button: HTMLElement): boolean {
+  return button.getAttribute("aria-disabled") === "true";
+}
+
 function allHeld(): boolean {
-  return buttons().every((button) => button.hasAttribute("disabled"));
+  return buttons().every(isHeld);
+}
+
+/** The time in the card's header. */
+function headerTime(): string | null {
+  return document.querySelector("time")?.getAttribute("datetime") ?? null;
+}
+
+/** A settled request's closed row, which would hide what became of it. */
+function rowToOpen(): Element | null {
+  return document.querySelector("button[aria-expanded]");
 }
 
 function decisions() {
@@ -248,11 +296,24 @@ describe("the question before a change", () => {
     ask(OWNER_ACCESS, OPEN);
 
     expect(screen.getByRole("region", { name: CHANGE.question })).toBeDefined();
+    expect(screen.getByText("Needs you")).toBeDefined();
+    expect(screen.getByText("Permission")).toBeDefined();
+    expect(headerTime()).toBe(
+      new Date(request(CHANGE).payload.approval.card.requestedAt).toISOString(),
+    );
+    expect(screen.queryByText(/^For /)).toBeNull();
     expect(screen.getByText(CHANGE.subject)).toBeDefined();
     expect(labels()).toEqual(["No", "Always resolve", "Yes"]);
     for (const words of ORDINARY_CARD_WORDS) {
       expect(document.body.textContent).not.toContain(words);
     }
+  });
+
+  it("names the worker whose question the bot's chat draws", () => {
+    ask(OWNER_ACCESS, { ...OPEN, worker: "Scout" });
+
+    expect(screen.getByText("For Scout")).toBeDefined();
+    expect(screen.getByText("Needs you")).toBeDefined();
   });
 
   it.each([
@@ -296,6 +357,9 @@ describe("the question before a change", () => {
     expect(standing.allow).toHaveBeenCalledExactlyOnceWith(KEY);
     expect(decisions()).toEqual([]);
     expect(allHeld()).toBe(true);
+    press("Yes");
+    press("No");
+    expect(decisions()).toEqual([]);
 
     await act(async () => {
       saved.resolve();
@@ -336,9 +400,7 @@ describe("the question before a change", () => {
     expect(screen.getByRole("alert").textContent).toBe("Couldn't save");
     expect(decisions()).toEqual([]);
     expect(labels()).toEqual(["No", "Always resolve", "Yes"]);
-    expect(buttons().some((button) => button.hasAttribute("disabled"))).toBe(
-      false,
-    );
+    expect(buttons().some(isHeld)).toBe(false);
   });
 
   it("holds all three after the request settles until the change's line arrives", () => {
@@ -346,12 +408,15 @@ describe("the question before a change", () => {
     press("Yes");
     const allowed = settlement({ outcome: "allowedOnce" });
 
-    seatRequests(session, OWNER_ACCESS, []);
+    seatRequests(session, OWNER_ACCESS, [answered(allowed)]);
     view.rerender(card({ ...OPEN, settlement: allowed }));
 
     expect(labels()).toEqual(["No", "Always resolve", "Yes"]);
     expect(allHeld()).toBe(true);
     expect(waiting()).toEqual(["Yes"]);
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(headerTime()).toBe(new Date(allowed.at).toISOString());
+    expect(rowToOpen()).toBeNull();
 
     view.rerender(
       card({
@@ -363,15 +428,36 @@ describe("the question before a change", () => {
 
     expect(screen.getByText("Resolved in Sentry")).toBeDefined();
     expect(labels()).toEqual(["Open"]);
+    expect(screen.queryByText("Needs you")).toBeNull();
   });
 
   it("holds all three in a chat opened again between the yes and the line", () => {
-    reopen({ ...OPEN, settlement: settlement({ outcome: "allowedOnce" }) });
+    const allowed = settlement({ outcome: "allowedOnce" });
+    seatRequests(session, OWNER_ACCESS, [answered(allowed)]);
+    render(card({ ...OPEN, settlement: allowed }));
 
     expect(labels()).toEqual(["No", "Always resolve", "Yes"]);
     expect(allHeld()).toBe(true);
     expect(waiting()).toEqual(["Yes"]);
+    expect(
+      screen.getByRole("button", { name: /^Yes/ }).getAttribute("aria-busy"),
+    ).toBe("true");
   });
+
+  it.each([
+    { outcome: "allowedOnce", verdict: "Allowed once" },
+    { outcome: "denied", verdict: "Denied" },
+  ] as const)(
+    "reads $verdict once the request is gone without a line",
+    ({ outcome, verdict }) => {
+      reopen({ ...OPEN, settlement: settlement({ outcome }) });
+
+      expect(screen.getByText(verdict)).toBeDefined();
+      expect(labels()).toEqual([]);
+      expect(screen.queryByText("Needs you")).toBeNull();
+      expect(rowToOpen()).toBeNull();
+    },
+  );
 
   it.each([
     {
@@ -425,7 +511,8 @@ describe("the question before a change", () => {
 
       expect(screen.getByRole("status").textContent).toBe(line);
       expect(labels()).toEqual(after);
-      for (const words of ORDINARY_CARD_WORDS) {
+      expect(rowToOpen()).toBeNull();
+      for (const words of SETTLED_ABSENT_WORDS) {
         expect(document.body.textContent).not.toContain(words);
       }
     },
@@ -448,11 +535,11 @@ describe("the question before a change", () => {
   });
 
   it("offers Ask again instead of Open while the bot may do it without asking", () => {
-    standing.rows = [{ ...KEY, label: "Resolve issues", allowedBy: null }];
+    standing.rows = [SAVED_YES];
     reopen({
       ...OPEN,
       settlement: settlement({ outcome: "allowedOnce" }),
-      line: changed("done", "Resolved in Sentry", URL),
+      line: ANSWERED_ALWAYS,
     });
 
     expect(labels()).toEqual(["Ask again"]);
@@ -468,10 +555,64 @@ describe("the question before a change", () => {
     reopen({
       ...OPEN,
       settlement: settlement({ outcome: "allowedOnce" }),
+      line: ANSWERED_ALWAYS,
+    });
+
+    expect(labels()).toEqual(["Open"]);
+  });
+
+  it("keeps Open on a change answered with a plain Yes, whatever the bot may do now", () => {
+    standing.rows = [SAVED_YES];
+    reopen({
+      ...OPEN,
+      settlement: settlement({ outcome: "allowedOnce" }),
       line: changed("done", "Resolved in Sentry", URL),
     });
 
     expect(labels()).toEqual(["Open"]);
+  });
+
+  it("goes back to Open once the saved yes is gone", () => {
+    reopen({
+      ...OPEN,
+      settlement: settlement({ outcome: "allowedOnce" }),
+      line: ANSWERED_ALWAYS,
+    });
+
+    expect(labels()).toEqual(["Open"]);
+  });
+
+  it("holds Ask again while it is sent, and takes another press after a failure", async () => {
+    const removed = Promise.withResolvers<void>();
+    standing.askAgain.mockReturnValueOnce(removed.promise);
+    standing.rows = [SAVED_YES];
+    const drawing: Drawing = {
+      ...OPEN,
+      settlement: settlement({ outcome: "allowedOnce" }),
+      line: ANSWERED_ALWAYS,
+    };
+    const view = reopen(drawing);
+    press("Ask again");
+    standing.pending = true;
+    view.rerender(card(drawing));
+    const button = screen.getByRole("button", { name: /^Ask again/ });
+
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(button);
+    expect(standing.askAgain).toHaveBeenCalledOnce();
+
+    standing.pending = false;
+    await act(async () => {
+      removed.reject(new Error("offline"));
+      await removed.promise.catch(() => undefined);
+    });
+    view.rerender(card(drawing));
+
+    expect(screen.getByRole("alert").textContent).toBe("Couldn't save");
+    expect(button.getAttribute("aria-disabled")).toBe("false");
+    press("Ask again");
+    expect(standing.askAgain).toHaveBeenCalledTimes(2);
   });
 
   it("reads Taken back for a withdrawn question without a line", () => {
@@ -479,6 +620,8 @@ describe("the question before a change", () => {
 
     expect(screen.getByText("Taken back")).toBeDefined();
     expect(labels()).toEqual([]);
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(rowToOpen()).toBeNull();
   });
 
   it.each([

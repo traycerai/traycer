@@ -10,11 +10,13 @@ import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-
 import { connectorCatalogueName } from "@/components/chat/segments/connector-proposal-policy";
 import { requestCardFindUnitId } from "@/components/chat/segments/request-card-text";
 import { outcomeLook } from "@/components/chat/segments/request-look";
-import { RequestWhy } from "@/components/chat/segments/request-shell";
+import {
+  RequestShell,
+  RequestWhy,
+} from "@/components/chat/segments/request-shell";
 import {
   SERVICE_CARD_TARGET,
   ServiceCardActions,
-  ServiceCardFrame,
   ServiceCardHead,
 } from "@/components/chat/segments/service-card";
 import { useCanEditProposals } from "@/components/chat/segments/trigger-proposal-context";
@@ -36,7 +38,9 @@ import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
  * server's words. Each answer is one press. What became of the change takes
  * the buttons' place, and comes from the change itself (`line`), never from
  * the answer: a yes holds the buttons until the service has answered, also in
- * a chat opened again meanwhile.
+ * a chat opened again meanwhile. One whose change nobody is making any more
+ * says only how it was answered. Answered, it stays open without "Needs you":
+ * what became of it, and the way to ask again, are read there.
  */
 export function RequestChangeCard(props: {
   readonly requestId: string;
@@ -44,40 +48,49 @@ export function RequestChangeCard(props: {
   readonly line: ConnectorLine | undefined;
   readonly settlement: ChatRequestSettlement | null;
   readonly session: RequestSession<"permission">;
+  /** Whose question it is, when the card is drawn in another agent's chat. */
+  readonly aside: ReactNode;
 }): ReactNode {
-  const { change, requestId } = props;
+  const { aside, ...question } = props;
+  const { change, line, requestId, session, settlement } = question;
   const find = useCardFind(requestId);
   return (
-    <section
-      aria-label={change.question}
-      data-find-skip={find === null ? "" : undefined}
-      data-request-card=""
-      // The margin clears the "Jump to latest" pill, as `RequestShell`'s does.
-      className="@container flex w-full min-w-0 scroll-mb-12 text-ui-sm"
-    >
-      <ServiceCardFrame>
-        <ServiceCardHead
-          name={connectorCatalogueName(change.provider) ?? change.provider}
-          catalogueId={change.provider}
-        >
-          <p
-            data-chat-find-unit={requestCardFindUnitId(requestId, "asked")}
-            className="m-0 font-medium wrap-anywhere text-foreground"
-          >
-            {change.question}
-          </p>
-          <p
-            data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
-            className="m-0 text-ui-xs wrap-anywhere text-muted-foreground"
-          >
-            {change.subject}
-          </p>
-        </ServiceCardHead>
+    <RequestShell
+      find={find}
+      readOnly={settlement !== null || line !== undefined}
+      label={change.question}
+      kind="Permission"
+      askedAt={
+        settlement?.at ??
+        session.live?.payload.approval.card.requestedAt ??
+        null
+      }
+      aside={aside}
+      footer={
         <ServiceCardActions>
-          <ChangeFooter {...props} />
+          <ChangeFooter {...question} />
         </ServiceCardActions>
-      </ServiceCardFrame>
-    </section>
+      }
+      settled={null}
+    >
+      <ServiceCardHead
+        name={connectorCatalogueName(change.provider) ?? change.provider}
+        catalogueId={change.provider}
+      >
+        <p
+          data-chat-find-unit={requestCardFindUnitId(requestId, "asked")}
+          className="m-0 font-medium wrap-anywhere text-foreground"
+        >
+          {change.question}
+        </p>
+        <p
+          data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+          className="m-0 text-ui-xs wrap-anywhere text-muted-foreground"
+        >
+          {change.subject}
+        </p>
+      </ServiceCardHead>
+    </RequestShell>
   );
 }
 
@@ -92,10 +105,10 @@ function ChangeFooter(props: {
   const line = props.line?.kind === "changed" ? props.line : null;
   const always = useChangeAlways(
     change,
-    session.isOwner && (line === null || line.outcome === "done"),
+    session.isOwner && (line === null || line.always !== null),
   );
   if (line !== null) return <ChangeOutcome line={line} always={always} />;
-  if (settlement !== null && !isAnswer(settlement)) {
+  if (settlement !== null && !isLineToCome(settlement, session)) {
     const { verdict } = outcomeLook(settlement.outcome);
     return <span className="text-muted-foreground">{verdict}</span>;
   }
@@ -119,9 +132,18 @@ function ChangeFooter(props: {
   );
 }
 
-/** Whether a settled question was answered, so its line is still to come. */
-function isAnswer({ outcome }: ChatRequestSettlement): boolean {
-  return outcome !== "withdrawn" && outcome !== "unknown";
+/**
+ * Whether an answered question's line is still to come. The computer keeps the
+ * request on the stream until the line is written, so one that is gone gets
+ * none: the chat was copied meanwhile, or the line could not be written.
+ */
+function isLineToCome(
+  { outcome }: ChatRequestSettlement,
+  session: RequestSession<"permission">,
+): boolean {
+  return (
+    session.live !== null && outcome !== "withdrawn" && outcome !== "unknown"
+  );
 }
 
 /** The yes that covers every later change of this kind, by the whole bot. */
@@ -204,7 +226,11 @@ function ChangeAnswers(props: {
       null,
     );
   }
-  function answerAlways(save: () => Promise<void>): void {
+  function press(given: "no" | "yes"): void {
+    if (!held) answer(given);
+  }
+  function pressAlways(save: () => Promise<void>): void {
+    if (held) return;
     const release = saving.take("always");
     if (release === null) return;
     setPressed("always");
@@ -223,42 +249,64 @@ function ChangeAnswers(props: {
   return (
     <>
       {unsaved ? <Unsaved /> : null}
-      <Button
-        type="button"
-        size="sm"
+      <AnswerButton
         variant="ghost"
-        className={SERVICE_CARD_TARGET}
-        disabled={held}
-        onClick={() => answer("no")}
+        held={held}
+        waiting={waiting === "no"}
+        onPress={() => press("no")}
       >
         No
-        {waiting === "no" ? <Waiting /> : null}
-      </Button>
+      </AnswerButton>
       {always === null ? null : (
-        <Button
-          type="button"
-          size="sm"
+        <AnswerButton
           variant="outline"
-          className={cn(SERVICE_CARD_TARGET, "max-w-full")}
-          disabled={held}
-          onClick={() => answerAlways(always.allow)}
+          held={held}
+          waiting={waiting === "always"}
+          onPress={() => pressAlways(always.allow)}
         >
           <span className="truncate">{always.label}</span>
-          {waiting === "always" ? <Waiting /> : null}
-        </Button>
+        </AnswerButton>
       )}
-      <Button
-        type="button"
-        size="sm"
+      <AnswerButton
         variant="default"
-        className={SERVICE_CARD_TARGET}
-        disabled={held}
-        onClick={() => answer("yes")}
+        held={held}
+        waiting={waiting === "yes"}
+        onPress={() => press("yes")}
       >
         Yes
-        {waiting === "yes" ? <Waiting /> : null}
-      </Button>
+      </AnswerButton>
     </>
+  );
+}
+
+/**
+ * A held button keeps the focus and does nothing: after a press that could not
+ * be saved, the next key press must not land on another button.
+ */
+const HELD_BUTTON =
+  "aria-disabled:pointer-events-none aria-disabled:opacity-50";
+
+function AnswerButton(props: {
+  readonly variant: "ghost" | "outline" | "default";
+  readonly held: boolean;
+  /** Held for its own answer. */
+  readonly waiting: boolean;
+  readonly onPress: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant={props.variant}
+      className={cn(SERVICE_CARD_TARGET, HELD_BUTTON, "max-w-full")}
+      aria-disabled={props.held}
+      aria-busy={props.waiting}
+      onClick={props.onPress}
+    >
+      {props.children}
+      {props.waiting ? <Waiting /> : null}
+    </Button>
   );
 }
 
@@ -282,9 +330,9 @@ const OUTCOME_TONE: Record<ConnectorChangedLine["outcome"], string> = {
 };
 
 /**
- * What became of the change. While the bot may do it without asking, the
- * button beside a finished one takes that back; otherwise it opens what was
- * changed.
+ * What became of the change, and a button that opens what was changed. One
+ * answered "Always" offers to take that back instead, for as long as the bot
+ * may do it without asking.
  */
 function ChangeOutcome(props: {
   readonly line: ConnectorChangedLine;
@@ -294,7 +342,8 @@ function ChangeOutcome(props: {
   const { line, outcome, url } = props.line;
   const openLink = useOpenLink();
   const [unsaved, setUnsaved] = useState(false);
-  function askAgain(takeBack: () => Promise<void>): void {
+  function askAgain({ askAgain: takeBack, pending }: ChangeAlways): void {
+    if (pending) return;
     setUnsaved(false);
     takeBack().catch(() => setUnsaved(true));
   }
@@ -305,9 +354,10 @@ function ChangeOutcome(props: {
         type="button"
         size="sm"
         variant="outline"
-        className={SERVICE_CARD_TARGET}
-        disabled={always.pending}
-        onClick={() => askAgain(always.askAgain)}
+        className={cn(SERVICE_CARD_TARGET, HELD_BUTTON)}
+        aria-disabled={always.pending}
+        aria-busy={always.pending}
+        onClick={() => askAgain(always)}
       >
         Ask again
         {always.pending ? <Waiting /> : null}

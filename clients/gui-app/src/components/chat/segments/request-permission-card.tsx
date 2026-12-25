@@ -158,6 +158,7 @@ export function RequestPermissionCard(props: {
         }
         settlement={settlement}
         session={session}
+        aside={forChildAside(forChild)}
       />
     );
   }
@@ -180,6 +181,12 @@ export function RequestPermissionCard(props: {
       session={session}
       detailed={detailed}
     />
+  );
+}
+
+function forChildAside(forChild: ChildAgentLink | null): ReactNode {
+  return forChild === null ? null : (
+    <span className="min-w-0 truncate">For {forChild.name}</span>
   );
 }
 
@@ -218,11 +225,7 @@ function OpenPermissionCard(props: {
       label="Permission request from the agent"
       kind="Permission"
       askedAt={approval?.card.requestedAt ?? null}
-      aside={
-        forChild === null ? null : (
-          <span className="min-w-0 truncate">For {forChild.name}</span>
-        )
-      }
+      aside={forChildAside(forChild)}
       footer={answer}
       settled={null}
     >
