@@ -216,6 +216,15 @@ describe("SampleWorkspaceBody - content", () => {
   // and background panels, the pinned todo and the queued message - so a
   // return to hand-drawn headers fails every one of them.
   it("mounts the real dock panels with sample data, the composer, and the sample context chip", () => {
+    useLayoutStore.setState({
+      overrides: {
+        changedFiles: { size: "full" },
+        runningAgents: { size: "full" },
+        background: { size: "full" },
+        sandboxes: { size: "full" },
+        todo: { size: "full" },
+      },
+    });
     renderBody();
 
     const changes = screen.getByTestId("accumulated-changes-panel");

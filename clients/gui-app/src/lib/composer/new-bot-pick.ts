@@ -1,5 +1,6 @@
 import { draftAwaitsSandbox } from "@/components/host/sandbox-starts";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { newBotBoxOpen } from "@/lib/sandboxes/opening-tile-place";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -74,10 +75,12 @@ export function releaseHeldNewBotHost(epicId: string): void {
 }
 
 /**
- * What was picked for an empty New bot dialog ends as it closes, unless a
- * sandbox is being started for it: a change here would cancel that.
+ * What was picked for an empty New bot box ends as the last one of the task
+ * closes, unless a sandbox is being started for it: a change here would cancel
+ * that.
  */
 export function dropEmptyNewBotPick(epicId: string): void {
+  if (newBotBoxOpen(epicId)) return;
   const auth = getHostBindingSnapshot()?.auth ?? null;
   if (draftOccupied(epicId) || draftAwaitsSandbox(auth, epicId, null)) return;
   releaseNewBotHost(epicId);
@@ -94,6 +97,26 @@ export function dropDeliveredNewBotPin(epicId: string, hostId: string): void {
 }
 
 /**
+ * The pins a press has read, by surface key, each until it changes. The host
+ * alone does not tell: it may be picked again after another one. Presses that
+ * read the same pin share its entry, so one that never ends leaves nothing.
+ */
+const readPins = new Map<string, symbol>();
+
+function readPin(pinKey: string, hostId: string): symbol {
+  const known = readPins.get(pinKey);
+  if (known !== undefined) return known;
+  const pin = Symbol(pinKey);
+  readPins.set(pinKey, pin);
+  const stop = useSurfaceHostSelectionStore.subscribe(({ selections }) => {
+    if (selections[pinKey] === hostId) return;
+    readPins.delete(pinKey);
+    stop();
+  });
+  return pin;
+}
+
+/**
  * Read at the press that makes a bot, called once the host accepted it: the
  * pin the task had at the press has done its work, and one set since belongs
  * to the next bot.
@@ -101,8 +124,10 @@ export function dropDeliveredNewBotPin(epicId: string, hostId: string): void {
 export function capturedTaskPin(epicId: string): () => void {
   const pinKey = newBotSurfaceKey(epicId);
   const used = useSurfaceHostSelectionStore.getState().selections[pinKey];
+  if (used === undefined) return () => undefined;
+  const pin = readPin(pinKey, used);
   return () => {
-    if (used !== undefined) dropDeliveredNewBotPin(epicId, used);
+    if (readPins.get(pinKey) === pin) dropDeliveredNewBotPin(epicId, used);
   };
 }
 

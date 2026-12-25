@@ -222,6 +222,7 @@ const mocks = vi.hoisted(() => ({
   touchLoginMutate: vi.fn(),
   touchLoginReset: vi.fn(),
   setEnvOverrideMutate: vi.fn(),
+  setEnvOverrideUntilComputerHasIt: vi.fn(),
   setEnvOverrideVariables:
     vi.fn<(variables: SetEnvOverrideVariables) => void>(),
   setApiKeyMutate: vi.fn(),
@@ -524,8 +525,10 @@ vi.mock("@/hooks/providers/use-providers-set-env-override-mutation", () => ({
   useProvidersSetEnvOverride: (
     readValue: () => string | null,
     clearValueInput: () => void,
+    untilComputerHasIt: boolean,
   ) => ({
     mutate: (variables: SetEnvOverrideVariables) => {
+      mocks.setEnvOverrideUntilComputerHasIt(untilComputerHasIt);
       mocks.setEnvOverrideVariables(variables);
       mocks.setEnvOverrideMutate({ ...variables, value: readValue() });
       clearValueInput();
@@ -3161,6 +3164,10 @@ describe("<ProviderReauthBanner />", () => {
         "sk-ant-123",
       ),
     ).toBe(true);
+    // The token is tested on the computer, so the save waits for it.
+    expect(mocks.setEnvOverrideUntilComputerHasIt).toHaveBeenLastCalledWith(
+      true,
+    );
     expect(mocks.setEnvOverrideVariables).toHaveBeenCalledWith({
       providerId: "claude-code",
       key: "ANTHROPIC_API_KEY",

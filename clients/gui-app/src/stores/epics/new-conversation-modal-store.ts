@@ -268,7 +268,7 @@ interface NewConversationModalStore {
     epicId: string,
     host: NewBotDraftHost | null,
   ) => void;
-  /** Sets a computer's folders aside while the draft is on a sandbox. */
+  /** Sets a computer's folders aside while the draft is on a sandbox, also when it has none. */
   readonly keepWorkspaceAside: (epicId: string) => void;
   /** Puts the folders {@link keepWorkspaceAside} set aside back. */
   readonly restoreKeptWorkspace: (epicId: string) => void;
@@ -605,7 +605,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       },
       keepWorkspaceAside: (epicId) => {
         const draft = get().draftPatchesByEpicId[epicId];
-        if (!draft?.workspace) return;
+        if (draft === undefined || draft.keptWorkspace !== undefined) return;
         moveNewChatFolders(epicId, {
           ...draft,
           workspace: null,
@@ -1104,6 +1104,25 @@ function moveNewChatFolders(
   useNewConversationModalStore.setState((state) => ({
     draftPatchesByEpicId: { ...state.draftPatchesByEpicId, [epicId]: draft },
   }));
+}
+
+/** Undo: a deleted draft's folders as it had them, in use and set aside. */
+export function restoreNewChatFolders(
+  epicId: string,
+  deleted: Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace">,
+): void {
+  const { workspace, keptWorkspace } = deleted;
+  if (workspace === null && keptWorkspace === undefined) return;
+  notifyDraftLocalEdit(
+    applyNewChatLocalPatch(
+      epicId,
+      {
+        workspace,
+        ...(keptWorkspace === undefined ? {} : { keptWorkspace }),
+      },
+      false,
+    ),
+  );
 }
 
 /** Where a host document's folders go: aside while the draft's own are. */

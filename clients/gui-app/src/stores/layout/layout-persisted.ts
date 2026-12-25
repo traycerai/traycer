@@ -24,6 +24,7 @@ import {
   sameFieldList,
   sameRegionValue,
   type LayoutOverrides,
+  type LayoutValues,
   type ReadingStyle,
   type RegionSize,
   type Visibility,
@@ -65,7 +66,7 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  * - 8: this store's shape, written only by builds before a release, with
  *   File Tree on by default.
  * - 9: this shape, whose shipped defaults differ for a NEW install: the tabs
- *   at the left edge, the task panel beside them on the left with Browsers
+ *   at the left edge, the task panel with Browsers
  *   stacked on Simulators, Git Diff stacked on Pull Requests and File Tree
  *   off, and the side strip listing agents, with `usageProviders` persisted
  *   in schema enum order (`opencode` ahead of `antigravity`). Every earlier
@@ -73,8 +74,8 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  *   so an install that exists keeps the layout it had. File Tree is a value,
  *   read through the record's delta, so no earlier record can leave it out:
  *   each is given it as shown. The arrangement is written whole, so a
- *   version-9 record from while the panel shipped on the right keeps the
- *   right.
+ *   record from version 9 on keeps the side the task panel shipped on when it
+ *   was written, left or right.
  * - 10: this shape; upgrades v7–v9 records whose persisted `usageProviders`
  *   matches the former schema-order default to `USAGE_PROVIDER_IDS` while
  *   preserving genuine custom provider orders.
@@ -710,23 +711,24 @@ function carriedResourceMonitor(
  * What v1.4.0 drew where this build's Default now draws something else. Its
  * records hold every field, touched or not, so an untouched field is the one
  * that equals what v1.4.0 drew - not what today's Default draws. The context
- * usage chip was the sentence then; Default is the gauge alone now, and an
- * install that never chose a Chip style is to get the gauge too.
+ * usage chip was the sentence then, and the composer rows it could fold were
+ * full; an install that never chose otherwise gets today's Default for each.
  */
-const V140_DEFAULT_CONTEXT_USAGE = {
-  ...SHIPPED_DEFAULT_VALUES.contextUsage,
-  style: "text",
-} as const;
+const V140_DEFAULT_VALUES: LayoutValues = {
+  ...SHIPPED_DEFAULT_VALUES,
+  contextUsage: { ...SHIPPED_DEFAULT_VALUES.contextUsage, style: "text" },
+  changedFiles: { ...SHIPPED_DEFAULT_VALUES.changedFiles, size: "full" },
+  runningAgents: { ...SHIPPED_DEFAULT_VALUES.runningAgents, size: "full" },
+  background: { ...SHIPPED_DEFAULT_VALUES.background, size: "full" },
+  access: { size: "full" },
+};
 
 /**
  * The delta with every value v1.4.0 drew by default taken out, so an
  * untouched v1.4.0 field is not recorded as a pick nobody made.
  */
 function withoutShippedDefaults(overrides: LayoutOverrides): LayoutOverrides {
-  const defaults: Record<string, unknown> = {
-    ...SHIPPED_DEFAULT_VALUES,
-    contextUsage: V140_DEFAULT_CONTEXT_USAGE,
-  };
+  const defaults: Record<string, unknown> = { ...V140_DEFAULT_VALUES };
   const kept: Record<string, unknown> = {};
   for (const [region, patch] of Object.entries(overrides)) {
     const base = defaults[region];
