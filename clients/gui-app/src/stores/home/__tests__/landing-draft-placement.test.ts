@@ -415,7 +415,7 @@ describe("a draft the order moves by itself is nobody's edit", () => {
     const store = useLandingDraftStore.getState();
 
     store.settleDraftPlacement(HOST_DRAFT, { hostId: SANDBOX, byRule: true });
-    landingDraftRememberSynced(HOST_DRAFT, 1, 1, MAC);
+    landingDraftRememberSynced(HOST_DRAFT, 1, 1, { ownerHostId: MAC });
     land(1, "text", null);
     expectClean(HOST_DRAFT);
 
