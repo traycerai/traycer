@@ -13,7 +13,7 @@ import {
   type BotWebhookOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
-import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { botConnectorRefusal } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotWebhooksQuery,
   useBotWebhookWriteMutation,
@@ -82,7 +82,8 @@ export function useBotWebhooksForm(args: {
   const webhooks = query.data ?? NO_WEBHOOKS;
   // "Not found" is a server without webhooks, or one that does not know a new
   // bot yet, so it is asked again. That ask is not drawn as a first load.
-  const notFound = query.isError && isBotConnectorNotFound(query.error);
+  const notFound =
+    query.isError && botConnectorRefusal(query.error) === "not_found";
   const [absent, setAbsent] = useState(notFound);
   if (!query.isPending && absent !== notFound) setAbsent(notFound);
   const [view, setView] = useState<WebhookView>(() => openingView(opening));

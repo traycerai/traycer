@@ -154,7 +154,7 @@ async function rowFor(name: string): Promise<HTMLElement> {
 
 /** A service as the list names it, which for Teams says whose. */
 function listName(entry: { readonly id: string; readonly name: string }) {
-  return entry.id === "teams" ? "Microsoft Teams" : entry.name;
+  return entry.id === "teams" ? "Teams" : entry.name;
 }
 
 const botConnectorReadCount = { value: 0 };
@@ -1407,7 +1407,7 @@ describe("environment-scoped service-only connector rows", () => {
       expect(offeredBy(serverRow("Notion"))).toEqual(["Tools", "Disconnect"]),
     );
     expect(screen.queryByText("Discord", { exact: true })).toBeNull();
-    expect(connectorsNamed("Microsoft Teams")).toEqual([]);
+    expect(connectorsNamed("Teams")).toEqual([]);
     const row = serverRow("Notion");
     expect(within(row).queryByRole("switch")).toBeNull();
     expect(within(row).queryByText(/Enabled ·/u)).toBeNull();
@@ -1652,7 +1652,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    const row = await rowFor("Microsoft Teams");
+    const row = await rowFor("Teams");
     expect(offeredBy(row)).toEqual(PENDING_ACTIONS);
     expect(isTile(row)).toBe(false);
     const requestStart = harness.cloudRequests.length;
@@ -1668,7 +1668,7 @@ describe("the Teams row's add-to-team link", () => {
 
     choose(row, "Disconnect");
     confirmDisconnect();
-    await waitForOffer(() => expectTile("Microsoft Teams"));
+    await waitForOffer(() => expectTile("Teams"));
     expect(authnWritesSince(harness, requestStart)).toEqual([
       {
         method: "POST",
@@ -1686,7 +1686,7 @@ describe("the Teams row's add-to-team link", () => {
       role: "editor",
     });
     const { wire, runtime } = await mountConnectorReturns(harness, {});
-    const row = await rowFor("Microsoft Teams");
+    const row = await rowFor("Teams");
     const requestStart = harness.cloudRequests.length;
 
     choose(row, "Reconnect");
@@ -1716,7 +1716,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    const row = await rowFor("Microsoft Teams");
+    const row = await rowFor("Teams");
     await userEvent.click(
       within(row).getByRole("button", { name: "Add to a team" }),
     );
@@ -1728,18 +1728,18 @@ describe("the Teams row's add-to-team link", () => {
     expect(harness.queryClient.isFetching()).toBe(1);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads + 1);
-    expect(offeredBy(await rowFor("Microsoft Teams"))).toEqual(PENDING_ACTIONS);
+    expect(offeredBy(await rowFor("Teams"))).toEqual(PENDING_ACTIONS);
 
     connect();
     fireEvent.focus(window);
     await waitForOffer(() =>
-      expect(offeredBy(connectorNamed("Microsoft Teams"))).toEqual([
+      expect(offeredBy(connectorNamed("Teams"))).toEqual([
         "Add to a team",
         "Disconnect",
       ]),
     );
     await settled(harness);
-    expect(isTile(await rowFor("Microsoft Teams"))).toBe(false);
+    expect(isTile(await rowFor("Teams"))).toBe(false);
     expect(serviceReads(harness)).toBe(reads + 2);
 
     fireEvent.focus(window);
@@ -1755,7 +1755,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    const row = await rowFor("Microsoft Teams");
+    const row = await rowFor("Teams");
     await settled(harness);
     const onSystemResumed = vi.spyOn(harness.runnerHost, "onSystemResumed");
     const resume = (screenLocked: boolean) => {
@@ -1784,7 +1784,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    await rowFor("Microsoft Teams");
+    await rowFor("Teams");
     await settled(harness);
     const reads = serviceReads(harness);
 
@@ -1802,7 +1802,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    const row = await rowFor("Microsoft Teams");
+    const row = await rowFor("Teams");
     await userEvent.click(
       within(row).getByRole("button", { name: "Add to a team" }),
     );
@@ -1824,7 +1824,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "editor",
     });
-    expect(offeredBy(await rowFor("Microsoft Teams"))).toEqual([
+    expect(offeredBy(await rowFor("Teams"))).toEqual([
       "Add to a team",
       "Disconnect",
     ]);
@@ -1837,7 +1837,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: null,
       role: "editor",
     });
-    const row = await rowFor("Microsoft Teams");
+    const row = await rowFor("Teams");
     expect(offeredBy(row)).toEqual(["Reconnect", "Disconnect"]);
     expect(isTile(row)).toBe(false);
   });
@@ -1849,7 +1849,7 @@ describe("the Teams row's add-to-team link", () => {
       teamsAddUrl: TEAMS_ADD_URL,
       role: "viewer",
     });
-    expect(offeredBy(await rowFor("Microsoft Teams"))).toEqual([]);
+    expect(offeredBy(await rowFor("Teams"))).toEqual([]);
   });
 });
 

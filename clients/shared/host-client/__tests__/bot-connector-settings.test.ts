@@ -157,7 +157,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-webhooks,connector-usage-triggers",
+        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-triggers",
     });
   });
 
@@ -498,16 +498,18 @@ describe("botConnectorSettingsViaHttp routes", () => {
   });
 
   it("lists channels by the bot's key", async () => {
-    const { transport, sent } = transportAnswering(
-      json(200, { channels: [ENABLED_CHANNEL] }),
-    );
+    const answer = { channels: [ENABLED_CHANNEL], mayChange: false };
+    const { transport, sent } = transportAnswering(json(200, answer));
 
     const result = await call(transport, { op: "channels.list", bot: BOT });
 
     expect(result).toEqual({
       kind: "ok",
-      answer: { op: "channels.list", channels: [ENABLED_CHANNEL] },
+      answer: { op: "channels.list", ...answer },
     });
+    expect(sent[0]?.request.headers["x-traycer-host-capabilities"]).toBe(
+      "connector-channels-may-change",
+    );
     expect(sent[0]?.request.method).toBe("GET");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/channels");
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
@@ -719,7 +721,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
   it("sends the bearer and asks for JSON, with no proxy header for a null proxy token", async () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
-    await call(transport, { op: "channels.list", bot: BOT });
+    await call(transport, { op: "bindings.list", bot: BOT });
 
     expect(sent[0]?.request.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
@@ -731,7 +733,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
     await botConnectorSettingsViaHttp(BASE, BEARER, PROXY, transport, {
-      op: "channels.list",
+      op: "bindings.list",
       bot: BOT,
     });
 
@@ -745,7 +747,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
   it("hands the transport a live abort signal", async () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
-    await call(transport, { op: "channels.list", bot: BOT });
+    await call(transport, { op: "bindings.list", bot: BOT });
 
     expect(sent[0]?.request.signal.aborted).toBe(false);
   });
@@ -1744,6 +1746,117 @@ describe("botConnectorSettingsViaHttp a bot's own Slack app", () => {
 
     expect(await call(transport, get)).toEqual({ kind: "unavailable" });
   });
+});
+
+describe("botConnectorSettingsViaHttp a bot's own Teams app", () => {
+  const INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
+  const TEAM_ID = "66666666-6666-4666-8666-666666666660";
+  const CREATING = { state: "creating", installKey: INSTALL_KEY } as const;
+  const CHOICES = {
+    ofName: "Priya Shah",
+    choices: [{ teamId: TEAM_ID, name: "Engineering" }],
+  };
+  const TEAMS_WRITE = {
+    ...BOT,
+    installKey: null,
+    add: [TEAM_ID],
+    remove: [],
+  };
+  const get: BotConnectorSettingsRequest = { op: "teams-app.get", bot: BOT };
+  const choices: BotConnectorSettingsRequest = {
+    op: "teams-app.choices",
+    bot: BOT,
+  };
+  const teams: BotConnectorSettingsRequest = {
+    op: "teams-app.teams",
+    write: TEAMS_WRITE,
+  };
+  const submit: BotConnectorSettingsRequest = {
+    op: "teams-app.submit",
+    bot: BOT,
+  };
+  const disconnect: BotConnectorSettingsRequest = {
+    op: "teams-app.disconnect",
+    write: { ...BOT, installKey: INSTALL_KEY },
+  };
+
+  it.each([
+    ["reads the app", get, "GET", "channels/teams-app", BOT_QUERY, null],
+    [
+      "changes the teams",
+      teams,
+      "POST",
+      "channels/teams-app/teams",
+      {},
+      TEAMS_WRITE,
+    ],
+    ["sends the bot in", submit, "POST", "channels/teams-app/submit", {}, BOT],
+    [
+      "removes the app",
+      disconnect,
+      "POST",
+      "channels/teams-app/disconnect",
+      {},
+      { ...BOT, installKey: INSTALL_KEY },
+    ],
+  ])("%s", async (_name, request, method, path, query, body) => {
+    const answer = {
+      teamsApp: CREATING,
+      botAddress: "bot-address",
+      environmentId: "env-1",
+    };
+    const { transport, sent } = transportAnswering(json(200, answer));
+
+    expect(await call(transport, request)).toEqual({
+      kind: "ok",
+      answer: { op: request.op, ...answer },
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request.method).toBe(method);
+    expect(sent[0]?.url.pathname).toBe(`/api/connector-bindings/${path}`);
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(query);
+    expect(sent[0]?.request.body).toEqual(body);
+  });
+
+  it("reads the teams a person can tick by the bot's key", async () => {
+    const { transport, sent } = transportAnswering(json(200, CHOICES));
+
+    expect(await call(transport, choices)).toEqual({
+      kind: "ok",
+      answer: { op: "teams-app.choices", choices: CHOICES },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/channels/teams-app/teams",
+    );
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
+      BOT_QUERY,
+    );
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("reads a server without the route as a bot that answers through the shared app", async () => {
+    const { transport } = transportAnswering(json(404, { code: "ANY" }));
+
+    expect(await call(transport, get)).toEqual({
+      kind: "ok",
+      answer: {
+        op: "teams-app.get",
+        teamsApp: { state: "unavailable" },
+        botAddress: null,
+        environmentId: null,
+      },
+    });
+  });
+
+  it.each([teams, submit, disconnect])(
+    "keeps the 404 of $op a refusal",
+    async (request) => {
+      const { transport } = transportAnswering(json(404, { code: "ANY" }));
+
+      expect(await call(transport, request)).toEqual({ kind: "not_found" });
+    },
+  );
 });
 
 describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {

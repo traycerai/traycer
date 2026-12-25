@@ -312,7 +312,12 @@ describe("the cards and answers 1.72 adds keys to", () => {
     catalogueId: "slack",
     reason: "To post the release note.",
     dismissed: false,
-    channel: { state: "added", name: "#eng", url: null },
+    channel: {
+      state: "added",
+      name: "#eng",
+      url: null,
+      server: { id: "1100000000000000001", name: "Acme" },
+    },
     place: { name: "Launch team", state: "asked" },
   };
   const triggerProposal = {

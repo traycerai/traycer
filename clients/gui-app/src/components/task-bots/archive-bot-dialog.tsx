@@ -50,8 +50,7 @@ import type { UnaskedBotLeave } from "@/stores/task-bots/unasked-bot-leave-store
  */
 const STOPPED_IDLE_WAIT_MS = 10_000;
 
-const UNCHECKED_TRIGGERS =
-  "Couldn't check its triggers. They stay with the bot.";
+const UNCHECKED_TRIGGERS = "Couldn't check its triggers.";
 
 /** A member of the bot's group, as the dialog names it. */
 interface GroupEntry extends BotGroupMember {

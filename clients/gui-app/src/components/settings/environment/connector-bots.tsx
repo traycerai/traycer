@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
+import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import {
   usageBotKey,
@@ -23,6 +24,7 @@ import { AddToBotButton } from "./add-to-bot-button";
 import { BotTriggerActivity } from "./bot-trigger-activity";
 import {
   addToBotTitle,
+  botCount,
   type ConnectorBots,
   type ConnectorUse,
 } from "./connector-list-model";
@@ -43,8 +45,8 @@ export function ConnectorBotsButton(props: {
   if (usedBy === null) return null;
   if (usedBy === "unread")
     return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
-  const { bots } = usedBy;
-  if (bots.length === 0) return props.whenNone;
+  const count = usedBy.bots.length + usedBy.more;
+  if (count === 0) return props.whenNone;
   const Chevron = expanded ? ChevronUp : ChevronDown;
   return (
     <Button
@@ -54,7 +56,7 @@ export function ConnectorBotsButton(props: {
       aria-expanded={expanded}
       onClick={props.onToggle}
     >
-      {bots.length === 1 ? "1 bot" : `${bots.length} bots`}
+      {COPY.bots(count)}
       <Chevron aria-hidden />
     </Button>
   );
@@ -115,6 +117,20 @@ interface BotListProps {
  * connector has content of its own.
  */
 export function ConnectorBotList(props: BotListProps): ReactNode {
+  const { bots, more } = props.usedBy;
+  return (
+    <>
+      {bots.length === 0 ? null : <NamedBots {...props} />}
+      {more === 0 ? null : (
+        <div className="border-t py-2 text-ui-xs text-muted-foreground">
+          {botCount(more, bots.length > 0)}
+        </div>
+      )}
+    </>
+  );
+}
+
+function NamedBots(props: BotListProps): ReactNode {
   return props.catalogueId === "slack" ? (
     <BotsByTask bots={props.usedBy.bots} />
   ) : (
