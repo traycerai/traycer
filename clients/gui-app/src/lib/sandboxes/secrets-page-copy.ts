@@ -117,30 +117,64 @@ export function secretRemovePreview(input: {
 }
 
 /**
- * Remove's first line for a secret MCP servers use, around its "Connectors"
- * link to that page; `null` when no server uses it.
+ * The MCP servers that use a secret: "Used by Linear", "Used by Linear and
+ * Sentry"; `null` when none does.
  */
-export function secretUsedByLine(servers: readonly string[]): {
+export function secretUsedByPhrase(servers: readonly string[]): string | null {
+  const first = servers.at(0);
+  if (first === undefined) return null;
+  if (servers.length === 1) return `Used by ${first}`;
+  const second = servers.at(1) ?? "";
+  return servers.length === 2
+    ? `Used by ${first} and ${second}`
+    : `Used by ${first}, ${second} and ${servers.length - 2} more`;
+}
+
+export interface SecretUsedByLine {
   readonly before: string;
   readonly link: string;
   readonly after: string;
-} | null {
+}
+
+/**
+ * Remove's first line for a secret MCP servers use, around its "Connectors"
+ * link to that page; `null` when no server uses it.
+ */
+export function secretUsedByLine(
+  servers: readonly string[],
+): SecretUsedByLine | null {
+  const usedBy = secretUsedByPhrase(servers);
+  if (usedBy === null) return null;
+  const only = servers.length === 1 ? servers.at(0) : undefined;
+  const consequence =
+    only === undefined
+      ? "Removing it leaves them without a credential; any that need one stop working until you pick another secret on "
+      : `Removing it leaves ${only} without a credential; if the server needs one, it stops working until you pick another secret on `;
+  return {
+    before: `${usedBy}. ${consequence}`,
+    link: "Connectors",
+    after: ".",
+  };
+}
+
+/**
+ * Remove's one line, inside a key's row, for a key connectors use: "Hugging
+ * Face will lose this key. Pick another on Connectors." It states only the
+ * use the lookup found. Past one connector it names the first and counts the
+ * rest, so the line stays one line; `null` when none uses the key.
+ */
+export function secretRemoveConnectorsLine(
+  servers: readonly string[],
+): SecretUsedByLine | null {
   const first = servers.at(0);
   if (first === undefined) return null;
-  if (servers.length === 1) {
-    return {
-      before: `Used by ${first}. Removing it leaves ${first} without a credential; if the server needs one, it stops working until you pick another secret on `,
-      link: "Connectors",
-      after: ".",
-    };
-  }
-  const second = servers.at(1) ?? "";
-  const names =
-    servers.length === 2
-      ? `${first} and ${second}`
-      : `${first}, ${second} and ${servers.length - 2} more`;
+  const others = servers.length - 1;
+  const subject =
+    others === 0
+      ? first
+      : `${first} and ${others} more ${others === 1 ? "connector" : "connectors"}`;
   return {
-    before: `Used by ${names}. Removing it leaves them without a credential; any that need one stop working until you pick another secret on `,
+    before: `${subject} will lose this key. Pick another on `,
     link: "Connectors",
     after: ".",
   };
@@ -175,38 +209,15 @@ export function secretNameTakenMessage(name: string): string {
   return `${name} is already in use. Choose another name.`;
 }
 
-/** Which domains can receive a key: any its environment allows, or its limit's. */
-export function secretDomainReachLine(
-  limited: boolean,
-  environment: string,
-): string {
-  return limited
-    ? "Only matching domains can receive this key."
-    : `Any domain ${environment} allows can receive this key.`;
-}
-
-/**
- * Under the environment's allowed domains: what its sandboxes can reach, said
- * once. A warn list only names examples; an enforced list is the whole of it.
- */
-export function environmentNetworkPolicyReachLine(
-  environment: string,
-  mode: "warn" | "enforce",
-  listed: boolean,
-): string {
-  if (mode === "warn") {
-    const reach = `Sandboxes in ${environment} can reach any public domain.`;
-    return listed ? `${reach} Some examples:` : reach;
-  }
-  return listed
-    ? `Sandboxes in ${environment} can reach only these domains:`
-    : `Sandboxes in ${environment} can't reach any domain.`;
-}
-
 function domainPhrase(pattern: string): string {
   return pattern.startsWith("*.")
     ? `${pattern.slice(2)} and its subdomains`
     : pattern;
+}
+
+/** A fixed key's own addresses: "Sent to router.huggingface.co". */
+export function secretSentToLine(destinations: readonly string[]): string {
+  return `Sent to ${destinations.join(", ")}`;
 }
 
 /** A row's audience and limit: "All sandboxes in Personal · Only api.stripe.com". */
@@ -221,37 +232,18 @@ export function secretRowUsageLine(
   return `All sandboxes in ${environment} · ${limit}`;
 }
 
-export function secretSavedNotice(name: string, environment: string): string {
-  return `${name} saved for all ${environment} sandboxes.`;
-}
-
-export function secretReplacedNotice(
-  name: string,
+/**
+ * What Remove costs. An environment key reaches every sandbox in the
+ * environment; a fixed key only the sandboxes it was sent to.
+ */
+export function secretRemoveImpactLine(
   environment: string,
+  mode: "environment" | "fixed",
 ): string {
-  return `${name} updated for all ${environment} sandboxes.`;
+  return mode === "environment"
+    ? `All sandboxes in ${environment} will lose access, and this can’t be undone.`
+    : "Sandboxes using this key will lose access, and this can’t be undone.";
 }
-
-export function secretLimitsSavedNotice(
-  environment: string,
-  patterns: readonly string[],
-): string {
-  return patterns.length > 0
-    ? `Domain limits updated for all ${environment} sandboxes.`
-    : `Domain limits removed. ${secretDomainReachLine(false, environment)}`;
-}
-
-export function secretReplaceImpactLine(environment: string): string {
-  return `All ${environment} sandboxes will use the new value. Domain limits stay the same.`;
-}
-
-export function secretRemoveImpactLine(environment: string): string {
-  return `All sandboxes in ${environment} will lose access. This can’t be undone here.`;
-}
-
-/** Remove found a newer value than the one the person confirmed. */
-export const SECRET_REMOVE_VERSION_CHANGED =
-  "This key's value changed while you were confirming. Remove it again to remove the current value.";
 
 /** Remove reached an older value, not the current one; the key stays. */
 export const SECRET_REMOVE_NOT_CURRENT =
@@ -269,17 +261,31 @@ export const SECRET_ACCESS_CONFLICT_MESSAGE: Readonly<
 /** A save or a limits edit while its push to running sandboxes is in flight. */
 export const SECRET_APPLYING_LABEL = "Applying";
 
-/** The push reached some running sandboxes, not all; Retry pushes again. */
-export const SECRET_DELIVERY_FAILED_LINE =
-  "Some running sandboxes didn't get this change yet.";
+/** Some running sandboxes could not be handed the save; Retry hands it over again. */
+export const SECRET_DELIVERY_FAILED_LINE = "Some sandboxes not reached";
 
-export function removedSecretsSummary(count: number): string {
-  const keys = count === 1 ? "1 removed key" : `${count} removed keys`;
-  return `${keys} · Cleanup in progress`;
+/** A replace this row made was accepted. */
+export const SECRET_REPLACED_LABEL = "Replaced";
+
+/** Where Add secret sits for a viewer who cannot change the list. */
+export const SECRETS_READ_ONLY_LABEL = "Read only";
+
+/** The list's last row, over the removed keys still being cleaned up. */
+export function removedSecretsLabel(count: number): string {
+  return count === 1 ? "1 removed key" : `${count} removed keys`;
 }
 
-export const REMOVED_SECRETS_NOTE =
-  "Removed keys can’t be restored here. Retrying cleanup only deletes the remaining copies.";
+export const REMOVED_SECRETS_CLEANUP = "Cleanup in progress";
+
+/** A host said it couldn't delete its copy of a removed key. */
+export const REMOVED_SECRETS_NEEDS_RETRY = "Cleanup needs a retry";
+
+/** A removed key's copies still held: "Still on 2 sandboxes". */
+export function removedSecretCopiesLine(count: number): string {
+  return count === 1 ? "Still on 1 sandbox" : `Still on ${count} sandboxes`;
+}
+
+export const REMOVED_SECRET_RETRY_LABEL = "Retry cleanup";
 
 export function formatSecretUpdatedDate(updatedAtMs: number): string {
   if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0) return "Recently";

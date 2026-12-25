@@ -74,8 +74,9 @@ export type SandboxSecretValueCreateRequest = z.infer<
 >;
 
 /**
- * The running sandboxes a save was pushed to, and how many of those failed.
- * A sleeping sandbox takes the change when it wakes and is not counted.
+ * The running sandboxes a save was handed to for delivery, and how many could
+ * not be handed over. Delivery continues after the answer. A sleeping sandbox
+ * takes the change when it wakes and is not counted.
  */
 export const sandboxSecretDeliverySchema = lazySchema(() =>
   z

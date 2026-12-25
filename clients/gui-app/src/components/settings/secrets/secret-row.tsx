@@ -38,6 +38,7 @@ import {
 } from "@/lib/sandboxes/secrets-page-copy";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
+import { useAddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 
@@ -301,13 +302,14 @@ export function SecretRow(props: {
   // rotation from the start and re-reads it until it settles.
   const [replacements, setReplacements] = useState(0);
   const actions = useSecretRowActions({ ...props, removing: secret.revoked });
+  const addressed = useAddressedEnvironment();
   const environmentId = useDetailsEnvironmentId();
   const source = useConfigurationSource();
   // Personal's values, and a computer's own, are all the person's; a team's
   // author is not on the wire.
   const byYou = source.kind === "host" || source.configuration === "personal";
   const usedBy = secretUsedByLine(
-    useSecretMcpServerNames(secret.secretId, removing),
+    useSecretMcpServerNames(addressed, secret.secretId, removing),
   );
   const { current, first, removal } = secretRowVersions(actions.versions.data);
   const revoked = secret.revoked || removal !== null;
@@ -392,8 +394,6 @@ export function SecretRow(props: {
       </div>
       {removal === null ? null : (
         <SecretRowRemoval
-          client={props.client}
-          hostId={props.hostId}
           environmentId={environmentId}
           secretId={secret.secretId}
           removal={removalWithFailures(removal, null)}
@@ -476,8 +476,6 @@ export function SecretRow(props: {
 
 /** A pending row retries only after checking the authoritative removal. */
 function SecretRowRemoval(props: {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly hostId: string | null;
   readonly environmentId: string | null;
   readonly secretId: string;
   readonly removal: EnvironmentSecretRemovalV12;
@@ -491,7 +489,6 @@ function SecretRowRemoval(props: {
         removal={props.removal}
         hostName={props.hostName}
         pending={retry.pending || props.pending || props.environmentId === null}
-        automaticCleanup={false}
         onRetry={() => {
           if (props.environmentId === null) return;
           retry.onRetry({
