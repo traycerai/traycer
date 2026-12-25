@@ -21,12 +21,20 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
 const ASK_FAILED = "Couldn't ask PagerDuty for its test. Try again.";
+
+/** What the row says when asking PagerDuty for its test failed, or null when nothing is to be said. */
+export function askPagerDutyTestFailed(error: Error | null): string | null {
+  return error !== null && reportedSaveFailure(error, ASK_FAILED) !== null
+    ? ASK_FAILED
+    : null;
+}
 /** PagerDuty sends it within seconds. */
 const ARRIVES_WITHIN_MS = 60_000;
 const WAITING_POLL_MS = 5_000;
