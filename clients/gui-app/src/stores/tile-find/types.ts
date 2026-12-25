@@ -50,6 +50,8 @@ export interface TileFindAdapter {
   readonly tileInstanceId: string;
   readonly tileKind: TileKindId;
   readonly replace: TileFindReplace | null;
+  /** Opening the bar again searches for the words left in it. */
+  readonly searchesOnReopen?: boolean;
   getSnapshot(): TileFindStateSnapshot;
   subscribe(listener: () => void): () => void;
   search(input: TileFindInput): void | Promise<void>;

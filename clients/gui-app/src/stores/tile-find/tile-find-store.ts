@@ -297,6 +297,7 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     const target = get().targetsByTileInstanceId[tileInstanceId];
     if (target === undefined) return false;
     if (silentTiles.has(tileInstanceId)) return true;
+    const wasOpen = getUiState(get(), target).isOpen;
     set((state) => {
       const ui = getUiState(state, target);
       return {
@@ -310,6 +311,8 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
         },
       };
     });
+    if (!wasOpen && target.adapter.searchesOnReopen === true)
+      get().search(tileInstanceId);
     return true;
   },
 
