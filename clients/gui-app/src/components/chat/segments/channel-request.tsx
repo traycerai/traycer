@@ -1,11 +1,17 @@
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
+import { toast } from "sonner";
+import {
+  CONNECTOR_SET_UP_ACTION,
+  type ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import type {
   ServiceRowBot,
+  ServiceRowServer,
   ServiceRowView,
 } from "@/components/chat/service-rows/service-row-view";
 import {
@@ -13,12 +19,18 @@ import {
   ServiceRowFor,
 } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { useTranscriptBot } from "@/components/chat/use-transcript-bot";
 import { Button } from "@/components/ui/button";
+import { useBotStanding } from "@/hooks/bot-triggers/use-bot-standing";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
 import { proposalFindUnitId } from "./proposal-card-text";
-import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
+import {
+  REQUEST_END_TARGET,
+  REQUEST_PRIMARY_TARGET,
+  REQUEST_TARGET,
+} from "./request-look";
 import { RequestAsk, type RenderProposalRequest } from "./request-shell";
 import { useCanEditProposals } from "./trigger-proposal-context";
 import { chatIdOf, useProposalDismiss } from "./use-proposal-dismiss";
@@ -49,8 +61,17 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const canEdit = useCanEditProposals();
   const service = connectorCatalogueName(catalogueId);
   if (service === null) return null;
-  const name = bot === null ? outsideBotName(null) : `@${bot.name}`;
-  const card = { ...props, name, service };
+  // A Discord bot joins one server, by the name it has in Traycer.
+  const joins = catalogueId === "discord";
+  const named = bot === null ? outsideBotName(null) : bot.name;
+  const name = bot === null || joins ? named : `@${named}`;
+  const card = {
+    ...props,
+    name,
+    service,
+    server: joins ? (channel.server ?? null) : null,
+    joins,
+  };
   if (channel.state === "added")
     return (
       <AddedRequest {...card} name={channel.name ?? name} url={channel.url} />
@@ -103,6 +124,7 @@ function OpenChannelRequest(
   const { holder, take } = useWriteSlot<"dismiss">();
   const locked = holder !== null || dismissMutation.isPending;
   const canDismiss = session !== null && hostCanDismiss && !locked;
+  const always = useAlwaysAllow(props.joins ? rowBot.key : null);
   const close = (row: ServiceRowView, alsoLeave: boolean): void => {
     const { leave } = row;
     const blocked =
@@ -137,6 +159,7 @@ function OpenChannelRequest(
       canEdit
       locked={locked}
       look="card"
+      server={props.server}
     >
       {(row) =>
         row.added === null ? (
@@ -148,7 +171,9 @@ function OpenChannelRequest(
             body: <ChannelAsk {...props} />,
             footer: (
               <ChannelActions
-                service={service}
+                addLabel={props.joins ? "Allow" : `Add to ${service}`}
+                dismissLabel={props.joins ? "Not now" : "Dismiss"}
+                always={always}
                 row={row}
                 locked={locked}
                 canDismiss={canDismiss}
@@ -168,18 +193,59 @@ function OpenChannelRequest(
   );
 }
 
+interface AlwaysAllow {
+  readonly save: () => void;
+}
+
+/**
+ * Lets the bot join Discord servers without asking. Null where the bot may
+ * already, and where the server can't say or keeps no such list.
+ */
+function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
+  const { allow, rows, status } = useBotStanding(bot);
+  const allowed = rows.some(
+    ({ provider, action }) =>
+      provider === "discord" && action === CONNECTOR_SET_UP_ACTION,
+  );
+  if (status !== "ready" || allowed) return null;
+  return {
+    save: () => {
+      allow({ provider: "discord", action: CONNECTOR_SET_UP_ACTION }).catch(
+        () => {
+          toast.error("Couldn’t save Always allow");
+        },
+      );
+    },
+  };
+}
+
 interface ChannelAskProps {
   readonly blockId: string;
   readonly name: string;
   readonly service: string;
+  readonly server: ServiceRowServer | null;
+  /** The bot asks to join a server, which the person allows. */
+  readonly joins: boolean;
 }
 
-function ChannelAsk({ blockId, name, service }: ChannelAskProps): ReactNode {
+function ChannelAsk(props: ChannelAskProps): ReactNode {
+  const { blockId, joins, name, server, service } = props;
   return (
-    <RequestAsk>
-      Add {name} to{" "}
-      <span data-chat-find-unit={proposalFindUnitId(blockId)}>{service}</span>
-    </RequestAsk>
+    <>
+      <RequestAsk>
+        {joins ? (
+          <span className="mr-1.5 inline-flex align-text-bottom">
+            <ExternalProviderMark provider="discord" />
+          </span>
+        ) : null}
+        Add {name} to{" "}
+        <span data-chat-find-unit={proposalFindUnitId(blockId)}>{service}</span>
+        {joins ? "?" : null}
+      </RequestAsk>
+      {server === null ? null : (
+        <p className="mt-2 text-ui-sm break-words">{server.name}</p>
+      )}
+    </>
   );
 }
 
@@ -216,13 +282,16 @@ function AddedRequest(
 
 /** What the person can do about the request, or how it stands and the way out. */
 function ChannelActions(props: {
-  readonly service: string;
+  readonly addLabel: string;
+  readonly dismissLabel: string;
+  /** Adds the bot too. Null where that isn't offered. */
+  readonly always: AlwaysAllow | null;
   readonly row: ServiceRowView;
   readonly locked: boolean;
   readonly canDismiss: boolean;
   readonly onClose: (alsoLeave: boolean) => void;
 }): ReactNode {
-  const { canDismiss, locked, onClose, row, service } = props;
+  const { always, canDismiss, locked, onClose, row } = props;
   const { add, leave, standing } = row;
   const leaveDisabled =
     locked || (leave === null ? !canDismiss : leave.disabled);
@@ -252,8 +321,23 @@ function ChannelActions(props: {
         disabled={locked || add === null}
         onClick={() => add?.()}
       >
-        Add to {service}
+        {props.addLabel}
       </Button>
+      {always === null ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className={REQUEST_TARGET}
+          disabled={locked || add === null}
+          onClick={() => {
+            always.save();
+            add?.();
+          }}
+        >
+          Always allow
+        </Button>
+      )}
       <Button
         type="button"
         variant="ghost"
@@ -262,7 +346,7 @@ function ChannelActions(props: {
         disabled={!canDismiss}
         onClick={() => onClose(false)}
       >
-        Dismiss
+        {props.dismissLabel}
       </Button>
     </>
   );

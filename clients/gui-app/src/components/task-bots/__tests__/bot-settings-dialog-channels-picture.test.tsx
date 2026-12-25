@@ -5,6 +5,7 @@ import {
   BOT_ID,
   KEY,
   STORED,
+  DISCORD_ONLY,
   dialogState,
   openDialog,
   saveButton,
@@ -381,23 +382,23 @@ describe("the picture a Save of a changed look sends", () => {
     });
   });
 
-  it("writes the changed look and leaves the stored picture alone while Slack is off", async () => {
-    const stored = storedPicture("an-earlier-look");
+  it("sends the new look's picture for a bot that is on Discord only", async () => {
     const server = newServer({
-      channels: [DISABLED_SLACK],
+      channels: [],
       bindings: [],
-      picture: stored,
+      picture: storedPicture("an-earlier-look"),
+      onDiscord: () => Promise.resolve(DISCORD_ONLY),
     });
     const user = userEvent.setup();
     const dialog = await openReady(server, true);
+    await within(dialog).findByText("@Triage Bot · Alpha");
 
     await pickOtherMascot(user, dialog);
     await user.click(saveButton());
 
     await landed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([]);
-    expect(server.state.picture).toEqual(stored);
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(opsOf(server, "picture.update")).toHaveLength(1);
   });
 
   it("stages and names the new look for a bot with its own Teams app while Slack is off", async () => {
@@ -482,76 +483,6 @@ describe("the picture a Save of a changed look sends", () => {
     expect(host.appearanceWrites).toBe(0);
     expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
     expect(opsOf(server, "picture.update")).toHaveLength(1);
-  });
-
-  /** Slack was shown on, its picture is another look's, and the Save is held. */
-  async function heldSave(
-    server: Server,
-    held: "look" | "upload",
-  ): Promise<() => void> {
-    const gate = Promise.withResolvers<void>();
-    if (held === "look") host.appearanceGate = gate.promise;
-    else server.state.pictureStageGate = gate.promise;
-    const user = userEvent.setup();
-    const dialog = await openReady(server, true);
-    await pickOtherMascot(user, dialog);
-    await user.click(saveButton());
-    await waitFor(() => {
-      if (held === "look") expect(host.appearanceWrites).toBe(1);
-      else expect(opsOf(server, "picture.stage")).toHaveLength(1);
-    });
-    return gate.resolve;
-  }
-
-  /** The channels read is asked again and settles as `status`. */
-  async function readChannelsAgain(status: string): Promise<void> {
-    await act(async () => {
-      await dialogState.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "channels"],
-      });
-    });
-    await waitFor(() => {
-      expect(
-        dialogState.queryClient
-          .getQueryCache()
-          .findAll({ queryKey: ["bot-connector-settings", "channels"] })
-          .map((query) => query.state.status),
-      ).toEqual([status]);
-    });
-  }
-
-  it.each([
-    ["look", []],
-    ["upload", ["picture.stage"]],
-  ] as const)(
-    "leaves the stored picture when Slack is turned off while the %s is held",
-    async (held, writes) => {
-      const stored = storedPicture("an-earlier-look");
-      const server = newServer({ picture: stored });
-      const release = await heldSave(server, held);
-      server.state.channels = [DISABLED_SLACK];
-      await readChannelsAgain("success");
-
-      release();
-
-      await landed();
-      expect(host.appearanceWrites).toBe(1);
-      expect(pictureWrites(server)).toEqual(writes);
-      expect(server.state.picture).toEqual(stored);
-    },
-  );
-
-  it("sends no picture while whether Slack is on is not known", async () => {
-    const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const release = await heldSave(server, "look");
-    server.state.channelsFailure = { kind: "unavailable" };
-    await readChannelsAgain("error");
-
-    release();
-
-    await landed();
-    expect(host.appearanceWrites).toBe(1);
-    expect(pictureWrites(server)).toEqual([]);
   });
 
   it("saves the look, sending no picture, when the server does not serve the picture routes", async () => {

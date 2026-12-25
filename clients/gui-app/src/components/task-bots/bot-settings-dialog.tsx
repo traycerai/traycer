@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
@@ -44,6 +44,10 @@ import {
   type BotMentionsForm,
 } from "./bot-channels/use-bot-mentions";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import {
+  useDiscordRows,
+  type DiscordRows,
+} from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import {
   useSlackRow,
   type SlackRow,
@@ -153,6 +157,10 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import {
+  useBotDiscordQuery,
+  type DiscordRead,
+} from "@/hooks/bot-connectors/use-bot-discord";
 import {
   useHostSupportsMethod,
   useNegotiatedStreamMethodVersion,
@@ -577,6 +585,7 @@ const SHEET_FORM_BOXES: FormBoxes = {
 interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
+  readonly discord: UseQueryResult<DiscordRead>;
   readonly triggers: BotTriggersController;
   /** Written at once, or by a Save of their own: never by the window's. */
   readonly webhooks: BotWebhooksForm;
@@ -659,8 +668,10 @@ function ownAppInService({ slackApp, teamsApp }: BotChannelsForm): boolean {
 function openingTab(
   connectors: BotConnectorForms,
 ): "profile" | "channels" | null {
-  const { mentions, sandboxRemoved } = connectors;
+  const { discord, mentions, sandboxRemoved } = connectors;
   const { channels, slackApp, teamsApp } = connectors.channels;
+  const inDiscord =
+    discord.data?.servers.some((server) => server.bots.length > 0) === true;
   const reads = [
     channels,
     ...(slackApp.own ? [slackApp.query] : []),
@@ -671,15 +682,17 @@ function openingTab(
   if (
     !channels.isSuccess ||
     mentions.pending ||
+    discord.isLoading ||
     reads.some((read) => read.isLoading)
   )
     return null;
   const offered = slackApp.own || teamsApp.own || channels.data.length > 0;
-  return !offered ||
-    ownAppInService(connectors.channels) ||
-    inChatService(channels.data, mentions)
-    ? "profile"
-    : "channels";
+  const inChats = [
+    ownAppInService(connectors.channels),
+    inDiscord,
+    inChatService(channels.data, mentions),
+  ];
+  return !offered || inChats.includes(true) ? "profile" : "channels";
 }
 
 const ConnectorSettingsVisit = lazy(
@@ -721,16 +734,17 @@ function useEditorVisit(props: BotSettingsFormProps) {
   return { visit, connect, sheet: visit?.sheet ?? props.sheet };
 }
 
-/** The services whose rows in Channels act at once, each on its own. */
-interface ConnectorRows {
+/** The bot's services that hold more than their tab draws. */
+interface ServiceRows {
   readonly slack: SlackRow;
+  readonly discord: DiscordRows;
   readonly gitlab: GitlabChannel;
 }
 
 /**
  * What the connector tabs hold that a window off the screen must keep: their
- * own contents go with it. A trip to Slack's page is one such thing, and that
- * the form the window was opened on has been opened is another.
+ * own contents go with it. A trip to a service's page is one such thing, and
+ * that the form the window was opened on has been opened is another.
  */
 function ConnectorsKept(props: {
   readonly hostId: string;
@@ -746,7 +760,7 @@ function ConnectorsKept(props: {
     provider: ConnectorProviderId,
     success: () => void,
   ) => void;
-  readonly children: (rows: ConnectorRows) => ReactNode;
+  readonly children: (rows: ServiceRows) => ReactNode;
 }): ReactNode {
   const { channels, triggers, mentions, sandboxRemoved } = props.connectors;
   const slack = useSlackRow({
@@ -757,6 +771,11 @@ function ConnectorsKept(props: {
     canEdit: channels.canEdit,
     onRename: props.onRename,
     onHandle: () => channels.setPanel("slack"),
+  });
+  const discord = useDiscordRows({
+    bot: channels.bot,
+    botName: props.name,
+    canEdit: channels.canEdit,
   });
   useTriggersOpening(props.triggersOn, triggers, props.onLeave);
   const gitlab = useGitlabChannel({
@@ -770,7 +789,7 @@ function ConnectorsKept(props: {
   const [owner] = useState(() => ({}));
   return (
     <WindowKeptContext value={owner}>
-      {props.children({ slack, gitlab })}
+      {props.children({ slack, discord, gitlab })}
     </WindowKeptContext>
   );
 }
@@ -780,7 +799,7 @@ function ConnectorSections(props: {
   readonly onAsk: (() => void) | null | undefined;
   readonly tab: string;
   readonly connectors: BotConnectorForms;
-  readonly rows: ConnectorRows;
+  readonly rows: ServiceRows;
   /** A write of this window is under way, so nothing else may start. */
   readonly busy: boolean;
   readonly name: string;
@@ -794,8 +813,7 @@ function ConnectorSections(props: {
   ) => void;
 }): ReactNode {
   const { channels, triggers, webhooks, sandboxRemoved } = props.connectors;
-  const { visit, connect } = props;
-  const { slack, gitlab } = props.rows;
+  const { visit, connect, rows } = props;
   const visitAllowed = channels.canEdit || triggers.canEdit;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
@@ -804,8 +822,9 @@ function ConnectorSections(props: {
     <>
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
-          slack={slack}
-          gitlab={gitlab}
+          slack={rows.slack}
+          discord={rows.discord}
+          gitlab={rows.gitlab}
           mentions={props.connectors.mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
@@ -840,11 +859,11 @@ function ConnectorSections(props: {
             shown={props.tab === "triggers"}
             projectOff={({ provider, scopeKey }) =>
               provider === "gitlab" &&
-              isGitlabPlaceOff(gitlab.answer?.connection ?? null, scopeKey)
+              isGitlabPlaceOff(rows.gitlab.answer?.connection ?? null, scopeKey)
             }
             startScope={(provider) =>
               provider === "gitlab"
-                ? gitlabStartScope(gitlab.answer?.bot ?? null)
+                ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
                 : null
             }
             onConnectors={(provider) =>
@@ -913,6 +932,7 @@ function BotSettingsFormWithConnectors(
     canEdit,
     removalsOnly: sandboxRemoved,
   });
+  const discord = useBotDiscordQuery(bot);
   const triggers = useBotTriggers({
     bot,
     services: [],
@@ -938,7 +958,14 @@ function BotSettingsFormWithConnectors(
   return (
     <BotSettingsForm
       {...formProps}
-      connectors={{ channels, triggers, webhooks, mentions, sandboxRemoved }}
+      connectors={{
+        channels,
+        discord,
+        triggers,
+        webhooks,
+        mentions,
+        sandboxRemoved,
+      }}
     />
   );
 }
@@ -1901,7 +1928,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     save(true);
   };
 
-  const form = (rows: ConnectorRows | null): ReactNode => (
+  const form = (rows: ServiceRows | null): ReactNode => (
     <>
       <DialogHeader className={props.boxes.header}>
         <DialogTitle className="flex min-w-0 items-center gap-2.5">
@@ -1989,7 +2016,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       ) : null}
     </>
   );
-  const surface = (rows: ConnectorRows | null): ReactNode => (
+  const surface = (rows: ServiceRows | null): ReactNode => (
     <BotSettingsSurface
       key={sheet ? "sheet" : "dialog"}
       sheet={sheet}

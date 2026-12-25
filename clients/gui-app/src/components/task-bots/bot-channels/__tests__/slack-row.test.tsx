@@ -566,6 +566,8 @@ describe("a Connect that needs Slack's own page", () => {
       workspace: null,
       approvedPlace: null,
       asksForEvents: true,
+      discordInstall: null,
+      discord: null,
       teamsApproval: null,
     };
   }

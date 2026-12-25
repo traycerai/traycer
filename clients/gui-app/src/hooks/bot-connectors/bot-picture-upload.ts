@@ -18,7 +18,7 @@ import {
 } from "@/lib/task-bots/mascot-mark";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 
-/** How long a Save, or adding a bot to a service, waits for its picture. */
+/** How long a Save or a Connect waits for its picture before it goes on. */
 const PICTURE_LIMIT_MS = 10_000;
 
 /** A look as the host saved it, and as it is drawn. */
@@ -149,11 +149,11 @@ async function showSavedLook(args: BotPictureSend): Promise<void> {
 }
 
 /**
- * The picture of a Save, or of a bot being added to a service. It fails
- * neither: a server without the picture routes, a refusal, an outage or a
- * picture slower than the limit leaves the stored one, and the next Save sends
- * it. One that lost to newer settings is sent once more against them. Nothing
- * more is sent once the limit has passed or another look was saved.
+ * A Save's or a Connect's picture. It never fails either: a server without the
+ * picture routes, a refusal, an outage or a picture slower than the limit
+ * leaves the stored one, and the next Save sends it. One that lost to newer
+ * settings is sent once more against them. Nothing more is sent once the limit
+ * has passed or another look was saved.
  */
 export async function sendBotPicture(args: BotPictureSend): Promise<void> {
   const limit = Promise.withResolvers<void>();
@@ -178,63 +178,36 @@ export async function sendBotPicture(args: BotPictureSend): Promise<void> {
   clearTimeout(timer);
 }
 
-function savedLook(
-  bot: ConnectorBotKey,
-  appearance: ChatAppearance | null,
-): SavedBotLook {
-  return { appearance, look: chatMascot(bot.botChatId, appearance) };
-}
-
 /**
- * Sends the bot's saved look before the bot is added to a service. Its record
- * shows the look while its task is open; otherwise it is `listed`, as a list of
- * bots gave it, and with neither nothing is sent.
+ * The picture a Connect sends first, of the look the bot's record shows, or of
+ * `listed` while its task is not open. Undefined `listed` is a look nobody
+ * here knows, and leaves the stored picture.
  */
-export async function sendPictureBeforeAdd(
-  viewer: BotConnectorViewer,
-  bot: ConnectorBotKey,
-  listed: ChatAppearance | null | undefined,
-): Promise<void> {
+export async function sendConnectPicture(args: {
+  readonly viewer: BotConnectorViewer;
+  readonly bot: ConnectorBotKey;
+  readonly listed: ChatAppearance | null | undefined;
+}): Promise<void> {
+  const { viewer, bot, listed } = args;
   const recorded = recordedLook(bot);
   const appearance = recorded === undefined ? listed : recorded;
   if (appearance === undefined) return;
+  const look = chatMascot(bot.botChatId, appearance);
   await sendBotPicture({
     viewer,
     bot,
-    saved: savedLook(bot, appearance),
+    saved: { appearance, look },
     wanted: () => true,
   });
 }
 
-/** Whether the bot is on a service that shows its picture. */
-async function isPictureShown(
-  viewer: BotConnectorViewer,
-  bot: ConnectorBotKey,
-): Promise<boolean> {
-  const { channels } = await sendBotConnectorRead(viewer, {
-    op: "channels.list",
-    bot,
-  });
-  const onSlack = channels.some(
-    (channel) =>
-      channel.provider === "slack" &&
-      channel.state === "connected" &&
-      channel.enabled,
-  );
-  if (onSlack) return true;
-  const { gitlab } = await sendBotConnectorRead(viewer, {
-    op: "gitlab.get",
-    bot,
-  });
-  return gitlab.bot !== null;
-}
-
 /**
- * Sends the picture of the look its record shows for a bot that is on Slack or
- * GitLab and has none stored. A stored picture is left as it is, whatever look
- * it was drawn from. Nobody pressed for it, so a failure is not reported and
- * nothing is sent again. Answers false when the picture was no longer wanted,
- * so the bot may be asked about again.
+ * Sends the picture of the look its record shows for a bot that has none
+ * stored, whether or not it is in a chat service yet: it can be connected
+ * outside the app. A stored picture is left as it is, whatever look it was
+ * drawn from. Nobody pressed for it, so a failure is not reported and nothing
+ * is sent again. Answers false when the picture was no longer wanted, so the
+ * bot may be asked about again.
  */
 export async function sendMissingPicture(
   args: Omit<BotPictureSend, "saved">,
@@ -249,19 +222,18 @@ export async function sendMissingPicture(
       bot,
     });
     if (picture.pictureId !== null) return true;
-    if (!(await isPictureShown(viewer, bot))) return true;
     const source = await botPictureSourceOf(appearance);
     return await nameSavedLook(
       {
         ...args,
-        saved: savedLook(bot, appearance),
+        saved: { appearance, look: chatMascot(bot.botChatId, appearance) },
         wanted: () => isLatest() && args.wanted(),
       },
       source,
       picture,
     );
   } catch {
-    // An older server, no access or an outage: the service keeps what it shows.
+    // An older server, no access or an outage: the services keep their own icon.
     return true;
   }
 }

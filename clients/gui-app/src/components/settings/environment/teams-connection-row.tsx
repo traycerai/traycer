@@ -295,13 +295,7 @@ function menuItem(
   label: string,
   onSelect: ConnectorMenuItem["onSelect"],
 ): ConnectorMenuItem {
-  return {
-    label,
-    opensPanel: false,
-    destructive: false,
-    apart: false,
-    onSelect,
-  };
+  return { label, opensPanel: false, destructive: false, onSelect };
 }
 
 /** The "⋯", which ends with Disconnect. */

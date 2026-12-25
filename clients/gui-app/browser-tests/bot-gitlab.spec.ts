@@ -60,7 +60,7 @@ async function openChannels(
   scene: string,
 ): Promise<Locator> {
   await page.goto(
-    `${fixture("task-panel-bot-row")}?settings-dialog&theme=dark&settings-bot-name=Reviewer&settings-slack-app=connected&settings-slack-app-name=Reviewer&settings-gitlab=${scene}`,
+    `${fixture("task-panel-bot-row")}?settings-dialog&theme=dark&settings-title=Reviewer&settings-slack-app=connected&settings-slack-app-name=Reviewer&settings-gitlab=${scene}`,
   );
   await page.waitForFunction("window.__botRowProbe?.ready === true");
   await page

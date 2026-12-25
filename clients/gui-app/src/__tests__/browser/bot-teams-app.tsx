@@ -281,6 +281,8 @@ function Editor(props: { readonly title: ReactNode }): ReactNode {
             <BotListeningPanel
               bot={BOT_KEY}
               provider="teams"
+              installKey={null}
+              mentionsOnly={false}
               teams={
                 STATE.app.state === "connected"
                   ? addedTeams(STATE.app).length

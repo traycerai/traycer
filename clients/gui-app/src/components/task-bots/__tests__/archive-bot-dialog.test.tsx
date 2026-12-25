@@ -317,7 +317,7 @@ function botWrite(
 }
 
 const BRING_BACK = "You can bring back the bot, its thread and its worker.";
-const UNREAD = "Couldn't check its triggers. They stay with the bot.";
+const UNREAD = "Couldn't check its triggers.";
 const ALERT_ROWS = ["WebhookAlerts", "WebhookDeploys"];
 
 describe("<ArchiveBotDialog /> still-working rows", () => {
@@ -402,7 +402,7 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     { kind: "unavailable" as const, reads: 3 },
     { kind: "not_found" as const, reads: 1 },
   ])(
-    "can be confirmed when the read answers $kind, and removes nothing",
+    "can be confirmed when the read answers $kind, promising nothing about what stays, and removes nothing",
     async ({ kind, reads }) => {
       const server = createRulesServer(TWO_WEBHOOKS);
       server.inUseFailure = { kind };

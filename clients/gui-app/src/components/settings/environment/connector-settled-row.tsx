@@ -221,7 +221,6 @@ function SettledService(props: SettledRowProps): ReactNode {
                 label: slackBots?.disconnect ?? COPY.disconnect,
                 opensPanel: false,
                 destructive: true,
-                apart: false,
                 onSelect: (menu) =>
                   page.onDisconnect(service, menu, slackBots?.reach ?? null),
               },
@@ -285,7 +284,6 @@ function serverMenu(
     label,
     destructive,
     opensPanel: false,
-    apart: false,
     onSelect,
   });
   const own = can.own
@@ -551,7 +549,6 @@ function gitlabMenu(
             label: COPY.unlink(unlink.whose),
             opensPanel: false,
             destructive: false,
-            apart: false,
             onSelect: unlink.onSelect,
           },
         ];
@@ -739,14 +736,12 @@ function slackMenu({
             label: "It was turned down",
             opensPanel: false,
             destructive: false,
-            apart: false,
             onSelect: () => wait.end("turned_down"),
           },
           {
             label: "Cancel",
             opensPanel: false,
             destructive: false,
-            apart: false,
             onSelect: () => wait.end("dismiss"),
           },
         ]),
@@ -824,7 +819,6 @@ function withTools(
     label: COPY.tools,
     opensPanel: true,
     destructive: false,
-    apart: false,
     onSelect,
   };
   const before = items.filter(({ label }) => label === COPY.edit);

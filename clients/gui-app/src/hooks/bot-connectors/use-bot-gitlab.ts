@@ -31,7 +31,7 @@ import {
   useReadOnFocus,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { sendPictureBeforeAdd } from "@/hooks/bot-connectors/bot-picture-upload";
+import { sendConnectPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import { UNKEYED_BOT } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -87,7 +87,7 @@ export function useBotGitlabQuery(
 }
 
 /** Whether GitLab's last answer has the bot on it. */
-export function isKnownOnGitlab(
+function isKnownOnGitlab(
   client: QueryClient,
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
@@ -152,7 +152,7 @@ async function sendGitlabWrite(
       if (connection === null || connection.state === "ended")
         return read.gitlab;
       const { installKey } = connection;
-      await sendPictureBeforeAdd(viewer, bot, listed);
+      await sendConnectPicture({ viewer, bot, listed });
       const added = await sendBotConnectorCall(
         send,
         { op: "gitlab.add", write: { ...bot, installKey } },

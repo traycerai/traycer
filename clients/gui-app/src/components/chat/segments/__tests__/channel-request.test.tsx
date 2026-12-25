@@ -14,7 +14,16 @@ import type { TeamsAppState } from "@traycer/protocol/environment/connector-team
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
-import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type {
+  ConnectorStandingRow,
+  ConnectorStandingWrite,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { BotDiscordWorld } from "@/__tests__/browser/bot-discord-world";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   recordNegotiatedHostMethods,
@@ -44,15 +53,23 @@ import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import {
+  opsOf,
   signIn,
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  discordPage,
+  resetDiscordPage,
+} from "@/components/task-bots/bot-channels/__tests__/discord-page-mock";
 import {
   resetSlackPage,
   slackPage,
 } from "@/components/task-bots/bot-channels/__tests__/slack-page-mock";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
@@ -65,10 +82,15 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 
 const openLink = vi.hoisted(() => vi.fn());
+const toastError = vi.hoisted(() => vi.fn());
 const host = vi.hoisted<{ binding: { hostClient: unknown } | null }>(() => ({
   binding: null,
 }));
 
+vi.mock("sonner", async (importOriginal) => {
+  const sonner = await importOriginal<typeof import("sonner")>();
+  return { ...sonner, toast: { ...sonner.toast, error: toastError } };
+});
 const cloudChats = vi.hoisted<{ rows: ReadonlyArray<CloudChatSummaryV14> }>(
   () => ({ rows: [] }),
 );
@@ -89,6 +111,11 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock(
   "@/hooks/bot-connectors/use-slack-page",
   () => import("@/components/task-bots/bot-channels/__tests__/slack-page-mock"),
+);
+vi.mock(
+  "@/hooks/bot-connectors/use-discord-page",
+  () =>
+    import("@/components/task-bots/bot-channels/__tests__/discord-page-mock"),
 );
 
 const EPIC_ID = "epic-request";
@@ -134,10 +161,12 @@ afterEach(() => {
   queryClient.clear();
   signOut();
   resetSlackPage();
+  resetDiscordPage();
   coolAllEpics();
   resetNegotiatedManifests();
   useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
   openLink.mockReset();
+  toastError.mockReset();
   host.binding = null;
   cloudChats.rows = [];
 });
@@ -662,6 +691,8 @@ describe("a request to add the bot to Slack", () => {
       workspace: null,
       approvedPlace: null,
       asksForEvents: true,
+      discordInstall: null,
+      discord: null,
       teamsApproval: null,
     };
     const server = new SlackChatServer({
@@ -871,6 +902,291 @@ describe("a request to add the bot to Slack", () => {
       initialTab: "channels",
     });
     expectFoundOnce(segment);
+  });
+});
+
+/** The server, keeping what the bot may do without asking. */
+class StandingServer extends SlackChatServer {
+  allowed: readonly ConnectorStandingRow[] = [];
+  readonly saves: ConnectorStandingWrite[] = [];
+  /** The next save doesn't go through. */
+  refuses = false;
+  /** Whether the list of what may already be done is ever answered. */
+  unread = false;
+  /** How often that list was answered. */
+  answered = 0;
+
+  override send(
+    request: BotConnectorSettingsRequest,
+    origin: BotConnectorSignIn,
+  ): Promise<BotConnectorSettingsResult> {
+    if (request.op === "standing.list" && this.unread)
+      return new Promise(() => undefined);
+    if (request.op === "standing.list") {
+      this.answered += 1;
+      return Promise.resolve({
+        kind: "ok",
+        answer: { op: request.op, standing: [...this.allowed] },
+      });
+    }
+    if (request.op !== "standing.allow") return super.send(request, origin);
+    this.saves.push(request.write);
+    if (this.refuses) return Promise.resolve({ kind: "unavailable" });
+    this.allowed = [MAY_JOIN];
+    return Promise.resolve({
+      kind: "ok",
+      answer: { op: request.op, row: MAY_JOIN },
+    });
+  }
+}
+
+const MAY_JOIN: ConnectorStandingRow = {
+  provider: "discord",
+  action: "set_up",
+  label: "Set up in Discord",
+  allowedBy: "user-1",
+};
+
+describe("a request to add the bot to a Discord server", () => {
+  const ACME = { id: "1001", name: "Acme HQ" };
+  const COMMUNITY = { id: "1002", name: "Acme Community" };
+
+  /** The bot in Discord as `scene` has it. See `BotDiscordWorld`. */
+  function discordServer(scene: string): StandingServer {
+    const server = new StandingServer(NONE);
+    const world = new BotDiscordWorld(
+      scene,
+      { taskId: EPIC_ID, botOwnerKey: "user-1", botChatId: BOT_ID },
+      "Reviewer",
+    );
+    server.base.state.onDiscord = (request) =>
+      Promise.resolve(world.answer(request) ?? { kind: "not_found" });
+    return server;
+  }
+
+  function adds(server: SlackChatServer): readonly unknown[] {
+    return server.base.requests.flatMap((request) =>
+      request.op === "discord.add" ? [request.write] : [],
+    );
+  }
+
+  const asksFor = (server: typeof ACME): ToolSegment =>
+    proposal("discord", { ...ASKED, server }, false);
+
+  it("asks with the server's name, and Allow adds the bot there", async () => {
+    const server = discordServer("known");
+    const segment = asksFor(ACME);
+    mount(server, segment, CONVERSATION);
+
+    expect(sentence("Add Reviewer to Discord?")).not.toBeNull();
+    expect(screen.getByText("Acme HQ")).not.toBeNull();
+    expectFoundOnce(segment);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+    fireEvent.click(button("Allow"));
+
+    await screen.findByText("Added to Discord");
+    expect(adds(server)).toEqual([
+      expect.objectContaining({ botChatId: BOT_ID, serverId: ACME.id }),
+    ]);
+    expect(discordPage.starts).toEqual([]);
+  });
+
+  it("adds to the card's server where the bot's list has no such server", async () => {
+    const server = discordServer("known");
+    mount(server, asksFor({ id: "9999", name: "Elsewhere" }), CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+
+    fireEvent.click(button("Allow"));
+
+    await waitFor(() => expect(adds(server)).toHaveLength(1));
+    expect(adds(server)).toEqual([
+      expect.objectContaining({ serverId: "9999" }),
+    ]);
+  });
+
+  it("stores the bot's picture before Allow adds it", async () => {
+    const server = discordServer("known");
+    const gate = Promise.withResolvers<void>();
+    server.base.state.pictureUpdateGate = gate.promise;
+    mount(server, asksFor(ACME), CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+
+    fireEvent.click(button("Allow"));
+
+    await waitFor(() =>
+      expect(opsOf(server.base, "picture.update")).toHaveLength(1),
+    );
+    expect(opsOf(server.base, "picture.stage")).toMatchObject([
+      {
+        upload: { botChatId: BOT_ID, source: await botPictureSourceOf(null) },
+      },
+    ]);
+    expect(adds(server)).toEqual([]);
+    act(() => gate.resolve());
+
+    await screen.findByText("Added to Discord");
+    expect(adds(server)).toHaveLength(1);
+  });
+
+  it("still asks for one server where the bot is in another", async () => {
+    mount(discordServer("on"), asksFor(COMMUNITY), CONVERSATION);
+
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+    expect(screen.queryByText("Added to Discord")).toBeNull();
+  });
+
+  it("closes as added once the bot is in the server it asks for", async () => {
+    mount(discordServer("on"), asksFor(ACME), CONVERSATION);
+
+    await screen.findByText("Added to Discord");
+    fireEvent.click(button("Open in Discord"));
+    expect(openLink.mock.calls).toEqual([
+      ["https://discord.com/channels/1001", "auth", expect.anything()],
+    ]);
+  });
+
+  it("opens Discord's page for a server that Traycer isn't in", async () => {
+    mount(discordServer("off"), asksFor(ACME), CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+
+    fireEvent.click(button("Allow"));
+
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+    expect(discordPage.starts[0].trip).toMatchObject({
+      bot: { botChatId: BOT_ID },
+      botName: "Reviewer",
+    });
+  });
+
+  it("says why Discord refused, and sends the person to Channels for a name", async () => {
+    mount(discordServer("name-taken"), asksFor(ACME), CONVERSATION);
+
+    await screen.findByText("Acme HQ already has @Reviewer");
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    fireEvent.click(button("Name in Discord"));
+
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      botChatId: BOT_ID,
+      initialTab: "channels",
+    });
+  });
+
+  it("adds the bot and lets it join without asking on Always allow", async () => {
+    const server = discordServer("known");
+    mount(server, asksFor(ACME), CONVERSATION);
+    await waitFor(() => expect(button("Always allow").disabled).toBe(false));
+    expect(
+      screen
+        .getAllByRole("button")
+        .map(({ textContent }) => textContent)
+        .slice(-3),
+    ).toEqual(["Allow", "Always allow", "Not now"]);
+
+    fireEvent.click(button("Always allow"));
+
+    await screen.findByText("Added to Discord");
+    expect(server.saves).toEqual([
+      {
+        taskId: EPIC_ID,
+        botOwnerKey: "user-1",
+        botChatId: BOT_ID,
+        provider: "discord",
+        action: "set_up",
+      },
+    ]);
+    expect(adds(server)).toEqual([
+      expect.objectContaining({ botChatId: BOT_ID, serverId: ACME.id }),
+    ]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("adds the bot all the same when Always allow can't be saved", async () => {
+    const server = discordServer("known");
+    server.refuses = true;
+    mount(server, asksFor(ACME), CONVERSATION);
+    await waitFor(() => expect(button("Always allow").disabled).toBe(false));
+
+    fireEvent.click(button("Always allow"));
+
+    await screen.findByText("Added to Discord");
+    await waitFor(() =>
+      expect(toastError.mock.calls).toEqual([["Couldn’t save Always allow"]]),
+    );
+    expect(adds(server)).toHaveLength(1);
+  });
+
+  it("saves nothing on Allow", async () => {
+    const server = discordServer("known");
+    mount(server, asksFor(ACME), CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+
+    fireEvent.click(button("Allow"));
+
+    await screen.findByText("Added to Discord");
+    expect(server.saves).toEqual([]);
+  });
+
+  it("has no Always allow for a bot that may join already", async () => {
+    const server = discordServer("known");
+    server.allowed = [MAY_JOIN];
+    mount(server, asksFor(ACME), CONVERSATION);
+
+    await waitFor(() => expect(server.answered).toBe(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(button("Allow")).toBeDefined();
+  });
+
+  it("draws no Always allow before it knows whether the bot may join", async () => {
+    const server = discordServer("known");
+    server.unread = true;
+    mount(server, asksFor(ACME), CONVERSATION);
+
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+  });
+
+  it("tells two servers of one name apart", async () => {
+    mount(
+      discordServer("name-taken"),
+      asksFor({ id: "1003", name: ACME.name }),
+      CONVERSATION,
+    );
+
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+    expect(screen.queryByText("Acme HQ already has @Reviewer")).toBeNull();
+  });
+
+  it("closes a cancelled request only once the bot is taken back", async () => {
+    const server = discordServer("full");
+    const answer = server.base.state.onDiscord;
+    if (answer === null) throw new Error("the bot has no Discord");
+    const removal = Promise.withResolvers<void>();
+    server.base.state.onDiscord = async (request) => {
+      if (request.op === "discord.remove") await removal.promise;
+      return answer(request);
+    };
+    mount(server, asksFor(ACME), CONVERSATION);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(opsOf(server.base, "discord.remove")).toHaveLength(1),
+    );
+    expect(dismissals).toEqual([]);
+    act(() => removal.resolve());
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+  });
+
+  it("is dismissed by Not now, which adds nothing", async () => {
+    const server = discordServer("known");
+    mount(server, asksFor(ACME), CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+
+    fireEvent.click(button("Not now"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(adds(server)).toEqual([]);
   });
 });
 

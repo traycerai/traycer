@@ -18,7 +18,6 @@ import type {
   SlackConnectedChannel,
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import type { TeamsAppResponse } from "@traycer/protocol/environment/connector-teams-app";
 import {
   useBotSlackApp,
   type BotSlackApp,
@@ -55,7 +54,6 @@ import {
   useMayChangeBotChannels,
   type BotChannelsRead,
 } from "@/hooks/bot-connectors/use-bot-channels-query";
-import { isKnownOnGitlab } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
 import {
   useSlackChannelOptionsQuery,
@@ -216,8 +214,7 @@ export interface BotChannelsForm {
   readonly revert: () => void;
   /**
    * The picture Profile's Save sends once the host holds the look as `saved`:
-   * while the bot is on Slack or GitLab or has its own app in Teams, the saved
-   * look's when the stored one does not show it.
+   * the saved look's when the stored one does not show it.
    */
   readonly sendPicture: (saved: SavedBotLook) => Promise<void>;
 }
@@ -345,14 +342,10 @@ export function useBotChannelsForm(args: {
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
-  const sendPicture = (
-    saved: SavedBotLook,
-    wanted: () => boolean,
-  ): Promise<void> => sendBotPicture({ viewer, bot, saved, wanted });
-  // Slack is turned on only after this, so the press alone decides that the
-  // picture is wanted.
-  const connectPicture = (): Promise<void> =>
-    sendPicture(args.saved, () => true);
+  // Nothing that turns a service off or on takes a picture's use away.
+  const sendPicture = (saved: SavedBotLook): Promise<void> =>
+    sendBotPicture({ viewer, bot, saved, wanted: () => true });
+  const connectPicture = (): Promise<void> => sendPicture(args.saved);
   const slackApp = useBotSlackApp({
     bot,
     botName: args.botName,
@@ -550,15 +543,7 @@ export function useBotChannelsForm(args: {
         renameRefusal: current.renameRefusal,
       })),
     sendPicture: async (saved) => {
-      const isShown = (): boolean =>
-        slackIsOn(queryClient, viewer, bot) ||
-        hasTeamsApp(queryClient, viewer, bot) ||
-        isKnownOnGitlab(queryClient, viewer, bot) ||
-        // An add under way took the look the bot had when it was pressed.
-        queryClient.isMutating({
-          mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
-        }) > 0;
-      if (canEdit && isShown()) await sendPicture(saved, isShown);
+      if (canEdit) await sendPicture(saved);
     },
   };
 }
@@ -583,37 +568,6 @@ export function inChatService(
         service.answers &&
         (service.provider === "discord" || service.provider === "teams"),
     )
-  );
-}
-
-/** Whether Slack is on as the last channels read answers; false if it failed. */
-function slackIsOn(
-  queryClient: QueryClient,
-  viewer: BotConnectorViewer,
-  bot: ConnectorBotKey,
-): boolean {
-  const read = queryClient.getQueryState<BotChannelsRead>(
-    botConnectorQueryKeys.channels(viewer, bot),
-  );
-  return (
-    read?.status === "success" &&
-    connectedSlack(read.data?.channels)?.enabled === true
-  );
-}
-
-/** Whether the bot has its own Teams app as the last read answers; false if it failed. */
-function hasTeamsApp(
-  queryClient: QueryClient,
-  viewer: BotConnectorViewer,
-  bot: ConnectorBotKey,
-): boolean {
-  const app = queryClient.getQueryState<TeamsAppResponse>(
-    botConnectorQueryKeys.teamsApp(viewer, bot),
-  );
-  return (
-    app?.status === "success" &&
-    app.data !== undefined &&
-    "installKey" in app.data.teamsApp
   );
 }
 

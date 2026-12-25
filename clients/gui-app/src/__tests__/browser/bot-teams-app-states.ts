@@ -66,6 +66,8 @@ const TRIP: ReturnView = {
   github: false,
   key: "teams",
   name: "Teams",
+  discord: null,
+  discordInstall: null,
   catalogueId: "teams",
   phase: 1,
   state: { kind: "waiting", copied: false },

@@ -44,16 +44,22 @@ export interface TeamsRowParts {
   readonly below: ReactNode;
 }
 
-/**
- * The browser trip that connects Teams, for the bot it is for. `leads`: a
- * button may stand out as the next step.
- */
+/** How a trip's row is drawn, and what holds its controls. */
+export interface TeamsTripOptions {
+  /** A button may stand out as the next step. */
+  readonly leads: boolean;
+  /** The window holds every control, Cancel too. */
+  readonly locked: boolean;
+}
+
+/** The browser trip that connects Teams, for the bot it is for. */
 export function tripParts(
   teams: TeamsRowControl,
   view: ReturnView,
   code: CodeEntry,
-  leads: boolean,
+  options: TeamsTripOptions,
 ): TeamsRowParts {
+  const { leads, locked } = options;
   const phase = attemptPhase(view);
   if (phase === "failed") {
     const failure = attemptFailure(view, CONNECTOR);
@@ -74,7 +80,7 @@ export function tripParts(
           {failure.retry ? (
             <RowButton
               primary={leads}
-              disabled={false}
+              disabled={locked}
               onClick={returnActions(view).again}
             >
               {COPY.tryAgain}
@@ -84,7 +90,7 @@ export function tripParts(
       ),
       end: {
         label: "Dismiss",
-        disabled: false,
+        disabled: locked,
         run: () => {
           teams.dismissTrip();
           return Promise.resolve(true);
@@ -109,7 +115,7 @@ export function tripParts(
       ? null
       : {
           label: CONNECTOR_LIST_COPY.cancel,
-          disabled: cancel === "waits",
+          disabled: cancel === "waits" || locked,
           run: returnActions(view).cancelAndWait,
         };
   if (code.view !== null)
@@ -123,6 +129,7 @@ export function tripParts(
           look="row"
           name={TEAMS}
           onBack={code.close}
+          locked={locked}
         />
       ),
     };
@@ -136,6 +143,8 @@ export function tripParts(
         onEnterCode={code.open}
         onCopyRequest={teams.copyTripRequest}
         onCancel={returnActions(view).cancel}
+        locked={locked}
+        cancelLocked={locked}
       />
     ),
     end,

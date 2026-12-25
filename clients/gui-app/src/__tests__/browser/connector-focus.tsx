@@ -219,7 +219,14 @@ const runner = new ConnectorPageRunner({
   localHost: null,
   environments: [],
   onRequest,
-  answerBots: () => Promise.resolve({ kind: "unavailable" }),
+  answerBots: (request) =>
+    Promise.resolve(
+      // A server without Discord's bots; a failed read would draw Retry in
+      // place of the Discord row.
+      request.op === "discord.servers"
+        ? { kind: "ok", answer: { op: request.op, discord: null } }
+        : { kind: "unavailable" },
+    ),
 });
 const signedIn = runner.signInFixture();
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>

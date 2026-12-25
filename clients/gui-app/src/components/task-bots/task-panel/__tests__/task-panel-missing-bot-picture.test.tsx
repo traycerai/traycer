@@ -5,8 +5,6 @@ import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-pict
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
-  GITLAB_CONNECTION,
-  gitlabBot,
   NOT_CONNECTED_SLACK,
   STAMP,
   createServer,
@@ -111,7 +109,7 @@ function saveNewLook(): void {
   });
 }
 
-describe("the picture of a bot already on a service that has none stored", () => {
+describe("the picture of a bot that has none stored", () => {
   it("is sent when its row first shows, drawn from its saved look, and not again when the row is drawn again", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
     const mounted = mountPanel(server);
@@ -121,7 +119,6 @@ describe("the picture of a bot already on a service that has none stored", () =>
     });
     expect(opsSent(server)).toEqual([
       "picture.get",
-      "channels.list",
       "picture.stage",
       "picture.update",
     ]);
@@ -138,7 +135,7 @@ describe("the picture of a bot already on a service that has none stored", () =>
     ]);
     showAgain(mounted);
     await settle();
-    expect(opsSent(server)).toHaveLength(4);
+    expect(opsSent(server)).toHaveLength(3);
   });
 
   it("is sent where the shell has no Web Locks", async () => {
@@ -200,43 +197,19 @@ describe("the picture of a bot already on a service that has none stored", () =>
     expect(server.state.picture).toEqual(stored);
   });
 
+  // A bot only on Discord has no channel, like one still to be connected.
   it.each([
-    ["Slack is off", DISABLED_SLACK, null],
-    [
-      "Slack is not connected, and the bot not on GitLab",
-      NOT_CONNECTED_SLACK,
-      { connection: GITLAB_CONNECTION, bot: null },
-    ],
-  ])("is not sent while %s", async (_name, channel, gitlab) => {
-    const server = createServer({ channels: [channel], gitlab });
-    mountPanel(server);
-
-    await settle();
-    expect(opsSent(server)).toEqual([
-      "picture.get",
-      "channels.list",
-      "gitlab.get",
-    ]);
-  });
-
-  it("is sent for a bot that is only on GitLab", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      gitlab: { connection: GITLAB_CONNECTION, bot: gitlabBot({}) },
-    });
+    ["is in no chat service, or only on Discord", []],
+    ["has Slack off", [DISABLED_SLACK]],
+    ["has Slack not connected", [NOT_CONNECTED_SLACK]],
+  ])("is sent while the bot %s", async (_name, channels) => {
+    const server = createServer({ channels });
     mountPanel(server);
 
     await waitFor(() => {
       expect(server.state.picture.source).not.toBeNull();
     });
     expect(server.state.picture.source).toBe(await botPictureSourceOf(LOOK));
-    expect(opsSent(server)).toEqual([
-      "picture.get",
-      "channels.list",
-      "gitlab.get",
-      "picture.stage",
-      "picture.update",
-    ]);
   });
 
   it("asks a server without the picture routes once", async () => {
@@ -262,11 +235,7 @@ describe("the picture of a bot already on a service that has none stored", () =>
     showAgain(mounted);
 
     await settle();
-    expect(opsSent(server)).toEqual([
-      "picture.get",
-      "channels.list",
-      "picture.stage",
-    ]);
+    expect(opsSent(server)).toEqual(["picture.get", "picture.stage"]);
   });
 
   it("asks nothing while the person's role on the task is not known", async () => {
@@ -310,7 +279,6 @@ describe("the picture of a bot already on a service that has none stored", () =>
     });
     await settle();
     expect(opsSent(server).filter((op) => op !== "picture.get")).toEqual([
-      "channels.list",
       "picture.stage",
       "picture.update",
     ]);

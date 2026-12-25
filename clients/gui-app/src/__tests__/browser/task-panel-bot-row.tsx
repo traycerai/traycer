@@ -66,6 +66,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import { TaskHoverCard } from "@/components/layout/tabs/side-strip/task-hover-card";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
@@ -80,6 +81,7 @@ import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-tas
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { BotDiscordWorld } from "./bot-discord-world";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
   SharedTaskCollaboratorsContext,
@@ -88,7 +90,6 @@ import {
 import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { createPageQueryClient } from "./page-query-client";
 import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
-import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { gitlabConnectRunner } from "./bot-gitlab-connect";
 import { BotGitlabWorld, gitlabSceneSchema } from "./bot-gitlab-world";
 
@@ -136,6 +137,8 @@ export interface BotRowProbe {
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
+  /** Ends the open trip to Discord's page with Traycer in that server. */
+  readonly approveDiscord: (server: string) => void;
   /** The `?surface` bot's name, as its host settles a new one. */
   readonly retitleSurfaceBot: (title: string) => void;
 }
@@ -161,10 +164,10 @@ const PARAMS = new URLSearchParams(window.location.search);
 const SETTINGS_MENTIONS = PARAMS.get("settings-mentions");
 /** `&settings-gitlab=<scene>` answers the settings from a {@link BotGitlabWorld}. */
 const SETTINGS_GITLAB = PARAMS.get("settings-gitlab");
-/** `&settings-bot-name=<name>` names the bot whose settings are opened. */
-const SETTINGS_BOT_NAME = PARAMS.get("settings-bot-name") ?? "Release helper";
 /** Settings that draw bots' looks ask for bots that have one. */
 const BOTS_HAVE_LOOKS = SETTINGS_MENTIONS !== null || SETTINGS_GITLAB !== null;
+/** `&settings-title=<name>` names the bot whose settings open. */
+const IDLE_TITLE = PARAMS.get("settings-title") ?? "Release helper";
 const OWNER_ID = "bot-row-owner";
 const OWNS_BOTS = PARAMS.get("settings-webhooks") !== "viewer";
 const NOW = Date.now();
@@ -218,7 +221,7 @@ const REST: TaskBotState = {
 
 const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
-    chat: botRow(IDLE_BOT_ID, SETTINGS_BOT_NAME),
+    chat: botRow(IDLE_BOT_ID, IDLE_TITLE),
     state: REST,
     threads: [],
     archivedThreadIds: [],
@@ -620,8 +623,23 @@ const queryClient = createPageQueryClient();
 // Nothing is connected in the `off` scene, so its Connect is the real one.
 const CONNECT_RUNNER =
   SETTINGS_GITLAB === "off" ? gitlabConnectRunner(HOST_ID) : null;
+/** `&settings-discord=<scene>` puts bots into Discord servers. See `BotDiscordWorld`. */
+const SETTINGS_DISCORD = PARAMS.get("settings-discord");
+const discord =
+  SETTINGS_DISCORD === null
+    ? null
+    : new BotDiscordWorld(
+        SETTINGS_DISCORD,
+        {
+          taskId: EPIC_ID,
+          botOwnerKey: OWNER_ID,
+          botChatId: IDLE_BOT_ID,
+        },
+        IDLE_TITLE,
+      );
 const runnerHost =
   CONNECT_RUNNER?.runner ??
+  discord?.runner ??
   (PARAMS.has("settings-triggers")
     ? signInTriggerRunner(HOST_ID)
     : createFixtureRunnerHost());
@@ -1149,23 +1167,23 @@ const EVERY_CHANNEL: BotChannel[] = [
     enabled: false,
   },
 ];
-const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
-  ["discord", "teams"] as const
-).map((provider) => ({
-  provider,
-  installKey: `${provider}-1`,
-  state: "everywhere",
-  names: [
-    {
-      installKey: `${provider}-1`,
-      scopeKey: null,
-      mentionName: "Release helper",
-      workspaceKey: (provider === "discord" ? "d" : "e").repeat(64),
-      workspaceLabel: "Traycer",
-      followsDisplayName: true,
-    },
-  ],
-}));
+const EVERY_CHAT_MENTION: ConnectorChatMention[] = [
+  {
+    provider: "teams",
+    installKey: "teams-1",
+    state: "everywhere",
+    names: [
+      {
+        installKey: "teams-1",
+        scopeKey: null,
+        mentionName: "Release helper",
+        workspaceKey: "e".repeat(64),
+        workspaceLabel: "Traycer",
+        followsDisplayName: true,
+      },
+    ],
+  },
+];
 const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
   {
     ...LINEAR_DESCRIPTOR,
@@ -1492,6 +1510,9 @@ function connectorAnswer(
     case "mention-name.check":
     case "mention-name.update":
       return connectorMentionAnswer(request);
+    // A server that puts no bots into Discord servers.
+    case "discord.servers":
+      return { kind: "ok", answer: { op: request.op, discord: null } };
     default:
       return connectorBindingAnswer(request);
   }
@@ -1521,7 +1542,10 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     if (sentry !== null) return sentry;
     const webhooks = answerWebhooks(request);
     if (webhooks !== null) return webhooks;
-    const answer = GITLAB_WORLD?.respond(request) ?? connectorAnswer(request);
+    const answer =
+      GITLAB_WORLD?.respond(request) ??
+      discord?.answer(request) ??
+      connectorAnswer(request);
     if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
       return new Promise((resolve) => {
         heldWrites.push(() => resolve(answer));
@@ -1581,7 +1605,9 @@ if (WITH_SETTINGS_DIALOG) {
         ...state.chats.byId,
         [IDLE_BOT_ID]: {
           ...state.chats.byId[IDLE_BOT_ID],
-          title: SETTINGS_BOT_NAME,
+          title: PARAMS.has("settings-title")
+            ? IDLE_TITLE
+            : state.chats.byId[IDLE_BOT_ID].title,
           description: SETTINGS_BOT_DESCRIPTION,
         },
         [SETTINGS_THREAD_ID]: chatProjection(SETTINGS_THREAD_ID, {
@@ -1700,6 +1726,7 @@ function buildProbe(): BotRowProbe {
     releaseWrites: () => {
       for (const release of heldWrites.splice(0)) release();
     },
+    approveDiscord: (server) => discord?.approve(server),
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {
         if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;
@@ -1819,7 +1846,9 @@ export function BotRowFixture(): ReactNode {
               </NotificationIndicatorsProvider>
             </div>
           </TaskPanelDrawerContext>
-          {CONNECT_RUNNER === null ? null : <UnifiedConnectorConnectMount />}
+          {CONNECT_RUNNER === null && discord === null ? null : (
+            <UnifiedConnectorConnectMount />
+          )}
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>
@@ -1837,4 +1866,6 @@ export function BotRowFixture(): ReactNode {
   );
 }
 
+// The way to Discord's page starts from the runner's own sign-in.
+await discord?.runner.signInFixture();
 mountFixturePage(() => <BotRowFixture />);

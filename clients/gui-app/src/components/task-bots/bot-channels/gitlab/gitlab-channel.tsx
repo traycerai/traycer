@@ -280,6 +280,7 @@ function attemptBelow(
         view={codeView}
         name={GITLAB}
         onBack={onCloseCode}
+        locked={false}
       />
     );
   if (notice === null) return null;
@@ -319,6 +320,8 @@ function AttemptRow(props: {
             onEnterCode={code.open}
             onCopyRequest={null}
             onCancel={returnActions(view).cancel}
+            locked={false}
+            cancelLocked={false}
           />
         ) : null
       }
