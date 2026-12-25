@@ -205,6 +205,16 @@ describe("useNewBotHostPin holds the rule's answer on the draft", () => {
     expect(placed()).toEqual({ hostId: "pc-last", chosenBy: "hold" });
   });
 
+  it("holds the host for a draft that has only a model chosen", () => {
+    mount(null);
+
+    act(() => {
+      useNewConversationModalStore.getState().setSettings(EPIC, SETTINGS);
+    });
+
+    expect(placed()).toEqual({ hostId: "pc-last", chosenBy: "hold" });
+  });
+
   it("lets a held host go when the draft is emptied, but keeps one the person picked", () => {
     mount(null);
     type("hello");

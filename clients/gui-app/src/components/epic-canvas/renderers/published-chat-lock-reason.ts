@@ -199,6 +199,19 @@ export function replicaChatLockReason(input: {
 }
 
 /**
+ * The locked composer's reason over the copy of a chat whose host runs and
+ * says that it cannot open the chat now.
+ */
+export function hostCannotOpenReason(input: {
+  readonly hostIsThisHost: boolean;
+  readonly hostLabel: string;
+  readonly chatKind: ChatTitleKind;
+}): string {
+  const host = input.hostIsThisHost ? "This device" : input.hostLabel;
+  return `${host} can't open this ${chatNoun(input.chatKind)} right now — showing the last published copy. Traycer keeps trying.`;
+}
+
+/**
  * Which copy the published branch is showing, and where its live counterpart
  * is - the sentence the tails above are appended to.
  *

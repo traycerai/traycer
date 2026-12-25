@@ -1503,9 +1503,8 @@ variable". The one exception is the auto-mode policy file's own
 through the window's own host, and every `environment.secrets.*` call names its
 environment (`hooks/environment/use-addressed-environment.ts`): a team's id on
 its pages, Personal's own id on the Personal pick (from `environment.list`,
-`ownerKind: "user"`, the resolver Details shares), and the host's own only on a
-Local pick, so a host that has not moved its settings still reads Personal's. A
-read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
+`ownerKind: "user"`, the resolver Details shares). A Local pick has none, so the
+page is the move's offer there (`environment/local-move-page.tsx`). A read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
 by you 24 Oct" ("replaced by you" after a replacement, from the current version)
 with **Replace**, **Remove** and **Details**; Details holds **Verify**
 (`environment.secrets.verify` by id), the rotation, **Versions** (Undo, Restore
@@ -1552,9 +1551,7 @@ a query or mutation, so it reaches no cache, and closing the dialog drops it. A
 refusal shows the host's words (`Connect to manage secrets.` when nothing was
 sent, with no session on this computer) or the `secretChangeRefusalLine` for a create refusal's code;
 `destination_unresolvable` reads "Couldn't reach <address>. Check the server
-address, then save again." On a team's host the page is the team line, no list;
-on a host whose version predates the page, "Update this host to use your secrets
-here." **Replace** (`environment.secrets.replaceValue`, compare-and-set on the
+address, then save again." **Replace** (`environment.secrets.replaceValue`, compare-and-set on the
 version the list showed; a stale answer asks to look again) carries the same
 custody sentence, and the row then reads the rotation
 (`environment.secrets.rotation`, polled every 3 s only while it moves): "New
@@ -1847,7 +1844,9 @@ hosts** action opens Settings for the displayed host. Settings remembers
 recent choices separately for each configuration. Each shortlist can use
 the last three explicitly accepted host IDs for that scope in this signed-in
 window. A default, a recovery fallback and a cancelled choice contribute
-nothing to history. The tour keeps its history for the current visit and
+nothing to history. The current and recent hosts decide which rows a
+shortlist holds, never their order: hosts in the task, this computer, other
+computers by name, then sandboxes by name. The tour keeps its history for the current visit and
 shows the selected host's name alone when it is the sole known choice.
 
 Where Settings is available, **Manage hosts…** in the account menu opens
@@ -2876,7 +2875,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`).
     `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this."; its stored value is kept.
     A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
-    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
+    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Composer opens with **`Toolbar style`** (`model.toolbarStyle`, Flat or Bordered, drawn as the real buttons): it styles every toolbar button, so it is an area row rather than a detail of the Model region it is stored on (C3).
     Usage and resources opens with **`Status bar on small screens`** where the phone layout is drawn (see Responsive Behavior).
@@ -5781,8 +5780,8 @@ min`): "The judge didn't finish in time, so it's asking you instead."
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
-  Local row, as for MCP servers, Skills and Sandboxes, the page stays in the
-  rail and shows the move's offer instead (`environment/local-move-page.tsx`):
+  Local row, as for Sandboxes and Secrets, the page shows the move's offer
+  instead (`environment/local-move-page.tsx`):
   one line on what the page gives, one on what moving adds, and Move to
   Personal, which opens the move sheet. Later storage rows go here too.
   - **The storage policy** (`panels/storage-policy-section.tsx`,

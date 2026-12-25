@@ -513,6 +513,28 @@ describe("newBotHost flags", () => {
     });
   });
 
+  it("is holdable but not settled for an own sandbox while the owners list is unread, then settled once read", () => {
+    const ownSandbox = {
+      hosts: [awake("box", OWN)],
+      leases: leasesOf("ready", "box"),
+      chatsRead: true,
+      sandboxList: "read" as const,
+    };
+
+    expect(answer({ ...ownSandbox, ownersRead: false })).toMatchObject({
+      hostId: "box",
+      ownerRead: true,
+      holdable: true,
+      settled: false,
+    });
+    expect(answer({ ...ownSandbox, ownersRead: true })).toMatchObject({
+      hostId: "box",
+      ownerRead: true,
+      holdable: true,
+      settled: true,
+    });
+  });
+
   it("is settled when the sandbox list failed, but never answers none then", () => {
     expect(answer({ ...ready, sandboxList: "failed" }).settled).toBe(true);
     expect(

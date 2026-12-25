@@ -18,7 +18,10 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { openActiveTileFind } from "@/lib/commands/tile-find";
 import type { OpenLink } from "@/lib/links/open-link";
+import { useTileFindStore } from "@/stores/tile-find";
 
 type RenderAsyncMock = (
   data: Blob,
@@ -246,6 +249,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useTileFindStore.getState().resetForTests();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -763,5 +767,84 @@ describe("<DocxPreview />", () => {
     expect(host.shadowRoot?.textContent).toContain("Current");
     expect(host.shadowRoot?.textContent).not.toContain("Stale");
     expect(onRenderFailure).not.toHaveBeenCalled();
+  });
+});
+
+describe("<DocxPreview /> answering the app's Find", () => {
+  function renderInTile(): void {
+    render(
+      <TileFindScope
+        node={{ id: "report", instanceId: "docx-tile", type: "workspace-file" }}
+        viewTabId="view-1"
+        tileId="pane-1"
+        epicId="epic-1"
+        isActive
+      >
+        <DocxPreview {...baseProps({})} />
+      </TileFindScope>,
+    );
+  }
+
+  function pressFind(): void {
+    act(() => {
+      openActiveTileFind();
+    });
+  }
+
+  it("opens its own search box with the cursor in it, and selects the words there on the next press", async () => {
+    mockRenderAsyncWith([{ widthPx: 400, paragraphs: [["Page one"]] }]);
+    renderInTile();
+    await waitForReady(1);
+
+    pressFind();
+    const searchBox =
+      screen.getByLabelText<HTMLInputElement>("Find in document");
+    expect(document.activeElement).toBe(searchBox);
+    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
+
+    fireEvent.change(searchBox, { target: { value: "page" } });
+    act(() => searchBox.blur());
+    pressFind();
+
+    expect(document.activeElement).toBe(searchBox);
+    expect(searchBox.value).toBe("page");
+    expect(searchBox.selectionStart).toBe(0);
+    expect(searchBox.selectionEnd).toBe("page".length);
+  });
+
+  it("takes over from the app's bar once ready, with the words typed there while the document loaded", async () => {
+    const rendering = new Deferred<unknown>();
+    state.renderAsync.mockImplementation((_data, body) => {
+      body.append(
+        buildDocxWrapper([
+          { widthPx: 400, paragraphs: [["Page one"], ["Page two"]] },
+        ]),
+      );
+      return rendering.promise;
+    });
+    renderInTile();
+    pressFind();
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "Pag" },
+    });
+
+    vi.useFakeTimers();
+    await act(async () => {
+      rendering.resolve(undefined);
+      await rendering.promise;
+    });
+
+    const searchBox =
+      screen.getByLabelText<HTMLInputElement>("Find in document");
+    expect(searchBox.value).toBe("Pag");
+    expect(document.activeElement).toBe(searchBox);
+    // The cursor waits after the words, ready for the next letter.
+    expect([searchBox.selectionStart, searchBox.selectionEnd]).toEqual([3, 3]);
+    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(screen.getByText("1 / 2")).not.toBeNull();
   });
 });

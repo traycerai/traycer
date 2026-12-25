@@ -295,7 +295,7 @@ import {
 import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import type { ChatPeerState } from "@/lib/chats/chat-peer-state";
 import {
   DEFAULT_CHAT_IDLE_TTL_MS,
   type ChatSessionAddress,
@@ -3205,6 +3205,9 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     readonly otherInstance: ChatSessionAddress | null;
   }
 
+  /** Whether the person is composing in the tile, which holds its host's return. */
+  const composing = { value: false };
+
   /**
    * What a tab of the chat wires: the tile's own binding, mounted only while
    * its tile is on a canvas, and the address and close the tab reads.
@@ -3212,7 +3215,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   function mountTile(
     instanceId: string,
     ownerUserId: string | undefined,
-    ownerPoolState: ChatOwnerPoolState,
+    ownerPoolState: ChatPeerState,
   ) {
     const result: { current: TileRead } = {
       current: {
@@ -3222,12 +3225,13 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         otherInstance: null,
       },
     };
-    function Binding(props: { readonly state: ChatOwnerPoolState }): null {
+    function Binding(props: { readonly state: ChatPeerState }): null {
       useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, {
         enabled: true,
         instanceId,
         ownerUserId,
         ownerPoolState: props.state,
+        holdOwnerReturn: composing.value,
       });
       const address = useTileSessionAddress(instanceId);
       const addressEntry = useChatOpenExpectation(ADDRESS);
@@ -3252,7 +3256,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       };
       return null;
     }
-    function Tile(props: { readonly state: ChatOwnerPoolState }): ReactNode {
+    function Tile(props: { readonly state: ChatPeerState }): ReactNode {
       const onCanvas = useEpicCanvasStore((state) =>
         Object.values(state.canvasByTabId).some(
           (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
@@ -3263,7 +3267,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     const view = render(<Tile state={ownerPoolState} />, { wrapper });
     return {
       result,
-      rerender: (props: { readonly state: ChatOwnerPoolState }): void => {
+      rerender: (props: { readonly state: ChatPeerState }): void => {
         view.rerender(<Tile state={props.state} />);
       },
       unmount: view.unmount,
@@ -3364,6 +3368,251 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         .peek(EPIC_ID, CHAT_ID, OWNER_HOST_ID)
         ?.store.getState().fatalClose?.code,
     ).toBe("HOST_OLDER_THAN_DATA");
+  });
+
+  describe("a chat its running host cannot open now", () => {
+    /** The tile on its running host, whose session says why it cannot open the chat. */
+    async function refusedTile(code: string, ownerUserId: string | undefined) {
+      composing.value = false;
+      const opened = servePoolAndOwner();
+      openTile(INSTANCE);
+      const tile = mountTile(INSTANCE, ownerUserId, "ready");
+      await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+      const host = on(opened, OWNER_HOST_ID);
+      if (host === undefined) throw new Error("the host was never asked");
+      const refuse = () =>
+        act(async () => {
+          host.session.emitRetriedRefusal(code);
+          await Promise.resolve();
+        });
+      await refuse();
+      return { opened, tile, host, refuse };
+    }
+
+    const hostSession = () =>
+      getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, OWNER_HOST_ID);
+
+    it.each(["CHAT_OPEN_FAILED", "CHAT_EVICTED_UNREACHABLE"])(
+      "is read from the pool after %s, while the host's session goes on asking",
+      async (code) => {
+        const { opened, tile, host, refuse } = await refusedTile(
+          code,
+          OWNER_USER_ID,
+        );
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        const asking = hostSession();
+
+        await refuse();
+
+        expect(tile.result.current.address).toEqual(OWN);
+        expect(on(opened, POOL_HOST_ID)?.session.closed).toBe(false);
+        expect(host.session.closed).toBe(false);
+        expect(asking).not.toBeNull();
+        expect(hostSession()).toBe(asking);
+      },
+    );
+
+    it.each(["SESSION_NOT_READY", "SESSION_CLOSED"])(
+      "stays with the host after %s",
+      async (code) => {
+        const { opened, tile } = await refusedTile(code, OWNER_USER_ID);
+
+        expect(tile.result.current.address).toBe(CHAT_ID);
+        expect(on(opened, POOL_HOST_ID)).toBeUndefined();
+      },
+    );
+
+    it("goes back to the host once the host sends the chat", async () => {
+      const { tile } = await refusedTile("CHAT_OPEN_FAILED", OWNER_USER_ID);
+      await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+
+      act(() => {
+        hostSession()?.store.setState((state) => ({
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          transcriptBaselineEpoch: state.connectionEpoch,
+          access: { role: "owner", ownerUserId: OWNER_USER_ID, canAct: true },
+        }));
+      });
+
+      await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+    });
+
+    it("goes back to the host's session when the cloud refuses the copy, and stays there on the next failed attempt", async () => {
+      const { opened, tile, host, refuse } = await refusedTile(
+        "CHAT_OPEN_FAILED",
+        OWNER_USER_ID,
+      );
+      await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
+
+      fatal(on(opened, POOL_HOST_ID), "CHAT_INDEX_UNAVAILABLE");
+      await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+      await refuse();
+
+      expect(tile.result.current.address).toBe(CHAT_ID);
+      expect(host.session.closed).toBe(false);
+      expect(opened.map((open) => open.hostId)).toEqual([
+        OWNER_HOST_ID,
+        POOL_HOST_ID,
+      ]);
+    });
+
+    const mountAgain = () => mountTile(INSTANCE, OWNER_USER_ID, "ready");
+
+    /** The host's newest session is closed for good. */
+    const closeForGood = (opened: WireOpen[]) =>
+      fatal(
+        opened.findLast((open) => open.hostId === OWNER_HOST_ID),
+        "CHAT_STORE_UNUSABLE",
+      );
+
+    it.each([
+      {
+        order: "before the tile is mounted again",
+        closesBefore: true,
+      },
+      { order: "after the tile is mounted again", closesBefore: false },
+    ])(
+      "is on the host's session when it closes for good $order",
+      async ({ closesBefore }) => {
+        const { opened, tile } = await refusedTile(
+          "CHAT_OPEN_FAILED",
+          OWNER_USER_ID,
+        );
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        if (closesBefore) {
+          closeForGood(opened);
+          await waitFor(() =>
+            expect(tile.result.current.address).toBe(CHAT_ID),
+          );
+        }
+        tile.unmount();
+
+        const again = mountAgain();
+        if (!closesBefore) closeForGood(opened);
+
+        await waitFor(() => expect(again.result.current.address).toBe(CHAT_ID));
+      },
+    );
+
+    it("stays on the copy while the person composes, though the host sends the chat, and goes to the host after", async () => {
+      const { tile } = await refusedTile("CHAT_OPEN_FAILED", OWNER_USER_ID);
+      await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+      composing.value = true;
+      tile.rerender({ state: "ready" });
+
+      await act(async () => {
+        hostSession()?.store.setState((state) => ({
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          transcriptBaselineEpoch: state.connectionEpoch,
+          access: { role: "owner", ownerUserId: OWNER_USER_ID, canAct: true },
+        }));
+        await Promise.resolve();
+      });
+      expect(tile.result.current.address).toEqual(OWN);
+
+      composing.value = false;
+      tile.rerender({ state: "ready" });
+      await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+    });
+
+    it.each(["offline", "dropped"] as const)(
+      "starts on the pool again when mounted again after its host was %s",
+      async (state) => {
+        composing.value = false;
+        servePoolAndOwner();
+        openTile(INSTANCE);
+        const tile = mountTile(INSTANCE, OWNER_USER_ID, state);
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        tile.unmount();
+
+        const again = mountAgain();
+
+        await waitFor(() => expect(again.result.current.address).toEqual(OWN));
+      },
+    );
+
+    it.each([
+      { history: "had shown from it", shownFirst: true },
+      { history: "had never shown from it", shownFirst: false },
+    ])(
+      "stays with the host through a reconnect after its final close, for a chat the tile $history",
+      async ({ shownFirst }) => {
+        composing.value = false;
+        const opened = servePoolAndOwner();
+        openTile(INSTANCE);
+        const tile = mountTile(INSTANCE, OWNER_USER_ID, "ready");
+        await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+        if (shownFirst) {
+          act(() => {
+            hostSession()?.store.setState((state) => ({
+              connectionStatus: "open",
+              snapshotLoaded: true,
+              transcriptBaselineEpoch: state.connectionEpoch,
+              access: {
+                role: "owner",
+                ownerUserId: OWNER_USER_ID,
+                canAct: true,
+              },
+            }));
+          });
+          // A changed transport rebuilds the session under the mounted tile,
+          // and the new one has to ask anew.
+          const rotated: RemoteHostDirectoryEntry = {
+            ...ownableTeamSandbox(),
+            publicKey: "rotated-key",
+          };
+          hostEntryRef.value = rotated;
+          tile.rerender({ state: "ready" });
+          await waitFor(() =>
+            expect(
+              opened.filter((open) => open.hostId === OWNER_HOST_ID),
+            ).toHaveLength(2),
+          );
+          expect(hostSession()?.store.getState().snapshotLoaded).toBe(false);
+        }
+        await act(async () => {
+          opened
+            .findLast((open) => open.hostId === OWNER_HOST_ID)
+            ?.session.emitRetriedRefusal("CHAT_OPEN_FAILED");
+          await Promise.resolve();
+        });
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        closeForGood(opened);
+        await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+
+        tile.rerender({ state: "connecting" });
+        expect(tile.result.current.address).toBe(CHAT_ID);
+        tile.rerender({ state: "ready" });
+        expect(tile.result.current.address).toBe(CHAT_ID);
+      },
+    );
+
+    it("leaves the copy at once on a final close while the host list is held, and stays with the host once ready", async () => {
+      const { opened, tile } = await refusedTile(
+        "CHAT_OPEN_FAILED",
+        OWNER_USER_ID,
+      );
+      await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+
+      tile.rerender({ state: "holding" });
+      expect(tile.result.current.address).toEqual(OWN);
+
+      closeForGood(opened);
+      expect(tile.result.current.address).toBe(CHAT_ID);
+
+      tile.rerender({ state: "ready" });
+      await settle();
+      expect(tile.result.current.address).toBe(CHAT_ID);
+    });
+
+    it("stays with the host in a tile that knows no owner of the chat", async () => {
+      const { opened, tile } = await refusedTile("CHAT_OPEN_FAILED", undefined);
+
+      expect(tile.result.current.address).toBe(CHAT_ID);
+      expect(on(opened, POOL_HOST_ID)).toBeUndefined();
+    });
   });
 
   describe("a pool-selected tile's refusal", () => {

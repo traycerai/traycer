@@ -1434,6 +1434,7 @@ const ANALYTICS_HARNESSES = new Set<string>([
 const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
   Object.keys({
     homeTab: true,
+    tracyTab: true,
     usageLimits: true,
     resourceMonitor: true,
     minimap: true,

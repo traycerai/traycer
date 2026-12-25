@@ -329,12 +329,11 @@ describe("useLandingComposerActions: the first message's files", () => {
       failed: true,
       deliveryError: "a.csv isn't available.",
     });
-    expect(methodsSent()).toEqual(["drafts.findFiles"]);
+    const asked = ["drafts.findFiles", "drafts.readFile"];
+    expect(methodsSent()).toEqual(asked);
 
     submit();
-    await waitFor(() =>
-      expect(methodsSent()).toEqual(["drafts.findFiles", "drafts.findFiles"]),
-    );
+    await waitFor(() => expect(methodsSent()).toEqual([...asked, ...asked]));
     queryClient.clear();
   });
 
@@ -454,7 +453,7 @@ describe("useLandingComposerActions: the first message's files", () => {
       });
       await waitFor(() => expect(result.current.isPending).toBe(false));
       if (outcome === "refused") {
-        expect(methodsSent()).toEqual(["drafts.findFiles"]);
+        expect(methodsSent()).toEqual(["drafts.findFiles", "drafts.readFile"]);
       } else {
         expect(methodsSent()).toContain("epic.create");
       }

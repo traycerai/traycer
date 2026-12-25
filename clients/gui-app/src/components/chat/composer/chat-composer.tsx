@@ -1740,6 +1740,7 @@ function ChatComposerImpl(
                       <FileUploadResumeContext value={resumeFileUpload}>
                         <ChatComposerEditorSlot
                           ref={editorRef}
+                          epicId={currentEpicId}
                           chatId={taskId}
                           pickerStore={pickerStore}
                           initialContent={editorStart}

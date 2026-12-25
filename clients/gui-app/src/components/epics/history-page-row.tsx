@@ -66,8 +66,6 @@ interface HistoryPageRowProps {
   /** Whether Tab lands on this row: the list is one stop. */
   readonly tabStop: boolean;
   readonly onFocusRow: (id: string) => void;
-  /** The keyboard is on this row, or its menu is open: do not fold it away. */
-  readonly onKeepRow: (epicId: string) => void;
   readonly onToggleSelection: (id: string) => void;
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onRequestSweep: (epicId: string) => void;
@@ -88,8 +86,7 @@ interface HistoryPageRowProps {
 export const HistoryPageRow = memo(function HistoryPageRow(
   props: HistoryPageRowProps,
 ) {
-  const { item, isOpen, selectionMode, onFocusRow, onKeepRow, onRowKeyDown } =
-    props;
+  const { item, isOpen, selectionMode, onFocusRow, onRowKeyDown } = props;
   const title = historyItemDisplayTitle(item);
   const marksId = useId();
   const matchId = useId();
@@ -117,8 +114,6 @@ export const HistoryPageRow = memo(function HistoryPageRow(
         focus.handlers.onFocus(event);
         setReached(true);
         onFocusRow(item.id);
-        // Not after a press: the fold would move what is under the pointer.
-        if (event.target.matches(":focus-visible")) onKeepRow(item.epicId);
       }}
       onBlur={focus.handlers.onBlur}
       className={historyRowCardClassName({
@@ -233,12 +228,7 @@ export const HistoryPageRow = memo(function HistoryPageRow(
       data-pinned={item.isPinned}
       className="group/list-row isolate [&_[data-history-row-target]]:scroll-mt-10"
     >
-      <ContextMenu
-        onOpenChange={(open) => {
-          menu.onOpenChange(open);
-          if (open) onKeepRow(item.epicId);
-        }}
-      >
+      <ContextMenu onOpenChange={menu.onOpenChange}>
         <ContextMenuTrigger asChild disabled={selectionMode || isDeleting}>
           {card}
         </ContextMenuTrigger>
