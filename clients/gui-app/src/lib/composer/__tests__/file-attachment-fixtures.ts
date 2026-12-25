@@ -42,8 +42,9 @@ function unused(): never {
  */
 export const UNUSED_REQUESTER: FileAttachmentUploadClient = {
   getRegistry: unused,
-  getActiveHost: unused,
-  getActiveHostId: unused,
+  // Readiness reads find no host, so nothing takes an upload up again.
+  getActiveHost: () => null,
+  getActiveHostId: () => null,
   getRequestContext: unused,
   // Read by the upload itself: the account the file was attached as.
   getRequestContextUserId: () => "user-file-uploads",
@@ -66,8 +67,6 @@ export function putOnlyRequester(
 ): FileAttachmentUploadClient {
   return {
     ...UNUSED_REQUESTER,
-    getActiveHost: () => null,
-    getActiveHostId: () => null,
     getRequestContextUserId: () => null,
     requestWithOptions,
   };
