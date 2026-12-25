@@ -100,10 +100,27 @@ function isStillAwaited(
   return request?.outcome === "waiting";
 }
 
+/** Whether a request that waited for the bot in `before` waits no longer. */
+function stoppedWaiting(
+  before: ReadonlyArray<ConnectorWebhookRequest> | undefined,
+  after: ReadonlyArray<ConnectorWebhookRequest>,
+): boolean {
+  const waiting = new Set(
+    after.flatMap(({ id, outcome }) => (outcome === "waiting" ? [id] : [])),
+  );
+  return (
+    before?.some(
+      ({ id, outcome }) => outcome === "waiting" && !waiting.has(id),
+    ) === true
+  );
+}
+
 /**
  * `GET /api/connector-bindings/webhooks/:bindingId/requests`: Recent requests.
  * `awaited` is read often until the bot has it. Any other that waits may wait
- * for a computer that is off, and keeps the usual pace.
+ * for a computer that is off, and keeps the usual pace. Once one waits no
+ * longer, the webhook's card and row, which count those that do, are read
+ * again too.
  */
 export function useBotWebhookRequestsQuery(
   bot: ConnectorBotKey,
@@ -115,14 +132,22 @@ export function useBotWebhookRequestsQuery(
     queryOptions<ReadonlyArray<ConnectorWebhookRequest>>({
       queryKey: botConnectorQueryKeys.webhookRequests(viewer, bot, bindingId),
       meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () =>
-        (
-          await sendBotConnectorRead(viewer, {
-            op: "webhooks.requests",
-            bindingId,
-            bot,
-          })
-        ).requests,
+      queryFn: async ({ client, queryKey }) => {
+        const { requests } = await sendBotConnectorRead(viewer, {
+          op: "webhooks.requests",
+          bindingId,
+          bot,
+        });
+        const before =
+          client.getQueryData<ReadonlyArray<ConnectorWebhookRequest>>(queryKey);
+        if (stoppedWaiting(before, requests)) {
+          void refreshBotConnectorReads(client, {
+            queryKey: botConnectorQueryKeys.webhooks(viewer, bot),
+            exact: true,
+          });
+        }
+        return requests;
+      },
       enabled: viewer.ready,
       retry: retryBotConnectorRead,
       staleTime: 0,

@@ -958,6 +958,12 @@ export interface ChatMessage {
     | "webhook"
   >;
   /**
+   * The key of the turn that took in this webhook request, once that turn has
+   * ended by itself. Absent while the turn runs or is not loaded, when it was
+   * stopped, interrupted or failed, and on every other row.
+   */
+  finishedInTurn?: string;
+  /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
    * its kind and the one thing it points at. Absent on every other row.
    */

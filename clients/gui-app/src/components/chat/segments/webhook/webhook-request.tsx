@@ -5,8 +5,16 @@ import {
   WEBHOOK_REQUEST_NO_TEXT,
   type WebhookRequestParts,
 } from "@/components/chat/segments/webhook/webhook-request-parts";
+import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
 import { cn } from "@/lib/utils";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+
+/**
+ * What an open fold's divider says already, kept for a screen reader and for
+ * find, which shows it while its current match is in it. Find passes over the
+ * bare `sr-only` class, so it is only ever written under a variant here.
+ */
+const SAID_BY_THE_DIVIDER = "text-ellipsis not-data-find-whole-line:sr-only";
 
 /**
  * A request a webhook received, as its sender wrote it. Every word but the
@@ -22,14 +30,20 @@ export function WebhookRequest(props: {
   const { fields, name, noText, revealed, text, title } = props.parts;
   const [open, setOpen] = useState(false);
   const wholeId = useId();
+  const box = useOutsideFoldBox();
+  const titleSaid = box !== null && !box.titled;
   return (
     <div className="flex w-full min-w-0 flex-col gap-2 text-ui-sm">
       <div className="flex min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
-        <Webhook aria-hidden className="size-4 shrink-0" />
+        {box === null ? (
+          <Webhook aria-hidden className="size-4 shrink-0" />
+        ) : null}
         <span className="sr-only">Webhook</span>
         <span
           data-chat-find-unit={props.senderFindUnitId}
-          className="min-w-0 flex-1 truncate"
+          className={
+            box === null ? "min-w-0 flex-1 truncate" : SAID_BY_THE_DIVIDER
+          }
         >
           {name}
         </span>
@@ -37,9 +51,19 @@ export function WebhookRequest(props: {
       </div>
       <div
         data-chat-find-unit={props.contentFindUnitId}
-        className="flex min-w-0 flex-col gap-2 wrap-anywhere"
+        className={cn(
+          "flex min-w-0 flex-col gap-2 wrap-anywhere",
+          // With its title said by the divider and nothing more to it, a
+          // request takes no line, and no gap, until find shows the title.
+          titleSaid &&
+            saysOnlyItsTitle(props.parts) &&
+            "-mt-2 has-data-find-whole-line:mt-0",
+        )}
       >
-        <p dir="auto" className="m-0 font-semibold">
+        <p
+          dir="auto"
+          className={titleSaid ? SAID_BY_THE_DIVIDER : "m-0 font-semibold"}
+        >
           {title}
         </p>
         {fields.length === 0 ? null : (
@@ -107,4 +131,12 @@ export function WebhookRequest(props: {
       )}
     </div>
   );
+}
+
+function saysOnlyItsTitle({
+  fields,
+  noText,
+  text,
+}: WebhookRequestParts): boolean {
+  return fields.length === 0 && !noText && text === null;
 }

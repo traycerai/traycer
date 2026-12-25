@@ -148,6 +148,8 @@ export interface OutsideFoldHead {
   readonly label: string;
   /** How many messages it stands for. */
   readonly count: number;
+  /** It counts a webhook's requests under the webhook's name alone. */
+  readonly requests?: boolean;
   readonly open: boolean;
 }
 
@@ -156,6 +158,16 @@ export interface OutsideFoldEdges {
   readonly head: OutsideFoldHead | null;
   /** The item is the last of an open fold, which a rule closes under it. */
   readonly end: boolean;
+  /** The box it is drawn in, one for what a webhook's turn took in and answered. */
+  readonly box?: OutsideFoldBox;
+}
+
+/** Where in its open fold's box an item stands. */
+export interface OutsideFoldBox {
+  readonly first: boolean;
+  readonly last: boolean;
+  /** The divider does not name the box's requests, so each says its own title. */
+  readonly titled: boolean;
 }
 
 export type TranscriptListRow =
