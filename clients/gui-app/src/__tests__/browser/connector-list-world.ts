@@ -115,9 +115,12 @@ export class ConnectorListWorld {
     for (const { id } of CONNECTOR_LIST_SERVICES) {
       if (id === "github") continue;
       const offersTools = CONNECTOR_CATALOGUE.some((entry) => entry.id === id);
+      const offersEvents = id in EVENTS;
+      // The server sends no row for a service with neither part.
+      if (!offersTools && !offersEvents) continue;
       this.services.set(id, {
         tools: offersTools ? "disconnected" : null,
-        events: id in EVENTS ? "disconnected" : null,
+        events: offersEvents ? "disconnected" : null,
         account: null,
         saved: false,
         on: true,
