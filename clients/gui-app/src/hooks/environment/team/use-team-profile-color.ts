@@ -52,7 +52,9 @@ export function useTeamProfileColor(
           );
           // This page reads the cloud's list; a computer runs from its own copy.
           if (result.kind === "ok" && !pressedSignInEnded(request.pressed))
-            await handOver(request.environmentId);
+            handOver(request.environmentId);
+          if (result.kind === "failed" && result.mayHaveLanded)
+            throw new Error("Couldn't confirm this change was saved.");
           if (
             result.kind === "failed" ||
             (result.kind !== "ok" && pressedSignInEnded(request.pressed))
@@ -61,6 +63,7 @@ export function useTeamProfileColor(
           return result;
         },
       ),
+    onError: (error) => toastSaveFailure(error, error.message),
     onSettled: (_data, _error, request) =>
       queries.invalidateQueries({
         queryKey: cloudProviderKeyKeys.records(
@@ -91,8 +94,7 @@ export function useTeamProfileColor(
           onOutcome({ outcome: "forbidden" });
         else onOutcome({ outcome: "conflict", current: null });
         return result.kind === "ok";
-      } catch (error) {
-        toastSaveFailure(error, SAVE_FAILED);
+      } catch {
         return false;
       }
     },

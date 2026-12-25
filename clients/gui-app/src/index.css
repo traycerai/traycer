@@ -4,6 +4,7 @@
 @import "@fontsource-variable/figtree";
 @import "./editor-core/styles/editor.css";
 @import "./styles/usage-analytics-chart.css";
+@import "./styles/caret-rest.css";
 @import "./styles/image-preview.css";
 @import "./styles/theme-fallback.css";
 @import "./styles/theme-surfaces.css";
@@ -2383,4 +2384,15 @@ html[data-chips-as-twins]
 .react-flow__edge:focus-visible .react-flow__edge-path {
   stroke: var(--ring);
   stroke-width: 2;
+}
+
+/*
+ * A line an ellipsis cuts, while the find bar's current match is in it
+ * (`chat-find-highlighter.ts`): the match can be in the part that is cut.
+ */
+[data-find-whole-line] {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-line-clamp: none;
 }

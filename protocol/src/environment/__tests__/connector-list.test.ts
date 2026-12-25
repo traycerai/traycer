@@ -82,6 +82,11 @@ const CASES: ReadonlyArray<
     retriable("You cancelled in Jira"),
   ],
   [
+    failure("connector_access_denied", {}),
+    GITHUB,
+    retriable("Cancelled on GitHub"),
+  ],
+  [
     failure("connector_state_expired", {}),
     SLACK,
     retriable("Slack request expired"),
@@ -210,8 +215,7 @@ const CASES: ReadonlyArray<
     GITHUB,
     {
       ...retriable("Only an owner of acme can connect it"),
-      message:
-        "Can you let me add the Traycer app in our GitHub account, or connect it from Traycer yourself?",
+      message: "Can you connect acme on GitHub from Traycer?",
     },
   ],
   [
@@ -402,6 +406,7 @@ describe("connectorAddress", () => {
     ["acme-mcp", ["-p", "hunter2"], "acme-mcp -p ••••"],
     ["acme-mcp", ["-phunter2"], "acme-mcp -p••••"],
     ["acme-mcp", ["-p=hunter2"], "acme-mcp -p=••••"],
+    ["acme-mcp", ["-p=-hunter2"], "acme-mcp -p=••••"],
     ["acme-mcp", ["-P", "letmein"], "acme-mcp -P ••••"],
     ["acme-mcp", ["-p", "open the door"], "acme-mcp -p ••••door"],
     ["redis-cli", ["-a", "hunter2"], "redis-cli -a ••••"],

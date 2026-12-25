@@ -160,6 +160,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "method-on-non-schema knownStates.has (protocol/src/environment/github-accounts.ts)",
+    {
+      count: 1,
+      reason:
+        "a module-level ReadonlySet that nothing writes to; `.has` only reads it, in the refine that tells an account's unknown state, at parse time",
+    },
+  ],
+  [
     "method-on-non-schema uniqueColumns.max (protocol/src/host/factory-dashboard/widgets-v2.ts)",
     {
       count: 1,

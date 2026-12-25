@@ -1080,7 +1080,8 @@ export class MobilePushRegistration {
     };
   }
 
-  private emitClick(payload: unknown): void {
+  /** Hands the GUI a press, held until it subscribes: a tap or a chat link. */
+  emitClick(payload: unknown): void {
     if (this.clickHandler !== null) {
       this.clickHandler(payload);
       return;

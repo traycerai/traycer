@@ -33,7 +33,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { seedLanes } from "@/lib/registries/test-support/pool-task-tab-fixture";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useEpicShown } from "@/lib/epic-selectors";
 import { appLogger } from "@/lib/logger";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -79,7 +79,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 function Content() {
-  return useEpicSnapshotLoaded() ? <p>Task content</p> : null;
+  return useEpicShown() ? <p>Task content</p> : null;
 }
 
 /** The task's surface: it renders once the window has a session for it. */
@@ -305,6 +305,32 @@ describe("a task the pool must convert first", () => {
     );
     pressRetry();
     expect(retryMigration).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps content that is loading again on screen when the server it moves to reports a conversion", async () => {
+    const { authority, spy } = mountTask(COMPUTER);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const computer = spy.sessions.at(0);
+    seedLanes(computer, CONVERTED, TITLE);
+    await screen.findByText("Task content");
+    const shown = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+
+    assertPoolTaskLanes(computer, "expected the task's lanes");
+    act(() =>
+      computer.status.onSnapshot(
+        poolStatusLaneSnapshot("restarted-epoch"),
+        true,
+      ),
+    );
+    await waitFor(() => expect(shown?.store.getState().reloading).toBe(true));
+
+    await act(() => authority.goCold(COMPUTER));
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    openWithConversion(spy.sessions.at(1), RUNNING);
+
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(shown);
+    expect(screen.getByText("Task content")).toBeTruthy();
+    expect(screen.queryByTestId("epic-migration-modal")).toBeNull();
   });
 
   it("keeps content on screen when the server it moves to reports a conversion", async () => {

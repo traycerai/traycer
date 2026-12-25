@@ -991,6 +991,7 @@ function activationRoute(
       return parsed.envelope.route;
     case "legacy":
       return parsed.payload;
+    case "chatLink":
     case "unknown":
       return null;
   }

@@ -22,7 +22,6 @@ import { useConfigurationSource } from "@/components/settings/environment/config
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import {
   onPressedSignIn,
-  useCloudSavePress,
   useEnvironmentCloudOwnRead,
   useEnvironmentHandOver,
   type PressedCloudSave,
@@ -60,6 +59,12 @@ export function useCustomConnectorSignIn(
   });
 }
 
+/** The environment a check asks in, on the sign-in of the press that asked. */
+export interface CustomConnectorCheckRequest {
+  readonly environmentId: string;
+  readonly pressed: PressedCloudSave;
+}
+
 /**
  * Asks how an address signs in, or tries a key on it. `readBody` hands the
  * body over once, when it is sent: an address can hold a key, so neither is
@@ -70,15 +75,14 @@ export function useCustomConnectorCheck(
 ): UseMutationResult<
   CustomConnectorCheckAnswer,
   HostRpcError,
-  { readonly environmentId: string }
+  CustomConnectorCheckRequest
 > {
-  const press = useCloudSavePress();
   return usePressCapturedMutation<
     CustomConnectorCheckAnswer,
     HostRpcError,
-    { readonly environmentId: string },
+    CustomConnectorCheckRequest,
     PressedCloudSave
-  >(() => press(null), {
+  >(({ pressed }) => pressed, {
     mutationKey: environmentMutationKeys.configurationMcpServersCheck(),
     mutationFn: ({ environmentId }, { cloud }) =>
       withHostQueryErrorBoundary(SAVE_METHOD, async () => {
@@ -99,11 +103,15 @@ export type CustomConnectorSubmission = Pick<
   "seen" | "definition" | "credential" | "awaitsSignIn" | "switchOn"
 >;
 
-/** Never its address, its key or its headers. */
+/**
+ * Never its address, its key or its headers. `pressed` is the sign-in Add was
+ * pressed on: a try before the save must not move the save to a later one.
+ */
 export interface CustomConnectorSaveRequest {
   readonly environmentId: string;
   readonly serverId: string | null;
   readonly fence: GuardedConnectorFence | null;
+  readonly pressed: PressedCloudSave;
 }
 
 export type CustomConnectorSaveAnswer = McpServerWriteResult & {
@@ -132,14 +140,13 @@ export function useCustomConnectorSave(
 > {
   const queries = useQueryClient();
   const viewerId = useServicesViewerId();
-  const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
     CustomConnectorSaveAnswer,
     HostRpcError,
     CustomConnectorSaveRequest,
     PressedCloudSave
-  >(() => press(null), {
+  >(({ pressed }) => pressed, {
     mutationKey: environmentMutationKeys.configurationMcpServersPut(),
     mutationFn: ({ environmentId, serverId, fence }, pressed) =>
       onPressedSignIn(pressed, SAVE_METHOD, SAVE_FAILED, (cloud) =>
@@ -155,7 +162,7 @@ export function useCustomConnectorSave(
               serverId,
               fence: fence?.stamp ?? null,
             });
-            await handOver(environmentId);
+            handOver(environmentId);
             return saved;
           } catch (error) {
             if (

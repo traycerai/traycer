@@ -31,6 +31,8 @@ interface AnchoredDraftSendToChatProps {
   readonly selection: CanvasSelection;
   readonly readDraft: () => JsonContent;
   readonly disabled: boolean;
+  /** Told when a send starts, and when it has ended either way. */
+  readonly onSending: (sending: boolean) => void;
   readonly onSent: () => void;
   readonly onFailure: (text: string) => void;
 }
@@ -73,6 +75,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
   const menuClosed = useSendToMenuClosed();
   const send = useMutation({
     mutationKey: canvasMutationKeys.attach(scope.artifactId),
+    onMutate: () => props.onSending(true),
     mutationFn: async (chatId: string | null) => {
       // Read the text before anything moves: the capture and the attach are
       // async, and the box is gone once they land.
@@ -114,6 +117,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
     onError: (error: Error) => {
       props.onFailure(error.message);
     },
+    onSettled: () => props.onSending(false),
   });
   return (
     <SendToButton

@@ -631,6 +631,7 @@ function createDirtyEpicHandle(
     accessLost: false,
     epicDeleted: null,
     snapshotLoaded: true,
+    reloading: false,
     snapshotFetchError: null,
     migration: {
       status: "idle",

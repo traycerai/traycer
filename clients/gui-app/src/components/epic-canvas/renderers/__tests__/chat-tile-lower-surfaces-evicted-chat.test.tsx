@@ -725,7 +725,7 @@ function ResolvedChatLowerSurface(props: {
           <ChatLowerInteractionSurfaces {...props.lower} />
         </ChatStateLineContext.Provider>
       </ChatSandboxFooterBlocksComposerContext.Provider>
-      <ChatSandboxFooter line={view.line} />
+      <ChatSandboxFooter line={view.line} typingStarts />
     </>
   );
 }

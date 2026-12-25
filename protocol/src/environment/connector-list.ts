@@ -238,12 +238,14 @@ const RELATIVE_PATH = /^[A-Z]?[a-z][a-z.-]*(?:\/[A-Z]?[a-z][a-z\d._-]*)+\/?$/;
 
 /**
  * Whether a one-letter option is followed by a password. Nearly anything can be
- * one after `-p`. The other letters often stand before a plain name.
+ * one after `-p`. The other letters often stand before a plain name. A separate
+ * word that starts with `-` is the next option; one in the option's own word,
+ * `-p=-x`, is its value.
  */
-function isPasswordOf(option: string, value: string): boolean {
+function isPasswordOf(option: string, value: string, inline: boolean): boolean {
   if (
     value === "" ||
-    value.startsWith("-") ||
+    (!inline && value.startsWith("-")) ||
     NOT_A_PASSWORD.test(value) ||
     RELATIVE_PATH.test(value) ||
     isPath(value)
@@ -254,9 +256,14 @@ function isPasswordOf(option: string, value: string): boolean {
   );
 }
 
-function shownValue(option: string, value: string, hide: Hide): string {
+function shownValue(
+  option: string,
+  value: string,
+  hide: Hide,
+  inline: boolean,
+): string {
   const bare = value.replace(/^["']|["']$/g, "");
-  return isPasswordOf(option, bare) ? hide(bare) : value;
+  return isPasswordOf(option, bare, inline) ? hide(bare) : value;
 }
 
 /** `npx --call=<script>`, the script in the option's own word. */
@@ -276,8 +283,8 @@ function shownWord(before: string, word: string, hide: Hide): string {
   const [, option = "", value = ""] =
     /^(-[akpPsw]=|-[pP](?![a-z-]+(?:=|$)))(.+)$/s.exec(word) ?? [];
   return option === ""
-    ? shownValue(before, word, hide)
-    : option + shownValue(option.slice(0, 2), value, hide);
+    ? shownValue(before, word, hide, false)
+    : option + shownValue(option.slice(0, 2), value, hide, true);
 }
 
 /** A shell's script, which is one word of the command and holds several. */
@@ -370,6 +377,7 @@ export function connectorFailureLine(
     retry: false,
   });
   const changed = failed("The connector changed while you were connecting");
+  const { accountLogin } = failure;
   const roleRefused = (line: string): ConnectorFailureLine => ({
     ...failed(line),
     message: `Can you let me add the Traycer app in our ${name} ${noun}, or connect it from Traycer yourself?`,
@@ -387,7 +395,11 @@ export function connectorFailureLine(
   if (account !== null) return failed(account);
   switch (failure.code) {
     case "connector_access_denied":
-      return failed(`You cancelled in ${name}`);
+      return failed(
+        catalogueId === "github"
+          ? GITHUB_ACCOUNT_COPY.cancelled
+          : `You cancelled in ${name}`,
+      );
     case "connector_state_expired":
       return failed(`${name} request expired`);
     case "connector_provider_refused":
@@ -421,9 +433,12 @@ export function connectorFailureLine(
           : "Different GitHub user",
       );
     case "github_owner_required":
-      return roleRefused(
-        `Only an owner${failure.accountLogin ? ` of ${failure.accountLogin}` : ""} can connect it`,
-      );
+      return accountLogin
+        ? {
+            ...failed(`Only an owner of ${accountLogin} can connect it`),
+            message: githubConnectMessage(accountLogin),
+          }
+        : roleRefused("Only an owner can connect it");
     case "connector_callback_forbidden":
       return failed("Different Traycer account");
     case "unauthorized":

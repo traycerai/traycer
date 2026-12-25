@@ -110,11 +110,14 @@ const githubTripLogin = lazySchema(() =>
 /**
  * What the browser is sent to GitHub for.
  * - `connect`: approve Traycer, then the account list, or straight on to the
- *   install page when no account has Traycer yet.
+ *   install page when no account has Traycer yet. With a `linkId` it is for
+ *   that account, as when signing in again: once the account is connected the
+ *   attempt ends as `connected` with it, and otherwise on the list.
  * - `install`: the install page, on the account named here if there is one.
  * - `switch`: GitHub asks which user.
  * - `look`: the settings of the account named here, for a person with several
- *   GitHub users. The browser stays on GitHub and nothing comes back.
+ *   GitHub users. The browser stays on GitHub, and the attempt ends as
+ *   `cancelled` once it is sent there.
  */
 export const githubConnectTripSchema = lazySchema(() =>
   z
@@ -148,12 +151,16 @@ const githubDashboardStart = lazySchema(() =>
   }),
 );
 export const githubConnectorInstallStartBodySchema = lazySchema(() =>
-  githubDashboardStart.extend({
-    actionSnapshot: githubSnapshotSchema,
-    /** Connects this link's account or refuses. Without it, any account. */
-    linkId: z.string().uuid().optional(),
-    github: githubConnectTripSchema.optional(),
-  }),
+  githubDashboardStart
+    .extend({
+      actionSnapshot: githubSnapshotSchema,
+      /** Connects this link's account or refuses. Without it, any account. */
+      linkId: z.string().uuid().optional(),
+      github: githubConnectTripSchema.optional(),
+    })
+    .refine(
+      ({ linkId, github }) => linkId === undefined || github === undefined,
+    ),
 );
 export const githubPersonLinkStartBodySchema = githubDashboardStart;
 export const githubConnectorInstallStartResponseSchema = lazySchema(() =>
@@ -566,7 +573,10 @@ export const githubAccountReasonSchema = lazySchema(() =>
     /** Traycer suspended itself there. Nobody can lift it on GitHub. */
     "suspended_by_traycer",
     "removed",
-    /** Also on an approved request that only waits for the sign-in. */
+    /**
+     * The sign-in of whoever connected it, who may not be the viewer. Also on
+     * the viewer's own approved request that only waits for their sign-in.
+     */
     "sign_in_ended",
     /** The viewer ended their own sign-in here. */
     "unlinked",
@@ -694,8 +704,8 @@ export const GITHUB_ACCOUNT_COPY = {
   askAgain: "Ask again",
   stopWaiting: "Stop waiting",
   approvedOnGithub: "Approved on GitHub",
-  ownerCanFinish: (account: string) =>
-    `An owner of ${account} can finish connecting`,
+  ownerCanFinish: (account: string | null) =>
+    `An owner of ${account ?? "this GitHub account"} can finish connecting`,
   installedNotConnected: "Installed on GitHub, not connected",
   personLeft: (person: string, environment: string) =>
     `${person} left ${environment}`,
@@ -710,7 +720,7 @@ export const GITHUB_ACCOUNT_COPY = {
   agentsFor: (login: string) => `Agents that can use ${login}`,
   allAgents: "All agents",
   chooseAgents: "Choose agents",
-  useForAllAgents: "Use for all agents",
+  forAllAgents: "Use for all agents",
 
   disconnectFrom: (environment: string) => `Disconnect from ${environment}`,
   disconnectTitle: (login: string, environment: string) =>
@@ -736,7 +746,7 @@ export const GITHUB_ACCOUNT_COPY = {
   alsoIn: (environments: readonly string[]) =>
     `Also in ${environmentNames(environments)}`,
   checkOnGithub: "Check on GitHub",
-  useDifferent: "Use a different account",
+  differentAccount: "Use a different account",
   ownerOnly: "Only an owner can connect it",
   loadingAccounts: "Loading accounts",
   accountsFailed: "Couldn’t load GitHub accounts",

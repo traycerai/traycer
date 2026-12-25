@@ -94,6 +94,8 @@ function unsentDraft(
       startSelection: null,
       hold,
       holdSelection: () => undefined,
+      placeholder: null,
+      sendOnly: false,
     },
   };
 }
@@ -119,6 +121,11 @@ async function openingBox(
               workspaceControls: null,
               onSubmitMessage: null,
               topSpacing: "normal",
+              sendDisabled: false,
+              sendDisabledHint: null,
+              sendDisabledNotice: "toast",
+              activeTurnStatus: "running",
+              stopDisabled: false,
               restoredDraft,
             }}
             routeMatches

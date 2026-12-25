@@ -64,6 +64,7 @@ import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-cata
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
@@ -140,6 +141,13 @@ const POLL_INTERVAL_MS = 2_000;
 const AWAKE_POLL_INTERVAL_MS = 250;
 const AWAKE_POLL_WINDOW_MS = 10_000;
 const AWAKE_POLL_ROUNDS = 16;
+/**
+ * Settings can take most of a minute to apply. While they are all that is
+ * missing, a visible window looks again after half a second, for as long as
+ * they usually take; past that it is back at the ordinary pace.
+ */
+const SETTINGS_POLL_INTERVAL_MS = 500;
+const SETTINGS_POLL_WINDOW_MS = 45_000;
 /** An optional quote must not hold up the create if its shared read stalls. */
 const CATALOGUE_PREFLIGHT_BUDGET_MS = 2_000;
 
@@ -1460,10 +1468,10 @@ const awakePauses = new WeakMap<QueryClient, Promise<void>>();
  * Runs in the short pause share it: they look again together, and the list
  * query joins reads made together into one request.
  */
-function awakePause(deps: StagedSandboxRunDeps): Promise<void> {
+function awakePause(deps: StagedSandboxRunDeps, ms: number): Promise<void> {
   const running = awakePauses.get(deps.queryClient);
   if (running !== undefined) return running;
-  const pause = deps.sleep(AWAKE_POLL_INTERVAL_MS).finally(() => {
+  const pause = deps.sleep(ms).finally(() => {
     awakePauses.delete(deps.queryClient);
   });
   awakePauses.set(deps.queryClient, pause);
@@ -1471,27 +1479,39 @@ function awakePause(deps: StagedSandboxRunDeps): Promise<void> {
 }
 
 /** `applying` starts at the first list read that shows the sandbox awake. */
-function wokeRecently(surfaceKey: string, now: number): boolean {
+function wokeWithin(
+  surfaceKey: string,
+  now: number,
+  windowMs: number,
+): boolean {
   const stage = readStagedSandbox(surfaceKey);
   if (stage?.step !== "applying" || stage.stepAt === null) return false;
   const age = now - stage.stepAt;
-  return age >= 0 && age < AWAKE_POLL_WINDOW_MS;
+  return age >= 0 && age < windowMs;
 }
 
 /** The pause after each of one wait's rounds: short at first once awake. */
 function roundPause(
   surfaceKey: string,
   deps: StagedSandboxRunDeps,
-): () => Promise<void> {
+): (round: "waiting" | "settings") => Promise<void> {
   let awakeRounds = 0;
-  return () => {
+  return (round) => {
+    const now = deps.now();
     if (
-      awakeRounds >= AWAKE_POLL_ROUNDS ||
-      !wokeRecently(surfaceKey, deps.now())
+      awakeRounds < AWAKE_POLL_ROUNDS &&
+      wokeWithin(surfaceKey, now, AWAKE_POLL_WINDOW_MS)
+    ) {
+      awakeRounds += 1;
+      return awakePause(deps, AWAKE_POLL_INTERVAL_MS);
+    }
+    if (
+      round === "settings" &&
+      isDocumentVisible() &&
+      wokeWithin(surfaceKey, now, SETTINGS_POLL_WINDOW_MS)
     )
-      return deps.sleep(POLL_INTERVAL_MS);
-    awakeRounds += 1;
-    return awakePause(deps);
+      return awakePause(deps, SETTINGS_POLL_INTERVAL_MS);
+    return deps.sleep(POLL_INTERVAL_MS);
   };
 }
 
@@ -1535,7 +1555,7 @@ async function settle(
     }
     const settled = await settleRow(input, row, savedWake, refreshDirectory);
     if (settled === "finished") return;
-    await pause();
+    await pause(settled);
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -1585,7 +1605,7 @@ async function settleRow(
   row: SandboxSummary | null | undefined,
   savedWake: string | null | undefined,
   refreshDirectory: () => void,
-): Promise<"waiting" | "finished"> {
+): Promise<"waiting" | "settings" | "finished"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
     return "finished";
@@ -1642,11 +1662,14 @@ async function readRegisteredSettings(
   return { registration, settings };
 }
 
-/** A connected host must prove configuration delivery before its message is handed off. */
+/**
+ * A connected host must prove configuration delivery before its message is
+ * handed off. `settings`: the host answered, and they are still applying.
+ */
 async function settleSettings(
   input: SandboxSettlement,
   initialEntry: HostDirectoryEntry | null,
-): Promise<"waiting" | "finished"> {
+): Promise<"waiting" | "settings" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
   setup.observeHostDirectory(deps.directory);
   let entry = initialEntry;
@@ -1693,7 +1716,7 @@ async function settleSettings(
         fail(surfaceKey, problem);
         return "finished";
       }
-      if (!ready) return "waiting";
+      if (!ready) return "settings";
     }
     report(surfaceKey, "delivering", deps.now());
     handOff(surfaceKey, started.hostId, deps, input.lifetime);

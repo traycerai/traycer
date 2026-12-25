@@ -389,6 +389,10 @@ function waitingSendRefusal(waiting: WaitingChatSandbox): string {
   return `${sandbox.displayName} is ${word}. You can send again in a moment.`;
 }
 
+/** A copy's notice beside the line of a sandbox Traycer can't connect to. */
+export const UNREACHABLE_SANDBOX_COPY_NOTICE =
+  "This conversation stays readable while its sandbox reconnects.";
+
 /** A sandbox whose state this device cannot tell yet. */
 function unknownSandboxLine(name: string): string {
   return `${name} isn't available — this conversation stays readable.`;

@@ -64,8 +64,15 @@ export type GithubAccountAction =
   | { readonly kind: "connect"; readonly label: string }
   /** The install page on GitHub, for this account. */
   | { readonly kind: "install"; readonly label: string }
-  /** The account list, after GitHub's approval when there is no sign-in. */
-  | { readonly kind: "sign-in"; readonly label: string }
+  /**
+   * The account list, after GitHub's approval when there is no sign-in.
+   * `linkId` is the account that signing in brings back, if it is for one.
+   */
+  | {
+      readonly kind: "sign-in";
+      readonly label: string;
+      readonly linkId: string | null;
+    }
   /** The same press once more. */
   | { readonly kind: "again"; readonly label: string }
   /** The account's page on GitHub. */
@@ -114,7 +121,12 @@ export function githubAccountView(
   github: GithubStanding,
   environment: string | null,
 ): GithubAccountView {
-  const { status, reason, manageUrl } = account;
+  const { status, statusReason, manageUrl } = account;
+  const reason =
+    account.reason ??
+    (statusReason === "github_installation_suspended"
+      ? "suspended"
+      : undefined);
   const open = (label: string, page: string): GithubAccountAction | null =>
     manageUrl === null ? null : { kind: "open", label, url: manageUrl + page };
   if (status === "connected")
@@ -153,7 +165,7 @@ export function githubAccountView(
         account.personName === undefined || environment === null
           ? COPY.disconnected
           : COPY.personLeft(account.personName, environment),
-        { action: { kind: "sign-in", label: COPY.reconnect } },
+        { action: { kind: "sign-in", label: COPY.reconnect, linkId: null } },
       );
     default:
       return status === "awaiting_approval"
@@ -171,17 +183,19 @@ function githubRequestView(
   environment: string | null,
 ): GithubAccountView {
   const giveUp = "stop-waiting";
-  const { reason, statusReason, viewerCanFinish } = account;
-  if (reason === "owner_can_finish" || viewerCanFinish === false)
-    return view(
-      "waiting",
-      COPY.ownerCanFinish(githubAccountName(account.accountLogin)),
-      { giveUp, message: githubRequestMessage(account, environment) },
-    );
+  const { reason, statusReason, viewerCanFinish, linkId } = account;
+  if (
+    reason === "owner_can_finish" ||
+    (reason === undefined && viewerCanFinish === false)
+  )
+    return view("waiting", COPY.ownerCanFinish(account.accountLogin), {
+      giveUp,
+      message: githubRequestMessage(account, environment),
+    });
   if (reason === "sign_in_ended")
     return view("done", COPY.approvedOnGithub, {
       giveUp,
-      action: { kind: "sign-in", label: COPY.signIn },
+      action: { kind: "sign-in", label: COPY.signIn, linkId },
     });
   if (statusReason === "github_install_approved")
     return view("done", COPY.approvedOnGithub, {
@@ -194,18 +208,29 @@ function githubRequestView(
   });
 }
 
+/** Whether signing in again is up to the viewer, and not to somebody else. */
+function viewerSignsInAgain(
+  { status, reason }: GithubConnectorAccount,
+  { signIn }: GithubStanding,
+): boolean {
+  if (status !== "disconnected" || signIn?.status === "linked") return false;
+  return (
+    reason === "unlinked" ||
+    (reason === "sign_in_ended" && signIn?.status === "ended")
+  );
+}
+
 /** GitHub's own row has the button while it is the row that signs in. */
 function lostSignInAction(
   account: GithubConnectorAccount,
   github: GithubStanding,
 ): GithubAccountAction | null {
   if (account.reason === "unlinked" || account.reason === "sign_in_ended") {
-    if (githubHeadView(github).signsIn) return null;
-    const signedIn = github.signIn?.status === "linked";
-    return {
-      kind: "sign-in",
-      label: signedIn ? COPY.reconnect : COPY.signIn,
-    };
+    if (!viewerSignsInAgain(account, github))
+      return { kind: "sign-in", label: COPY.reconnect, linkId: null };
+    return githubHeadView(github).signsInFor === null
+      ? { kind: "sign-in", label: COPY.signIn, linkId: account.linkId }
+      : null;
   }
   return githubAccountActions(account.status, account.statusReason).connect
     ? { kind: "connect", label: COPY.reconnect }
@@ -232,7 +257,7 @@ export function githubConnectRefusalView(
       return failed(COPY.ownerOnly, { message: githubConnectMessage(login) });
     case "github_sign_in_required":
       return failed(COPY.signInEnded, {
-        action: { kind: "sign-in", label: COPY.signIn },
+        action: { kind: "sign-in", label: COPY.signIn, linkId: null },
       });
     case "broker_unavailable":
       return failed(COPY.noAnswer, {
@@ -245,7 +270,9 @@ export function githubConnectRefusalView(
       );
       return failed(line, {
         // The list is read again: what it showed no longer stands.
-        action: retry ? { kind: "sign-in", label: COPY.tryAgain } : null,
+        action: retry
+          ? { kind: "sign-in", label: COPY.tryAgain, linkId: null }
+          : null,
       });
     }
   }
@@ -265,30 +292,41 @@ function githubRequestMessage(
     : githubOwnerMessage(accountLogin);
 }
 
+/** How GitHub's own row reads after an attempt that ended with `code`. */
+export function githubFailedAttemptTone(code: string): GithubLineTone {
+  // The person stopped it themselves: nothing went wrong.
+  return code === "connector_access_denied" ? "plain" : "failed";
+}
+
 export interface GithubHeadView {
   readonly tone: GithubLineTone;
   readonly line: string;
-  /** Signing in takes the place of adding an account. */
-  readonly signsIn: boolean;
+  /**
+   * The account that signing in again brings back, by its `linkId`. Its button
+   * takes the place of adding an account. Null while there is none.
+   */
+  readonly signsInFor: string | null;
 }
 
 /** GitHub's own row, while no connection of it is under way. */
 export function githubHeadView(github: GithubStanding): GithubHeadView {
-  const { signIn, accounts } = github;
+  const { accounts } = github;
   if (accounts.some((account) => account.status === "connected"))
-    return { tone: "done", line: COPY.connected, signsIn: false };
-  const lost = (reason: "sign_in_ended" | "unlinked") =>
-    signIn?.status !== "linked" &&
-    accounts.some(
-      (account) =>
-        account.status === "disconnected" && account.reason === reason,
-    );
-  if (lost("sign_in_ended"))
-    return { tone: "failed", line: COPY.signInEnded, signsIn: true };
+    return { tone: "done", line: COPY.connected, signsInFor: null };
+  const lost = accounts.filter((account) =>
+    viewerSignsInAgain(account, github),
+  );
+  const ended = lost.find((account) => account.reason === "sign_in_ended");
+  if (ended !== undefined)
+    return {
+      tone: "failed",
+      line: COPY.signInEnded,
+      signsInFor: ended.linkId,
+    };
   return {
     tone: "plain",
     line: COPY.disconnected,
-    signsIn: lost("unlinked"),
+    signsInFor: lost[0]?.linkId ?? null,
   };
 }
 

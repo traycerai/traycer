@@ -54,6 +54,7 @@ import {
   acceptExhaustedPersistedRestoreFallback,
   chatTimelineRowKeyForBlock,
   createLandingRowLookup,
+  drawnChatBlock,
   CHAT_ARROW_SCROLL_STEP_PX,
   CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
   chatTimelineLocationForMessage,
@@ -300,6 +301,8 @@ import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
+import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
@@ -680,6 +683,7 @@ function courierRowView({
   fetchStart,
   saved,
   exchangePeers,
+  workerChanges,
   omittedRowMemory,
 }: {
   readonly messages: readonly ChatMessageModel[];
@@ -691,6 +695,7 @@ function courierRowView({
   readonly fetchStart: number;
   readonly saved: SavedChatTabScrollState | null;
   readonly exchangePeers: CourierExchangePeers;
+  readonly workerChanges: WorkerSkillChangesByTurn;
   readonly omittedRowMemory: CourierOmittedRowMemory;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
@@ -729,7 +734,12 @@ function courierRowView({
     (entry.rowId !== greetingEndRowId &&
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
   const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
-    omittedRowMemory.isOmitted({ entry, transcript, exchangePeers });
+    omittedRowMemory.isOmitted({
+      entry,
+      transcript,
+      exchangePeers,
+      workerChanges,
+    });
   const isSilentLiveRow = (rowId: string): boolean => {
     if (silentLiveRowIds.has(rowId)) return true;
     // The index can name the slices of a turn whose live copy is still whole.
@@ -3387,6 +3397,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
   const exchangePeers = useCourierExchangePeers();
+  // The tile laid them into `messages`: asked here for the rows not loaded.
+  const workerChanges = use(WorkerSkillChangesContext);
   // An old chat's cut: its old part is drawn classic, whole until the person
   // writes again and folded after. The fold is closed whenever the chat opens.
   const oldHistory = useCourierOldHistory();
@@ -3534,6 +3546,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       messages,
       keptBeforeJoin: viewMessages,
       exchangePeers,
+      workerChanges,
       cut: oldHistoryCutNow,
     });
   }, [
@@ -3544,6 +3557,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     projectBotRows,
     transcriptWindow,
     viewMessages,
+    workerChanges,
   ]);
   const dependentOmittedRowIds = useMemo((): ReadonlySet<string> => {
     if (!projectBotRows || renderedMessages.length === viewMessages.length) {
@@ -3575,6 +3589,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             fetchStart,
             saved: savedForView,
             exchangePeers,
+            workerChanges,
             omittedRowMemory,
           })
         : null,
@@ -3589,6 +3604,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       savedForView,
       tailStart,
       transcriptWindow,
+      workerChanges,
     ],
   );
   const followOmittedOrdinals = useMemo(
@@ -4833,9 +4849,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const wasSurfaceVisibleRef = useRef(visible);
   // The scroll node's raw geometry at the moment it was concealed, or `null`
   // when the hide had already collapsed it (a `display:none` top-level tab;
-  // `readIntactConcealedGeometry` says how that is read). A retained in-pane chat
-  // is concealed with `visibility:hidden` (`use-mounted-pane-tabs.ts`) and its
-  // hosted record keeps its rect (`stable-tile-surface-host.tsx`), so the list
+  // `readIntactConcealedGeometry` says how that is read). A retained in-pane
+  // chat's hosted record keeps its rect while it is hidden and is laid out
+  // after every change (`stable-tile-surface-host.tsx`), so the list
   // never stops measuring and `scrollTop` survives. Replaying the saved anchor
   // over that intact list is not a no-op: LegendList's `scrollToOffset` /
   // `scrollToEnd` re-resolve unmeasured rows from an average-size snapshot
@@ -6714,14 +6730,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    */
   const landScrollRequestRow = useCallback(
     (request: PendingScrollRequestLanding): boolean => {
-      const { blockId, requestId } = request;
-      // A row whose sandboxes an earlier row's line took in may not be drawn
-      // itself.
-      const messageId = rowDrawing(
-        movedSandboxesRef.current,
+      const { requestId } = request;
+      const { messageId, blockId } = drawnChatBlock(
         renderedMessagesRef.current,
-        request.messageId,
-        blockId,
+        {
+          // A row whose sandboxes an earlier row's line took in may not be
+          // drawn itself.
+          messageId: rowDrawing(
+            movedSandboxesRef.current,
+            renderedMessagesRef.current,
+            request.messageId,
+            request.blockId,
+          ),
+          blockId: request.blockId,
+        },
       );
       const list = chatTimelineRef.current;
       const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
@@ -8905,6 +8927,25 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [],
   );
 
+  const getFirstRowKey = useCallback(
+    (): string | null => chatRowsRef.current.at(0)?.key ?? null,
+    [],
+  );
+  const getTopVisibleMessageId = useCallback((): string | null => {
+    const list = chatTimelineRef.current?.getState();
+    const start = list?.start ?? 0;
+    if (listStartRef.current + start === 0) {
+      // While all of the first row shows, so does the end of what is above it.
+      const row: unknown = list?.elementAtIndex(0);
+      const top = getScroller()?.getBoundingClientRect().top ?? 0;
+      const passed =
+        row instanceof Element && row.getBoundingClientRect().top < top;
+      if (!passed) return null;
+    }
+    const seen = chatRowsRef.current.slice(listStartRef.current + start);
+    const loaded = seen.find((row) => row.kind === "hydrated");
+    return loaded?.model.id ?? seen.at(0)?.key ?? null;
+  }, [getScroller]);
   const drawnReplyQuote = useDrawnReplyQuoteReader();
   const isBotConversationRow = useCallback(
     (message: ChatMessageModel): boolean =>
@@ -8947,6 +8988,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     requestIndexJump: requestFindIndexJump,
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
+    getFirstRowKey,
+    getTopVisibleMessageId,
+    visible,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
@@ -9325,9 +9369,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     releaseForExplicitNavigation();
     pendingScrollRequestLandingRef.current = landing;
     setScrolledActiveUserMessageIdIfChanged(messageId);
-    if (ringsAtIssue(request, landing.glide && motionEnabledRef.current))
-      showNavigationHighlight(landing.messageId, landing.blockId);
-    else clearNavigationHighlight();
+    if (ringsAtIssue(request, landing.glide && motionEnabledRef.current)) {
+      const drawn = drawnChatBlock(renderedMessagesRef.current, landing);
+      showNavigationHighlight(drawn.messageId, drawn.blockId);
+    } else clearNavigationHighlight();
     // Deliberately NOT the animated `navigateToMessage` path: the landing
     // effect right below issues `landScrollRequestRow` in this same commit,
     // and keeps retrying while the row key is not rendered yet.

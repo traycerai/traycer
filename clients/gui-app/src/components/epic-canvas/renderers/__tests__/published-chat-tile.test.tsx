@@ -87,8 +87,6 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { PublishedChatTile } from "@/components/epic-canvas/renderers/published-chat-tile";
 import { QualifiedPublishedCopyContext } from "@/lib/chats/chat-open-expectations";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
-import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
@@ -107,6 +105,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -1721,14 +1720,10 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     status: "reachable",
     hostLabel: "Ada's Mac",
   };
-  /** A witness that has heard nothing: its presence is all the hook reads. */
-  const WITNESS: RetainingChatServingWitness = {
-    verdictFor: () => "unknown",
-    subscribe: () => () => undefined,
-    retain: () => () => undefined,
-    reopen: () => undefined,
-    servingFor: () => null,
-    endedUnservedFor: () => false,
+  const PUBLISHED_HEAD = {
+    headSha256: "a".repeat(64),
+    throughRecordSeq: 1,
+    publishedAt: 1,
   };
   let session: OpenedStoreForTest;
 
@@ -1778,24 +1773,18 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     );
   }
 
-  function renderCopy(
-    node: PublishedChatTileRef,
-    paneId: string,
-    witness: RetainingChatServingWitness | null,
-  ): void {
+  function renderCopy(node: PublishedChatTileRef, paneId: string): void {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
     mockUseChatReplicaRead.mockReturnValue(replicaOk());
     render(
       <EpicSessionContext value={session}>
-        <ChatServingWitnessContext value={witness}>
-          <PublishedChatTile
-            node={node}
-            viewTabId={TAB_ID}
-            tileId={paneId}
-            isActive
-            epicId={EPIC_ID}
-          />
-        </ChatServingWitnessContext>
+        <PublishedChatTile
+          node={node}
+          viewTabId={TAB_ID}
+          tileId={paneId}
+          isActive
+          epicId={EPIC_ID}
+        />
       </EpicSessionContext>,
     );
   }
@@ -1822,7 +1811,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     seedChatRecord(NODE.ownerHostId);
     const paneId = openPublishedTab(NODE);
 
-    renderCopy(NODE, paneId, null);
+    renderCopy(NODE, paneId);
 
     await waitFor(() => {
       expect(openTabs()).toEqual([
@@ -1851,7 +1840,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     });
     const paneId = openPublishedTab(NODE);
 
-    renderCopy(NODE, paneId, null);
+    renderCopy(NODE, paneId);
 
     expect(openTabs()).toEqual([NODE]);
   });
@@ -1862,7 +1851,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     seedChatRecord("another-host");
     const paneId = openPublishedTab(NODE);
 
-    renderCopy(NODE, paneId, null);
+    renderCopy(NODE, paneId);
 
     expect(openTabs()).toEqual([NODE]);
   });
@@ -1871,43 +1860,52 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     seedChatRecord(SAME_HOST_NODE.ownerHostId);
     const paneId = openPublishedTab(SAME_HOST_NODE);
 
-    renderCopy(SAME_HOST_NODE, paneId, null);
+    renderCopy(SAME_HOST_NODE, paneId);
 
     expect(openTabs()).toEqual([SAME_HOST_NODE]);
   });
 
-  it("converts for an unreachable owner that is a team sandbox at rest, as the row opens it live", async () => {
-    environments.pool = true;
+  it.each([
+    { copy: "a published chat", head: PUBLISHED_HEAD, owner: NODE.ownerUserId },
+    { copy: "a chat never published", head: null, owner: undefined },
+  ])(
+    "names the owner in the live tab for $copy: $owner",
+    async ({ head, owner }) => {
+      environments.pool = true;
+      seedChatRecord(NODE.ownerHostId);
+      if (head !== null) {
+        session.store.setState({
+          chatRecordHeads: {
+            [chatRecordKey(NODE.ownerUserId, NODE.ownerHostId, NODE.chatId)]:
+              head,
+          },
+        });
+      }
+      const paneId = openPublishedTab(NODE);
+
+      renderCopy(NODE, paneId);
+
+      await waitFor(() => {
+        expect(openTabs().map((tab) => tab.type)).toEqual(["chat"]);
+      });
+      const [live] = openTabs();
+      expect(live.type === "chat" ? live.ownerUserId : "no chat tab").toBe(
+        owner,
+      );
+    },
+  );
+
+  it("keeps the copy while the owner's host is unreachable", () => {
     seedChatRecord(NODE.ownerHostId);
-    const sandboxRow = remoteEntry(NODE.ownerHostId, {
-      ...sandboxFacts("team-1"),
-      state: "suspended",
-    });
-    installHostConnectionRegistrySource({
-      directory: {
-        findById: (hostId) =>
-          hostId === sandboxRow.hostId ? { ...sandboxRow } : null,
-        onDirectoryChanged: () => ({ dispose: () => undefined }),
-      },
-      leases: null,
-    });
     mockUseHostReachability.mockReturnValue({
       status: "unreachable",
-      hostLabel: "Team sandbox",
+      hostLabel: "Ada's Mac",
     });
     const paneId = openPublishedTab(NODE);
 
-    renderCopy(NODE, paneId, WITNESS);
+    renderCopy(NODE, paneId);
 
-    await waitFor(() => {
-      expect(openTabs()).toEqual([
-        expect.objectContaining({
-          type: "chat",
-          id: NODE.chatId,
-          hostId: NODE.ownerHostId,
-        }),
-      ]);
-    });
+    expect(openTabs()).toEqual([NODE]);
   });
 });
 
@@ -2262,7 +2260,7 @@ describe("PublishedChatTile - a sandbox chat's state, by precedence", () => {
       expect(screen.getByTestId("chat-tile-session-view").textContent).toBe(
         line,
       );
-      expect(document.body.textContent).not.toContain("your next message");
+      expect(document.body.textContent).not.toContain("when you type");
       expect(document.body.textContent).not.toContain("isn't available");
     },
   );
