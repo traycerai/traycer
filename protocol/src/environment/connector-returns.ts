@@ -2,6 +2,7 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { CONNECTOR_CATALOGUE } from "./connector-catalogue";
 import {
+  connectorInstallDiscordBotSchema,
   connectorServiceActionSnapshotSchema,
   connectorServiceActionSnapshotReaderSchema,
   githubCommittedLinkSchema,
@@ -45,6 +46,8 @@ export const connectorReturnCapabilitiesSchema = lazySchema(() =>
     fixedMcpCatalogueIds: z.array(z.string().refine(isFixedMcpCatalogueId)),
     /** One browser trip can collect the tools and the events approval. */
     continuesToEvents: z.literal(true).optional(),
+    /** Reads `discord` in a selection, and connects one server beside another. */
+    discordBots: z.literal(true).optional(),
   }),
 );
 // An older app may see an additional provider, but cannot start it.
@@ -53,6 +56,7 @@ export const connectorReturnCapabilitiesReaderSchema = lazySchema(() =>
     providers: z.array(z.string().min(1)),
     fixedMcpCatalogueIds: z.array(z.string().min(1)),
     continuesToEvents: z.literal(true).optional().catch(undefined),
+    discordBots: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ConnectorReturnCapabilities = z.infer<
@@ -123,9 +127,21 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
        * bot's wait too. Send it once the server has answered that the bot waits:
        * an older sign-in service refuses it. */
       botChatId: z.string().min(1).max(255).optional(),
+      /**
+       * The bot this install completes: its waiting row, and its name for the
+       * browser's pages. `actionSnapshot.install` names the Discord server to
+       * install in again, and null lets the person pick one. Send it only to a
+       * service with the `discordBots` capability: any other refuses it.
+       */
+      discord: connectorInstallDiscordBotSchema.optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
+      if (
+        selection.discord !== undefined &&
+        (catalogueId !== "discord" || part !== "events")
+      )
+        return false;
       if (
         selection.botChatId !== undefined &&
         (catalogueId !== "slack" || part === "person" || part === "tools")
@@ -533,6 +549,8 @@ function browserAnswerShapes(reader: boolean) {
     /** The workspace, account, site or organization approved. */
     workspaceLabel: shown(label),
     environmentName: shown(label),
+    /** The bot the install was started for. */
+    botName: shown(label),
     /** A custom connector's own name. */
     connectorName: shown(label),
     catalogueId: shown(label),
@@ -646,7 +664,7 @@ export const connectorReturnOutcomeBodySchema = lazySchema(() =>
   z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
 );
 function outcomeAnswerSchema(reader: boolean) {
-  const { object, label, retry, refused } = browserAnswerShapes(reader);
+  const { object, label, names, retry, refused } = browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({
       kind: z.enum([
@@ -661,7 +679,11 @@ function outcomeAnswerSchema(reader: boolean) {
       ]),
     }),
     object({ kind: z.literal("cancelled"), retry }),
-    object({ kind: z.literal("connected"), workspaceLabel: label }),
+    object({
+      kind: z.literal("connected"),
+      workspaceLabel: label,
+      botName: names.botName,
+    }),
     refused,
   ]);
 }
