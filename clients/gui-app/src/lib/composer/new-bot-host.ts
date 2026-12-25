@@ -106,10 +106,15 @@ export function newBotHost(facts: NewBotHostFacts): NewBotHostAnswer {
   };
 }
 
+/** Every list that could still name an earlier computer has answered. */
+function listsRead(facts: NewBotHostFacts): boolean {
+  return facts.chatsRead && facts.ownersRead && facts.sandboxList !== "pending";
+}
+
 function firstInOrder(facts: NewBotHostFacts): NewBotHostAnswer {
   const machine = thisComputerFacts(facts);
   const servingUnlisted = servesUnlisted(facts);
-  const read = facts.chatsRead && facts.sandboxList !== "pending";
+  const read = listsRead(facts);
   let waitsForTeam = false;
   for (const { host, tier } of candidatesInOrder(facts)) {
     if (servingUnlisted && tier !== "last-used") break;

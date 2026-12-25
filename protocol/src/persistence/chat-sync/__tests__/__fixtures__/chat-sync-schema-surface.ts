@@ -5904,6 +5904,32 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     "state"
                                                   ],
                                                   "additionalProperties": false
+                                                },
+                                                "repository": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "state": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "asked",
+                                                        "added"
+                                                      ]
+                                                    },
+                                                    "owner": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "name": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "state",
+                                                    "owner",
+                                                    "name"
+                                                  ],
+                                                  "additionalProperties": false
                                                 }
                                               },
                                               "required": [

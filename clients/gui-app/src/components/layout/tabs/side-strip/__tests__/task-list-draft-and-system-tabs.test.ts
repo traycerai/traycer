@@ -75,6 +75,7 @@ function rowsWith(activeItemId: string | null) {
     environments,
     viewerId: VIEWER,
     activeItemId,
+    assistantTaskId: null,
   });
   const model = groupTaskList({
     rows,
@@ -141,6 +142,7 @@ describe("the Tasks list beside Settings, History and draft tabs", () => {
       environments,
       viewerId: VIEWER,
       activeItemId: null,
+      assistantTaskId: null,
     });
 
     expect(rows.map(({ id, split: isSplit }) => [id, isSplit])).toEqual([
@@ -174,6 +176,7 @@ describe("the Tasks list beside Settings, History and draft tabs", () => {
       environments: taskListEnvironments([], []),
       viewerId: VIEWER,
       activeItemId: null,
+      assistantTaskId: null,
     });
 
     expect(rows.map(({ id, draft }) => [id, draft])).toEqual([
@@ -181,6 +184,43 @@ describe("the Tasks list beside Settings, History and draft tabs", () => {
     ]);
     expect(rows[0]?.tab).toBe(task);
   });
+
+  it.each([
+    { companion: "a task", other: tab("epic", "task-one"), rowId: "task-one" },
+    {
+      companion: "Settings",
+      other: tab("settings", "settings"),
+      rowId: "settings",
+    },
+  ])(
+    "places Tracy beside $companion as one split row for the other tab",
+    ({ other, rowId }) => {
+      const split: HeaderStripItem = {
+        kind: "split",
+        id: "item-split",
+        focusedSide: "left",
+        left: { kind: "tab", tab: tab("epic", "tracy") },
+        right: { kind: "tab", tab: other },
+      };
+      const rows = taskListTabRows({
+        stripRows: [{ itemId: "item-split", stripIndex: 0, memberOffset: 0 }],
+        items: [split],
+        facts: new Map(),
+        localHostById: new Map(),
+        introDrafts: [],
+        newTaskTeamId: null,
+        environments: taskListEnvironments([], []),
+        viewerId: VIEWER,
+        activeItemId: null,
+        assistantTaskId: "tracy",
+      });
+
+      expect(rows.map(({ id, split: isSplit }) => [id, isSplit])).toEqual([
+        [rowId, true],
+      ]);
+      expect(rows[0]?.tab).toBe(other);
+    },
+  );
 });
 
 describe("typed New task titles in the Tasks list", () => {
@@ -221,6 +261,7 @@ describe("typed New task titles in the Tasks list", () => {
       environments: taskListEnvironments([], []),
       viewerId: VIEWER,
       activeItemId: null,
+      assistantTaskId: null,
     }).map(({ title }) => title);
   }
 

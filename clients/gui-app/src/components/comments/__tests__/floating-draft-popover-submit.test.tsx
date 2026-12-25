@@ -32,6 +32,8 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import { answerClaimedSystemBack } from "@/lib/system-back-claims";
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
@@ -240,6 +242,37 @@ async function renderPopoverWithPermission(
 
 async function renderPopover(canUseServer: boolean) {
   return renderPopoverWithPermission(canUseServer, () => true);
+}
+
+/** The popover as a phone's tile draws it: in the row under the document. */
+async function renderDockedPopover(canSubmit: () => boolean) {
+  const dock = document.createElement("div");
+  document.body.appendChild(dock);
+  artifactElement.setAttribute("data-artifact-body-scroll", "");
+  render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={epicHandle}>
+        <TileDockContext value={dock}>
+          <FloatingDraftPopover
+            epicId={EPIC_ID}
+            hostClient={hostClient}
+            artifactType="spec"
+            artifactId={ARTIFACT_ID}
+            tileId={TILE_ID}
+            editor={artifactEditor}
+            onCreated={onCreated}
+            canUseServer
+            canSubmit={canSubmit}
+          />
+        </TileDockContext>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("button", { name: /^Comment/ });
+}
+
+function openDraft() {
+  return useCommentThreadsStore.getState().draftByEpicId[EPIC_ID] ?? null;
 }
 
 function useStandaloneEditorForExistingRemountCase(): void {
@@ -1082,5 +1115,68 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
     ).toMatchObject({ draftId: "draft-2" });
     expect(onCreated).not.toHaveBeenCalled();
+  });
+});
+
+describe("<FloatingDraftPopover /> in the row under a phone's document", () => {
+  it("leaves the reader on the page once posted: the thread is not brought forward", async () => {
+    await renderDockedPopover(() => true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(creates).toHaveLength(1));
+    createAt(0).answer.resolve({
+      threadId: "thread-phone",
+      commentId: "comment-1",
+    });
+
+    await waitFor(() =>
+      expect(paintedAnchors()).toEqual([
+        { threadId: "thread-phone", text: "commentable" },
+      ]),
+    );
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("lets the phone's Back drop a draft that cannot be sent, as with the connection lost", async () => {
+    await renderDockedPopover(() => false);
+
+    act(() => {
+      expect(answerClaimedSystemBack()).toBe(true);
+    });
+
+    expect(openDraft()).toBeNull();
+  });
+
+  it("keeps a draft that is being saved when the phone's Back is pressed", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await renderDockedPopover(() => true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(creates).toHaveLength(1));
+
+    act(() => {
+      expect(answerClaimedSystemBack()).toBe(true);
+    });
+
+    expect(openDraft()?.draftId).toBe("draft-1");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("gives a tap on the text nothing to open while the draft is kept", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    await renderDockedPopover(() => true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    // Stands for the link, or the thread's mark, under the finger.
+    const under = artifactEditor.view.dom.querySelector("p");
+    if (under === null) throw new Error("the document has no paragraph");
+    const opened = vi.fn<() => void>();
+    under.addEventListener("click", opened);
+
+    fireEvent.mouseDown(under);
+    fireEvent.click(under);
+
+    expect(window.confirm).toHaveBeenCalledOnce();
+    expect(openDraft()?.draftId).toBe("draft-1");
+    expect(opened).not.toHaveBeenCalled();
   });
 });

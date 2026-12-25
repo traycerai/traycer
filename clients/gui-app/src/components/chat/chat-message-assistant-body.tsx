@@ -816,6 +816,7 @@ function courierRequestItem(
           blockId={segment.id}
           catalogueId={connector.catalogueId}
           dismissed={connector.dismissed}
+          repository={connector.repository}
           environmentResolver={undefined}
           connect={undefined}
           dismiss={undefined}

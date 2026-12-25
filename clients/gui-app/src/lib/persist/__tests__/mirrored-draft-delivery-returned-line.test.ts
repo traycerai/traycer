@@ -1,111 +1,15 @@
 import {
-  cleanup,
   editedContent,
-  installFifoTakeLocks,
-  openRecoveryDrafts,
-  openRendererBeforeSnapshot,
-  seedMirroredModalDraft,
-  start,
+  waitingSandboxSend,
 } from "./mirrored-draft-delivery.fixture";
 import { expect, it } from "vitest";
-import { FaultyLandingSendsFs } from "./landing-sends-test-main";
-import { UndeliveredSendsTestMain } from "./undelivered-sends-test-main";
-import {
-  MESSAGE_CONTENT,
-  pendingSend,
-} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
-import type { ReturnedPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
-import {
-  address,
-  holdComposerProjections,
-  target,
-} from "./mirrored-draft-delivery-test-support";
+import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { address, target } from "./mirrored-draft-delivery-test-support";
 
-/**
- * A desktop message that waits for its sandbox, with its task's New bot box
- * emptied by the handoff, ready to be returned. `record` is the line's writer.
- */
-async function waitingSend() {
-  const { main, ledger } = await start();
-  const sends = await UndeliveredSendsTestMain.attach({
-    service: main.service,
-    folder: main.directory,
-    clock: ledger.clock,
-    fs: new FaultyLandingSendsFs(),
-  });
-  cleanup.push(() => void sends.close());
-  // Wraps the window's bridge, so it goes in before the window opens.
-  const notices = holdComposerProjections(main, "returned-line");
-  cleanup.push(() => notices.release());
-  const renderer = await openRendererBeforeSnapshot(
-    main,
-    ledger,
-    "returned-line",
-    sends,
-  );
-  const draft = await seedMirroredModalDraft(renderer, "sandbox-modal");
-  await main.flush();
-  const sendId = crypto.randomUUID();
-  const draftDeliveries = [{ ...draft, sandboxSendId: sendId }];
-  expect(
-    renderer.port.reserveDesktopSandboxDraft(
-      sendId,
-      address.epicId,
-      target.accountId,
-      draftDeliveries,
-    ),
-  ).toBe(true);
-  const { usePendingSandboxSendStore } =
-    await import("@/stores/sandboxes/pending-sandbox-send-store");
-  usePendingSandboxSendStore.getState().add(
-    pendingSend({
-      id: sendId,
-      userId: target.accountId,
-      epicId: address.epicId,
-      request: { kind: "chat", parentId: null, placement: null },
-      draftDeliveries,
-    }),
-  );
-  const modal = await import("@/stores/epics/new-conversation-modal-store");
-  const newBot = modal.useNewConversationModalStore;
-  newBot.getState().clearDraft(address.epicId, null);
-  await main.flush();
-  const { window } = await openRecoveryDrafts(ledger, "returned-line");
-  renderer.port.installDesktopLandingSends(window.landingSends);
-  renderer.mirror.bindNewChatDraftHost(address.epicId, target.hostId);
-  cleanup.push(installFifoTakeLocks().restore);
-  const { holdPendingSandboxSendOwnership } =
-    await import("@/lib/sandboxes/pending-sandbox-send-ownership");
-  const owner = holdPendingSandboxSendOwnership(sendId);
-  cleanup.push(owner.release);
-  await owner.ready;
-
-  const lines: Array<{
-    readonly returned: ReturnedPendingSandboxSend;
-    readonly stillPending: boolean;
-  }> = [];
-  const firstLine = Promise.withResolvers<void>();
-  const record = (returned: ReturnedPendingSandboxSend): void => {
-    lines.push({
-      returned,
-      stillPending: Object.hasOwn(
-        usePendingSandboxSendStore.getState().sends,
-        sendId,
-      ),
-    });
-    firstLine.resolve();
-  };
-  return {
-    main,
-    ledger,
-    notices,
-    sendId,
-    newBot,
-    record,
-    lines,
-    firstLine: firstLine.promise,
-    returns: await import("@/lib/sandboxes/pending-sandbox-send"),
-  };
+async function openBoxSend() {
+  const o = await waitingSandboxSend();
+  o.renderer.mirror.bindNewChatDraftHost(address.epicId, target.hostId);
+  return o;
 }
 
 it.each([
@@ -114,7 +18,7 @@ it.each([
 ] as const)(
   "writes the line of a message %s put away in Drafts once, after its send is gone",
   async (by) => {
-    const o = await waitingSend();
+    const o = await openBoxSend();
     o.newBot.getState().setContent(address.epicId, editedContent);
     const draftId = o.returns.pendingSandboxRecoveryDraftId(o.sendId);
 
@@ -131,7 +35,7 @@ it.each([
 
 /** The message goes back to the free New bot box while main's copy is held. */
 async function returnedToHeldBox() {
-  const o = await waitingSend();
+  const o = await openBoxSend();
   o.notices.hold();
   const returned = o.returns.returnPendingSandboxSend(o.sendId);
   expect(returned).toMatchObject({ kind: "task" });

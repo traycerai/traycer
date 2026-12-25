@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -11,6 +12,10 @@ import type {
   GithubConnectorAccount,
   GithubSignIn,
 } from "@traycer/protocol/environment/connector-installs";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
+import type { ProposalEnvironmentResolver } from "@/components/chat/segments/connector-proposal-policy";
+import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
@@ -34,8 +39,9 @@ import { createPageQueryClient } from "./page-query-client";
  * The real Connectors page and the real connect flow over fake server
  * answers. `?scene=` picks what is connected, `?role=viewer` who looks,
  * `?environment=` its name, "Personal" for the person's own, `?agents=all` a
- * computer with every agent, and `?visit` a bot's settings that sent the person
- * to connect GitHub.
+ * computer with every agent, `?visit` a bot's settings that sent the person to
+ * connect GitHub, and `?card=asked` or `?card=added` a chat's card for a
+ * repository that no bot reaches.
  */
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
@@ -236,6 +242,11 @@ const SOURCE: ConfigurationSource = {
   effectiveRole: viewer ? "viewer" : "editor",
 };
 
+const CARD_ENVIRONMENT: ProposalEnvironmentResolver = {
+  resolve: () =>
+    Promise.resolve({ kind: "environment", environmentId: ENVIRONMENT_ID }),
+};
+
 const base = new ConnectorPageRunner({
   environments:
     environmentName === null
@@ -395,6 +406,48 @@ window.__connectorList = {
   rereadPage: () => queryClient.invalidateQueries(),
 };
 
+const card = query.get("card");
+
+function shownPage(): ReactNode {
+  if (card !== null)
+    return (
+      <ProposalEditContext value={query.get("role") !== "viewer"}>
+        <ChatTileSessionContext
+          value={{ epicId: "epic-a", address: "chat-a", hostId: HOST_ID }}
+        >
+          <div className="mx-auto max-w-170">
+            <ConnectorProposalLive
+              blockId="block-a"
+              catalogueId="github"
+              dismissed={false}
+              repository={{
+                state: card === "added" ? "added" : "asked",
+                owner: "acme",
+                name: "billing",
+              }}
+              environmentResolver={CARD_ENVIRONMENT}
+              connect={undefined}
+              dismiss={(request) =>
+                world.requests.push(`card ${request.action}`)
+              }
+            />
+          </div>
+        </ChatTileSessionContext>
+      </ProposalEditContext>
+    );
+  if (query.has("visit"))
+    return (
+      <EnvironmentMcpServersPage
+        visit={{
+          catalogueId: "github",
+          environmentId: ENVIRONMENT_ID,
+          onReturn: () => undefined,
+        }}
+      />
+    );
+  return <EnvironmentMcpServersPage />;
+}
+
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root missing");
 createRoot(root).render(
@@ -405,18 +458,6 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={<UnifiedConnectorConnectMount />}
-    page={
-      query.has("visit") ? (
-        <EnvironmentMcpServersPage
-          visit={{
-            catalogueId: "github",
-            environmentId: ENVIRONMENT_ID,
-            onReturn: () => undefined,
-          }}
-        />
-      ) : (
-        <EnvironmentMcpServersPage />
-      )
-    }
+    page={shownPage()}
   />,
 );

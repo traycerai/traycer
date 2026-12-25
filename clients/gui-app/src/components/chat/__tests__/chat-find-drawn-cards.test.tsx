@@ -92,6 +92,9 @@ vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
+vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
+  useWindowHostOwnership: () => "not-team",
+}));
 // An open secret card asks where the secret will be saved.
 vi.mock("@/hooks/environment/team/use-requested-secret", () => ({
   useRequestedSecretPlace: () => ({
@@ -326,6 +329,22 @@ const PERMISSION_CARDS: ReadonlyArray<CardCase> = [
         expected: { [details]: "src/app.ts\ndocs/notes.md" },
         left: ["/home/me/project", "Allowed once"],
       },
+      {
+        name: `${state}: a bot post with its question and text`,
+        segment: (stamp) =>
+          approval(stamp, {
+            toolName: "mcp__traycer_a2a__traycer_post",
+            description: "Post in #run-4?\n\nDeployed.",
+            inputSummary: null,
+            command: null,
+          }),
+        settled,
+        expected: {
+          [asked]: "Post in #run-4?",
+          [details]: "Deployed.",
+        },
+        left: ["Use traycer_post?", "Allowed once"],
+      },
     ];
   }),
   {
@@ -474,6 +493,17 @@ describe("a proposal card's counted words and its drawn ones", () => {
       dismissed,
     },
   });
+  const repositoryConnector = (
+    state: "asked" | "added",
+    dismissed: boolean,
+  ): Partial<ToolSegment> => ({
+    connectorProposal: {
+      catalogueId: "github",
+      reason: "to read billing",
+      dismissed,
+      repository: { state, owner: "acme", name: "billing" },
+    },
+  });
   const unitId = proposalFindUnitId("tool-1");
 
   const triggerWords = (scope: string) =>
@@ -494,8 +524,26 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ],
     ["a connector", connector(false), false, "Slack"],
     ["a connector", connector(false), true, "Slack"],
+    [
+      "an open repository connector",
+      repositoryConnector("asked", false),
+      false,
+      "Add billing to acme",
+    ],
+    [
+      "an added repository connector",
+      repositoryConnector("added", false),
+      true,
+      "Add billing to acme",
+    ],
     ["a dismissed trigger", trigger(true), true, triggerWords("Acme web")],
     ["a dismissed connector", connector(true), true, "Slack"],
+    [
+      "a dismissed repository connector",
+      repositoryConnector("asked", true),
+      true,
+      "Add billing to acme",
+    ],
   ])("agree on %s (bot conversation: %o)", (_name, fields, isBot, counted) => {
     const message = assistant([tool(fields)]);
     drawAssistant(message, isBot);
@@ -504,6 +552,7 @@ describe("a proposal card's counted words and its drawn ones", () => {
 
     expectUnits(units, { [unitId]: counted }, [
       "Add trigger",
+      "Added",
       "Dismissed",
       "Connect",
     ]);
@@ -530,6 +579,7 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ["trigger", trigger(true)],
     ["waiting trigger", deferredTrigger(true)],
     ["connector", connector(true)],
+    ["repository connector", repositoryConnector("asked", true)],
   ])(
     "counts no dismissed %s in the full transcript, which draws none",
     (_name, fields) => {

@@ -15,11 +15,12 @@ import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-us
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
-import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
+import { ConnectorBotsCount } from "./connector-bots";
 import {
   canToggleConnector,
   connectorBots,
   disconnectRemovesServer,
+  hasNoBots,
   serverActionOffered,
   slackStanding,
   type ConnectorListing,
@@ -32,6 +33,8 @@ import {
   ConnectorRowHead,
   ConnectorRowPanel,
   ConnectorStatus,
+  ConnectorStatusCount,
+  type ConnectorMenuEntry,
   type ConnectorMenuItem,
   type ConnectorTone,
 } from "./connector-list-row";
@@ -43,8 +46,10 @@ import type {
   EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
 import { GitlabProjects } from "./gitlab-projects";
+import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
-import { useRowPanel } from "./use-row-panel";
+import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
+import { useSlackRowBots, type SlackRowBots } from "./use-slack-row-bots";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
 /** What every row of the list takes from the page. */
@@ -73,6 +78,8 @@ export interface ConnectorListPage extends ConnectorRowPage {
   readonly onDisconnect: (
     service: EnvironmentConnectorSummary,
     opener: HTMLElement,
+    /** What it costs, where the row can say more than the question would. */
+    reach: string | null,
   ) => void;
   readonly onEdit: (
     server: ConfigurationConnectorServer,
@@ -81,9 +88,14 @@ export interface ConnectorListPage extends ConnectorRowPage {
   readonly onAddToTeam: () => void;
 }
 
-interface SettledRowProps {
+interface ListingProps {
   readonly listing: ConnectorListing;
   readonly page: ConnectorListPage;
+}
+
+interface SettledRowProps extends ListingProps {
+  /** Null on every row but Slack's. */
+  readonly slackBots: SlackRowBots | null;
 }
 
 function standingLine(
@@ -120,7 +132,20 @@ function standingLine(
 }
 
 /** A connector's row while nothing is being connected in it. */
-export function SettledConnector(props: SettledRowProps): ReactNode {
+export function SettledConnector(props: ListingProps): ReactNode {
+  return props.listing.catalogueId === "slack" ? (
+    <SettledSlack {...props} />
+  ) : (
+    <SettledListing {...props} slackBots={null} />
+  );
+}
+
+function SettledSlack(props: ListingProps): ReactNode {
+  const slackBots = useSlackRowBots(props.listing, props.page);
+  return <SettledListing {...props} slackBots={slackBots} />;
+}
+
+function SettledListing(props: SettledRowProps): ReactNode {
   const { listing } = props;
   return listing.server === undefined ? (
     <SettledService {...props} />
@@ -131,7 +156,7 @@ export function SettledConnector(props: SettledRowProps): ReactNode {
 
 /** A service whose tools have no server of their own in the list. */
 function SettledService(props: SettledRowProps): ReactNode {
-  const { listing, page } = props;
+  const { listing, page, slackBots } = props;
   const { service } = listing;
   return (
     <SettledRow
@@ -143,10 +168,11 @@ function SettledService(props: SettledRowProps): ReactNode {
         page.canEdit && service !== undefined && listing.standing !== "absent"
           ? [
               {
-                label: COPY.disconnect,
+                label: slackBots?.disconnect ?? COPY.disconnect,
                 opensPanel: false,
                 destructive: true,
-                onSelect: (menu) => page.onDisconnect(service, menu),
+                onSelect: (menu) =>
+                  page.onDisconnect(service, menu, slackBots?.reach ?? null),
               },
             ]
           : []
@@ -191,6 +217,7 @@ function serverMenu(
     readonly togglable: boolean;
     readonly enabled: boolean;
     readonly managed: boolean;
+    readonly disconnectLabel: string;
   },
   on: {
     readonly edit: MenuPress;
@@ -215,7 +242,7 @@ function serverMenu(
   return [
     ...own,
     ...(can.disconnects
-      ? [item(COPY.disconnect, can.managed || can.removes, on.disconnect)]
+      ? [item(can.disconnectLabel, can.managed || can.removes, on.disconnect)]
       : []),
     ...(can.own && !can.removes ? [item(COPY.remove, true, on.remove)] : []),
   ];
@@ -224,7 +251,7 @@ function serverMenu(
 function SettledServer(
   props: SettledRowProps & { readonly server: ConfigurationConnectorServer },
 ): ReactNode {
-  const { listing, page, server } = props;
+  const { listing, page, server, slackBots } = props;
   const writes = {
     server,
     displayName: listing.name,
@@ -243,15 +270,24 @@ function SettledServer(
   if (removal !== null && !can.editable) setRemoval(null);
   const togglable = canToggleConnector(server, page.held);
   const enabled = server.item !== null;
-  const { ending } = can;
+  // Slack's bots go with its service, whatever its tools server is called.
+  const ending =
+    can.ending ?? (slackBots === null ? undefined : listing.service);
   const items = serverMenu(
-    { ...can, togglable, enabled, managed: listing.managed },
+    {
+      ...can,
+      togglable,
+      enabled,
+      managed: listing.managed,
+      disconnectLabel: slackBots?.disconnect ?? COPY.disconnect,
+    },
     {
       edit: (menu) => page.onEdit(server, menu),
       toggle: () => setServerEnabled(!enabled),
       disconnect: (menu) => {
         if (can.removes) setRemoval({ disconnects: true, opener: menu });
-        else if (ending !== undefined) page.onDisconnect(ending, menu);
+        else if (ending !== undefined)
+          page.onDisconnect(ending, menu, slackBots?.reach ?? null);
         else page.onPress(listing, menu);
       },
       remove: (menu) => setRemoval({ disconnects: false, opener: menu }),
@@ -322,6 +358,21 @@ function menuHeld(page: ConnectorListPage, turnOn: TurnOn | null): boolean {
   return page.canEdit && (page.held || turnOn?.pending === true);
 }
 
+/** Whether a button of the row is too wide to share a phone's line with its words. */
+function hasWideButton(
+  listing: ConnectorListing,
+  page: ConnectorListPage,
+  firstBot: SlackRowBots["pick"],
+): boolean {
+  const { difference, addToTeam } = rowExtras(listing, page);
+  return (
+    difference !== undefined ||
+    addToTeam !== undefined ||
+    firstBot !== null ||
+    slackStanding(listing, page.slack).connectAgain
+  );
+}
+
 function SettledRow(
   props: SettledRowProps & {
     readonly toolsServer: ConfigurationConnectorServer | null;
@@ -330,20 +381,20 @@ function SettledRow(
     readonly pending: boolean;
   },
 ): ReactNode {
-  const { listing, page, toolsServer } = props;
+  const { listing, page, toolsServer, slackBots } = props;
   const { service, catalogueId, name } = listing;
-  const bots = connectorBots(service, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
+  const firstBot = firstSlackPick(listing, page, slackBots);
   return (
     <>
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={difference !== undefined || addToTeam !== undefined}
+        wraps={hasWideButton(listing, page, firstBot)}
         status={<Standing listing={listing} page={page} />}
         actions={
           <>
@@ -361,11 +412,7 @@ function SettledRow(
                 className={undefined}
               />
             )}
-            <ConnectorBotsButton
-              bots={bots}
-              expanded={open === "bots"}
-              onToggle={() => setOpen(open === "bots" ? null : "bots")}
-            />
+            <AddBotToSlackButton pick={firstBot} held={page.held} />
             {addToTeam === undefined ? null : (
               <AddToTeamButton
                 url={addToTeam}
@@ -388,12 +435,12 @@ function SettledRow(
             />
             <ConnectorMenu
               name={name}
-              items={
-                hasTools
-                  ? withTools(props.items, () => setOpen("tools"))
-                  : props.items
-              }
-              pending={props.pending}
+              items={rowMenu(
+                props.items,
+                slackBots,
+                hasTools ? () => setToolsOpen(true) : null,
+              )}
+              pending={props.pending || slackBots?.wait?.pending === true}
               held={menuHeld(page, props.turnOn)}
             />
           </>
@@ -406,10 +453,7 @@ function SettledRow(
           canEdit={page.canEdit}
           held={page.held}
         />
-        {open === "bots" && Array.isArray(bots) ? (
-          <ConnectorBotList bots={bots} catalogueId={catalogueId} />
-        ) : null}
-        {open === "tools" && hasTools ? (
+        {toolsOpen && hasTools ? (
           <ConnectorToolsPanel
             // Another server starts afresh; a re-read of this one keeps the draft.
             key={toolsServer.serverId}
@@ -418,7 +462,7 @@ function SettledRow(
             providers={page.providers}
             canEdit={editable}
             onIssue={page.onIssue}
-            onClose={() => setOpen(null)}
+            onClose={() => setToolsOpen(false)}
           />
         ) : null}
       </ConnectorRowPanel>
@@ -426,19 +470,77 @@ function SettledRow(
   );
 }
 
-function Standing(props: SettledRowProps): ReactNode {
+/** What Slack's "⋯" holds before what every connector's does. */
+function slackMenu({
+  pick,
+  wait,
+}: SlackRowBots): readonly ConnectorMenuEntry[] {
+  return [
+    ...(wait === null
+      ? []
+      : [
+          {
+            label: "It was turned down",
+            opensPanel: false,
+            destructive: false,
+            onSelect: () => wait.end("turned_down"),
+          },
+          {
+            label: "Cancel",
+            opensPanel: false,
+            destructive: false,
+            onSelect: () => wait.end("dismiss"),
+          },
+        ]),
+    ...(pick === null
+      ? []
+      : [{ label: ADD_BOT_TO_SLACK, list: <SlackPickItems pick={pick} /> }]),
+  ];
+}
+
+/** The bots Slack's row offers to add while none is there. */
+function firstSlackPick(
+  { service }: ConnectorListing,
+  page: ConnectorListPage,
+  slackBots: SlackRowBots | null,
+): SlackRowBots["pick"] {
+  return slackBots !== null && hasNoBots(service, page.usage)
+    ? slackBots.pick
+    : null;
+}
+
+/** "3 bots". Only Slack, where they are added one by one, says it has none. */
+function botsCount(
+  { service, catalogueId }: ConnectorListing,
+  page: ConnectorListPage,
+): ReactNode {
+  if (catalogueId === "slack" && hasNoBots(service, page.usage))
+    return "No bots yet";
+  const bots = connectorBots(service, page.usage);
+  return bots === null ? null : (
+    <ConnectorBotsCount bots={bots} opens={page.canEdit} />
+  );
+}
+
+function Standing(props: ListingProps): ReactNode {
   const { listing, page } = props;
   const slack = slackStanding(listing, page.slack);
   const standing = standingLine(listing, slack);
+  const count = botsCount(listing, page);
   return (
     <>
+      {standing === null && count !== null ? (
+        <ConnectorLine tone="plain">{count}</ConnectorLine>
+      ) : null}
       {standing === null ? null : (
         <ConnectorStatus
           name={listing.name}
           tone={standing.tone}
           line={standing.line}
         >
-          {null}
+          {count === null ? null : (
+            <ConnectorStatusCount>{count}</ConnectorStatusCount>
+          )}
         </ConnectorStatus>
       )}
       {slack.leftBehind.length === 0 ? null : (
@@ -468,11 +570,21 @@ function rowExtras(
   };
 }
 
+/** All of a row's "⋯". `onTools` is null where it has none. */
+function rowMenu(
+  own: readonly ConnectorMenuItem[],
+  slackBots: SlackRowBots | null,
+  onTools: (() => void) | null,
+): readonly ConnectorMenuEntry[] {
+  const items = slackBots === null ? own : [...slackMenu(slackBots), ...own];
+  return onTools === null ? items : withTools(items, onTools);
+}
+
 /** Tools follows Edit, and leads a menu that has no Edit. */
 function withTools(
-  items: readonly ConnectorMenuItem[],
+  items: readonly ConnectorMenuEntry[],
   onSelect: () => void,
-): readonly ConnectorMenuItem[] {
+): readonly ConnectorMenuEntry[] {
   const tools: ConnectorMenuItem = {
     label: COPY.tools,
     opensPanel: true,
@@ -519,7 +631,7 @@ function offersConnect(listing: ConnectorListing): boolean {
 
 /** Finishes a connection, or signs in to somebody's own connector. */
 function ConnectButton(
-  props: SettledRowProps & { readonly variant: "default" | "outline" },
+  props: ListingProps & { readonly variant: "default" | "outline" },
 ): ReactNode {
   const { listing, page } = props;
   const { service, standing } = listing;

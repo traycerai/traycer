@@ -77,6 +77,7 @@ function chartActions(
   const edits = canEdit && preview === null;
   return {
     widget,
+    saving: writes.holder !== null,
     onChange:
       asksBy !== null && preview === null
         ? () =>

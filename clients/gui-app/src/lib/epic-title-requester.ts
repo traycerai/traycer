@@ -30,11 +30,7 @@ import {
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { historyContribution } from "@/lib/history-composition/history-local-contribution";
 import { projectHistoryPage } from "@/lib/history-composition/history-page-projection";
-import {
-  historyReplicaAddress,
-  historyReplicaService,
-} from "@/lib/view-replica/history-replica";
-import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
+import { readHistoryReplicaPage } from "@/lib/view-replica/history-replica";
 
 type TitleBinding = Pick<HostRuntimeBinding<HostRpcRegistry>, "hostClient">;
 
@@ -222,16 +218,10 @@ function readReplicaTitleRow(
   scope: CachedTitleScope,
   epicId: string,
 ): HistoryRowEvidence | null {
-  const address = historyReplicaAddress(
+  const page = readHistoryReplicaPage(
     scope.userId,
     scope.listPeerId,
     LIST_CLOUD_TASKS_REQUEST,
-  );
-  if (address === null) return null;
-  const hit = viewReplicaStore.read(historyReplicaService, address);
-  if (hit === null) return null;
-  const page = historyReplicaService.paintableFrom(
-    historyReplicaService.admitFirstPaint(hit.page, address),
   );
   return page === null
     ? null

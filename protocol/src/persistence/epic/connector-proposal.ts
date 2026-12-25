@@ -15,8 +15,8 @@ export const connectorProposalStampSchema = lazySchema(() =>
     /**
      * The proposal is to add this bot itself to the service, so the card is the
      * bot's row there. `asked` until the bot is in it; `added` keeps the name
-     * people see there and the link that opens it, for the closed card. Absent:
-     * a proposal to connect the service.
+     * as people see it there ("@Reviewer" in Slack) and the link that opens it,
+     * for the closed card. Absent: a proposal to connect the service.
      */
     channel: z
       .object({
@@ -35,6 +35,18 @@ export const connectorProposalStampSchema = lazySchema(() =>
       .object({
         name: z.string().min(1).max(512),
         state: z.enum(["asked", "added"]),
+      })
+      .optional()
+      .catch(undefined),
+    /**
+     * The proposal is to add this repository to a GitHub account that is
+     * connected. `asked` until GitHub reports it as one of the account's.
+     */
+    repository: z
+      .object({
+        state: z.enum(["asked", "added"]),
+        owner: z.string().min(1),
+        name: z.string().min(1),
       })
       .optional()
       .catch(undefined),

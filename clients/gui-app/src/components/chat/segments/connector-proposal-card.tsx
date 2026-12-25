@@ -133,20 +133,36 @@ function ConnectorActions(props: ConnectorProposalCardProps) {
           {connectVerb(props)}
         </Button>
       ) : null}
-      <Button
-        type="button"
-        variant={focused ? "ghost" : "muted"}
-        className={focused ? REQUEST_END_TARGET : undefined}
-        size={focused ? "sm" : "icon-sm"}
-        aria-label={COPY.dismiss}
+      <ProposalDismissButton
+        focused={focused}
         disabled={props.dismissDisabled}
-        onClick={() => {
-          if (props.dismissDisabled) return;
-          props.onDismiss();
-        }}
-      >
-        {focused ? COPY.dismiss : <X aria-hidden="true" />}
-      </Button>
+        onDismiss={props.onDismiss}
+      />
     </>
+  );
+}
+
+/** `focused`: the card is a request in the bot's conversation. */
+export function ProposalDismissButton(props: {
+  readonly focused: boolean;
+  readonly disabled: boolean;
+  readonly onDismiss: () => void;
+}) {
+  const { focused, disabled } = props;
+  return (
+    <Button
+      type="button"
+      variant={focused ? "ghost" : "muted"}
+      className={focused ? REQUEST_END_TARGET : undefined}
+      size={focused ? "sm" : "icon-sm"}
+      aria-label={COPY.dismiss}
+      disabled={disabled}
+      onClick={() => {
+        if (disabled) return;
+        props.onDismiss();
+      }}
+    >
+      {focused ? COPY.dismiss : <X aria-hidden="true" />}
+    </Button>
   );
 }

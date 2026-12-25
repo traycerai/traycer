@@ -105,6 +105,9 @@ const buttonVariants = cva(
         // needing a `dark:` twin, and hover stays quieter than the pressed
         // and expanded states exactly as it was.
         ghost: `hover:bg-foreground/5 hover:text-foreground active:press-scrim ${ON_STATE}`,
+        // `ghost` for a menu row that opens a place: the row of the place the
+        // person is in (`aria-current="page"`) takes the on state.
+        "nav-row": `hover:bg-foreground/5 hover:text-foreground active:press-scrim aria-[current=page]:bg-foreground/8 aria-[current=page]:text-foreground dark:aria-[current=page]:bg-foreground/15`,
         // `ghost` with a quiet label: the toolbar / row-action button that
         // recedes until you point at it. This was written out at ~150 call
         // sites as `variant="ghost" className="text-muted-foreground
@@ -315,9 +318,6 @@ const buttonVariants = cva(
         // words, so it is their hover and their click.
         "activity-row":
           "h-auto min-w-0 max-w-full shrink justify-start gap-2 rounded-sm px-1 py-1 text-left text-ui-sm font-normal",
-        // How many things a list row holds, opening them under it: `default`
-        // that gives its padding back to the row's text in a narrow list.
-        "row-count": cn(DEFAULT_BUTTON_SIZE, "@max-[560px]:px-1.5"),
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",

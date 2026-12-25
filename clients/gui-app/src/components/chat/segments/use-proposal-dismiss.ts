@@ -12,7 +12,7 @@ export function chatIdOf(address: ChatSessionAddress): string {
   return typeof address === "string" ? address : address.chatId;
 }
 
-/** Dismisses the proposal `blockId` holds, on the computer its chat is on. */
+/** Tells the computer its chat is on what became of the proposal `blockId` holds. */
 export function useProposalDismiss(
   session: ChatTileSessionValue | null,
   blockId: string,

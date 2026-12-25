@@ -28,6 +28,7 @@ import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { ProposedRepository } from "@/components/chat/segments/github-repository-proposal";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import {
@@ -44,6 +45,7 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { LinkKind } from "@/lib/links/link-kind";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { MessageSegment, ToolSegment } from "@/stores/composer/chat-store";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
@@ -74,10 +76,17 @@ import {
   type EpicShareableTeam,
 } from "@/stores/auth/auth-store";
 
+const openedLinks = vi.hoisted(
+  (): Array<{ readonly url: string; readonly kind: LinkKind }> => [],
+);
+
 // The mounted runtime only opens a link to take a team's page; no tile is needed.
 vi.mock("@/lib/links/open-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
-  useOpenLink: () => () => Promise.resolve(),
+  useOpenLink: () => (url: string, kind: LinkKind) => {
+    openedLinks.push({ url, kind });
+    return Promise.resolve();
+  },
 }));
 
 export const EPIC_ID = "epic-1";
@@ -123,6 +132,10 @@ interface LiveHarness {
   runtime: OwnEnvironmentAuthRuntime | null;
   transport: OwnEnvironmentTransport | null;
   servicesCalls: string[];
+  readonly openedLinks: Array<{
+    readonly url: string;
+    readonly kind: LinkKind;
+  }>;
   servicesRoute: (
     environmentId: string,
     nth: number,
@@ -135,6 +148,7 @@ export const harness: LiveHarness = {
   runtime: null,
   transport: null,
   servicesCalls: [],
+  openedLinks,
   servicesRoute: () => undefined,
 };
 
@@ -149,6 +163,7 @@ function releaseRegistration(): void {
 export function installLiveHarness(): void {
   beforeEach(async () => {
     releaseRegistration();
+    openedLinks.length = 0;
     harness.servicesCalls = [];
     harness.servicesRoute = () => undefined;
     const state = useAuthStore.getState();
@@ -309,6 +324,7 @@ export function renderLive(props: {
   readonly transcriptHostId?: string;
   readonly binding?: HostRuntimeBinding<HostRpcRegistry>;
   readonly catalogueId?: string;
+  readonly repository?: ProposedRepository;
   readonly canEdit?: boolean;
   readonly viewer?: boolean;
   readonly hasSession?: boolean;
@@ -354,6 +370,7 @@ export function renderLive(props: {
       blockId={blockId}
       catalogueId={catalogueId ?? CATALOGUE_ID}
       dismissed={dismissed}
+      repository={props.repository}
       environmentResolver={props.environmentResolver}
       connect={props.connect}
       dismiss={props.dismiss}
@@ -486,6 +503,23 @@ function focusedConnectorSegment(catalogueId: string): ToolSegment {
       catalogueId,
       reason: "Use Slack for team updates.",
       dismissed: false,
+    },
+  };
+}
+
+export function focusedRepositorySegment(
+  repository: ProposedRepository,
+  dismissed: boolean,
+): ToolSegment {
+  return {
+    ...personSend("focused-repository-proposal", "", 1),
+    toolName: "proposal",
+    agentMessageSend: null,
+    connectorProposal: {
+      catalogueId: "github",
+      reason: "Read the billing repository.",
+      dismissed,
+      repository,
     },
   };
 }

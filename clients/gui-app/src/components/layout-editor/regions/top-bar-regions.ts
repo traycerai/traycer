@@ -1,4 +1,5 @@
 import { House } from "lucide-react";
+import { TracyIcon } from "@/components/bots/tracy-icon";
 import {
   SHOW_HIDE_VERBS,
   type LayoutRegion,
@@ -15,7 +16,6 @@ import { alwaysAvailable } from "@/lib/settings/settings-availability";
 export const HOME_TAB_PHONE_HINT =
   "Adds Home to the menu and opens it when no task is open. Hidden, the app opens on a new task.";
 
-/** The Tabs surface's one customizable element. */
 export const HOME_TAB_REGION: LayoutRegion<"homeTab"> = {
   id: "homeTab",
   name: "Home tab",
@@ -25,6 +25,22 @@ export const HOME_TAB_REGION: LayoutRegion<"homeTab"> = {
   whereByHost: null,
   hint: null,
   keywords: ["home", "start", "page", "tab"],
+  rows: [],
+  shellGate: alwaysAvailable,
+  availability: alwaysLive,
+  quickVerbs: SHOW_HIDE_VERBS,
+  stateWord: shownStateWord,
+};
+
+export const TRACY_TAB_REGION: LayoutRegion<"tracyTab"> = {
+  id: "tracyTab",
+  name: "Tracy",
+  surface: "topBar",
+  icon: TracyIcon,
+  where: "Tabs - before your tasks",
+  whereByHost: null,
+  hint: null,
+  keywords: ["tracy", "assistant", "bot", "tab"],
   rows: [],
   shellGate: alwaysAvailable,
   availability: alwaysLive,

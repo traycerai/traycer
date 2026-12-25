@@ -138,12 +138,15 @@ test("a search looks through rows and tiles, past the category", async ({
   await expect(page.getByRole("group", { name: "Category" })).toHaveCount(0);
 });
 
-test("bots that couldn't be read show as Unknown", async ({ page }) => {
+test("bots that couldn't be read show as unknown, with nothing to open", async ({
+  page,
+}) => {
   await open(page, "unreadBots");
 
+  await expect(connector(page, "slack")).toContainText("Bots unknown");
   await expect(
-    connector(page, "slack").getByText("Unknown", { exact: true }),
-  ).toBeVisible();
+    connector(page, "slack").getByRole("button", { name: /bots/iu }),
+  ).toHaveCount(0);
 });
 
 /** Nothing in the page's connectors, or in an open window, is past its edge. */
@@ -380,13 +383,19 @@ test("closing Tools gives focus back to the row's ⋯", async ({ page }) => {
   await expect(more).toBeFocused();
 });
 
-test("the bots button keeps focus when it opens its list", async ({ page }) => {
+test("the bots button's list takes focus, and Escape gives it back", async ({
+  page,
+}) => {
   await open(page, "settled");
   const bots = buttonIn(page, "slack", "3 bots");
 
   await bots.press("Enter");
 
-  await expect(connector(page, "slack").getByText("Release bot")).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: /^Release bot/u }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+
   await expect(bots).toBeFocused();
 });
 

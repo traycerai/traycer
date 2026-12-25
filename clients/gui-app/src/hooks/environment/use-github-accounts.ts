@@ -9,6 +9,7 @@ import {
   GithubAccountRefused,
   readGithubAccounts,
   readGithubRepositoryNames,
+  readGithubRepositoryReach,
   readGithubUnlinkLoss,
 } from "@traycer-clients/shared/environment/configuration-github-accounts";
 import {
@@ -19,6 +20,7 @@ import {
 import type {
   GithubAccountList,
   GithubRepositoryNames,
+  GithubRepositoryReach,
   GithubUnlinkLoss,
 } from "@traycer/protocol/environment/github-accounts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -55,9 +57,10 @@ export function githubSignInChanged(error: Error): boolean {
   );
 }
 
-/** One read with the viewer's own GitHub user. Nothing of it is kept. */
+/** One read of GitHub, for the viewer. `keptMs`: how long its answer serves. */
 function useGithubRead<T>(
   environmentId: string,
+  keptMs: number,
   key: (environmentId: string, viewerId: string) => readonly string[],
   read: (cloud: EnvironmentCloud, signal: AbortSignal) => Promise<T>,
 ): UseQueryResult<T> {
@@ -92,8 +95,8 @@ function useGithubRead<T>(
       meta: signInReadMeta(viewerId, null),
       queryFn,
       enabled: source !== null && viewerId.length > 0 && authorized,
-      staleTime: 0,
-      gcTime: 0,
+      staleTime: keptMs,
+      gcTime: keptMs,
       retry: false,
     }),
   );
@@ -104,6 +107,7 @@ export function useGithubAccountListQuery(
 ): UseQueryResult<GithubAccountList> {
   return useGithubRead(
     environmentId,
+    0,
     environmentQueryKeys.githubAccountList,
     (cloud, signal) => readGithubAccounts(cloud, environmentId, signal),
   );
@@ -115,6 +119,7 @@ export function useGithubRepositoryNamesQuery(
 ): UseQueryResult<GithubRepositoryNames> {
   return useGithubRead(
     environmentId,
+    0,
     (environment, viewerId) =>
       environmentQueryKeys.githubRepositoryNames(
         environment,
@@ -123,6 +128,27 @@ export function useGithubRepositoryNamesQuery(
       ),
     (cloud, signal) =>
       readGithubRepositoryNames(cloud, environmentId, installationId, signal),
+  );
+}
+
+/** A card that scrolls out of the chat and back asks GitHub no second time. */
+const REACH_KEPT_MS = 60_000;
+
+export function useGithubRepositoryReachQuery(
+  environmentId: string,
+  repository: { readonly owner: string; readonly name: string },
+): UseQueryResult<GithubRepositoryReach> {
+  return useGithubRead(
+    environmentId,
+    REACH_KEPT_MS,
+    (environment, viewerId) =>
+      environmentQueryKeys.githubRepositoryReach(
+        environment,
+        viewerId,
+        repository,
+      ),
+    (cloud, signal) =>
+      readGithubRepositoryReach(cloud, environmentId, repository, signal),
   );
 }
 
