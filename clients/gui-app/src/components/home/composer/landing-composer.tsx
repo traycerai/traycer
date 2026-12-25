@@ -105,6 +105,7 @@ import {
 } from "@/hooks/composer/use-composer-dictation";
 import { useLandingComposerPaste } from "@/hooks/composer/use-landing-composer-paste";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
+import { useKeptRunSettings } from "@/hooks/composer/use-kept-run-settings";
 import {
   composerAttachmentsHoldSend,
   isAttachmentIngestPending,
@@ -135,7 +136,7 @@ import { stagedSandboxCheckingNotice } from "@/lib/sandboxes/sandbox-agent-refus
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import {
-  selectGlobalLastRunSettings,
+  selectHostRunSettings,
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -470,6 +471,27 @@ interface PendingLandingPick {
   readonly settings: ChatRunSettings;
   readonly followsDefault: boolean;
   readonly lifetime: AccountWriteLifetime;
+}
+
+/** The pick, unless its account has left since. */
+function currentPick(
+  pick: PendingLandingPick | null,
+): PendingLandingPick | null {
+  return pick !== null && accountWriteLifetimeCurrent(pick.lifetime)
+    ? pick
+    : null;
+}
+
+/** A pick made before the page has a draft: it stays when the computer changes. */
+function useUnboundRunPick(draftId: string | null) {
+  const [unboundRunPick, setUnboundRunPick] =
+    useState<PendingLandingPick | null>(null);
+  return {
+    unboundRunPick,
+    setUnboundRunPick,
+    unboundSettings:
+      draftId === null ? currentPick(unboundRunPick)?.settings : undefined,
+  };
 }
 
 function capturedChatSendPending(
@@ -1062,7 +1084,6 @@ function ComputerLandingComposer(
 ) {
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const createdUnboundDraftIdRef = useRef<string | null>(null);
-  const unboundRunPick = useRef<PendingLandingPick | null>(null);
   const [pickerStore] = useState(() => createComposerPickerStore());
   const { placement } = props;
   const admissionAuth = useWriteAdmissionAuth();
@@ -1131,10 +1152,12 @@ function ComputerLandingComposer(
   // Run settings follow this composer’s resolved host.
   const activeHostId = resolvedHostId;
   const draftRunOwner = useLandingDraftRunOwner(draftId);
+  const { unboundRunPick, setUnboundRunPick, unboundSettings } =
+    useUnboundRunPick(draftId);
   const seedAccountId = draftRunOwner.accountId;
-  const globalLastRunSettings = useComposerRunSettingsStore((state) =>
-    selectGlobalLastRunSettings(state, activeHostId),
-  );
+  const { settings: globalLastRunSettings, keep: keepRunSettings } =
+    useKeptRunSettings(null, activeHostId);
+  keepRunSettings(globalLastRunSettings);
   const setGlobalRunSettings = useComposerRunSettingsStore(
     (state) => state.setGlobalRunSettings,
   );
@@ -1231,12 +1254,12 @@ function ComputerLandingComposer(
       setGlobalRunSettings(activeHostId, settings, Date.now());
       if (draftId !== null) {
         setDraftRunSelection(draftId, settings, !accountChosen);
-      } else if (seedAccountId !== undefined) {
-        unboundRunPick.current = {
+      } else {
+        setUnboundRunPick({
           settings,
           followsDefault: !accountChosen,
           lifetime: captureAccountWriteLifetime(),
-        };
+        });
       }
       if (seedAccountId === undefined) noteEdit();
     },
@@ -1247,6 +1270,7 @@ function ComputerLandingComposer(
       draftId,
       setDraftRunSelection,
       setGlobalRunSettings,
+      setUnboundRunPick,
     ],
   );
   const { composerSurfaceKey } = props;
@@ -1254,12 +1278,13 @@ function ComputerLandingComposer(
   useLandingReturnedSandbox(composerSurfaceKey, draftId, activityEnabled);
   const settingsSeed = useMemo(
     () =>
+      unboundSettings ??
       landingComposerSettingsSeedForDraft(
         draftId,
         props.initialSettings,
         globalLastRunSettings,
       ),
-    [globalLastRunSettings, draftId, props.initialSettings],
+    [globalLastRunSettings, draftId, props.initialSettings, unboundSettings],
   );
   // A draft's saved profile can outlive that account. Validate the fallback
   // against the placement host once its catalogue is available.
@@ -1921,26 +1946,31 @@ function ComputerLandingComposer(
     const store = useLandingDraftStore.getState();
     const id = props.pendingCreateId ?? allocateLandingDraftId();
     const desktop = accountPreferencesServedByMainProcess();
+    const pick = currentPick(unboundRunPick);
     const createdDraftId = store.createDraftWithId(
       id,
       desktop
         ? null
         : landingMintedDraftSettings(
             toolbar,
-            useComposerRunSettingsStore
-              .getState()
-              .getGlobalRunSettings(activeHostId),
+            // A pick made in this same event is in the store before React
+            // draws it.
+            pick?.settings ??
+              selectHostRunSettings(
+                useComposerRunSettingsStore.getState(),
+                null,
+                activeHostId,
+              ) ??
+              globalLastRunSettings,
           ),
     );
     if (desktop) {
-      const pick = unboundRunPick.current;
-      if (pick !== null && accountWriteLifetimeCurrent(pick.lifetime))
+      if (pick !== null)
         store.setDraftRunSelection(
           createdDraftId,
           pick.settings,
           pick.followsDefault,
         );
-      unboundRunPick.current = null;
     } else {
       store.setDraftAccountFollowsDefault(
         createdDraftId,
@@ -1967,7 +1997,14 @@ function ComputerLandingComposer(
         { surface: "landing", hostId: activeHostId, draftId: createdDraftId },
       );
     return createdDraftId;
-  }, [activeHostId, draftId, props.pendingCreateId, toolbarStore]);
+  }, [
+    activeHostId,
+    draftId,
+    globalLastRunSettings,
+    props.pendingCreateId,
+    toolbarStore,
+    unboundRunPick,
+  ]);
 
   // The start page whose terminal panel a picker-started setup terminal opens
   // in, keyed exactly as the panel keys its layouts. It BINDS the page rather
@@ -2135,7 +2172,14 @@ function ComputerLandingComposer(
           });
         }
         if (stagedSend.intercept(launch) && stagedOwnerId !== null) {
-          openStartPageChat({ draftId: stagedOwnerId, content, settings });
+          openStartPageChat({
+            draftId: stagedOwnerId,
+            content,
+            settings,
+            ...(toolbar.accountChosen
+              ? {}
+              : { accountFollowsDefault: true as const }),
+          });
           setComposerExpanded(false);
         }
         return false;

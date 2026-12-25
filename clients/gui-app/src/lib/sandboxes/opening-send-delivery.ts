@@ -14,6 +14,7 @@ import {
   openingTilePlace,
   replaceOpeningTile,
 } from "@/lib/sandboxes/opening-tile-place";
+import { dropTypedCopy } from "@/lib/sandboxes/opening-typed-copy";
 import { readReturnedStartPageDraft } from "@/lib/sandboxes/take-returned-draft";
 import {
   closeEmptyNewBotBox,
@@ -52,11 +53,14 @@ export function deliverOpeningSend(chat: {
   const { chatId, hostId, userId } = chat;
   const opening = readOpeningSend(chatId);
   if (opening === null) return;
-  if (opening.typed !== null)
+  const dropCopy = (): void => dropTypedCopy(opening);
+  if (opening.typed === null) dropCopy();
+  else
     addTypedToChatDraft(
       { epicId: opening.epicId, chatId, hostId, userId },
       opening.typed,
       opening.selection,
+      dropCopy,
     );
   handOverComposerFocus(chatId, chatId);
   const tile = openingTilePlace(opening);

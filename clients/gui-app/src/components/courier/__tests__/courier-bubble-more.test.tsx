@@ -10,6 +10,7 @@ import {
   type Mock,
 } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -90,16 +91,21 @@ function installClipboard(): Mock<(value: string) => Promise<void>> {
   return writeText;
 }
 
+/** How far down `TappableBubble`'s message is drawn. */
+let bubbleTop = 300;
+
 beforeEach(() => {
   // jsdom has no ResizeObserver for the message action capsule layout.
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   mobile.phone = false;
+  bubbleTop = 300;
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
   Reflect.deleteProperty(navigator, "clipboard");
+  vi.useRealTimers();
 });
 
 function renderIn(ui: React.ReactNode): void {
@@ -204,7 +210,11 @@ describe("a bot's bubble in its conversation", () => {
 describe("on a phone", () => {
   it("draws Copy text as a menu row in the focus overlay a tap on the bubble opens", () => {
     mobile.phone = true;
-    renderIn(<TappableBubble />);
+    renderIn(
+      <CourierTouchLayer holdView={noHold}>
+        <TappableBubble words="hello" />
+      </CourierTouchLayer>,
+    );
     expect(
       screen.queryByRole("dialog", { name: "Message actions" }),
     ).toBeNull();
@@ -218,48 +228,116 @@ describe("on a phone", () => {
     const reply = within(menu).getByRole("menuitem", { name: "Reply" });
     expect(copy.className).toBe(reply.className);
   });
+
+  it("opens a message tapped while typing only once it and the chat's foot have come to rest", () => {
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"],
+    });
+    mobile.phone = true;
+    let footBottom = 500;
+    renderIn(
+      <>
+        <input aria-label="Composer" />
+        <div
+          data-chat-transcript=""
+          ref={(chat) => {
+            if (chat !== null) {
+              chat.getBoundingClientRect = () =>
+                new DOMRect(0, 0, 400, footBottom);
+            }
+          }}
+        >
+          <CourierTouchLayer holdView={noHold}>
+            <TappableBubble words="hello" />
+            <TappableBubble words="goodbye" />
+          </CourierTouchLayer>
+        </div>
+      </>,
+    );
+    screen.getByRole("textbox", { name: "Composer" }).focus();
+    const tap = (words: string): void => {
+      fireEvent.pointerDown(screen.getByText(words));
+      fireEvent.click(screen.getByText(words));
+    };
+    const actions = (): HTMLElement | null =>
+      screen.queryByRole("dialog", { name: "Message actions" });
+
+    tap("hello");
+    // The tap put the keyboard away: the chat glides down into its room, and
+    // the message with it, so a second tap lands on another message.
+    expect(document.activeElement).toBe(document.body);
+    tap("goodbye");
+    eightFrames(() => {
+      bubbleTop += 20;
+    });
+    expect(actions()).toBeNull();
+
+    // The message stands, cut off at the chat's foot, as the chat grows.
+    eightFrames(() => {
+      footBottom += 20;
+    });
+    expect(actions()).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    // Each message's own control for its actions, in the chat's order.
+    expect(
+      screen
+        .getAllByRole("button", { name: "Message actions", hidden: true })
+        .map((trigger) => trigger.getAttribute("aria-expanded")),
+    ).toEqual(["true", "false"]);
+  });
 });
 
-/** A bubble in a touch layer, as the conversation draws one, with its actions. */
-function TappableBubble(): ReactNode {
+/** Eight animation frames, `move` ahead of each: more than a still wait takes. */
+function eightFrames(move: () => void): void {
+  for (let frame = 0; frame < 8; frame += 1) {
+    move();
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+  }
+}
+
+/** A bubble as the conversation draws one in its touch layer, with its actions. */
+function TappableBubble(props: { readonly words: string }): ReactNode {
   const [bubble, setBubble] = useState<HTMLElement | null>(null);
   const [column, setColumn] = useState<HTMLElement | null>(null);
   const bindBubble = (el: HTMLDivElement | null): void => {
     if (el !== null) {
-      el.getBoundingClientRect = () => new DOMRect(16, 300, 200, 40);
+      el.getBoundingClientRect = () => new DOMRect(16, bubbleTop, 200, 40);
     }
     setBubble(el);
   };
   return (
-    <CourierTouchLayer holdView={noHold}>
-      <div ref={setColumn}>
-        <div ref={bindBubble} data-courier-bubble-box="">
-          hello
-        </div>
-        <CourierBubbleLine
-          align="end"
-          bubble={bubble}
-          column={column}
-          actions={
-            <CourierBubbleActions
-              scope={SCOPE}
-              author="You"
-              anchor={{
-                messageId: "m-1",
-                at: null,
-                text: "hello",
-                from: "bot",
-              }}
-              rowId="m-1"
-              quoted={{ kind: "message", messageId: "m-1" }}
-              details={null}
-              more={[copyEntry(false)]}
-              react={null}
-              edit={null}
-            />
-          }
-        />
+    <div ref={setColumn}>
+      <div ref={bindBubble} data-courier-bubble-box="">
+        {props.words}
       </div>
-    </CourierTouchLayer>
+      <CourierBubbleLine
+        align="end"
+        bubble={bubble}
+        column={column}
+        actions={
+          <CourierBubbleActions
+            scope={SCOPE}
+            author="You"
+            anchor={{
+              messageId: props.words,
+              at: null,
+              text: props.words,
+              from: "bot",
+            }}
+            rowId={props.words}
+            quoted={{ kind: "message", messageId: props.words }}
+            details={null}
+            more={[copyEntry(false)]}
+            react={null}
+            edit={null}
+          />
+        }
+      />
+    </div>
   );
 }

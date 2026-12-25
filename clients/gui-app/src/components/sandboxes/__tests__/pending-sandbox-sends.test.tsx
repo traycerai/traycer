@@ -61,6 +61,7 @@ import {
   userSignedIn,
   deliveryLines,
   expectDeliveredLine,
+  readListAnsweringAfter,
 } from "./pending-sandbox-send-fixture";
 import {
   deviceFile,
@@ -2206,6 +2207,7 @@ describe("the delivery timing line of a held message", () => {
 
   it("logs one delivered line with each step in order and no account, host or message text", async () => {
     const { lines } = deliveryLines();
+    readListAnsweringAfter(50);
     seedTimed("send-timing-delivered");
     mount();
 

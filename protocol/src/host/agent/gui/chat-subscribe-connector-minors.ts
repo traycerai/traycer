@@ -60,3 +60,9 @@ export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;
  * (`environmentSecretsUsable`).
  */
 export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
+
+/**
+ * A `send` may say its words were spoken on a call (`spoken`), and a queued
+ * prompt carries the mark until its turn starts.
+ */
+export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;

@@ -529,7 +529,7 @@ describe("Select all over pages that are not loaded yet", () => {
       },
     },
     {
-      name: "the list refreshes in the background",
+      name: "the search contexts are read again",
       interrupt: async (run: SelectAllRun) => {
         const current = run.paged(PAGE_ONE);
         run.view.show({
