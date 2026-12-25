@@ -446,27 +446,26 @@ describe("useStripSections", () => {
     const tabs = [skippable, mustRead, failed, asking];
     const layoutItems = tabs.map(tabItem);
     const unread = { ...NO_FLAGS, unreadDone: true };
-    const { result } = renderHook(
-      () =>
-        useStripSections({
-          headerItemIds: layoutItems.map((item) => item.id),
-          layoutItems,
-          tabs,
-        }),
-      {
-        wrapper: wrapperOf(
-          {
-            "epic-skippable": unread,
-            "epic-must-read": { ...unread, unreadWorthReading: true },
-            "epic-failed": { ...unread, unreadFailure: true },
-            "epic-asking": { ...unread, pendingInterview: true },
-          },
-          new Set(
-            tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
-          ),
+    // One object for every render, as the strip passes it: only the setting
+    // changes below.
+    const controller = {
+      headerItemIds: layoutItems.map((item) => item.id),
+      layoutItems,
+      tabs,
+    };
+    const { result } = renderHook(() => useStripSections(controller), {
+      wrapper: wrapperOf(
+        {
+          "epic-skippable": unread,
+          "epic-must-read": { ...unread, unreadWorthReading: true },
+          "epic-failed": { ...unread, unreadFailure: true },
+          "epic-asking": { ...unread, pendingInterview: true },
+        },
+        new Set(
+          tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
         ),
-      },
-    );
+      ),
+    });
     const highlight = (highlightUnread: HighlightUnread) => {
       act(() => {
         const { arrangement, setArrangement } = useLayoutStore.getState();
