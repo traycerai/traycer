@@ -1,5 +1,14 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
@@ -77,6 +86,36 @@ function screenNow(): {
       .queryAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
     boxes: screen.queryAllByTestId("composer-editor").length,
+  };
+}
+
+/**
+ * The app's list of computers, which a case can make unreadable and readable
+ * again. Call before the tile mounts.
+ */
+function hostListThatCanFail(): (failed: boolean) => Promise<void> {
+  const listeners = new Set<() => void>();
+  let failed = false;
+  const failure = vi
+    .spyOn(MOCK_HOST_DIRECTORY, "hasFailedDiscovery")
+    .mockImplementation(() => failed);
+  const changes = vi
+    .spyOn(MOCK_HOST_DIRECTORY, "onChange")
+    .mockImplementation((...args: Array<unknown>) => {
+      const listener = args[0] as () => void;
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    });
+  onTestFinished(() => {
+    failure.mockRestore();
+    changes.mockRestore();
+  });
+  return async (next) => {
+    act(() => {
+      failed = next;
+      for (const listener of [...listeners]) listener();
+    });
+    await settleLegendList();
   };
 }
 
@@ -211,5 +250,42 @@ describe("a chat its running host cannot open now", () => {
 
     expect(screen.getByText("An earlier message")).not.toBeNull();
     expect(screen.getByText(CLOSED_BOX)).not.toBeNull();
+  });
+
+  it("keeps the copy and its sentence while the list of computers cannot be read", async () => {
+    const listFails = hostListThatCanFail();
+    await mountRefused(TEAM_CREATOR_CHAT_SOURCE, null);
+    const before = screenNow();
+    const opens = streams.length;
+
+    await listFails(true);
+
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+    expect(screen.getByText(CLOSED_BOX)).not.toBeNull();
+    expect(document.body.textContent).not.toContain(
+      "Connecting to Traycer cloud",
+    );
+    expect(document.body.textContent).not.toContain("no longer on this host");
+    expect(streams).toHaveLength(opens);
+
+    await listFails(false);
+
+    expect(screenNow()).toEqual(before);
+    expect(streams).toHaveLength(opens);
+  });
+
+  it("keeps the host's final screen while the list of computers cannot be read, and after", async () => {
+    const listFails = hostListThatCanFail();
+    await mountRefused(TEAM_CREATOR_CHAT_SOURCE, null);
+    closeForGoodWith(streams[0], "CHAT_STORE_UNUSABLE");
+    await settleLegendList();
+    const closed = screenNow();
+    expect(screen.queryByText("An earlier message")).toBeNull();
+
+    await listFails(true);
+    expect(screenNow()).toEqual(closed);
+
+    await listFails(false);
+    expect(screenNow()).toEqual(closed);
   });
 });

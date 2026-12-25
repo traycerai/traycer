@@ -330,6 +330,11 @@ const testState = vi.hoisted(() => ({
   createChat: vi.fn<(request: RecordedCreateChatRequest) => Promise<unknown>>(),
   createRequests: [] as RecordedCreateChatRequest[],
   bodySubmit: null as (() => void) | null,
+  /** What the Send button is given. */
+  bodySend: null as Pick<
+    ComposerBodyProps,
+    "canSubmit" | "attachmentPending"
+  > | null,
   installEditor: null as ((content: JsonContent) => void) | null,
   editor: null as ComposerPromptEditorHandle | null,
   selectionAtSend: null as TestToolbarSelection | null,
@@ -359,6 +364,10 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   const React = await import("react");
   return {
     ComposerBody: (props: ComposerBodyProps) => {
+      testState.bodySend = {
+        canSubmit: props.canSubmit,
+        attachmentPending: props.attachmentPending,
+      };
       testState.bodySubmit = () => {
         const selection = testState.readToolbarSelection?.();
         testState.selectionAtSend =
@@ -490,6 +499,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: PLACEMENT_TARGET,
     hostLabelFor: () => PLACEMENT_TARGET.hostLabel,
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 
@@ -986,6 +998,7 @@ afterEach(() => {
   testState.writePressBinding = null;
   useAuthStore.setState({ profile: null, contextMetadata: null });
   testState.bodySubmit = null;
+  testState.bodySend = null;
   testState.installEditor = null;
   testState.editor = null;
   testState.selectionAtSend = null;
@@ -2125,6 +2138,63 @@ describe("new-conversation modal: the first message's files", () => {
     expect(messageFiles(message.content).map(({ hash }) => hash)).toEqual([
       file.hash,
     ]);
+  });
+
+  it("uploads no file while no model is picked", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    PLACEMENT_TARGET = computer.target;
+    renderModal(docOfDeviceFiles([file]));
+    act(() => {
+      testState.setModel?.("");
+    });
+
+    await submitAndSettle();
+    expect(computer.requestWithOptions).not.toHaveBeenCalled();
+
+    act(() => {
+      testState.setModel?.("opus");
+    });
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+  });
+
+  it("shows Send as busy while files are on their way, and as ready again once the computer refuses one", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<never>();
+    computer.requestWithOptions.mockImplementation(() => {
+      asked.resolve();
+      return answer.promise;
+    });
+    PLACEMENT_TARGET = computer.target;
+    renderModal(docOfDeviceFiles([file]));
+    const ready = { canSubmit: true, attachmentPending: false };
+    expect(testState.bodySend).toEqual(ready);
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await asked.promise;
+    expect(testState.bodySend).toEqual({
+      canSubmit: false,
+      attachmentPending: true,
+    });
+
+    await act(async () => {
+      answer.reject(new Error("the computer went away"));
+      await settled;
+    });
+    expect(testState.bodySend).toEqual(ready);
+    expect(testState.createRequests).toEqual([]);
   });
 
   it("stays open and names a file a team's computer cannot be given", async () => {

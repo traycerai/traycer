@@ -7,7 +7,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";

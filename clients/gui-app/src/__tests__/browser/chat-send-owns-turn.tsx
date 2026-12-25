@@ -23,6 +23,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import {
   ChatComposer,
   type ChatComposerSubmitInput,
@@ -584,6 +585,7 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           oldHistory={null}
+          workerSkillChanges={NO_WORKER_SKILL_CHANGES}
           snapshotLoaded={state.snapshotLoaded}
           messageInput
           layoutHandleRef={null}

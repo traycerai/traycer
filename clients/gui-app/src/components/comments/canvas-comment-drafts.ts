@@ -1,4 +1,3 @@
-import type { ReplyCommentVariables } from "@/hooks/comments/use-comment-thread-mutations";
 import { createContext } from "react";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -14,18 +13,15 @@ export interface SharedCommentComposerDraft {
 
 interface CanvasThreadDraft {
   readonly reply: JsonContent | null;
-  readonly replySubmission?: ReplyCommentVariables;
   readonly edit: {
     readonly commentId: string;
     readonly content: JsonContent;
     readonly dirty: boolean;
   } | null;
-  readonly pending: boolean;
 }
 export const EMPTY_CANVAS_THREAD_DRAFT: CanvasThreadDraft = {
   reply: null,
   edit: null,
-  pending: false,
 };
 interface CanvasCommentDraftState {
   readonly threads: Readonly<Record<string, CanvasThreadDraft | undefined>>;
@@ -57,7 +53,7 @@ export function canvasCommentDraftStore(
     update: (threadId, draft) =>
       set((state) => {
         const threads = { ...state.threads };
-        if (draft.reply === null && draft.edit === null && !draft.pending)
+        if (draft.reply === null && draft.edit === null)
           delete threads[threadId];
         else threads[threadId] = draft;
         return { threads };
@@ -65,33 +61,4 @@ export function canvasCommentDraftStore(
   }));
   scopes.set(scope, store);
   return store;
-}
-
-/** One in-flight save across both surfaces; a failed save keeps the draft. */
-export async function submitCanvasCommentDraft(
-  store: CanvasCommentDraftStore | null,
-  threadId: string,
-  kind: "reply" | "edit",
-  save: () => Promise<void>,
-): Promise<boolean> {
-  if (store === null) {
-    await save();
-    return true;
-  }
-  const before =
-    store.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
-  if (before.pending) return false;
-  store.getState().update(threadId, { ...before, pending: true });
-  try {
-    await save();
-    const current =
-      store.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
-    if (current[kind] === before[kind])
-      store.getState().update(threadId, { ...current, [kind]: null });
-    return true;
-  } finally {
-    const current =
-      store.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
-    store.getState().update(threadId, { ...current, pending: false });
-  }
 }

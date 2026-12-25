@@ -191,6 +191,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // its first press, and that key is replayed once the menu root mounts.
   // These are platform navigation keys, not registered shortcut identity.
   "gui-app/src/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount.ts": 2,
+  // A Tab from inside a hidden chat starts beside it: a named key, not a
+  // registered shortcut.
+  "gui-app/src/components/epic-canvas/surface-host/tile-surface-rest.ts": 1,
   "gui-app/src/components/epic-canvas/tile-find/tile-find-bar.tsx": 3,
   "gui-app/src/components/epic-canvas/tile-select-all-bridge.tsx": 2,
   // Seven viewer keys, plus the zoom percent input's Enter (commits) and

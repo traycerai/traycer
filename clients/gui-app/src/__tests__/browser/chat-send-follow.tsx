@@ -38,6 +38,7 @@ import type {
   BackgroundItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
@@ -1425,6 +1426,7 @@ export function Fixture(): ReactElement {
             <WaitingSendContext value={waitingSend}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
+                workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                 snapshotLoaded={state.snapshotLoaded}
                 layoutHandleRef={null}
                 messageInput

@@ -945,7 +945,11 @@ function useChatSessionHandleInContainer(
     runtime.userId,
     input.ownerUserId,
   );
-  const hostCannotOpen = useOwnerCannotOpen(ownerHandle, owner, input);
+  const hostCannotOpen = useOwnerCannotOpen(
+    ownerHandle,
+    ownerAnswerStands(phase, owner),
+    input,
+  );
   const { usePool, nextPhase } = selectChatSessionRoute({
     owner,
     ownerVerdict,
@@ -954,7 +958,12 @@ function useChatSessionHandleInContainer(
     holdOwnerReturn: input.holdOwnerReturn === true,
     hostCannotOpen,
   });
-  useRememberChatReader(input, runtime.userId, ownerVerdict, usePool);
+  useRememberChatReader(
+    input,
+    runtime.userId,
+    ownerVerdict,
+    usePool && nextPhase === "pool",
+  );
   const poolEntry = useHostDirectoryEntry(usePool ? POOL_HOST_ID : null);
   const poolBinding = useChatSessionBinding(
     { ...input, enabled: enabled && usePool },
@@ -1256,8 +1265,19 @@ export function useOwnerProbeStoreRefusal(
   };
 }
 
-/** `no-copy`: the host cannot open the chat, and the cloud refused its copy. */
-type ChatRoutePhase = "initial" | "pool" | "owner" | "no-copy";
+/**
+ * `refused`: the copy is shown because the host cannot open the chat now.
+ * `no-copy`: the host cannot open it, and the cloud refused its copy.
+ */
+type ChatRoutePhase = "initial" | "pool" | "owner" | "refused" | "no-copy";
+
+/** Whether the host's last answer holds, with nothing newer known of the host. */
+function ownerAnswerStands(
+  phase: ChatRoutePhase,
+  owner: ChatPeerState,
+): boolean {
+  return owner === "ready" || (phase === "refused" && owner === "holding");
+}
 
 function ownerSessionInput(
   input: ChatSessionBindingInput,
@@ -1265,7 +1285,8 @@ function ownerSessionInput(
   phase: ChatRoutePhase,
   heldOnPool: boolean,
 ): ChatSessionBindingInput {
-  const ownerReady = owner === "ready" || input.ownerProbeReady === true;
+  const ownerReady =
+    ownerAnswerStands(phase, owner) || input.ownerProbeReady === true;
   return {
     ...input,
     enabled: input.enabled && (!heldOnPool || ownerReady),
@@ -1287,19 +1308,26 @@ function selectChatSessionRoute(input: {
 }): { readonly usePool: boolean; readonly nextPhase: ChatRoutePhase } {
   const { owner, ownerVerdict, phase, heldOnPool, holdOwnerReturn } = input;
   const ownerProven = ownerVerdict === "snapshot";
-  if (heldOnPool && !(owner === "ready" && ownerProven && !holdOwnerReturn)) {
-    return { usePool: true, nextPhase: "pool" };
+  // A chat its host refuses for good has the host's own screen.
+  const refusedForGood =
+    phase === "refused" && !ownerProven && ownerVerdict !== "unproven";
+  const returns = ownerProven ? !holdOwnerReturn : refusedForGood;
+  if (heldOnPool && !(owner === "ready" && returns)) {
+    const refused =
+      phase === "refused" && owner !== "offline" && owner !== "dropped";
+    return { usePool: true, nextPhase: refused ? "refused" : "pool" };
   }
-  // Keeps the phase, so a refusal for good brings back the host's own screen.
   if (input.hostCannotOpen && phase !== "no-copy")
-    return { usePool: true, nextPhase: phase };
-  return { usePool: false, nextPhase: ownerProven ? "owner" : phase };
+    return { usePool: true, nextPhase: "refused" };
+  if (ownerProven) return { usePool: false, nextPhase: "owner" };
+  return { usePool: false, nextPhase: refusedForGood ? "owner" : phase };
 }
 
 function holdsPoolView(phase: ChatRoutePhase, owner: ChatPeerState): boolean {
   return (
     owner !== "legacy" &&
     (phase === "pool" ||
+      phase === "refused" ||
       owner === "offline" ||
       owner === "dropped" ||
       (phase === "initial" && owner === "connecting"))
@@ -1325,11 +1353,11 @@ function cannotOpenYet(state: ChatSessionState): boolean {
 /** {@link useHostCannotOpen} for a chat whose copy a tile can read instead. */
 function useOwnerCannotOpen(
   handle: ChatSessionStoreHandle | null,
-  owner: ChatPeerState,
+  answerStands: boolean,
   chat: ChatSessionBindingInput,
 ): boolean {
   const cannotOpen = useHostCannotOpen(handle);
-  return cannotOpen && owner === "ready" && chat.ownerUserId !== undefined;
+  return cannotOpen && answerStands && chat.ownerUserId !== undefined;
 }
 
 /** {@link useHostCannotOpen} for a chat's session with its own host. */

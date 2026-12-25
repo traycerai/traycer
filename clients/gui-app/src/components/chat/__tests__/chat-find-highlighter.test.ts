@@ -731,23 +731,44 @@ describe("ChatFindHighlighter", () => {
 
   // The card stands 500 to 600, under where the message box floats.
   it.each([
-    { where: "inside", matchTop: 520, cardScroll: [], transcriptScroll: 250 },
+    {
+      where: "inside",
+      chat: "scrolls",
+      overflowY: "auto",
+      matchTop: 520,
+      cardScroll: [],
+      transcriptCalls: [[{ top: 250 }]],
+    },
     {
       where: "below",
+      chat: "scrolls",
+      overflowY: "auto",
       matchTop: 640,
       cardScroll: [[{ top: 100 }]],
-      transcriptScroll: 370,
+      transcriptCalls: [[{ top: 370 }]],
+    },
+    {
+      where: "below",
+      chat: "fits its pane",
+      overflowY: "visible",
+      matchTop: 640,
+      cardScroll: [[{ top: 100 }]],
+      transcriptCalls: [],
     },
   ])(
-    "keeps the floating things' room to the transcript, with a match $where a card in it",
-    ({ matchTop, cardScroll, transcriptScroll }) => {
+    "keeps the floating things' room to the transcript, with a match $where a card in a chat that $chat",
+    ({ overflowY, matchTop, cardScroll, transcriptCalls }) => {
       const transcript = scrollerAt(0, 600);
+      transcript.element.style.overflowY = overflowY;
       transcript.element.style.scrollPaddingBottom = "80px";
       const card = scrollerAt(500, 600);
       const paragraph = document.createElement("p");
       paragraph.textContent = "needle";
       card.element.append(paragraph);
-      transcript.element.append(card.element);
+      const message = document.createElement("div");
+      message.dataset.messageId = "message-1";
+      message.append(card.element);
+      transcript.element.append(message);
       document.body.append(transcript.element);
       vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(
         () => undefined,
@@ -770,9 +791,7 @@ describe("ChatFindHighlighter", () => {
       });
 
       expect(card.scrollBy.mock.calls).toEqual(cardScroll);
-      expect(transcript.scrollBy.mock.calls).toEqual([
-        [{ top: transcriptScroll }],
-      ]);
+      expect(transcript.scrollBy.mock.calls).toEqual(transcriptCalls);
       highlighter.dispose();
     },
   );
