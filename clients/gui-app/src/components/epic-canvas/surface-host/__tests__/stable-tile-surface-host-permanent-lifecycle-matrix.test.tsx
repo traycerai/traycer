@@ -3055,21 +3055,25 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
     // The label is the "Model" row of the assistant footer's hover card.
     const footer = within(record).getAllByTestId("assistant-elapsed-footer")[0];
-    const shownLabel = (): string | null => {
-      act(() => footer.focus());
+    // Opened by the pointer's events: a focus is kept out of a hidden chat.
+    const shownLabel = async (): Promise<string | null> => {
+      fireEvent.pointerMove(footer);
+      // Past the tooltip's own delay.
+      await advanceLegendListTime(600);
       const row = screen.queryByText(TAB_HOST_MODEL_LABEL);
       const text = row === null ? null : row.textContent;
-      act(() => footer.blur());
+      fireEvent.pointerLeave(footer);
+      fireEvent.blur(footer);
       return text;
     };
-    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    expect(await shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
     const geometry = observeScrollGeometryReads(scrollNode);
 
     const hideReads = geometry.capture(() =>
       setTopLevelVisible(CHAT_TRACKED.instanceId, false),
     );
     await settleLegendList();
-    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    expect(await shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
     const showReads = geometry.capture(() =>
       setTopLevelVisible(CHAT_TRACKED.instanceId, true),
     );
@@ -3077,7 +3081,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
     expect(hideReads).toEqual([]);
     expect(showReads).toEqual([]);
-    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    expect(await shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
   });
 
   /**
@@ -3251,6 +3255,13 @@ function liveMessageCount(): number {
 describe("a hidden chat tile skips its stream (real ChatTile, ChatMessages and LegendList)", () => {
   const COUNT = 80;
   const GROWN = 90;
+
+  // The paint hold reads its cap from `performance.now()`, which the test
+  // clock leaves real: on a slow machine the cap came before the transcript.
+  beforeEach(() => {
+    const base = performance.now() - Date.now();
+    vi.spyOn(performance, "now").mockImplementation(() => base + Date.now());
+  });
 
   async function mountFollowingTurn(): Promise<{
     readonly container: HTMLElement;

@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import { z } from "zod";
 import {
+  boxOf,
   centreOf,
   fixture,
   nextFrames,
@@ -83,6 +84,10 @@ const HELD_PX = 2;
 const LONG_END_MARKER = "LONG-END-MARKER";
 const STILL_FRAMES = 12;
 
+// A trace reads every element's scroll position after each step, which forces
+// the layout that a case here counts.
+test.use({ trace: "off" });
+
 async function view(page: Page): Promise<ThreadView> {
   const current = await page.evaluate(() => window.__switchProbe.view());
   if (current === null) throw new Error("no transcript is shown");
@@ -134,7 +139,6 @@ async function switchTo(page: Page, name: ThreadName): Promise<ThreadView> {
  */
 const LONG_STEPS = 40;
 
-/** Loads the page with both bodies mounted, the short thread shown. */
 /** The page with the short thread shown and the long one not opened yet. */
 async function loadShort(page: Page, query: string): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -144,6 +148,7 @@ async function loadShort(page: Page, query: string): Promise<void> {
   await page.waitForFunction(() => window.__switchProbe.ready());
 }
 
+/** Loads the page with both bodies mounted, the short thread shown. */
 async function load(page: Page, query: string): Promise<void> {
   await loadShort(page, query);
   // The long body mounts on its first show, as a retained tab's does; once it
@@ -503,67 +508,16 @@ test("a chat opened for the first time restyles next to nothing in the long chat
   );
 });
 
-/** Counts the frames in which the hidden long thread is laid out, from now on. */
-async function countMeasuringFrames(
-  page: Page,
-): Promise<() => Promise<number>> {
-  await page.evaluate(() => {
-    const record = document.querySelector<HTMLElement>(
-      '[data-testid="stable-tile-surface-record-tile-long"]',
-    );
-    if (record === null) throw new Error("the long thread has no record");
-    window.__measuringFrames = 0;
-    new MutationObserver(() => {
-      if (record.style.contentVisibility === "visible")
-        window.__measuringFrames += 1;
-    }).observe(record, { attributes: true, attributeFilter: ["style"] });
-  });
-  return () => page.evaluate(() => window.__measuringFrames);
-}
-
-test("a hidden thread is laid out after a change until nothing in it moves, and a still one never", async ({
-  page,
-}) => {
-  await open(page, false);
-  await switchTo(page, "long");
-  await putLateContent(page, "pair");
-  const record = page.getByTestId("stable-tile-surface-record-tile-long");
-  // An animation without an end, as a running turn's, is no change.
-  await record
-    .locator("[data-row-key]")
-    .last()
-    .evaluate((row) => {
-      const spinner = document.createElement("div");
-      spinner.className = "animate-spin";
-      row.append(spinner);
-    });
-  await clickSwitch(page, "short");
-  // Past the one frame that every thread just left is laid out in.
-  await nextFrames(page, STILL_FRAMES);
-  const measured = await countMeasuringFrames(page);
-  await nextFrames(page, STILL_FRAMES);
-  expect(await measured(), "a still thread").toBe(0);
-  await expect(record).toHaveCSS("content-visibility", "hidden");
-  await expect(record).not.toHaveAttribute("inert");
-
-  await page.evaluate(() => window.__switchProbe.deliverLateContent());
-  // The picture's size, and then that of the box that takes it.
-  await expect.poll(measured).toBeGreaterThanOrEqual(2);
-  await nextFrames(page, STILL_FRAMES);
-  const settled = await measured();
-  expect(settled).toBeLessThanOrEqual(6);
-  await nextFrames(page, STILL_FRAMES);
-  expect(await measured(), "the thread is still again").toBe(settled);
-});
-
-test("a hidden thread of the pane on screen is laid out at the pane's new size", async ({
+test("a hidden thread of the pane on screen takes the pane's new size while hidden", async ({
   page,
 }) => {
   await load(page, "&samePane");
   await nextFrames(page, STILL_FRAMES);
-  const measured = await countMeasuringFrames(page);
-  await page.setViewportSize({ width: 1000, height: 640 });
-  await expect.poll(measured).toBeGreaterThanOrEqual(1);
+  const row = page.locator('[data-thread="long"] [data-row-key]').last();
+  const width = async (): Promise<number> => (await boxOf(row)).width;
+  const before = await width();
+  await page.setViewportSize({ width: 700, height: 640 });
+  await expect.poll(width).toBeLessThan(before);
 });
 
 for (const { when, leave } of [
@@ -625,56 +579,201 @@ async function putLateContent(
   }, kind);
 }
 
-test("nothing in a hidden thread takes the focus, a click or a find hit while it changes", async ({
+test("nothing in a hidden thread takes the focus or a click", async ({
   page,
 }) => {
   await open(page, false);
   await switchTo(page, "long");
   await page.evaluate(() => {
-    const row = document.querySelector('[data-thread="long"] [data-row-key]');
-    if (row === null) throw new Error("the long thread has no row");
+    const row = Array.from(
+      document.querySelectorAll('[data-thread="long"] [data-row-key]'),
+    ).at(-1);
+    if (row === undefined) throw new Error("the long thread has no row");
     const button = document.createElement("button");
-    button.dataset.testid = "changing-button";
-    button.textContent = "Changing";
-    // Over the thread's whole box.
-    button.style.cssText = "position:fixed;inset:0;z-index:50";
+    button.dataset.testid = "covering-button";
+    button.style.cssText = "position:absolute;inset:0;z-index:50";
     row.append(button);
   });
+  const { x, y } = await centreOf(page.getByTestId("covering-button"));
+  const taken = (): Promise<{ focus: boolean; click: boolean }> =>
+    page.evaluate(
+      ([left, top]) => {
+        const button = document.querySelector<HTMLElement>(
+          '[data-testid="covering-button"]',
+        );
+        button?.focus();
+        return {
+          focus: document.activeElement === button,
+          click: document.elementFromPoint(left, top) === button,
+        };
+      },
+      [x, y] as const,
+    );
+  expect(await taken()).toEqual({ focus: true, click: true });
   await clickSwitch(page, "short");
-  await nextFrames(page, STILL_FRAMES);
-  const reached = await page.evaluate(async (count) => {
-    const button = document.querySelector<HTMLElement>(
-      '[data-testid="changing-button"]',
-    );
-    const shown = document.querySelector(
-      '[data-testid="stable-tile-surface-record-tile-short"]',
-    );
-    if (button === null || shown === null) throw new Error("nothing to reach");
-    const { left, top, width, height } = shown.getBoundingClientRect();
-    const taken = new Set<string>();
-    const reach = (from: string): void => {
-      button.focus();
-      if (document.activeElement === button) taken.add(`focus, ${from}`);
-      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
-      if (hit === button) taken.add(`click, ${from}`);
-      if (window.find("Changing")) taken.add(`find, ${from}`);
-    };
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => reach("between frames");
-    for (let i = 0; i < count; i += 1) {
-      await new Promise(requestAnimationFrame);
-      reach("in a frame");
-      // Each frame changes it, so it is laid out in the next one.
-      button.style.paddingTop = `${String(i)}px`;
-      channel.port2.postMessage(null);
-    }
-    return [...taken];
-  }, STILL_FRAMES);
-  expect(reached).toEqual([]);
-  await expect(page.getByTestId("changing-button")).toHaveCSS(
-    "padding-top",
-    `${String(STILL_FRAMES - 1)}px`,
+  expect(await taken()).toEqual({ focus: false, click: false });
+});
+
+/**
+ * Puts into the shown thread's last row what the focus can reach although no
+ * control is there: a wide block of code, and a button in a shadow root.
+ */
+async function putOutOfTheRule(page: Page, name: ThreadName): Promise<void> {
+  await page.evaluate((thread) => {
+    const row = Array.from(
+      document.querySelectorAll(`[data-thread="${thread}"] [data-row-key]`),
+    ).at(-1);
+    if (row === undefined) throw new Error("the thread has no row");
+    const code = document.createElement("pre");
+    code.dataset.testid = `wide-code-${thread}`;
+    code.style.cssText = "width:200px;overflow-x:auto";
+    code.textContent = "a line of code far wider than its box ".repeat(9);
+    const island = document.createElement("div");
+    island.dataset.testid = `island-${thread}`;
+    island.attachShadow({ mode: "open" }).innerHTML =
+      "<p>words in a shadow root</p><button>Press</button>";
+    row.append(code, island);
+  }, name);
+  await nextFrames(page, 2);
+}
+
+/** Which thread the focus is in, if any. */
+async function focusedThread(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () =>
+      document.activeElement
+        ?.closest("[data-thread]")
+        ?.getAttribute("data-thread") ?? null,
   );
+}
+
+test("Tab goes round a hidden thread's code and shadow roots, also out of an embedded page", async ({
+  page,
+}) => {
+  await open(page, false);
+  for (const name of ["long", "short"] as const) {
+    await switchTo(page, name);
+    await putOutOfTheRule(page, name);
+  }
+  // In front of both threads, so that the hidden one comes next.
+  await page.evaluate(async () => {
+    const frame = document.createElement("iframe");
+    frame.title = "An embedded page";
+    frame.srcdoc = "<button>In the page</button>";
+    const loaded = new Promise((resolve) => {
+      frame.addEventListener("load", resolve, { once: true });
+    });
+    document.body.prepend(frame);
+    await loaded;
+  });
+  const goThrough = async (): Promise<Set<string | null>> => {
+    const visited = new Set<string | null>();
+    for (let i = 0; i < 25; i += 1) {
+      await page.keyboard.press("Tab");
+      visited.add(await focusedThread(page));
+    }
+    return visited;
+  };
+  for (const [shown, hidden] of [
+    ["short", "long"],
+    ["long", "short"],
+  ] as const) {
+    await clickSwitch(page, shown);
+    await page
+      .frameLocator('iframe[title="An embedded page"]')
+      .getByRole("button")
+      .focus();
+    const visited = await goThrough();
+    expect(visited).toContain(shown);
+    expect(visited).not.toContain(hidden);
+  }
+});
+
+for (const { what, focus } of [
+  {
+    what: "a wide block of code",
+    focus: async (page: Page) => {
+      await page.getByTestId("wide-code-long").focus();
+    },
+  },
+  {
+    what: "a shadow root",
+    focus: async (page: Page) => {
+      // By name: a button that isn't visible has no role.
+      await page.getByTestId("island-long").locator("button").focus();
+    },
+  },
+]) {
+  test(`the focus doesn't stay in ${what} of a thread that is hidden`, async ({
+    page,
+  }) => {
+    await open(page, false);
+    await switchTo(page, "long");
+    await putOutOfTheRule(page, "long");
+    await focus(page);
+    expect(await focusedThread(page)).toBe("long");
+    // By code, as a shortcut does it: a click would move the focus itself.
+    await page.getByTestId("strip-short").evaluate((tab) => {
+      if (tab instanceof HTMLElement) tab.click();
+    });
+    await page.waitForFunction(() => window.__switchProbe.shown() === "short");
+    await expect.poll(() => focusedThread(page)).toBe(null);
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await nextFrames(page, STILL_FRAMES);
+    expect(
+      await page
+        .getByTestId("wide-code-long")
+        .evaluate((code) => code.scrollLeft),
+    ).toBe(0);
+    // A Tab goes on from there: to the thread beside it, not deeper into it.
+    const towards = await page.evaluate(() => {
+      const [long, short] = ["long", "short"].map((name) =>
+        document.querySelector(`[data-thread="${name}"]`),
+      );
+      if (!long || !short) throw new Error("both threads are kept");
+      return long.compareDocumentPosition(short) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+        ? "Tab"
+        : "Shift+Tab";
+    });
+    await page.keyboard.press(towards);
+    expect(await focusedThread(page)).toBe("short");
+    // Nor does code move it back there.
+    await focus(page);
+    await expect.poll(() => focusedThread(page)).toBe("short");
+  });
+}
+
+test("a selection gives none of a hidden thread's text", async ({ page }) => {
+  await open(page, false);
+  await switchTo(page, "long");
+  await putOutOfTheRule(page, "long");
+  const selected = (): Promise<string> =>
+    page.evaluate(() => document.getSelection()?.toString() ?? "");
+  // Made before the thread is hidden.
+  for (const { element, words } of [
+    { element: page.getByTestId("wide-code-long"), words: "a line of code" },
+    {
+      element: page.getByTestId("island-long").getByRole("paragraph"),
+      words: "words in a shadow root",
+    },
+  ]) {
+    await element.evaluate((node) => {
+      document.getSelection()?.selectAllChildren(node);
+    });
+    expect(await selected()).toContain(words);
+    await clickSwitch(page, "short");
+    await expect.poll(selected).toBe("");
+    await clickSwitch(page, "long");
+  }
+  // Made while it is hidden, over the whole page.
+  await clickSwitch(page, "short");
+  await page.evaluate(() => {
+    document.getSelection()?.selectAllChildren(document.body);
+  });
+  await expect.poll(selected).not.toContain("a line of code");
+  expect(await selected()).not.toBe("");
 });
 
 test("content arriving while hidden: a following thread shown again is at the new strict bottom", async ({
@@ -789,9 +888,6 @@ interface PaintFrame {
 
 declare global {
   interface Window {
-    __measuringFrames: number;
-    /** The browser's own find; `lib.dom.d.ts` leaves it out. */
-    readonly find: (text: string) => boolean;
     __paintFrames: PaintFrame[];
     __stopPaintFrames: () => void;
   }

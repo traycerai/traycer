@@ -32,18 +32,19 @@
  * geometry-coordinator-applied `transform`/`width`/`height` - so a later
  * re-show needs no re-measure or reflow, which `display:none` would force.
  *
- * - It RESTS (`data-resting`): `content-visibility:hidden` takes its content
- *   out of drawing, focus, find and the accessibility tree, and an empty clip
- *   and `opacity:0` cover it in the frames it is laid out in
- *   (`tile-surface-rest.ts`). A descendant inherits none of the three, so a
- *   switch restyles the record and nothing in it. For the same reason no
- *   class changes on a record that goes to rest or returns: a rule that names
- *   an ancestor's class would restyle the transcript under it.
+ * - It RESTS (`data-resting`): it is covered, not drawn and out of reach of
+ *   the pointer, and the boxes that take text in it aren't visible
+ *   (`tile-surface-rest.css`). The rest of its content inherits nothing from
+ *   that, so a switch restyles the record and these few boxes instead of the
+ *   whole transcript. For the same reason no class changes on a record that
+ *   goes to rest or returns: a rule that names an ancestor's class would
+ *   restyle the transcript under it. `tile-surface-rest.ts` keeps Tab, focus
+ *   and selections out.
  * - A record that holds a live frame, and every record in the phone app, is
- *   `inert` and `invisible` instead. A page in content the browser skips is
- *   told that it is out of view, and an app or a player that pauses on that
- *   would stop with its chat; and the phones' engines are not known to keep
- *   focus, taps and scroll through a rest.
+ *   `inert` and `invisible` instead. A page under a cover is told that it is
+ *   out of view, and an app or a player that pauses on that would stop with
+ *   its chat; and the phones' engines are not known to keep focus, taps and
+ *   scroll through a rest.
  *
  * The explicit focus-relinquishment protocol (`runPresentationLossBlur`) is
  * the "presentation-loss blur" - neither way of hiding reliably makes a
@@ -109,7 +110,7 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { RecordRestsContext } from "@/components/epic-canvas/surface-host/record-rests-context";
 import {
-  measureRestingTileSurface,
+  hostTileSurface,
   restTileSurface,
 } from "@/components/epic-canvas/surface-host/tile-surface-rest";
 import {
@@ -329,6 +330,12 @@ function useRecordHiding(
   elementRef: RefObject<HTMLElement | null>,
 ): RecordHiding {
   const resting = useRecordRests(instanceId, hidden);
+  // At the record's own mount, which its body's follows: a host made later
+  // would style and lay out all that is in it anew.
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    if (element !== null && !isMobileApp()) hostTileSurface(element);
+  }, [elementRef]);
   useLayoutEffect(() => {
     const element = elementRef.current;
     if (element === null || !resting) return undefined;
@@ -430,7 +437,6 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       // record's layout for nothing.
       if (!sameTileSurfaceRect(appliedRectRef.current, rect)) {
         applyRectToElement(element, rect);
-        measureRestingTileSurface(element);
         appliedRectRef.current = rect;
       }
       setCanMountBody(true);
@@ -494,11 +500,10 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
         (ownsDock || opening !== null) &&
           "[anchor-scope:--restored-chat-pane] [&:has([data-chat-pane].pt-12)>[data-restored-chat-dock-pane]]:pt-12",
         pointerClassName(environment, presented || hiding.resting),
-        // Either way of hiding can leave independently composited descendant
+        // `visibility: hidden` can leave independently composited descendant
         // layers painted for several frames in Electron. Opacity makes the
         // retained record an atomic invisible compositor group while keeping
         // its last usable geometry available to the mounted body.
-        "data-[resting]:opacity-0 data-[resting]:[clip-path:inset(50%)] data-[resting]:[content-visibility:hidden]",
         hiding.unpainted && "invisible opacity-0",
         // A held paint only skips drawing: the record stays visible, focusable
         // and readable so its body lays out under it. It sets nothing a

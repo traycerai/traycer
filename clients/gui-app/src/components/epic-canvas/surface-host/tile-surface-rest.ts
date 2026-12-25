@@ -1,290 +1,140 @@
+import "./tile-surface-rest.css";
+
 /**
- * Keeps a hidden record's layout up to date while the record rests.
+ * Keeps a covered record out of reach.
  *
- * A resting record (`data-resting`, `StableTileSurfaceHost`) is skipped by the
- * browser: `content-visibility: hidden` holds its last layout and lays out
- * nothing that changes in it. A change in one therefore asks for a measuring
- * frame: the record is laid out in that frame's size step and rests again
- * before the frame is painted. Its size observers hear the new sizes there, as
- * those of a chat on screen do, so it returns with its first frame right.
+ * A record at rest is covered, and of what is in it only the boxes that take
+ * text aren't visible (`tile-surface-rest.css`). The rest still computes as
+ * visible, because hiding it restyles every element of the chat, which is what
+ * a switch must not do. Three things could reach in there:
  *
- * An engine draws no fade on in content it skips, so the record would return
- * with one frame in its old colours, and a change that comes during a fade
- * would start from there. Each fade is therefore noted before the record
- * rests, and set on by the time gone since: in every frame until one ends,
- * which measures the record again, and whenever the record is laid out. An
- * animation without an end (a spinner) goes on from where it is. `finish` of an
- * animation arrives at its end; `transitionend` and `animationend`, which a
- * browser sends for drawn content only, arrive when the record is back.
- *
- * Only changes ask, so a record in which nothing changes or fades is measured
- * once, after the switch that hid it is on screen, and takes no frame after.
+ * - Tab. The record is a shadow host, and while it rests its `tabindex` is -1.
+ *   The browser then goes round everything in its slot: controls, wide blocks
+ *   of code, shadow roots, embedded pages. A Tab starts where the focus was
+ *   last, though. If that is in here, it starts beside the record instead.
+ * - `focus()` in code, as when a closing menu gives the focus back to its
+ *   button. The focus is handed back at once to what had it, and no other
+ *   listener is told.
+ * - A selection. The record is closed, all of it `visibility: hidden`, as long
+ *   as it rests: a hidden chat's text is neither copied nor read.
  */
 
-const CONTENT_CHANGES: MutationObserverInit = {
-  subtree: true,
-  childList: true,
-  characterData: true,
-  attributes: true,
-};
+const CLOSED_ATTRIBUTE = "data-closed";
 
-/** The text size, the fonts and the theme are all written on `<html>`. */
-const PAGE_CHANGES: MutationObserverInit = {
-  attributes: true,
-  attributeFilter: ["class", "style", "data-theme"],
-};
+const restingRecords = new Set<HTMLElement>();
+let stopListening = (): void => undefined;
+/** The record at rest the focus was in last, if nothing had it or was clicked since. */
+let leftIn: HTMLElement | null = null;
 
-/** An animation with an end, as it stood when the record last came to rest. */
-interface NotedFade {
-  readonly animation: Animation;
-  readonly time: number;
-  readonly endTime: number;
-  readonly notedAt: number;
+/** Makes `record` a host whose content Tab can go round (`restTileSurface`). */
+export function hostTileSurface(record: HTMLElement): void {
+  if (record.shadowRoot !== null) return;
+  record.attachShadow({ mode: "open" }).append(document.createElement("slot"));
 }
 
-interface RestingRecord {
-  readonly element: HTMLElement;
-  /** Those in the record, which its own observer and animations leave out. */
-  readonly shadowRoots: Set<ShadowRoot>;
-  fades: ReadonlyArray<NotedFade>;
-  /** The next frame that sets `fades` on, while there are any. */
-  fadesFrame: number;
+function restingRecordOf(target: EventTarget | null): HTMLElement | null {
+  if (!(target instanceof Node)) return null;
+  for (const record of restingRecords) {
+    if (record.contains(target)) return record;
+  }
+  return null;
 }
 
-const restingRecords = new Map<Element, RestingRecord>();
-const asked = new Set<RestingRecord>();
-const laidOut = new Set<RestingRecord>();
-let frameAsked = false;
-
-function askForMeasuringFrame(record: RestingRecord): void {
-  asked.add(record);
-  if (frameAsked) return;
-  frameAsked = true;
-  requestAnimationFrame(() => {
-    frameAsked = false;
-    measureInThisFrame();
-  });
+function handFocusBack(event: FocusEvent): void {
+  leftIn = restingRecordOf(event.target);
+  if (leftIn === null) return;
+  // Whoever hears of a focus in a pane takes it for the person's, and makes
+  // the pane the active one.
+  event.stopImmediatePropagation();
+  const { relatedTarget } = event;
+  if (
+    relatedTarget instanceof HTMLElement &&
+    restingRecordOf(relatedTarget) === null
+  ) {
+    relatedTarget.focus({ preventScroll: true });
+  }
+  // Nothing had it, or what had it is in a shadow root and can't be named here.
+  const { activeElement } = document;
+  if (
+    activeElement instanceof HTMLElement &&
+    restingRecordOf(activeElement) !== null
+  ) {
+    activeElement.blur();
+  }
 }
 
-/**
- * Lays the asked records out in this frame's size step. The page's own size
- * answers first and opens them. The body, one step further down the tree,
- * answers in the next round, together with everything in the records and last
- * of them, because this observer is the newest: there they rest again.
- */
-function measureInThisFrame(): void {
-  if (asked.size === 0) return;
-  const focused = document.activeElement;
-  const sizeStep = new ResizeObserver((entries) => {
-    if (entries.some(({ target }) => target === document.body)) {
-      sizeStep.disconnect();
-      returnFocus(focused);
-      restAgain();
-      return;
+function noteFocusLeft(event: FocusEvent): void {
+  if (event.relatedTarget === null) leftIn = restingRecordOf(event.target);
+}
+
+function forgetFocusLeft(): void {
+  leftIn = null;
+}
+
+function startTabBeside(event: KeyboardEvent): void {
+  if (event.key !== "Tab" || event.defaultPrevented || leftIn === null) return;
+  const start = document.createElement("span");
+  start.tabIndex = -1;
+  if (event.shiftKey) leftIn.before(start);
+  else leftIn.after(start);
+  start.focus({ preventScroll: true });
+  // The browser moves the focus on from it when this event is over.
+  setTimeout(() => {
+    start.remove();
+  }, 0);
+}
+
+/** `node`, or the element of the page whose shadow tree it is in. */
+function inPage(node: Node): Node {
+  const root = node.getRootNode();
+  return root instanceof ShadowRoot ? inPage(root.host) : node;
+}
+
+function closeSelected(): void {
+  const selection = document.getSelection();
+  // `isCollapsed` also says true for text selected inside a shadow root.
+  if (selection?.type !== "Range") return;
+  const selected = selection.getRangeAt(0);
+  const start = inPage(selected.startContainer);
+  for (const record of restingRecords) {
+    if (record.contains(start) || selected.intersectsNode(record)) {
+      record.setAttribute(CLOSED_ATTRIBUTE, "");
     }
-    layOutAsked();
-    sizeStep.observe(document.body);
-  });
-  sizeStep.observe(document.documentElement);
-}
-
-function layOutAsked(): void {
-  for (const record of asked) {
-    setFadesOn(record);
-    record.element.style.contentVisibility = "visible";
-    laidOut.add(record);
-  }
-  asked.clear();
-}
-
-/**
- * An effect that runs in the size step can focus a part of a record that is
- * laid out there. The element that had the focus gets it back.
- */
-function returnFocus(focused: Element | null): void {
-  const taken = document.activeElement;
-  if (!(taken instanceof HTMLElement) || taken === focused) return;
-  if (!Array.from(laidOut).some(({ element }) => element.contains(taken))) {
-    return;
-  }
-  taken.blur();
-  if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
-}
-
-function restAgain(): void {
-  for (const record of laidOut) {
-    // Before it rests: Chrome ends every fade that is looked up in content it
-    // skips.
-    noteFades(record);
-    record.element.style.removeProperty("content-visibility");
-  }
-  laidOut.clear();
-}
-
-function noteFades(record: RestingRecord): void {
-  record.fades = [record.element, ...record.shadowRoots]
-    .flatMap(runningToAnEnd)
-    .map((animation) => ({
-      animation,
-      time: Number(animation.currentTime),
-      endTime: Number(animation.effect?.getComputedTiming().endTime),
-      notedAt: pageTime(),
-    }));
-  cancelAnimationFrame(record.fadesFrame);
-  if (record.fades.length > 0) setFadesOnInNextFrame(record);
-}
-
-/**
- * Lays nothing out. It is for a part of the app that reads a size in the record
- * in the instant something there changes: that read has the engine style the
- * change, and a fade that turns back does so from where it stands.
- */
-function setFadesOnInNextFrame(record: RestingRecord): void {
-  record.fadesFrame = requestAnimationFrame(() => {
-    if (record.fades.some((fade) => timeReached(fade) >= fade.endTime)) {
-      askForMeasuringFrame(record);
-      return;
-    }
-    setFadesOn(record);
-    setFadesOnInNextFrame(record);
-  });
-}
-
-function timeReached({ time, notedAt }: NotedFade): number {
-  return time + pageTime() - notedAt;
-}
-
-/** Sets each noted fade to where it would be had the record been drawn. */
-function setFadesOn(record: RestingRecord): void {
-  for (const fade of record.fades) {
-    const { animation, endTime } = fade;
-    // A fade that was dropped since has no time, and stays dropped.
-    if (animation.currentTime === null) continue;
-    const reached = timeReached(fade);
-    if (reached >= endTime) {
-      animation.finish();
-      continue;
-    }
-    // Chrome counts a fade on that it does not draw, and draws nothing new for
-    // the time it counts already. So the fade is first set to another time, and
-    // asked for its timing, which makes the engine work that out.
-    animation.currentTime = reached - 1;
-    animation.effect?.getComputedTiming();
-    animation.currentTime = reached;
   }
 }
 
-function pageTime(): number {
-  return Number(document.timeline.currentTime);
-}
-
-/** Typed as always present in `lib.dom.d.ts`, but jsdom has no animations. */
-interface MaybeAnimated {
-  readonly getAnimations:
-    | ((options: GetAnimationsOptions) => ReadonlyArray<Animation>)
-    | undefined;
-}
-
-function runningToAnEnd(tree: MaybeAnimated): ReadonlyArray<Animation> {
-  const animations = tree.getAnimations?.({ subtree: true }) ?? [];
-  return animations.filter(
-    (animation) =>
-      animation.playState === "running" &&
-      animation.timeline === document.timeline &&
-      Number.isFinite(animation.effect?.getComputedTiming().endTime),
-  );
-}
-
-/** Watches everything a resting record is laid out from, until the returned stop runs. */
-function watchRestingRecord(record: RestingRecord): () => void {
-  const { element, shadowRoots } = record;
-  const ask = (): void => askForMeasuringFrame(record);
+function listen(): () => void {
   const stopped = new AbortController();
   const { signal } = stopped;
-  const contentChanges = new MutationObserver((mutations) => {
-    // The record's own style holds its place, whose writer asks for itself
-    // (`measureRestingTileSurface`), and what this module writes.
-    const inside = mutations.filter(
-      ({ target, attributeName }) =>
-        target !== element || attributeName !== "style",
-    );
-    if (inside.length === 0) return;
-    for (const { addedNodes } of inside) {
-      for (const node of addedNodes) {
-        if (node instanceof Element) watchShadowRootsOf(node);
-      }
-    }
-    ask();
+  // Before every other listener: see `handFocusBack`.
+  window.addEventListener("focusin", handFocusBack, { capture: true, signal });
+  document.addEventListener("focusout", noteFocusLeft, { signal });
+  document.addEventListener("pointerdown", forgetFocusLeft, {
+    capture: true,
+    signal,
   });
-  const watchTree = (tree: Element | ShadowRoot): void => {
-    contentChanges.observe(tree, CONTENT_CHANGES);
-    // A picture that arrives changes its size and no element.
-    tree.addEventListener("load", ask, { capture: true, signal });
-    tree.addEventListener("error", ask, { capture: true, signal });
-    for (const { shadowRoot } of tree.querySelectorAll("*")) {
-      watchShadowRoot(shadowRoot);
-    }
-  };
-  const watchShadowRoot = (root: ShadowRoot | null): void => {
-    if (root === null || shadowRoots.has(root)) return;
-    shadowRoots.add(root);
-    watchTree(root);
-  };
-  const watchShadowRootsOf = (added: Element): void => {
-    watchShadowRoot(added.shadowRoot);
-    for (const { shadowRoot } of added.querySelectorAll("*")) {
-      watchShadowRoot(shadowRoot);
-    }
-  };
-  watchTree(element);
-  const pageChanges = new MutationObserver(ask);
-  pageChanges.observe(document.documentElement, PAGE_CHANGES);
-  if ("fonts" in document) {
-    document.fonts.addEventListener("loadingdone", ask, { signal });
-  }
+  window.addEventListener("keydown", startTabBeside, { signal });
+  document.addEventListener("selectionchange", closeSelected, { signal });
   return () => {
-    contentChanges.disconnect();
-    pageChanges.disconnect();
     stopped.abort();
   };
 }
 
-/**
- * Keeps `element`, a record that rests from this commit on, up to date until
- * the returned stop runs. Nothing is watched or measured in the frame that
- * shows the switch; the first measuring frame, the one after it, takes in
- * whatever changed until then.
- */
-export function restTileSurface(element: HTMLElement): () => void {
-  const record: RestingRecord = {
-    element,
-    shadowRoots: new Set(),
-    fades: [],
-    fadesFrame: 0,
-  };
-  let stopWatching = (): void => undefined;
-  let frame = requestAnimationFrame(() => {
-    frame = requestAnimationFrame(() => {
-      stopWatching = watchRestingRecord(record);
-      restingRecords.set(element, record);
-      asked.add(record);
-      measureInThisFrame();
-    });
+/** Keeps `record`, at rest from this commit on, out of reach until the returned stop runs. */
+export function restTileSurface(record: HTMLElement): () => void {
+  if (restingRecords.size === 0) stopListening = listen();
+  restingRecords.add(record);
+  record.tabIndex = -1;
+  // After the frame: with nothing selected, asking for the selection works
+  // the whole page's layout out, which is done by then.
+  requestAnimationFrame(() => {
+    setTimeout(closeSelected, 0);
   });
   return () => {
-    cancelAnimationFrame(frame);
-    stopWatching();
-    restingRecords.delete(element);
-    asked.delete(record);
-    laidOut.delete(record);
-    cancelAnimationFrame(record.fadesFrame);
-    setFadesOn(record);
-    element.style.removeProperty("content-visibility");
+    restingRecords.delete(record);
+    if (leftIn === record) leftIn = null;
+    record.removeAttribute("tabindex");
+    record.removeAttribute(CLOSED_ATTRIBUTE);
+    if (restingRecords.size === 0) stopListening();
   };
-}
-
-/** Asks for a measuring frame after `element` was given a new size, if it rests. */
-export function measureRestingTileSurface(element: HTMLElement): void {
-  const record = restingRecords.get(element);
-  if (record !== undefined) askForMeasuringFrame(record);
 }

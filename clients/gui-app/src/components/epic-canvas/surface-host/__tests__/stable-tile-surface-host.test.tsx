@@ -1141,30 +1141,19 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
     slot.remove();
   });
 
-  it("a record at rest is laid out again for its slot's new size", () => {
-    vi.useFakeTimers();
-    onTestFinished(() => void vi.useRealTimers());
+  it("a record at rest takes its slot's new size", () => {
     seedOneChat();
     const slot = document.body.appendChild(document.createElement("div"));
     onTestFinished(() => slot.remove());
     stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
     const record = mountVisibleThenHide(slot);
-    /** One frame, with its size step; whether the record is laid out there. */
-    const frame = (): boolean => {
-      vi.advanceTimersToNextFrame();
-      deliverResize(document.documentElement);
-      const laidOut = record.style.contentVisibility === "visible";
-      deliverResize(document.body);
-      return laidOut;
-    };
-    expect([frame(), frame(), frame()]).toEqual([false, true, false]);
 
     act(() => {
       stubElementRect(slot, { left: 10, top: 20, width: 500, height: 200 });
       deliverResize(slot);
     });
+    expect(record.hasAttribute("data-resting")).toBe(true);
     expect(record.style.width).toBe("500px");
-    expect([frame(), frame()]).toEqual([true, false]);
   });
 
   it("a slot that stays 0x0 while hidden and is shown still 0x0 gets 0x0 applied once the pass's delivery runs", () => {

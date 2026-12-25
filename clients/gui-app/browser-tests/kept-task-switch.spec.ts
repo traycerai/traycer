@@ -553,6 +553,11 @@ test("a task whose message box gained a queued message while hidden comes back a
   expect(frames[0].fromEnd).toBeLessThanOrEqual(HELD_PX);
   await expect(second.record.getByTestId("queued-message-row")).toHaveCount(1);
   expect(frames[0].dockTop).toBeLessThan(before.y - 10);
+  // The cases below look at bubbles, which the Detailed view has none of.
+  await second.record.getByTestId("courier-detailed-view-toggle").click();
+  await expect(second.record.locator("[data-courier-bubble]")).not.toHaveCount(
+    0,
+  );
 });
 
 test("a switch between two tasks made on the Start Page restyles next to nothing in their chats", async () => {

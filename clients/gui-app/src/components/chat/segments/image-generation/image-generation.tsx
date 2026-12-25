@@ -121,7 +121,7 @@ function DitherField(props: {
       pointer.targetY = pointer.y;
     };
 
-    const draw = (time: number): void => {
+    const paint = (time: number): void => {
       context.clearRect(0, 0, width, height);
       if (!pointer.inside) {
         pointer.targetX =
@@ -167,6 +167,10 @@ function DitherField(props: {
       }
 
       context.globalAlpha = 1;
+    };
+
+    const draw = (time: number): void => {
+      paint(time);
       if (!props.reduce && visible) frame = window.requestAnimationFrame(draw);
     };
 
@@ -180,8 +184,15 @@ function DitherField(props: {
     const handlePointerLeave = (): void => {
       pointer.inside = false;
     };
+    // A new size empties the canvas after this frame's own drawing, and off
+    // screen or with reduced motion no later frame draws.
     const resizeObserver =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize);
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            resize();
+            paint(performance.now());
+          });
     const visibilityObserver =
       typeof IntersectionObserver === "undefined"
         ? null
