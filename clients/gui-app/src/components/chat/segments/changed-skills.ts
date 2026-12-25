@@ -44,7 +44,9 @@ export function madeChanges(
       (!onlyDecides ||
         !run
           .slice(0, index)
-          .some(({ change, waited }) => waited && change.skillId === skillId)),
+          .some(
+            ({ change, decidable }) => decidable && change.skillId === skillId,
+          )),
   );
 }
 

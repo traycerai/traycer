@@ -3,7 +3,6 @@ import {
   matchQuery,
   useQueries,
   useQueryClient,
-  type FetchStatus,
   type QueryClient,
 } from "@tanstack/react-query";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -129,12 +128,9 @@ export function useSkillChangeStandings(
   );
 }
 
-/** Nothing has come of `read` yet, neither an answer nor a failure, and it is on its way. */
-function isFirstRead(read: {
-  readonly isFetched: boolean;
-  readonly fetchStatus: FetchStatus;
-}): boolean {
-  return !read.isFetched && read.fetchStatus !== "idle";
+/** Nothing has come of `read` yet, neither an answer nor a failure: it is on its way, or waits for the sign-in. */
+function isFirstRead(read: { readonly isFetched: boolean }): boolean {
+  return !read.isFetched;
 }
 
 /**
@@ -156,7 +152,10 @@ function useHistoriesOfDecided(
         .every((change) => tellsDecision(history, change)),
   );
   const askedAgainFor = useRef(new Set<string>());
-  const [answeredTwice, setAnsweredTwice] = useState(NONE_ANSWERED);
+  const queryClient = useQueryClient();
+  const [answeredTwice, setAnsweredTwice] = useState(
+    () => toldNoMore.get(queryClient) ?? NONE_ANSWERED,
+  );
   useEffect(() => {
     for (const change of decided) {
       const read = histories.get(change.skillId);
@@ -170,11 +169,14 @@ function useHistoriesOfDecided(
         continue;
       askedAgainFor.current.add(change.version);
       // One read answers every change of the skill asked for here.
-      void read
-        ?.refetch({ cancelRefetch: false })
-        .then(() =>
-          setAnsweredTwice((before) => new Set([...before, change.version])),
-        );
+      void read?.refetch({ cancelRefetch: false }).then(() => {
+        const next = new Set([
+          ...(toldNoMore.get(queryClient) ?? NONE_ANSWERED),
+          change.version,
+        ]);
+        toldNoMore.set(queryClient, next);
+        setAnsweredTwice(next);
+      });
     }
   });
   return (change) => {
@@ -209,6 +211,12 @@ function tellsDecision(
  */
 const answeredChanges = new WeakMap<QueryClient, ReadonlySet<string>>();
 const NONE_ANSWERED: ReadonlySet<string> = new Set();
+
+/**
+ * The changes that two answers of History did not tell of, for the window's
+ * life too: a line that scrolls away and back does not wait for them again.
+ */
+const toldNoMore = new WeakMap<QueryClient, ReadonlySet<string>>();
 
 /**
  * The environment's skills for each of `changes`, or null for one until a read

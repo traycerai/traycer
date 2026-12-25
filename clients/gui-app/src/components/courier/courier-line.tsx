@@ -14,6 +14,7 @@ import { SkillsLine } from "@/components/chat/segments/skills-line";
 import type { AcceptedProposal } from "@/components/chat/segments/skill-change-standing";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { useWorkerSkillChangesReadAt } from "@/hooks/skill-store/use-worker-skill-changes";
+import { useServerClockSkew } from "@/lib/clock/use-server-clock-skew";
 
 /**
  * The line a projected segment or row stands for, or `null` for one that is
@@ -52,10 +53,19 @@ function CourierSkillsLine(props: {
   const chatId = use(CourierChatIdContext);
   const scope = useCourierChatScope();
   const workerChanges = [...use(WorkerSkillChangesContext).values()].flat();
-  const workersReadAt = useWorkerSkillChangesReadAt(scope);
+  // By the store's clock, as the accept is, which this computer's can be off.
+  const workersReadAt =
+    useWorkerSkillChangesReadAt(scope) + (useServerClockSkew().offsetMs ?? 0);
   const drawsProposal = (proposal: AcceptedProposal): boolean => {
     if (chatId !== null && proposal.chatId === chatId) return true;
-    if (workerChanges.some(({ change }) => change.version === proposal.version))
+    // The line of one made in another environment may never tell this person.
+    if (
+      workerChanges.some(
+        ({ change }) =>
+          change.version === proposal.version &&
+          change.environmentId === props.changes[0].environmentId,
+      )
+    )
       return true;
     return (
       scope !== null &&

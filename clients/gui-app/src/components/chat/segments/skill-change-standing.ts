@@ -101,8 +101,11 @@ export interface SkillChangeStanding {
    * so by itself; else `null`.
    */
   readonly accepted: AcceptedProposal | null;
-  /** It waited for a decision, though it can have been live here at once. */
-  readonly waited: boolean;
+  /**
+   * A decision on the skill after it can be the one on it: it waited, though it
+   * can have been live here at once, and is not known to have ended undecided.
+   */
+  readonly decidable: boolean;
 }
 
 /** Where a change stands before anything is read: what its stamp says. */
@@ -182,20 +185,20 @@ export function standingOf(
     reviewable: false,
     onlyDecides: false,
     accepted: null,
-    waited: change.waiting,
+    decidable: change.waiting,
   };
   const recorded = recordOf(change, history);
   if (change.waiting)
     return proposalStanding(
       applied,
       listTells(change, home, skills),
-      { home, listed },
+      { home, listed, reading },
       recorded,
     );
   const settled = recorded?.entry.settled;
-  const waited = recorded !== null && recorded.entry.decided !== null;
+  const decidable = recorded !== null && recorded.entry.decided !== null;
   // A merge changed the skill itself, as any other update.
-  if (!change.settles || settled === null) return { ...applied, waited };
+  if (!change.settles || settled === null) return { ...applied, decidable };
   return decisionStanding({ ...applied, onlyDecides: true }, home, {
     settled,
     at: recorded?.entry.at ?? 0,
@@ -253,6 +256,8 @@ function recordOf(
 interface SkillRead {
   readonly home: SkillHome | null;
   readonly listed: ListedSkill | undefined;
+  /** Its History is still being read, and may tell more. */
+  readonly reading: boolean;
 }
 
 /** Where a change that waited stands, `applied` being where it does once it took effect. */
@@ -262,7 +267,7 @@ function proposalStanding(
   read: SkillRead,
   recorded: SkillRecord | null,
 ): SkillChangeStanding {
-  const { listed } = read;
+  const { listed, reading } = read;
   if (told === "waits")
     return {
       ...applied,
@@ -287,9 +292,12 @@ function proposalStanding(
     };
   // Taken as it was, or made live by a move to Self-evolving.
   if (entry.decided === "accepted" || entry.shared) return applied;
+  // A History from before the decision has none yet either.
+  if (reading) return { ...applied, outcome: "proposed" };
   return {
     ...applied,
     outcome: wasReplaced(recorded) ? "replaced" : "proposed",
+    decidable: false,
   };
 }
 
