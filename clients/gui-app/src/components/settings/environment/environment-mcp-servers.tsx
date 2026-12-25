@@ -114,7 +114,9 @@ import { Switch } from "@/components/ui/switch";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { useCloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import {
+  configurationMcpServersKey,
   useConfigurationMcpServerMutations,
   useConfigurationMcpServerSave,
   useConfigurationMcpServersQuery,
@@ -323,12 +325,18 @@ const NO_GATE_TARGET = {
   serverId: null,
 };
 
+/** Whether the list is being read at this draw. A read that begins draws nothing. */
+function useServerListReading(): boolean {
+  const queries = useQueryClient();
+  const { environmentId, viewerId } = useCloudProviderKeyScope();
+  const key = configurationMcpServersKey(environmentId, viewerId);
+  return queries.getQueryState(key)?.fetchStatus !== "idle";
+}
+
 function connectorGateRead(input: {
   readonly services: ConnectorServicesResult;
-  readonly serverList: Pick<
-    UseQueryResult,
-    "isSuccess" | "fetchStatus" | "dataUpdatedAt"
-  >;
+  readonly serverList: Pick<UseQueryResult, "isSuccess" | "dataUpdatedAt">;
+  readonly serverListReading: boolean;
   readonly environmentId: string | null;
   readonly gateFailure: GateFailure | null;
   readonly failedRow: ReturnView | null;
@@ -337,25 +345,22 @@ function connectorGateRead(input: {
   const {
     services,
     serverList,
+    serverListReading,
     environmentId,
     gateFailure,
     failedRow,
     connectRefusal,
   } = input;
   // Cached success during a refresh can still turn into a read error on either query.
-  // The page draws every row again as the list's read begins once it asks for
-  // that state, so it asks only while a refusal waits for the read.
+  // The time of the list's answer makes the page draw on each one.
   const rowsSettled =
     services.isSuccess &&
     services.fetchStatus === "idle" &&
     serverList.isSuccess &&
-    (gateFailure === null || serverList.fetchStatus === "idle");
+    serverList.dataUpdatedAt > 0 &&
+    !serverListReading;
   return {
-    // Both answers count: a refusal can come with the later of the two.
-    settledRead:
-      rowsSettled && services.answer !== null
-        ? `${services.answer.sequence}:${serverList.dataUpdatedAt}`
-        : undefined,
+    settledSequence: rowsSettled ? services.answer?.sequence : undefined,
     refusal:
       gateFailure &&
       gateFailure.environmentId === environmentId &&
@@ -1432,6 +1437,7 @@ function EnvironmentMcpServers({
   const refetchConnectorServices = services.refetch;
   const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
+  const serverListReading = useServerListReading();
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
   const name = useConfigurationName();
@@ -1495,18 +1501,19 @@ function EnvironmentMcpServers({
     gateTarget.catalogueId,
     gateTarget.serverId,
   );
-  const { settledRead, refusal } = connectorGateRead({
+  const { settledSequence, refusal } = connectorGateRead({
     services,
     serverList: query,
+    serverListReading,
     environmentId,
     gateFailure,
     failedRow,
     connectRefusal,
   });
-  const [seenRead, setSeenRead] = useState(settledRead);
+  const [seenRead, setSeenRead] = useState(settledSequence);
   // A later failed read must never revive a refusal cleared by a successful one.
-  if (settledRead !== undefined && settledRead !== seenRead) {
-    setSeenRead(settledRead);
+  if (settledSequence !== undefined && settledSequence !== seenRead) {
+    setSeenRead(settledSequence);
     if (gateFailure !== null) setGateFailure(null);
   }
   const startPress = () => {
