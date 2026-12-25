@@ -23,7 +23,10 @@ import {
   a2aSendDeliveryView,
   type A2ASendDeliveryView,
 } from "./a2a-send-delivery";
-import type { SegmentEndState } from "@/stores/composer/chat-store";
+import type {
+  SegmentEndState,
+  ToolSegment as ToolSegmentData,
+} from "@/stores/composer/chat-store";
 import { deriveA2ASendCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find";
 import { ChatMessageTimestamp } from "@/components/chat/chat-message-timestamp";
@@ -71,6 +74,8 @@ import { ManagedCommandStartSegment } from "./managed-command-start-segment";
 import { SkillChangeCard } from "./skill-change-card";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { DashboardPreviewCard } from "./dashboard-preview-card";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ConnectorProposalLive } from "./connector-proposal-live";
 import { DeferredTriggerProposal } from "./deferred-trigger-proposal";
@@ -108,6 +113,9 @@ interface ToolSegmentProps {
   // Where a cross-host send stands. Non-null adds the offline note or turns
   // the card to not-delivered for the receiving host (`a2aSendDeliveryView`).
   agentMessageDelivery: AgentMessageDelivery | null;
+  // The block's own status, the only one that tells a completed call from one
+  // that failed with no error text. A dashboard preview is drawn by it alone.
+  status?: ToolSegmentData["status"];
   isStreaming: boolean;
   // Terminal outcome when the turn ended mid-call (else null): drives a neutral
   // "stopped"/"superseded" badge instead of a spinner.
@@ -429,6 +437,20 @@ export function ToolSegment(props: ToolSegmentProps) {
       />
     );
   }
+  const { status } = props;
+  const previewed =
+    status === undefined
+      ? null
+      : dashboardPreviewRequestId({ ...props, status });
+  if (previewed !== null) {
+    return (
+      <DashboardPreviewCard
+        requestId={previewed}
+        renderRequest={undefined}
+        fallback={<GenericToolSegment {...props} />}
+      />
+    );
+  }
   return <GenericToolSegment {...props} />;
 }
 
@@ -614,7 +636,10 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
   const Icon = isTraycerBrowserReplToolName(props.toolName) ? Globe2 : Wrench;
   const label = genericToolRowName(props.toolName);
   const status = (
-    <span className="ml-auto flex shrink-0 items-center gap-1.5">
+    <span
+      data-find-skip=""
+      className="ml-auto flex shrink-0 items-center gap-1.5"
+    >
       <ToolHeaderElapsedLabel elapsed={props.elapsed} />
       <ToolBadge state={props.badgeState} endState={props.endState} />
     </span>
@@ -684,24 +709,20 @@ function ToolHeaderElapsedLabel(props: {
 }) {
   if (props.elapsed.kind === "live") {
     return (
-      <span data-find-skip className="contents">
-        <ElapsedTime
-          startedAt={props.elapsed.startedAt}
-          durationMs={null}
-          isStreaming
-        />
-      </span>
+      <ElapsedTime
+        startedAt={props.elapsed.startedAt}
+        durationMs={null}
+        isStreaming
+      />
     );
   }
   if (props.elapsed.kind === "static") {
     return (
-      <span data-find-skip className="contents">
-        <ElapsedTime
-          startedAt={null}
-          durationMs={props.elapsed.durationMs}
-          isStreaming={false}
-        />
-      </span>
+      <ElapsedTime
+        startedAt={null}
+        durationMs={props.elapsed.durationMs}
+        isStreaming={false}
+      />
     );
   }
   return null;

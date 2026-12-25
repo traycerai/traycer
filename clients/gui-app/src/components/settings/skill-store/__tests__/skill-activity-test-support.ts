@@ -44,6 +44,7 @@ export function answerPeriod(
     readonly seenUpTo: number | null;
     readonly skills: readonly unknown[];
     readonly pullRequests: readonly unknown[];
+    readonly laterSaves?: readonly unknown[];
     readonly decisions?: readonly unknown[];
   },
 ): void {

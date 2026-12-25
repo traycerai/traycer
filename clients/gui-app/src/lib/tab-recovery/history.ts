@@ -18,7 +18,7 @@ import { z } from "zod";
 import { v4 as uuidv4 } from "uuid";
 import { closeTabsWhere } from "@/stores/epics/canvas/actions";
 import {
-  isTextDiffTile,
+  isWindowOnlyTile,
   parseEpicCanvasState,
 } from "@/stores/epics/canvas/migrate-canvas";
 import type {
@@ -471,7 +471,7 @@ export function recordClosedHeaderTab(closed: ClosedHeaderTab): void {
   if (suppressed > 0) return;
   const item: ClosedHeaderTab =
     closed.kind === "epic"
-      ? { ...closed, canvas: closeTabsWhere(closed.canvas, isTextDiffTile) }
+      ? { ...closed, canvas: closeTabsWhere(closed.canvas, isWindowOnlyTile) }
       : closed;
   if (batch !== null) {
     batch.items.push({
