@@ -125,7 +125,7 @@ describe("Editing a custom connector from its row", () => {
       env: [],
       toolToggles: ITEM.toolToggles,
       item: {
-        key: "Acme work",
+        key: "Acme-work",
         value: {
           mcpServerId: SAVED_ID,
           toolToggles: ITEM.toolToggles,

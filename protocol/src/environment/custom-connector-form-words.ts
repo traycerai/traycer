@@ -14,10 +14,10 @@ import {
   shownKeyHeader,
   type CustomConnectorForm,
   type CustomConnectorHeader,
+  hidden,
 } from "./custom-connector-form";
 import {
   hasShellOperators,
-  hideSecrets,
   keyEnding,
   webAddress,
 } from "./custom-connector-paste";
@@ -244,7 +244,7 @@ export function serverChoices(
 ): readonly { readonly name: string; readonly address: string }[] {
   return form.servers.map(({ name, address }) => {
     // The name is read from the hidden address, so it hides what that hides.
-    const shown = hideSecrets(address, false).text;
+    const shown = hidden(address).text;
     return { name: name === "" ? addressName(shown) : name, address: shown };
   });
 }

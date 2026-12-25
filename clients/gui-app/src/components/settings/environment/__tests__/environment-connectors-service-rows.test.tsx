@@ -4,6 +4,7 @@ import {
   oauthAuthnServer,
   authnWritesSince,
 } from "./environment-mcp-servers-test-support";
+import { press } from "./environment-connectors-plain-row-support";
 import {
   openForm,
   paste,
@@ -29,7 +30,11 @@ import {
 } from "../connector-return-broker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
-import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
+import {
+  declaredServer,
+  hostMcpServer,
+  negotiateMethods,
+} from "./mcp-skills-test-support";
 import {
   mountSignedInTeamPage,
   poolSource,
@@ -606,6 +611,70 @@ function expectBundledMark(src: string): void {
 async function listItemFor(label: string): Promise<HTMLElement> {
   return waitFor(() => connectorNamed(label));
 }
+
+describe("a service row whose tools server changes", () => {
+  it("starts the open Tools panel afresh, with nothing to save", async () => {
+    negotiateMethods(ALL_METHODS);
+    const otherServerId = "55555555-5555-4555-8555-555555555555";
+    let toolsServerId: string = SELECTED_TOOLS_SERVER_ID;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [
+          declaredServer({
+            serverId: SELECTED_TOOLS_SERVER_ID,
+            name: "linear",
+          }),
+          declaredServer({ serverId: otherServerId, name: "linear-two" }),
+        ],
+        hostServers: [
+          hostMcpServer("linear", ["search"]),
+          hostMcpServer("linear-two", ["search"]),
+        ],
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      const answer = combinedConnectorAnswer("connected", "connected");
+      return {
+        status: 200,
+        text: JSON.stringify({
+          connectors: answer.connectors.map((connector) => ({
+            ...connector,
+            tools: { status: "connected", serverId: toolsServerId },
+            // The read's stamp names the same server, or the answer is refused.
+            actionSnapshot: {
+              ...connector.actionSnapshot,
+              tools: {
+                ...TOOLS_ACTION_SNAPSHOT.tools,
+                serverId: toolsServerId,
+              },
+            },
+          })),
+        }),
+      };
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await press("linear", "Tools");
+    await userEvent.click(
+      await screen.findByRole("switch", { name: "linear search" }),
+    );
+
+    toolsServerId = otherServerId;
+    await act(() => harness.queryClient.invalidateQueries());
+
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("switch", { name: "linear-two search" })
+          .getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+});
 
 describe("connector marks", () => {
   it("shows every catalogue entry's own mark in the light and the dark theme", async () => {

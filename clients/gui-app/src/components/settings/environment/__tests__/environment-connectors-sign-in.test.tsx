@@ -486,7 +486,7 @@ describe("Connector sign-in", () => {
             method: "PUT",
             path: `${base}/items/mcp_server`,
             body: {
-              key: declaration.name,
+              key: `Legacy-${kind}`,
               os: null,
               value: { mcpServerId: declaration.serverId, toolToggles: {} },
               revision: null,

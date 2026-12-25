@@ -477,7 +477,7 @@ function showText(
  * A read text with its secrets hidden, and a command's passwords as the list
  * hides them: `-p hunter2` shows as `-p ••••`.
  */
-function hidden(text: string): {
+export function hidden(text: string): {
   readonly text: string;
   readonly marks: SecretMarks;
 } {

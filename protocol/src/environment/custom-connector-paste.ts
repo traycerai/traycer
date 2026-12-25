@@ -323,18 +323,32 @@ function secretsAndPlaces(text: string): {
     /^[^\n:"'{]{0,40}\bpass(?:word|code|phrase)[ \t]*:[ \t]*([^\s"'].*)$/gim,
   ))
     add(phrase.trim());
-  for (const [, password = ""] of text.matchAll(
-    /:\/\/[^\s/:@"']*:([^\s/"']+)@/g,
-  ))
-    add(password);
+  // A password that stands where a login does is one at any length.
+  const addLogin = (value: string, from: number): void => {
+    if (value.length >= 6) add(value);
+    else if (
+      value !== "" &&
+      !value.includes(MARK) &&
+      !/^\$\{?\w+\}?$/.test(value)
+    )
+      places.push([from, from + value.length]);
+  };
+  for (const match of text.matchAll(/:\/\/[^\s/:@"']*:([^\s/"']+)@/g)) {
+    const [whole, password = ""] = match;
+    addLogin(password, match.index + whole.length - 1 - password.length);
+  }
   for (const [, login = ""] of text.matchAll(/:\/\/([^\s/:@"']+)@/g))
     if (!isPlainWord(login)) add(login);
   for (const match of text.matchAll(
-    /(?<!\S)(?:-u\s*|--user[\s=]\s*)(["']?)[^\s:"'=/]+:/g,
+    /(?<!\S)(?:-u\s*|--user[\s=]\s*)(["']?)([^\s:"'=/]+):/g,
   )) {
     const at = match.index + match[0].length;
-    const [, quote = ""] = match;
-    add(quote === "" ? valueAt(text, 0, at) : quotedAt(text, at, quote));
+    const [, quote = "", user = ""] = match;
+    const value =
+      quote === "" ? valueAt(text, 0, at) : quotedAt(text, at, quote);
+    // `-u 1000:1000` names a user and a group, not a password.
+    if (/^\d+$/.test(user) && /^\d+$/.test(value)) add(value);
+    else addLogin(value, at);
   }
   // Some services give each person a host of their own, named by a key.
   const addLabels = (host: string): void => {
@@ -483,8 +497,12 @@ export function webAddress(text: string): string | null {
   if (value.length > 2048 || /\s/.test(value)) return null;
   if (/^https?:\/\//i.test(value)) return isAddress(value) ? value : null;
   if (value.includes("@")) return null;
-  if (LOCAL_SITE.test(value)) return `http://${value}`;
-  return isBareSite(value) ? `https://${value}` : null;
+  const url = LOCAL_SITE.test(value)
+    ? `http://${value}`
+    : isBareSite(value)
+      ? `https://${value}`
+      : null;
+  return url !== null && isAddress(url) ? url : null;
 }
 
 /** Splits a command line as a shell would, without running or expanding any of it. */
@@ -1194,7 +1212,12 @@ function tomlValue(text: string): unknown {
     .replace(
       /^\{(.*)\}$/s,
       (_whole, inside: string) =>
-        `{${inside.replace(/("?)([\w-]+)\1\s*=\s*/g, '"$2":')}}`,
+        // A name's `=` becomes `:`. A quoted value stays as it is, `=` and all.
+        `{${inside.replace(
+          /("?)([\w-]+)\1\s*=\s*|"(?:\\.|[^"\\])*"|'[^']*'/g,
+          (whole, _quote, name: string | undefined) =>
+            name === undefined ? whole : `"${name}":`,
+        )}}`,
     )
     .replace(/,\s*]$/, "]");
   try {

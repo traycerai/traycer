@@ -372,6 +372,26 @@ describe("connectorAddress", () => {
     expect(command(args)).toBe(shown);
   });
 
+  it.each([
+    [
+      "powershell.exe",
+      ["-Command", "example-mcp -p hunter2"],
+      'powershell.exe -Command "example-mcp -p ••••"',
+    ],
+    [
+      "curl",
+      ["--user", "sam:pw12", "https://tools.acme.example/mcp"],
+      "curl --user sam:•••• https://tools.acme.example/mcp",
+    ],
+    [
+      "docker",
+      ["run", "-u", "1000:1000", "acme/mcp"],
+      "docker run -u 1000:1000 acme/mcp",
+    ],
+  ])("shows %s %j as %s", (program, args, shown) => {
+    expect(run(program, args)).toBe(shown);
+  });
+
   it("shows a command with nothing secret as it is", () => {
     expect(command(["-y", "@acme/files-mcp", "/tmp/my files"])).toBe(
       'npx -y @acme/files-mcp "/tmp/my files"',

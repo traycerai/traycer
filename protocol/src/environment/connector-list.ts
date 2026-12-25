@@ -209,8 +209,7 @@ function shownWords(
   let previous = before.at(-1) ?? "";
   let ownOptions = startsOwnOptions(before.at(-2) ?? "", previous);
   for (const word of args) {
-    const kept =
-      ownOptions && word.startsWith("-") && !/^-\w*c$/.test(previous);
+    const kept = ownOptions && word.startsWith("-") && !takesScript(previous);
     const afterOwn = ownOptions && /^-(?:p|-package|-python)$/.test(previous);
     shown.push(kept || afterOwn ? word : shownWord(previous, word, hide));
     ownOptions =
@@ -256,9 +255,14 @@ function shownValue(option: string, value: string, hide: Hide): string {
   return isPasswordOf(option, bare) ? hide(bare) : value;
 }
 
+/** Whether the word after this one is a script: `sh -c`, `powershell -Command`. */
+function takesScript(word: string): boolean {
+  return /^-\w*c$/.test(word) || /^-command$/i.test(word);
+}
+
 /** One word of a command, without the password that a one-letter option holds. */
 function shownWord(before: string, word: string, hide: Hide): string {
-  if (/^-\w*c$/.test(before)) return shownScript(word, hide);
+  if (takesScript(before)) return shownScript(word, hide);
   // `-phunter2` and `-p=hunter2`, but `-port` and `-port=8080` name an option.
   const [, option = "", value = ""] =
     /^(-[akpPsw]=|-[pP](?![a-z-]+(?:=|$)))(.+)$/s.exec(word) ?? [];
@@ -267,7 +271,7 @@ function shownWord(before: string, word: string, hide: Hide): string {
     : option + shownValue(option.slice(0, 2), value, hide);
 }
 
-/** A shell's `-c` script, which is one word of the command and holds several. */
+/** A shell's script, which is one word of the command and holds several. */
 function shownScript(script: string, hide: Hide): string {
   const words = [...script.matchAll(/(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'])+/g)];
   const shown = shownWords(

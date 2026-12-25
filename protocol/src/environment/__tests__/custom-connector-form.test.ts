@@ -397,6 +397,25 @@ describe("adding from a paste", () => {
     expect(customConnectorDefinition(saved.form).url).toBe(address);
   });
 
+  it("hides a command's password in the choice of pasted servers", () => {
+    const two = pasted(
+      `{"mcpServers":{"acme":{"url":"${ADDRESS}"},"local":{"command":"node","args":["server.js","-p","hunter2"]}}}`,
+    );
+    expect(serverChoices(two)[1]?.address).toBe("node server.js -p ••••");
+  });
+
+  it("hides a short password in an address's login", () => {
+    const address = "https://sam:pw12@tools.acme.example/mcp";
+    const form = pasted(address);
+    expect(form.box).toBe("https://sam:••••@tools.acme.example/mcp");
+    expect(boxText(form)).toBe(address);
+  });
+
+  it("reads an address whose port cannot be as no address", () => {
+    const form = settleBox(typeInBox(pasted(""), "localhost:99999"));
+    expect(form.target).toBeNull();
+  });
+
   it("asks which of two keys is meant", () => {
     const form = answered(
       pasted(`${ADDRESS}\nLive key: ${LIVE_KEY}\nTest key: ${TEST_KEY}`),

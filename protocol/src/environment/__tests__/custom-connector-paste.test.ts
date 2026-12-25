@@ -120,6 +120,20 @@ describe("reading a settings file", () => {
     expect(servers(toml)).toEqual([ADDRESS]);
   });
 
+  it("keeps a `=` inside a TOML table's quoted value", () => {
+    const [server] = readPaste(
+      [
+        "[mcp_servers.acme]",
+        `url = "${ADDRESS}"`,
+        'http_headers = { "X-Workspace" = "region=eu", X-Team = "a=" }',
+      ].join("\n"),
+    ).servers;
+    expect(server?.headers).toEqual([
+      { name: "X-Workspace", value: "region=eu" },
+      { name: "X-Team", value: "a=" },
+    ]);
+  });
+
   it("leaves out trailing commas, and none inside an argument", () => {
     const text = `{"mcpServers":{"acme":{"command":"npx","args":["a\\",]", ",]",],},},}`;
     expect(servers(text)).toEqual([["npx", 'a",]', ",]"]]);

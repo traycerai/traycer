@@ -395,6 +395,8 @@ function SettledRow(
         ) : null}
         {open === "tools" && hasTools ? (
           <ConnectorToolsPanel
+            // Another server starts afresh; a re-read of this one keeps the draft.
+            key={toolsServer.serverId}
             name={name}
             server={toolsServer}
             providers={page.providers}

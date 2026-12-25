@@ -808,7 +808,7 @@ describe("GitHub beside the tools read", () => {
         method: "PUT",
         path: ITEMS_PATH,
         body: {
-          key: legacy.name,
+          key: "Legacy-GitHub",
           os: null,
           value: { mcpServerId: legacy.serverId, toolToggles: {} },
           revision: null,
