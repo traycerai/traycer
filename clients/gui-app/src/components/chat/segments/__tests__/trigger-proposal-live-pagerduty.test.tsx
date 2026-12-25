@@ -23,6 +23,7 @@ import {
   BOT,
   createServer,
   endTriggersTest,
+  LATER,
   only,
   single,
   startTriggersTest,
@@ -196,12 +197,8 @@ function pagerdutyServer(setup: Setup): Server {
   return server;
 }
 
-function mount(
-  server: Server,
-  proposal: TriggerProposalStamp,
-  canEdit: boolean,
-): QueryClient {
-  const queryClient = new QueryClient({
+function newQueryClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: {
       queries: {
         queryKeyHashFn: hashAppQueryKey,
@@ -212,6 +209,14 @@ function mount(
       mutations: { retry: false },
     },
   });
+}
+
+function mount(
+  server: Server,
+  proposal: TriggerProposalStamp,
+  canEdit: boolean,
+): QueryClient {
+  const queryClient = newQueryClient();
   drawIn(
     server,
     queryClient,
@@ -523,6 +528,64 @@ describe("a proposed PagerDuty trigger", () => {
     await waitFor(() => expect(buttons()).toEqual(["Edit", "Pause"]));
     screen.getByText(WORDS);
     expect(screen.queryByText("Set by call-2")).toBeNull();
+  });
+
+  it("takes the buttons from the older card once it was allowed on another device", async () => {
+    const before = {
+      ...stored({
+        id: "pd-1",
+        provider: "pagerduty",
+        installKey: "PD1",
+        scopeKey: "all",
+        triggers: [
+          { kind: "incident.triggered", parameters: { urgencies: ["low"] } },
+        ],
+      }),
+      origin: "chat" as const,
+      originRef: "call-1",
+    };
+    const server = pagerdutyServer({
+      ...UNSEEN,
+      decision: { state: "bound", bindingId: "pd-1", createdAt: STAMP },
+      bindings: [before],
+    });
+    const queryClient = newQueryClient();
+    drawIn(
+      server,
+      queryClient,
+      true,
+      <CourierConnectorLine
+        segmentId="segment-1"
+        line={{
+          kind: "watching",
+          provider: "pagerduty",
+          bindingId: "pd-1",
+          line: "Set by call-1",
+          originRef: "call-1",
+        }}
+      />,
+    );
+    await screen.findByText("All services · Incident triggered · Low urgency");
+    await waitFor(() => expect(buttons()).toEqual(["Edit", "Pause"]));
+
+    server.state.bindings = [
+      {
+        ...before,
+        triggers: [{ kind: "incident.triggered", parameters: {} }],
+        updatedAt: LATER,
+        originRef: BLOCK_ID,
+      },
+    ];
+    drawIn(
+      server,
+      queryClient,
+      true,
+      <TriggerProposalLive blockId={BLOCK_ID} proposal={PROPOSAL} />,
+    );
+
+    await screen.findByText(WORDS);
+    await screen.findByText("Set by call-1");
+    expect(buttons()).toEqual(["Edit", "Pause"]);
   });
 
   it("offers no Always allow where what the bot may do can't be read", async () => {

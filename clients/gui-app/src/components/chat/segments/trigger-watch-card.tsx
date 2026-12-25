@@ -95,14 +95,15 @@ interface SessionProps extends WatchProps {
 function ListedTrigger(props: SessionProps): ReactNode {
   const { bot } = props.session;
   const list = useBotConnectorBindings(bot);
-  const binding = triggerOf(
-    list.data?.bindings.find(({ id }) => id === props.bindingId),
-    props,
-  );
+  const listed = list.data?.bindings.find(({ id }) => id === props.bindingId);
+  const binding = triggerOf(listed, props);
+  // Also while the card has it from a read of its own: the list still gives an
+  // older card the trigger that this one took the place of.
+  const inList = listed !== undefined && binding === listed;
   // One the list had and lacks now was replaced or removed since.
   const [known, setKnown] = useState(false);
-  if (binding !== null && !known) setKnown(true);
-  const missing = list.data !== undefined && binding === null && !known;
+  if (inList && !known) setKnown(true);
+  const missing = list.data !== undefined && !inList && !known;
   useBindingsReadFor(bot, list, missing ? (props.originRef ?? null) : null);
   return binding === null ? (
     <GoneTrigger {...props} />
