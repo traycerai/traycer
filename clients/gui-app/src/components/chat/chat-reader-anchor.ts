@@ -408,6 +408,7 @@ export function placeInOtherView(
   const message = nearestIn(others, shown, at);
   // A message that is not loaded has one name in both views.
   if (at === -1 || message === undefined) return place;
+  const isBelow = shown.slice(at + 1).some(({ id }) => id === message.id);
   // The key of a turn's later part ends in the block it starts with.
   const read = reading?.blockId ?? anchorMessageId.slice(owner.length + 1);
   const readAt = shown[at].segments.findIndex((segment) =>
@@ -415,7 +416,7 @@ export function placeInOtherView(
   );
   const block =
     nearestIn(message.segments, shown[at].segments, readAt) ??
-    message.segments.at(-1);
+    message.segments.at(isBelow ? 0 : -1);
   const key = remapReadingRow(others, message.id, block?.id ?? null, true);
   const offset = Math.max(place.offset, 0);
   const above = shown.slice(Math.max(at - 50, 0), at).reverse();

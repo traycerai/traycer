@@ -230,28 +230,32 @@ test("a switch right after a scroll keeps the line being read", async ({
   );
   await pointAtTranscript(page);
   await wheelTranscript(page, -600);
-  await page.mouse.wheel(0, -170);
   // One task after the scroll event, sooner than the app notes the paragraph
-  // being read by itself.
-  const line = await page.evaluate(async (scroll) => {
+  // being read by itself. Waited for from before the wheel turns.
+  const switched = await page.evaluateHandle((scroll) => {
     const node = document.querySelector(scroll);
-    if (node === null) return null;
-    await new Promise((done) =>
-      node.addEventListener("scroll", done, { once: true }),
-    );
-    await new Promise((done) => setTimeout(done, 0));
-    const top = node.getBoundingClientRect().top;
-    const first = Array.from(node.querySelectorAll("p")).find(
-      (p) => p.getBoundingClientRect().top >= top,
-    );
-    window.__burstProbe.setView("detailed");
-    return first === undefined
-      ? null
-      : {
-          text: first.textContent,
-          top: first.getBoundingClientRect().top - top,
-        };
+    if (node === null) throw new Error("no transcript");
+    const switchAfterScroll = async () => {
+      await new Promise((done) =>
+        node.addEventListener("scroll", done, { once: true }),
+      );
+      await new Promise((done) => setTimeout(done, 0));
+      const top = node.getBoundingClientRect().top;
+      const first = Array.from(node.querySelectorAll("p")).find(
+        (p) => p.getBoundingClientRect().top >= top,
+      );
+      window.__burstProbe.setView("detailed");
+      return first === undefined
+        ? null
+        : {
+            text: first.textContent,
+            top: first.getBoundingClientRect().top - top,
+          };
+    };
+    return { line: switchAfterScroll() };
   }, SCROLL);
+  await page.mouse.wheel(0, -170);
+  const line = await switched.evaluate((read) => read.line);
   if (line === null) throw new Error("no line in view");
 
   await restHydrated(page);

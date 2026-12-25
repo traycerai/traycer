@@ -143,9 +143,9 @@ describe("a reading place carried to the chat's other view", () => {
     expect(other?.anchorRowKey).toBe(above.id);
   });
 
-  it("opens at the message below when none above is drawn", () => {
+  it("opens at the start of the message below when none above is drawn", () => {
     const above = makeMessageAt(0, "user", 0);
-    const below = makeMessageAt(2, "user", 2);
+    const below = turnOf(2, ["asked", "answered"]);
 
     const other = placeInOtherView(
       readingIn("report"),
@@ -153,6 +153,7 @@ describe("a reading place carried to the chat's other view", () => {
       [below],
     );
 
+    // The first part goes by the message's own key.
     expect(other?.anchorMessageId).toBe(below.id);
   });
 
