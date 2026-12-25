@@ -2,36 +2,39 @@ import { useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
-import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { Button } from "@/components/ui/button";
-import { AddToBot } from "./add-to-bot";
+import { AddToBotButton } from "./add-to-bot-button";
+import { AddToBotPicker, type PickableBot } from "./add-to-bot-picker";
 import { useConfigurationIsPersonal } from "./configuration-source";
 import { CopyMessageButton } from "./connector-attempt";
-import { ConnectorBotsCount } from "./connector-bots";
-import type { ConnectorListing } from "./connector-list-model";
+import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
+import { listedBots, type ConnectorListing } from "./connector-list-model";
 import {
   ConnectorMenu,
   ConnectorRowHead,
+  ConnectorRowPanel,
   ConnectorStatus,
-  ConnectorStatusCount,
   type ConnectorMenuItem,
 } from "./connector-list-row";
 import type { ConnectorListPage } from "./connector-settled-row";
 import { useKnownConfigurationName } from "./mcp-servers-model";
 import {
-  noTeamsBots,
   ownTeamsConnection,
   sharedTeamsBots,
   teamsBots,
   teamsStanding,
+  teamsUse,
   type TeamsRowConnection,
   type TeamsStanding,
 } from "./teams-connection-model";
 import { teamsRequestText } from "./teams-request";
+import { usePickableBots } from "./use-pickable-bots";
+import { useRowPanel } from "./use-row-panel";
 import type { TeamsListing } from "./use-teams-listing";
 
 const TEAMS = "teams";
-const ADD_A_BOT = "Add a bot to Teams";
+const ADD_TO_BOT = "Add Teams to a bot";
+const ASK_FOR_LESS = "Ask for less access";
 const CANCEL_REQUEST = "Cancel request";
 
 interface TeamsRowProps {
@@ -45,44 +48,90 @@ interface TeamsRowProps {
 export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   const { listing, page, connection } = props;
   const { name } = listing;
+  const { environmentId } = page;
   const connected = connection.state === "connected";
   const read = connected ? teamsBots(page.usage) : sharedTeamsBots(page.usage);
   const standing = teamsStanding(connection, read);
   // What needs somebody takes the bots' place on a connected row.
   const counted =
     !connected || (standing.request === null && standing.signIn === null);
-  const empty = connected && counted && noTeamsBots(read);
-  const more = read?.more ?? 0;
-  const bots =
-    counted && read !== null && read.bots.length + more > 0 ? read.bots : null;
+  const usedBy = teamsUse(environmentId, counted ? read : null);
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
+  const addsIn = connected && page.canEdit ? environmentId : null;
   return (
-    <ConnectorRowHead
-      name={name}
-      catalogueId={TEAMS}
-      wraps
-      status={
-        <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
-          {bots === null ? null : (
-            <ConnectorStatusCount>
-              <ConnectorBotsCount
-                bots={bots}
-                more={more}
-                opens={page.canEdit}
+    <>
+      <ConnectorRowHead
+        name={name}
+        catalogueId={TEAMS}
+        wraps
+        status={
+          <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
+            {null}
+          </ConnectorStatus>
+        }
+        actions={
+          <>
+            <ConnectorBotsButton
+              usedBy={usedBy}
+              whenNone={
+                addsIn === null ? null : (
+                  <AddTeamsToBot
+                    environmentId={addsIn}
+                    variant="default"
+                    size="default"
+                  />
+                )
+              }
+              expanded={open === "bots"}
+              onToggle={() => setOpen(open === "bots" ? null : "bots")}
+            />
+            {page.canEdit ? (
+              <TeamsActions
+                {...props}
+                standing={standing}
+                sharedApp={!connected && read !== null}
               />
-            </ConnectorStatusCount>
-          )}
-        </ConnectorStatus>
-      }
-      actions={
-        page.canEdit ? (
-          <TeamsActions
-            {...props}
-            standing={standing}
-            empty={empty}
-            sharedApp={!connected && read !== null}
+            ) : null}
+          </>
+        }
+      />
+      {listed === null ? null : (
+        <ConnectorRowPanel>
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId={TEAMS}
+            // Its own "Add to a bot" follows.
+            canEdit={false}
           />
-        ) : null
-      }
+          {addsIn === null ? null : (
+            <div className="flex min-w-0 justify-end border-t py-2">
+              <AddTeamsToBot
+                environmentId={addsIn}
+                variant="outline"
+                size="sm"
+              />
+            </div>
+          )}
+        </ConnectorRowPanel>
+      )}
+    </>
+  );
+}
+
+function AddTeamsToBot(props: {
+  readonly environmentId: string;
+  readonly variant: "default" | "outline";
+  readonly size: "default" | "sm";
+}): ReactNode {
+  return (
+    <AddToBotButton
+      title={ADD_TO_BOT}
+      environmentId={props.environmentId}
+      catalogueId={TEAMS}
+      triggersOn={null}
+      variant={props.variant}
+      size={props.size}
     />
   );
 }
@@ -109,6 +158,7 @@ function CopyTeamsRequest({
 }: Pick<TeamsStanding, "request">): ReactNode {
   return request === null ? null : (
     <CopyMessageButton
+      look="row"
       message={teamsRequestText(request.request, {
         bot: null,
         approved: request.approved,
@@ -123,8 +173,6 @@ function CopyTeamsRequest({
 function TeamsActions(
   props: TeamsRowProps & {
     readonly standing: TeamsStanding;
-    /** Connected, and no bot is in Teams yet. */
-    readonly empty: boolean;
     /** The shared app works on while the new connection is asked for. */
     readonly sharedApp: boolean;
   },
@@ -145,21 +193,19 @@ function TeamsActions(
         </Button>
       )}
       {connection.state === "connected" ? (
-        <ConnectedActions
+        <ConnectedMenu
           teams={teams}
           connection={connection}
           service={listing.service}
           page={page}
-          held={held}
-          empty={props.empty}
         />
       ) : (
         <>
           {connection.state === "asked" &&
-          connection.request?.ask === "full" ? (
-            <PickBot
-              page={page}
-              label="Ask for less access"
+          connection.request?.ask === "full" &&
+          page.environmentId !== null ? (
+            <AskForLess
+              environmentId={page.environmentId}
               held={held}
               onPick={teams.askForLess}
             />
@@ -191,29 +237,27 @@ function TeamsActions(
   );
 }
 
-/** A button that opens the environment's bots. */
-function PickBot(props: {
-  readonly page: ConnectorListPage;
-  readonly label: string;
+/** Picks the bot that goes on once the lesser access is asked for. */
+function AskForLess(props: {
+  readonly environmentId: string;
   readonly held: boolean;
-  readonly onPick: (bot: ConnectorUsageBot, opener: HTMLElement) => void;
+  readonly onPick: (bot: PickableBot, opener: HTMLElement | null) => void;
 }): ReactNode {
-  const { environmentId } = props.page;
   const [open, setOpen] = useState(false);
-  if (AddToBot === null || environmentId === null) return null;
+  const bots = usePickableBots(props.environmentId, open);
   return (
-    <AddToBot
-      environmentId={environmentId}
-      catalogueId={TEAMS}
+    <AddToBotPicker
+      title={ASK_FOR_LESS}
       open={open}
       onOpenChange={setOpen}
+      bots={bots}
       onPick={props.onPick}
-      trigger={
-        <Button type="button" variant="outline" disabled={props.held}>
-          {props.label}
-        </Button>
-      }
-    />
+      onNewBot={null}
+    >
+      <Button type="button" variant="outline" disabled={props.held}>
+        {ASK_FOR_LESS}
+      </Button>
+    </AddToBotPicker>
   );
 }
 
@@ -260,61 +304,27 @@ function TeamsMenu(props: {
   );
 }
 
-function ConnectedActions(props: {
+function ConnectedMenu(props: {
   readonly teams: TeamsListing;
   readonly connection: Extract<TeamsRowConnection, { state: "connected" }>;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly page: ConnectorListPage;
-  readonly held: boolean;
-  readonly empty: boolean;
 }): ReactNode {
-  const { teams, connection, service, page, empty } = props;
-  const { environmentId } = page;
-  const [picking, setPicking] = useState(false);
-  const items: readonly ConnectorMenuItem[] = [
-    ...(AddToBot === null ? [] : [menuItem(ADD_A_BOT, () => setPicking(true))]),
-    ...(connection.access === "each" && connection.signIn === null
+  const { teams, connection, service, page } = props;
+  const items: readonly ConnectorMenuItem[] =
+    connection.access === "each" && connection.signIn === null
       ? [
           connection.fullAsked === null
             ? menuItem("Ask for full access", () => teams.change("ask_full"))
             : menuItem(CANCEL_REQUEST, () => teams.change("cancel")),
         ]
-      : []),
-  ];
+      : [];
   return (
-    <>
-      {empty ? (
-        <PickBot
-          page={page}
-          label={ADD_A_BOT}
-          held={props.held}
-          onPick={teams.addBot}
-        />
-      ) : null}
-      <span className="relative inline-flex">
-        <TeamsMenu
-          service={service}
-          page={page}
-          changing={teams.changing}
-          items={items}
-        />
-        {AddToBot === null || environmentId === null ? null : (
-          <AddToBot
-            environmentId={environmentId}
-            catalogueId={TEAMS}
-            open={picking}
-            onOpenChange={setPicking}
-            onPick={teams.addBot}
-            // The menu's "⋯", which the list of bots opens in place of.
-            trigger={
-              <span
-                aria-hidden
-                className="pointer-events-none absolute inset-0"
-              />
-            }
-          />
-        )}
-      </span>
-    </>
+    <TeamsMenu
+      service={service}
+      page={page}
+      changing={teams.changing}
+      items={items}
+    />
   );
 }

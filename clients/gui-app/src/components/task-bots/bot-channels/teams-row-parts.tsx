@@ -117,7 +117,12 @@ export function tripParts(
       status,
       buttons: null,
       end,
-      below: <ReturnCodeEntry view={view} name={TEAMS} onBack={code.close} />,
+      below: <ReturnCodeEntry
+        view={view}
+        look="row"
+        name={TEAMS}
+        onBack={code.close}
+      />,
     };
   const notice = returnNotice(view);
   return {
@@ -125,6 +130,7 @@ export function tripParts(
     buttons: (
       <AttemptWaysOn
         view={view}
+        look="row"
         onEnterCode={code.open}
         onCopyRequest={teams.copyTripRequest}
         onCancel={returnActions(view).cancel}

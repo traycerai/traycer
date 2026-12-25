@@ -1,16 +1,19 @@
+import { useState, type ReactNode } from "react";
 import {
   createMemoryHistory,
   createRootRoute,
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { ConnectorBotsCount } from "../connector-bots";
+import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
+import { UsageBotMascot } from "../usage-bot-mascot";
 import {
   closeBotSettings,
   openBotSettings,
@@ -26,17 +29,6 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => null,
-}));
-vi.mock("@/hooks/epic/use-task-record-requester", () => ({
-  useTaskRecordRequester: () => null,
-}));
-vi.mock("@/components/settings/panels/use-worktree-task-titles", () => ({
-  useTaskTitles: () => new Map(),
-}));
 
 const BOT = {
   taskId: "task-a",
@@ -59,17 +51,79 @@ const ROW_LOOK: ChatAppearance = {
   color: "#2563eb",
 };
 
-/** Renders a connector's count of bots and opens the menu that names them. */
-async function openBots(bots: readonly ConnectorUsageBot[]): Promise<void> {
+/** A connector's bots button and the list it opens, as a row holds them. */
+function ConnectorBots(props: {
+  readonly catalogueId: string;
+  readonly bots: readonly ConnectorUsageBot[];
+  readonly more: number;
+}): ReactNode {
+  const { catalogueId, bots, more } = props;
+  const [open, setOpen] = useState(false);
+  const usedBy = {
+    environmentId: "env-a",
+    installKey: "install-a",
+    connectedBy: null,
+    bots,
+    more,
+  };
+  return (
+    <>
+      <ConnectorBotsButton
+        usedBy={usedBy}
+        whenNone={null}
+        expanded={open}
+        onToggle={() => setOpen(!open)}
+      />
+      {open ? (
+        <ConnectorBotList
+          usedBy={usedBy}
+          catalogueId={catalogueId}
+          canEdit={false}
+        />
+      ) : null}
+    </>
+  );
+}
+
+async function renderBots(
+  catalogueId: string,
+  bots: readonly ConnectorUsageBot[],
+  more: number,
+): Promise<void> {
   const router = createRouter({
     routeTree: createRootRoute({
-      component: () => <ConnectorBotsCount bots={bots} more={0} opens />,
+      component: () => (
+        <ConnectorBots catalogueId={catalogueId} bots={bots} more={more} />
+      ),
     }),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
-  render(<RouterProvider router={router} />);
-  await userEvent.click(screen.getByRole("button", { name: "1 bot" }));
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+/** Renders the bots of a connector, opens the list and returns its Edit buttons. */
+async function openBots(
+  catalogueId: string,
+  bots: readonly ConnectorUsageBot[],
+): Promise<readonly HTMLElement[]> {
+  await renderBots(catalogueId, bots, 0);
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: bots.length === 1 ? "1 bot" : `${bots.length} bots`,
+    }),
+  );
+  return bots.map((bot) =>
+    screen.getByRole("button", { name: `Edit ${bot.title}` }),
+  );
+}
+
+function draw(bot: ConnectorUsageBot): void {
+  render(<UsageBotMascot bot={bot} />);
 }
 
 /** The bot's row in its own task, as an open task holds it. */
@@ -81,11 +135,9 @@ function botRow(userId: string, appearance: ChatAppearance | undefined) {
   });
 }
 
-/** The menu draws the figure `appearance` gives the bot's chat id. */
+/** The mark draws the figure `appearance` gives the bot's chat id. */
 function expectDrawn(appearance: ChatAppearance | null): void {
-  const mascot = within(screen.getByRole("menu")).getByTestId(
-    `bot-mascot-${BOT.botChatId}`,
-  );
+  const mascot = screen.getByTestId(`bot-mascot-${BOT.botChatId}`);
   expect(mascot.querySelector('svg[data-slot="bot-mascot"]')?.innerHTML).toBe(
     mascotMarkup(BOT.botChatId, appearance, "sm"),
   );
@@ -109,6 +161,67 @@ afterEach(() => {
 });
 
 describe("a connector's bots", () => {
+  it("opens the pressed bot over the page on its Channels tab, and holds the other buttons", async () => {
+    const [edit, other] = await openBots("discord", [BOT, OTHER_BOT]);
+    await userEvent.click(edit);
+
+    const { target, pendingUsage } = useBotSettingsDialogStore.getState();
+    expect(target).toMatchObject({
+      taskId: BOT.taskId,
+      botOwnerKey: BOT.botOwnerKey,
+      botChatId: BOT.botChatId,
+      initialTab: "channels",
+    });
+    expect(typeof target?.holderId).toBe("string");
+    expect(target?.opener).toBe(edit);
+    expect(pendingUsage).toBeNull();
+    expect(screen.getByRole("list")).toBeDefined();
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit).toHaveProperty("disabled", false);
+    expect(other.getAttribute("aria-disabled")).toBe("true");
+    expect(other).toHaveProperty("disabled", false);
+    expect(edit.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect(other.querySelector('[aria-hidden="true"]')).toBeNull();
+
+    await userEvent.click(other);
+    expect(useBotSettingsDialogStore.getState().target).toBe(target);
+    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+  });
+
+  it("counts the bots it can't name on the button, and says how many under the list", async () => {
+    await renderBots("teams", [BOT], 2);
+
+    await userEvent.click(screen.getByRole("button", { name: "3 bots" }));
+
+    expect(screen.getByText("2 more bots")).toBeDefined();
+    expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
+  });
+
+  it("opens a non-channel connector's bot on the Triggers tab", async () => {
+    const [edit] = await openBots("sentry", [BOT]);
+    await userEvent.click(edit);
+
+    const { target } = useBotSettingsDialogStore.getState();
+    expect(target).toMatchObject({
+      initialTab: "triggers",
+      botChatId: BOT.botChatId,
+    });
+    expect(typeof target?.holderId).toBe("string");
+  });
+
+  it("leaves an existing bot draft in place while another usage edit is unavailable", async () => {
+    openBotSettings("protected-task", "protected-chat", null, null);
+    const [edit] = await openBots("discord", [BOT]);
+
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(edit).toHaveProperty("disabled", false);
+    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: "protected-task",
+      botChatId: "protected-chat",
+    });
+  });
+
   it("ignores a late missing-chat result for a newer usage opening", () => {
     const firstOpener = document.createElement("button");
     const secondOpener = document.createElement("button");
@@ -189,21 +302,21 @@ describe("a connector's bots", () => {
     act(() => useEpicCanvasStore.getState().closeTabsForEpics(["newer-task"]));
   });
 
-  it("draws the picture the usage read carried for a task that is not open", async () => {
-    await openBots([{ ...BOT, appearance: READ_LOOK }]);
+  it("draws the picture the usage read carried for a task that is not open", () => {
+    draw({ ...BOT, appearance: READ_LOOK });
 
     expectDrawn(READ_LOOK);
   });
 
-  it("draws the chat id's own figure when the usage read carries no picture", async () => {
-    await openBots([BOT]);
+  it("draws the chat id's own figure when the usage read carries no picture", () => {
+    draw(BOT);
 
     expectDrawn(null);
   });
 
-  it("draws an open task's row over the usage read, and redraws as the row changes", async () => {
+  it("draws an open task's row over the usage read, and redraws as the row changes", () => {
     const handle = warmTask(BOT.taskId, [botRow(BOT.botOwnerKey, ROW_LOOK)]);
-    await openBots([{ ...BOT, appearance: READ_LOOK }]);
+    draw({ ...BOT, appearance: READ_LOOK });
 
     expectDrawn(ROW_LOOK);
 
@@ -218,16 +331,16 @@ describe("a connector's bots", () => {
     expectDrawn(nextLook);
   });
 
-  it("draws the chat id's own figure when the open task's row has no picture", async () => {
+  it("draws the chat id's own figure when the open task's row has no picture", () => {
     warmTask(BOT.taskId, [botRow(BOT.botOwnerKey, undefined)]);
-    await openBots([{ ...BOT, appearance: READ_LOOK }]);
+    draw({ ...BOT, appearance: READ_LOOK });
 
     expectDrawn(null);
   });
 
-  it("keeps the usage read's picture when the open task's row is another owner's", async () => {
+  it("keeps the usage read's picture when the open task's row is another owner's", () => {
     warmTask(BOT.taskId, [botRow("owner-other", ROW_LOOK)]);
-    await openBots([{ ...BOT, appearance: READ_LOOK }]);
+    draw({ ...BOT, appearance: READ_LOOK });
 
     expectDrawn(READ_LOOK);
   });

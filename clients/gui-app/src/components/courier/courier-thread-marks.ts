@@ -11,7 +11,10 @@ import {
   laterTime,
   type CourierDayWalk,
 } from "@/components/courier/courier-transcript-projection";
-import { isExternalNoteLine } from "@/components/chat/external-sender-label";
+import {
+  drawsExternalEvent,
+  isExternalNoteLine,
+} from "@/components/chat/external-sender-label";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
@@ -20,6 +23,7 @@ import {
 } from "@/components/courier/courier-time-label";
 import type { CourierUnseen } from "@/components/courier/use-courier-chat";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
+import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 import { shallow } from "zustand/shallow";
@@ -346,12 +350,13 @@ interface Authorship {
  * Who wrote a person's row: another person, by the member id the row names
  * only for someone other than the viewer, or by the Slack author, a member
  * when their Slack account is linked to one; else the viewer. An agent's
- * message is no person's.
+ * message and a trigger's event are no person's.
  */
 function personSide(message: ChatMessage, authorship: Authorship): Side {
   const requestId = requestIdOfAnswerMessage(message.id);
   if (requestId !== null) return answerSide(requestId, authorship);
   if (message.agentSenderInfo !== null) return "you";
+  if (drawsExternalEvent(message)) return "you";
   const slack = message.slackMessage;
   if (slack !== undefined) {
     const member = slack.author.traycerUserId;
@@ -451,18 +456,20 @@ function holdsOtherPersonMessage(
 /**
  * Walks one bot turn's segments in order, in the bot's run, from `floor`, the
  * latest time shown before it. Each shown message is its own send, so each
- * bubble takes its own time.
+ * bubble takes its own time. Only the `drawn` ones are marked, `null` for all:
+ * folds take others elsewhere.
  */
 function walkTurn(
   walk: Walk,
   row: {
     readonly key: string;
     readonly message: ChatMessage;
+    readonly drawn: ReadonlySet<MessageSegment> | null;
     readonly floor: number;
   },
   marks: MutableMarks,
 ): void {
-  const { key: rowKey, message } = row;
+  const { key: rowKey, message, drawn } = row;
   let floor = laterTime(courierRowTime(message), row.floor);
   // A turn drawn as nothing but lines naming the chats the bot messaged or
   // the documents it changed stands between runs as a day does: it opens
@@ -490,6 +497,7 @@ function walkTurn(
     if (isCourierLine(segment)) continue;
     const at = courierItemTime(segment, floor);
     floor = at;
+    if (drawn?.has(segment) === false) continue;
     run.time = at;
     run.endsOnBubble = isTimedBubble(segment);
     run.endsOnRequest = isRequestItem(segment);
@@ -499,17 +507,26 @@ function walkTurn(
         courierSegmentKey(message.id, segment.id),
         at,
       );
-      if (isUnseen(walk.unseen, at)) {
-        marks.unreadFrom ??= rowKey;
-        marks.unreadCount += 1;
-      } else if (isSeen(walk.unseen, at)) {
-        marks.unreadMore = false;
-      }
+      markUnread(walk.unseen, { rowKey, at }, marks);
     }
   }
   run.messageId = message.id;
   run.running = message.runState !== null;
   run.anchor = rowKey;
+}
+
+/** Counts a bubble of the bot's, drawn in or folded into the row `rowKey` names. */
+function markUnread(
+  unseen: CourierUnseen | null,
+  { rowKey, at }: { readonly rowKey: string; readonly at: number },
+  marks: MutableMarks,
+): void {
+  if (isUnseen(unseen, at)) {
+    marks.unreadFrom ??= rowKey;
+    marks.unreadCount += 1;
+  } else if (isSeen(unseen, at)) {
+    marks.unreadMore = false;
+  }
 }
 
 /** Whether a bubble sent at `at` is one the person had not seen. */
@@ -595,22 +612,51 @@ function atClosedFold(
   endRun(walk, marks);
   if (head.open) return false;
   if (isSeen(walk.unseen, courierRowTime(row.model))) marks.unreadMore = false;
+  for (const at of head.sentAt) {
+    markUnread(walk.unseen, { rowKey: row.key, at }, marks);
+  }
   return true;
+}
+
+/**
+ * What the items of `first`'s message draw from `rows[index]`, where it stands,
+ * to the next other item or the end of a fold; `null` for a row drawn whole.
+ */
+function drawnSegments(
+  first: HydratedRow,
+  rows: ReadonlyArray<TranscriptListRow>,
+  index: number,
+): ReadonlySet<MessageSegment> | null {
+  if (first.part === null) return null;
+  const drawn = new Set<MessageSegment>();
+  for (let at = index; at < rows.length; at += 1) {
+    const row = rows[at];
+    if (row.kind !== "hydrated" || row.model.id !== first.model.id) break;
+    for (const segment of assistantTurnPartSegments(
+      row.model.segments,
+      row.part,
+    )) {
+      drawn.add(segment);
+    }
+    if (row.outsideFold?.end === true) break;
+  }
+  return drawn;
 }
 
 function walkMessage(
   walk: Walk,
   input: {
     readonly row: HydratedRow;
+    readonly drawn: ReadonlySet<MessageSegment> | null;
     readonly floor: number;
     readonly authorship: Authorship;
   },
   marks: MutableMarks,
 ): void {
-  const { row, floor, authorship } = input;
+  const { row, drawn, floor, authorship } = input;
   const message = row.model;
   if (message.role === "assistant") {
-    walkTurn(walk, { key: row.key, message, floor }, marks);
+    walkTurn(walk, { key: row.key, message, drawn, floor }, marks);
     return;
   }
   // A line naming the chats that wrote to the bot, or what happened in a
@@ -684,8 +730,11 @@ export function courierThreadMarks(
   let previousMessageId: string | null = null;
   let afterFold = false;
 
-  for (const row of rows) {
-    if (afterFold) endRun(walk, marks);
+  for (const [index, row] of rows.entries()) {
+    if (afterFold) {
+      endRun(walk, marks);
+      previousMessageId = null;
+    }
     afterFold = row.kind === "hydrated" && row.outsideFold?.end === true;
     if (row.kind !== "hydrated") {
       endRun(walk, marks);
@@ -707,7 +756,8 @@ export function courierThreadMarks(
       endRun(walk, marks);
     }
     if (atClosedFold(walk, row, marks)) continue;
-    walkMessage(walk, { row, floor, authorship }, marks);
+    const drawn = drawnSegments(row, rows, index);
+    walkMessage(walk, { row, drawn, floor, authorship }, marks);
   }
   closeRun(walk.run, marks);
   return {

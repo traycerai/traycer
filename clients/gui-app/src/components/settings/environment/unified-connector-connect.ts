@@ -1,4 +1,5 @@
 import type { UnifiedConnectorConnectInput } from "@/components/chat/segments/connector-proposal-connect";
+import { connectorApprovalEnded } from "./connector-approval";
 import {
   beginConnector,
   type ConnectorPress,
@@ -54,7 +55,12 @@ export async function connectUnifiedConnectorService(
               account: null,
               connected: input.githubConnected ?? null,
             }
-          : { kind: "service", row: input.row },
+          : {
+              kind: "service",
+              row: input.row,
+              // It is still connected, so only a Reconnect starts anything.
+              reconnect: connectorApprovalEnded(input.row),
+            },
       name,
       current: input.current,
       lifetime: input.lifetime,

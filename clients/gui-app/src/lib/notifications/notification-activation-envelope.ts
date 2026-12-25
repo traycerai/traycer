@@ -10,6 +10,10 @@ import {
   type ChatLink,
 } from "@traycer-clients/shared/platform/chat-link";
 import {
+  connectorLinkSchema,
+  type ConnectorLink,
+} from "@traycer-clients/shared/platform/connector-link";
+import {
   parseNotificationPayload,
   type NotificationPayload,
 } from "@/lib/notifications/payload";
@@ -85,6 +89,7 @@ export type ParsedNotificationActivationPayload =
   | { readonly kind: "v1"; readonly envelope: NotificationActivationEnvelopeV1 }
   | { readonly kind: "legacy"; readonly payload: NotificationPayload }
   | { readonly kind: "chatLink"; readonly link: ChatLink }
+  | { readonly kind: "connectorLink"; readonly link: ConnectorLink }
   | { readonly kind: "unknown" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -156,8 +161,8 @@ function parseChimeEventType(value: unknown): NotificationChimeEventType {
 /**
  * Parses a native-notification click payload. Accepts the versioned V1
  * envelope first (route + feed correlation + nullable origin host), falls
- * back to a legacy raw route payload with no feed identity, then to a chat
- * link the shell delivers over the same channel, and reports
+ * back to a legacy raw route payload with no feed identity, then to a link
+ * the shell delivers over the same channel, and reports
  * `unknown` for anything unrecognized so the caller can fall back to opening
  * the center rather than silently dropping the click.
  */
@@ -170,7 +175,9 @@ export function parseNotificationActivationPayload(
   }
   const legacy = parseNotificationPayload(value);
   if (legacy !== null) return { kind: "legacy", payload: legacy };
-  const link = chatLinkSchema.safeParse(value);
-  if (link.success) return { kind: "chatLink", link: link.data };
+  const chat = chatLinkSchema.safeParse(value);
+  if (chat.success) return { kind: "chatLink", link: chat.data };
+  const connector = connectorLinkSchema.safeParse(value);
+  if (connector.success) return { kind: "connectorLink", link: connector.data };
   return { kind: "unknown" };
 }

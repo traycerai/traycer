@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { subscribeConnectorReveal } from "@/stores/settings/connectors-page-store";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
@@ -30,11 +31,17 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 import { WEBHOOK_SERVICE } from "./bot-service";
 import { BotServiceRow, BotServiceTile } from "./bot-service-entry";
+import {
+  connectorApprovalEnded,
+  connectorApprovalWait,
+} from "./connector-approval";
+import { ConnectorApprovalRow } from "./connector-approval-row";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import {
   connectorConfigured,
   connectorSwitchedOff,
   matchesSearch,
+  repairedBots,
   slackStanding,
   type ConnectorListing,
   type SlackStanding,
@@ -127,6 +134,7 @@ export function EnvironmentConnectorList(props: {
   const { page, search } = props;
   const { environmentId } = page;
   const [category, setCategory] = useState<ConnectorCategory>(null);
+  useEffect(() => subscribeConnectorReveal(() => setCategory(null)), []);
   /** The connectors this visit has connected or tried to, the latest first. */
   const [touched, setTouched] = useState<readonly string[]>([]);
   const returns = useSyncExternalStore(subscribeReturns, () =>
@@ -338,14 +346,25 @@ function webhookEntry(
     connect: null,
     tile: <BotServiceTile {...shared} />,
     row:
-      bots.length === 0
+      bots.length === 0 || page.environmentId === null
         ? null
         : {
             rank: SETTLED,
             connecting: false,
             connected: true,
             attempted: false,
-            content: <BotServiceRow {...shared} bots={bots} />,
+            content: (
+              <BotServiceRow
+                {...shared}
+                usedBy={{
+                  environmentId: page.environmentId,
+                  installKey: null,
+                  connectedBy: null,
+                  bots,
+                  more: 0,
+                }}
+              />
+            ),
           },
   };
 }
@@ -394,9 +413,10 @@ function nothingToConnect(
   listing: ConnectorListing,
   { teams }: ConnectorListPage,
   own: OwnTeams | null,
+  connected: boolean,
 ): boolean {
   return own === null
-    ? listing.standing === "connected" && !onlySharedTeams(teams, listing)
+    ? connected && !onlySharedTeams(teams, listing)
     : worksWithoutSignIn(own.connection);
 }
 
@@ -407,14 +427,16 @@ function listingEntry(
 ): Entry {
   const { key, name, catalogueId, standing } = listing;
   const own = ownTeams(listing, page);
+  // One whose approval ended still asks for something: what its Reconnect
+  // came to has to show.
   const connected =
     own === null
-      ? standing === "connected"
+      ? standing === "connected" && !connectorApprovalEnded(listing.service)
       : own.connection.state === "connected";
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
   const slack = slackStanding(listing, page.slack);
-  const settled = nothingToConnect(listing, page, own);
+  const settled = nothingToConnect(listing, page, own, connected);
   const shown =
     failed && standsWithoutAttempt(attempt, settled, slack) ? null : attempt;
   const entry = {
@@ -440,7 +462,12 @@ function listingEntry(
       },
     };
   if (shown !== null) {
-    const identity = { view: shown, title: name, catalogueId };
+    const identity = {
+      view: shown,
+      title: name,
+      catalogueId,
+      bots: repairedBots(listing.service, page.usage),
+    };
     return {
       ...entry,
       row: {
@@ -473,7 +500,7 @@ function listingEntry(
         content: <TeamsConnectionRow listing={listing} page={page} {...own} />,
       },
     };
-  return { ...entry, row: settledRow(listing, page, slack) };
+  return { ...entry, row: settledRow(listing, page, slack, connected) };
 }
 
 /** Null where nothing is connected or asked for: the connector is a tile. */
@@ -481,15 +508,28 @@ function settledRow(
   listing: ConnectorListing,
   page: ConnectorListPage,
   slack: SlackStanding,
+  connected: boolean,
 ): EntryRowState | null {
   const { standing } = listing;
-  const asked = slack.request !== null;
-  if (standing === "absent" && !asked && slack.leftBehind.length === 0)
-    return null;
+  if (standing === "absent" && !slackHasRow(slack)) return null;
+  const wait = connectorApprovalWait(listing.service);
+  if (standing === "approval" && wait !== null) {
+    const approved = wait.phase === "approved";
+    return {
+      rank: NEEDS_THE_PERSON,
+      // The admin's yes lights the row up, as a finished connection does.
+      connecting: !approved,
+      connected: approved,
+      attempted: false,
+      content: (
+        <ConnectorApprovalRow listing={listing} page={page} wait={wait} />
+      ),
+    };
+  }
   return {
-    rank: asked ? NEEDS_THE_PERSON : standingRank(standing),
+    rank: standingRank(listing, slack),
     connecting: false,
-    connected: standing === "connected",
+    connected,
     attempted: false,
     content: <SettledConnector listing={listing} page={page} />,
   };
@@ -510,8 +550,22 @@ function standsWithoutAttempt(
   );
 }
 
-function standingRank(standing: ConnectorListing["standing"]): number {
-  if (standing === "unfinished") return NEEDS_THE_PERSON;
+/** Slack keeps its row unconnected while it waits, or while bots are left there. */
+function slackHasRow({ request, leftBehind }: SlackStanding): boolean {
+  return request !== null || leftBehind.length > 0;
+}
+
+function standingRank(
+  { standing, service }: ConnectorListing,
+  slack: SlackStanding,
+): number {
+  if (
+    slack.request !== null ||
+    standing === "unfinished" ||
+    standing === "lost" ||
+    connectorApprovalEnded(service)
+  )
+    return NEEDS_THE_PERSON;
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;
 }
 

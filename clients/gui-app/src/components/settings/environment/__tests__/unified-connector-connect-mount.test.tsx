@@ -111,12 +111,18 @@ function SlackRow() {
   const view = useConnectorReturn(ENVIRONMENT_ID, "slack", null);
   if (view === null) return null;
   return view.state.kind === "failed" ? (
-    <ConnectorAttemptFailed view={view} title="Slack" catalogueId="slack" />
+    <ConnectorAttemptFailed
+      view={view}
+      title="Slack"
+      catalogueId="slack"
+      bots={null}
+    />
   ) : (
     <ConnectorAttempt
       view={view}
       title="Slack"
       catalogueId="slack"
+      bots={null}
       onCopyRequest={null}
     />
   );
@@ -127,12 +133,18 @@ function GithubRow() {
   const view = useConnectorReturn(ENVIRONMENT_ID, "github", null);
   if (view === null) return null;
   return view.state.kind === "failed" ? (
-    <ConnectorAttemptFailed view={view} title="GitHub" catalogueId="github" />
+    <ConnectorAttemptFailed
+      view={view}
+      title="GitHub"
+      catalogueId="github"
+      bots={null}
+    />
   ) : (
     <ConnectorAttempt
       view={view}
       title="GitHub"
       catalogueId="github"
+      bots={null}
       onCopyRequest={null}
     />
   );

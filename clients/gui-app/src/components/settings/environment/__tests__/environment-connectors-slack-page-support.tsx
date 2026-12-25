@@ -311,7 +311,7 @@ export function slack(): HTMLElement {
   return connectorNamed("Slack");
 }
 
-/** A row's whole line, its count of bots included. */
+/** A row's whole line. */
 export function lineOf(row: HTMLElement): string {
   return (
     row.querySelector("[data-connector-status]")?.parentElement?.textContent ??

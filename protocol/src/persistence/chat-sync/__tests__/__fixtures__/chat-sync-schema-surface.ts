@@ -5706,6 +5706,9 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "null"
                                                             }
                                                           ]
+                                                        },
+                                                        "acceptsAlways": {
+                                                          "type": "boolean"
                                                         }
                                                       },
                                                       "required": [
@@ -7230,6 +7233,9 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "null"
                                                             }
                                                           ]
+                                                        },
+                                                        "acceptsAlways": {
+                                                          "type": "boolean"
                                                         }
                                                       },
                                                       "required": [
@@ -8235,6 +8241,9 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "null"
                                                             }
                                                           ]
+                                                        },
+                                                        "acceptsAlways": {
+                                                          "type": "boolean"
                                                         }
                                                       },
                                                       "required": [

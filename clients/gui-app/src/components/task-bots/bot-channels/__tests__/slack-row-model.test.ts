@@ -41,6 +41,7 @@ const ATTEMPT: ReturnView = {
   copyLimit: false,
   line: null,
   workspace: null,
+  approvedPlace: null,
   asksForEvents: false,
   teamsApproval: null,
 };

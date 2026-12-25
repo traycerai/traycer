@@ -2,23 +2,20 @@ import { use, useEffect, useMemo } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
-import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import type { NotificationActivationController } from "@/hooks/notifications/use-notification-activation";
 import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
 import { useHostBinding } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
 import { isChatGone } from "@/lib/notifications/is-chat-gone";
+import { useAppLinkReady } from "@/hooks/notifications/use-app-link-ready";
 import { markChatLinkRequest } from "@/lib/chat-link-requests";
 import { chatLinkRefusedToast } from "@/lib/toast/channels";
-import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useNotificationEventsStore,
   type NotificationClickEvent,
 } from "@/stores/notifications/notification-events-store";
 import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 
 /** A link can start the app, whose first cloud read also has to connect. */
 const CHAT_LINK_WAIT_MS = 5_000;
@@ -45,12 +42,7 @@ export function useChatLinkOpening(
     () => resolveAppWideHostClient(binding, effectiveHostId),
     [binding, effectiveHostId],
   );
-  const { admitted } = useShellLocalPlaneAdmission();
-  const signedIn = useAuthStore((state) => state.status === "signed-in");
-  const tourDone = useOnboardingStore((state) => state.completedAt !== null);
-  const tabsReady = useWindowsBridgeHydrated();
-
-  const showable = admitted && (tourDone || !signedIn) && tabsReady;
+  const showable = useAppLinkReady();
 
   useEffect(() => {
     if (event === null || link === null || !showable) return;

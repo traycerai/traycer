@@ -2,7 +2,7 @@
  * `openBotListening`: the bot's settings opened on Channels with what it hears
  * beside them.
  */
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -194,11 +194,15 @@ describe("leaving for the chat that gets a channel's messages", () => {
     expect(openTaskChat).toHaveBeenCalledExactlyOnceWith(EPIC_ID, BOT_ID, null);
   });
 
-  it("forgets the chat on Cancel", async () => {
+  it("forgets the chat on Cancel, and gives the link its focus back", async () => {
     const user = userEvent.setup();
     const asked = await leaveUnsaved(user);
 
     await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+    const link = within(
+      screen.getByRole("dialog", { name: PANEL }),
+    ).getByRole("button", { name: "Triage Bot" });
+    await waitFor(() => expect(document.activeElement).toBe(link));
     await user.click(screen.getByRole("button", { name: "Close" }));
     await user.click(await screen.findByRole("button", { name: "Discard" }));
 

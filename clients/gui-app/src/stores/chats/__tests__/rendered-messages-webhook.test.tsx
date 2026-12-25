@@ -7,7 +7,7 @@ import {
   webhookCall,
 } from "@/components/chat/__tests__/webhook-chat-fixtures";
 import {
-  renderBlock,
+  renderCompactionBlock,
   renderedCompactionMessages as renderedBlockMessages,
 } from "@/stores/chats/__tests__/rendered-compaction-fixture";
 
@@ -33,10 +33,10 @@ describe("a tool call that left a webhook's card, projected from its block", () 
   });
 
   it("redraws the row when only the stamp changes", () => {
-    const hook = renderBlock(webhookCall(SET_WEBHOOK, WEBHOOK_STAMP));
+    const hook = renderCompactionBlock(webhookCall(SET_WEBHOOK, WEBHOOK_STAMP));
     const added = { ...WEBHOOK_STAMP, state: "done" as const };
 
-    hook.redraw(webhookCall(SET_WEBHOOK, added));
+    hook.rerender(webhookCall(SET_WEBHOOK, added));
 
     expect(hook.result.current[0].segments).toMatchObject([{ webhook: added }]);
   });

@@ -15,8 +15,8 @@ import { beginTeamsAdding } from "@/stores/task-bots/teams-adding-store";
 import { useLiveFlag } from "./configuration-source";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { teamsRequestText } from "./teams-request";
-import { useOpenConnectorBot } from "./use-open-connector-bot";
 import { useTeamsConnect, type TeamsConnect } from "./use-teams-connect";
+import { useUsageBotLinks } from "./use-usage-bot-links";
 
 const CHANGE_FAILED: Readonly<Record<TeamsConnectionAction["action"], string>> =
   {
@@ -31,10 +31,11 @@ export interface TeamsListing {
   /** A change of the connection is on its way. */
   readonly changing: boolean;
   readonly change: (action: TeamsConnectionAction["action"]) => void;
-  /** Goes on with this bot in its own settings. */
-  readonly addBot: (bot: ConnectorUsageBot, opener: HTMLElement) => void;
   /** Asks only for sending bots in, and goes on with this one. */
-  readonly askForLess: (bot: ConnectorUsageBot, opener: HTMLElement) => void;
+  readonly askForLess: (
+    bot: ConnectorUsageBot,
+    opener: HTMLElement | null,
+  ) => void;
 }
 
 export interface TeamsListingRead {
@@ -95,7 +96,7 @@ export function useTeamsListing(args: {
   useRereadOnChange(environmentId, query.data, args.refetchServices);
   const change = useTeamsConnectionChange(useLiveFlag(canEdit));
   const slot = useWriteSlot<TeamsConnectionAction["action"]>();
-  const openBot = useOpenConnectorBot("teams");
+  const { edit } = useUsageBotLinks();
   const connect = useTeamsConnect({
     environmentId,
     canEdit,
@@ -109,16 +110,16 @@ export function useTeamsListing(args: {
   });
   const next = useRef<{
     readonly bot: ConnectorUsageBot;
-    readonly opener: HTMLElement;
+    readonly opener: HTMLElement | null;
   } | null>(null);
   const openNext = useEffectEvent(() => {
     if (next.current === null) return;
     const { bot, opener } = next.current;
     next.current = null;
-    openBot(bot, opener);
+    edit(bot, "channels", opener, null);
   });
-  // Opening the bot leaves this page, which would refuse a trip that hasn't
-  // reached the browser yet.
+  // A trip that can't start says why on this page, so the bot opens over it
+  // only once the trip has reached the browser.
   const askingForLess =
     connect.view?.teamsApproval === "submit" &&
     connect.view.state.kind === "waiting";
@@ -155,10 +156,6 @@ export function useTeamsListing(args: {
             onSettled: release,
           },
         );
-      },
-      addBot: (bot, opener) => {
-        beginTeamsAdding(environmentId, bot);
-        openBot(bot, opener);
       },
       askForLess: (bot, opener) => {
         beginTeamsAdding(environmentId, bot);
