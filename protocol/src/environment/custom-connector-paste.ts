@@ -91,8 +91,9 @@ const SECRET_LABEL =
   /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pw|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_]key$|(?<!by|com|tres)pass$|pwd$|^(?!no[-_]).*[-_]auth$)/i;
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
-/** `sam@acme.example:password` */
-const EMAIL_LOGIN = /(?<![^\s@:])[^\s@:]+@[^\s@:]+\.[a-z]+:([^\s/]{6,})/gi;
+/** `sam@acme.example:password`. Up to five digits alone there are a port. */
+const EMAIL_LOGIN =
+  /(?<![^\s@:])[^\s@:]+@[^\s@:]+\.[a-z]+:(?!\d{1,5}(?![^\s/]))([^\s/]+)/gi;
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const MARK = "•";
 
@@ -375,7 +376,12 @@ function secretsAndPlaces(text: string): {
         // A host pasted without `https://`.
         else if (SITE.test(part)) addLabels(part);
   }
-  for (const [, password = ""] of text.matchAll(EMAIL_LOGIN)) add(password);
+  for (const login of text.matchAll(EMAIL_LOGIN)) {
+    const [whole, password = ""] = login;
+    const to = login.index + whole.length;
+    if (password.length >= 6) add(password);
+    else if (!password.includes(MARK)) places.push([to - password.length, to]);
+  }
   // An address with an id like this in it may need no other key.
   for (const [address] of text.matchAll(/:\/\/[^\s"'`<>]+/g))
     for (const [id] of address.matchAll(UUID)) add(id);
