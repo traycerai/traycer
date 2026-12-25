@@ -2543,6 +2543,154 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "writer": {
+                                    "type": "object",
+                                    "properties": {
+                                      "person": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 64
+                                      },
+                                      "username": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "service": {
+                                        "oneOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "const": "said"
+                                              },
+                                              "line": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "line"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "const": "silent"
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "const": "unchecked"
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          }
+                                        ]
+                                      },
+                                      "answer": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "value": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "yes",
+                                                  "yes_here",
+                                                  "no"
+                                                ]
+                                              },
+                                              "at": {
+                                                "anyOf": [
+                                                  {
+                                                    "type": "string"
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "value",
+                                              "at"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "approvedOnly": {
+                                        "type": "boolean"
+                                      },
+                                      "linkedOwner": {
+                                        "type": "boolean",
+                                        "const": true
+                                      },
+                                      "place": {
+                                        "type": "object",
+                                        "properties": {
+                                          "title": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
+                                          "url": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "title",
+                                          "url"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "person",
+                                      "username",
+                                      "service",
+                                      "answer",
+                                      "approvedOnly",
+                                      "place"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "deliveryId": {
                                     "type": "string",
                                     "minLength": 1,
@@ -5410,6 +5558,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 1000
+                                                            },
+                                                            "byUserId": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             }
                                                           },
                                                           "required": [
@@ -6851,6 +7004,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 1000
+                                                            },
+                                                            "byUserId": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             }
                                                           },
                                                           "required": [
@@ -7851,6 +8009,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 1000
+                                                            },
+                                                            "byUserId": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             }
                                                           },
                                                           "required": [

@@ -676,10 +676,10 @@ export interface ReplyQuoteIndex {
    */
   readonly personAuthors: ReadonlyMap<string, string | null>;
   /**
-   * Who settled the request each person's answer the rows hold answers, by
+   * How the request each person's answer the rows hold answers was settled, by
    * the answer's row id; `null` while the rows do not hold the request.
    */
-  readonly answeredBy: ReadonlyMap<string, ChatRequestSettlement["by"] | null>;
+  readonly settlements: ReadonlyMap<string, ChatRequestSettlement | null>;
 }
 
 /**
@@ -697,12 +697,14 @@ function replyQuoteRowsComplete(
 
 /**
  * Who wrote a person's row: `null` for the viewer's own, which names no
- * sender, else the sender's label, `""` where that label is only the member
- * id the chat could not put a name to.
+ * sender and came from no other service, else the sender's label, `""` where
+ * that label is only the member id the chat could not put a name to.
  */
 function personAuthorOf(message: ChatMessageModel): string | null {
   const userId = message.senderUserId;
-  if (userId === undefined) return null;
+  if (userId === undefined && message.externalMessage === undefined) {
+    return null;
+  }
   const label = message.senderLabel?.trim() ?? "";
   return label === userId ? "" : label;
 }
@@ -724,7 +726,7 @@ export function buildReplyQuoteIndex(
   const sends: Array<ReplyQuoteIndex["sends"][number]> = [];
   const personAuthors = new Map<string, string | null>();
   const requestOfAnswer = new Map<string, string>();
-  const settledBy = new Map<string, ChatRequestSettlement["by"]>();
+  const settled = new Map<string, ChatRequestSettlement>();
   const visit = (node: SegmentBlockNode): void => {
     blockIds.add(node.id);
     // Only a send that reached its receiver is a message there: a refused
@@ -764,7 +766,7 @@ export function buildReplyQuoteIndex(
       visit(segment);
       const stamp = requestStampOf(segment);
       if (stamp !== null && stamp.settlement !== null) {
-        settledBy.set(stamp.requestId, stamp.settlement.by);
+        settled.set(stamp.requestId, stamp.settlement);
       }
     }
   }
@@ -778,10 +780,10 @@ export function buildReplyQuoteIndex(
     messageIds,
     sends,
     personAuthors,
-    answeredBy: new Map(
+    settlements: new Map(
       [...requestOfAnswer].map(([messageId, requestId]) => [
         messageId,
-        settledBy.get(requestId) ?? null,
+        settled.get(requestId) ?? null,
       ]),
     ),
   };

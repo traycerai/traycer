@@ -4,7 +4,7 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
-  BotConnectorSettingsError,
+  isBotConnectorStale,
   sendBotConnectorCall,
   sendBotConnectorRead,
   type BotConnectorViewer,
@@ -80,12 +80,6 @@ function latestLookCheck(
   };
 }
 
-function isStale(error: unknown): boolean {
-  return (
-    error instanceof BotConnectorSettingsError && error.failure.kind === "stale"
-  );
-}
-
 /**
  * Uploads the saved look's picture against the settings version `read` names,
  * then names it under that same version, so a picture saved since is never
@@ -132,7 +126,7 @@ async function nameSavedLook(
     mayStillLand.delete(naming);
     return true;
   } catch (error: unknown) {
-    if (isStale(error)) mayStillLand.delete(naming);
+    if (isBotConnectorStale(error)) mayStillLand.delete(naming);
     throw error;
   }
 }
@@ -175,7 +169,9 @@ export async function sendBotPicture(args: BotPictureSend): Promise<void> {
   };
   const sent = showSavedLook(timed)
     .catch((error: unknown) =>
-      isStale(error) && timed.wanted() ? showSavedLook(timed) : undefined,
+      isBotConnectorStale(error) && timed.wanted()
+        ? showSavedLook(timed)
+        : undefined,
     )
     .catch(() => undefined);
   await Promise.race([sent, limit.promise]);

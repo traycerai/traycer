@@ -132,7 +132,7 @@ describe("organization history filters", () => {
     );
 
     const customGroup = screen.getByRole("group", {
-      name: "Your & shared labels",
+      name: "Custom labels",
     });
     const options = within(customGroup).getAllByRole("checkbox");
     expect(options).toHaveLength(3);
@@ -165,7 +165,7 @@ describe("organization history filters", () => {
 
     const systemGroup = screen.getByRole("group", { name: "System labels" });
     const customGroup = screen.getByRole("group", {
-      name: "Your & shared labels",
+      name: "Custom labels",
     });
     expect(screen.getByRole("separator")).toBeTruthy();
 
@@ -200,7 +200,7 @@ describe("organization history filters", () => {
     );
     const systemGroup = screen.getByRole("group", { name: "System labels" });
     const customGroup = screen.getByRole("group", {
-      name: "Your & shared labels",
+      name: "Custom labels",
     });
     const automationCheckbox = within(systemGroup).getByRole("checkbox", {
       name: "Automation",
@@ -215,14 +215,14 @@ describe("organization history filters", () => {
     expect(onSearchChange).toHaveBeenLastCalledWith({ labelNames: [] });
   });
 
-  it("keeps a custom Factory label under Your & shared labels", async () => {
+  it("keeps a custom Factory label in the custom labels group", async () => {
     const user = userEvent.setup();
     const onSearchChange = vi.fn<(patch: HistorySearchPatch) => void>();
     state.facets.organizationFacets.labelNames = ["Imported", "Factory", "Ops"];
     renderFilters(DEFAULT_HISTORY_SEARCH, onSearchChange);
 
     const customGroup = screen.getByRole("group", {
-      name: "Your & shared labels",
+      name: "Custom labels",
     });
     const customFactory = within(customGroup).getByRole("checkbox", {
       name: "Factory",

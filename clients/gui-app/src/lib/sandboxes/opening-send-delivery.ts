@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { closeHostList } from "@/components/composer/use-sandbox-staging";
 import { handOverComposerFocus } from "@/lib/composer/composer-focus-handover";
+import { dropEmptyNewBotPick } from "@/lib/composer/new-bot-pick";
 import { ownValue } from "@/lib/own-value";
 import {
   draftOwnerLifetimeCurrent,
@@ -9,6 +10,7 @@ import {
 import { endOpeningSend } from "@/lib/sandboxes/opening-send-ending";
 import {
   afterOpeningComposed,
+  endedAsNewBotBox,
   openingTilePlace,
   replaceOpeningTile,
 } from "@/lib/sandboxes/opening-tile-place";
@@ -118,13 +120,23 @@ interface OpenRequest {
   readonly request: NewConversationModalOpenRequest | null;
 }
 
-function dropClosedNewBots(): void {
+interface OpenTabs {
+  readonly openTabOrder: readonly string[];
+}
+
+function dropClosedNewBots(now: OpenTabs, before: OpenTabs): void {
   for (const [chatId, opening] of openings()) {
-    const { ended } = opening;
-    if (ended === null || ended === "returning") continue;
-    if (openingTilePlace(opening) !== null) continue;
+    if (!endedAsNewBotBox(opening)) continue;
+    const place = openingTilePlace(opening);
+    const leftWithTab =
+      place !== null &&
+      before.openTabOrder.includes(place.tabId) &&
+      !now.openTabOrder.includes(place.tabId);
+    if (place !== null && !leftWithTab) continue;
     closeHostList(newConversationSurfaceKey(opening.epicId));
-    dropOpeningSend(chatId);
+    dropEmptyNewBotPick(opening.epicId);
+    // A closed task tab keeps its tiles, for when it is opened again.
+    if (place === null) dropOpeningSend(chatId);
   }
 }
 

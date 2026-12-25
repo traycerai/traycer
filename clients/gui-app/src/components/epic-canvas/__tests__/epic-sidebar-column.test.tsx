@@ -7,6 +7,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
@@ -125,6 +126,15 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicSnapshotFetchError: () => null,
   };
 });
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
 
 const EPIC_ID = "sidebar-column-epic";
 const TAB_ID = "sidebar-column-tab";
@@ -1237,6 +1247,7 @@ describe("<EpicSidebarColumn /> panel task header", () => {
   });
 
   afterEach(() => {
+    assistant.task = false;
     cleanup();
     useInitialChatHandoffStore.getState().resetForTests();
     useSelectionAuthorityStore.getState().reset();
@@ -1275,6 +1286,38 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(
       screen.getByTestId("epic-sidebar-task-header-title-input"),
     ).not.toBeNull();
+  });
+
+  it.each([
+    ["the assistant task", true, "tracy-glyph", "side-tab-monogram-chip"],
+    ["another task", false, "side-tab-monogram-chip", "tracy-glyph"],
+  ])("marks the header of %s", (_task, isAssistant, drawn, absent) => {
+    assistant.task = isAssistant;
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumn();
+
+    const header = within(screen.getByTestId("epic-sidebar-task-header"));
+    expect(header.getByTestId(drawn)).toBeTruthy();
+    expect(header.queryByTestId(absent)).toBeNull();
+  });
+
+  it("offers no rename of the assistant task", () => {
+    assistant.task = true;
+    const handle = buildEditableTitleSession([], "owner");
+    useAuthStore.setState({ status: "signed-in" });
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumnWithSession(handle);
+
+    expect(
+      screen.getByTestId("epic-sidebar-task-header").textContent,
+    ).toContain("Header Task");
+    expect(screen.queryByTestId("epic-sidebar-task-header-rename")).toBeNull();
   });
 
   it("keeps the task title pencil present but disabled while the title key is busy", async () => {

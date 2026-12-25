@@ -65,6 +65,7 @@ import {
   lowerNativeKeyboard,
   raiseNativeKeyboard,
   restoreKeyboardEnvironment,
+  setLayoutViewportHeight,
 } from "../../../../__tests__/short-keyboard-viewport-harness";
 import type { ReactNode } from "react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -1247,6 +1248,38 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("tile-spec-4")).not.toBeNull();
       expect(screen.queryByTestId("tile-spec-1")).toBeNull();
       expect(renderedTileCount()).toBe(1);
+    });
+
+    it("lifts what a tile's dock holds over a browser's keyboard, and pads nothing while the dock is empty", async () => {
+      // A keyboard over the lower 300px of the page.
+      setLayoutViewportHeight(800);
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: Object.assign(new EventTarget(), {
+          height: 500,
+          offsetTop: 0,
+          scale: 1,
+        }),
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(window, "visualViewport");
+        restoreKeyboardEnvironment();
+      });
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      const tile = screen.getByTestId("mobile-epic-tile-view");
+      expect(tile.style.paddingBottom).toBe("");
+
+      // A tile's body fills the dock through a portal, so as a child of it.
+      const dock = tile.querySelector(
+        ":scope > [data-mobile-shell-touch-scope]",
+      );
+      await act(async () => {
+        dock?.append(document.createElement("div"));
+        await Promise.resolve();
+      });
+
+      expect(tile.style.paddingBottom).toBe("300px");
     });
   });
 });

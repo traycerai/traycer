@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   renderHook,
@@ -10,6 +11,8 @@ import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   useChatMessageActions,
@@ -19,6 +22,7 @@ import { fakeChatActions } from "@/components/epic-canvas/renderers/__tests__/us
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BOT,
+  EPIC_ID,
   HOST,
   bubbleRow,
   cleanUpOldHistoryEnvironment,
@@ -30,10 +34,17 @@ import {
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
+import { buildReplyQuoteIndex } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import {
   settlement,
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
+import {
+  useRenderedMessages,
+  type RenderedMessagesInput,
+} from "@/stores/chats/rendered-messages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
 import {
@@ -413,38 +424,269 @@ describe("a teammate the chat cannot name", () => {
   });
 });
 
+const ENG: ExternalMessagePlace = {
+  id: "C-eng",
+  name: "#eng",
+  kind: "public",
+  shared: false,
+  thread: null,
+  threadTitle: null,
+  message: "vendor-1",
+  asked: true,
+  url: null,
+  botsInARow: null,
+};
+
+/** A guest's message as the host stores it: under the chat's owner. */
+function sentFromOutside(
+  ownerUserId: string,
+  displayName: string,
+  at: number,
+): OpenMessage {
+  return {
+    role: "user",
+    messageId: displayName,
+    sender: { type: "user", userId: ownerUserId },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName, provider: "slack", standing: "outside" },
+      replyable: true,
+      late: false,
+      place: ENG,
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
+/** A guest's reaction to the bot's post: one line, and no message of theirs. */
+function reactedOutside(displayName: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId: displayName,
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName, provider: "slack", standing: "outside" },
+      replyable: true,
+      late: false,
+      place: ENG,
+      note: { kind: "reaction", emoji: "👍", removed: false },
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
+/** The rows the app makes of `messages` for the viewer. */
+function rowsOf(
+  messages: ReadonlyArray<OpenMessage>,
+): ReadonlyArray<ChatMessage> {
+  const display = renderedMessagesDisplayContext(
+    {
+      profile: {
+        userId: VIEWER_ID,
+        userName: "Vera Viewer",
+        email: "vera@example.com",
+      },
+      collaborators: [],
+      modelLabels: new Map(),
+      modelReasoningLabels: new Map(),
+      modelServiceTierLabels: new Map(),
+    },
+    () => null,
+    null,
+  );
+  const input: RenderedMessagesInput = {
+    messages,
+    events: [],
+    rowContext: {},
+    pendingUserMessages: [],
+    withdrawnMessageId: null,
+    liveAssistantMessage: null,
+    activeTurn: null,
+    runStatus: "idle",
+    setupCardWindows: [],
+    epicId: EPIC_ID,
+    ownerId: BOT,
+    ownerKind: "chat",
+    viewTabId: "tab-1",
+  };
+  return renderHook(() => useRenderedMessages(input, display)).result.current;
+}
+
+function ownChatBy(userId: string): void {
+  const store = __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store;
+  if (store === undefined) throw new Error("the task is not warm");
+  act(() => {
+    store.setState(({ chats }) => ({
+      chats: {
+        ...chats,
+        byId: { ...chats.byId, [BOT]: { ...chats.byId[BOT], userId } },
+      },
+    }));
+  });
+}
+
+function displayColumnOf(id: string): HTMLElement {
+  const column = rowOfMessage(id).querySelector<HTMLElement>(
+    "[data-user-message-display]",
+  );
+  if (column === null) throw new Error(`column ${id} is not drawn`);
+  return column;
+}
+
+describe("messages from outside, in a bot's thread", () => {
+  it("gives each writer their own face and names them once on a team's computer", async () => {
+    mount(
+      scene(
+        null,
+        rowsOf([
+          sentFromOutside("env_team", "Dan Kim", 1),
+          sentFromOutside("env_team", "Eve Moss", 2),
+        ]),
+      ),
+    );
+    await settle();
+
+    const dan = within(rowOfMessage("Dan Kim"));
+    expect(dan.getByTestId("person-avatar").textContent).toBe("DK");
+    expect(dan.getAllByText("Dan Kim")).toHaveLength(1);
+    const eve = within(rowOfMessage("Eve Moss"));
+    expect(eve.getByTestId("person-avatar").textContent).toBe("EM");
+    expect(eve.getAllByText("Eve Moss")).toHaveLength(1);
+    expect(screen.queryByText("Teammate")).toBeNull();
+  });
+
+  it("draws outside writers on the other side with their own faces in a chat the viewer owns, separate from the viewer's own messages", async () => {
+    mount(
+      scene(
+        null,
+        rowsOf([
+          sentBy(VIEWER_ID, "mine-before", 1),
+          sentFromOutside(VIEWER_ID, "Dan Kim", 2),
+          sentFromOutside(VIEWER_ID, "Eve Moss", 3),
+          sentBy(VIEWER_ID, "mine-after", 4),
+        ]),
+      ),
+    );
+    ownChatBy(VIEWER_ID);
+    await settle();
+
+    for (const [id, initials] of [
+      ["Dan Kim", "DK"],
+      ["Eve Moss", "EM"],
+    ] as const) {
+      const row = rowOfMessage(id);
+      expect(
+        row.querySelector('[data-courier-author="person"]'),
+      ).not.toBeNull();
+      expect(within(row).getByTestId("person-avatar").textContent).toBe(
+        initials,
+      );
+      expect(within(row).getAllByText(id)).toHaveLength(1);
+      const column = displayColumnOf(id);
+      expect(column.classList.contains("items-start")).toBe(true);
+      expect(column.classList.contains("items-end")).toBe(false);
+    }
+
+    for (const id of ["mine-before", "mine-after"]) {
+      const row = rowOfMessage(id);
+      expect(row.querySelector("[data-courier-author]")).toBeNull();
+      expect(within(row).queryByTestId("person-avatar")).toBeNull();
+      const column = displayColumnOf(id);
+      expect(column.classList.contains("items-end")).toBe(true);
+      expect(column.classList.contains("items-start")).toBe(false);
+    }
+    expect(screen.queryByText("Teammate")).toBeNull();
+  });
+
+  it("starts the line naming a writer and their place on their side", async () => {
+    mount(scene(null, rowsOf([sentFromOutside(VIEWER_ID, "Dan Kim", 1)])));
+    await settle();
+
+    const head = within(rowOfMessage("Dan Kim")).getByText(
+      (_, element) =>
+        element?.hasAttribute("data-chat-find-unit") === true &&
+        element.textContent === "Dan Kim · #eng",
+    ).parentElement;
+    expect(head?.classList.contains("justify-end")).toBe(false);
+  });
+
+  it("starts a line saying what happened there on that side too", async () => {
+    mount(scene(null, rowsOf([reactedOutside("Dan Kim", 1)])));
+    await settle();
+
+    const words = within(rowOfMessage("Dan Kim")).getByText(/^reacted 👍/);
+    expect(words.closest(".justify-end")).toBeNull();
+  });
+
+  it("gives nobody a face for a line saying what happened there", async () => {
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([reactedOutside("Dan Kim", 120)]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("Dan Kim").textContent).toContain("Dan Kim reacted 👍");
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+  });
+
+  it.each(["env_team", VIEWER_ID])(
+    "names the writer in a reply's quote where the chat's owner is %s",
+    (ownerUserId) => {
+      const rows = rowsOf([sentFromOutside(ownerUserId, "Dan Kim", 1)]);
+
+      expect(
+        buildReplyQuoteIndex(rows, null).personAuthors.get("Dan Kim"),
+      ).toBe("Dan Kim");
+    },
+  );
+});
+
+/** The bot asks, and request `r1`'s answer is delivered apart from its card. */
+function answeredRows(
+  settled: ChatRequestSettlement,
+): ReadonlyArray<ChatMessage> {
+  const approval = {
+    id: "approval",
+    kind: "approval" as const,
+    toolName: "bash",
+    description: null,
+    inputSummary: "ls",
+    inputDetail: null,
+    decision: { approved: true, reason: null },
+    request: stampOf("r1", null, settled),
+  };
+  return [
+    userRow(0, "Is the deploy green?", 100),
+    {
+      ...bubbleRow(1, "May I run it?", 110, false),
+      segments: [approval],
+    },
+    // Another bubble between, so the answer is drawn apart from its card.
+    bubbleRow(2, "Working on it.", 115, false),
+    {
+      ...userRow(3, "", 120),
+      id: requestAnswerMessageId("r1"),
+      agentSenderInfo: {
+        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        senderTitle: null,
+        expectReply: false,
+        responseId: null,
+      },
+    },
+  ];
+}
+
 describe("an answer to the bot's request, in a chat the viewer does not own", () => {
-  it("sits on the left as another person's when the owner gave it", async () => {
-    const approval = {
-      id: "approval",
-      kind: "approval" as const,
-      toolName: "bash",
-      description: null,
-      inputSummary: "ls",
-      inputDetail: null,
-      decision: { approved: true, reason: null },
-      request: stampOf("r1", null, settlement({ by: "owner" })),
-    };
-    const rows: ReadonlyArray<ChatMessage> = [
-      userRow(0, "Is the deploy green?", 100),
-      {
-        ...bubbleRow(1, "May I run it?", 110, false),
-        segments: [approval],
-      },
-      // Another bubble between, so the answer is drawn apart from its card.
-      bubbleRow(2, "Working on it.", 115, false),
-      {
-        ...userRow(3, "", 120),
-        id: requestAnswerMessageId("r1"),
-        agentSenderInfo: {
-          agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-          senderTitle: null,
-          expectReply: false,
-          responseId: null,
-        },
-      },
-    ];
-    mount(scene(null, rows));
+  it("sits on the left as another person's when the owner gave it, and as the viewer's once the owner is their team", async () => {
+    mount(scene(null, answeredRows(settlement({ by: "owner" }))));
     await settle();
 
     const answer = rowOfMessage(requestAnswerMessageId("r1"));
@@ -457,5 +699,38 @@ describe("an answer to the bot's request, in a chat the viewer does not own", ()
     expect(
       rowOfMessage("message-0").querySelector("[data-courier-author]"),
     ).toBeNull();
+
+    // On a team's computer every member answers as the owner.
+    ownChatBy("env_team");
+    await settle();
+    const own = rowOfMessage(requestAnswerMessageId("r1"));
+    expect(own.querySelector('[data-courier-author="person"]')).toBeNull();
+    expect(within(own).queryByText("Teammate")).toBeNull();
   });
+
+  it.each([
+    { whose: "a colleague's", byUserId: "user-dana", name: "Dana Okafor" },
+    { whose: "the viewer's own", byUserId: VIEWER_ID, name: undefined },
+  ])(
+    "sits on its giver's side on a team's computer: $whose",
+    async ({ byUserId, name }) => {
+      mount({
+        ...scene(null, answeredRows(settlement({ by: "owner", byUserId }))),
+        members: (id) =>
+          id === "user-dana"
+            ? { displayName: "Dana Okafor", avatarUrl: null }
+            : null,
+      });
+      ownChatBy("env_team");
+      await settle();
+
+      const answer = rowOfMessage(requestAnswerMessageId("r1"));
+      expect(
+        answer.querySelector("[data-courier-author-name]")?.textContent,
+      ).toBe(name);
+      expect(displayColumnOf(requestAnswerMessageId("r1")).classList).toContain(
+        name === undefined ? "items-end" : "items-start",
+      );
+    },
+  );
 });

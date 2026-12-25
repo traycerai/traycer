@@ -29,7 +29,7 @@ import {
 } from "@/components/courier/courier-reply-quote";
 import {
   useChatQuoteJump,
-  useReplyQuoteAnsweredBy,
+  useReplyQuoteSettlement,
   useReplyQuotePersonAuthor,
 } from "@/components/chat/chat-quote-jump";
 import {
@@ -384,8 +384,9 @@ function ExternalMessageDisplayView(props: {
     <div className="flex min-w-0 w-full flex-col gap-1.5">
       <div
         className={cn(
-          "flex min-w-0 items-center gap-1.5 text-ui-sm text-muted-foreground",
-          courierSkin && "justify-end",
+          "flex min-w-0 gap-1.5 text-ui-sm text-muted-foreground",
+          // A note wraps, with the mark on its first line.
+          note === undefined ? "items-center" : "items-start *:first:mt-0.5",
         )}
       >
         <ExternalProviderMark provider={external.sender.provider} />
@@ -1061,8 +1062,8 @@ function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
   const marks = useCourierThreadMarks();
   const detailed = useInDetailedView();
   const people = useQuotedAnswerPeople();
-  const answeredBy = useReplyQuoteAnsweredBy(useChatQuoteJump(), messageId);
-  if (detailed) return quotedAnswererOf(answeredBy, people);
+  const settlement = useReplyQuoteSettlement(useChatQuoteJump(), messageId);
+  if (detailed) return quotedAnswererOf(settlement, people);
   if (
     messageId === null ||
     marks === null ||

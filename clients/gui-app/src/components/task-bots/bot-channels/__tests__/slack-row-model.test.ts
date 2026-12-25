@@ -64,6 +64,7 @@ const FACTS: SlackRowFacts = {
   holder: null,
   attempt: null,
   asked: false,
+  noPage: false,
   pressFailed: false,
 };
 
@@ -147,17 +148,34 @@ describe("slackRowState", () => {
     ],
     [
       "a failed permissions press",
+      {
+        app: IN_SLACK,
+        service: service({ permissions: "refused" }),
+        pressFailed: true,
+      },
+      "Couldn't ask Slack. Try again. | Allow new permissions |  | in_slack",
+    ],
+    [
+      "a failed permissions press once settled",
       { app: IN_SLACK, pressFailed: true },
-      "Couldn't ask Slack. Try again. | Open in Slack |  | in_slack",
+      "@Triage Bot | Open in Slack |  | in_slack",
     ],
     [
       "in Slack for a person who only looks",
       {
         app: IN_SLACK,
         canEdit: false,
-        service: service({ permissions: "refused" }),
       },
       "@Triage Bot | Open in Slack |  | ",
+    ],
+    [
+      "permissions refused, for a person who only looks",
+      {
+        app: IN_SLACK,
+        canEdit: false,
+        service: service({ permissions: "refused" }),
+      },
+      "Needs new permissions in Slack |  |  | ",
     ],
     ["being added", { app: CREATING }, "Adding @Reviewer |  | Cancel | "],
     ["a Connect out", { holder: "connect" }, "Adding @Reviewer |  | Cancel | "],
@@ -197,9 +215,42 @@ describe("slackRowState", () => {
       "This Slack is part of an organisation-wide install, which isn't supported. |  | Dismiss | ",
     ],
     [
-      "✕ or a press that failed",
-      { pressFailed: true },
-      "Couldn't update Slack. Try again. |  | Dismiss | ",
+      "a press that failed on a workspace wait",
+      {
+        app: WAITING,
+        service: service({
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+        }),
+        pressFailed: true,
+      },
+      "Couldn't update Slack. Try again. | Copy request, Finish in Slack | Cancel | turned_down",
+    ],
+    [
+      "a trip that could not start",
+      { noPage: true },
+      "Couldn't connect. | Try again | Dismiss | ",
+    ],
+    [
+      "a Finish in Slack trip that could not start",
+      {
+        app: WAITING,
+        service: service({
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+        }),
+        noPage: true,
+      },
+      "Couldn't connect. Try again. | Copy request, Finish in Slack | Cancel | turned_down",
+    ],
+    [
+      "an expired trip on a workspace wait still shows the wait",
+      {
+        attempt: failedAttempt("connector_state_expired"),
+        service: waitingFor("workspace", {}),
+        noPage: true,
+      },
+      "Waiting for approval | Finish in Slack | Cancel | turned_down",
     ],
     [
       "waiting for admins",
@@ -300,6 +351,27 @@ describe("slackRowState", () => {
     [
       "Slack has to be connected again",
       { asked: true, service: service({ reconnect: true }) },
+      "Not in Slack yet | Connect Slack again | Dismiss | ",
+    ],
+    [
+      "Add again where somebody else has to connect Slack",
+      {
+        asked: true,
+        service: service({
+          removed: true,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      },
+      "Dana Reed can connect Slack | Copy request | Dismiss | ",
+    ],
+    [
+      "Try again where Slack has to be connected again",
+      {
+        asked: true,
+        refusal: "admin_denied",
+        service: service({ reconnect: true }),
+      },
       "Not in Slack yet | Connect Slack again | Dismiss | ",
     ],
     [

@@ -73,7 +73,7 @@ export function gitlabNeedsConnect(error: unknown): boolean {
   );
 }
 
-function useCloudReadAllowed(): boolean {
+export function useCloudReadAllowed(): boolean {
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),

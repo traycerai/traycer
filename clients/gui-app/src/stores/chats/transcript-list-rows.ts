@@ -148,6 +148,8 @@ export interface OutsideFoldHead {
   readonly label: string;
   /** How many messages it stands for. */
   readonly count: number;
+  /** Whether someone wrote one of them, rather than each being a note of what happened. */
+  readonly written: boolean;
   readonly open: boolean;
 }
 

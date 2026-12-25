@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import {
   connectorKey,
+  returnActions,
   returnView,
   type ReturnEnd,
   type ReturnView,
@@ -16,6 +17,9 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 
 const CATALOGUE_ID = "slack";
 
+/** `attempt_failed` leaves an attempt that says why; `failed` never got that far. */
+type SlackPageEnd = ReturnEnd | "failed" | "attempt_failed";
+
 export interface SlackPageTrip {
   /**
    * Where Slack is connected already, its page is asked only who the person
@@ -24,13 +28,14 @@ export interface SlackPageTrip {
   readonly onlyPerson: boolean;
   /** The bot whose wait ends if the person cancels there. */
   readonly waitingBot: string | null;
-  readonly onEnd: (end: ReturnEnd | "failed") => void;
+  readonly onEnd: (end: SlackPageEnd) => void;
 }
 
 export interface SlackPage {
   /** The trip to Slack's page that is open in the bot's environment. */
   readonly attempt: ReturnView | null;
   readonly open: (trip: SlackPageTrip) => void;
+  readonly cancel: (attempt: ReturnView) => Promise<boolean>;
 }
 
 /** Slack's own page, opened from a bot's row and followed there. */
@@ -67,7 +72,7 @@ export function useSlackPage(hostId: string): SlackPage {
       pressed.cloud.onOriginSignIn() &&
       pressed.auth.currentAuthEra().identity === pressed.viewerId;
     let told = false;
-    const tell = (end: ReturnEnd | "failed"): void => {
+    const tell = (end: SlackPageEnd): void => {
       if (told) return;
       told = true;
       onEnd(end);
@@ -86,7 +91,8 @@ export function useSlackPage(hostId: string): SlackPage {
       },
       current: () => pressed.accessCurrent() && lifetime(),
       lifetime,
-      refused: () => tell("failed"),
+      refused: (_code, _serverId, attempt) =>
+        tell(attempt === null ? "failed" : "attempt_failed"),
       ended: tell,
     }).finally(() => {
       const key = connectorKey(environment, CATALOGUE_ID, null);
@@ -96,5 +102,6 @@ export function useSlackPage(hostId: string): SlackPage {
   return {
     attempt: useConnectorReturn(environmentId, CATALOGUE_ID, null),
     open,
+    cancel: (attempt) => returnActions(attempt).cancelAndWait(),
   };
 }

@@ -145,7 +145,10 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  const client = { getActiveHostId: () => null };
+  const client = {
+    getActiveHostId: () => null,
+    onChange: () => () => undefined,
+  };
   return {
     ...actual,
     useHostClient: () => client,

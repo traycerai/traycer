@@ -138,6 +138,27 @@ function jpegFrame(sequence: number, bytes: readonly number[]): void {
  * the start, so nothing paints until a plane does.
  */
 function renderTile(): void {
+  renderUnopenedTile();
+  act(() => {
+    liveStream().emitStatus("open");
+  });
+}
+
+/**
+ * The relay link was down as the tile mounted: its subscribe is held before
+ * the first frame, and the resumed link ends that in a plain open.
+ */
+function renderTileOpenedWithLinkDown(): void {
+  renderUnopenedTile();
+  act(() => {
+    liveStream().emitContinuityStatus("reconnecting", "held");
+  });
+  act(() => {
+    liveStream().emitStatus("open");
+  });
+}
+
+function renderUnopenedTile(): void {
   renderPeekTile(
     <BrowserPeekTile
       scope={{ kind: "epic", epicId: "epic-1" }}
@@ -149,9 +170,6 @@ function renderTile(): void {
       completeMeans="ended"
     />,
   );
-  act(() => {
-    liveStream().emitStatus("open");
-  });
 }
 
 type QueuedVideoFrame = {
@@ -2449,6 +2467,39 @@ describe("BrowserPeekTile video plane", () => {
     expect(peers[1].closed).toBe(false);
     decodeFrame(replacement);
     expect(paintedPictureVisible()).toBe(true);
+  });
+
+  it("plays live video in a tab opened while the link was down", async () => {
+    renderTileOpenedWithLinkDown();
+    const stream = liveStream();
+
+    await offer(1, "video");
+    decodeFrame(attachTrack(0));
+
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "sdpAnswer"),
+    ).toEqual([expect.objectContaining({ negotiationId: 1 })]);
+    expect(planeStates(stream)).toEqual([
+      expect.objectContaining({ negotiationId: 1, state: "live" }),
+    ]);
+  });
+
+  it("tells the host that video failed in a tab opened while the link was down", async () => {
+    renderTileOpenedWithLinkDown();
+    const stream = liveStream();
+    await offer(1, "video");
+
+    act(() => {
+      peers[0]?.handlers.onFailure("connection-failed");
+    });
+
+    expect(planeStates(stream)).toEqual([
+      expect.objectContaining({
+        negotiationId: 1,
+        state: "failed",
+        reason: "connection-failed",
+      }),
+    ]);
   });
 
   it("preserves the active peer across held and continued status", async () => {

@@ -36,6 +36,9 @@ import {
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
 import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
+/** How far a finger may wander between down and up and still pick. */
+const TAP_SLOP_PX = 10;
+
 function HoveredElementOutline({
   hovered,
   selected,
@@ -201,6 +204,18 @@ export function CanvasSelectionOverlay(props: {
     frame.setAttribute(COMMENT_OPENER_ATTRIBUTE, "");
     return () => frame.removeAttribute(COMMENT_OPENER_ATTRIBUTE);
   }, [pointerInPage, commenting, frame]);
+  const root = useRef<HTMLDivElement>(null);
+  // A second finger makes it a pinch, which picks nothing, wherever on the
+  // canvas it lands. Heard in the page the canvas is drawn in.
+  useEffect(() => {
+    const page = root.current?.ownerDocument;
+    if (page === undefined) return;
+    const cancelPick = (event: PointerEvent): void => {
+      if (!event.isPrimary) gesture.current = null;
+    };
+    page.addEventListener("pointerdown", cancelPick, true);
+    return () => page.removeEventListener("pointerdown", cancelPick, true);
+  }, []);
   const hasSelection = selection !== null;
   const marker = selection?.element.marker;
   const tid = selection?.element.tid;
@@ -375,6 +390,7 @@ export function CanvasSelectionOverlay(props: {
     <div
       // XYFlow captures Shift-pointerdown before our shields can receive it.
       // Its nokey opt-out leaves element selection with this overlay.
+      ref={root}
       className="nokey pointer-events-none absolute inset-0 z-10"
       data-canvas-selection-overlay=""
     >
@@ -413,7 +429,7 @@ export function CanvasSelectionOverlay(props: {
             }
           }}
           onPointerDown={(event) => {
-            if (event.button !== 0) return;
+            if (event.button !== 0 || !event.isPrimary) return;
             const start = pointInFrame(event);
             if (start === null) return;
             event.preventDefault();
@@ -449,6 +465,12 @@ export function CanvasSelectionOverlay(props: {
               Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4
             )
               void bridge?.selectTextRange({ start: start.start, end: point });
+            else if (
+              event.pointerType === "touch" &&
+              Math.hypot(event.clientX - start.x, event.clientY - start.y) >
+                TAP_SLOP_PX
+            )
+              gesture.current = null;
           }}
           onPointerLeave={() => {
             hoverRequest.current.generation++;
@@ -470,7 +492,8 @@ export function CanvasSelectionOverlay(props: {
             const point = pointInFrame(event);
             if (start === null || point === null) return;
             if (
-              Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4
+              Math.hypot(event.clientX - start.x, event.clientY - start.y) >
+              (event.pointerType === "touch" ? TAP_SLOP_PX : 4)
             ) {
               if (start.textDrag)
                 void bridge?.selectTextRange({
