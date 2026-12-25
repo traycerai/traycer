@@ -29,6 +29,10 @@ import {
 } from "@/lib/sandbox/overlay-owner";
 import { cn } from "@/lib/utils";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
+import {
+  DialogOverlayBoundaryContext,
+  useDialogOverlayBoundaryEl,
+} from "@/providers/dialog-overlay-boundary-context";
 import { SurfaceOverlayContainerContext } from "@/providers/surface-overlay-container-context";
 
 import {
@@ -107,6 +111,7 @@ export function ArtifactExpansion(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
+  const dialogAround = useDialogOverlayBoundaryEl();
   // State, not a ref: the portal containers below are published during render.
   // The element is created with the surface and never replaced.
   const [surface, setSurface] = useState<HTMLDialogElement | null>(null);
@@ -283,6 +288,8 @@ export function ArtifactExpansion(props: {
       event.preventDefault();
       return;
     }
+    // Used here: a dialog around the surface stays open.
+    event.preventDefault();
     leave();
   });
   useEffect(() => {
@@ -336,75 +343,78 @@ export function ArtifactExpansion(props: {
           dialog would conceal the whole tile whenever another pane took
           focus. */}
       <FrameCommentPortalContext.Provider value={commentHost}>
-        <SurfaceOverlayContainerContext.Provider
-          value={expanded ? surface : null}
-        >
-          <dialog
-            ref={surfaceRef}
-            // An open `<dialog>` is a dialog to assistive tech, and this one
-            // is always open (see the effect above) - but collapsed it is not
-            // a dialog, it is the tile's own content, in place. `none`
-            // suppresses the element's own semantics and leaves every child
-            // exactly as accessible as it was. It holds only while no global
-            // ARIA attribute is set here, which is why the label and
-            // `aria-modal` below arrive with the raise and leave with it.
-            role={expanded ? undefined : "none"}
-            aria-modal={expanded ? true : undefined}
-            aria-label={expanded ? props.title : undefined}
-            data-state={expanded ? "open" : "closed"}
-            // Escape is handled on keydown, where the real event is, so the
-            // browser's own close request must not also lower the surface.
-            onCancel={(event) => event.preventDefault()}
-            className={cn(
-              expanded
-                ? [
-                    // The UA sheet styles an open dialog: `fit-content` sizing,
-                    // `margin: auto`, a `max-width`/`max-height` pair, a border,
-                    // padding and `Canvas`/`CanvasText` colours. Each is undone,
-                    // as `mcp-app-row`'s surface undoes the popover set.
-                    "m-0 size-full max-h-none max-w-none border-0 bg-transparent p-0 text-inherit",
-                    // The top layer escapes `#root`'s safe-area reservation, so
-                    // the surface restores all four insets itself. The gutter
-                    // tokens are `max(1rem, inset)`, which is also the 1rem the
-                    // expanded dialog used to inset by.
-                    "fixed inset-0 grid place-items-center pt-safe-top-gutter pr-safe-right-gutter pb-safe-bottom-gutter pl-safe-left-gutter",
-                    // No transform here: a transformed ancestor becomes the
-                    // containing block for the `fixed` menus portalled into
-                    // this element, which would clip and mis-place them.
-                    "backdrop:bg-black/10 backdrop:backdrop-blur-xs",
-                  ]
-                : "contents",
-            )}
+        {/* A dialog around the surface is under it while it is raised, and so
+            is whatever portals there. */}
+        <DialogOverlayBoundaryContext value={expanded ? surface : dialogAround}>
+          <SurfaceOverlayContainerContext.Provider
+            value={expanded ? surface : null}
           >
-            {expanded ? <BackdropDimSource strength="10" /> : null}
-            <div
+            <dialog
+              ref={surfaceRef}
+              // An open `<dialog>` is a dialog to assistive tech, and this one
+              // is always open (see the effect above) - but collapsed it is not
+              // a dialog, it is the tile's own content, in place. `none`
+              // suppresses the element's own semantics and leaves every child
+              // exactly as accessible as it was. It holds only while no global
+              // ARIA attribute is set here, which is why the label and
+              // `aria-modal` below arrive with the raise and leave with it.
+              role={expanded ? undefined : "none"}
+              aria-modal={expanded ? true : undefined}
+              aria-label={expanded ? props.title : undefined}
+              data-state={expanded ? "open" : "closed"}
+              // Escape is handled on keydown, where the real event is, so the
+              // browser's own close request must not also lower the surface.
+              onCancel={(event) => event.preventDefault()}
               className={cn(
                 expanded
-                  ? "flex h-full w-full flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground ring-1 ring-foreground/10"
+                  ? [
+                      // The UA sheet styles an open dialog: `fit-content` sizing,
+                      // `margin: auto`, a `max-width`/`max-height` pair, a border,
+                      // padding and `Canvas`/`CanvasText` colours. Each is undone,
+                      // as `mcp-app-row`'s surface undoes the popover set.
+                      "m-0 size-full max-h-none max-w-none border-0 bg-transparent p-0 text-inherit",
+                      // The top layer escapes `#root`'s safe-area reservation, so
+                      // the surface restores all four insets itself. The gutter
+                      // tokens are `max(1rem, inset)`, which is also the 1rem the
+                      // expanded dialog used to inset by.
+                      "fixed inset-0 grid place-items-center pt-safe-top-gutter pr-safe-right-gutter pb-safe-bottom-gutter pl-safe-left-gutter",
+                      // No transform here: a transformed ancestor becomes the
+                      // containing block for the `fixed` menus portalled into
+                      // this element, which would clip and mis-place them.
+                      "backdrop:bg-black/10 backdrop:backdrop-blur-xs",
+                    ]
                   : "contents",
               )}
             >
-              {expanded ? (
-                <div className="flex shrink-0 items-center gap-2 border-b px-5 py-3">
-                  <h2 className="min-w-0 flex-1 truncate font-heading text-ui-sm leading-snug font-semibold">
-                    {props.title}
-                  </h2>
-                  <Button
-                    ref={closeRef}
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Close"
-                    onClick={() => leave()}
-                  >
-                    <XIcon className="size-4" />
-                  </Button>
+              {expanded ? <BackdropDimSource strength="10" /> : null}
+              <div
+                className={cn(
+                  expanded
+                    ? "flex h-full w-full flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground ring-1 ring-foreground/10"
+                    : "contents",
+                )}
+              >
+                {expanded ? (
+                  <div className="flex shrink-0 items-center gap-2 border-b px-5 py-3">
+                    <h2 className="min-w-0 flex-1 truncate font-heading text-ui-sm leading-snug font-semibold">
+                      {props.title}
+                    </h2>
+                    <Button
+                      ref={closeRef}
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Close"
+                      onClick={() => leave()}
+                    >
+                      <XIcon className="size-4" />
+                    </Button>
+                  </div>
+                ) : null}
+                <div className={cn(expanded ? "min-h-0 flex-1" : "contents")}>
+                  {props.children}
                 </div>
-              ) : null}
-              <div className={cn(expanded ? "min-h-0 flex-1" : "contents")}>
-                {props.children}
-              </div>
-              {/* The comment draft and the mentions it raises, kept mounted
+                {/* The comment draft and the mentions it raises, kept mounted
                   with what the reader typed and concealed with the pane they
                   belong to - the same rules as the pane's own portal host,
                   which this surface cannot use - and, without
@@ -423,14 +433,15 @@ export function ArtifactExpansion(props: {
                   too, which is what keeps the panel's `overflow-hidden` from
                   clipping it. Either way floating-ui's absolute strategy
                   measures the ancestor it actually got. */}
-              <div
-                ref={setCommentHost}
-                data-slot="artifact-comment-host"
-                {...commentHostProps}
-              />
-            </div>
-          </dialog>
-        </SurfaceOverlayContainerContext.Provider>
+                <div
+                  ref={setCommentHost}
+                  data-slot="artifact-comment-host"
+                  {...commentHostProps}
+                />
+              </div>
+            </dialog>
+          </SurfaceOverlayContainerContext.Provider>
+        </DialogOverlayBoundaryContext>
       </FrameCommentPortalContext.Provider>
     </ArtifactExpansionContext.Provider>
   );

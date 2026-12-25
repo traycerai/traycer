@@ -837,6 +837,12 @@ export function useEpicRouteSynchronization(
     const targetToFocus = resolvedNestedRouteTarget;
     const frame = window.requestAnimationFrame(() => {
       lastRestoredNestedTargetRef.current = targetToFocus;
+      // The tile is under the tab's modal, which holds the focus.
+      if (
+        useEpicCanvasStore.getState().modalCanvasByTabId[tabId] !== undefined
+      ) {
+        return;
+      }
       focusNestedRouteTarget(
         targetToFocus,
         consumeNestedRoutePrimaryEditorFocus(epicId, tabId, targetToFocus),

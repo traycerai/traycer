@@ -1,0 +1,66 @@
+import {
+  flattenMobileTiles,
+  selectMobileTile,
+  tileChatId,
+  type MobileTileSelection,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import { newestSettledBotId } from "./newest-settled-bot";
+import { taskChatCensus, type TaskChatCensusState } from "./task-chat-census";
+
+/**
+ * The assistant's task is one screen: the chat of its bot, with whatever the
+ * person opens from it shown in a modal over it. A saved layout may hold other
+ * tiles; they stay in it and are never drawn.
+ */
+
+/** Whether the header tab `tabId` is the assistant's, read outside React. */
+export function isAssistantTab(tabId: string): boolean {
+  const epicId = useEpicCanvasStore.getState().tabsById[tabId]?.epicId;
+  return epicId !== undefined && epicId === readAssistantTaskId();
+}
+
+/** The bot whose chat the screen is, or `null` until the task's records name it. */
+export function assistantBotChatId(state: TaskChatCensusState): string | null {
+  return newestSettledBotId(state.chats, taskChatCensus(state));
+}
+
+/**
+ * The one tile the assistant's canvas draws: its bot's chat, or `null` while
+ * the canvas has no tab for it. Until the bot is known, the chat in front.
+ */
+export function assistantChatTile(
+  canvas: EpicCanvasState,
+  botChatId: string | null,
+): MobileTileSelection | null {
+  if (botChatId !== null) {
+    return (
+      flattenMobileTiles(canvas).find(
+        // A chat still opening already has the id its record will have.
+        ({ ref }) => tileChatId(ref) === botChatId || ref.id === botChatId,
+      ) ?? null
+    );
+  }
+  const front = selectMobileTile(canvas);
+  return front !== null &&
+    (tileChatId(front.ref) !== null || front.ref.type === "chat-opening")
+    ? front
+    : null;
+}
+
+/** Whether `chatId` is the assistant's own bot, read outside React. */
+export function isAssistantBotChat(
+  epicId: string,
+  chatId: string,
+  canvas: EpicCanvasState,
+): boolean {
+  const session = getOpenEpicRegistry().peek(epicId);
+  const botChatId =
+    session === null ? null : assistantBotChatId(session.store.getState());
+  if (botChatId !== null) return botChatId === chatId;
+  const held = assistantChatTile(canvas, null);
+  return held !== null && tileChatId(held.ref) === chatId;
+}

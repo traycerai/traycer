@@ -597,6 +597,7 @@ function TaskPanelMoreMenuBody(props: {
 }): ReactNode {
   const { epicId, tabId, titleRow, shown, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const assistantTask = useIsAssistantTask(epicId);
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useMoreMenuPlacement(titleRow);
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
@@ -709,7 +710,8 @@ function TaskPanelMoreMenuBody(props: {
                 }}
               />
               {pinnableRow("workerOffice")}
-              {pinnableRow("cleanUpWorktrees")}
+              {/* The assistant's task has no folders, so no worktrees. */}
+              {assistantTask ? null : pinnableRow("cleanUpWorktrees")}
             </>
           ) : null}
           <SoundtrackMenuItems />

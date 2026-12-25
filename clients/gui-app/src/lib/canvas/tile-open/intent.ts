@@ -149,6 +149,15 @@ export interface MobileTileOpenSlots {
 }
 
 /**
+ * An open on a screen that is one chat (the assistant's), decided for it.
+ * `chat` is an open of that chat itself, `modal` one a person made of anything
+ * else, `float` one of a browser tab, shown in the floating preview because a
+ * modal cannot hold a live page, and `nothing` an open nobody asked for or that
+ * the screen has no place for.
+ */
+export type OneChatOpen = "chat" | "modal" | "float" | "nothing";
+
+/**
  * Where inside a pane an open lands: `mode` picks pinned / preview /
  * membership-only semantics and `index` the strip position (`null` appends).
  * One bag rather than two positional arguments - the pane openers already
@@ -194,6 +203,8 @@ export type TileOpenPlan =
       readonly mode: "preview" | "permanent";
     }
   | { readonly kind: "pip"; readonly tabId: string }
+  /** The tab's modal shows it, over a canvas that stays as it is. */
+  | { readonly kind: "show-in-modal"; readonly tabId: string }
   /**
    * The phone shell's second tile takes it, and the tile the person is reading
    * keeps the activation: `existingInstanceId` when the tile is on the canvas,

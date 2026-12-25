@@ -137,6 +137,7 @@ function resolve(input: {
     resolveTargetTabForEpic: (epicId) => `tab-for-${epicId}`,
     singleTileViewport: input.singleTileViewport,
     mobileSlots: null,
+    oneChat: null,
   });
 }
 
@@ -1175,6 +1176,7 @@ describe("mobile second tile", () => {
       // The installed app is a single-tile viewport at every width.
       singleTileViewport: true,
       mobileSlots,
+      oneChat: null,
     });
   }
 
@@ -1291,6 +1293,7 @@ describe("mobile second tile", () => {
           primaryInstanceId: null,
           secondaryInstanceId: null,
         },
+        oneChat: null,
       }),
     ).toMatchObject({ kind: "open-in-pane", paneId: null });
   });

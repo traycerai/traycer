@@ -1,4 +1,5 @@
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabTile } from "@/stores/epics/canvas/tile-modal";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ReadingPositionIdentity } from "@/lib/reading-position/types";
 
@@ -167,8 +168,8 @@ export function readingPositionIdentityForTileInstance(
   instanceId: string,
 ): ReadingPositionIdentity {
   const state = useEpicCanvasStore.getState();
-  for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
-    const node = canvas?.tilesByInstanceId[instanceId];
+  for (const tabId of Object.keys(state.canvasByTabId)) {
+    const node = tabTile(state, tabId, instanceId);
     if (node === undefined) continue;
     const epicId = state.tabsById[tabId]?.epicId;
     if (epicId === undefined) break;

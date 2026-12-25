@@ -12,6 +12,7 @@ import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useOverlayFocusReturnWithCompletion } from "@/components/ui/overlay-focus-return";
+import { EscapeLastLayer } from "@/components/ui/escape-last-layer";
 
 const OPEN_OVERLAY_SELECTOR = [
   '[role="dialog"][data-state="open"]',
@@ -474,6 +475,14 @@ function DialogOverlay({
   );
 }
 
+/**
+ * `appearance="screen"`. No transform, not even while it fades in: it would be
+ * what a `fixed` layer in the content is placed against, and a list measures
+ * itself as it mounts. Its overlays portal into it, so it does not clip.
+ */
+const SCREEN_CONTENT_CLASS =
+  "group/dialog-content fixed inset-0 z-50 m-auto flex h-[88dvh] max-h-safe-dvh w-[92vw] max-w-safe-dvw flex-col rounded-xl bg-popover text-ui-sm text-popover-foreground shadow-xl ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 max-md:mt-safe-top max-md:mr-0 max-md:mb-0 max-md:ml-safe-left max-md:h-safe-dvh max-md:w-safe-dvw max-md:rounded-none max-md:ring-0";
+
 function DialogContent({
   ref,
   className,
@@ -515,8 +524,12 @@ function DialogContent({
   /**
    * `touch-menu`: phone long-press dialog — plain dark scrim without backdrop
    * blur, ~77% width capped cleanly, small corner radius, and soft elevation.
+   *
+   * `screen`: holds a screen of its own, over most of the window and over the
+   * whole of a phone's. Its content fills it as a column and brings its own
+   * padding, and has Escape before the dialog does.
    */
-  appearance?: "default" | "touch-menu";
+  appearance?: "default" | "touch-menu" | "screen";
 }) {
   // Dialog roots retain their logical open state so operation/staging state
   // survives split focus changes. A modal dialog kept mounted in the background
@@ -547,6 +560,7 @@ function DialogContent({
     });
   if (concealed) return null;
   const touchMenu = appearance === "touch-menu";
+  const screen = appearance === "screen";
   // One wrapper each: Radix waits for the exit animation of every child of the
   // portal by itself, and one wrapper around both would hide the two from it.
   return (
@@ -562,6 +576,7 @@ function DialogContent({
           data-appearance={appearance}
           data-close-button={showCloseButton ? "true" : "false"}
           className={cn(
+            screen && SCREEN_CONTENT_CLASS,
             // `top-safe-center-y` / `left-safe-center-x`, not `top-1/2` /
             // `left-1/2`: a fixed element centres on the viewport, which on a
             // phone includes the strips the app never paints into - the status
@@ -592,7 +607,8 @@ function DialogContent({
             // every control. A caller that pins them adds `flex flex-col` (it
             // displaces `grid`) and `min-h-0 overflow-y-auto` on the body.
             // A caller's own unprefixed `max-h-*` displaces this cap.
-            "group/dialog-content fixed top-safe-center-y left-safe-center-x z-50 grid max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))] min-h-0 grid-cols-1 w-full max-w-[min(calc(100%-2rem),var(--safe-area-width))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-4 text-ui-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            !screen &&
+              "group/dialog-content fixed top-safe-center-y left-safe-center-x z-50 grid max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom))] min-h-0 grid-cols-1 w-full max-w-[min(calc(100%-2rem),var(--safe-area-width))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-4 text-ui-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
             // The bands carry the padding, so the box carries none.
             layout === "banded" && "gap-0 p-0",
             touchMenu &&
@@ -605,6 +621,9 @@ function DialogContent({
           onEscapeKeyDown={handleRadixEscapeKeyDown}
         >
           {children}
+          {screen && requestClose !== null ? (
+            <EscapeLastLayer onDismiss={requestClose} />
+          ) : null}
           {showCloseButton ? (
             <DialogPrimitive.Close data-slot="dialog-close" asChild>
               <Button
