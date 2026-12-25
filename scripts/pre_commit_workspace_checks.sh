@@ -41,7 +41,7 @@ if is_ci; then
   workspace_check_lane="${WORKSPACE_CHECK_LANE:-all}"
 fi
 
-# LOCAL runs differ from CI in three ways, all for memory. Agents commit from
+# LOCAL runs differ from CI in four ways, all for memory. Agents commit from
 # several worktrees at once, and each check below holds a whole type program
 # resident, so a commit used to cost ~8 GB (gui-app `tsgo -b`, never warm) +
 # ~5 GB (whole-project type-aware lint) + ~5 GB (desktop's vite build), times
@@ -58,7 +58,8 @@ fi
 #      admission off.
 #   2. Lint covers only the files this branch changed
 #      (scripts/lint-changed-files.mjs); CI lints every affected project.
-#   3. No `build`: bundling verifies packaging, not types, and CI runs it.
+#   3. Format covers only the staged files; CI checks the whole repository.
+#   4. No `build`: bundling verifies packaging, not types, and CI runs it.
 #      The exception is @traycer/protocol, whose build is a declaration emit
 #      plus registry validation, errors `compile` (--noEmit) cannot see. It
 #      builds locally when affected (~1.35 GB, no bundler).
@@ -78,6 +79,23 @@ run_format_checks() {
     bun run format:check
   else
     bun run format
+  fi
+}
+
+# Nothing staged (a run by hand), a changed formatter configuration and a commit
+# too large for one argument list format the whole repository.
+run_local_format() {
+  local file whole=0 staged=()
+  while IFS= read -r -d '' file; do
+    staged+=("${file}")
+    case "/${file}" in
+      */.oxfmtrc.json|*/.prettierignore|*/.gitignore|/package.json) whole=1 ;;
+    esac
+  done < <(git diff --cached --name-only --diff-filter=ACMRT -z)
+  if [ "${whole}" -eq 1 ] || [ "${#staged[@]}" -eq 0 ] || [ "${#staged[@]}" -gt 500 ]; then
+    bun run format
+  else
+    bun x oxfmt --no-error-on-unmatched-pattern "${staged[@]}"
   fi
 }
 
@@ -140,7 +158,7 @@ run_local_affected() {
   local base="$1"
   shift
   run_local_lint_checks "${base}"
-  run_format_checks
+  run_local_format
   run_compile_checks --base="${base}" "$@"
   run_local_protocol_build "${base}"
 }

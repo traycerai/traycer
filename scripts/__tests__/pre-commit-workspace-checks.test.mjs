@@ -52,6 +52,11 @@ const BASH_PRELUDE = [
   '    printf "%s" "origin/main"',
   "    return 0",
   "  fi",
+  // The staged files, which the local format step reads NUL-separated.
+  '  if [ "${1-}" = "diff" ] && [ "${2-}" = "--cached" ]; then',
+  '    [ -z "${WORKSPACE_CHECK_STAGED:-}" ] || printf "%s\\0" $WORKSPACE_CHECK_STAGED',
+  "    return 0",
+  "  fi",
   // `git diff --exit-code`, the CI lint lane's check that --fix changed nothing.
   '  if [ "${1-}" = "diff" ]; then',
   '    printf "%s\\0" "$#" >> "$WORKSPACE_CHECK_CALLS"',
@@ -78,7 +83,16 @@ function createStub(name, body) {
 
 // `githubActions` unset follows `ci`: a real runner sets both, and an agent's
 // laptop shell may set CI alone.
-function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
+function runHook({
+  ci,
+  githubActions,
+  base,
+  head,
+  affected,
+  lane,
+  dirty,
+  staged,
+}) {
   const fixture = mkdtempSync(join(tmpdir(), "oss-workspace-checks-root-"));
   const slotDir = mkdtempSync(join(tmpdir(), "oss-workspace-checks-slot-"));
   const callsFile = join(fixture, "calls.bin");
@@ -94,6 +108,8 @@ function runHook({ ci, githubActions, base, head, affected, lane, dirty }) {
   };
   if (affected !== undefined) env.WORKSPACE_CHECK_AFFECTED = affected;
   else delete env.WORKSPACE_CHECK_AFFECTED;
+  if (staged === undefined) delete env.WORKSPACE_CHECK_STAGED;
+  else env.WORKSPACE_CHECK_STAGED = staged.join(" ");
   if (lane === undefined) delete env.WORKSPACE_CHECK_LANE;
   else env.WORKSPACE_CHECK_LANE = lane;
   if (dirty) env.WORKSPACE_CHECK_DIRTY = "1";
@@ -191,6 +207,30 @@ describe("pre_commit_workspace_checks.sh (OSS, local lane)", () => {
 
     // The machine-wide slot was actually acquired: its lock file exists.
     expect(slotLockFiles).toContain("traycer-slot-commit-checks.0.lock");
+  });
+
+  it("formats only the staged files", () => {
+    const staged = ["protocol/src/a.ts", "docs/b.md"];
+    const { calls } = runHook({ ci: false, staged });
+
+    expect(calls.filter((args) => args.includes("oxfmt"))).toEqual([
+      ["x", "oxfmt", "--no-error-on-unmatched-pattern", ...staged],
+    ]);
+    expect(hasArgs(calls, "run", "format")).toBe(false);
+  });
+
+  it.each([
+    ["nothing is staged", []],
+    ["the formatter's config changed", ["protocol/src/a.ts", ".oxfmtrc.json"]],
+    [
+      "more files are staged than one argument list should hold",
+      Array.from({ length: 501 }, (_, index) => `protocol/src/${index}.ts`),
+    ],
+  ])("formats the whole repository when %s", (_reason, staged) => {
+    const { calls } = runHook({ ci: false, staged });
+
+    expect(hasArgs(calls, "run", "format")).toBe(true);
+    expect(anyArgvContains(calls, "oxfmt")).toBe(false);
   });
 
   it("builds only @traycer/protocol, by name, when it is affected", () => {
