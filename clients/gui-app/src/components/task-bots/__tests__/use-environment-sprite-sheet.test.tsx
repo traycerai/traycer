@@ -26,10 +26,14 @@ import {
 import {
   createMemoryTranscriptImageBytesBackend,
   installTranscriptImageBytesBackend,
+  readTranscriptImageBytes,
 } from "@/lib/attachments/transcript-image-bytes-store";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { clearSpriteSheetImages } from "@/lib/task-bots/sprite-sheet-images";
+import {
+  clearSpriteSheetImages,
+  readHeldSpriteSheet,
+} from "@/lib/task-bots/sprite-sheet-images";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const LIST = "environment.configuration.spriteSheets.list";
@@ -37,6 +41,7 @@ const READ = "environment.configuration.spriteSheets.read";
 const ENVIRONMENT_ID = "env-1";
 const SHEET = "robots.avatars-4x2.png";
 const QUESTION = { environmentId: ENVIRONMENT_ID, fileName: SHEET };
+const KEPT_COPY_KEY = JSON.stringify(["sprite-sheet", ENVIRONMENT_ID, SHEET]);
 const LIST_POLL_MS = 5_000;
 const UNLISTED_READ_POLL_MS = 5 * 60_000;
 const FIRST = "a".repeat(64);
@@ -220,6 +225,20 @@ function readUnder(listedAs: string, asked: Computer): ReactNode {
       <ReadUnder listedAs={listedAs} client={asked.client} />
     </QueryClientProvider>
   );
+}
+
+/** Another device removes the sheet, and the list is read again. */
+async function removedElsewhere(asked: Computer): Promise<void> {
+  asked.image = { outcome: "not_found" };
+  asked.listed = null;
+  await wait(LIST_POLL_MS);
+}
+
+/** Another device adds the same image back, and the list is read again. */
+async function addedBackElsewhere(asked: Computer): Promise<void> {
+  asked.image = sheetOf("first", FIRST);
+  asked.listed = FIRST;
+  await wait(LIST_POLL_MS);
 }
 
 function drawn(name: string): string {
@@ -566,6 +585,53 @@ describe("a mark left drawn while its sheet changes elsewhere", () => {
     await wait(LIST_POLL_MS);
 
     await draws("mark", "blob:sheet/2");
+  });
+
+  it("drops the image and the kept copy again when a sheet added back is removed once more", async () => {
+    const own = computer("own", true, sheetOf("first", FIRST));
+    render(marks([["mark", [own]]]));
+    await draws("mark", "blob:sheet/1");
+    await vi.waitFor(async () =>
+      expect(await readTranscriptImageBytes(KEPT_COPY_KEY)).not.toBeNull(),
+    );
+
+    await removedElsewhere(own);
+    await draws("mark", "no image");
+    await vi.waitFor(async () =>
+      expect(await readTranscriptImageBytes(KEPT_COPY_KEY)).toBeNull(),
+    );
+
+    await addedBackElsewhere(own);
+    await draws("mark", "blob:sheet/2");
+    await vi.waitFor(async () =>
+      expect(await readTranscriptImageBytes(KEPT_COPY_KEY)).not.toBeNull(),
+    );
+
+    await removedElsewhere(own);
+    await draws("mark", "no image");
+    await vi.waitFor(() =>
+      expect(readHeldSpriteSheet(ENVIRONMENT_ID, SHEET).image).toBeNull(),
+    );
+    await vi.waitFor(async () =>
+      expect(await readTranscriptImageBytes(KEPT_COPY_KEY)).toBeNull(),
+    );
+  });
+
+  it("draws a sheet again that was removed and added back unchanged twice", async () => {
+    const own = computer("own", true, sheetOf("first", FIRST));
+    render(marks([["mark", [own]]]));
+    await draws("mark", "blob:sheet/1");
+
+    await removedElsewhere(own);
+    await draws("mark", "no image");
+    await addedBackElsewhere(own);
+    await draws("mark", "blob:sheet/2");
+
+    await removedElsewhere(own);
+    await draws("mark", "no image");
+    await addedBackElsewhere(own);
+
+    await vi.waitFor(() => expect(drawn("mark")).toMatch(/^blob:sheet\//));
   });
 
   it("does not ask while the window is not attended", async () => {

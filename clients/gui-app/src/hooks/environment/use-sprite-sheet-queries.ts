@@ -114,6 +114,10 @@ export function useSpriteSheetReadQuery(
       enabled: enabled && environmentId !== null,
       retry: false,
       staleTime: (query) => staleTimeOfRead(listedAs, query.state.data),
+      // An answer lives only while a mark follows this hash: once the list
+      // moves, what was said under the hash it left is forgotten, so a
+      // sheet removed and added back elsewhere is read, not remembered.
+      gcTime: 0,
       poll: unlisted,
     },
   });
