@@ -738,6 +738,13 @@ export function expectConnectWaits(): void {
   ).toBe(true);
 }
 
+/** The card has the environment and may not read its services: no Connect. */
+export async function expectConnectGone(): Promise<void> {
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull(),
+  );
+}
+
 export function expectNoUrlOrReason(): void {
   expect(document.body.textContent).not.toMatch(/https?:\/\//);
   expect(document.body.textContent).not.toMatch(/reason/i);

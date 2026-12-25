@@ -28,6 +28,7 @@ import {
   renderFocusedConnectorLive,
   expectConnectArguments,
   holdConnect,
+  expectConnectGone,
   expectConnectWaits,
   expectNoUrlOrReason,
   pressableConnect,
@@ -226,8 +227,8 @@ describe("ConnectorProposalLive", () => {
       environmentId: ENVIRONMENT_ID,
     });
 
+    await expectConnectGone();
     expect(harness.servicesCalls).toEqual([]);
-    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -250,8 +251,8 @@ describe("ConnectorProposalLive", () => {
       environmentId: ENVIRONMENT_ID,
     });
 
+    await expectConnectGone();
     expect(harness.servicesCalls).toEqual([]);
-    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
