@@ -20,7 +20,6 @@ import {
   type AuthnSecretsReplaceValueResponse,
   type ListedSecret,
   type ListedSecretAccess,
-  type SecretsList,
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import type {
   SandboxSecretAccessConflict,
@@ -49,6 +48,7 @@ import {
 import {
   isEnvironmentListedSecret,
   isManagedGithubSecret,
+  type NamedSecret,
 } from "@/components/settings/secrets/listed-secrets";
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import type { AddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
@@ -594,16 +594,16 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
   ) => Promise<TOutcome | SecretRefused>;
   readonly effect: (outcome: TOutcome | SecretRefused) => SecretWriteEffect;
   /**
-   * The outcome of a write whose answer was lost, from the list read after it
-   * and the one its press was made on; null when they don't say. Null for a
-   * write the list can't settle.
+   * The outcome of a write whose answer was lost, from the secrets read after
+   * it and those its press was made on; null when they don't say. Null for a
+   * write no list can settle.
    */
   readonly settle:
     | ((
         environmentId: string,
         variables: TInput,
-        before: SecretsList | null,
-        now: SecretsList,
+        before: readonly NamedSecret[] | null,
+        now: readonly NamedSecret[],
       ) => TOutcome | null)
     | null;
 }): UseMutationResult<TOutcome | SecretRefused, HostRpcError, TInput> {
@@ -631,7 +631,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
           }
           const envId = requireEnvironmentId(input.environmentId);
           if (!mayWriteNow(envId)) throw new Error(input.failedText);
-          const before = listNow.lastRead(envId);
+          const before = listNow.lastNamed(envId);
           const knownWhenSent = knownRevision(queryClient, envId);
           let effect: SecretWriteEffect = "wrote";
           try {
@@ -648,7 +648,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
                 askSecretsList(cloud, envId, null),
               );
               if (answer !== null) effect = "listed";
-              const now = answer ?? listNow.lastRead(envId);
+              const now = answer?.secrets ?? listNow.lastNamed(envId);
               if (now !== null) {
                 const settled = input.settle(envId, variables, before, now);
                 if (settled !== null) return settled;
