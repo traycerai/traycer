@@ -128,6 +128,35 @@ test("a CodeMirror editor's own cursor rests, and blinks again at a key", async 
     .toMatch(/^cm-blink/);
 });
 
+test("a CodeMirror editor's own cursor goes on blinking where the engine can't hold its caret still", async ({
+  page,
+}) => {
+  await open(page);
+  // Such an engine skips the rules that ask for the property.
+  await page.evaluate(() => {
+    const skip = (owner: CSSStyleSheet | CSSGroupingRule): void => {
+      for (let index = owner.cssRules.length - 1; index >= 0; index -= 1) {
+        const rule = owner.cssRules[index];
+        if (
+          rule instanceof CSSSupportsRule &&
+          rule.conditionText.includes("caret-animation")
+        ) {
+          owner.deleteRule(index);
+        } else if (rule instanceof CSSGroupingRule) {
+          skip(rule);
+        }
+      }
+    };
+    for (const sheet of document.styleSheets) skip(sheet);
+  });
+  await page.getByRole("textbox", { name: "Document" }).click();
+  await pass(page, ALMOST_FIVE_MINUTES + 1_000);
+  await expect(page.locator("html")).toHaveAttribute("data-caret-resting");
+  expect(
+    await styleOf(page.locator(".cm-cursorLayer"), "animation-name"),
+  ).toMatch(/^cm-blink/);
+});
+
 test.describe("a terminal", () => {
   /** Whether its cursor is painted, after each of five halves of a blink. */
   async function paintedOverTime(page: Page): Promise<boolean[]> {
@@ -192,6 +221,43 @@ test.describe("a terminal", () => {
       expect(blinks(await paintedOverTime(page))).toBe(true);
     });
   }
+
+  /** How many timers of up to half a blink the page sets while a minute passes. */
+  async function blinkTimersInAMinute(page: Page): Promise<number> {
+    const timers = await page.evaluateHandle((blink) => {
+      const count = { set: 0 };
+      const setTimer = window.setTimeout.bind(window);
+      Object.assign(window, {
+        setTimeout: (run: () => void, delay: number | undefined) => {
+          if (delay !== undefined && delay > 0 && delay <= blink)
+            count.set += 1;
+          return setTimer(run, delay);
+        },
+      });
+      return count;
+    }, TERMINAL_BLINK_MS);
+    await page.clock.runFor(60_000);
+    return timers.evaluate(({ set }) => set);
+  }
+
+  // Rows painted again more often than it blinks hold the blink back, so the
+  // cursor is drawn solid all along and only its timers tell that it rests.
+  test("rests while output goes on repainting rows and leaves it in place", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByTestId("terminal").click();
+    await page.evaluate((blink) => {
+      window.setInterval(() => {
+        window.__caretRests?.terminal?.write("\x1b7\x1b[4;1Hworking\x1b8");
+      }, blink / 2);
+    }, TERMINAL_BLINK_MS);
+    expect(await blinkTimersInAMinute(page)).toBeGreaterThan(0);
+
+    await page.clock.runFor(4 * 60_000 + TERMINAL_BLINK_MS);
+    expect(await blinkTimersInAMinute(page)).toBe(0);
+    expect(await paintedOverTime(page)).toEqual(Array(HALF_BLINKS).fill(true));
+  });
 
   /** How often its cursor is painted or wiped while a minute passes. */
   async function drawsInAMinute(page: Page): Promise<number> {

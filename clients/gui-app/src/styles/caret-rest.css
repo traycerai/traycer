@@ -9,7 +9,10 @@
 }
 
 /* CodeMirror hides the engine's caret and blinks one of its own with an
-   animation it names inline on every move, hence `!important`. */
-:root[data-caret-resting] .cm-cursorLayer {
-  animation: none !important;
+   animation it names inline on every move, hence `!important`. Where the
+   engine can't hold its own caret still, this one goes on blinking as well. */
+@supports (caret-animation: manual) {
+  :root[data-caret-resting] .cm-cursorLayer {
+    animation: none !important;
+  }
 }

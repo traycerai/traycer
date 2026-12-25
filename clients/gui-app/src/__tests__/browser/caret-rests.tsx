@@ -88,7 +88,7 @@ export function Fixture() {
       </div>
       <input aria-label="One line" defaultValue="a line" />
       <textarea aria-label="Several lines" defaultValue="some lines" />
-      <div className="h-40">
+      <div className="h-[40vh]">
         <MarkdownEditPreview
           value={text}
           onChange={setText}
