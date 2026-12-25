@@ -1068,6 +1068,47 @@ describe("chat find adapter", () => {
     },
   );
 
+  it("keeps the reader's match as they edit the words, until they delete them all", () => {
+    const { adapter, setRows, setTopVisibleMessageId } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-typing",
+        revealMatch: vi.fn(),
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows([
+      testRow("row-1", "unit-1", "banana banner"),
+      testRow("row-2", "unit-2", "banana"),
+      testRow("row-3", "unit-3", "banner"),
+    ]);
+    let requestId = 0;
+    const type = (query: string): void => {
+      requestId += 1;
+      void adapter.search({ requestId, query, matchCase: false });
+    };
+    setTopVisibleMessageId("row-2");
+    type("b");
+    // A landing leaves the message above the match in view.
+    setTopVisibleMessageId("row-1");
+
+    for (const query of ["ba", "ban"]) {
+      type(query);
+      expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-2" });
+    }
+    // "banner" still fits, further on.
+    type("bann");
+    expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-3" });
+    type("bannx");
+    expect(adapter.getSnapshot()).toMatchObject({ total: 0 });
+    type("bann");
+    expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-3" });
+    type("");
+    type("bann");
+    expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-1" });
+  });
+
   it("only counts a replayed search, until the reader's next step", () => {
     const revealMatch = vi.fn();
     const { adapter, setRows, setTopVisibleMessageId } =

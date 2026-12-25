@@ -227,11 +227,15 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
       };
     });
     get().applyAdapterSnapshot(registration.tileInstanceId, adapterSnapshot);
-    replayRegisteredAdapterSearch(
-      registration.tileInstanceId,
-      registration.adapter,
-      adapterSnapshot,
-    );
+    // Words still waiting for their search are searched now, as a replay is:
+    // later, the reader is in the view or the tab they just went to.
+    if (!flushPendingSearch(registration.tileInstanceId)) {
+      replayRegisteredAdapterSearch(
+        registration.tileInstanceId,
+        registration.adapter,
+        adapterSnapshot,
+      );
+    }
 
     return () => {
       get().unregisterTarget(registration.tileInstanceId, registeredAt);

@@ -1,4 +1,11 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -16,6 +23,7 @@ import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import { FULLY_LOADED_TRANSCRIPT } from "@/components/chat/chat-find-index";
 import { useTileFindStore, type TileFindAdapter } from "@/stores/tile-find";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { TileFindBar } from "@/components/epic-canvas/tile-find/tile-find-bar";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import {
   ChatFindForceStoreContext,
@@ -392,6 +400,42 @@ describe("useChatFindController - chain-open on reveal", () => {
     flushFrames();
     expect(snapshot()).toMatchObject({ current: 1, total: 2 });
     expect(scrollToLocation).toHaveBeenCalled();
+  });
+
+  it("only counts words still waiting for their search when the view is remounted", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    registersInStore = true;
+    const rows = ["msg-user", "msg-assistant"].map((id, index) => ({
+      ...makeMessage(index, "user"),
+      id,
+      content: "needle",
+    }));
+    const firstView = renderController(rows, TRANSCRIPT_SCOPE);
+    act(() => {
+      useTileFindStore.getState().openForTile(TILE_INSTANCE_ID);
+    });
+    render(createElement(TileFindBar, { tileInstanceId: TILE_INSTANCE_ID }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "needle" },
+    });
+    const ui = () =>
+      useTileFindStore.getState().uiByTileInstanceId[TILE_INSTANCE_ID];
+
+    firstView.unmount();
+    renderController(rows, TRANSCRIPT_SCOPE);
+
+    expect(ui()?.lastSnapshot).toMatchObject({ current: 0, total: 2 });
+    const searched = ui()?.currentRequestId;
+    act(() => {
+      vi.runAllTimers();
+    });
+    flushFrames();
+    expect(ui()?.currentRequestId).toBe(searched);
+    expect(ui()?.lastSnapshot).toMatchObject({ current: 0, total: 2 });
+    expect(scrollToLocation).not.toHaveBeenCalled();
   });
 
   it("does not re-force-open on a passive reconcile of the same target", () => {
