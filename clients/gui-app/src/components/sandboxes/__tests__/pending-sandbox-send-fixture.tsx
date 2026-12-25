@@ -698,6 +698,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
           return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });
         }
         mocks.wire.push(`${method}:${params.sha256}`);
+        if (method === "drafts.readFile")
+          return Promise.resolve({ ok: false, reason: "missing" } as const);
         if ("kind" in params) {
           mocks.filePuts.push({ hostId, request: params });
           if (mocks.rejectFilePut)

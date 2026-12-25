@@ -1419,6 +1419,9 @@ function ComputerNewConversationModalBody(
   // for a wait that no document produces today, and the guard only has to stop
   // a second Enter from starting a second create for the same draft.
   const draftImagePrepFlight = useRef(false);
+  // Closing the dialog ends the upload of a Send that has not gone out.
+  const supplyEndRef = useRef<AbortController | null>(null);
+  useEffect(() => () => supplyEndRef.current?.abort(), []);
   const captureImagePrepFlight = useRef(false);
   // Retry preparation once if the draft changed. Further edits keep the
   // draft intact until the person presses Send again.
@@ -2174,6 +2177,32 @@ function ComputerNewConversationModalBody(
       }),
     [draftWorkspace, latestWorkspaceSeed, stagingKey],
   );
+  const placementOrTold = useCallback((): string | null => {
+    const verdict = resolveLandingPlacement(submitTargetRef.current);
+    if (verdict.kind === "ready") return verdict.hostId;
+    raiseHostNotice({
+      kind: "refused",
+      message: verdict.message,
+      action: null,
+    });
+    return null;
+  }, [raiseHostNotice]);
+  /** The host a create may go to, or `null` once the person was told why not. */
+  const placedHostOrTold = useCallback((): string | null => {
+    const hostId = placementOrTold();
+    if (hostId === null) return null;
+    if (
+      readNewConversationAnnotations(epicId).length === 0 ||
+      hostCreatesChatWithAnnotations(hostId)
+    )
+      return hostId;
+    raiseHostNotice({
+      kind: "refused",
+      message: "Update the host to start a bot with this capture.",
+      action: null,
+    });
+    return null;
+  }, [epicId, placementOrTold, raiseHostNotice]);
   const preparePlacedCapture = useCallback(
     (
       editor: ComposerPromptEditorHandle,
@@ -2181,27 +2210,9 @@ function ComputerNewConversationModalBody(
       press: WritePress,
     ) => {
       if (writePressEnded(press)) return null;
-      const validatePlacement = () => {
-        const verdict = resolveLandingPlacement(submitTargetRef.current);
-        if (verdict.kind === "ready") return verdict.hostId;
-        raiseHostNotice({
-          kind: "refused",
-          message: verdict.message,
-          action: null,
-        });
-        return null;
-      };
-      const hostId = validatePlacement();
+      const hostId = placedHostOrTold();
       if (hostId === null) return null;
       const records = readNewConversationAnnotations(epicId);
-      if (records.length > 0 && !hostCreatesChatWithAnnotations(hostId)) {
-        raiseHostNotice({
-          kind: "refused",
-          message: "Update the host to start a bot with this capture.",
-          action: null,
-        });
-        return null;
-      }
       const crops = sessionAnnotationImageAtoms(records);
       if (crops !== null) return { hostId, records, crops };
       if (captureImagePrepFlight.current) return null;
@@ -2221,7 +2232,7 @@ function ComputerNewConversationModalBody(
             editorRef.current !== editor
           )
             return null;
-          if (validatePlacement() === null) return null;
+          if (placementOrTold() === null) return null;
           if (resolved !== null && resolved !== "timed-out")
             return { hostId, records, crops: resolved };
           raiseHostNotice({
@@ -2238,7 +2249,7 @@ function ComputerNewConversationModalBody(
           captureImagePrepFlight.current = false;
         });
     },
-    [epicId, raiseHostNotice],
+    [epicId, placedHostOrTold, placementOrTold, raiseHostNotice],
   );
 
   /**
@@ -2830,6 +2841,8 @@ function ComputerNewConversationModalBody(
         return;
       }
       draftImagePrepFlight.current = true;
+      const supplyEnd = new AbortController();
+      supplyEndRef.current = supplyEnd;
       const incarnation = editor.getEditorIncarnation();
       const holderId = `new-conversation-submit:${epicId}`;
       // The captured document is the only thing that still names these bytes if
@@ -2844,25 +2857,8 @@ function ComputerNewConversationModalBody(
         holderId,
         captured,
         async () => {
-          const files = suppliedOrTold(
-            await supplyMessageFiles({
-              content: captured,
-              target:
-                submitTarget.client === null || flightHostId === null
-                  ? null
-                  : {
-                      hostId: flightHostId,
-                      client: submitTarget.client,
-                      epicId,
-                      chatId: null,
-                    },
-              press,
-              signal: null,
-              readKept: null,
-            }),
-            "message",
-          );
-          if (files === null) return;
+          if (messageFiles(captured).length > 0 && placedHostOrTold() === null)
+            return;
           // `epic.createChat@1.2` MATERIALIZES from the host's own draft-blob
           // tier, so a digest this host confirms need not be inlined at all.
           // Uploaded first, before `prepareDraftImageInlining`, because the
@@ -2921,6 +2917,27 @@ function ComputerNewConversationModalBody(
               ownerUserId: currentDraftBlobOwnerId(),
             });
           }
+          // After every check that can refuse the Send, so a refused one leaves
+          // no file on the computer.
+          const files = suppliedOrTold(
+            await supplyMessageFiles({
+              content: captured,
+              target:
+                submitTarget.client === null || flightHostId === null
+                  ? null
+                  : {
+                      hostId: flightHostId,
+                      client: submitTarget.client,
+                      epicId,
+                      chatId: null,
+                    },
+              press,
+              signal: supplyEnd.signal,
+              readKept: null,
+            }),
+            "message",
+          );
+          if (files === null) return;
           await prepareDraftImageInlining({
             // Recomputed against the widened set: a digest the host just
             // confirmed is no longer owed bytes by this client.
@@ -3070,6 +3087,7 @@ function ComputerNewConversationModalBody(
       setSubmitReentryTick,
       submitStagedSandbox,
       submitPreparedDraft,
+      placedHostOrTold,
       supplyMessageFiles,
       toolbarStore,
     ],

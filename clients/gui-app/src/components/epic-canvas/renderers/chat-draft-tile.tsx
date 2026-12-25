@@ -654,8 +654,7 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
       openChatInDraftTabs(input);
       return null;
     }
-    // The text stays the draft's unsent edit, which uploads a file and offers
-    // a retry.
+    // The text stays the draft's unsent edit, for the person to send.
     forgetSentText(draft.id);
     closeSentDraft(draft.id);
     return later === null
@@ -2354,12 +2353,16 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       )
         return;
       const submitHostId = current.hostId;
-      if (!current.submission && submitHostId !== activeHostId) {
+      const toolbarState = toolbarStore.getState();
+      const settings = buildChatRunSettings(toolbarState);
+      if (
+        !current.submission &&
+        (submitHostId !== activeHostId ||
+          (ownsWorkspace && (!settings.model || !workspaceReady)))
+      ) {
         setProblem("Check the model and task folders before sending.");
         return;
       }
-      const toolbarState = toolbarStore.getState();
-      const settings = buildChatRunSettings(toolbarState);
       const written = buildSubmittedChatJSONContent(
         current.content,
         pickerStore.getState().knownSlashCommands,
@@ -2375,10 +2378,6 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       let sendWorktreeIntent: WorktreeIntent | null = null;
       let deferWorktreeProvisioning = false;
       if (!current.submission && ownsWorkspace) {
-        if (!settings.model || !workspaceReady) {
-          setProblem("Check the model and task folders before sending.");
-          return;
-        }
         const prepared = prepareWorkspaceSend({
           epicId,
           current,

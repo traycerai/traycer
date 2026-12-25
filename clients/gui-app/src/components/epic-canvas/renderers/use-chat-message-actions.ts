@@ -1252,9 +1252,13 @@ export function useChatMessageActions(
               currentDraftBlobOwnerId(),
             );
           }
-          const files = hasFiles
-            ? suppliedOrTold(await supplyFiles(live.content, press), "edit")
-            : NO_FILES;
+          // A file may have been removed from the edit during the upload.
+          const edited = currentLiveInlineEdit();
+          if (edited === null || edited.sessionId !== sessionId) return;
+          const files =
+            messageFiles(edited.content).length > 0
+              ? suppliedOrTold(await supplyFiles(edited.content, press), "edit")
+              : NO_FILES;
           if (files === null) return;
           await prepareDraftImageInlining({
             // Post-upload, so a digest the host just acked is never read for
