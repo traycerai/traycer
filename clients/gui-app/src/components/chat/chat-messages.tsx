@@ -311,6 +311,15 @@ import {
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
 import {
+  foldOutsideExchanges,
+  outsideTurnEvents,
+  unfoldedOutsideRows,
+} from "@/components/courier/courier-outside-folds";
+import {
+  outsideFoldOpenId,
+  useOpenOutsideEvents,
+} from "@/components/courier/outside-fold-open";
+import {
   createCourierOmittedRowMemory,
   extendVisibleOrdinalRangeForHydratedOmittedRows,
   nextDrawnOrdinal,
@@ -3403,6 +3412,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (cutKind === "whole") return { kind: "whole" };
     return cutBefore === null ? null : { kind: "fold", before: cutBefore };
   }, [cutBefore, cutKind]);
+  // Registry-backed, keyed by tile instance id, so expanded
+  // activity groups survive a remount of this SAME instance - retention-cap or
+  // top-level eviction, or a hosted-eligibility flip; no longer an inner tab
+  // switch (pane chat retention) - and are evicted
+  // when the tab permanently closes (canvas store's tile-removal subscriber),
+  // never on a mere remount. A reopen is a new instance, not a revival.
+  //
+  // No longer commits to durable on its own
+  // unmount - see the matching comment on `a2aOpenStore` above.
+  const [activityGroupOpenStore] = useState(() =>
+    getOrCreateActivityGroupOpenStore(identity),
+  );
   const [oldHistoryOpen, setOldHistoryOpen] = useState(false);
   // The fold arrives when the old conversation folds while the chat is open:
   // the person wrote again. It eases in then and only then, and a reader on
@@ -3483,12 +3504,21 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Sandboxes join first: a turn that leaves nothing behind no longer stands
   // between two lines. An old chat's old part is drawn classic, so none joins
   // there.
+  // Nothing done for one outside message joins what stands outside its fold.
+  const outsideEvents = useMemo(() => outsideTurnEvents(messages), [messages]);
   const { renderedMessages, movedSandboxes } = useMemo(() => {
     const shown = withoutHiddenRequestAnswers(viewMessages, requestAnswers);
     if (!courierSkin) {
       return { renderedMessages: shown, movedSandboxes: NO_MOVED_SANDBOXES };
     }
-    const adjacent = courierRowsAdjacent(messages, transcriptWindow);
+    const loadedNextToEachOther = courierRowsAdjacent(
+      messages,
+      transcriptWindow,
+    );
+    const adjacent = (earlier: ChatMessageModel, later: ChatMessageModel) =>
+      outsideEvents.get(earlier.id)?.at(-1) ===
+        outsideEvents.get(later.id)?.at(-1) &&
+      loadedNextToEachOther(earlier, later);
     const sandboxesJoined = joinSandboxesAcrossRows(
       shown,
       (earlier, later) =>
@@ -3507,6 +3537,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     courierSkin,
     messages,
     oldHistoryCutNow,
+    outsideEvents,
     requestAnswers,
     transcriptWindow,
     viewMessages,
@@ -3546,7 +3577,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     transcriptWindow,
     viewMessages,
   ]);
-  const dependentOmittedRowIds = useMemo((): ReadonlySet<string> => {
+  const joinedRowIds = useMemo((): ReadonlySet<string> => {
     if (!projectBotRows || renderedMessages.length === viewMessages.length) {
       return EMPTY_DEPENDENT_OMITTED_ROW_IDS;
     }
@@ -3599,7 +3630,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   // Every row of the chat this view draws. The list is given a slice of these
   // (`listRows` below); anything that reasons about the whole chat reads this.
-  const chatRows = useMemo(
+  const unfoldedChatRows = useMemo(
     () =>
       transcriptRowsForView(
         transcriptListRows({
@@ -3623,6 +3654,29 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       splitLongTurns,
       transcriptWindow,
     ],
+  );
+  const openOutsideEvents = useOpenOutsideEvents(activityGroupOpenStore);
+  const {
+    rows: chatRows,
+    closedOver: closedOutsideRows,
+    hiddenRowIds: foldedOutsideRowIds,
+  } = useMemo(
+    () =>
+      projectBotRows
+        ? foldOutsideExchanges({
+            rows: unfoldedChatRows,
+            turnEvents: outsideEvents,
+            openEvents: new Set(openOutsideEvents),
+          })
+        : unfoldedOutsideRows(unfoldedChatRows),
+    [openOutsideEvents, outsideEvents, projectBotRows, unfoldedChatRows],
+  );
+  const dependentOmittedRowIds = useMemo(
+    () =>
+      foldedOutsideRowIds.size === 0
+        ? joinedRowIds
+        : new Set([...joinedRowIds, ...foldedOutsideRowIds]),
+    [foldedOutsideRowIds, joinedRowIds],
   );
   if (projectBotRows && transcriptWindow?.invalidated === false) {
     const last = chatRows.findLast((row) => row.ordinal !== null)?.ordinal;
@@ -5492,6 +5546,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const visibleTailTranscriptRef = useRef(transcriptWindow);
   const dependentOmittedRowIdsRef = useRef(dependentOmittedRowIds);
+  const closedOutsideRowsRef = useRef(closedOutsideRows);
   const lineEndsRef = useRef(lineEnds);
 
   useInsertionEffect(() => {
@@ -5504,9 +5559,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     listStartRef.current = resolvedRowSlice.start;
     visibleTailTranscriptRef.current = transcriptWindow;
     dependentOmittedRowIdsRef.current = dependentOmittedRowIds;
+    closedOutsideRowsRef.current = closedOutsideRows;
     lineEndsRef.current = lineEnds;
   }, [
     chatRows,
+    closedOutsideRows,
     dependentOmittedRowIds,
     lineEnds,
     listRows,
@@ -5520,6 +5577,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(() => {
     rowIndexByKeyRef.current = listIndex;
   }, [listIndex]);
+
+  /** Opens the closed fold over the row `rowKey` names, whose row is then listed. */
+  const openOutsideFoldOver = useCallback(
+    (rowKey: string): void => {
+      const eventId = closedOutsideRowsRef.current.get(rowKey);
+      if (eventId === undefined) return;
+      activityGroupOpenStore
+        .getState()
+        .setOpen(outsideFoldOpenId(eventId), true);
+    },
+    [activityGroupOpenStore],
+  );
 
   // The navigation a re-seat was made for runs once the list holds the new
   // slice: LegendList took the rows in its own layout effect, which runs
@@ -5842,19 +5911,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // drawing one costs nothing the chat was not already paying.
   const minimapShown = useRegionShown("minimap") || minimapGhost;
   const quoteAreaActive = visible && !systemOverlayActive;
-
-  // Registry-backed, keyed by tile instance id, so expanded
-  // activity groups survive a remount of this SAME instance - retention-cap or
-  // top-level eviction, or a hosted-eligibility flip; no longer an inner tab
-  // switch (pane chat retention) - and are evicted
-  // when the tab permanently closes (canvas store's tile-removal subscriber),
-  // never on a mere remount. A reopen is a new instance, not a revival.
-  //
-  // No longer commits to durable on its own
-  // unmount - see the matching comment on `a2aOpenStore` above.
-  const [activityGroupOpenStore] = useState(() =>
-    getOrCreateActivityGroupOpenStore(identity),
-  );
 
   // Dual-keys the global tool/subagent open
   // stores for this tab - seeds this tab's expanded cards from the durable
@@ -8921,7 +8977,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [courierSkin, oldHistoryCutNow],
   );
   const openFoldOverRow = useCallback(
-    (messageId: string): void => {
+    (messageId: string, rowKey: string): void => {
+      openOutsideFoldOver(rowKey);
       if (oldHistoryCutNow?.kind !== "fold" || oldHistoryOpen) return;
       const fold = {
         cut: oldHistoryCutNow,
@@ -8930,7 +8987,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       };
       if (foldHoldsRowId(fold, messageId)) setOldHistoryOpen(true);
     },
-    [oldHistoryCutNow, oldHistoryOpen],
+    [oldHistoryCutNow, oldHistoryOpen, openOutsideFoldOver],
   );
   const {
     onRenderedDataChange: onChatFindRenderedDataChange,
@@ -9303,9 +9360,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         useSubagentOpenStore.getState().setOpen(instanceId, container.id, true);
       else activityGroupOpenStore.getState().setOpen(container.id, true);
     }
-    // A row a closed old-history fold holds is not listed: open the fold, and
-    // the landing below lands once its rows are.
+    // A row a closed fold holds is not listed: open the fold, and the landing
+    // below lands once its rows are.
     if (foldHoldsRow(messageId)) setOldHistoryOpen(true);
+    openOutsideFoldOver(
+      chatTimelineRowKeyForBlock(
+        renderedMessagesRef.current,
+        messageId,
+        blockId,
+        splitLongTurns,
+      ),
+    );
     // A newer request supersedes whatever the previous one was still doing.
     const superseded = pendingScrollRequestLandingRef.current;
     if (superseded !== null)
@@ -9346,6 +9411,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     clearNavigationHighlight,
     courierSkin,
     instanceId,
+    openOutsideFoldOver,
     releaseForExplicitNavigation,
     reportScrollRequestCancelled,
     scrollRequest?.requestId,

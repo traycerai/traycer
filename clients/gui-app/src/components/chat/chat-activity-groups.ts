@@ -38,6 +38,7 @@ import {
   thoughtClockDuration,
   type ActivitySummaryStep,
 } from "@traycer/protocol/host/agent/gui/activity-summary";
+import { drawnPlaceLine } from "@/components/courier/courier-places";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type {
   ToolCallMcpAppStamp,
@@ -536,6 +537,7 @@ export function endsSandboxGroup(segment: MessageSegment): boolean {
         segment.request !== undefined ||
         segment.feedbackDraft !== null ||
         isProposalCard(segment) ||
+        segment.connectorPost !== undefined ||
         personMessageOf(segment) !== null
       );
     default:
@@ -575,6 +577,9 @@ function shouldPromoteToolSegment(
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
+  // So does a message posted into a service, and who a place there is given to.
+  if (segment.connectorPost !== undefined) return true;
+  if (drawnPlaceLine(segment.connectorLine) !== null) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that
   // outlives the turn, exactly what the backgrounded-command rule below is for:

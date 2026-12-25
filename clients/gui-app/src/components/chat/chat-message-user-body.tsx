@@ -127,10 +127,16 @@ import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
 import {
+  drawnExternalNote,
+  externalHeadDetail,
+  externalNoteSentence,
   externalSenderName,
+  isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
+  type DrawnExternalNote,
 } from "@/components/chat/external-sender-label";
+import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -370,16 +376,37 @@ function ExternalMessageDisplayView(props: {
   const { message, external } = props;
   // A bot's conversation draws the time inside the bubble instead.
   const courierSkin = useCourierSkin();
+  const note = drawnExternalNote(external);
+  const senderUnitId = chatFindMessageSenderUnitId(message.id);
+  const line = isExternalNoteLine(message);
   return (
     <div className="flex min-w-0 w-full flex-col gap-1.5">
-      <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-1.5 text-ui-sm text-muted-foreground",
+          courierSkin && "justify-end",
+        )}
+      >
         <ExternalProviderMark provider={external.sender.provider} />
-        <span
-          data-chat-find-unit={chatFindMessageSenderUnitId(message.id)}
-          className="min-w-0 flex-1 truncate font-medium text-foreground"
-        >
-          {externalSenderName(external.sender)}
-        </span>
+        {note === null ? (
+          <span
+            data-chat-find-unit={senderUnitId}
+            className={cn("min-w-0 truncate", !courierSkin && "flex-1")}
+          >
+            <ExternalWriter name={externalSenderName(external.sender)} />
+            {externalHeadDetail(external)}
+          </span>
+        ) : (
+          <span
+            className={cn("min-w-0 wrap-anywhere", !courierSkin && "flex-1")}
+          >
+            <ExternalNoteWords
+              external={external}
+              note={note}
+              findUnitId={senderUnitId}
+            />
+          </span>
+        )}
         {courierSkin ? null : (
           <ChatMessageTimestamp
             timestamp={userMessageShownSentAt(message)}
@@ -388,8 +415,40 @@ function ExternalMessageDisplayView(props: {
           />
         )}
       </div>
-      <UserMessageDisplayView message={message} actions={null} />
+      {line ? null : (
+        <UserMessageDisplayView message={message} actions={null} />
+      )}
     </div>
+  );
+}
+
+function ExternalWriter(props: { readonly name: string }): ReactNode {
+  return <span className="font-medium text-foreground">{props.name}</span>;
+}
+
+/** A note's sentence. Find reads who did it, not the words around them. */
+function ExternalNoteWords(props: {
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+  readonly note: DrawnExternalNote;
+  readonly findUnitId: string;
+}): ReactNode {
+  const bot = useOutsideBot();
+  const { who, words } = externalNoteSentence(
+    props.external,
+    props.note,
+    outsideBotName(bot),
+  );
+  return (
+    <>
+      {who === null ? null : (
+        <>
+          <span data-chat-find-unit={props.findUnitId}>
+            <ExternalWriter name={who} />
+          </span>{" "}
+        </>
+      )}
+      <span data-find-skip="">{words}</span>
+    </>
   );
 }
 

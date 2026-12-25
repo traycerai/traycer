@@ -256,7 +256,8 @@ function SettledShell(props: {
           />
           <span
             className={cn(
-              "shrink-0 font-medium whitespace-nowrap transition-colors",
+              // A verdict that names who answered gives way to a long name.
+              "max-w-2/3 shrink-0 truncate font-medium transition-colors",
               // The trigger notice spells out the verdict below the toggle.
               props.kind === "Trigger" && settled.notice !== null && "sr-only",
               open

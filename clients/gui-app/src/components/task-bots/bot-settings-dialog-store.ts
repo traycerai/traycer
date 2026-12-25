@@ -177,6 +177,22 @@ export function openBotTriggers(
   });
 }
 
+/** What the bot hears in a service, on its Channels. */
+export function openBotListening(
+  taskId: string,
+  botChatId: string,
+  opener: HTMLElement,
+): void {
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "channels",
+    opener,
+    releaseAnchor: null,
+  });
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;

@@ -1,0 +1,54 @@
+import type { ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
+import { heardPlace } from "@/components/chat/external-sender-label";
+import { useOutsideBot } from "@/components/chat/outside-bot";
+import type { CourierPlace } from "@/components/courier/courier-places";
+import { openBotListening } from "@/components/task-bots/bot-settings-dialog-store";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
+import { Button } from "@/components/ui/button";
+
+/**
+ * Where a bot gave a place outside to a worker or a thread: one quiet row,
+ * "#sentry-alerts → Sentry triage", which opens what the bot hears there.
+ */
+export function ConnectorPlaceLine(props: {
+  readonly line: CourierPlace;
+}): ReactNode {
+  const { line } = props;
+  const bot = useOutsideBot();
+  const words = (
+    <>
+      <ExternalProviderMark provider={line.provider} />
+      <span className="min-w-0 truncate">
+        {heardPlace({
+          ...line.place,
+          thread: line.thread,
+          threadTitle: line.threadTitle,
+        })}{" "}
+        <span aria-label="to">→</span> {line.receiver?.name}
+      </span>
+    </>
+  );
+  if (bot === null) {
+    return (
+      <p className="m-0 flex min-w-0 items-center gap-2 px-1 py-1 text-ui-sm text-muted-foreground">
+        {words}
+      </p>
+    );
+  }
+  return (
+    <div className="flex min-w-0 justify-start">
+      <Button
+        type="button"
+        variant="muted"
+        size="activity-row"
+        onClick={(event) => {
+          openBotListening(bot.taskId, bot.botChatId, event.currentTarget);
+        }}
+      >
+        {words}
+        <ChevronRight className="size-3.5" aria-hidden />
+      </Button>
+    </div>
+  );
+}

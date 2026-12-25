@@ -462,8 +462,9 @@ function requestStampVersion(
  * and an async request stamp (`block.request`, which opens and settles without
  * a status change) land the same way and are included too. Dismissing a
  * connector proposal flips `dismissed` on the same block without a status
- * change, so that stamp is hashed too. Every other tool call keeps the cheap
- * `0`.
+ * change, so that stamp is hashed too, as are the stamps of a bot's outside
+ * conversations: a post goes from checking to posted or failed on a settled
+ * call. Every other tool call keeps the cheap `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -475,7 +476,13 @@ function toolCallBlockContentVersion(
   const triggerProposal =
     block.triggerProposal ?? block.deferredTriggerProposal;
   const requestVersion = requestStampVersion(block);
+  const outside = [
+    block.connectorPost,
+    block.connectorLine,
+    block.answersEvent,
+  ].filter((stamp) => stamp !== undefined);
   if (
+    outside.length === 0 &&
     delivery === null &&
     receipt === null &&
     proposal === undefined &&
@@ -497,6 +504,9 @@ function toolCallBlockContentVersion(
   }
   if (triggerProposal !== undefined) {
     hash = hashStringField(hash, JSON.stringify(triggerProposal));
+  }
+  if (outside.length > 0) {
+    hash = hashStringField(hash, JSON.stringify(outside));
   }
   if (requestVersion !== 0) {
     hash = hashNumberField(hash, requestVersion);
@@ -5908,8 +5918,9 @@ function toolCallFeedbackDraftStamp(
 }
 
 /**
- * A tool call's question or secret stamp as a segment field: absent for a
- * call that asked for neither, and for a record from before the stamp.
+ * A tool call's request stamp as a segment field, where the call itself draws
+ * the card: a question, a secret, or more to hear in a place. Absent for a
+ * call that asked for none, and for a record from before the stamp.
  */
 function toolCallRequestField(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -5917,7 +5928,9 @@ function toolCallRequestField(
   const request: unknown = block.request;
   return request === undefined ||
     block.request === null ||
-    (block.request.input === null && block.request.secret === null)
+    (block.request.input === null &&
+      block.request.secret === null &&
+      block.request.listening === undefined)
     ? {}
     : { request: block.request };
 }
@@ -6045,6 +6058,18 @@ function toolCallSandboxField(
   return sandbox === null ? {} : { sandbox };
 }
 
+/** What a call did in a service outside, each field absent where it did none. */
+function toolCallOutsideFields(
+  block: Extract<OpenContentBlock, { type: "tool_call" }>,
+): Pick<ToolSegment, "connectorPost" | "connectorLine" | "answersEvent"> {
+  const { connectorPost, connectorLine, answersEvent } = block;
+  return {
+    ...(connectorPost === undefined ? {} : { connectorPost }),
+    ...(connectorLine === undefined ? {} : { connectorLine }),
+    ...(answersEvent === undefined ? {} : { answersEvent }),
+  };
+}
+
 /** A call's segment, with every stamp its block carries. */
 function toolCallSegment(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -6081,6 +6106,7 @@ function toolCallSegment(
     mcpApp: toolCallMcpAppStamp(block),
     feedbackDraft: toolCallFeedbackDraftStamp(block),
     ...toolCallRequestField(block),
+    ...toolCallOutsideFields(block),
     ...(block.sandboxSetupProposal === undefined
       ? {}
       : { sandboxSetupProposal: block.sandboxSetupProposal }),

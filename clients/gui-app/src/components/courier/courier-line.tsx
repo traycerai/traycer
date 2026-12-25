@@ -5,7 +5,9 @@ import { CourierDocumentsLine } from "@/components/courier/courier-documents-lin
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
+import { ConnectorPlaceLine } from "@/components/chat/segments/connector-place-line";
 import { SkillsLine } from "@/components/chat/segments/skills-line";
+import { courierPlaceOf } from "@/components/courier/courier-places";
 
 /**
  * The line a projected segment or row stands for, or `null` for one that is
@@ -21,6 +23,8 @@ export function CourierLine(props: {
     return (
       <CourierDocumentsLine lineId={props.item.id} documents={documents} />
     );
+  const place = courierPlaceOf(props.item);
+  if (place !== null) return <ConnectorPlaceLine line={place} />;
   const skillChanges = courierSkillChangesOf(props.item);
   return skillChanges === null ? null : (
     <SkillsLine

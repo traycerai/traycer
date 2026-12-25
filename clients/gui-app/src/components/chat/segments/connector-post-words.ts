@@ -1,0 +1,22 @@
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+
+/** Why a post did not go out, as its line says it. */
+export function postFailureText(
+  post: ConnectorPostStamp,
+  botName: string,
+): string {
+  const service = connectorProviderLabel(post.provider);
+  const { name } = post.place;
+  switch (post.cause) {
+    case "not_in_place":
+      return `Not in ${name}. Add ${botName} there in ${service}.`;
+    case "place_archived":
+      return `${name} is archived`;
+    case "refused":
+      return post.reason ?? `${service} refused it`;
+    case "no_answer":
+    case null:
+      return `${service} didn’t answer`;
+  }
+}

@@ -17,6 +17,7 @@ import type {
   ToolCallQuotedPersonMessage,
   ToolCallSkillChange,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
@@ -38,6 +39,11 @@ import {
   withDocumentChanges,
 } from "@/components/courier/courier-documents";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
+import {
+  courierPlaceOf,
+  drawnPlaceLine,
+  markCourierPlace,
+} from "@/components/courier/courier-places";
 import {
   courierSkillChangesOf,
   joinedSkillChanges,
@@ -80,6 +86,11 @@ export interface CourierTranscriptInput {
  *   requests (the message Traycer delivered each answer in);
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
+ * - each message the agent or one of its subagents posted into a service
+ *   outside, whatever became of it, as a text segment under the call's own id
+ *   carrying its stamp;
+ * - each place outside the agent gave to a worker or a thread, as a quiet line
+ *   (`courierPlaceOf`);
  * - each send the agent made to a bot or a thread of the task that went out
  *   or is known not to have arrived, as a copy of its segment marked with the
  *   chat its line names (`courierExchangeOf`) and whether it arrived, timed
@@ -1061,23 +1072,26 @@ function projectToolSegment(
   if (message !== null) {
     return message.reached
       ? [
-          quoting(
-            timed(
-              {
-                id: segment.id,
-                kind: "text",
-                markdown: message.text,
-                isStreaming: false,
-                ...(message.externalReply === undefined
-                  ? {}
-                  : { externalReply: message.externalReply }),
-                ...(message.nextSteps === undefined
-                  ? {}
-                  : { nextSteps: message.nextSteps }),
-              },
-              segment.startedAt,
+          answering(
+            quoting(
+              timed(
+                {
+                  id: segment.id,
+                  kind: "text",
+                  markdown: message.text,
+                  isStreaming: false,
+                  ...(message.externalReply === undefined
+                    ? {}
+                    : { externalReply: message.externalReply }),
+                  ...(message.nextSteps === undefined
+                    ? {}
+                    : { nextSteps: message.nextSteps }),
+                },
+                segment.startedAt,
+              ),
+              message.quote,
             ),
-            message.quote,
+            segment,
           ),
         ]
       : [];
@@ -1085,7 +1099,40 @@ function projectToolSegment(
   if (segment.skillChange !== undefined) {
     return [skillLine(segment, segment.skillChange)];
   }
-  return projectToolCard(segment, false);
+  return outsideCall(segment) ?? projectToolCard(segment, false);
+}
+
+/** What a call that posted into a service, or gave a place there away, draws; `null` for any other. */
+function outsideCall(
+  segment: ToolSegment,
+): ReadonlyArray<MessageSegment> | null {
+  if (segment.connectorPost !== undefined) {
+    return [postedText(segment, segment.connectorPost)];
+  }
+  const place = drawnPlaceLine(segment.connectorLine);
+  return place === null
+    ? null
+    : [timed(markCourierPlace({ ...segment }, place), segment.startedAt)];
+}
+
+/** A message the bot posted, as the text a person reads there, at its call's start. */
+function postedText(
+  segment: ToolSegment,
+  connectorPost: ConnectorPostStamp,
+): TextSegment {
+  return answering(
+    timed(
+      {
+        id: segment.id,
+        kind: "text",
+        markdown: connectorPost.text ?? "",
+        isStreaming: false,
+        connectorPost,
+      },
+      segment.startedAt,
+    ),
+    segment,
+  );
 }
 
 function projectToolCard(
@@ -1259,6 +1306,37 @@ function quoting<T extends MessageSegment>(
   return segment;
 }
 
+/** The outside message the call of each projected text answers, where it names one. */
+const answeredEvents = new WeakMap<MessageSegment, string>();
+
+/** The id of the outside message a segment answers, or `null` when it names none. */
+export function courierAnsweredEvent(segment: MessageSegment): string | null {
+  return answeredEvents.get(segment) ?? stampedEvent(segment);
+}
+
+function stampedEvent(segment: MessageSegment): string | null {
+  switch (segment.kind) {
+    case "tool":
+      return (
+        segment.answersEvent?.messageId ??
+        segment.request?.answersEvent?.messageId ??
+        null
+      );
+    case "approval":
+      return segment.request?.answersEvent?.messageId ?? null;
+    case "file_change":
+      return segment.request?.stamp.answersEvent?.messageId ?? null;
+    default:
+      return null;
+  }
+}
+
+function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
+  const event = stampedEvent(call);
+  if (event !== null) answeredEvents.set(segment, event);
+  return segment;
+}
+
 function sameData<T>(a: T, b: T): boolean {
   return a === b || replaceEqualDeep(a, b) === a;
 }
@@ -1268,11 +1346,13 @@ const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
   [
     courierSegmentTime,
     courierSegmentQuote,
+    courierAnsweredEvent,
     courierLiftedSendCard,
     courierLineOpensRun,
     courierExchangeOf,
     courierDocumentsOf,
     courierSkillChangesOf,
+    courierPlaceOf,
   ];
 
 /**
@@ -1292,7 +1372,7 @@ export function sameProjectedSegment(
 }
 
 /**
- * For each send to the person a subagent made, the id of the turn's own
+ * For each send to the person or post outside a subagent made, the id of the turn's own
  * subagent card it was lifted out of: the card the full transcript draws it
  * in, the outermost one when subagents nest.
  */
@@ -1307,9 +1387,9 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * A subagent's artifact calls, proposals, sandbox cards, skill cards and
- * clean sends to the person, at any depth, in block order, each send as
- * the text the person reads.
+ * A subagent's artifact calls, proposals, sandbox cards, skill cards, clean
+ * sends to the person and posts into a service, at any depth, in block order,
+ * each message as the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */
@@ -1329,6 +1409,13 @@ function nestedKeptCalls(
     }
     if (child.skillChange !== undefined) {
       return [skillLine(child, child.skillChange)];
+    }
+    if (child.request === undefined) {
+      const outside = outsideCall(child);
+      if (outside !== null) {
+        for (const post of outside) liftedSendCards.set(post, cardId);
+        return outside;
+      }
     }
     return projectToolCard(child, true);
   });
