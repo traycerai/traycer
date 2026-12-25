@@ -8,23 +8,73 @@
     "icon": "../mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png",
     "ios": {
       "bundleIdentifier": "ai.traycer.lab",
-      "supportsTablet": false
+      "supportsTablet": true,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIFileSharingEnabled": true,
+        "LSSupportsOpeningDocumentsInPlace": true,
+        "UIViewControllerBasedStatusBarAppearance": true,
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false,
+          "NSAllowsLocalNetworking": true
+        },
+        "NSPhotoLibraryAddUsageDescription": "Save an image to your photos when you choose Save Image."
+      }
     },
     "android": {
       "package": "ai.traycer.lab",
       "softwareKeyboardLayoutMode": "resize"
     },
     "plugins": [
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
       "expo-font",
+      "expo-image",
+      "expo-sharing",
+      "expo-sqlite",
+      "expo-web-browser",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#09090b"
+        }
+      ],
       [
         "expo-camera",
         {
-          "cameraPermission": "Scan the QR code on your computer to sign in to Traycer.",
-          "microphonePermission": false,
+          "cameraPermission": "Scan the sign-in code on your computer, or take a photo to attach to a message.",
+          "microphonePermission": "Dictate a message.",
           "recordAudioAndroid": false
         }
-      ]
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Scan the sign-in code on your computer, or take a photo to attach to a message.",
+          "photosPermission": "Attach photos to a message.",
+          "microphonePermission": "Dictate a message."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "enableBackgroundPlayback": false,
+          "microphonePermission": "Dictate a message."
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Dictate a message.",
+          "speechRecognitionPermission": "Turn what you dictate into text on this device."
+        }
+      ],
+      "expo-notifications",
+      "./plugins/iap-key.js"
     ]
   }
 }
