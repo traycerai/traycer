@@ -8,6 +8,7 @@ import {
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
+import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import {
@@ -896,6 +897,10 @@ export class RunnerIpcBridge {
   // exists; drained to the MRU window once one registers. Coalesced to a single
   // flag - the signal is a payload-free nudge, so repeated arrivals collapse.
   pendingAuthReturnSignal = false;
+  /** The newest chat link still waiting for a window that can hear it. */
+  private pendingChatLink: ChatLink | null = null;
+  /** Windows whose GUI has subscribed to notification presses. */
+  private readonly notificationClickWindowIds = new Set<string>();
   readonly appLifecycleReadyWindowIds = new Set<string>();
   readonly windowCloseAttempts = new Map<string, Promise<void>>();
   readonly unsyncedEditsSnapshots = new Map<string, UnsyncedEditsSnapshot>();
@@ -1294,6 +1299,41 @@ export class RunnerIpcBridge {
   }
 
   /**
+   * Opens an "Open in Traycer" link in the window a press on that chat's
+   * notification would go to, once that window's GUI can hear it.
+   */
+  deliverChatLink(link: ChatLink): void {
+    this.pendingChatLink = link;
+    this.flushPendingChatLink();
+  }
+
+  /** Whether the window's GUI hears a press: one sent before is lost. */
+  setNotificationClickListening(windowId: string, listening: boolean): void {
+    if (!listening) {
+      this.notificationClickWindowIds.delete(windowId);
+      return;
+    }
+    this.notificationClickWindowIds.add(windowId);
+    this.flushPendingChatLink();
+  }
+
+  private flushPendingChatLink(): void {
+    const link = this.pendingChatLink;
+    if (link === null) return;
+    const windowId =
+      this.resolveNotificationOpenWindowId(
+        parseNotificationClickTarget(link),
+      ) ??
+      this.ownership.getOwnerForEpic(link.epicId) ??
+      this.windowRegistry.getMruRecord()?.windowId ??
+      null;
+    if (windowId === null || !this.notificationClickWindowIds.has(windowId))
+      return;
+    this.pendingChatLink = null;
+    this.focusAndDeliver(windowId, RunnerHostEvent.notificationClick, link);
+  }
+
+  /**
    * Structured feeds wait for main's delivery decision, including when the
    * sender is focused. Legacy callers already drew their own toast.
    */
@@ -1646,6 +1686,7 @@ export class RunnerIpcBridge {
    */
   markRendererUnavailable(windowId: string): void {
     this.sandboxArtifacts.dropWindow(windowId);
+    this.notificationClickWindowIds.delete(windowId);
     this.appLifecycleReadyWindowIds.delete(windowId);
     const removed = this.unsyncedEditsSnapshots.delete(windowId);
     // The reset renderer's preload realm is gone with its subscribers; a
@@ -2166,6 +2207,11 @@ export class RunnerIpcBridge {
     for (const windowId of this.appLifecycleReadyWindowIds) {
       if (!liveWindowIds.has(windowId)) {
         this.appLifecycleReadyWindowIds.delete(windowId);
+      }
+    }
+    for (const windowId of this.notificationClickWindowIds) {
+      if (!liveWindowIds.has(windowId)) {
+        this.notificationClickWindowIds.delete(windowId);
       }
     }
     for (const windowId of this.hostQuitListeningWindowIds) {
