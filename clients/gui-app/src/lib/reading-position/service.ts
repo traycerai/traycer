@@ -10,6 +10,8 @@ import type {
 const SCHEMA_VERSION = 1;
 const PERSIST_DELAY_MS = 160;
 const MAX_STORED_RECORDS = 1_000;
+// Pruning parses every record, so it waits for a batch worth removing.
+const PRUNE_MARGIN = 100;
 const TOMBSTONE_LIMIT = 500;
 const PRESERVED_VIEW_TTL_MS = 5_000;
 
@@ -389,25 +391,31 @@ export function readExactReadingPosition<T>(
   return readSlot(identity, surfaceKind, "view", validate);
 }
 
-export function deleteReadingPositionView(viewKey: string): void {
-  if (preservedViewDeletions.delete(viewKey)) return;
-  const removeMatching = (key: string, record: ReadingPositionRecord): void => {
-    if (record.slot !== "view" || record.identity.viewKey !== viewKey) return;
-    records.delete(key);
-    pendingWrites.delete(key);
-    if (typeof window !== "undefined" && !key.startsWith("session:")) {
-      window.localStorage.removeItem(key);
+export function deleteReadingPositionViews(
+  viewKeys: ReadonlyArray<string>,
+): void {
+  const closed = new Set(
+    viewKeys.filter((viewKey) => !preservedViewDeletions.delete(viewKey)),
+  );
+  if (closed.size === 0) return;
+  for (const entries of [records, pendingWrites]) {
+    for (const [key, record] of entries) {
+      if (record.slot === "view" && closed.has(record.identity.viewKey)) {
+        entries.delete(key);
+      }
     }
-  };
-  for (const [key, record] of [...records]) removeMatching(key, record);
+  }
   if (typeof window === "undefined" || activeAccountId === null) return;
   const prefix = accountPrefix(activeAccountId);
   try {
+    const coordinates = new Set([...closed].map(encodeURIComponent));
     for (const key of storageKeys()) {
       if (!key.startsWith(prefix)) continue;
-      const raw = window.localStorage.getItem(key);
-      const record = raw === null ? null : parseRecord(raw);
-      if (record !== null) removeMatching(key, record);
+      // `storageKey` encodes every part, so ":" only ever separates them.
+      const [, slot, , coordinate] = key.slice(prefix.length).split(":");
+      if (slot === "view" && coordinates.has(coordinate)) {
+        window.localStorage.removeItem(key);
+      }
     }
   } catch (error) {
     warnStorageFailure(error);
@@ -582,11 +590,12 @@ function pruneStorage(): void {
   if (typeof window === "undefined" || activeAccountId === null) return;
   // Avoid a prefix scan on ordinary settled scroll writes. Other Traycer keys
   // can make this threshold conservative (scan early), never unsafe.
-  if (window.localStorage.length <= MAX_STORED_RECORDS) return;
+  if (window.localStorage.length <= MAX_STORED_RECORDS + PRUNE_MARGIN) return;
   const prefix = accountPrefix(activeAccountId);
   try {
-    const candidates = storageKeys().flatMap((key) => {
-      if (!key.startsWith(prefix)) return [];
+    const keys = storageKeys().filter((key) => key.startsWith(prefix));
+    if (keys.length <= MAX_STORED_RECORDS + PRUNE_MARGIN) return;
+    const candidates = keys.flatMap((key) => {
       const raw = window.localStorage.getItem(key);
       if (raw === null) return [];
       const record = parseRecord(raw);
