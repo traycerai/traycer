@@ -2915,7 +2915,7 @@ describe("terminal-completion boundary - opaque single-owner sealer/writer, sess
       ),
     );
     expect(source).toMatch(
-      /export type CompleteExecutorSegment = \(\) => Promise<AttemptCommitOutcome>;/,
+      /export type CompleteExecutorSegment = \(\) => Promise<ExecutorCompletionOutcome>;/,
     );
   });
 

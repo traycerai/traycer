@@ -244,7 +244,17 @@ const canvasStore = openProofCanvas("canvas", {
       { x, y: 0, w, h, title, page, pos: String(index) },
     ]),
   ),
-  notes: { note: { type: "title", x: 0, y: -160, text: "Sign-up flow" } },
+  notes: {
+    note: { type: "title", x: 0, y: -160, text: "Sign-up flow" },
+    sticky: {
+      type: "sticky",
+      x: 283,
+      y: -80,
+      w: 240,
+      h: 340,
+      text: "Payment still needs its error state",
+    },
+  },
   order: Object.keys(BOARDS),
   extra: {},
 });
@@ -448,6 +458,11 @@ declare global {
       /** The phone's Back: whether the screen took it. */
       readonly back: () => boolean;
       readonly showTile: (artifact: string) => void;
+      /** A title put on the canvas with no press here, as another person's is. */
+      readonly addNote: (at: {
+        readonly x: number;
+        readonly y: number;
+      }) => void;
       /** Shows the artifact in a second tile beside the first. */
       readonly showBeside: (artifact: string) => void;
       /** Closes the artifact's tile and opens it again as a new one. */
@@ -472,6 +487,8 @@ window.__phoneArtifactProbe = {
     useEpicCanvasStore
       .getState()
       .setActiveTileTab(TAB_ID, PANE_ID, `${artifact}-instance`),
+  addNote: ({ x, y }) =>
+    canvasStore.addNote("theirs", { type: "title", x, y, text: "Their note" }),
   showBeside: (artifact) =>
     useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
       instanceId: `${artifact}-instance`,
@@ -545,7 +562,7 @@ const messengerFactory = createFixtureMessengerFactory({
     "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
       const threadId = `thread-${String((createdThreads += 1))}`;
       const { anchor, artifactId } = request;
-      if (anchor?.kind === "element") {
+      if (anchor?.kind === "element" || anchor?.kind === "canvas-point") {
         const { kind: anchorKind, ...where } = anchor;
         const thread = commentOn(threadId, request.content, {
           createdByUserId: USER_ID,

@@ -300,6 +300,16 @@ export function useCourierDetailedView(chatId: string): boolean {
   return byDefault;
 }
 
+/** Calls `onPick` when a view is picked for this chat, before it is drawn. */
+export function subscribeCourierViewPick(
+  chatId: string,
+  onPick: () => void,
+): () => void {
+  return useCourierDetailedViewStore.subscribe((state, before) => {
+    if (viewChoiceOf(state, chatId) !== viewChoiceOf(before, chatId)) onPick();
+  });
+}
+
 /** The view the person chose for this chat on this device, or `null` for none. */
 export function useCourierViewChoice(
   chatId: string,

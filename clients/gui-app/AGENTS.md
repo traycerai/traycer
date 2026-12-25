@@ -500,6 +500,12 @@ dispatch - is a Playwright spec in `browser-tests/` against a fixture page in
 with `bun run test:browser browser-tests/<file>.spec.ts`; CI runs them all in
 `browser-regressions.yml`. Everything else stays in Vitest.
 
+The dev app mounts everything twice (React's strict mode); a release and the
+fixture pages do not. Mounted twice, a chat that opens at a saved place far from
+its end lands near its top.
+Before you report a wrong place, take `<StrictMode>` off in
+`desktop/src/renderer-shell/renderer-app.tsx`, uncommitted, and try again.
+
 ## Status colors
 
 Four status roles, each a `--<role>` / `--<role>-foreground` pair registered in

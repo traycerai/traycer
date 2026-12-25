@@ -85,10 +85,14 @@ import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-re
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
+import type { EnvironmentCloudResponse } from "@/lib/environment/environment-cloud-calls";
+import { noteItemSaved } from "@/lib/environment/revision-reads";
 import { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   configurationWriteIssue,
   type ConfigurationWriteIssue,
@@ -1125,7 +1129,7 @@ function useEnvironmentTokenSave(enabled: boolean): {
   const submitted = useSubmittedSecretInput<string>(SAVE_FAILED);
   const queryClient = useQueryClient();
   const put = useSecretsOperationMutation<
-    EnvironmentConfigurationItemWriteResponse,
+    EnvironmentCloudResponse<"environment.configuration.items.put">,
     TokenPut
   >({
     mutationKey: environmentMutationKeys.configurationItemsPut(),
@@ -1140,11 +1144,20 @@ function useEnvironmentTokenSave(enabled: boolean): {
         revision: request.revision,
         from: null,
       }),
-    onSettled: (_result, _error, request) => {
+    onSettled: (result, _error, request) => {
       submitted.clear();
-      invalidateConfigurationReads(queryClient, request.environmentId, [
-        "environment.configuration.items",
-      ]);
+      if (result !== undefined)
+        noteItemSaved(
+          queryClient,
+          { environmentId: request.environmentId, kind: "env_override" },
+          result.movedTo,
+        );
+      void refreshReadsAfterItemWrite(
+        queryClient,
+        request.environmentId,
+        result?.outcome === "saved",
+        ITEM_READS,
+      );
     },
     onError: (error) => toastFromHostError(error, SAVE_FAILED),
   });
