@@ -98,9 +98,9 @@ export function WorkerChangesButton(props: {
           onClick={() => {
             setOpen(!open);
           }}
-          className="pointer-events-auto relative shrink-0"
+          className="pointer-events-auto relative min-w-8 shrink"
         >
-          <span className="font-normal text-foreground/75 underline decoration-foreground/30 underline-offset-2">
+          <span className="min-w-0 truncate font-normal text-foreground/75 underline decoration-foreground/30 underline-offset-2">
             {skillWorkersPhrase(skillWorkersOf(byWorkers))}
           </span>
         </Button>
