@@ -5,7 +5,6 @@ import {
   AnchoredDraftPopover,
   type AnchoredDraftTidInsertion,
 } from "@/components/comments/anchored-draft-popover";
-import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
@@ -36,7 +35,6 @@ import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-ad
 import { takesEscape } from "@/stores/active-tile-owner";
 import type { CanvasSelection } from "./canvas-selection-store";
 import {
-  use,
   useCallback,
   useContext,
   useEffect,
@@ -172,7 +170,6 @@ export function CanvasSelectionProvider(
   const hostClient = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
-  const docked = use(TileDockContext) !== null;
   const commentsEnabled = useFrameCommentsEnabled();
   const [commentMessage, setCommentMessage] = useState<string | null>(null);
   const openComment = useCallback(
@@ -553,10 +550,14 @@ export function CanvasSelectionProvider(
             target.closest(PAGE) !== null
           }
           onCreated={() => undefined}
-          onClosed={() => {
-            // On a phone the box is not beside the element, so an outline
-            // left after it would mark nothing.
-            if (docked && registry.view?.commenting === true && holdsElement())
+          onClosed={(yielded) => {
+            // The outline shows what the box is about, so it goes with it. A
+            // box that yields to another pick leaves that pick its outline.
+            if (
+              !yielded &&
+              registry.view?.commenting === true &&
+              holdsElement()
+            )
               dropElement();
           }}
           onTidInserted={adoptInsertedTid}
@@ -820,7 +821,6 @@ export function CanvasSelectionProvider(
       scope,
       selectionOwner,
       commentsEnabled,
-      docked,
       epicId,
       owner,
       openComment,

@@ -144,9 +144,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // root-inline fragment; @1.2 remains frozen for older peers. @1.4 adds
     // the seed coverage receipt, @1.5 the optional chain position, @1.6
     // the client's minimum published-position request, @1.7 its question for
-    // the records of earlier documents, @1.8 what it placed again of them and
-    // @1.9 the export identity guard.
-    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(9);
+    // the records of earlier documents, @1.8 what it placed again of them,
+    // @1.9 the export identity guard and @1.10 records that could not be read.
+    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(10);
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;

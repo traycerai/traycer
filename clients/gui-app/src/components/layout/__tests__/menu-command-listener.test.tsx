@@ -473,6 +473,16 @@ function renderMenuWithThemeEditor(
   );
 }
 
+// ThemeEditorHost loads the panel's module when a draft opens, and renders
+// nothing until then. Loading it cold can outlast findBy's default wait, so
+// await that load itself and look for the dialog afterwards.
+async function findThemeEditor(): Promise<HTMLElement> {
+  await act(async () => {
+    await import("@/components/settings/themes/theme-editor-panel");
+  });
+  return screen.findByRole("dialog", { name: "Theme editor" });
+}
+
 describe("<MenuCommandListener />", () => {
   beforeEach(() => {
     navigateMock.mockClear();
@@ -644,7 +654,7 @@ describe("<MenuCommandListener />", () => {
     renderMenuWithThemeEditor(menu, vi.fn());
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     fireEvent.change(within(editor).getByLabelText("Theme name"), {
       target: { value: "Draft preserved" },
     });
@@ -723,7 +733,7 @@ describe("<MenuCommandListener />", () => {
     renderMenuWithThemeEditor(menu, onOutsideClick);
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     fireEvent.click(
       within(editor).getByRole("button", { name: "Pick from interface" }),
     );

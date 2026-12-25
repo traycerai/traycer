@@ -966,6 +966,17 @@ export interface EpicCanvasStore {
     publishedInstanceId: string,
     liveRef: EpicCanvasTileRef,
   ) => void;
+  /**
+   * Swap an open artifact tile (for example a file taken over by a page) in
+   * place for its live successor without stealing focus from another active
+   * tab and without recording the superseded tile in closed-tab recovery.
+   */
+  replaceArtifactTileInTab: (
+    tabId: string,
+    paneId: string,
+    instanceId: string,
+    replacementRef: EpicCanvasTileRef,
+  ) => void;
   /** Retarget an open top-level chat-draft tile's host in place without remounting. */
   updateChatDraftTileHost: (
     epicId: string,
@@ -3729,6 +3740,20 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
             };
           });
+        },
+
+        replaceArtifactTileInTab: (
+          tabId,
+          paneId,
+          instanceId,
+          replacementRef,
+        ) => {
+          get().replacePublishedChatTileInTab(
+            tabId,
+            paneId,
+            instanceId,
+            replacementRef,
+          );
         },
 
         updateChatDraftTileHost: (epicId, draftId, hostId) => {

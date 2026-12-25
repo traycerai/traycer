@@ -58,7 +58,7 @@ function artifactRecord(
     });
   }
   return epicArtifactRecordSchema.parse(
-    artifact.kind === "ticket" ? { ...base, assignee: "", status: 0 } : base,
+    artifact.kind === "ticket" ? { ...base, status: 0 } : base,
   );
 }
 
