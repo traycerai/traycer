@@ -16,7 +16,11 @@
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { v4 as uuidv4 } from "uuid";
 import type { DesktopJsonValue } from "@/lib/windows/types";
-import type { EpicCanvasState, EpicCanvasTileRef } from "./types";
+import {
+  isChatOpeningTileRef,
+  type EpicCanvasState,
+  type EpicCanvasTileRef,
+} from "./types";
 import type {
   SizesByGroupId,
   SplitDirection,
@@ -200,7 +204,8 @@ function parsePersistedTiles(
   for (const [instanceId, raw] of Object.entries(value)) {
     const local = current?.tilesByInstanceId[instanceId];
     // A null slot is a tile that is never saved: a pending browser tab, which
-    // may echo after the local tile has already rebound, or a text diff.
+    // may echo after the local tile has already rebound, a text diff or a chat
+    // that is still opening.
     if (raw === null && local !== undefined && mayHaveNullSlot(local)) {
       out[instanceId] = local;
       continue;
@@ -215,12 +220,19 @@ function parsePersistedTiles(
 }
 
 function mayHaveNullSlot(ref: EpicCanvasTileRef): boolean {
-  return ref.type === "browser-session" || isTextDiffTile(ref);
+  return ref.type === "browser-session" || isWindowOnlyTile(ref);
 }
 
-/** A tab that carries its content, so nothing may write it to disk. */
-export function isTextDiffTile(ref: EpicCanvasTileRef): boolean {
-  return ref.type === "snapshot-diff" && ref.diff.kind === "snapshot-text";
+/**
+ * A tab whose content only this window holds, so nothing may write it to disk
+ * or reopen it later: a text diff, which carries its content, or a chat that
+ * is still opening.
+ */
+export function isWindowOnlyTile(ref: EpicCanvasTileRef): boolean {
+  return (
+    isChatOpeningTileRef(ref) ||
+    (ref.type === "snapshot-diff" && ref.diff.kind === "snapshot-text")
+  );
 }
 
 function parsePersistedSizes(

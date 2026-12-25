@@ -24,6 +24,11 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
+import {
+  readableSummary,
+  useTaskSandboxView,
+  type SandboxUsageRow,
+} from "@/hooks/usage-analytics/use-task-sandbox-view";
 import { formatUsd } from "@/lib/usage-analytics/cost-format";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration";
@@ -98,12 +103,6 @@ function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
   );
 }
 
-function readableSummary(
-  summary: HostSandboxUsageSummaryResponse | null,
-): HostSandboxUsageSummaryResponse | null {
-  return summary?.coverage === "unavailable" ? null : summary;
-}
-
 function AccountSandboxUsage(
   props: AccountSandboxUsageProps & {
     readonly sandboxes: readonly SandboxSummary[];
@@ -168,102 +167,39 @@ interface NamedTaskSandboxUsageProps extends TaskSandboxUsageProps {
   readonly sandboxes: readonly SandboxSummary[];
 }
 
-interface DrawnRows {
-  readonly rows: readonly SummaryRow[];
-  readonly hostIds: readonly string[];
-}
-
-const NOTHING_DRAWN: DrawnRows = { rows: [], hostIds: [] };
-
-/** What retained rows draw while their report reloads, and the hosts they were read for. */
-function drawnKey(drawn: DrawnRows): string {
-  return JSON.stringify([
-    drawn.rows.map((row) => [row.sandboxId, row.name ?? null, row.selectable]),
-    drawn.hostIds,
-  ]);
-}
-
 /**
  * A task's sandboxes that were charged in the period, largest first. The
  * heading's amount covers all of them, not only the rows read so far.
  */
 function TaskSandboxUsage(props: NamedTaskSandboxUsageProps): ReactNode {
-  const loading = props.loading === true;
-  const summary = loading ? null : readableSummary(props.summary);
-  const rows = useTaskRows(props, summary, loading);
-  if (!hostsKnown(props)) return null;
-  // Charges still arriving are said even before the first one settles.
-  const catchingUp = summary?.coverage === "partial";
-  const awaited = summary === null && (props.taskRows ?? []).length > 0;
-  // Every row read so far can be of a sandbox this app does not place in the
-  // task, with others still to read.
-  const moreToRead = summary !== null && props.paging.hasMore;
-  if (rows.length === 0 && !catchingUp && !awaited && !moreToRead) return null;
+  const view = useTaskSandboxView({
+    summary: props.summary,
+    loading: props.loading === true,
+    hasMore: props.paging.hasMore,
+    taskRows: props.taskRows,
+    taskHosts: props.taskHosts,
+    sandboxes: props.sandboxes,
+  });
+  if (view === null) return null;
   return (
     <TaskSandboxSection
-      rows={rows}
+      rows={view.rows}
       heading={sandboxHeading(
-        !loading && rows.length === 0 && !moreToRead,
-        loading,
-        formatCharge(summary?.totals?.settledAmountMc),
+        view.empty,
+        view.loading,
+        formatCharge(view.chargedMc),
       )}
-      loading={loading}
-      unavailable={summary === null}
-      catchingUp={catchingUp}
+      loading={view.loading}
+      unavailable={view.unavailable}
+      catchingUp={view.catchingUp}
       paging={props.paging}
       onSelect={props.onSelect}
     />
   );
 }
 
-/**
- * The rows last drawn stay while the report reloads, so a focused row and the
- * list's order survive a change of period. A sandbox that left the task
- * meanwhile is dropped at once.
- */
-function useTaskRows(
-  props: NamedTaskSandboxUsageProps,
-  summary: HostSandboxUsageSummaryResponse | null,
-  loading: boolean,
-): readonly SummaryRow[] {
-  const [drawn, setDrawn] = useState<DrawnRows>(NOTHING_DRAWN);
-  if (summary === null) return loading ? stillInTask(drawn, props) : [];
-  const rows = taskSummaryRows(props, summary);
-  const next = { rows, hostIds: attachedHostIds(props.taskHosts) };
-  if (drawnKey(next) !== drawnKey(drawn)) setDrawn(next);
-  return rows;
-}
-
-/** Whether the task's hosts are known, and it has any to charge for. */
-function hostsKnown(props: NamedTaskSandboxUsageProps): boolean {
-  const { taskRows, taskHosts } = props;
-  if (taskRows === null) return false;
-  return !(taskHosts?.kind === "none" && taskHosts.resolved === true);
-}
-
-function attachedHostIds(hosts: TaskHostsView | undefined): readonly string[] {
-  return hosts?.kind === "hosts"
-    ? hosts.hosts.map((host) => host.hostId).sort()
-    : [];
-}
-
-function stillInTask(
-  drawn: DrawnRows,
-  props: NamedTaskSandboxUsageProps,
-): readonly SummaryRow[] {
-  if (props.taskRows === undefined) return drawn.rows;
-  const attached = new Set(attachedHostIds(props.taskHosts));
-  if (drawn.hostIds.every((hostId) => attached.has(hostId))) return drawn.rows;
-  // A host left, and a sandbox missing from the list may have been on it.
-  const byId = sandboxesById(props.sandboxes);
-  return drawn.rows.filter((row) => {
-    const sandbox = byId.get(row.sandboxId);
-    return sandbox !== undefined && attached.has(sandbox.hostId);
-  });
-}
-
 function TaskSandboxSection(props: {
-  readonly rows: readonly SummaryRow[];
+  readonly rows: readonly SandboxUsageRow[];
   readonly heading: string;
   readonly loading: boolean;
   readonly unavailable: boolean;
@@ -362,7 +298,7 @@ function SandboxUsageStatus(props: {
 }
 
 function SandboxSummaryTable(props: {
-  readonly rows: readonly SummaryRow[];
+  readonly rows: readonly SandboxUsageRow[];
   readonly loading: boolean;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
@@ -393,7 +329,7 @@ function SandboxSummaryTable(props: {
 }
 
 function SandboxSummaryTableRow(props: {
-  readonly row: SummaryRow;
+  readonly row: SandboxUsageRow;
   readonly loading: boolean;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
@@ -429,15 +365,6 @@ function SandboxSummaryTableRow(props: {
   );
 }
 
-interface SummaryRow {
-  readonly sandboxId: string;
-  readonly name: string | undefined;
-  readonly report:
-    | HostSandboxUsageSummaryResponse["sandboxes"][number]
-    | undefined;
-  readonly selectable: boolean;
-}
-
 function totalHeadline(
   model: UsageSummaryResponse | null,
   sandboxTotal: number,
@@ -460,7 +387,7 @@ function formatCharge(value: number | null | undefined): string {
 }
 
 function sandboxTotals(
-  rows: readonly SummaryRow[],
+  rows: readonly SandboxUsageRow[],
   summary: HostSandboxUsageSummaryResponse,
 ): {
   total: number;
@@ -501,7 +428,7 @@ function sandboxTotals(
 function accountSummaryRows(
   summary: HostSandboxUsageSummaryResponse,
   sandboxes: readonly SandboxSummary[],
-): readonly SummaryRow[] {
+): readonly SandboxUsageRow[] {
   return summary.sandboxes.map((report) => ({
     sandboxId: report.sandboxId,
     name: sandboxes.find((sandbox) => sandbox.id === report.sandboxId)
@@ -509,40 +436,6 @@ function accountSummaryRows(
     report,
     selectable: true,
   }));
-}
-
-function sandboxesById(
-  sandboxes: readonly SandboxSummary[],
-): ReadonlyMap<string, SandboxSummary> {
-  return new Map(
-    [...sandboxes].reverse().map((sandbox) => [sandbox.id, sandbox]),
-  );
-}
-
-function taskSummaryRows(
-  props: NamedTaskSandboxUsageProps,
-  summary: HostSandboxUsageSummaryResponse,
-): readonly SummaryRow[] {
-  const { taskRows, taskHosts } = props;
-  const byId = sandboxesById(props.sandboxes);
-  const attached = new Set(attachedHostIds(taskHosts));
-  const current = new Set(taskRows?.map((sandbox) => sandbox.id));
-  return summary.sandboxes.flatMap((report) => {
-    const sandbox = byId.get(report.sandboxId);
-    const left =
-      taskHosts !== undefined &&
-      sandbox !== undefined &&
-      !attached.has(sandbox.hostId);
-    if (left) return [];
-    return [
-      {
-        sandboxId: report.sandboxId,
-        name: sandbox?.displayName,
-        report,
-        selectable: taskRows === undefined || current.has(report.sandboxId),
-      },
-    ];
-  });
 }
 
 function modelHasCompleteCost(

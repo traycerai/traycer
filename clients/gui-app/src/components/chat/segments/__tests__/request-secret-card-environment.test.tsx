@@ -96,11 +96,29 @@ interface Cloud {
   readonly holdingsReads: () => number;
 }
 
-/** The host `HOST_ID`, a sandbox of Acme's or of Personal, over a cloud double. */
-function sandboxCloud(options: {
+interface CloudOptions {
   readonly principal: "team" | "personal";
   readonly mayWrite: boolean;
-}): Cloud {
+}
+
+/** The host `HOST_ID`, a sandbox of Acme's or of Personal, over a cloud double. */
+function sandboxCloud(options: CloudOptions): Cloud {
+  return environmentCloud(options, SANDBOX);
+}
+
+/**
+ * The same host as a computer, in an environment that gives its secrets to its
+ * computers.
+ */
+function computerCloud(options: CloudOptions): Cloud {
+  session().line.secretsUsable = true;
+  return environmentCloud(options, null);
+}
+
+function environmentCloud(
+  options: CloudOptions,
+  sandbox: RemoteHostDirectoryEntry | null,
+): Cloud {
   const team = options.principal === "team";
   const environmentId = team ? ACME_ID : PERSONAL_ID;
   const harness = mountHarness({
@@ -132,7 +150,7 @@ function sandboxCloud(options: {
   });
   installHostConnectionRegistrySource({
     directory: {
-      findById: (hostId) => (hostId === HOST_ID ? SANDBOX : null),
+      findById: (hostId) => (hostId === HOST_ID ? sandbox : null),
       onDirectoryChanged: () => ({ dispose: () => undefined }),
     },
     leases: null,
@@ -151,7 +169,7 @@ function sandboxCloud(options: {
         })),
     holdingsReads: () =>
       harness.cloudRequests.filter((request) =>
-        request.url.includes("include=access&omit=removed"),
+        request.url.includes("include=access,computers&omit=removed"),
       ).length,
   };
   const base = secretsPath(environmentId);
@@ -159,15 +177,23 @@ function sandboxCloud(options: {
     authnAnswer(200, {
       environmentSecretsWrite: options.mayWrite,
       environmentSecretsEnabled: true,
+      ...(sandbox === null ? { environmentSecretsReachComputers: true } : {}),
       networkPolicy: { mode: "enforce", allow: [] },
     }),
   );
   harness.cloudResponses.set(`GET ${base}`, (request) => {
-    const holdings = request.url.includes("include=access&omit=removed");
+    const holdings = request.url.includes(
+      "include=access,computers&omit=removed",
+    );
     if (holdings && cloud.listFails) return authnAnswer(500, {});
     const secret = makeSecret({ name: SECRET.name, versionId: VERSION_2_ID });
     const row = holdings
-      ? { ...toListRow(secret, true), heldBy: [{ hostId: HOST_ID }] }
+      ? {
+          ...toListRow(secret, true),
+          ...(sandbox === null
+            ? { heldBy: [], computerRelease: "released" }
+            : { heldBy: [{ hostId: HOST_ID }] }),
+        }
       : toListRow(secret, false);
     return authnAnswer(200, {
       secrets: cloud.saved ? [row] : [],
@@ -566,23 +592,58 @@ function computer(principal: () => "none" | "personal" | "unread") {
 }
 
 describe("a secret asked for on a computer", () => {
-  it.each([
-    {
-      usable: null,
-      line: "Agents on this computer can't use a secret from Personal yet.",
-    },
-    { usable: true, line: "Update Traycer to answer this request." },
-  ])(
-    "shows only Skip once the computer is in an environment (usable: $usable)",
-    async ({ usable, line }) => {
+  it.each([null, false])(
+    "shows only Skip, and asks for none of the secrets, in an environment whose secrets its programs don't get (usable: %s)",
+    async (usable) => {
       session().line.secretsUsable = usable;
-      openCard(computer(() => "personal"));
+      const harness = computer(() => "personal");
+      openCard(harness);
 
-      await screen.findByText(line);
+      await screen.findByText(
+        "Agents on this computer can't use a secret from Personal yet.",
+      );
       expect(screen.queryByLabelText("Value for STRIPE_KEY")).toBeNull();
       expect(buttons()).toEqual(["Skip"]);
+      expect(
+        harness.cloudRequests.filter(({ url }) => url.includes("/secrets")),
+      ).toEqual([]);
     },
   );
+
+  it("saves the typed value at the cloud once its programs get the environment's secrets, then tells the host without it", async () => {
+    const cloud = computerCloud({ principal: "team", mayWrite: true });
+    openCard(cloud.harness);
+    await screen.findByText(
+      "Saved to Acme › Secrets for all its sandboxes and computers. Anyone who can run work on one of its computers can read it.",
+    );
+    await typeValue();
+
+    fireEvent.click(button("Save"));
+
+    await hostIsTold(ACME_ID);
+    expect(cloud.writes()).toEqual([
+      {
+        route: `POST ${secretsPath(ACME_ID)}/values`,
+        body: { name: SECRET.name, value: VALUE, destinationPatterns: [] },
+      },
+    ]);
+    expect(provided()).toEqual([]);
+    acceptTold();
+    expect(held(cloud.harness)).not.toContain(VALUE);
+  });
+
+  it("offers a plain member Keep for a name its programs get, and writes nothing for it", async () => {
+    const cloud = computerCloud({ principal: "team", mayWrite: false });
+    cloud.saved = true;
+    openCard(cloud.harness);
+    await screen.findByText(SAVED_LINE);
+    expect(buttons()).toEqual([KEEP, "Skip"]);
+
+    fireEvent.click(button(KEEP));
+
+    await hostIsTold(ACME_ID);
+    expect(cloud.writes()).toEqual([]);
+  });
 
   it("asks again with Retry when the host's place couldn't be read", async () => {
     let now: "none" | "unread" = "unread";

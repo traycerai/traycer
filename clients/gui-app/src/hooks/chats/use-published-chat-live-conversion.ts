@@ -7,10 +7,8 @@ import {
 } from "react";
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
-import { useOwnerSandboxOpensLive } from "@/hooks/chats/use-owner-sandbox-opens-live";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
-import { isPersonalSandboxOwner } from "@/lib/chats/team-sandbox-owner-identity";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
@@ -45,7 +43,6 @@ export function usePublishedChatLiveConversion(input: {
 }): void {
   const { node, epicId, viewTabId, paneId } = input;
   const ownerHostId = node.ownerHostId.length > 0 ? node.ownerHostId : null;
-  const ownerSandboxOpensLive = useOwnerSandboxOpensLive(ownerHostId);
   const ownerPoolState = useChatOwnerPoolState(ownerHostId);
   const published =
     useEpicChatRecordHead(
@@ -80,19 +77,14 @@ export function usePublishedChatLiveConversion(input: {
   const ownerCanServe =
     ownerPoolState === "ready" ||
     ((ownerPoolState === "legacy" || ownerPoolState === "holding") &&
-      (input.ownerStatus === "reachable" || ownerSandboxOpensLive));
+      input.ownerStatus === "reachable");
   const opensLive =
     ownerHostId !== null &&
     ownerCanServe &&
     !input.ownerRefusesStore &&
     !input.ownerIsThisHost &&
     recordOnOwner;
-  // Named in the tab, the owner keeps a personal sandbox asleep when it opens:
-  // only right for a chat the cloud can show.
-  const refPoolState =
-    !published && isPersonalSandboxOwner(ownerHostId)
-      ? "legacy"
-      : ownerPoolState;
+  const refPoolState = published ? ownerPoolState : "legacy";
   const converted = useRef(false);
   useEffect(() => {
     if (!opensLive || converted.current) return;

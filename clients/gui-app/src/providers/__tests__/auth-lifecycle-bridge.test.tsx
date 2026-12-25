@@ -11,6 +11,7 @@ import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { createStore } from "zustand";
 
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -96,6 +97,7 @@ function fakeOpenEpicHandle(id: string): OpenEpicStoreHandle & {
           writeCommands: [],
           hostTransportStatus: "open",
           snapshotMeta: null,
+          chatRecordListAnswerSequence: createStore<number>(() => 0),
         }) as never,
       subscribe: () => () => undefined,
     } as never,

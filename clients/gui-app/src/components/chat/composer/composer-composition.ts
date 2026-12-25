@@ -55,6 +55,36 @@ export function useChatTileComposing(instanceId: string): boolean {
 }
 
 /**
+ * Runs `then` once no word is being composed in that tile's box: at once, or
+ * when the word is in its text. Several wait in the order they asked.
+ */
+export function afterChatTileComposing(
+  instanceId: string,
+  then: () => void,
+): void {
+  if (!composingChatTiles.has(instanceId)) {
+    then();
+    return;
+  }
+  const unsubscribe = composingChatTiles.subscribe(() => {
+    if (composingChatTiles.has(instanceId)) return;
+    unsubscribe();
+    then();
+  });
+}
+
+/** Reads the word being composed into its editor's text. One at a time exists. */
+let readOpenWord: (() => void) | null = null;
+
+/**
+ * For what takes that tile's text now and cannot wait for its word: the text
+ * has the word as far as it is written.
+ */
+export function readChatTileWord(instanceId: string): void {
+  if (composingChatTiles.has(instanceId)) readOpenWord?.();
+}
+
+/**
  * Reports `editor`'s compositions to the nearest
  * {@link ComposerCompositionContext}.
  *
@@ -78,19 +108,27 @@ export function useComposerCompositionReport(editor: Editor | null): void {
     const dom = editor.view.dom;
     let composing = false;
     let ending: number | null = null;
+    const readWord = () => {
+      if (!editor.isDestroyed) flushEditorDOM(editor.view);
+    };
+    const closeWord = () => {
+      composing = false;
+      if (readOpenWord === readWord) readOpenWord = null;
+    };
     const cancelEnding = () => {
       if (ending === null) return;
       window.clearTimeout(ending);
       ending = null;
     };
     const finish = () => {
-      composing = false;
-      flushEditorDOM(editor.view);
+      closeWord();
+      readWord();
       report(false);
     };
     const start = () => {
       cancelEnding();
       composing = true;
+      readOpenWord = readWord;
       report(true);
     };
     const end = () => {
@@ -115,7 +153,8 @@ export function useComposerCompositionReport(editor: Editor | null): void {
       cancelEnding();
       // Any other swap that removes the box mid-word: the editor and its DOM
       // still hold the word here.
-      if (composing && !editor.isDestroyed) flushEditorDOM(editor.view);
+      if (composing) readWord();
+      closeWord();
       report(false);
     };
   }, [editor, report]);
