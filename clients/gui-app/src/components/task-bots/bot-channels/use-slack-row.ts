@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
@@ -12,13 +12,14 @@ import {
   useBotChatServicesQuery,
   useChatServicePress,
 } from "@/hooks/bot-connectors/use-bot-chat-services";
-import type {
-  BotSlackApp,
-  SlackAppConnectPress,
-} from "@/hooks/bot-connectors/use-bot-slack-app";
-import { useSlackPage } from "@/hooks/bot-connectors/use-slack-page";
+import type { BotSlackApp } from "@/hooks/bot-connectors/use-bot-slack-app";
+import {
+  useSlackPage,
+  type SlackPageTrip,
+} from "@/hooks/bot-connectors/use-slack-page";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
+  needsConnection,
   slackRowState,
   type SlackRowPress,
   type SlackRowState,
@@ -63,10 +64,25 @@ function pageOf(
   }
 }
 
-function knownToServer(service: ChatService | null): boolean {
+function knownToServer(
+  service: ChatService | null,
+  { refusal }: BotSlackApp,
+): boolean {
   return (
     service !== null &&
-    (service.waiting !== null || service.removed || service.organisationWide)
+    (service.waiting !== null ||
+      service.removed ||
+      service.organisationWide ||
+      refusal === "admin_denied")
+  );
+}
+
+function canLeaveRow(
+  slackApp: BotSlackApp,
+  app: SlackAppState | undefined,
+): boolean {
+  return (
+    slackApp.holder !== "connect" || (app !== undefined && "installKey" in app)
   );
 }
 
@@ -90,64 +106,98 @@ export function useSlackRow(args: {
   const openLink = useOpenLink();
   const [asked, setAsked] = useState(false);
   const [trip, setTrip] = useState(false);
+  const [noPage, setNoPage] = useState(false);
+  const adding = useRef(0);
   const service =
     services.data?.find(({ provider }) => provider === "slack") ?? null;
   const attempt =
     trip || service?.waiting?.for === "workspace" ? page.attempt : null;
   const app = slackApp.query.data;
+  const asks = asked && needsConnection(service) !== null;
   const reading =
     app !== undefined && app.state !== "connected" && services.isLoading;
 
   /** Ends the wait on the server too, where it holds one. */
   const clear = (): void => {
-    setAsked(false);
-    setTrip(false);
+    setNoPage(false);
     slackApp.dismiss();
     chat.reset();
     if (app !== undefined && "installKey" in app && app.state !== "connected")
       void slackApp.disconnect(app.installKey);
-    else if (knownToServer(service) || slackApp.refusal === "admin_denied")
+    else if (knownToServer(service, slackApp))
       chat.mutate({ provider: "slack", action: "dismiss" });
   };
 
   const openPage = (
-    onlyPerson: boolean,
+    trip: Pick<SlackPageTrip, "onlyPerson" | "waitingBot">,
     onSignedIn: () => void,
     onEnded: () => void,
   ): void => {
-    setAsked(false);
     setTrip(true);
     page.open({
-      onlyPerson,
+      ...trip,
       onEnd: (end) => {
         if (end === "connected") {
+          setAsked(false);
           setTrip(false);
+          setNoPage(false);
           onSignedIn();
           return;
         }
         onEnded();
+        if (end === "failed") {
+          setTrip(false);
+          setNoPage(true);
+          return;
+        }
+        if (end === "attempt_failed") return;
+        setTrip(false);
         if (end !== "cancelled") return;
         // Cancel on Slack's page ends the wait there: the reads tell.
-        setTrip(false);
+        setAsked(false);
+        setNoPage(false);
+        chat.reset();
         void slackApp.query.refetch();
         void services.refetch();
       },
     });
   };
-  const connect = (onlyPerson: boolean): SlackAppConnectPress => ({
-    signIn: (onSignedIn, onEnded) => openPage(onlyPerson, onSignedIn, onEnded),
-    onHandle: args.onHandle,
-  });
-  const add = (): void => {
+  /** Slack's page for an Add, whose wait the server has just begun. */
+  const openPageForAdd = async (
+    onSignedIn: () => void,
+    onEnded: () => void,
+  ): Promise<void> => {
+    const press = adding.current;
+    const { data } = await services.refetch();
+    // ✕ ended it before the page was open.
+    if (press !== adding.current) return;
+    const slack = data?.find(({ provider }) => provider === "slack");
+    openPage(
+      {
+        onlyPerson: service !== null,
+        waitingBot: slack?.waiting?.for === "workspace" ? bot.botChatId : null,
+      },
+      onSignedIn,
+      onEnded,
+    );
+  };
+  /** Clears the line that the last press left, before the next one. */
+  const startOver = (): void => {
+    slackApp.endTrip();
     if (attempt !== null) dismissFailedReturn(attempt);
     chat.reset();
+    setNoPage(false);
     setTrip(false);
-    if (
-      service !== null &&
-      (service.whoCanConnect !== null || service.reconnect)
-    )
-      setAsked(true);
-    else slackApp.connect(connect(service !== null));
+  };
+  const add = (): void => {
+    startOver();
+    if (needsConnection(service) !== null) setAsked(true);
+    else
+      slackApp.connect({
+        signIn: (onSignedIn, onEnded) =>
+          void openPageForAdd(onSignedIn, onEnded),
+        onHandle: args.onHandle,
+      });
   };
   const press: SlackRow["press"] = (pressed) => {
     const url = pageOf(pressed, app, service);
@@ -161,7 +211,16 @@ export function useSlackRow(args: {
         return;
       case "finish":
       case "connect_again":
-        slackApp.finish(connect(false));
+        startOver();
+        slackApp.finish({
+          signIn: (onSignedIn, onEnded) =>
+            openPage(
+              { onlyPerson: false, waitingBot: null },
+              onSignedIn,
+              onEnded,
+            ),
+          onHandle: args.onHandle,
+        });
         return;
       case "permissions":
         chat.mutate(
@@ -198,7 +257,8 @@ export function useSlackRow(args: {
           failed: slackApp.failed,
           holder: slackApp.holder,
           attempt,
-          asked,
+          asked: asks,
+          noPage,
           pressFailed: chat.isError,
         })
       : null,
@@ -207,15 +267,24 @@ export function useSlackRow(args: {
     busy: chat.isPending || slackApp.holder === "disconnect",
     press,
     leave: () => {
-      if (attempt !== null) {
-        dismissFailedReturn(attempt);
+      adding.current += 1;
+      slackApp.endTrip();
+      if (attempt !== null && attemptPhase(attempt) !== "failed") {
+        // Stays on the row until it has ended: a Cancel can fail.
         returnActions(attempt).cancel();
+        return;
+      }
+      if (attempt !== null) dismissFailedReturn(attempt);
+      setTrip(false);
+      // Goes back to what the row said before Slack was pressed.
+      if (asks) {
+        setAsked(false);
+        setNoPage(false);
+        return;
       }
       clear();
     },
-    canLeave:
-      slackApp.holder !== "connect" ||
-      (app !== undefined && "installKey" in app),
+    canLeave: canLeaveRow(slackApp, app),
     turnedDown: () => chat.mutate({ provider: "slack", action: "turned_down" }),
     remove: async () => {
       if (app?.state === "connected") await slackApp.disconnect(app.installKey);
