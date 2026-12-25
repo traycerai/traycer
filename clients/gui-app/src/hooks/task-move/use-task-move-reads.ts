@@ -185,6 +185,7 @@ export function useTaskMoveReads(
     runningShellChatIds,
     destinationAccess: destinationSetup.access,
     destinationSecrets: destinationSetup.secrets,
+    secretsReachComputers: destinationSetup.secretsReachComputers,
     destinationConnectors: destinationSetup.connectors,
   };
   const waiting =

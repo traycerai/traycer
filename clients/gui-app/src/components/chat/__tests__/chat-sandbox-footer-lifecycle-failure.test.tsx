@@ -152,6 +152,7 @@ function renderFooter(state: ChatSandboxState): {
             startAsked: false,
           }).line
         }
+        typingStarts
       />
     </SandboxBillingRuntime>
   );
@@ -191,6 +192,7 @@ function renderUnreachableFooter(state: ChatSandboxState): void {
               startAsked: false,
             }).line
           }
+          typingStarts
         />
       </QueryClientProvider>
     </RunnerHostProvider>,

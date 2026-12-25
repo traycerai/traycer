@@ -2307,7 +2307,7 @@ describe("PublishedChatTile - a sandbox chat's state, by precedence", () => {
       expect(screen.getByTestId("chat-tile-session-view").textContent).toBe(
         line,
       );
-      expect(document.body.textContent).not.toContain("your next message");
+      expect(document.body.textContent).not.toContain("when you type");
       expect(document.body.textContent).not.toContain("isn't available");
     },
   );

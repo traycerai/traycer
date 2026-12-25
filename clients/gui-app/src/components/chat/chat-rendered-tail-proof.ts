@@ -26,12 +26,7 @@ function renderedBoxMatches(
   measured: number | undefined,
 ): boolean {
   const style = getComputedStyle(element);
-  if (
-    style.display === "none" ||
-    style.visibility === "hidden" ||
-    style.contentVisibility === "hidden"
-  )
-    return false;
+  if (style.display === "none" || style.visibility === "hidden") return false;
   const height = element.getBoundingClientRect().height;
   return (
     measured !== undefined && height > 0 && Math.abs(height - measured) <= 0.5

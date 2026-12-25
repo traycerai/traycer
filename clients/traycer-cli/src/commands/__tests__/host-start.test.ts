@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
@@ -22,6 +22,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
@@ -118,9 +119,19 @@ import type {
   HostStartAdoptionGrant,
 } from "../../host/host-start-adoption";
 import * as hostStartAdoptionModule from "../../host/host-start-adoption";
-import { publishHostStartAdoption as publishAtHome } from "@traycer-clients/shared/host-start-adoption";
+import {
+  publishHostStartAdoption as publishAtHome,
+  type HostStartAdoptionLease,
+} from "@traycer-clients/shared/host-start-adoption";
 import { withUpdateContender } from "@traycer-clients/shared/host-update";
-import { updateAttemptRecordPath } from "@traycer-clients/shared/host-update/paths";
+import {
+  updateAttemptLockPath,
+  updateAttemptRecordPath,
+} from "@traycer-clients/shared/host-update/paths";
+import {
+  endGrantPublishers,
+  startGrantPublisher,
+} from "../../host/__tests__/fixtures/grant-publisher";
 import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
 import {
   currentInstallArch,
@@ -8463,6 +8474,146 @@ describe("runHostStart - host-start adoption handoff", () => {
   });
 });
 
+/** Run `body` as a living command that offers its grant to this very service. */
+async function withOfferedGrant(
+  body: (lease: HostStartAdoptionLease) => Promise<void>,
+): Promise<void> {
+  const home = hostHomeDir("production");
+  const outcome = await withUpdateContender(
+    {
+      hostHomeDir: home,
+      reason: "nonce-test",
+      waitMs: 0,
+      pollIntervalMs: 10,
+      admission: "recovery-maintenance",
+    },
+    async (capability) => {
+      const lease = await publishAtHome(
+        capability,
+        home,
+        LABELLED_START.serviceLabel,
+        "terminal",
+      );
+      try {
+        await body(lease);
+      } finally {
+        await lease.cancel();
+      }
+    },
+  );
+  expect(outcome.kind).toBe("ran");
+}
+
+describe("runHostStart - a killed command's grant", () => {
+  const exec = "/opt/traycer/host/install/traycer-host";
+  const home = (): string => hostHomeDir("production");
+
+  afterEach(async () => {
+    await endGrantPublishers();
+    rmSync(updateAttemptLockPath(home()), { force: true });
+    rmSync(join(home(), ".host-start-adoption.json"), { force: true });
+  });
+
+  it("parks a start under a mode other than Background with no desktop running", async () => {
+    const publisher = await startGrantPublisher(
+      home(),
+      LABELLED_START.serviceLabel,
+    );
+    await publisher.publish();
+    await publisher.kill();
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+
+    await runUntilExit(
+      () =>
+        runHostStart(LABELLED_START, {
+          ...withLifecyclePolicy(
+            deps,
+            "linked",
+            hostStartAdoptionModule.consumeHostStartAdoption,
+            async () => ({ kind: "absent" }),
+            async () => "indeterminate",
+          ),
+          admitHostStartSpawn: defaultRunHostStartDeps.admitHostStartSpawn,
+        }),
+      recorded,
+    );
+
+    expect(recorded.exited).toBe(0);
+    expect(recorded.loggerInfos).toContainEqual({
+      message: "Host supervisor parked by lifecycle policy",
+      fields: { mode: "linked" },
+    });
+    expect(recorded.markers).toEqual([]);
+    expect(recorded.spawnCalls).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "ends the host when the command is killed between the claim and the acknowledgement, and the next try runs exactly one",
+    async () => {
+      const publisher = await startGrantPublisher(
+        home(),
+        LABELLED_START.serviceLabel,
+      );
+      const nonce = await publisher.publish();
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const hosts: ChildProcess[] = [];
+      const ends: Promise<unknown>[] = [];
+      onTestFinished(async () => {
+        for (const host of hosts) host.kill("SIGKILL");
+        await Promise.all(ends);
+      });
+      const secondAdmitted = Promise.withResolvers<void>();
+      const exited = runUntilExit(
+        () =>
+          runHostStart(
+            { ...LABELLED_START, adoptionNonce: nonce },
+            {
+              ...deps,
+              maxRelaunches: 1,
+              spawn: () => {
+                const host = spawn(
+                  process.execPath,
+                  ["-e", "setInterval(() => {}, 1000)"],
+                  { stdio: "ignore" },
+                );
+                hosts.push(host);
+                ends.push(once(host, "exit"));
+                return host;
+              },
+              admitHostStartSpawn: async (options, run, beside, handoff) => {
+                const admission =
+                  await defaultRunHostStartDeps.admitHostStartSpawn(
+                    options,
+                    async () => {
+                      const host = await run();
+                      if (hosts.length === 1) await publisher.kill();
+                      return host;
+                    },
+                    beside,
+                    handoff,
+                  );
+                secondAdmitted.resolve();
+                return admission;
+              },
+            },
+          ),
+        recorded,
+      );
+      await secondAdmitted.promise;
+
+      expect(hosts).toHaveLength(2);
+      await ends[0];
+      expect(hosts[0].signalCode).toBe("SIGTERM");
+      expect(hosts[1].killed).toBe(false);
+      expect(hosts[1].exitCode).toBeNull();
+
+      hosts[1].kill("SIGKILL");
+      await exited;
+      expect(hosts).toHaveLength(2);
+    },
+  );
+});
+
 describe("runHostStart - nonce-less service refusal", () => {
   const exec = "/opt/traycer/host/install/traycer-host";
 
@@ -8534,105 +8685,99 @@ describe("runHostStart - nonce-less service refusal", () => {
     },
   );
 
-  it.each([
-    [false, 66, 1],
-    [true, 80, 0],
-  ] as const)(
-    "Windows retry promise %s exits %i",
-    async (launcherRetry, expected, sleeps) => {
-      const home = hostHomeDir("production");
-      const outcome = await withUpdateContender(
-        {
-          hostHomeDir: home,
-          reason: "nonce-test",
-          waitMs: 0,
-          pollIntervalMs: 10,
-          admission: "recovery-maintenance",
-        },
-        async (capability) => {
-          const lease = await publishAtHome(
-            capability,
-            home,
-            LABELLED_START.serviceLabel,
-            "terminal",
-          );
-          try {
-            const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-            const sleep = vi.fn(async () => undefined);
-            await runUntilExit(
-              () =>
-                runHostStart(
-                  { ...LABELLED_START, launcherRetry },
-                  {
-                    ...withLifecyclePlatform(deps, "win32"),
-                    maxRelaunches: 1,
-                    sleep,
-                    admitHostStartSpawn:
-                      defaultRunHostStartDeps.admitHostStartSpawn,
-                  },
-                ),
-              recorded,
-            );
-            expect(recorded.exited).toBe(expected);
-            expect(sleep).toHaveBeenCalledTimes(sleeps);
-          } finally {
-            await lease.cancel();
-          }
-        },
+  it("leaves the retry to the Windows launcher that promised one", async () => {
+    await withOfferedGrant(async () => {
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const sleep = vi.fn(async () => undefined);
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { ...LABELLED_START, launcherRetry: true },
+            {
+              ...withLifecyclePlatform(deps, "win32"),
+              maxRelaunches: 1,
+              sleep,
+              admitHostStartSpawn: defaultRunHostStartDeps.admitHostStartSpawn,
+            },
+          ),
+        recorded,
       );
-      expect(outcome.kind).toBe("ran");
+      expect(recorded.exited).toBe(80);
+      expect(sleep).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    {
+      label: "a Windows start without a nonce or a launcher's retry",
+      platform: "win32",
+      nonce: null,
+    },
+    {
+      label: "a start with an older nonce",
+      platform: "linux",
+      nonce: "11111111-1111-4111-8111-111111111111",
+    },
+  ] as const)(
+    "refuses $label, and its relaunch starts one host under the grant on offer",
+    async ({ platform, nonce }) => {
+      await withOfferedGrant(async (lease) => {
+        const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+        const scripted = withScriptedAttempts(deps, [
+          { code: 0, signal: null },
+        ]);
+        const sleep = vi.fn(async () => undefined);
+        await runUntilExit(
+          () =>
+            runHostStart(
+              { ...LABELLED_START, adoptionNonce: nonce, launcherRetry: false },
+              {
+                ...withLifecyclePlatform(scripted.deps, platform),
+                maxRelaunches: 1,
+                sleep,
+                admitHostStartSpawn:
+                  defaultRunHostStartDeps.admitHostStartSpawn,
+              },
+            ),
+          recorded,
+        );
+        expect(
+          recorded.markers.slice(0, 3).map((marker) => marker.phase),
+        ).toEqual(["starting", "failed-to-spawn", "starting"]);
+        expect(sleep).toHaveBeenCalledOnce();
+        expect(recorded.spawnCalls).toHaveLength(1);
+        expect(await lease.waitForSpawn()).toBe(process.pid);
+      });
     },
   );
 
-  it("keeps the old path after a child has run", async () => {
-    const home = hostHomeDir("production");
-    const outcome = await withUpdateContender(
-      {
-        hostHomeDir: home,
-        reason: "nonce-test",
-        waitMs: 0,
-        pollIntervalMs: 10,
-        admission: "recovery-maintenance",
-      },
-      async (capability) => {
-        const lease = await publishAtHome(
-          capability,
-          home,
-          LABELLED_START.serviceLabel,
-          "terminal",
-        );
-        try {
-          const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-          const scripted = withScriptedAttempts(deps, [
-            { code: 9, signal: null },
-          ]);
-          const sleep = vi.fn(async () => undefined);
-          let admits = 0;
-          await runUntilExit(
-            () =>
-              runHostStart(LABELLED_START, {
-                ...scripted.deps,
-                maxRelaunches: 1,
-                sleep,
-                admitHostStartSpawn: async (...args) => {
-                  admits += 1;
-                  if (admits === 1)
-                    return { kind: "ran", result: await args[1]() };
-                  return defaultRunHostStartDeps.admitHostStartSpawn(...args);
-                },
-              }),
-            recorded,
-          );
-          expect(recorded.exited).toBe(66);
-          expect(recorded.spawnCalls).toHaveLength(1);
-          expect(recorded.lifecycleRecordWrites).toHaveLength(1);
-          expect(sleep).toHaveBeenCalledOnce();
-        } finally {
-          await lease.cancel();
-        }
-      },
-    );
-    expect(outcome.kind).toBe("ran");
+  it("starts the next host under the grant on offer after a child has run", async () => {
+    await withOfferedGrant(async (lease) => {
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const scripted = withScriptedAttempts(deps, [
+        { code: 9, signal: null },
+        { code: 0, signal: null },
+      ]);
+      const sleep = vi.fn(async () => undefined);
+      let admits = 0;
+      await runUntilExit(
+        () =>
+          runHostStart(LABELLED_START, {
+            ...scripted.deps,
+            maxRelaunches: 1,
+            sleep,
+            admitHostStartSpawn: async (...args) => {
+              admits += 1;
+              if (admits === 1) return { kind: "ran", result: await args[1]() };
+              return defaultRunHostStartDeps.admitHostStartSpawn(...args);
+            },
+          }),
+        recorded,
+      );
+      expect(sleep).toHaveBeenCalledOnce();
+      expect(recorded.spawnCalls).toHaveLength(2);
+      expect(await lease.waitForSpawn()).toBe(process.pid);
+    });
   });
 
   it("keeps the first-attempt failure for a label-derived probe", async () => {
@@ -8684,8 +8829,8 @@ describe("runHostStart - nonce-less service refusal", () => {
     expect(outcome.kind).toBe("ran");
   });
 
-  it.each(["mismatched nonce", "different label", "malformed proof"])(
-    "keeps the relaunch path for %s",
+  it.each(["different label", "malformed proof"])(
+    "keeps the relaunch refused for %s",
     async (scenario) => {
       const home = hostHomeDir("production");
       const outcome = await withUpdateContender(
@@ -8715,10 +8860,7 @@ describe("runHostStart - nonce-less service refusal", () => {
                 scenario === "different label"
                   ? "other-label"
                   : LABELLED_START.serviceLabel,
-              adoptionNonce:
-                scenario === "mismatched nonce"
-                  ? "11111111-1111-4111-8111-111111111111"
-                  : null,
+              adoptionNonce: null,
             };
             await runUntilExit(
               () =>
@@ -10277,6 +10419,7 @@ describe("defaultRunHostStartDeps.admitHostStartSpawn - a handed-off grant is ho
       () => undefined,
       {
         attemptId: "fallback-spawn",
+        isRelaunch: false,
         consumed: { kind: "grant", grant },
         onGranted: (origin) => onGrantedCalls.push(origin),
         stopRequested: async () => null,
