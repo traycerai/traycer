@@ -225,12 +225,63 @@ function PendingRequestsFixture() {
   );
 }
 
+const SETTLED: readonly {
+  readonly key: string;
+  readonly verdict: string;
+  readonly proposal: TriggerProposalStamp;
+}[] = [
+  { key: "one-level", verdict: "Trigger added", proposal: PROPOSAL },
+  {
+    key: "all-projects",
+    verdict: "Already added",
+    proposal: { ...PROPOSAL, scopeKey: "all", filters: {} },
+  },
+  {
+    key: "long",
+    verdict: "Trigger resumed",
+    proposal: {
+      ...PROPOSAL,
+      scopeLabel: "payments-and-checkout-service-production",
+      filters: { levels: ["fatal", "error", "warning"] },
+      heldBecause: "paused",
+    },
+  },
+];
+
+function SettledRowsFixture() {
+  return (
+    <main className="mx-auto flex w-full max-w-3xl flex-col gap-2 p-4">
+      {SETTLED.map(({ key, verdict, proposal }) => (
+        <div key={key} data-testid={key}>
+          <TriggerProposalCard
+            blockId="proposal-block"
+            proposal={proposal}
+            eventLabel="Issue created"
+            disconnected={false}
+            status={verdict}
+            verdict={verdict}
+            renderRequest={(request) => (
+              <ProposalRequestShell
+                blockId="proposal-block"
+                request={request}
+                askedAt={null}
+              />
+            )}
+            actions={null}
+          />
+        </div>
+      ))}
+    </main>
+  );
+}
+
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root was not found");
 const scene = new URLSearchParams(window.location.search);
 
 function Fixture() {
   if (scene.has("trigger-statuses")) return <TriggerStatusesFixture />;
+  if (scene.has("settled")) return <SettledRowsFixture />;
   if (scene.has("pending-requests")) return <PendingRequestsFixture />;
   if (scene.has("deferred"))
     return <DeferredTriggerScene column={TRANSCRIPT} />;

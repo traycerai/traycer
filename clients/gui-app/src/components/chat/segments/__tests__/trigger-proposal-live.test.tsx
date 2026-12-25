@@ -654,7 +654,7 @@ describe("TriggerProposalLive", () => {
     expect(trigger.textContent).toContain("Sentry");
     expect(trigger.textContent).toContain("checkout-web");
     expect(trigger.textContent).toContain("Issue created");
-    expect(trigger.textContent).toContain("Level · fatal");
+    expect(trigger.textContent).toContain("Fatal");
     if (request === null) {
       throw new Error("Expected the trigger request bubble.");
     }
@@ -676,7 +676,7 @@ describe("TriggerProposalLive", () => {
       expect(screen.queryByText("Needs you")).toBeNull();
       expect(trigger.textContent).toContain("Sentry");
       expect(trigger.textContent).toContain("checkout-web");
-      expect(trigger.textContent).toContain("Level · fatal");
+      expect(trigger.textContent).toContain("Fatal");
       if (request === null) {
         throw new Error("Expected the trigger request bubble.");
       }

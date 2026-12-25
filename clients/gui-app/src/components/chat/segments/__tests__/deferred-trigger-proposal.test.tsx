@@ -592,7 +592,7 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
         "Sentry",
         /project:checkout-web/,
         /Issue created/,
-        /fatal/,
+        /Fatal/,
       ]) {
         expect(screen.getAllByText(text).length).toBeGreaterThan(0);
       }
