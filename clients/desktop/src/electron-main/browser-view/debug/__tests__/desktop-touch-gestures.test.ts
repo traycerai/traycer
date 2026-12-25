@@ -261,6 +261,16 @@ class FakeNode {
   }
 }
 
+interface FingerPlace {
+  readonly x: number;
+  readonly y: number;
+}
+
+interface GuestTouch {
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
 class TouchGesturesVmHarness {
   readonly webContents = new FakeWebContents();
   readonly session: BrowserDebugSession;
@@ -309,6 +319,12 @@ class TouchGesturesVmHarness {
     readonly matches: (command: RecordedCommand) => boolean;
     readonly reached: () => void;
     readonly released: Promise<void>;
+  } | null = null;
+  /** The page above is an embed of the tab's, this far from its corner. */
+  embed: {
+    readonly contextId: number;
+    readonly left: number;
+    readonly top: number;
   } | null = null;
   private hitResolver: (x: number, y: number) => FakeNode;
   private bindingName: string | null = null;
@@ -522,6 +538,7 @@ class TouchGesturesVmHarness {
     options:
       | {
           readonly touchCount?: number;
+          readonly fingers?: readonly FingerPlace[];
           readonly target?: FakeNode;
           readonly path?: readonly FakeNode[];
           readonly detail?: number;
@@ -537,7 +554,7 @@ class TouchGesturesVmHarness {
     const dispatch = scope["__emitGuestEvent"] as (
       evType: string,
       opts: {
-        readonly touchCount: number;
+        readonly touches: readonly GuestTouch[];
         readonly target: FakeNode;
         readonly path: readonly FakeNode[];
         readonly detail: number;
@@ -549,7 +566,17 @@ class TouchGesturesVmHarness {
       readonly defaultPrevented: boolean;
     };
     return dispatch(type, {
-      touchCount: options?.touchCount ?? 0,
+      touches: Array.from(
+        options?.fingers ??
+          Array.from({ length: options?.touchCount ?? 0 }, () => ({
+            x: 0,
+            y: 0,
+          })),
+        ({ x, y }) => ({
+          clientX: x - (this.embed?.left ?? 0),
+          clientY: y - (this.embed?.top ?? 0),
+        }),
+      ),
       target: options?.target ?? this.body,
       path: options?.path ?? [
         options?.target ?? this.body,
@@ -1005,7 +1032,7 @@ class TouchGesturesVmHarness {
       __emitGuestEvent: (
         evType: string,
         opts: {
-          readonly touchCount: number;
+          readonly touches: readonly GuestTouch[];
           readonly target: FakeNode;
           readonly path: readonly FakeNode[];
           readonly detail: number;
@@ -1020,7 +1047,7 @@ class TouchGesturesVmHarness {
           detail: opts.detail,
           pointerType: opts.pointerType,
           stopImmediatePropagation: () => undefined,
-          touches: { length: opts.touchCount },
+          touches: opts.touches,
           target: opts.target,
           composedPath: () => opts.path,
           get defaultPrevented() {
@@ -1037,7 +1064,7 @@ class TouchGesturesVmHarness {
       },
     };
     scope["window"] = scope;
-    scope["top"] = scope;
+    scope["top"] = this.embed === null ? scope : {};
     scope["globalThis"] = scope;
     if (this.bindingName !== null) {
       const name = this.bindingName;
@@ -1047,7 +1074,7 @@ class TouchGesturesVmHarness {
           {
             name,
             payload,
-            executionContextId: this.gestureContextId ?? this.nextContextId,
+            executionContextId: this.reportingContextId(),
           },
           undefined,
         );
@@ -1055,6 +1082,10 @@ class TouchGesturesVmHarness {
     }
     this.vmScope = scope;
     return scope;
+  }
+
+  private reportingContextId(): number {
+    return this.embed?.contextId ?? this.gestureContextId ?? this.nextContextId;
   }
 
   private async handleSendCommand(
@@ -1128,7 +1159,7 @@ class TouchGesturesVmHarness {
               {
                 name,
                 payload,
-                executionContextId: this.gestureContextId ?? this.nextContextId,
+                executionContextId: this.reportingContextId(),
               },
               undefined,
             );
@@ -1146,9 +1177,9 @@ class TouchGesturesVmHarness {
         ? params["touchPoints"]
         : [];
       if (type === "touchStart") {
-        this.emitGuestEvent("touchstart", { touchCount: pts.length });
+        this.emitGuestEvent("touchstart", { fingers: pts });
       } else if (type === "touchMove") {
-        this.emitGuestEvent("touchmove", { touchCount: pts.length });
+        this.emitGuestEvent("touchmove", { fingers: pts });
       } else if (type === "touchEnd") {
         this.emitGuestEvent("touchend", { touchCount: pts.length });
       } else if (type === "touchCancel") {
@@ -1663,6 +1694,58 @@ describe("DesktopTouchGestures", () => {
       release();
     },
   );
+
+  /** A finger on "hello" in an embed of the page's own site. */
+  async function heldInEmbed() {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    harness.embed = { contextId: 77, left: 100, top: 200 };
+    const release = await harness.ready();
+    const point = { id: 1, x: 140, y: 255 };
+    await dispatchTouch(harness.session, "touchStart", [point]);
+    return { harness, release, point };
+  }
+
+  it("long-presses the word under the finger in an embed, and tells the viewer nothing", async () => {
+    const { harness, release, point } = await heldInEmbed();
+    await vi.advanceTimersByTimeAsync(501);
+
+    expect(harness.selectionEnds()).toMatchObject({
+      anchorOffset: 0,
+      focusOffset: 5,
+    });
+    expect(harness.contextMenuClicks).toMatchObject([
+      { clientX: point.x, clientY: point.y },
+    ]);
+    expect(harness.gestureEvents).toEqual([]);
+    expect(await pageGets(harness, "touchEnd", [])).toEqual(["touchCancel"]);
+    release();
+  });
+
+  it("leaves a finger to an embed that stops its touch", async () => {
+    const { harness, release } = await heldInEmbed();
+    harness.emitGuestEvent("touchmove", { touchCount: 1 }).preventDefault();
+    await vi.advanceTimersByTimeAsync(501);
+
+    expect(harness.contextMenuClicks).toEqual([]);
+    expect(await pageGets(harness, "touchEnd", [])).toEqual(["touchEnd"]);
+    release();
+  });
+
+  it("leaves an embed the lift of a finger that moved on after its long press", async () => {
+    const { harness, release, point } = await heldInEmbed();
+    await vi.advanceTimersByTimeAsync(501);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+
+    expect(
+      await pageGets(harness, "touchMove", [{ ...point, y: point.y - 10 }]),
+    ).toEqual(["touchMove"]);
+    expect(
+      await pageGets(harness, "touchMove", [{ ...point, y: point.y - 40 }]),
+    ).toEqual(["touchMove"]);
+    expect(await pageGets(harness, "touchEnd", [])).toEqual(["touchEnd"]);
+    release();
+  });
 
   const FLICK_STEPS = [16, 32, 48];
 

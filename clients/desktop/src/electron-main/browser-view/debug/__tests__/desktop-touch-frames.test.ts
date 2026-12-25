@@ -699,6 +699,7 @@ function framesOverOneOopif() {
   const window = new WindowTouch();
   const frames = new DesktopTouchFrames({
     embedZoom: () => 1,
+    enterEmbed: () => undefined,
     send: async (method, params, sessionId) => {
       sent.push({ method, params, sessionId });
       if (method === "Page.getLayoutMetrics") {
@@ -826,6 +827,7 @@ describe("DesktopTouchFrames", () => {
     const window = new WindowTouch();
     const frames = new DesktopTouchFrames({
       embedZoom: () => 1,
+      enterEmbed: () => undefined,
       send: async (method, params, sessionId) => {
         const res = await harness.webContents.debugger.sendCommand(
           method,
@@ -2574,6 +2576,7 @@ describe("a finger on a zoomed page whose view has moved", () => {
     const window = new WindowTouch();
     const frames = new DesktopTouchFrames({
       embedZoom: () => 1,
+      enterEmbed: () => undefined,
       send: (method, params, sessionId) =>
         harness.webContents.debugger.sendCommand(method, params, sessionId),
       frameSession: (frameId) => attachedFrameSession(harness, frameId),
@@ -6270,8 +6273,8 @@ describe("the start of a scroll in a page embedded from another site", () => {
     // Above both embedded pages, so on the tab's own.
     const onLink = { id: 1, x: 100, y: 100 };
     await goes("touchStart", [onLink], 0);
-    await vi.advanceTimersByTimeAsync(501);
     pageSays({ type: "contact" });
+    await vi.advanceTimersByTimeAsync(501);
     pageSays({
       type: "menu",
       id: 1,
@@ -9421,6 +9424,129 @@ describe("two fingers on an embedded page", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("a finger held in an embedded page", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const HELD = { id: 1, x: 100, y: 260 };
+
+  /** `allowing` is the document that hears the finger; any other refuses. */
+  async function heldTab(allowing: number) {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    await harness.ready();
+    const { session, webContents } = harness;
+    const asked: { sessionId: string | undefined; contextId: unknown }[] = [];
+    const held = Promise.withResolvers<void>();
+    const answer = webContents.debugger.sendCommand;
+    webContents.debugger.sendCommand = async (method, params, sessionId) => {
+      const sent = await answer(method, params, sessionId);
+      if (!String(params["expression"]).includes("?.prepareLongPress("))
+        return sent;
+      const { contextId } = params;
+      asked.push({ sessionId, contextId });
+      if (asked.length === 1) await held.promise;
+      const allowed = contextId === allowing;
+      return {
+        result: { value: { allowed, clientX: 0, clientY: 0, hadFocus: false } },
+      };
+    };
+    session.subscribeTouchGestures({
+      touchGesture: () => undefined,
+      touchGlide: () => undefined,
+    });
+    await session.setTouchEmulation(true);
+    vi.useFakeTimers();
+    const step = async (
+      type: TouchCommand["type"],
+      points: TouchCommand["touchPoints"],
+    ): Promise<void> => {
+      const command = touchCommand(type, points);
+      session.touchArrived(command, false);
+      await expect(
+        session.dispatch(ROOT_TARGET, command),
+      ).resolves.toMatchObject({ ok: true });
+    };
+    await step("touchStart", [HELD]);
+    const embedSession = harness.sessionByFrameId.get("oopif-a");
+    /** The document of `contextId` tells that a finger landed in it. */
+    const hears = (sessionId: string | undefined, contextId: number): void => {
+      webContents.debugger.emitMessage(
+        "Runtime.bindingCalled",
+        {
+          name: "traycerTouchGestureReport",
+          payload: JSON.stringify({ type: "contact" }),
+          executionContextId: contextId,
+        },
+        sessionId,
+      );
+    };
+    const clicks = () =>
+      webContents.debugger.commands
+        .filter(
+          ({ method, params }) =>
+            method === "Input.dispatchMouseEvent" &&
+            params["button"] === "right",
+        )
+        .map(({ params }) => ({
+          type: params["type"],
+          x: params["x"],
+          y: params["y"],
+        }));
+    return { harness, embedSession, asked, hears, clicks, step, held };
+  }
+
+  it("asks the document of another site that says the finger landed there, however late, and clicks at the finger", async () => {
+    const tab = await heldTab(7);
+    tab.held.resolve();
+    // The same number in the tab's own process is another document.
+    tab.hears(undefined, 7);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(tab.asked).toEqual([]);
+
+    tab.hears(tab.embedSession, 7);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.asked).toEqual([{ sessionId: tab.embedSession, contextId: 7 }]);
+    expect(tab.clicks()).toEqual([
+      { type: "mousePressed", x: HELD.x, y: HELD.y },
+      { type: "mouseReleased", x: HELD.x, y: HELD.y },
+    ]);
+    await tab.step("touchEnd", []);
+    expect(tab.harness.touchCommands().at(-1)).toMatchObject({
+      sessionId: tab.embedSession,
+      params: { type: "touchCancel" },
+    });
+  });
+
+  it("asks once more when a busy page first told of the finger before", async () => {
+    const tab = await heldTab(8);
+    tab.hears(tab.embedSession, 7);
+    await vi.advanceTimersByTimeAsync(501);
+    tab.hears(tab.embedSession, 8);
+    tab.held.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(tab.asked.map(({ contextId }) => contextId)).toEqual([7, 8]);
+    expect(tab.clicks()).toHaveLength(2);
+  });
+
+  it("puts the script in an embedded page before it is asked what its first finger waits for", async () => {
+    const tab = await heldTab(7);
+    const { commands } = tab.harness.webContents.debugger;
+    const first = (method: string): number =>
+      commands.findIndex(
+        (command) =>
+          command.method === method &&
+          command.sessionId === tab.embedSession &&
+          !String(command.params["source"]).includes("EmbedScroll"),
+      );
+    expect(first("Page.addScriptToEvaluateOnNewDocument")).toBeGreaterThan(-1);
+    expect(first("Page.addScriptToEvaluateOnNewDocument")).toBeLessThan(
+      first("Emulation.setTouchEmulationEnabled"),
+    );
   });
 });
 

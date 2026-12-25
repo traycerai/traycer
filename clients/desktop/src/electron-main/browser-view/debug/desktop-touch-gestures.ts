@@ -72,7 +72,10 @@ export interface DesktopTouchGesturesPort {
     refusal: () => string | null,
   ) => Promise<void>;
   readonly onBindingCalled: (
-    listener: (params: Record<string, unknown>) => void,
+    listener: (
+      params: Record<string, unknown>,
+      sessionId: string | undefined,
+    ) => void,
   ) => () => void;
   readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
   readonly now: () => number;
@@ -104,6 +107,12 @@ interface ActiveLongPressHold {
   timer: NodeJS.Timeout | null;
 }
 
+/** A document by its world: each process counts its contexts from 1. */
+interface TouchedDocument {
+  readonly sessionId: string | undefined;
+  readonly contextId: number;
+}
+
 interface TilePoint {
   readonly x: number;
   readonly y: number;
@@ -123,10 +132,15 @@ interface HeldTextDrag {
 
 function desktopTouchGestureSource(): string {
   return String.raw`(() => {
-  if (window !== window.top || globalThis.traycerTouchGesture) return;
+  if (globalThis.traycerTouchGesture) return;
   const report = globalThis.${TOUCH_GESTURE_BINDING};
   if (typeof report !== "function") return;
-  const post = (message) => { try { report(JSON.stringify(message)); } catch {} };
+  // An embed counts from its own corner: it tells only that the finger landed in it.
+  const isEmbed = window !== window.top;
+  const post = (message) => {
+    if (isEmbed && message.type !== "contact") return;
+    try { report(JSON.stringify(message)); } catch {}
+  };
   const view = () => {
     const viewport = window.visualViewport;
     return viewport ? { scale: viewport.scale || 1, x: viewport.offsetLeft, y: viewport.offsetTop } : { scale: 1, x: 0, y: 0 };
@@ -612,6 +626,8 @@ function desktopTouchGestureSource(): string {
   // A font that arrives late changes the widths measured and nothing in the key.
   if (document.fonts) document.fonts.addEventListener("loadingdone", trusted(() => { controlSelection = null; }));
   let touching = false;
+  let fingerAt = { x: 0, y: 0 };
+  const noteFinger = ({ clientX, clientY }) => { fingerAt = { x: clientX, y: clientY }; };
   let singleTouchPrevented = false;
   let openGuard = null;
   let motion = "idle";
@@ -639,22 +655,26 @@ function desktopTouchGestureSource(): string {
   addEventListener("touchmove", trusted((event) => {
     if (motion === "single") motion = "moving";
     if (event.touches.length === 1) {
+      noteFinger(event.touches[0]);
       setTimeout(() => {
         if (event.defaultPrevented) singleTouchPrevented = true;
       }, 0);
     }
   }), { capture: true, passive: true });
   let contact = 0;
+  // Else a busy page has to answer before a lift lets it glide on.
+  const passive = { capture: true, passive: true };
   // The end of a touch goes to the element it began on, and no further once
   // the page has removed that element.
   const fingersLifted = trusted((event) => { if (event.touches.length === 0) touching = false; });
   addEventListener("touchstart", trusted((event) => {
     const start = event.composedPath()[0];
-    start.addEventListener("touchend", fingersLifted, true);
-    start.addEventListener("touchcancel", fingersLifted, true);
+    start.addEventListener("touchend", fingersLifted, passive);
+    start.addEventListener("touchcancel", fingersLifted, passive);
     resetMotion();
     if (!touching && event.touches.length === 1) {
       motion = "single";
+      noteFinger(event.touches[0]);
       singleTouchPrevented = false;
       setTimeout(() => {
         if (event.defaultPrevented) singleTouchPrevented = true;
@@ -672,7 +692,7 @@ function desktopTouchGestureSource(): string {
       motion = "released";
       expireIfStill();
     } else resetMotion();
-  }), true);
+  }), passive);
   const url = (value) => typeof value === "string" && value !== "" && value.length <= ${MAX_URL_LENGTH} ? value : null;
   let menuId = 0;
   const menuLinks = new Map();
@@ -971,7 +991,7 @@ function desktopTouchGestureSource(): string {
       const v = view();
       const visualX = tileX / v.scale;
       const visualY = tileY / v.scale;
-      const pt = fromTile(tileX, tileY);
+      const pt = isEmbed ? fingerAt : fromTile(tileX, tileY);
       const hit = deepElementFromPoint(pt.x, pt.y) || document.documentElement;
       selectionBeforeLinkPress = null;
       if (findLinkOrImage(hit)) {
@@ -1238,6 +1258,10 @@ const prepareLongPressResultSchema = z.object({
   }),
 });
 
+type PreparedLongPress = z.infer<
+  typeof prepareLongPressResultSchema
+>["result"]["value"];
+
 const booleanResultSchema = z.object({
   result: z.object({ value: z.boolean() }),
 });
@@ -1324,6 +1348,17 @@ export class DesktopTouchGestures {
     readonly generation: number;
   } | null = null;
   private owedTimer: NodeJS.Timeout | null = null;
+  /** The embedded pages of other processes that have the script. */
+  private readonly embeds = new Set<string>();
+  /**
+   * Where the first finger went, and the document there once it says so. A busy
+   * page can first tell of the finger before, so the last one to say it counts.
+   */
+  private landing: {
+    readonly sessionId: string | undefined;
+    readonly heard: PromiseWithResolvers<void>;
+    document: TouchedDocument | null;
+  } | null = null;
   private holdToken = 0;
   private contact: TouchContact | null = null;
   private activeHold: ActiveLongPressHold | null = null;
@@ -1346,8 +1381,8 @@ export class DesktopTouchGestures {
 
   constructor(port: DesktopTouchGesturesPort) {
     this.port = port;
-    this.unlistenBinding = port.onBindingCalled((params) => {
-      this.handleBindingCalled(params);
+    this.unlistenBinding = port.onBindingCalled((params, sessionId) => {
+      this.handleBindingCalled(params, sessionId);
     });
     this.unlistenRenewed = port.onRenewed((attached) => {
       this.resetAttachment();
@@ -1387,6 +1422,7 @@ export class DesktopTouchGestures {
 
   /** The page that could still glide is gone. */
   documentCommitted(): void {
+    this.embeds.clear();
     this.glideContextId = null;
     this.setGliding(false);
   }
@@ -1721,16 +1757,24 @@ export class DesktopTouchGestures {
     readonly consumedByLongPress: boolean;
   }> {
     if (input.type === "touchStart") this.takenContact = null;
-    if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
+    if (!this.port.isTouchApplied()) {
       this.cancelLongPressHold();
       this.longPressConsumedHold = false;
       return { effectiveInput: input, consumedByLongPress: false };
     }
     if (input.type === "touchStart") {
-      await this.ensureInstalled();
-      this.setGliding(false);
+      const { sessionId } = plan;
+      if (sessionId === undefined) {
+        await this.ensureInstalled();
+        this.setGliding(false);
+      }
       if (plan.previousContactCount === 0) {
         this.awaitingContact = true;
+        this.landing = {
+          sessionId,
+          heard: Promise.withResolvers(),
+          document: null,
+        };
         this.dismissMenu();
         this.longPressConsumedHold = false;
       }
@@ -1748,6 +1792,15 @@ export class DesktopTouchGestures {
       input.type === "touchMove" &&
       contact !== null &&
       this.leavesMenu(input, contact, timestampSeconds);
+    // An embed has no menu here that its finger could leave: it scrolls on, and
+    // glides from its own lift.
+    if (
+      input.type === "touchMove" &&
+      contact !== null &&
+      contact.travel * this.heldScale > LONG_PRESS_SLOP_DIP &&
+      !this.isOwnPage(this.landing?.document ?? null)
+    )
+      this.longPressConsumedHold = false;
     // A tap, though its lift came after the menu.
     if (
       this.longPressConsumedHold &&
@@ -1784,11 +1837,7 @@ export class DesktopTouchGestures {
     plan: DesktopTouchPlan,
     issuedAt: number,
   ): void {
-    if (
-      !this.port.isTouchApplied() ||
-      plan.recipient.kind !== "top" ||
-      plan.isPlain
-    ) {
+    if (!this.port.isTouchApplied() || plan.isPlain) {
       this.cancelLongPressHold();
       return;
     }
@@ -2132,10 +2181,7 @@ export class DesktopTouchGestures {
     }
     this.activeHold = null;
     const { contact } = hold;
-    const prepared = await this.evaluatePrepareLongPress(
-      hold.lastTileX,
-      hold.lastTileY,
-    );
+    const prepared = await this.prepareLongPress(hold);
     if (
       prepared === null ||
       !prepared.allowed ||
@@ -2340,6 +2386,7 @@ export class DesktopTouchGestures {
     this.contextId = null;
     this.glideContextId = null;
     this.scriptId = null;
+    this.embeds.clear();
     this.installing = null;
     this.cancelLongPressHold();
     this.contact = null;
@@ -2356,21 +2403,55 @@ export class DesktopTouchGestures {
     await this.evaluate(`globalThis.traycerTouchGesture?.watch(${on})`, false);
   }
 
-  private async evaluatePrepareLongPress(
-    tileX: number,
-    tileY: number,
-  ): Promise<{
-    readonly allowed: boolean;
-    readonly clientX: number;
-    readonly clientY: number;
-    readonly hadFocus: boolean;
-  } | null> {
-    const raw = await this.evaluate(
-      `globalThis.traycerTouchGesture?.prepareLongPress(${tileX}, ${tileY}) ?? null`,
-      false,
+  private isOwnPage(document: TouchedDocument | null): boolean {
+    return (
+      document !== null &&
+      document.sessionId === undefined &&
+      document.contextId === this.contextId
     );
+  }
+
+  /** Asks the document the finger landed in, once it has said so. */
+  private async prepareLongPress(
+    hold: ActiveLongPressHold,
+  ): Promise<PreparedLongPress | null> {
+    const { landing } = this;
+    await landing?.heard.promise;
+    for (;;) {
+      const document = landing?.document ?? null;
+      if (document === null || this.holdToken !== hold.token) return null;
+      const prepared = await this.evaluatePrepareLongPress(document, hold);
+      // Another one may have told of the finger since.
+      if (prepared?.allowed === true || landing?.document === document)
+        return prepared;
+    }
+  }
+
+  private async evaluatePrepareLongPress(
+    document: TouchedDocument,
+    { lastTileX, lastTileY, tileScale }: ActiveLongPressHold,
+  ): Promise<PreparedLongPress | null> {
+    const raw = await this.port
+      .sendCommand(
+        "Runtime.evaluate",
+        {
+          contextId: document.contextId,
+          expression: `globalThis.traycerTouchGesture?.prepareLongPress(${lastTileX}, ${lastTileY}) ?? null`,
+          returnByValue: true,
+        },
+        document.sessionId,
+      )
+      .catch(() => null);
     const parsed = prepareLongPressResultSchema.safeParse(raw);
-    return parsed.success ? parsed.data.result.value : null;
+    if (!parsed.success) return null;
+    const { value } = parsed.data.result;
+    return this.isOwnPage(document)
+      ? value
+      : {
+          ...value,
+          clientX: lastTileX / tileScale,
+          clientY: lastTileY / tileScale,
+        };
   }
 
   private async evaluateMoveHandle(
@@ -2469,35 +2550,8 @@ export class DesktopTouchGestures {
   private async installWorld(): Promise<void> {
     const documentGeneration = this.documentGeneration;
     if (this.disposed || !this.port.isReady()) return;
-    const source = desktopTouchGestureSource();
-    await this.port
-      .sendCommand(
-        "Runtime.addBinding",
-        {
-          name: TOUCH_GESTURE_BINDING,
-          executionContextName: TOUCH_GESTURE_WORLD,
-        },
-        undefined,
-      )
-      .catch(() => undefined);
-    if (this.scriptId === null) {
-      const added = recordValue(
-        await this.port
-          .sendCommand(
-            "Page.addScriptToEvaluateOnNewDocument",
-            {
-              source,
-              worldName: TOUCH_GESTURE_WORLD,
-              runImmediately: true,
-            },
-            undefined,
-          )
-          .catch(() => null),
-      );
-      if (typeof added?.["identifier"] === "string") {
-        this.scriptId = added["identifier"];
-      }
-    }
+    await this.addBinding(undefined);
+    if (this.scriptId === null) this.scriptId = await this.addScript(undefined);
     if (this.contextId !== null || this.disposed || !this.port.isReady())
       return;
     const tree = recordValue(
@@ -2528,7 +2582,7 @@ export class DesktopTouchGestures {
         "Runtime.evaluate",
         {
           contextId: executionContextId,
-          expression: source,
+          expression: desktopTouchGestureSource(),
         },
         undefined,
       )
@@ -2539,13 +2593,63 @@ export class DesktopTouchGestures {
     this.adoptContext(executionContextId);
   }
 
+  /**
+   * Not waited for here: the finger is sent once the embed has answered what is
+   * asked of it next, and it answers in order.
+   */
+  installInEmbed(sessionId: string): void {
+    if (this.embeds.has(sessionId)) return;
+    this.embeds.add(sessionId);
+    void this.addBinding(sessionId);
+    void this.addScript(sessionId).then((id) => {
+      if (id === null) this.embeds.delete(sessionId);
+    });
+  }
+
+  private async addBinding(sessionId: string | undefined): Promise<void> {
+    await this.port
+      .sendCommand(
+        "Runtime.addBinding",
+        {
+          name: TOUCH_GESTURE_BINDING,
+          executionContextName: TOUCH_GESTURE_WORLD,
+        },
+        sessionId,
+      )
+      .catch(() => undefined);
+  }
+
+  /** Adds the script to every frame of a process, and returns its name there. */
+  private async addScript(
+    sessionId: string | undefined,
+  ): Promise<string | null> {
+    const added = recordValue(
+      await this.port
+        .sendCommand(
+          "Page.addScriptToEvaluateOnNewDocument",
+          {
+            source: desktopTouchGestureSource(),
+            worldName: TOUCH_GESTURE_WORLD,
+            runImmediately: true,
+          },
+          sessionId,
+        )
+        .catch(() => null),
+    );
+    const id = added?.["identifier"];
+    return typeof id === "string" ? id : null;
+  }
+
   private adoptContext(contextId: number): void {
     this.contextId = contextId;
     this.glideContextId = contextId;
     if (this.watching) void this.sendWatch(true);
   }
 
-  private handleBindingCalled(params: Record<string, unknown>): void {
+  private handleBindingCalled(
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): void {
     if (
       this.disposed ||
       params["name"] !== TOUCH_GESTURE_BINDING ||
@@ -2564,6 +2668,15 @@ export class DesktopTouchGestures {
     const parsed = reportSchema.safeParse(decoded);
     if (!parsed.success) return;
     const executionContextId = params["executionContextId"];
+    if (
+      parsed.data.type === "contact" &&
+      this.landing !== null &&
+      this.landing.sessionId === sessionId
+    ) {
+      this.landing.document = { sessionId, contextId: executionContextId };
+      this.landing.heard.resolve();
+    }
+    if (sessionId !== undefined) return;
     if (parsed.data.type === "ready") {
       this.adoptContext(executionContextId);
       return;

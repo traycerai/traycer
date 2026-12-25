@@ -140,6 +140,12 @@ export interface BrowserDebugLease {
   release(): void;
 }
 
+/** `sessionId` is an embedded page's, or undefined for the tab's own. */
+type BindingCalledListener = (
+  params: Record<string, unknown>,
+  sessionId: string | undefined,
+) => void;
+
 /** `refusal` is read as the press is sent: a reason it gives drops the click. */
 type LongPressContextMenuDispatcher = (
   clientX: number,
@@ -200,9 +206,7 @@ export class BrowserDebugSession {
   private readonly zoomedDrag: DesktopZoomedDrag;
   private readonly unansweredInput: UnansweredInput;
   private contextMenuDispatcher: LongPressContextMenuDispatcher | null = null;
-  private readonly bindingCalledListeners = new Set<
-    (params: Record<string, unknown>) => void
-  >();
+  private readonly bindingCalledListeners = new Set<BindingCalledListener>();
   private readonly physicalRetireListeners = new Set<() => void>();
   private readonly mutationRetireListeners = new Set<() => void>();
   private readonly messageListener = (...args: unknown[]) => {
@@ -340,6 +344,9 @@ export class BrowserDebugSession {
       windowTouch: () => windowTouchOf(this.webContents),
       settleTouch: () => {
         void this.settleTouch();
+      },
+      enterEmbed: (sessionId) => {
+        this.touchGestures.installInEmbed(sessionId);
       },
     });
     this.touchZoom = new DesktopTouchZoom({
@@ -1056,9 +1063,7 @@ export class BrowserDebugSession {
     if (this.isReady()) this.frameRoutes.syncFileChooserInterception();
   }
 
-  onBindingCalled(
-    listener: (params: Record<string, unknown>) => void,
-  ): () => void {
+  onBindingCalled(listener: BindingCalledListener): () => void {
     if (this.disposed) return () => undefined;
     this.bindingCalledListeners.add(listener);
     if (this.isAttached()) this.startListening();
@@ -2799,7 +2804,7 @@ export class BrowserDebugSession {
       if (event.sessionId !== undefined)
         this.touchFrames.noteBindingCalled(event.sessionId, event.params);
       for (const listener of this.bindingCalledListeners) {
-        listener(event.params);
+        listener(event.params, event.sessionId);
       }
     }
   }
