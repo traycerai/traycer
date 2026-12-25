@@ -99,10 +99,13 @@ export function answerEmbedQuestions(): void {
       const first = found?.id === again.id ? found : null;
       const tellPlace = (): void => {
         const place = placeOf(first?.frame ?? null);
-        const hasMoved =
-          place?.origin.x !== first?.place?.origin.x ||
-          place?.origin.y !== first?.place?.origin.y;
-        tell(true, hasMoved && isZoomedIn() ? null : place);
+        const before = first?.place ?? null;
+        const isGone =
+          place !== null &&
+          before !== null &&
+          isZoomedIn() &&
+          hasMoved(before, place);
+        tell(true, isGone ? null : place);
       };
       if (!again.mayHaveScrolled) tellPlace();
       // The next frame can have begun before the scroll. Sent to a place from
@@ -123,6 +126,28 @@ export function answerEmbedQuestions(): void {
 function isZoomedIn(): boolean {
   const width = window.visualViewport?.width ?? Infinity;
   return width < document.documentElement.clientWidth - 1;
+}
+
+/** How far measured corners may differ without a movement. */
+const MOVED_PX = 0.5;
+
+/** Whether the corner of the embedded page moved. Its size alone can change. */
+function hasMoved(before: GuestEmbedPlace, now: GuestEmbedPlace): boolean {
+  const was = cornerOf(before);
+  const is = cornerOf(now);
+  return !(Math.hypot(is.x - was.x, is.y - was.y) <= MOVED_PX);
+}
+
+/** Where in the window the embedded page's own corner is drawn. */
+function cornerOf({ origin, perX, perY }: GuestEmbedPlace): {
+  readonly x: number;
+  readonly y: number;
+} {
+  const area = perX.x * perY.y - perX.y * perY.x;
+  return {
+    x: (origin.y * perY.x - origin.x * perY.y) / area,
+    y: (origin.x * perX.y - origin.y * perX.x) / area,
+  };
 }
 
 /**

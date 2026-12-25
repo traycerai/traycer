@@ -1028,6 +1028,152 @@ describe("what the preload tells main a finger would land on", () => {
     });
   });
 
+  /** The frame's content corner, `degrees` turned and `scale` as large. */
+  function drawFrom(
+    frame: HTMLElement,
+    corner: { readonly x: number; readonly y: number },
+    scale: number,
+    degrees: number,
+  ): void {
+    const cos = Math.cos((degrees * Math.PI) / 180);
+    const sin = Math.sin((degrees * Math.PI) / 180);
+    // The content begins 15 of the frame's own pixels inside its border box.
+    const drawn = [-15, 285].flatMap((x) =>
+      [-15, 185].map((y) => ({
+        x: corner.x + scale * (x * cos - y * sin),
+        y: corner.y + scale * (x * sin + y * cos),
+      })),
+    );
+    const left = Math.min(...drawn.map(({ x }) => x));
+    const top = Math.min(...drawn.map(({ y }) => y));
+    transformFrame(
+      frame,
+      new DOMRect(
+        left,
+        top,
+        Math.max(...drawn.map(({ x }) => x)) - left,
+        Math.max(...drawn.map(({ y }) => y)) - top,
+      ),
+      [
+        cos / scale,
+        sin / scale,
+        15 - (cos * corner.x + sin * corner.y) / scale,
+        -sin / scale,
+        cos / scale,
+        15 - (cos * corner.y - sin * corner.x) / scale,
+        0,
+        0,
+      ],
+    );
+  }
+
+  const CORNER = { x: 35, y: 40 };
+
+  /**
+   * An iframe under the point of a page zoomed in, its content from `CORNER`,
+   * turned by `degrees`. The visual viewport is at the window's corner.
+   */
+  function askedOnZoomedPage(degrees: number): HTMLElement {
+    document.body.replaceChildren();
+    const frame = unreadableUnderPoint(document.body, 1);
+    drawFrom(frame, CORNER, 1, degrees);
+    findAt(document, frame, AT.x, AT.y);
+    vi.stubGlobal("visualViewport", {
+      offsetLeft: 0,
+      offsetTop: 0,
+      scale: 2,
+      width: 200,
+    });
+    vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(
+      400,
+    );
+    answerTo("question-1", null);
+    return frame;
+  }
+
+  it.each([
+    {
+      how: "that only grew, upright",
+      before: 0,
+      degrees: 0,
+      scale: 1.5,
+      origin: near(-70 / 3, -80 / 3),
+      perX: near(2 / 3, 0),
+      perY: near(0, 2 / 3),
+    },
+    {
+      how: "that only grew, turned",
+      before: 30,
+      degrees: 30,
+      scale: 1.5,
+      origin: near(
+        -(35 * Math.sqrt(3) + 40) / 3,
+        -(40 * Math.sqrt(3) - 35) / 3,
+      ),
+      perX: near(Math.sqrt(3) / 3, -1 / 3),
+      perY: near(1 / 3, Math.sqrt(3) / 3),
+    },
+    {
+      how: "that only turned",
+      before: 0,
+      degrees: 30,
+      scale: 1,
+      origin: near(
+        -(35 * Math.sqrt(3) + 40) / 2,
+        -(40 * Math.sqrt(3) - 35) / 2,
+      ),
+      perX: near(Math.sqrt(3) / 2, -1 / 2),
+      perY: near(1 / 2, Math.sqrt(3) / 2),
+    },
+  ])(
+    "tells the new place when asked again for an iframe $how, on a page zoomed in",
+    ({ before, degrees, scale, origin, perX, perY }) => {
+      const frame = askedOnZoomedPage(before);
+
+      drawFrom(frame, CORNER, scale, degrees);
+
+      expect(
+        answerTo("question-2", { id: "question-1", mayHaveScrolled: false }),
+      ).toEqual({
+        id: "question-2",
+        isEmbed: true,
+        place: {
+          ...UNSCALED,
+          origin,
+          perX,
+          perY,
+        },
+      });
+    },
+  );
+
+  it.each([
+    { way: "sideways", x: 20, y: 0 },
+    { way: "down", x: 0, y: 20 },
+  ])(
+    "gives no place when asked again for an iframe that moved $way only on a page zoomed in",
+    ({ x, y }) => {
+      const frame = askedOnZoomedPage(0);
+
+      drawFrom(frame, { x: CORNER.x + x, y: CORNER.y + y }, 1, 0);
+
+      expect(
+        answerTo("question-2", { id: "question-1", mayHaveScrolled: false }),
+      ).toEqual({ id: "question-2", isEmbed: true, place: null });
+    },
+  );
+
+  it("gives no place when asked again for an iframe that moved and grew at once on a page zoomed in", () => {
+    const frame = askedOnZoomedPage(0);
+
+    // Grown about the window's corner, which leaves `origin` as it was.
+    drawFrom(frame, { x: CORNER.x * 1.5, y: CORNER.y * 1.5 }, 1.5, 0);
+
+    expect(
+      answerTo("question-2", { id: "question-1", mayHaveScrolled: false }),
+    ).toEqual({ id: "question-2", isEmbed: true, place: null });
+  });
+
   it("gives no place when asked again for a question that is not its last first one", () => {
     document.body.replaceChildren();
     unreadableUnderPoint(document.body, 1);
