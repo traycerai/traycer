@@ -209,20 +209,19 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
         ...state.targetsByTileInstanceId,
         [registration.tileInstanceId]: target,
       };
-      const existingUi = state.uiByTileInstanceId[registration.tileInstanceId];
-      const uiByTileInstanceId =
-        existingUi === undefined
-          ? {
-              ...state.uiByTileInstanceId,
-              [registration.tileInstanceId]: createInitialUiState(
-                adapterSnapshot,
-                durable,
-              ),
-            }
-          : state.uiByTileInstanceId;
+      const ui =
+        state.uiByTileInstanceId[registration.tileInstanceId] ??
+        createInitialUiState(adapterSnapshot, durable);
       return {
         targetsByTileInstanceId,
-        uiByTileInstanceId,
+        uiByTileInstanceId: {
+          ...state.uiByTileInstanceId,
+          // An open bar's search goes on in the new adapter. A closed bar has
+          // no search: it keeps its words and shows the new adapter's reading.
+          [registration.tileInstanceId]: ui.isOpen
+            ? ui
+            : { ...ui, lastSnapshot: adapterSnapshot },
+        },
         activeOwner: resolveActiveOwner(
           targetsByTileInstanceId,
           state.ownerBlocker,
@@ -468,13 +467,16 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
       const target = state.targetsByTileInstanceId[tileInstanceId];
       if (target === undefined) return state;
       const currentUi = getUiState(state, target);
-      if (snapshot.requestId < currentUi.currentRequestId) return state;
+      if (snapshot.requestId < currentUi.lastSnapshot.requestId) return state;
       return {
         uiByTileInstanceId: {
           ...state.uiByTileInstanceId,
           [tileInstanceId]: {
             ...currentUi,
-            currentRequestId: snapshot.requestId,
+            currentRequestId: Math.max(
+              currentUi.currentRequestId,
+              snapshot.requestId,
+            ),
             lastSnapshot: snapshot,
           },
         },
@@ -587,7 +589,8 @@ function createInitialUiState(
       replaceExpanded: durable.replaceExpanded,
       currentRequestId: durable.currentRequestId,
       focusRequestNonce: 0,
-      lastSnapshot: snapshot,
+      // Ahead of the adapter, which has yet to run a restored bar's search.
+      lastSnapshot: { ...snapshot, requestId: durable.currentRequestId },
     };
   }
   return {
@@ -632,14 +635,11 @@ function replayRegisteredAdapterSearch(
   if (target === undefined || target.adapter !== adapter) return;
   if (ui === undefined) return;
   // Replay exists to restore an OPEN search when a tile's adapter is swapped
-  // (e.g. a diff tile going loading -> loaded). A closed bar has nothing to
-  // restore: close() keeps query/currentRequestId so reopening remembers the
-  // last query, but does not reset them - so without this guard a fresh adapter
-  // (requestId 0) registering after close (e.g. on an isActive flip) would
-  // replay the stale query and re-run search, re-painting chat highlights with
-  // no visible find bar.
-  if (!ui.isOpen) return;
-  if (ui.currentRequestId <= adapterSnapshot.requestId) return;
+  // (e.g. a diff tile going loading -> loaded): only then is the reading ahead
+  // of the adapter. `currentRequestId` cannot tell, as closing the bar keeps it:
+  // a bar opened again after a swap would search its old words by itself the
+  // next time the tile registers, which a change of pane focus does.
+  if (ui.lastSnapshot.requestId <= adapterSnapshot.requestId) return;
 
   runAdapterCommand(
     tileInstanceId,
