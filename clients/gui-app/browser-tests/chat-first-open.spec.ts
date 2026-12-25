@@ -19,7 +19,7 @@ import {
 
 /** What one painted frame showed of the chat's rows. */
 interface OpeningFrame {
-  /** The rows can be seen: no transparent or hidden element around them. */
+  /** There are rows, and they can be seen: no transparent or hidden element around them. */
   readonly seen: boolean;
   /** The top of every built row in the view's own coordinates, by the row's key. */
   readonly tops: Readonly<Record<string, number>>;
@@ -70,6 +70,13 @@ function watchOpening(selector: string): void {
     running: true,
   };
   window.__firstOpen = opening;
+  const empty: OpeningFrame = {
+    seen: false,
+    tops: {},
+    inView: [],
+    uncovered: Infinity,
+    fromEnd: Infinity,
+  };
   const keyOf = new Map<Element, string>();
   const building = new MutationObserver((changes) => {
     for (const { type, target, addedNodes } of changes)
@@ -94,7 +101,10 @@ function watchOpening(selector: string): void {
   });
   const read = (): void => {
     const scroller = document.querySelector<HTMLElement>(selector);
-    if (scroller === null) return;
+    if (scroller === null) {
+      if (opening.frames.length > 0) opening.frames.push(empty);
+      return;
+    }
     const view = scroller.getBoundingClientRect();
     const built = Array.from(
       scroller.querySelectorAll<HTMLElement>("[data-row-key]"),
@@ -107,16 +117,23 @@ function watchOpening(selector: string): void {
     const rows = built
       .filter(({ box }) => box.bottom > view.top && box.top < view.bottom)
       .sort((a, b) => a.box.top - b.box.top);
-    if (rows.length === 0) return;
+    // Before the first row there is nothing to show; after it, rows that are
+    // gone again are a blank frame.
+    if (rows.length === 0 && opening.frames.length === 0) return;
     let covered = view.top;
     let uncovered = 0;
     for (const { box } of rows) {
       uncovered = Math.max(uncovered, box.top - covered);
       covered = Math.max(covered, box.bottom);
     }
-    const seen = rows.every(({ row }) =>
-      row.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
-    );
+    const seen =
+      rows.length > 0 &&
+      rows.every(({ row }) =>
+        row.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        }),
+      );
     if (seen) building.disconnect();
     opening.frames.push({
       seen,
@@ -138,7 +155,7 @@ function watchOpening(selector: string): void {
   requestAnimationFrame(tick);
 }
 
-/** Every frame with rows from `open` on, until the text was seen long enough. */
+/** Every frame from the first one with rows on, until the text was seen long enough. */
 async function framesOfOpening(
   page: Page,
   selector: string,
@@ -161,11 +178,11 @@ async function framesOfOpening(
   });
 }
 
-/** No frame has the rows but not the text. */
+/** From the first frame with rows on, no frame is without the text. */
 function expectNoBlankFrame(frames: readonly OpeningFrame[]): void {
   expect(
     frames.flatMap((frame, index) => (frame.seen ? [] : [index])),
-    "frames in which the rows were there and could not be seen",
+    "frames after the first rows in which no text could be seen",
   ).toEqual([]);
 }
 

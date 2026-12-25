@@ -1200,6 +1200,33 @@ test.describe("the hold and the list's other writes", () => {
     });
   }
 
+  test("a reader who takes the view before a first paint to the end has run stays where they are", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("legend-list-reader-anchor")}?initial=end`);
+    await expectAtEnd(page);
+    await place(page, "c30", 300);
+    await capture(page, { generation: 1, contentIds: ["c30"], withNode: true });
+    await page.evaluate(() => window.__refuseHold?.());
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__refill === undefined || window.__retire === undefined)
+        throw new Error("no fixture");
+      // Fresh data arms the first paint to the end; the reader's input comes
+      // before it has written.
+      window.__refill();
+      window.__retire();
+    });
+    await nextFrames(page, 20);
+    const view = await metrics(page);
+    const end = view.scrollHeight - view.clientHeight;
+    expect(view.scrollTop).toBeLessThan(end - 1000);
+    for (const write of await writesSince(page, start)) {
+      expect(write.to).toBeLessThan(end - 1000);
+    }
+  });
+
   test("a generation retired before any anchor of it is supplied is never held, and the next generation is", async ({
     page,
   }) => {
