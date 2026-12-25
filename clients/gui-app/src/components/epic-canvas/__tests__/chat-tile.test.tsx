@@ -275,6 +275,12 @@ const poolComposerActionsTestState = vi.hoisted(() => {
         vi.fn<(teamId: string) => Promise<TeamEnvironmentFetchResult>>(),
       revalidateCurrentContext: () =>
         Promise.resolve({ kind: "valid" as const }),
+      // Nobody for the connector settings, which then read nothing.
+      currentAuthEra: () => ({ identity: null, credentialGeneration: 1 }),
+      getRequestContextProvider: () => ({
+        onChange: () => () => undefined,
+        onBearerRotated: () => () => undefined,
+      }),
       createSandbox:
         vi.fn<
           (input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>
