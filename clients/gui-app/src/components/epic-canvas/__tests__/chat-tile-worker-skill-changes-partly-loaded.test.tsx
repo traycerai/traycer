@@ -3,7 +3,6 @@ import "./chat-tile-queue-edit-stubs";
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
-import { saidBy } from "@/components/chat/segments/__tests__/skill-change-test-support";
 import {
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
@@ -25,13 +24,13 @@ import {
 } from "./chat-tile-courier-reactions-fixtures";
 import {
   answerRange,
-  emitIndexPiece,
-  emitReindexed,
   emitTail,
-  emitWindowedSnapshot,
-  FIRST_EPOCH,
   loadingRows,
+  numberedAnew,
+  readCall,
   rowNaming,
+  skillsLines,
+  skillsLinesAfterEach,
 } from "./chat-tile-windowed-test-support";
 
 /** What the tile's calls to the skill store reach. */
@@ -63,42 +62,22 @@ afterEach(() => {
   cleanUpQueueEditTileTest();
 });
 
-/** Work of the bot's that the Focused view does not draw. */
-function read(blockId: string, timestamp: number): Record<string, unknown> {
-  return {
-    type: "tool_call",
-    blockId,
-    status: "completed",
-    timestamp,
-    toolName: "Read",
-    error: null,
-  };
-}
-
-/** What each skills line of the chat says, from the top. */
-function skillsLines(): string[] {
-  return Array.from(
-    document.querySelectorAll<HTMLElement>("[data-courier-skill-line]"),
-    saidBy,
-  );
-}
-
 describe("the skill changes of a bot's workers in a partly loaded chat", () => {
   it("does not draw a change of a turn that is not loaded in the turn before it", async () => {
     const first = [opening(), botSend()];
     const later = [
-      assistantRecord("away", 200, [read("read-1", 200)]),
-      assistantRecord("newest", 300, [read("read-2", 300)]),
+      assistantRecord("away", 200, [readCall("read-1", 200)]),
+      assistantRecord("newest", 300, [readCall("read-2", 300)]),
     ];
     shell.workerChanges = [
       workerChange("notes", 250),
       workerChange("drafts", 350),
     ];
     await openTile({ version: 1, state: "new" }, PLAIN);
-    emitTail(first, 0);
+    emitTail(first, 0, null);
     await settleLegendList();
     // The chat went on while this window was away from its host.
-    emitTail([...first, ...later], 3);
+    emitTail([...first, ...later], 3, null);
     await settleLegendList();
 
     await waitFor(() => {
@@ -124,14 +103,14 @@ describe("the skill changes of a bot's workers in a partly loaded chat", () => {
     ]);
     const chat = [silent, opening(), botSend()];
     await openTile({ version: 1, state: "new" }, PLAIN);
-    emitTail(chat, 1);
+    emitTail(chat, 1, null);
     await settleLegendList();
     expect(loadingRows()).toEqual(["0"]);
 
     // It draws nothing, so the chat lets it go with the next snapshot.
     answerRange(silent);
     await settleLegendList();
-    emitTail(chat, 1);
+    emitTail(chat, 1, null);
     await settleLegendList();
     expect(loadingRows()).toEqual([]);
 
@@ -151,7 +130,7 @@ describe("the skill changes of a bot's workers in a partly loaded chat", () => {
       botSend(),
       ...[200, 300, 400].map((time) =>
         assistantRecord(`silent-${String(time)}`, time, [
-          read(`read-${String(time)}`, time),
+          readCall(`read-${String(time)}`, time),
         ]),
       ),
     ];
@@ -159,7 +138,7 @@ describe("the skill changes of a bot's workers in a partly loaded chat", () => {
       workerChange(`skill-${String(time)}`, time),
     );
     await openTile({ version: 1, state: "new" }, PLAIN);
-    emitTail(chat, 0);
+    emitTail(chat, 0, null);
     await settleLegendList();
     await waitFor(() => {
       expect(skillsLines()).toEqual(["Updated 3 skills"]);
@@ -169,19 +148,9 @@ describe("the skill changes of a bot's workers in a partly loaded chat", () => {
       ...chat,
       { ...opening(), messageId: "message-woken", timestamp: 500 },
     ];
-    const epoch = FIRST_EPOCH + 1;
-    const seen: string[][] = [];
-    for (const send of [
-      () => emitReindexed(woken.length, epoch),
-      () => emitWindowedSnapshot(woken, chat.length, epoch),
-      // The first piece ends inside the line.
-      () => emitIndexPiece(woken, 0, 3, epoch),
-      () => emitIndexPiece(woken, 3, woken.length, epoch),
-    ]) {
-      send();
-      await settleLegendList();
-      seen.push(skillsLines());
-    }
-    expect(seen).toEqual(Array(4).fill(["Updated 3 skills"]));
+    // The first piece of the new index ends inside the line.
+    expect(
+      await skillsLinesAfterEach(numberedAnew(woken, chat.length, 3, null)),
+    ).toEqual(Array(4).fill(["Updated 3 skills"]));
   });
 });
