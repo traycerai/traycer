@@ -65,13 +65,11 @@ function botOf(chatId: string, name: string): Author {
 const SCRIBE = botOf("chat-scribe", "Scribe");
 const SCOUT = botOf("chat-scout", "Scout");
 
-type Decided = "accepted" | "declined" | null;
-
 /** A change to `notes` that waited, with what the settling that ended its wait decided. */
 function proposed(
   version: string,
   by: Author,
-  decided: Decided,
+  decided: "accepted" | "declined" | null,
 ): HistoryVersion {
   return historyVersion({ version, by, shared: false, decided });
 }
@@ -165,12 +163,7 @@ describe("a proposal whose wait ended undecided", () => {
     ],
   ])("where %s", async (_what, later, words) => {
     const shell = new SkillStoreShell();
-    shell.skills = [
-      listedSkill({
-        skillId: "notes",
-        waiting: [waitingChange({ version: "notes-newer" })],
-      }),
-    ];
+    shell.skills = [listedSkill({ skillId: "notes" })];
     shell.histories.set("notes", [
       proposed("notes-proposed", SCRIBE, null),
       ...later,
