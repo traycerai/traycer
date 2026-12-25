@@ -47,6 +47,7 @@ import {
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
@@ -66,10 +67,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 const COMPUTER = "host-changing-owner";
 const RIGS = draftKindRigs(COMPUTER);
 const [, COMPOSER, QUESTION, NEW_CHAT] = RIGS;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
 function isDraftWriteParam(
   params: unknown,
