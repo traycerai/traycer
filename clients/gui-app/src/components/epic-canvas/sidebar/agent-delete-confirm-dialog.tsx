@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -10,6 +10,7 @@ import {
   type ConfirmDestructiveDialogProps,
 } from "@/components/ui/confirm-destructive-dialog";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useRulesReturningToBot } from "@/hooks/bot-connectors/use-rules-returning-to-bot";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import { useAgentSubtreeDeleteBlocker } from "@/hooks/epic/use-agent-subtree-delete-blocker";
 import {
@@ -33,6 +34,22 @@ export function AgentDeleteConfirmDialog(props: AgentDeleteConfirmDialogProps) {
     <SidebarDialogMount open={props.open}>
       <AgentDeleteConfirmDialogBody {...props} />
     </SidebarDialogMount>
+  );
+}
+
+/** The question, after what the bot hears again and before the rules it gets back. */
+function withReturns(
+  goesBack: string | null,
+  description: ReactNode,
+  returning: string | null,
+): ReactNode {
+  if (goesBack === null && returning === null) return description;
+  return (
+    <>
+      {goesBack === null ? null : `${goesBack} `}
+      {description}
+      {returning === null ? null : ` ${returning}`}
+    </>
   );
 }
 
@@ -66,7 +83,13 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       };
     }),
   );
-  const given = useGivenPlaces(includeNestedAgents ? ids : [props.nodeId]);
+  const deletedIds = includeNestedAgents ? ids : [props.nodeId];
+  const returning = useRulesReturningToBot(
+    props.nodeId,
+    deletedIds,
+    props.open,
+  );
+  const given = useGivenPlaces(deletedIds);
   const goesBack = useEpicStore((state) => {
     if (given.length === 0) return null;
     const bot = outsideBotOf(state, handle.epicId, props.nodeId);
@@ -94,15 +117,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         if (!open) deletion.mutation.reset();
         props.onOpenChange(open);
       }}
-      description={
-        goesBack === null ? (
-          description
-        ) : (
-          <>
-            {goesBack} {description}
-          </>
-        )
-      }
+      description={withReturns(goesBack, description, returning)}
       actionLabel={
         includeNestedAgents ? `Delete ${ids.length} agents` : props.actionLabel
       }

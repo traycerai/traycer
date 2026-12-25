@@ -60,6 +60,7 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HostNotificationStoppedReason } from "@traycer/protocol/host/notifications/payloads";
 import { imageResolutionEntrySchema } from "@traycer/protocol/persistence/epic/messages";
+import { webhookStampSchema } from "@traycer/protocol/environment/connector-webhooks";
 import {
   connectorProposalStampSchema,
   triggerProposalStampSchema,
@@ -693,7 +694,7 @@ export const toolCallCompletedEventSchemaPreDeferredTriggerProposal =
     }),
   );
 
-/** Tool-call completion on `chat.subscribe@1.68` through `@1.70`: nothing of a conversation outside Traycer beyond the reply stamp. */
+/** Tool-call completion on `chat.subscribe@1.68` through `@1.70`: no webhook card, and nothing of a conversation outside Traycer beyond the reply stamp. */
 export const toolCallCompletedEventSchemaPreOutsideConversations = lazySchema(
   () =>
     toolCallCompletedEventSchemaPreDeferredTriggerProposal
@@ -718,6 +719,8 @@ export const toolCallCompletedEventSchema = lazySchema(() =>
       connectorPost: connectorPostStampSchema.optional().catch(undefined),
       connectorLine: connectorLineSchema.optional().catch(undefined),
       answersEvent: answersEventSchema.optional().catch(undefined),
+      // The webhook this host-written card is about (`chat.subscribe@1.71`).
+      webhook: webhookStampSchema.optional(),
     })
     .refine(
       (value) =>

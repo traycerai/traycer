@@ -170,6 +170,41 @@ describe("courierThreadMarks, a private chat with a finished outside exchange", 
     });
   });
 
+  it("stays private with a fold of a webhook's requests, closed or open", () => {
+    const request = (index: number): TranscriptListRow => {
+      const model = makeMessageAt(index, "user", AT + index);
+      return row(
+        model.id,
+        {
+          ...model,
+          externalMessage: {
+            sender: { displayName: null, provider: "webhook" },
+            replyable: false,
+            late: false,
+            ended: true,
+            webhook: {
+              bindingId: "b1",
+              name: "Alerts",
+              title: "Disk is full",
+              fields: [],
+              raw: "{}",
+              cut: false,
+              test: false,
+            },
+          },
+        },
+        null,
+      );
+    };
+    const rows = [mine, request(1), request(2)];
+
+    expect(drawn(rows, new Map(), [])).toEqual({ rows: 2, group: false });
+    expect(drawn(rows, new Map(), ["message-1"])).toEqual({
+      rows: 3,
+      group: false,
+    });
+  });
+
   it("stays private with a fold of a note and what the bot did about it, closed or open", () => {
     const answer = bubble(2);
     const rows = [mine, finished(1, REACTION), row(answer.id, answer, null)];

@@ -41,6 +41,7 @@ import {
 } from "@/stores/chats/__tests__/request-test-support";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
+import type { PersonIdentity } from "@/lib/identity/person-identity";
 import {
   useRenderedMessages,
   type RenderedMessagesInput,
@@ -460,6 +461,33 @@ function sentFromOutside(
   };
 }
 
+/** A webhook's request as the host stores it: under the chat's owner too. */
+function sentToWebhook(ownerUserId: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId: "request",
+    sender: { type: "user", userId: ownerUserId },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName: null, provider: "webhook" },
+      replyable: false,
+      late: false,
+      webhook: {
+        bindingId: "b1",
+        name: "Alerts",
+        title: "Disk is full",
+        fields: [],
+        raw: "{}",
+        cut: false,
+        test: false,
+      },
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
 /** A guest's reaction to the bot's post: one line, and no message of theirs. */
 function reactedOutside(displayName: string, at: number): OpenMessage {
   return {
@@ -480,9 +508,16 @@ function reactedOutside(displayName: string, at: number): OpenMessage {
   };
 }
 
-/** The rows the app makes of `messages` for the viewer. */
+/** The rows the app makes of `messages` for the viewer, who can name nobody. */
 function rowsOf(
   messages: ReadonlyArray<OpenMessage>,
+): ReadonlyArray<ChatMessage> {
+  return rowsNaming(messages, () => null);
+}
+
+function rowsNaming(
+  messages: ReadonlyArray<OpenMessage>,
+  identify: (userId: string) => PersonIdentity | null,
 ): ReadonlyArray<ChatMessage> {
   const display = renderedMessagesDisplayContext(
     {
@@ -496,7 +531,7 @@ function rowsOf(
       modelReasoningLabels: new Map(),
       modelServiceTierLabels: new Map(),
     },
-    () => null,
+    identify,
     null,
   );
   const input: RenderedMessagesInput = {
@@ -638,6 +673,22 @@ describe("messages from outside, in a bot's thread", () => {
   });
 
   it.each(["env_team", VIEWER_ID])(
+    "gives a webhook's request no face and names its webhook in a reply's quote where the chat's owner is %s",
+    async (ownerUserId) => {
+      const rows = rowsOf([sentToWebhook(ownerUserId, 1)]);
+      mount(scene(null, rows));
+      await settle();
+
+      expect(rowOfMessage("request").textContent).toContain("Disk is full");
+      expect(document.querySelector("[data-courier-author]")).toBeNull();
+      expect(screen.queryByTestId("person-avatar")).toBeNull();
+      expect(
+        buildReplyQuoteIndex(rows, null).personAuthors.get("request"),
+      ).toBe("Alerts");
+    },
+  );
+
+  it.each(["env_team", VIEWER_ID])(
     "names the writer in a reply's quote where the chat's owner is %s",
     (ownerUserId) => {
       const rows = rowsOf([sentFromOutside(ownerUserId, "Dan Kim", 1)]);
@@ -647,6 +698,62 @@ describe("messages from outside, in a bot's thread", () => {
       ).toBe("Dan Kim");
     },
   );
+});
+
+describe("messages from outside, read by somebody other than the bot's owner", () => {
+  /** The owner, whom this reader can name and picture. */
+  const OWNER: PersonIdentity = {
+    userId: "user-olive",
+    displayName: "Olive Owner",
+    avatarUrl: "https://example.test/olive.png",
+  };
+
+  async function read(messages: ReadonlyArray<OpenMessage>): Promise<void> {
+    mount(
+      scene(
+        null,
+        rowsNaming(messages, (userId) =>
+          userId === OWNER.userId ? OWNER : null,
+        ),
+      ),
+    );
+    ownChatBy(OWNER.userId);
+    await settle();
+  }
+
+  it("shows a webhook's request with no name and no picture beside what the owner wrote", async () => {
+    await read([
+      sentBy(OWNER.userId, "typed", 1),
+      sentToWebhook(OWNER.userId, 2),
+    ]);
+
+    expect(
+      within(rowOfMessage("typed")).getByText("Olive Owner"),
+    ).not.toBeNull();
+    const request = rowOfMessage("request");
+    expect(request.textContent).toContain("Disk is full");
+    expect(request.querySelector("[data-courier-author]")).toBeNull();
+    expect(within(request).queryByText(/Olive Owner|Teammate/)).toBeNull();
+    expect(within(request).queryByTestId("person-avatar")).toBeNull();
+  });
+
+  it("is no group chat where only a webhook wrote", async () => {
+    await read([sentToWebhook(OWNER.userId, 1)]);
+
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    expect(Object.keys(useCourierGroupChatStore.getState().chatIds)).toEqual(
+      [],
+    );
+  });
+
+  it("names the writer in another service, never the owner", async () => {
+    await read([sentFromOutside(OWNER.userId, "Dan Kim", 1)]);
+
+    const row = within(rowOfMessage("Dan Kim"));
+    expect(row.getAllByText("Dan Kim")).toHaveLength(1);
+    expect(row.getByTestId("person-avatar").textContent).toBe("DK");
+    expect(row.queryByText(/Olive Owner|Teammate/)).toBeNull();
+  });
 });
 
 /** The bot asks, and request `r1`'s answer is delivered apart from its card. */

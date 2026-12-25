@@ -42,6 +42,14 @@ import {
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
+  WebhookDiscardQuestion,
+  type LeaveSettings,
+} from "@/components/task-bots/bot-triggers/webhook/bot-webhooks";
+import {
+  useBotWebhooksForm,
+  type BotWebhooksForm,
+} from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
+import {
   useBotTriggers,
   type BotTriggersController,
 } from "@/hooks/bot-triggers/use-bot-triggers";
@@ -58,6 +66,7 @@ import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
+  type BotWebhookOpening,
   closeBotSettings,
   settleUsageBotSettings,
   type PendingUsage,
@@ -207,6 +216,7 @@ export function BotSettingsDialogMount(props: {
       key={target.opening}
       botOwnerKey={target.botOwnerKey}
       initialTab={target.initialTab ?? null}
+      webhook={target.webhook ?? null}
       opening={target.opening}
       epicId={props.epicId}
       viewTabId={viewTabId}
@@ -220,6 +230,7 @@ export function BotSettingsDialogMount(props: {
 function BotSettingsDialog(props: {
   readonly botOwnerKey: string | undefined;
   readonly initialTab: string | null;
+  readonly webhook: BotWebhookOpening | null;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly botChatId: string;
@@ -260,6 +271,7 @@ function BotSettingsDialog(props: {
 }
 function BotSettingsEditor(props: {
   readonly initialTab: string | null;
+  readonly webhook: BotWebhookOpening | null;
   readonly epicId: string;
   readonly opening: number;
   readonly viewTabId: string;
@@ -294,6 +306,7 @@ function BotSettingsEditor(props: {
       key={props.opening}
       {...formProps}
       bot={bot}
+      webhook={props.webhook}
     />
   );
 }
@@ -410,7 +423,7 @@ function BotSettingsSurface(props: {
           onFocusReturnComplete={completeFocusReturn}
           returnFocusTo={props.opener}
           side="bottom"
-          className="gap-0 pb-safe-bottom data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
+          className="gap-0 pb-safe-bottom data-[side=bottom]:bottom-(--keyboard-inset) data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
           aria-describedby={undefined}
         >
           <div className="flex min-h-0 flex-col gap-4 p-4">{props.form}</div>
@@ -425,7 +438,7 @@ function BotSettingsSurface(props: {
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         layout="padded"
-        className="h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-xl"
+        className="max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] min-h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-xl"
         onPointerDownOutside={(event) => {
           // A backdrop press dismisses just the visible submenu.
           if (surface.current?.querySelector("[data-channel-submenu]"))
@@ -471,6 +484,8 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly triggers: BotTriggersController;
+  /** Written at once, or by a Save of their own: never by the window's. */
+  readonly webhooks: BotWebhooksForm;
   /** The bot's sandbox was destroyed: only removing a connection still works. */
   readonly sandboxRemoved: boolean;
 }
@@ -494,14 +509,15 @@ interface BotSettingsFormProps {
 /** Whether a connector section holds an edit it has not sent. */
 function connectorsHold(connectors: BotConnectorForms | null): boolean {
   if (connectors === null) return false;
-  const { channels, mentions, triggers } = connectors;
+  const { channels, mentions, triggers, webhooks } = connectors;
   return (
     channels.saveBlocked ||
     mentions.saveBlocked ||
     triggers.saveBlocked ||
     channels.writes.length > 0 ||
     mentions.writes.length > 0 ||
-    triggers.writes.length > 0
+    triggers.writes.length > 0 ||
+    webhooks.draft !== null
   );
 }
 
@@ -514,6 +530,22 @@ function heldTriggers(connectors: BotConnectorForms | null) {
     failed: held && connectors.triggers.saveFailed,
     sendable: held && connectors.triggers.writes.length > 0,
   };
+}
+
+/** What is typed in a webhook's row, which only that row's own Save sends. */
+interface WebhookTyping {
+  readonly held: boolean;
+  /** The question before it is lost is open. */
+  readonly asking: boolean;
+  /** Runs `then` now, or once the person agreed to lose it. */
+  readonly leave: LeaveSettings;
+}
+
+function webhookTyping(connectors: BotConnectorForms | null): WebhookTyping {
+  if (connectors === null)
+    return { held: false, asking: false, leave: (then) => then() };
+  const { draft, question, leave } = connectors.webhooks;
+  return { held: draft !== null, asking: question !== null, leave };
 }
 
 /**
@@ -585,13 +617,15 @@ function ConnectorSections(props: {
   readonly busy: boolean;
   readonly name: string;
   readonly visit: EditorVisit | null;
+  /** Runs `close` now, or once nothing unsaved is lost by it. */
+  readonly onLeave: LeaveSettings;
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
   ) => void;
   readonly onRename: () => void;
 }): ReactNode {
-  const { channels, triggers, sandboxRemoved } = props.connectors;
+  const { channels, triggers, webhooks, sandboxRemoved } = props.connectors;
   // Here and not in its tab, whose end would lose a trip to Slack's page.
   const slack = useSlackRow({
     bot: channels.bot,
@@ -634,6 +668,8 @@ function ConnectorSections(props: {
             saving: props.busy,
             canEdit: triggers.canEdit && !props.busy,
           }}
+          webhooks={webhooks}
+          onLeave={props.onLeave}
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           projectOff={(binding) =>
@@ -650,6 +686,7 @@ function ConnectorSections(props: {
           }
         />
       </TabsContent>
+      <WebhookDiscardQuestion form={webhooks} />
       {visit !== null && visitAllowed ? (
         <Suspense
           fallback={
@@ -679,9 +716,12 @@ function useCanWriteOwn(chat: ChatProjection): boolean {
 
 /** The form with the connector sections of a bot the server knows by `bot`. */
 function BotSettingsFormWithConnectors(
-  props: BotSettingsFormProps & { readonly bot: ConnectorBotKey },
+  props: BotSettingsFormProps & {
+    readonly bot: ConnectorBotKey;
+    readonly webhook: BotWebhookOpening | null;
+  },
 ): ReactNode {
-  const { bot, ...formProps } = props;
+  const { bot, webhook, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
   const appearance = props.chat.appearance ?? null;
   // Only the task's own record proves a destroyed sandbox: a host list that is
@@ -710,10 +750,17 @@ function BotSettingsFormWithConnectors(
     canEdit,
     removalsOnly: sandboxRemoved,
   });
+  const webhooks = useBotWebhooksForm({
+    bot,
+    hostId: props.hostId,
+    canEdit,
+    removalsOnly: sandboxRemoved,
+    opening: webhook,
+  });
   return (
     <BotSettingsForm
       {...formProps}
-      connectors={{ channels, triggers, mentions, sandboxRemoved }}
+      connectors={{ channels, triggers, webhooks, mentions, sandboxRemoved }}
     />
   );
 }
@@ -1198,15 +1245,18 @@ interface Closing {
   readonly leaving: boolean;
   /** Where that write failed. */
   readonly failed: WindowTab | null;
-  /** What the person left for. It runs once the window has closed. */
-  readonly then: (() => void) | null;
+  /** Closes the window, and goes where the person was going. */
+  readonly close: () => void;
+  /** What asked to close it, or null for the window's own X. */
+  readonly opener: HTMLElement | null;
 }
 
 const NOT_CLOSING: Closing = {
   asking: false,
   leaving: false,
   failed: null,
-  then: null,
+  close: () => undefined,
+  opener: null,
 };
 
 /**
@@ -1218,10 +1268,10 @@ function useWindowClosing(input: {
   readonly held: boolean;
   /** Trigger edits are held that their last Save could not write. */
   readonly triggersFailed: boolean;
-  readonly close: () => void;
+  readonly webhook: WebhookTyping;
   readonly showTab: (tab: WindowTab) => void;
 }) {
-  const { writing, held, showTab } = input;
+  const { writing, held, webhook, showTab } = input;
   const [closing, setClosing] = useState(NOT_CLOSING);
   const written = closing.leaving && !writing;
   const failed = closing.failed ?? (input.triggersFailed ? "triggers" : null);
@@ -1231,28 +1281,35 @@ function useWindowClosing(input: {
   };
   if (written && failed !== null) stay(failed);
   else if (written && held)
-    setClosing({ ...NOT_CLOSING, asking: true, then: closing.then });
+    setClosing({ ...closing, asking: true, leaving: false });
+  // Asked already, the person chose Save: the row still has its own to press.
+  else if (written && closing.asking && webhook.held) stay("triggers");
+  // The webhook's own question took over.
+  else if (written && webhook.asking) setClosing(NOT_CLOSING);
   const landed = written && failed === null && !held;
-  const leave = (then: (() => void) | null): void => {
-    input.close();
-    then?.();
-  };
-  const leaveAfterWrite = useEffectEvent(() => leave(closing.then));
+  const leaveWritten = useEffectEvent(() =>
+    webhook.leave(closing.close, closing.opener),
+  );
   useEffect(() => {
-    if (landed) leaveAfterWrite();
+    if (landed) leaveWritten();
   }, [landed]);
   return {
     asking: closing.asking,
     stay,
-    request: (then: (() => void) | null): void => {
+    /** Asked to close the window with `close`. */
+    request: (close: () => void, opener: HTMLElement | null): void => {
       // A second press does not wait for a slow answer.
       if (writing && !closing.leaving)
-        setClosing({ ...NOT_CLOSING, leaving: true, then });
-      else if (held) setClosing({ ...NOT_CLOSING, asking: true, then });
-      else leave(then);
+        setClosing({ ...NOT_CLOSING, leaving: true, close, opener });
+      else if (held)
+        setClosing({ ...NOT_CLOSING, asking: true, close, opener });
+      else webhook.leave(close, opener);
     },
-    /** Leaves what is held behind. */
-    discard: (): void => leave(closing.then),
+    /** Closes now, and drops what is unsaved. */
+    discard: (): void => {
+      setClosing(NOT_CLOSING);
+      closing.close();
+    },
     /** Keeps the question open over the write that starts now. */
     leaveOnceWritten: (): void =>
       setClosing((current) => ({
@@ -1570,7 +1627,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     writing: busy || channels.sending,
     held: dirty || triggers.held,
     triggersFailed: triggers.failed,
-    close: () => closeSettingsOf(epicId, chat.id, props.opening),
+    webhook: webhookTyping(connectors),
     showTab: setTab,
   });
   const { save, looks, describes } = useProfileSave({
@@ -1601,10 +1658,17 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     else setTab(next);
   };
   const nameWanted = useRef(false);
+  const closeWindow = (): void =>
+    closeSettingsOf(epicId, chat.id, props.opening);
   const requestClose = (): void => {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
-    else closing.request(null);
+    else closing.request(closeWindow, null);
   };
+  const leaveFor = (then: () => void): void =>
+    closing.request(() => {
+      closeWindow();
+      then();
+    }, null);
   const saveAndClose = (): void => {
     // An unfinished trigger cannot be sent: its form says what it needs.
     if (triggers.held && !triggers.sendable) {
@@ -1663,6 +1727,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               connectors={connectors}
               busy={busy}
               visit={visit}
+              onLeave={closing.request}
               connect={connect}
               onRename={() => {
                 nameWanted.current = true;
@@ -1706,7 +1771,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       opener={props.opener}
       anchor={props.anchor}
       form={
-        <LeaveBotSettingsContext value={closing.request}>
+        <LeaveBotSettingsContext value={leaveFor}>
           {form}
         </LeaveBotSettingsContext>
       }

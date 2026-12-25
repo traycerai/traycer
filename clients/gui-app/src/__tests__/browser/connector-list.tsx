@@ -223,6 +223,9 @@ const SCENES: Readonly<Record<string, () => void>> = {
       ...Array.from({ length: 30 }, (_, index) => `acme-${String(index + 1)}`),
     ]);
   },
+  webhooks: () => {
+    world.setBots("webhook", 1);
+  },
   twoTrips: () => {
     world.oneTrip = false;
   },
