@@ -3,6 +3,7 @@ import type {
   ExternalMessagePlace,
   ListeningLevel,
   OutsidePlace,
+  OutsidePostCount,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -46,7 +47,7 @@ export const LISTENING_LEVEL_LABEL: Readonly<Record<ListeningLevel, string>> = {
   everything: "Everything",
 };
 
-/** A place as a line beside its writer or a thread names it. */
+/** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
 export function outsidePlaceLabel(
   place: Pick<OutsidePlace, "kind" | "name">,
 ): string {
@@ -57,10 +58,13 @@ export function outsidePlaceLabel(
 
 /** The writer and the place, "Priya Shah · #eng". */
 export function externalWriterAndPlace(external: ExternalMessage): string {
-  const name = externalSenderName(external.sender);
-  return external.place === undefined
-    ? name
-    : `${name} · ${outsidePlaceLabel(external.place)}`;
+  const { sender, place } = external;
+  return [
+    externalSenderName(sender),
+    place === undefined ? "" : outsidePlaceLabel(place),
+  ]
+    .filter((part) => part.length > 0)
+    .join(" · ");
 }
 
 /** What follows the writer's name on a message's row: the place, then the service's line about the writer. */
@@ -101,10 +105,12 @@ export interface ExternalNoteSentence {
   readonly words: string;
 }
 
+/** `content` is the message's own text, the whole line of a `told` note. */
 export function externalNoteSentence(
   external: ExternalMessage,
   note: DrawnExternalNote,
   botName: string,
+  content: string,
 ): ExternalNoteSentence {
   const { place } = external;
   const who = externalSenderName(external.sender);
@@ -119,6 +125,8 @@ export function externalNoteSentence(
         who: null,
         words: `${heardPlace(place)} is ${botName}’s again`,
       };
+    case "told":
+      return { who: null, words: content };
     case "edited":
       return { who, words: `edited ${messageIn(place)}` };
     case "deleted":
@@ -155,20 +163,27 @@ function levelWords(
     : `set ${heardPlace(place)} to ${LISTENING_LEVEL_LABEL[note.level]}`;
 }
 
-/** " in #eng", or nothing for a note that names no place. */
+/** " in #eng", or nothing for a place without a name. */
 function inPlace(
   place: Pick<OutsidePlace, "kind" | "name"> | undefined,
 ): string {
   if (place === undefined) return "";
-  return place.kind === "direct"
-    ? " in a direct message"
-    : ` in ${outsidePlaceLabel(place)}`;
+  if (place.kind === "direct") return " in a direct message";
+  const name = outsidePlaceLabel(place);
+  return name.length === 0 ? "" : ` in ${name}`;
 }
 
 function messageIn(place: ExternalMessagePlace | undefined): string {
   return place?.kind === "direct"
     ? "a direct message"
     : `a message${inPlace(place)}`;
+}
+
+/** What came in where a bot hears everything: "214 posts in 24 h". */
+export function postsIn24h(posts: OutsidePostCount): string {
+  const { count, more } = posts;
+  if (count === 1 && !more) return "1 post in 24 h";
+  return `${count.toLocaleString()}${more ? "+" : ""} posts in 24 h`;
 }
 
 /** The place a level is set for: the thread by its first message, else the channel. */
@@ -181,5 +196,7 @@ export function heardPlace(
   if (place.thread !== null && place.threadTitle !== null) {
     return `“${connectorHeaderLabel(place.threadTitle)}”${inPlace(place)}`;
   }
-  return place.kind === "direct" ? "direct messages" : outsidePlaceLabel(place);
+  if (place.kind === "direct") return "direct messages";
+  const name = outsidePlaceLabel(place);
+  return name.length === 0 ? "a place" : name;
 }

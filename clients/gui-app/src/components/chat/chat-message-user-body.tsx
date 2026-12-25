@@ -403,6 +403,7 @@ function ExternalMessageDisplayView(props: {
             <ExternalNoteWords
               external={external}
               note={note}
+              content={message.content}
               findUnitId={senderUnitId}
             />
           </span>
@@ -430,6 +431,7 @@ function ExternalWriter(props: { readonly name: string }): ReactNode {
 function ExternalNoteWords(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
   readonly note: DrawnExternalNote;
+  readonly content: string;
   readonly findUnitId: string;
 }): ReactNode {
   const bot = useOutsideBot();
@@ -437,6 +439,7 @@ function ExternalNoteWords(props: {
     props.external,
     props.note,
     outsideBotName(bot),
+    props.content,
   );
   return (
     <>

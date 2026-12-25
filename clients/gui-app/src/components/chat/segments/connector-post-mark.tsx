@@ -9,6 +9,7 @@ import {
 import {
   canRetryPost,
   postFailureText,
+  postPlaceName,
 } from "@/components/chat/segments/connector-post-words";
 import { useCanEditProposals } from "@/components/chat/segments/trigger-proposal-context";
 import { useConnectorPostAction } from "@/components/chat/segments/use-connector-post-action";
@@ -56,7 +57,7 @@ export function ConnectorPostMark(props: {
             variant={undefined}
           />
           <span className="min-w-0 truncate">
-            Checking that {post.place.name} got this
+            Checking that {postPlaceName(post)} got this
           </span>
         </p>
       );
@@ -68,12 +69,14 @@ export function ConnectorPostMark(props: {
 }
 
 function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
-  const { provider, place, url } = props.post;
+  const { provider, url } = props.post;
   const openLink = useOpenLink();
   const words = (
     <>
       <ExternalProviderMark provider={provider} />
-      <span className="min-w-0 truncate">Sent to {place.name}</span>
+      <span className="min-w-0 truncate">
+        Sent to {postPlaceName(props.post)}
+      </span>
     </>
   );
   if (url === null) {

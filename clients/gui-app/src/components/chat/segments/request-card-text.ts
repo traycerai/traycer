@@ -13,6 +13,7 @@ import type { ChatRequestListening } from "@traycer/protocol/persistence/epic/ou
 import {
   heardPlace,
   LISTENING_LEVEL_LABEL,
+  postsIn24h,
 } from "@/components/chat/external-sender-label";
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
@@ -42,9 +43,7 @@ export function listeningAsk(listening: ChatRequestListening): string {
 export function listeningVolume(listening: ChatRequestListening): string {
   const { posts, receiver } = listening;
   return [
-    posts === null
-      ? ""
-      : `${String(posts.count)}${posts.more ? "+" : ""} ${posts.count === 1 && !posts.more ? "post" : "posts"} in 24 h`,
+    posts === null ? "" : postsIn24h(posts),
     receiver === null ? "" : `to ${receiver.name}`,
   ]
     .filter((part) => part.length > 0)

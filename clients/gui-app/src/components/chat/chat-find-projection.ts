@@ -765,7 +765,7 @@ function externalSenderText(
   const note = drawnExternalNote(external);
   return note === null
     ? `${externalSenderName(external.sender)}${externalHeadDetail(external)}`
-    : (externalNoteSentence(external, note, "").who ?? "");
+    : (externalNoteSentence(external, note, "", "").who ?? "");
 }
 
 /** A note's card: what the person wrote, and on a canvas what it points at. */
