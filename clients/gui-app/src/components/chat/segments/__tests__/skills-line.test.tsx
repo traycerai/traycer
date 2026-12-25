@@ -1,4 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -179,6 +185,42 @@ describe("what a skills line says", () => {
         "Proposed changes to 2 skills, 2 waiting for approval · Review",
       ),
     );
+  });
+
+  it("reads History again at a window focus only for a proposal nobody decided", async () => {
+    const shell = storeWithProposals(true);
+    const harness = mountInChat(
+      shell,
+      <>
+        {line("decided", [proposal("refused")])}
+        {line("undecided", [proposal("replaced")])}
+      </>,
+    );
+    const said = () => [region("decided"), region("undecided")].map(saidBy);
+    const words = [
+      "Proposed a change to refused · declined",
+      "Proposed a change to replaced",
+    ];
+    await waitFor(() => expect(said()).toEqual(words));
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    const readBefore = shell.calls.length;
+
+    fireEvent.focus(window);
+
+    // Both lines hear the same focus, so the decided one had its chance too.
+    await waitFor(() =>
+      expect(
+        shell.calls
+          .slice(readBefore)
+          .map(({ route, body }) => [route, body.skillId]),
+      ).toEqual([
+        ["list", undefined],
+        ["history", "replaced"],
+      ]),
+    );
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(shell.calls).toHaveLength(readBefore + 2);
+    expect(said()).toEqual(words);
   });
 
   it.each([

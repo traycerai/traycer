@@ -94,13 +94,17 @@ describe("when a bot's chat asks what its workers changed", () => {
     expect(asked(shell)).toBe(2);
   });
 
-  it("asks when the person comes back to a window that stayed in sight", async () => {
+  it("asks when the person comes back to a window that stayed in sight, for a chat that is shown", async () => {
     const shell = new SkillStoreShell();
-    await chatOver(shell);
+    const chat = await chatOver(shell);
 
     fireEvent.focus(window);
     await pass(0);
+    expect(asked(shell)).toBe(2);
 
+    await chat.show(false);
+    fireEvent.focus(window);
+    await pass(0);
     expect(asked(shell)).toBe(2);
   });
 });
