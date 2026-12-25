@@ -7,10 +7,12 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type {
   GitlabBotResponse,
   GitlabBotScopes,
 } from "@traycer/protocol/environment/gitlab-bots";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import type { ConnectorForBot } from "@/components/chat/segments/connector-proposal-connect";
@@ -28,6 +30,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { sendPictureBeforeAdd } from "@/hooks/bot-connectors/bot-picture-upload";
 import { UNKEYED_BOT } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -75,6 +78,18 @@ export function useBotGitlabQuery(
   });
 }
 
+/** Whether GitLab's last answer has the bot on it. */
+export function isKnownOnGitlab(
+  client: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+): boolean {
+  const known = client.getQueryData<GitlabBotResponse>(
+    botConnectorQueryKeys.gitlab(viewer, bot),
+  );
+  return known !== undefined && known.bot !== null;
+}
+
 export type GitlabWrite =
   /** Adds the bot to the connection there is now, and tries again what failed. */
   | { readonly op: "add" }
@@ -93,21 +108,28 @@ interface PressedGitlabWrite {
   readonly client: QueryClient;
   readonly origin: BotConnectorSignIn;
   readonly bot: ConnectorBotKey;
+  /** The bot's saved look where a list of bots gave it. */
+  readonly listed: ChatAppearance | null | undefined;
 }
 
 function pressGitlabWrite(
   viewer: BotConnectorViewer,
   client: QueryClient,
   bot: ConnectorBotKey,
+  listed: ChatAppearance | null | undefined,
 ): PressedGitlabWrite {
+  return { viewer, client, origin: liveOrigin(viewer), bot, listed };
+}
+
+function liveOrigin(viewer: BotConnectorViewer): BotConnectorSignIn {
   const origin = liveSignIn(viewer.client, viewer.signIn);
   if (origin === null)
     throw new BotConnectorSettingsError({ kind: "unauthorized" });
-  return { viewer, client, origin, bot };
+  return origin;
 }
 
 async function sendGitlabWrite(
-  { viewer, origin, bot }: PressedGitlabWrite,
+  { viewer, origin, bot, listed }: PressedGitlabWrite,
   write: GitlabWrite,
 ): Promise<GitlabBotResponse | null> {
   const send = viewer.client;
@@ -122,10 +144,12 @@ async function sendGitlabWrite(
       if (connection === null || connection.state === "ended")
         return read.gitlab;
       const { installKey } = connection;
+      await sendPictureBeforeAdd(viewer, bot, listed);
       const added = await sendBotConnectorCall(
         send,
         { op: "gitlab.add", write: { ...bot, installKey } },
-        origin,
+        // The same sign-in's token may have been replaced meanwhile.
+        liveOrigin(viewer),
       );
       return added.gitlab;
     }
@@ -209,8 +233,7 @@ async function runGitlabWrite(
   const { viewer, client, bot } = pressed;
   const queryKey = botConnectorQueryKeys.gitlab(viewer, bot);
   const bindings = { queryKey: botConnectorQueryKeys.bindings(viewer, bot) };
-  const known = client.getQueryData<GitlabBotResponse>(queryKey);
-  const wasOn = known !== undefined && known.bot !== null;
+  const wasOn = isKnownOnGitlab(client, viewer, bot);
   try {
     const answer = await sendGitlabWrite(pressed, write);
     if (answer !== null) {
@@ -262,7 +285,7 @@ export function useBotGitlabWrites(
     Error,
     GitlabWrite,
     PressedGitlabWrite
-  >(() => pressGitlabWrite(viewer, client, bot), {
+  >(() => pressGitlabWrite(viewer, client, bot, undefined), {
     mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
     // A write from an editor opened anew waits its turn, so answers land in order.
     scope: { id: hashAppQueryKey(botConnectorQueryKeys.gitlab(viewer, bot)) },
@@ -293,26 +316,35 @@ export function useBotGitlabWrites(
 /** Adds a bot picked in Connectors to the environment's GitLab. */
 export function useGitlabBotAddMutation(
   environmentId: string,
-): UseMutationResult<void, Error, ConnectorBotKey> {
+): UseMutationResult<void, Error, ConnectorUsageBot> {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
   return usePressCapturedMutation<
     void,
     Error,
-    ConnectorBotKey,
+    ConnectorUsageBot,
     PressedGitlabWrite
-  >((bot) => pressGitlabWrite(viewer, client, bot), {
-    mutationKey: botConnectorMutationKeys.addToGitlab(),
-    mutationFn: async (_bot, pressed) => {
-      const answer = await runGitlabWrite(pressed, { op: "add" });
-      if (answer !== null && answer.bot !== null) return;
-      // The connection ended after the row was read, so nothing was sent.
-      void client.invalidateQueries({
-        queryKey: connectorServicesEnvironmentKey(environmentId),
-      });
-      throw new BotConnectorSettingsError({ kind: "not_found" });
+  >(
+    ({ taskId, botOwnerKey, botChatId, appearance }) =>
+      pressGitlabWrite(
+        viewer,
+        client,
+        { taskId, botOwnerKey, botChatId },
+        appearance ?? null,
+      ),
+    {
+      mutationKey: botConnectorMutationKeys.addToGitlab(),
+      mutationFn: async (_bot, pressed) => {
+        const answer = await runGitlabWrite(pressed, { op: "add" });
+        if (answer !== null && answer.bot !== null) return;
+        // The connection ended after the row was read, so nothing was sent.
+        void client.invalidateQueries({
+          queryKey: connectorServicesEnvironmentKey(environmentId),
+        });
+        throw new BotConnectorSettingsError({ kind: "not_found" });
+      },
     },
-  });
+  );
 }
 
 /** What a Connect from a bot's chat carries, so that this bot goes on GitLab. */

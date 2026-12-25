@@ -5,6 +5,8 @@ import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-pict
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  GITLAB_CONNECTION,
+  gitlabBot,
   NOT_CONNECTED_SLACK,
   STAMP,
   createServer,
@@ -104,7 +106,7 @@ function saveNewLook(): void {
   });
 }
 
-describe("the picture of a bot already on Slack that has none stored", () => {
+describe("the picture of a bot already on a service that has none stored", () => {
   it("is sent when its row first shows, drawn from its saved look, and not again when the row is drawn again", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
     const mounted = mountPanel(server);
@@ -194,14 +196,42 @@ describe("the picture of a bot already on Slack that has none stored", () => {
   });
 
   it.each([
-    ["is off", DISABLED_SLACK],
-    ["is not connected", NOT_CONNECTED_SLACK],
-  ])("is not sent while Slack %s", async (_name, channel) => {
-    const server = createServer({ channels: [channel] });
+    ["Slack is off", DISABLED_SLACK, null],
+    [
+      "Slack is not connected, and the bot not on GitLab",
+      NOT_CONNECTED_SLACK,
+      { connection: GITLAB_CONNECTION, bot: null },
+    ],
+  ])("is not sent while %s", async (_name, channel, gitlab) => {
+    const server = createServer({ channels: [channel], gitlab });
     mountPanel(server);
 
     await settle();
-    expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
+    expect(opsSent(server)).toEqual([
+      "picture.get",
+      "channels.list",
+      "gitlab.get",
+    ]);
+  });
+
+  it("is sent for a bot that is only on GitLab", async () => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      gitlab: { connection: GITLAB_CONNECTION, bot: gitlabBot({}) },
+    });
+    mountPanel(server);
+
+    await waitFor(() => {
+      expect(server.state.picture.source).not.toBeNull();
+    });
+    expect(server.state.picture.source).toBe(await botPictureSourceOf(LOOK));
+    expect(opsSent(server)).toEqual([
+      "picture.get",
+      "channels.list",
+      "gitlab.get",
+      "picture.stage",
+      "picture.update",
+    ]);
   });
 
   it("asks a server without the picture routes once", async () => {

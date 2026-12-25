@@ -45,20 +45,16 @@ export function GitlabAddBot(props: {
   const pick = (bot: PickableBot, button: HTMLElement | null): void => {
     const release = slot.take("add");
     if (release === null) return;
-    const { taskId, botOwnerKey, botChatId } = bot;
     onIssue(null);
-    add.mutate(
-      { taskId, botOwnerKey, botChatId },
-      {
-        onSuccess: () => openBot(bot, "channels", button),
-        onError: () =>
-          onIssue({
-            kind: "refused",
-            line: COPY.addBotFailed(bot.title, name),
-          }),
-        onSettled: release,
-      },
-    );
+    add.mutate(bot, {
+      onSuccess: () => openBot(bot, "channels", button),
+      onError: () =>
+        onIssue({
+          kind: "refused",
+          line: COPY.addBotFailed(bot.title, name),
+        }),
+      onSettled: release,
+    });
   };
   return (
     <AddToBotPicker
