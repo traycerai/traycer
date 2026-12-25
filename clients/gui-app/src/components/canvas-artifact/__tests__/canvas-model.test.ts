@@ -5,6 +5,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   boardFrame,
+  canvasDrawnItems,
   canvasPageItems,
   canvasToolForKey,
   createCursorThrottle,
@@ -507,6 +508,53 @@ describe("boardFrame", () => {
         slotBudget: 1,
       }),
     ).toEqual(new Set([NEAR]));
+  });
+});
+
+describe("canvasDrawnItems", () => {
+  const frame = { x: 0, y: 0, w: 100, h: 100 };
+  const boards = {
+    "boards/first.html": frame,
+    "boards/gone.html": frame,
+    "boards/second.html": { ...frame, page: "page-2" },
+    "boards/lost.html": { ...frame, page: "page-removed" },
+  };
+  const files = new Set([
+    "boards/first.html",
+    "boards/second.html",
+    "boards/lost.html",
+  ]);
+
+  it("draws every page's boards, but not one with no file or no page", () => {
+    const drawn = canvasDrawnItems(
+      snapshotFromFixture({
+        pages: [
+          { id: "page-1", name: "Flow" },
+          { id: "page-2", name: "Details" },
+        ],
+        boards,
+        notes: {},
+        order: Object.keys(boards),
+      }),
+      files,
+    );
+    expect(drawn).toEqual({
+      pages: ["page-1", "page-2"],
+      boards: ["boards/first.html", "boards/second.html"],
+    });
+  });
+
+  it("draws the boards of a layout with no pages", () => {
+    const drawn = canvasDrawnItems(
+      snapshotFromFixture({
+        pages: [],
+        boards: { "boards/first.html": frame },
+        notes: {},
+        order: ["boards/first.html"],
+      }),
+      null,
+    );
+    expect(drawn).toEqual({ pages: [""], boards: ["boards/first.html"] });
   });
 });
 

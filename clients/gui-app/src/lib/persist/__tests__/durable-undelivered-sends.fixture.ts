@@ -2,9 +2,12 @@
 import { rm } from "node:fs/promises";
 import { afterEach, beforeEach, onTestFinished, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatMessageDeliveryState } from "@traycer/protocol/host/agent/gui/message-delivery";
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
+  type WriteAtEnd,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import {
@@ -211,6 +214,76 @@ export function handoffFor(
   };
 }
 
+/** A chat session on an open connection, for a mounted handoff driver. */
+export async function openDriverSession(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly sent: ChatSubscribeClientFrame[];
+  readonly deliveryMessageId: string;
+  readonly deliveryState: ChatMessageDeliveryState;
+}) {
+  const chatStore = await import("@/stores/chats/chat-session-store");
+  const env =
+    await import("@/stores/chats/test-support/chat-store-test-environment");
+  const flush = await import("@/stores/chats/stream-flush-coordinator");
+  const handle = chatStore.createChatSessionStore({
+    environment: env.CHAT_STORE_TEST_ENVIRONMENT,
+    hostId: input.hostId,
+    epicId: input.epicId,
+    chatId: input.chatId,
+    userId: USER,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: flush.IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    streamClientFactory: () => ({
+      sendAction: (frame) => {
+        input.sent.push(frame);
+      },
+      sameTurnSteeringProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => false,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
+      close: () => undefined,
+    }),
+  });
+  handle.store.setState({
+    connectionStatus: "open",
+    snapshotLoaded: true,
+    steerProtocolSupported: true,
+    access: { role: "owner", ownerUserId: USER, canAct: true },
+    chatRole: { kind: "bot" },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
+    accessVerdictEpoch: handle.store.getState().connectionEpoch,
+    chat: {
+      id: input.chatId,
+      parentId: null,
+      userId: USER,
+      hostId: input.hostId,
+      title: "Opening Chat",
+      createdAt: 1,
+      updatedAt: 1,
+      isTitleEditedByUser: false,
+      settings: null,
+      activeSessionChain: null,
+      claudePendingWakes: [],
+      archivedAt: null,
+      pinnedUserProviderHandle: null,
+    },
+    messageDelivery: {
+      messageId: input.deliveryMessageId,
+      revision: 1,
+      worktreeIntent: null,
+      state: input.deliveryState,
+    },
+  });
+  return handle;
+}
+
 export function recordKey(name: string, id: string): string {
   return `${name}:records:${encodeURIComponent(id)}`;
 }
@@ -266,6 +339,14 @@ export class SwitchableFs implements UndeliveredSendsFs {
       throw Object.assign(new Error("EIO"), { code: "EIO" });
     }
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void {
+    nodeUndeliveredSendsFs.writeAt(path, at, data, end);
   }
 
   rename(from: string, to: string): void {

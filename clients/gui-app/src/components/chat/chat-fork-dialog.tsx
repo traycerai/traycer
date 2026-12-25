@@ -49,10 +49,10 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
-  hostNeedsUpdateToStart,
   useNeedsUpdateToStartNotice,
   useOlderTraycerHostIds,
 } from "@/lib/bots-in-tasks/older-computer";
+import { hostNeedsUpdateToStart } from "@/lib/host/older-host";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -78,6 +78,7 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostClient } from "@/lib/host";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
+import { capturedTaskPin } from "@/lib/composer/new-bot-pick";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
   chatForkSource,
@@ -1152,6 +1153,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       ultracode: toolbar.ultracode,
     });
     const submittedBy = useAuthStore.getState().profile?.userId ?? null;
+    const releaseTaskPin = capturedTaskPin(epicId);
     const createForkChat = (): void => {
       // A fork of the viewer's bot, or of a thread of it, on the bot's own
       // host is a thread of that bot. Such a fork attaches no team: that host
@@ -1215,6 +1217,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
                 { epicId, chatId: result.chatId },
               );
             applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
+            // The task's next bot starts where this one went.
+            if (thread === null && result.refusal === undefined)
+              releaseTaskPin();
             if (thread !== null) {
               openForkedThread({
                 taskId: epicId,

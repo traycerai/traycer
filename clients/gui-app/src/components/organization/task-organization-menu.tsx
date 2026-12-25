@@ -9,16 +9,13 @@ import {
   TaskMoveSubmenu,
   type TaskMoveSource,
 } from "@/components/task-move/task-move-submenu";
+import { historyItemIsOrganizable } from "@/components/epics/history-row-facts";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Button } from "@/components/ui/button";
-import { MoreHorizontal, Tag } from "lucide-react";
+import { Tag } from "lucide-react";
 import {
   ContextMenuItem,
   ContextMenuSeparator,
@@ -119,45 +116,6 @@ function organizationLabelsEntry(input: {
   );
 }
 
-export function TaskOrganizationDropdown(props: {
-  readonly taskId: string;
-  readonly canEdit: boolean;
-  readonly title: string;
-  readonly moveSource: TaskMoveSource;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={`Organize ${props.title}`}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-max min-w-40">
-        <TaskMoveSubmenu
-          taskId={props.taskId}
-          title={props.title}
-          source={props.moveSource}
-          dropdown
-        />
-        <TaskOrganizationMenu
-          taskId={props.taskId}
-          canEdit={props.canEdit}
-          title={props.title}
-          dropdown
-          includeType
-          rightsUnknown={false}
-        />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 export function HistoryTaskOrganizationMenu({
   item,
   canEdit,
@@ -165,8 +123,7 @@ export function HistoryTaskOrganizationMenu({
   readonly item: HistoryItem;
   readonly canEdit: boolean;
 }) {
-  if (item.taskType === "phase" || item.isLocalHome || item.isPreservedOrphan)
-    return null;
+  if (!historyItemIsOrganizable(item)) return null;
   return (
     <>
       <TaskMoveSubmenu
@@ -183,25 +140,6 @@ export function HistoryTaskOrganizationMenu({
         rightsUnknown={false}
       />
     </>
-  );
-}
-
-export function HistoryOrganizationDropdown({
-  item,
-  canEdit,
-}: {
-  readonly item: HistoryItem;
-  readonly canEdit: boolean;
-}) {
-  if (item.taskType === "phase" || item.isLocalHome || item.isPreservedOrphan)
-    return null;
-  return (
-    <TaskOrganizationDropdown
-      taskId={item.epicId}
-      canEdit={canEdit}
-      title={item.title}
-      moveSource={moveSourceOf(item)}
-    />
   );
 }
 

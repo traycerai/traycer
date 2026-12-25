@@ -73,6 +73,14 @@ import {
 } from "@/lib/composer/image-atoms";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import {
+  messageFiles,
+  NO_FILES,
+  sendableOrTold,
+  suppliedOrTold,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
+import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
@@ -273,10 +281,18 @@ export interface ChatMessageActionsInput {
   readonly activeInlineEdit: InlineEditState | null;
   readonly canModifyMessages: boolean;
   /**
-   * Whether the chat's agent is still being installed on its computer. An
-   * edit's Save starts a turn, so it waits like Send; Delete does not.
+   * Whether a message has to wait: the chat's agent is still being installed
+   * on its computer, the model of a picked one is loading, or its sandbox is
+   * not awake. An edit's Save starts a turn, so it waits like Send; Delete does
+   * not.
    */
-  readonly agentInstalling: boolean;
+  readonly sendWaits: boolean;
+  /**
+   * Why it has to wait, as of the call, or `null` once it can go: for an edit
+   * whose send is decided after the press (the revert question answered, its
+   * images uploaded).
+   */
+  readonly sendWaitsRefusal: () => string | null;
   readonly canAct: boolean;
   /**
    * The host's delivery view of this chat's opening prompt, or `null` when there
@@ -364,6 +380,7 @@ export interface ChatMessageActionsInput {
    * a module here.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  readonly supplyFiles: ChatFilesSupply;
 }
 
 export interface ChatMessageActionsResult {
@@ -408,6 +425,12 @@ export interface ChatMessageActionsResult {
     readonly artifactCount: number | null;
     readonly queuedCount: number;
   };
+}
+
+/** The bytes an edit's preparation settled for it. */
+interface SuppliedEditBytes {
+  readonly imageBase64ByHash: ReadonlyMap<string, string>;
+  readonly files: SuppliedFiles;
 }
 
 /**
@@ -693,7 +716,8 @@ export function useChatMessageActions(
     dispatchUi,
     activeInlineEdit,
     canModifyMessages,
-    agentInstalling,
+    sendWaits,
+    sendWaitsRefusal,
     canAct,
     messageDelivery,
     setupCardShown,
@@ -720,10 +744,11 @@ export function useChatMessageActions(
     setForkTarget,
     worktreeBinding,
     getDraftBlobBridgeSupported,
+    supplyFiles,
     messageInput,
     revertOnEditOpen,
   } = input;
-  const canSaveEdit = canModifyMessages && !agentInstalling;
+  const canSaveEdit = canModifyMessages && !sendWaits;
   // The chat an inline edit is re-sent to; its @-menu leaves the chat out.
   const chatId = node.id;
   // The transcript as a click reads it, so the fork callbacks keep their
@@ -933,11 +958,16 @@ export function useChatMessageActions(
   const submitPreparedEdit = useCallback(
     (
       edit: LiveInlineEdit,
-      draftImageBase64ByHash: ReadonlyMap<string, string>,
+      supplied: SuppliedEditBytes,
       revertFileChanges: boolean,
       revertArtifacts: boolean,
     ) => {
-      if (!canSaveEdit) return;
+      if (!canModifyMessages) return;
+      const waits = sendWaitsRefusal();
+      if (waits !== null) {
+        toast(waits);
+        return;
+      }
       // Read again at the send itself: an image removed while its upload was
       // in flight can empty an edit Send was pressed on. With nothing of the
       // person's own left, a reply's held quote included, nothing is sent and
@@ -950,17 +980,22 @@ export function useChatMessageActions(
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
       const committed = committedInlineEditRef.current;
-      const sent = chatActions.editUserMessage({
-        targetMessageId: edit.targetMessageId,
-        content: withCourierReplyTarget(
+      const content = sendableOrTold(
+        withCourierReplyTarget(
           committed?.sessionId === edit.sessionId
             ? committed.originalMessage.structuredContent
             : null,
           buildSubmittedChatJSONContent(
-            inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
+            inlineHashOnlyImageBytes(edit.content, supplied.imageBase64ByHash),
             slashCatalog,
           ),
         ),
+        supplied.files,
+      );
+      if (content === null) return;
+      const sent = chatActions.editUserMessage({
+        targetMessageId: edit.targetMessageId,
+        content,
         sender,
         settings: editSettings,
         revertFileChanges,
@@ -1009,7 +1044,8 @@ export function useChatMessageActions(
       }
     },
     [
-      canSaveEdit,
+      sendWaitsRefusal,
+      canModifyMessages,
       chatActions,
       chatId,
       dispatchUi,
@@ -1151,10 +1187,11 @@ export function useChatMessageActions(
       // message keeps `targetMessageId` and is a different edit entirely - the
       // user did not press send on it.
       const sessionId = live.sessionId;
-      if (pending.length === 0) {
+      const hasFiles = messageFiles(live.content).length > 0;
+      if (pending.length === 0 && !hasFiles) {
         submitPreparedEdit(
           live,
-          NO_DRAFT_IMAGE_BYTES,
+          { imageBase64ByHash: NO_DRAFT_IMAGE_BYTES, files: NO_FILES },
           revertFileChanges,
           revertArtifacts,
         );
@@ -1218,6 +1255,14 @@ export function useChatMessageActions(
               currentDraftBlobOwnerId(),
             );
           }
+          // A file may have been removed from the edit during the upload.
+          const edited = currentLiveInlineEdit();
+          if (edited === null || edited.sessionId !== sessionId) return;
+          const files =
+            messageFiles(edited.content).length > 0
+              ? suppliedOrTold(await supplyFiles(edited.content, press), "edit")
+              : NO_FILES;
+          if (files === null) return;
           await prepareDraftImageInlining({
             // Post-upload, so a digest the host just acked is never read for
             // bytes. Empty is the ordinary outcome of a successful upload, and
@@ -1261,7 +1306,7 @@ export function useChatMessageActions(
               if (writePressEnded(press)) return;
               submitPreparedEditRef.current(
                 current,
-                base64ByHash,
+                { imageBase64ByHash: base64ByHash, files },
                 revertFileChanges,
                 revertArtifacts,
               );
@@ -1299,6 +1344,7 @@ export function useChatMessageActions(
       takeWritePress,
       dispatchUi,
       getDraftBlobBridgeSupported,
+      supplyFiles,
       submitPreparedEdit,
       tabHostClient,
       tabHostId,

@@ -131,6 +131,16 @@ describe("a message named by id", () => {
     },
   );
 
+  it("still leads to a row only the skeleton names while it is left to load", () => {
+    expect(
+      landing(
+        { kind: "message", messageId: "row-a" },
+        ROWS,
+        partlyHydratedWindow(),
+      ),
+    ).toBe("row-a");
+  });
+
   it("asks the host for the cold block a quote leads to", () => {
     const transcriptWindow = partlyHydratedWindow();
     const blockId = landing(MISSING_BLOCK, ROWS, transcriptWindow);

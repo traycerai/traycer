@@ -1095,7 +1095,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
                 chat={chat}
                 canEditTask={canEditTask}
               />
-              <BotSkillsField taskId={epicId} chatId={chat.id} />
+              <BotSkillsField
+                taskId={epicId}
+                chatId={chat.id}
+                hostId={chat.hostId}
+              />
             </div>
           </TabsContent>
           {connectors !== null ? (

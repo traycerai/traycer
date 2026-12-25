@@ -22,6 +22,10 @@ import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { ChatDeadTileBannerContainer } from "@/components/epic-canvas/renderers/chat-tile";
+import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
+import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -168,6 +172,7 @@ const MOCK_HOST_CLIENT = {
     MOCK_HOST_CLIENT.request(method, params),
   getActiveHost: () => null,
   getActiveHostId: () => "host-test",
+  resolveHostById: (hostId: string) => MOCK_HOST_DIRECTORY.findById(hostId),
   getRequestContextUserId: () => requestContextUser.current,
   getRequestContext: () => ({ userId: requestContextUser.current }),
   onChange: () => () => undefined,
@@ -175,12 +180,14 @@ const MOCK_HOST_CLIENT = {
 const MOCK_HOST_DIRECTORY = {
   onChange: () => ({ dispose() {} }),
   getLocalHostId: () => null,
+  getLocalEntry: () => null,
   findById: (hostId: string) => {
     if (hostId === POOL_HOST_ID) return poolEntry;
     return hostId === addressableSource.current?.hostId
       ? addressableSource.current
       : null;
   },
+  knownHostIds: () => listedHosts().map((entry) => entry.hostId),
   list: () => Promise.resolve([]),
   refresh: () => Promise.resolve([]),
   refreshForEra: () => Promise.resolve([]),
@@ -325,14 +332,21 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
   useEpicNestedFocusNavigation: () => vi.fn(),
 }));
 
-// The directory the clone target is named from; empty unless a case seeds it.
+// The clone targets in the directory; empty unless a case seeds them. The
+// chat's own host is `sandboxHookSources.hostEntry`.
 const directoryList = vi.hoisted((): { rows: HostDirectoryEntry[] } => ({
   rows: [],
 }));
 
+function listedHosts(): HostDirectoryEntry[] {
+  return sandboxHookSources.hostEntry === null
+    ? directoryList.rows
+    : [sandboxHookSources.hostEntry, ...directoryList.rows];
+}
+
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
   const useHostDirectoryList = () => ({
-    data: directoryList.rows,
+    data: listedHosts(),
     fetchStatus: "success",
   });
   return {
@@ -400,6 +414,12 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
+    useSandboxRows: () => ({
+      data: sandboxHookSources.sandboxes,
+      isError: false,
+      isLoading: false,
+      refetch: () => undefined,
+    }),
     useSandboxRow: (field: "hostId" | "id", id: string | null) =>
       sandboxHookSources.sandboxes.find((row) => row[field] === id),
   };
@@ -598,8 +618,10 @@ function renderContainer(input: {
         }
         renderExtraActions={input.renderExtraActions}
       />
+      <ChangeHostDialogMount tabId="tab-1" />
     </EpicSessionHostClientContext>
   );
+
   const sessionSurface =
     input.session === undefined ? (
       <TestEpicSessionWrapper epicId={epicId}>
@@ -631,6 +653,21 @@ function renderContainer(input: {
     </TestRouterProvider>,
   );
   return rendered;
+}
+
+/**
+ * The chat's tab on the task tab the container is drawn for, which the Change
+ * host dialog needs. Opened once the epic session has settled.
+ */
+function openChatTab(): void {
+  act(() => {
+    openMovedChatTab({
+      tabId: "tab-1",
+      epicId: "epic-dialog",
+      chatId: CHAT_ID,
+      hostId: "owner-host-1",
+    });
+  });
 }
 
 /** Wait until the epic store holds the seeded snapshot and installed role. */
@@ -713,11 +750,16 @@ beforeEach(() => {
   };
   cloneTargetState.openTile.mockReset();
   cloneTargetState.toast.mockReset();
+  // The chat's computer is in the list and does not answer, unless a case
+  // says it is gone.
+  sandboxHookSources.hostEntry = remoteEntry("owner-host-1", null);
   useSelectionAuthorityStore.getState().reset();
 });
 
 afterEach(() => {
   cleanup();
+  closeChangeHost("tab-1");
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   listedWire?.spine.dispose();
   listedWire = null;
   useSelectionAuthorityStore.getState().reset();
@@ -816,8 +858,8 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
   });
 });
 
-describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
-  function offerTeamContinuation(
+describe("ChatDeadTileBannerContainer - a pooled team chat whose host is gone", () => {
+  function poolTeamChat(
     response: ChatContinueHereResponse,
   ): SelectionAuthorityFixture {
     environments.pool = true;
@@ -833,11 +875,23 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
       ],
     };
     directoryList.rows = [
-      remoteEntry("team-host", {
-        ...sandboxFacts("team-1"),
-        state: "awake",
+      {
+        ...remoteEntry("team-host", {
+          ...sandboxFacts("team-1"),
+          state: "awake",
+        }),
+        owner: { kind: "team", id: "team-1", name: "Team" },
+      },
+    ];
+    sandboxHookSources.sandboxes = [
+      sandboxSummaryFixture({
+        id: "sbx-team",
+        hostId: "team-host",
+        displayName: "label-team-host",
+        environmentId: "team-env",
       }),
     ];
+    sandboxHookSources.hostEntry = null;
     cloneTargetState.client = MOCK_HOST_CLIENT;
     cloneTargetState.hasBinding = true;
     cloneTargetState.continueResponse = response;
@@ -877,8 +931,8 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
     ).toBe("ready");
   }
 
-  it("continues a pooled read-only chat from its real banner button onto the team's ready sandbox", async () => {
-    const authority = offerTeamContinuation({
+  it("moves a pooled read-only chat from its real banner onto the team's sandbox", async () => {
+    const authority = poolTeamChat({
       kind: "accepted",
       operationId: "00000000-0000-4000-8000-000000000001",
       ownerHostId: "team-host",
@@ -893,19 +947,20 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
     await settleEpicSession();
     expectReturnDamping(authority);
 
+    openChatTab();
+    await user.click(screen.getByRole("button", { name: "Change host" }));
     await user.click(
-      await screen.findByRole("button", {
-        name: "Continue on label-team-host",
-      }),
+      await screen.findByRole("option", { name: /label-team-host/ }),
     );
+    await user.click(screen.getByRole("button", { name: "Move" }));
 
     await waitFor(() => {
-      expect(cloneTargetState.continueRequest).toHaveBeenCalledWith(
-        "chat.continueHere",
-        expect.objectContaining({ chatId: CHAT_ID }),
-      );
       expect(cloneTargetState.openTile).toHaveBeenCalledTimes(1);
     });
+    expect(cloneTargetState.continueRequest).toHaveBeenCalledWith(
+      "chat.continueHere",
+      expect.objectContaining({ chatId: CHAT_ID }),
+    );
     const [intent] = cloneTargetState.openTile.mock.calls[0];
     expect(intent.node).toMatchObject({
       id: CHAT_ID,
@@ -921,90 +976,79 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
       authority.advance(RETURN_TO_TARGET_STABILITY_MS);
     });
     await publishBannerTask(task, WINDOW_COMPUTER.hostId, 1);
-    expect(
-      screen.getByRole("button", { name: "Continue on label-team-host" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
   });
+});
 
-  it("does not open another tab when the pooled Continue action is refused because its source is still live", async () => {
-    const authority = offerTeamContinuation({
-      kind: "refused",
-      reason: "source-live",
-      ownerHostId: null,
-    });
-    const user = userEvent.setup();
+const TEAM_ENVIRONMENTS: EnvironmentListResponse = {
+  environments: [
+    {
+      environmentId: "team-env",
+      ownerKind: "organization",
+      ownerId: "team-1",
+      roomId: "room-team",
+      label: "Team",
+    },
+  ],
+};
+
+/** Makes the chat a team environment's, and names who owns it. */
+function ownedByTeam(): string {
+  environments.pool = true;
+  environments.list = TEAM_ENVIRONMENTS;
+  return "team-env";
+}
+
+const MOVERS = [
+  ["its owner", () => VIEWER_USER_ID, "bot"],
+  ["a team member", ownedByTeam, "agent"],
+] as const;
+
+describe("ChatDeadTileBannerContainer - a host that is gone", () => {
+  it.each(MOVERS)(
+    "offers %s Change host over a computer no longer listed",
+    async (_who, owner, noun) => {
+      cloneTargetState.hasBinding = true;
+      sandboxHookSources.hostEntry = null;
+      const ownerUserId = owner();
+      renderContainer({
+        ownerUserId,
+        providedOwnerUserId: ownerUserId,
+        showsPublishedCopy: false,
+        reason: "host-offline",
+      });
+      await settleEpicSession();
+
+      expect(screen.getByTestId("banner-under-test").textContent).toContain(
+        `"owner-host-1" is no longer available. Continue this ${noun} on another computer.`,
+      );
+      openChatTab();
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Change host" }));
+      expect(
+        await screen.findByRole("dialog", { name: "Change host" }),
+      ).toBeTruthy();
+      expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a collaborator's sentence and Clone", async () => {
+    cloneTargetState.hasBinding = true;
+    sandboxHookSources.hostEntry = null;
     renderContainer({
-      ownerUserId: "team-env",
-      providedOwnerUserId: "team-env",
-      showsPublishedCopy: true,
+      ownerUserId: COLLABORATOR_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
       reason: "host-offline",
     });
     await settleEpicSession();
-    expectReturnDamping(authority);
 
-    await user.click(
-      await screen.findByRole("button", {
-        name: "Continue on label-team-host",
-      }),
-    );
-
-    await waitFor(() =>
-      expect(cloneTargetState.continueRequest).toHaveBeenCalledWith(
-        "chat.continueHere",
-        expect.objectContaining({ chatId: CHAT_ID }),
-      ),
-    );
-    expect(cloneTargetState.openTile).not.toHaveBeenCalled();
-    expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
-    expect(cloneTargetState.toast).toHaveBeenCalledTimes(1);
-    expect(cloneTargetState.toast).toHaveBeenCalledWith(
-      "This agent's sandbox still exists. Resume it instead.",
-    );
-  });
-
-  it("uses the existing Clone action when the pooled Continue action is refused for another environment", async () => {
-    const authority = offerTeamContinuation({
-      kind: "refused",
-      reason: "other-environment",
-      ownerHostId: null,
-    });
-    const user = userEvent.setup();
-    renderContainer({
-      ownerUserId: "team-env",
-      providedOwnerUserId: "team-env",
-      showsPublishedCopy: true,
-      reason: "host-offline",
-    });
-    await settleEpicSession();
-    expectReturnDamping(authority);
-
-    await user.click(
-      await screen.findByRole("button", {
-        name: "Continue on label-team-host",
-      }),
-    );
-
-    await waitFor(() =>
-      expect(cloneTargetState.toast).toHaveBeenCalledWith(
-        "Connect a computer before cloning this agent.",
-      ),
-    );
-    expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
-    act(() => {
-      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
-    });
-    cloneTargetState.toast.mockClear();
-    await user.click(
-      screen.getByRole("button", { name: "Continue on label-team-host" }),
-    );
-    await waitFor(() =>
-      expect(cloneTargetState.cloneAttempt).toHaveBeenCalledTimes(1),
-    );
-    expect(cloneTargetState.cloneAttempt.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({ targetHostId: "host-test" }),
-    );
-    expect(cloneTargetState.openTile).not.toHaveBeenCalled();
-    expect(cloneTargetState.toast).not.toHaveBeenCalled();
+    const text = screen.getByTestId("banner-under-test").textContent;
+    expect(text).toContain("belongs to another collaborator");
+    expect(text).not.toContain("is no longer available");
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
   });
 });
 
@@ -1124,6 +1168,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     await settleEpicSession();
 
     expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    openChatTab();
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Change host" }));
@@ -1312,18 +1357,113 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
     };
   }
 
-  it("states a destroyed sandbox's end in one line, by its name, with Continue on another host and Details", async () => {
+  it("states a destroyed sandbox's end in one line, by its name, with Change host and Details", async () => {
     destroy();
     await mountOffline(false);
 
     const line = screen.getByTestId("banner-under-test");
     expect(line.textContent).toBe(
-      "e2e-sbx-stop3 was destroyed on Oct 27 at 06:21 by Dana. Its files are gone; this conversation stays readable.Continue on another hostDetails",
+      "e2e-sbx-stop3 was destroyed on Oct 27 at 06:21 by Dana. Its files are gone; this conversation stays readable.Change hostDetails",
     );
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(
       (await screen.findByTestId("task-sandbox-end-details")).textContent,
     ).not.toContain("UTC");
+  });
+
+  it.each(MOVERS)(
+    "opens the dialog for %s from a destroyed sandbox's line",
+    async (_who, owner) => {
+      destroy();
+      const ownerUserId = owner();
+      renderContainer({
+        ownerUserId,
+        providedOwnerUserId: ownerUserId,
+        showsPublishedCopy: false,
+        reason: "host-offline",
+      });
+      await settleEpicSession();
+
+      openChatTab();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Change host" }),
+      );
+
+      expect(
+        await screen.findByRole("dialog", { name: "Change host" }),
+      ).toBeTruthy();
+    },
+  );
+
+  function fail(): void {
+    sandboxHookSources.sandboxes = [
+      sandboxSummaryFixture({ ...ROW, state: "failed" }),
+    ];
+  }
+
+  it.each(MOVERS)(
+    "opens the dialog for %s from a failed sandbox's line, beside its own actions",
+    async (_who, owner) => {
+      fail();
+      const ownerUserId = owner();
+      renderContainer({
+        ownerUserId,
+        providedOwnerUserId: ownerUserId,
+        showsPublishedCopy: false,
+        reason: "host-offline",
+      });
+      await settleEpicSession();
+
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.getAllByRole("button", { name: "Details" })).toHaveLength(
+        1,
+      );
+      openChatTab();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Change host" }),
+      );
+
+      expect(
+        await screen.findByRole("dialog", { name: "Change host" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("offers neither Change host nor Clone on a failed sandbox's line to anybody else", async () => {
+    fail();
+    renderContainer({
+      ownerUserId: COLLABORATOR_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
+      reason: "host-offline",
+    });
+    await settleEpicSession();
+
+    expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^(Clone|Change host)$/ }),
+    ).toBeNull();
+  });
+
+  it("offers Clone on a destroyed sandbox's line to anybody else", async () => {
+    mountTestSelectionAuthority({
+      hosts: [WINDOW_COMPUTER],
+      readyComputers: [WINDOW_COMPUTER.hostId],
+    });
+    cloneTargetState.client = MOCK_HOST_CLIENT;
+    cloneTargetState.hasBinding = true;
+    destroy();
+    renderContainer({
+      ownerUserId: COLLABORATOR_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
+      reason: "host-offline",
+    });
+    await settleEpicSession();
+
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Clone" }));
+    expect(cloneTargetState.cloneAttempt).toHaveBeenCalledTimes(1);
   });
 
   it("draws nothing over a copy of a destroyed sandbox's chat: the copy's footer states the end", async () => {
@@ -1353,7 +1493,7 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
       ownerUserId: VIEWER_USER_ID,
       providedOwnerUserId: undefined,
       showsPublishedCopy: true,
-      reason: "sandbox-removed",
+      reason: "host-gone",
       renderExtraActions: (inBanner) => (
         <button
           type="button"

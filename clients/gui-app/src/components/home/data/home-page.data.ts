@@ -103,6 +103,8 @@ export interface HistoryItem {
   permissionUserId?: string | null;
   /** Winning wire permission organization id (epics and phases alike), used strictly for environment placement. */
   permissionOrganizationId?: string | null;
+  /** Who gave the person this task, as a user id. */
+  permissionGrantedBy?: string;
   /** Raw creator id of the task row. */
   creatorId?: string | null;
   pullRequestNumbers: ReadonlyArray<string>;
@@ -322,6 +324,7 @@ function readHistoryPlacementMetadata(
   | "rawPermissionRole"
   | "permissionUserId"
   | "permissionOrganizationId"
+  | "permissionGrantedBy"
   | "creatorId"
 > {
   const wirePermission =
@@ -334,6 +337,7 @@ function readHistoryPlacementMetadata(
     rawPermissionRole: wirePermission?.role ?? null,
     permissionUserId: wirePermission?.userId ?? null,
     permissionOrganizationId: wirePermission?.organizationId ?? null,
+    permissionGrantedBy: wirePermission?.grantedBy,
     creatorId: createdBy.length > 0 ? createdBy : null,
   };
 }

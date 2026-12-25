@@ -138,6 +138,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -174,6 +175,7 @@ import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { HostOverviewOperationCard } from "@/components/settings/panels/host-overview-operation-card";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { useHostUpdateCompletion } from "@/hooks/host/use-host-update-completion";
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { projectFleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
 import { observationFromStatus } from "@/lib/host/fleet-update/borrowed-status-read";
@@ -1473,6 +1475,136 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
       });
       renderBanner(undefined);
       await screen.findByTestId("host-update-banner");
+    });
+  });
+
+  describe("a disk with no room", () => {
+    const DISK_FULL = "Not enough disk space. Free up at least 320 MB.";
+
+    function failedTry(
+      attemptId: string,
+      trigger: "manual" | "automatic",
+      code: string,
+      message: string,
+    ): HostStatusUpdateOperationV2 {
+      return baseAttempt({
+        attemptId,
+        trigger,
+        phase: "failed",
+        execution: "terminal",
+        error: { code, message, phase: "applying" },
+      });
+    }
+
+    function diskFullTry(
+      attemptId: string,
+      trigger: "manual" | "automatic",
+    ): HostStatusUpdateOperationV2 {
+      return failedTry(attemptId, trigger, "E_HOST_DISK_FULL", DISK_FULL);
+    }
+
+    // A landing page that reads this attempt from the host, once the read has
+    // reached the screen.
+    async function openLandingOn(
+      operation: HostStatusUpdateOperationV2,
+    ): Promise<void> {
+      cleanup();
+      bindLocalHost({ "host.status": () => attemptStatus(operation) });
+      const queryClient = renderBanner(undefined);
+      await waitFor(() => {
+        const reads = queryClient
+          .getQueryCache()
+          .getAll()
+          .map((query) => query.state.data);
+        expect(JSON.stringify(reads)).toContain("updateOperation");
+      });
+      // The query tells its observers on the next timer turn.
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    }
+
+    async function closeBanner(): Promise<void> {
+      fireEvent.click(
+        await screen.findByTestId("host-update-banner-operation-dismiss"),
+      );
+      await waitFor(() => {
+        expect(screen.queryByTestId("host-update-banner")).toBeNull();
+      });
+    }
+
+    it("stays closed when the next automatic try fails the same way", async () => {
+      await openLandingOn(diskFullTry("attempt-1", "automatic"));
+      await closeBanner();
+
+      await openLandingOn(
+        failedTry(
+          "attempt-2",
+          "automatic",
+          "E_HOST_DISK_FULL",
+          "Not enough disk space. Free up at least 410 MB.",
+        ),
+      );
+
+      expect(screen.queryByTestId("host-update-banner")).toBeNull();
+    });
+
+    it("shows again when the same version fails for another reason", async () => {
+      await openLandingOn(diskFullTry("attempt-1", "automatic"));
+      await closeBanner();
+
+      await openLandingOn(
+        failedTry("attempt-2", "automatic", "E_SOMETHING_ELSE", "disk on fire"),
+      );
+
+      expect(await findPhaseText()).toContain("disk on fire");
+    });
+
+    it("answers a try by hand, and keeps the next automatic one closed after that", async () => {
+      await openLandingOn(diskFullTry("attempt-1", "automatic"));
+      await closeBanner();
+
+      await openLandingOn(diskFullTry("attempt-2", "manual"));
+      expect(await findPhaseText()).toContain(DISK_FULL);
+      await closeBanner();
+      await openLandingOn(diskFullTry("attempt-3", "automatic"));
+
+      expect(screen.queryByTestId("host-update-banner")).toBeNull();
+    });
+
+    it("leaves the line on the Settings card after the banner is closed", async () => {
+      const operation = diskFullTry("attempt-1", "automatic");
+      await openLandingOn(operation);
+      await closeBanner();
+      const view = projectFleetUpdateView({
+        observation: observationFromStatus({
+          hostId: LOCAL_HOST_ID,
+          status: attemptStatus(operation),
+          nowMs: Date.now(),
+          legacyFacts: null,
+        }),
+        nowMs: Date.now(),
+        connected: true,
+      });
+
+      function SettingsCard() {
+        const completion = useHostUpdateCompletion(view);
+        return (
+          <HostOverviewOperationCard
+            view={view}
+            hostName="This computer"
+            onForceRestart={() => undefined}
+            onRestart={null}
+            onForceUpdate={null}
+            cliFloorBlocked={false}
+            foregroundHeldFinish={null}
+            completion={completion}
+          />
+        );
+      }
+      render(<SettingsCard />);
+
+      expect(
+        screen.getByTestId("host-overview-operation-card").textContent,
+      ).toContain(DISK_FULL);
     });
   });
 

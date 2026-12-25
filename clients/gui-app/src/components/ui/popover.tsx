@@ -85,6 +85,7 @@ function PopoverContent({
   layout = "padded",
   appearance = "popover",
   onCloseAutoFocus,
+  onFocusOutside,
   children,
   ...props
 }: PopoverContentProps) {
@@ -143,6 +144,14 @@ function PopoverContent({
         )}
         onOpenAutoFocus={declineListSearchAutoFocus}
         onCloseAutoFocus={handleCloseAutoFocus}
+        onFocusOutside={(event) => {
+          onFocusOutside?.(event);
+          // A control that turns itself off while focused drops the focus to
+          // the body, and the modal dialog this popover sits in then takes it
+          // onto its own node. The person has not left: Tab cannot land on
+          // that node, and a press on it dismisses as a press outside.
+          if (event.target === portalContainer) event.preventDefault();
+        }}
         {...props}
       >
         <DialogOverlayBoundaryContext.Provider

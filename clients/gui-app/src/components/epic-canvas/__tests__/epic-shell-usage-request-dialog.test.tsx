@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -377,7 +378,11 @@ describe("the task's Usage dialog for a sandbox's request", () => {
   it("opens on the sandbox a card asks for, in the shell of the active task, with no Usage button beside it", async () => {
     recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
     const controlled = installControlledFactory();
-    renderTask(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    renderTask(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
     await liveSession(controlled);
     expect(usageDialogs()).toHaveLength(0);
 
@@ -399,7 +404,9 @@ describe("the task's Usage dialog for a sandbox's request", () => {
     const user = userEvent.setup();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <LiveSandboxStatusRow
           summary={sandboxSummaryFixture({
             id: "sandbox-live",
@@ -432,7 +439,11 @@ describe("the task's Usage dialog for a sandbox's request", () => {
   it("clears the request when the dialog is closed, and draws nothing after", async () => {
     const controlled = installControlledFactory();
     const user = userEvent.setup();
-    renderTask(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    renderTask(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
     await liveSession(controlled);
     act(() => {
       openSandboxUsageFromCard(EPIC_ID, "sandbox-1", "Build box");
@@ -450,7 +461,11 @@ describe("the task's Usage dialog for a sandbox's request", () => {
   it("draws one dialog for a canvas of several panes, not one for each", async () => {
     const tabId = twoPaneCanvas();
     const controlled = installControlledFactory();
-    renderTask(<EpicShell epicId={EPIC_ID} tabId={tabId} active />);
+    renderTask(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={tabId} />
+      </EpicSurfaceActiveContext>,
+    );
     await liveSession(controlled);
     expect(screen.getAllByTestId("pane-stub")).toHaveLength(2);
 
@@ -466,8 +481,12 @@ describe("the task's Usage dialog for a sandbox's request", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active={false} />
-        <EpicShell epicId={EPIC_ID} tabId={SECOND_TAB_ID} active />
+        <EpicSurfaceActiveContext value={false}>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={SECOND_TAB_ID} />
+        </EpicSurfaceActiveContext>
       </>,
     );
     await liveSession(controlled);
@@ -482,7 +501,11 @@ describe("the task's Usage dialog for a sandbox's request", () => {
 
   it("draws none from a shell that is not active", async () => {
     const controlled = installControlledFactory();
-    renderTask(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active={false} />);
+    renderTask(
+      <EpicSurfaceActiveContext value={false}>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
     await liveSession(controlled);
 
     act(() => {
@@ -496,7 +519,11 @@ describe("the task's Usage dialog for a sandbox's request", () => {
 
   it("draws none for another task's request, and keeps it for that task", async () => {
     const controlled = installControlledFactory();
-    renderTask(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    renderTask(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
     await liveSession(controlled);
 
     act(() => {
@@ -512,7 +539,11 @@ describe("the task's Usage dialog for a sandbox's request", () => {
 
   it("draws none for another viewer's request, and clears it", async () => {
     const controlled = installControlledFactory();
-    renderTask(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+    renderTask(
+      <EpicSurfaceActiveContext value>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>,
+    );
     await liveSession(controlled);
 
     act(() => {
@@ -549,6 +580,7 @@ function MenuDialogHarness(): ReactNode {
       </button>
       <span data-testid="menu-dialog-open" data-open={String(open)} />
       <EpicUsageMenuDialog
+        viewTabId="view-tab"
         epicId={EPIC_ID}
         open={open}
         onOpenChange={setOpen}
@@ -566,7 +598,9 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <MenuDialogHarness />
       </>,
     );
@@ -665,7 +699,9 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active={false} />
+        <EpicSurfaceActiveContext value={false}>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <MenuDialogHarness />
       </>,
     );

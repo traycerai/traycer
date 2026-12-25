@@ -109,6 +109,13 @@ export interface DesktopPerWindowLandingDraft {
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
+  /**
+   * The host the renderer's order for a new bot placed the draft on while no
+   * computer served the app; present only while set.
+   */
+  readonly ruleHostId?: string;
+  /** The computer's folders, kept while the draft is on a sandbox. */
+  readonly keptWorkspace?: DesktopJsonValue;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
   /** Closed on this device only, never sent to a host; present only while set. */
@@ -1085,7 +1092,10 @@ export interface DesktopWindowsBridge {
     completion: DesktopMarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
+    /** `null` when the window is not bound to the account it asks under. */
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly DesktopOwnershipEntry[] | null>;
     claim(
       tabId: string,
       epicId: string,

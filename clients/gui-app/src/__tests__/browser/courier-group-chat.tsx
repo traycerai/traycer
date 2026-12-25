@@ -47,6 +47,7 @@ import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { createPageQueryClient } from "./page-query-client";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A BOT'S GROUP CHAT, in real Chrome.
@@ -410,7 +411,8 @@ function messageActionsInput(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
-    agentInstalling: false,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -444,6 +446,7 @@ function messageActionsInput(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
   };
 }

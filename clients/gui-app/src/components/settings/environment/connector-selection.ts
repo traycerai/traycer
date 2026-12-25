@@ -301,20 +301,18 @@ export function githubChoiceMatches(
 export function githubSelection(
   row: GithubConnectorSummary,
   fresh: EnvironmentConnectorSummary | undefined,
-  purpose: "install" | "person-link",
   account: Pick<GithubConnectorAccount, "linkId"> | null,
 ): ConnectorReturnSelection {
   if (!fresh || !("github" in fresh))
     throw new SetupRefusal("connector_return_unavailable", null);
   if (
     !sameOffer(row, fresh) ||
-    fresh.github.selectionVersion !== row.github.selectionVersion ||
-    (purpose === "person-link" && fresh.github.personLinked)
+    fresh.github.selectionVersion !== row.github.selectionVersion
   )
     throw new SetupRefusal("revision_conflict", null);
   return {
     catalogueId: "github",
-    part: purpose === "install" ? "events" : "person",
+    part: "events",
     selectionVersion: fresh.github.selectionVersion,
     serverId: null,
     offer: { tools: null, events: fresh.events.status },

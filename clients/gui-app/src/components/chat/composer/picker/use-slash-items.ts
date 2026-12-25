@@ -6,6 +6,7 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
 import { useSlashCommands } from "@/hooks/composer/use-slash-commands";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useHostAsleep } from "@/lib/host/asleep-sandbox-context";
 import type { SlashCommand } from "@/lib/composer/types";
 
 import type {
@@ -80,6 +81,12 @@ export function useSlashItems(params: UseSlashItemsParams): void {
     localCommands,
   });
 
+  // Nothing reads a sleeping sandbox's commands: none are loading, and there
+  // is no read to try again.
+  const asleep = useHostAsleep(hostClient?.getActiveHostId() ?? null);
+  const loading = (isLoading && !asleep) || Boolean(params.sandboxPending);
+  const loadFailed = error !== null && !asleep;
+
   const retryLoad = useCallback(() => {
     const hostId = hostClient?.getActiveHostId() ?? null;
     if (hostId !== null) redialHostForRetry(hostId);
@@ -103,18 +110,17 @@ export function useSlashItems(params: UseSlashItemsParams): void {
       slashScope,
       step: STATIC_STEP,
       items,
-      loading: isLoading || Boolean(params.sandboxPending),
+      loading,
       // A failed catalog fetch must render as an error with a retry, never as
       // "No matching commands" - an empty catalog and a dead provider are
       // different states.
-      loadFailed: error !== null,
-      retryLoad: error !== null ? retryLoad : null,
+      loadFailed,
+      retryLoad: loadFailed ? retryLoad : null,
     });
   }, [
     active,
-    error,
-    isLoading,
-    params.sandboxPending,
+    loadFailed,
+    loading,
     items,
     pickerStore,
     query,

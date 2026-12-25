@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { setMobileApp } from "@/lib/mobile-app";
+import { draftTabModule } from "@/stores/tabs/kinds/draft";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import type { StripRow } from "../../tab-strip-rows";
@@ -82,7 +86,7 @@ function rowsWith(activeItemId: string | null) {
   return { rows, model };
 }
 
-describe("the Tasks list beside Settings, History and the one draft tab", () => {
+describe("the Tasks list beside Settings, History and draft tabs", () => {
   it("lists the tasks and the draft, never Settings or History, and counts exactly those", () => {
     const { rows, model } = rowsWith("item-task-one");
 
@@ -217,4 +221,129 @@ describe("the Tasks list beside Settings, History and the one draft tab", () => 
       expect(rows[0]?.tab).toBe(other);
     },
   );
+});
+
+describe("typed New task titles in the Tasks list", () => {
+  function draftFromContent(id: string, content: JsonContent): HeaderTab {
+    useLandingDraftStore.getState().createDraftWithId(id, null);
+    useLandingDraftStore.getState().setDraftContent(id, content, null);
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((row) => row.id === id);
+    if (draft === undefined) throw new Error("expected the draft row");
+    return draftTabModule.build(draft);
+  }
+
+  function titles(drafts: readonly HeaderTab[]): string[] {
+    const items: readonly HeaderStripItem[] = drafts.map((draft) => ({
+      kind: "tab",
+      id: `item-${draft.id}`,
+      tab: draft,
+    }));
+    return taskListTabRows({
+      stripRows: items.map((item, stripIndex) => ({
+        itemId: item.id,
+        stripIndex,
+        memberOffset: stripIndex,
+      })),
+      items,
+      facts: new Map(),
+      localHostById: new Map(),
+      introDrafts: drafts.map((draft, index) => ({
+        draftId: draft.id,
+        kind: "task",
+        badgeColor: null,
+        openedAt: index,
+        accountId: VIEWER,
+        hostId: null,
+      })),
+      newTaskTeamId: null,
+      environments: taskListEnvironments([], []),
+      viewerId: VIEWER,
+      activeItemId: null,
+      assistantTaskId: null,
+    }).map(({ title }) => title);
+  }
+
+  it("shows each typed desktop title, keeps the empty label, and uses the fixed phone label", () => {
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+    const drafts = [
+      draftFromContent("typed-one", {
+        type: "doc",
+        content: [
+          { type: "paragraph" },
+          { type: "paragraph" },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "First prompt" }],
+          },
+        ],
+      }),
+      draftFromContent("typed-two", {
+        type: "doc",
+        content: [
+          { type: "paragraph" },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Second prompt" }],
+          },
+        ],
+      }),
+      draftFromContent("empty", { type: "doc", content: [] }),
+    ];
+    try {
+      setMobileApp(false);
+      expect(titles(drafts)).toEqual([
+        "First prompt",
+        "Second prompt",
+        "New task",
+      ]);
+      setMobileApp(true);
+      expect(titles([drafts[0]])).toEqual(["New task"]);
+    } finally {
+      setMobileApp(false);
+      useLandingDraftStore.setState(
+        useLandingDraftStore.getInitialState(),
+        true,
+      );
+    }
+  });
+
+  it("uses the first nonblank line and falls back for whitespace or image-only content", () => {
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+    const longFirstLine =
+      "A first line that is intentionally longer than the visual tab width";
+    const drafts = [
+      draftFromContent("leading-blank", {
+        type: "doc",
+        content: [
+          { type: "paragraph" },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: longFirstLine }],
+          },
+        ],
+      }),
+      draftFromContent("whitespace", {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: " \n  \n " }] },
+        ],
+      }),
+      draftFromContent("image-only", {
+        type: "doc",
+        content: [{ type: "image" }],
+      }),
+    ];
+    try {
+      setMobileApp(false);
+      expect(titles(drafts)).toEqual([longFirstLine, "New task", "New task"]);
+    } finally {
+      setMobileApp(false);
+      useLandingDraftStore.setState(
+        useLandingDraftStore.getInitialState(),
+        true,
+      );
+    }
+  });
 });

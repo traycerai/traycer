@@ -1,5 +1,7 @@
 import type { ToolCallSandboxSetupProposalStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { toast } from "sonner";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import type { AskSandboxSetupBot } from "@/hooks/sandbox-setup/use-ask-bot-to-fix-setup";
@@ -55,27 +57,37 @@ function TaskProposalTranscriptRow(
     gone ? stamp.environmentId : null,
     null,
   );
+  const offReason = useChatSendOffReason();
   let askFor: AskFor | undefined;
   if (gone)
     askFor = ({ os }) => {
       const start = open(os);
       if (start === null) return undefined;
       return {
-        chatHostId: null,
+        offReason: null,
         send: (prompt, log) => {
           start(prompt, null, log);
           return "elsewhere";
         },
       };
     };
-  else if (nextStepActions?.canSend === true)
+  else if (
+    nextStepActions !== null &&
+    (nextStepActions.canSend || offReason !== null)
+  )
     askFor = () => ({
-      chatHostId: props.hostId,
+      offReason,
       send: (prompt, log) => {
+        // An ask pressed before the install began goes out once its log is
+        // read, which may be after.
+        if (offReason !== null) {
+          toast(offReason);
+          return "refused";
+        }
         const sent = nextStepActions.onSend({
           id: stamp.versionId,
           prompt,
-          file: log?.attrs,
+          file: log ?? undefined,
         });
         if (typeof sent === "boolean") return sent ? "taken" : "refused";
         return sent.then((confirmed) => (confirmed ? "taken" : "elsewhere"));

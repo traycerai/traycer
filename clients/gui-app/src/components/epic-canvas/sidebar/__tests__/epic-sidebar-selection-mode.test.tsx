@@ -139,6 +139,7 @@ interface TestState {
   /** The worker-published arm and selected mode the artifact panel reads. */
   installedArm: "legacy" | "lanes" | null;
   artifactRecordMode: ArtifactRecordMode | null;
+  artifactRecordDisplayMode: ArtifactRecordMode | null;
   /**
    * Whether `epic.listChatRecords` has answered. While false a persisted
    * nested row can still be absent from the tree, so the delete disclosure
@@ -225,6 +226,7 @@ const testState = vi.hoisted<TestState>(() => ({
   snapshotLoaded: true,
   installedArm: "legacy",
   artifactRecordMode: null,
+  artifactRecordDisplayMode: null,
   chatRecordListAuthoritative: true,
   survivingBot: true,
   chatRecordListFailed: false,
@@ -1111,6 +1113,7 @@ function fakeEpicStoreState() {
     snapshotLoaded: testState.snapshotLoaded,
     installedArm: testState.installedArm,
     artifactRecordMode: testState.artifactRecordMode,
+    artifactRecordDisplayMode: testState.artifactRecordDisplayMode,
     // Whether the chat record list has answered. True in every fixture that
     // predates the delete disclosure's readiness read, which is the settled
     // state every count assertion here is about.
@@ -1205,17 +1208,11 @@ function fakeEpicStoreState() {
 }
 
 const taskStateSelection = vi.hoisted(() => ({ supported: false }));
-vi.mock(
-  "@traycer-clients/shared/host-transport/served-stream-majors",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
-    >()),
-    get TASK_STATE_SELECTION_SUPPORTED(): boolean {
-      return taskStateSelection.supported;
-    },
-  }),
-);
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  get TASK_STATE_SELECTION_SUPPORTED(): boolean {
+    return taskStateSelection.supported;
+  },
+}));
 
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>
@@ -1353,6 +1350,7 @@ describe("epic sidebar selection mode", () => {
     testState.snapshotLoaded = true;
     testState.installedArm = "legacy";
     testState.artifactRecordMode = null;
+    testState.artifactRecordDisplayMode = null;
     testState.chatRecordListAuthoritative = true;
     testState.chatRecordListFailed = false;
     testState.chatPublicationRedirectRevision = null;
@@ -1831,9 +1829,15 @@ describe("epic sidebar selection mode", () => {
       );
       expect(screen.getByTestId("confirm-action")).toBeTruthy();
 
+      testState.artifactRecordDisplayMode = testState.artifactRecordMode;
       testState.artifactRecordMode = null;
       if (rerender) {
         view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+        expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
+        expect(screen.getByTestId("epic-sidebar-item-spec-root")).toBeTruthy();
+        expect(
+          screen.getByTestId("epic-sidebar-item-ticket-child"),
+        ).toBeTruthy();
       } else {
         fireEvent.click(screen.getByTestId("confirm-action"));
       }

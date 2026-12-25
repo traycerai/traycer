@@ -287,6 +287,7 @@ function surfaceProps(
     },
     composer: {
       sessionSettingsSeed: SETTINGS,
+      supplyFiles: () => null,
       fallbackSettingsSeed: SETTINGS,
       nodeId: CHAT_ID,
       isActive: true,

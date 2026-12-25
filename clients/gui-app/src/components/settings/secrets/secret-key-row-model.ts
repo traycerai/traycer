@@ -1,5 +1,5 @@
 import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
-import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
+import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { SecretAccessFields } from "@/hooks/environment/team/use-environment-secret-access";
 import {
   secretRowUsageLine,
@@ -22,14 +22,14 @@ interface SecretKeyRowModel {
  * sandbox in the environment under its domain limits. A fixed key goes only
  * to its own addresses under its own grants: nothing on its row names every
  * sandbox, the server refuses limits on it, and it is Updated when its
- * current value was saved.
+ * current value was saved, or when the key last changed on a server that
+ * doesn't date values.
  */
 export function secretKeyRowModel(input: {
-  readonly secret: EnvironmentSecret;
+  readonly secret: ListedSecret;
   readonly access: SecretAccessFields;
   readonly configurationName: string;
   readonly servers: readonly string[];
-  readonly currentValueSavedAt: number | null;
 }): SecretKeyRowModel {
   const { secret } = input;
   const managed = isManagedGithubSecret(secret);
@@ -52,7 +52,7 @@ export function secretKeyRowModel(input: {
     secretUsedByPhrase(input.servers),
   ].filter((part) => part !== null);
   return {
-    updatedAt: input.currentValueSavedAt ?? secret.updatedAt,
+    updatedAt: secret.currentVersionCreatedAt ?? secret.updatedAt,
     openedLine: parts.length === 0 ? null : parts.join(" · "),
     actions: managed ? [] : [...replace, "remove"],
   };

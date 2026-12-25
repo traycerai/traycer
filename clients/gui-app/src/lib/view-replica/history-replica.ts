@@ -56,6 +56,7 @@ export const historyReplicaService = new ViewReplicaService<ListTasksResponse>({
     });
     return parsed.success ? parsed.data : null;
   },
+  asJoined: (page) => page,
   asCached: (page, withdrawnScopes) => {
     const completeness = page.completeness;
     return {

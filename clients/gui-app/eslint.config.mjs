@@ -3138,6 +3138,8 @@ export default tseslint.config(
     //     card's literals and the `--background` / `--primary` / … it sets
     //     inline are the thing being previewed; a token there would preview
     //     the current theme instead of the one under the cursor.
+    //     `ThemeScope` does the same for a whole subtree: it writes a theme's
+    //     registered tokens as custom properties and nothing else.
     //   - the onboarding diorama is artwork on `StandaloneShell`'s fixed dark
     //     backdrop (see the full-bleed note in AGENTS.md), with its own node
     //     palette that is deliberately not the app's tokens.
@@ -3151,6 +3153,7 @@ export default tseslint.config(
     files: [
       "src/components/settings/themes/theme-editor-panel.tsx",
       "src/components/settings/themes/theme-inspector.tsx",
+      "src/components/settings/themes/theme-scope.tsx",
       "src/components/onboarding/onboarding-diorama.tsx",
       "src/components/epic-canvas/renderers/managed-command-output-tile.tsx",
       "src/components/settings/panels/link-phone-qr-tile.tsx",
@@ -3216,7 +3219,7 @@ export default tseslint.config(
       "src/components/notifications/notification-indicator-icon.tsx",
       "src/components/notifications/notifications-popover.tsx",
       "src/components/resources/resource-monitor-popover.tsx",
-      "src/components/settings/panels/appearance-settings-panel.tsx",
+      "src/components/settings/appearance/tools-sections.tsx",
       "src/components/simulator-tile/simulator-surface.tsx",
       "src/components/ui/hover-card.tsx",
       "src/components/ui/shimmer.tsx",
@@ -3303,6 +3306,30 @@ export default tseslint.config(
     // Stops overlapped and a tap could stop the next worker; a browser test
     // checks the reach between adjacent rows.
     files: ["src/components/courier/courier-working-line.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The phone's History is all touch targets, and each is a REAL 44px at
+    // every root font size: at the default 15px, `min-h-11` measures 41.25px.
+    files: ["src/components/epics/mobile/*.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "*-[44px]", "*-[44px]!"] },
+      ],
+    },
+  },
+  {
+    // History's whole-list rows are 44px under a finger at every root font
+    // size, and the list's height is counted in the same 44px: with
+    // `min-h-11` (41.25px at the default 15px root) the two would differ and
+    // a list that fits would still scroll.
+    files: ["src/components/epics/history-browse-list.tsx"],
     rules: {
       "shadcn/no-arbitrary-values": [
         "error",

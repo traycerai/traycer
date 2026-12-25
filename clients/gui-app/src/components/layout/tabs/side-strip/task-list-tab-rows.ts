@@ -11,7 +11,9 @@ import type { IntroDraft } from "@/components/task-bots/intro-drafts";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { LANDING_DRAFT_TITLE_FALLBACK } from "@/lib/composer/landing-draft-title";
 import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
+import { isMobileApp } from "@/lib/mobile-app";
 import {
   cloudTaskIdsForAccount,
   readsForAccount,
@@ -640,8 +642,8 @@ export function taskListTabRows(input: {
 }
 
 /**
- * Whether the list lists `tab`: a task, the draft tab (one draft stays open,
- * `closeExtraOpenDrafts`), and a layout session while it is in front.
+ * Whether the list lists `tab`: a task, each open draft, and a layout session
+ * while it is in front.
  * Settings and History are reached from their own buttons.
  */
 function listsTab(tab: HeaderTab, inFront: boolean): boolean {
@@ -714,7 +716,8 @@ function factsOf(
     return {
       ...groupInputInEnvironment({
         id: tab.id,
-        title: "New task",
+        // The phone has one draft, so its row needs no name of its own.
+        title: isMobileApp() ? LANDING_DRAFT_TITLE_FALLBACK : tab.name,
         kind: intro.kind,
         environment: sources.newTaskEnvironment,
         viewerId,

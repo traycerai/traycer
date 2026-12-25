@@ -8,6 +8,7 @@
  * no per-kind branching outside this table.
  */
 import type { ReactNode } from "react";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { SandboxWakeOnTileOpen } from "@/components/hosts/sandbox-wake-on-tile-open";
@@ -40,6 +41,7 @@ import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { ChatDraftTile } from "./chat-draft-tile";
+import { ChatOpeningTile } from "./chat-opening-tile";
 import { PublishedChatTile } from "./published-chat-tile";
 import { PrDetailTile } from "./pr-detail-tile";
 import { PrDiffTile } from "./pr-diff-tile";
@@ -161,14 +163,24 @@ const TILE_RENDERERS: TileRendererRegistry = {
   "comm-graph": ({ node, viewTabId }) => (
     <CommGraphTile node={node} viewTabId={viewTabId} />
   ),
-  dashboard: ({ epicId, viewTabId }) => (
-    <TaskDashboardTile epicId={epicId} viewTabId={viewTabId} />
+  dashboard: ({ node, epicId, viewTabId }) => (
+    <TaskDashboardTile node={node} epicId={epicId} viewTabId={viewTabId} />
   ),
   "deleted-artifacts": ({ node }) => <DeletedArtifactsTile node={node} />,
   // Epic-scoped like the communication graph, whose log it reads: the
   // surrounding `TabHostProvider` carries the ref's inert placeholder.
   "chat-draft": ({ node, epicId, isActive }) => (
     <ChatDraftTile node={node} epicId={epicId} isActive={isActive} />
+  ),
+  "chat-opening": ({ node, epicId, viewTabId, tileId, isActive }) => (
+    <ChatOpeningTile
+      key={node.instanceId}
+      node={node}
+      epicId={epicId}
+      viewTabId={viewTabId}
+      paneId={tileId}
+      isActive={isActive}
+    />
   ),
   "agent-conversation": ({ node, viewTabId, tileId, isActive }) => (
     <AgentConversationTile
@@ -232,6 +244,15 @@ function tileRenderer<K extends TileKindId>(
 }
 
 /**
+ * Whether opening the tile leaves its sandbox asleep: a chat, which Traycer
+ * cloud shows until something needs the sandbox. In a build without the cloud's
+ * host only the sandbox can show it.
+ */
+function opensAsleep(node: EpicCanvasTileRef): boolean {
+  return node.type === "chat" && readProcessHostRpcTierPlan().pool !== null;
+}
+
+/**
  * The gesture a tile's open wake is recorded under: Open terminal for a
  * terminal, Open files for a workspace file, none for any other tile.
  */
@@ -281,11 +302,13 @@ function renderBoundTile(
 ): ReactNode {
   return (
     <TabHostProvider hostId={hostId}>
-      <SandboxWakeOnTileOpen
-        hostId={hostId}
-        instanceId={args.node.instanceId}
-        gesture={tileWakeGesture(args.node)}
-      />
+      {opensAsleep(args.node) ? null : (
+        <SandboxWakeOnTileOpen
+          hostId={hostId}
+          instanceId={args.node.instanceId}
+          gesture={tileWakeGesture(args.node)}
+        />
+      )}
       <BrowserSessionsHostBoundary
         hostId={hostId}
         scope={{ kind: "epic", epicId: args.epicId }}

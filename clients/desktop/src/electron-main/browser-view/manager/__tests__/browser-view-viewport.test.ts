@@ -3068,7 +3068,7 @@ describe("BrowserViewViewport phone density", () => {
     tab.mouse("mouseLeave", ON_POINTER);
 
     expect(await tab.after(1_500)).toBe(1);
-    expect(await tab.after(7_500)).toBe(1);
+    expect(await tab.after(2_999)).toBe(1);
     // The request's box, and the one without the enlargement.
     expect(tab.harness.presentations).toHaveLength(2);
   });
@@ -3090,13 +3090,13 @@ describe("BrowserViewViewport phone density", () => {
     });
   });
 
-  it("enlarges the page again at the first look 10 s after the pointer last moved", async () => {
+  it("enlarges the page again at the first look 4.5 s after the pointer last moved", async () => {
     vi.useFakeTimers();
     const tab = await phoneHeldTab(false);
     tab.move();
     await tab.settled();
 
-    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
@@ -3105,25 +3105,25 @@ describe("BrowserViewViewport phone density", () => {
     const tab = await phoneHeldTab(false);
     tab.move();
     await tab.settled();
-    expect(await tab.after(4_000)).toBe(1);
+    expect(await tab.after(1_000)).toBe(1);
 
     tab.movePointer();
 
-    // Seen at 4.5 s, so the 10 s end with the look at 15 s.
-    expect(await tab.after(10_999)).toBe(1);
+    // Seen at 1.5 s, so the 4.5 s end with the look at 6 s.
+    expect(await tab.after(4_999)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
-  it("starts the 10 s again on each move", async () => {
+  it("starts the 4.5 s again on each move", async () => {
     vi.useFakeTimers();
     const tab = await phoneHeldTab(false);
 
     tab.move();
-    expect(await tab.after(9_999)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
     tab.move();
-    expect(await tab.after(9_999)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
     tab.move();
-    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
@@ -3199,7 +3199,7 @@ describe("BrowserViewViewport phone density", () => {
     tab.pointTo({ x: 410 + 0.9 * 487.5, y: 450 });
 
     expect(await tab.after(5_000)).toBe(1);
-    expect(await tab.after(7_000)).toBeCloseTo(ENLARGED, 6);
+    expect(await tab.after(1_000)).toBeCloseTo(ENLARGED, 6);
   });
 
   it("counts a mouse just right of that page for off the tab", async () => {
@@ -3245,12 +3245,12 @@ describe("BrowserViewViewport phone density", () => {
     tab.mouseAt("mouseMove", { x: 600, y: 200 });
 
     expect(await tab.after(1_500)).toBe(1);
-    expect(await tab.after(8_999)).toBe(1);
+    expect(await tab.after(2_999)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
   it.each([
-    { label: "on the tab", to: ON_THE_TAB, rest: 10_500 },
+    { label: "on the tab", to: ON_THE_TAB, rest: 4_500 },
     { label: "off the tab", to: OFF_THE_TAB, rest: 1_500 },
   ])(
     "does not look while a button is down, then from the release, with the pointer $label",
@@ -4293,18 +4293,65 @@ describe("BrowserViewViewport phone density", () => {
   it("brings the enlargement back for a mouse at rest over the page's own button", async () => {
     const tab = await restingOver(overTheTabsOwnPage);
 
-    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
+    expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("waits 10 s for a mouse that moves again right after a rest", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+    expect(await tab.after(4_500)).toBeCloseTo(ENLARGED, 6);
+
+    tab.move();
+    await tab.settled();
+
+    expect(await tab.after(4_500)).toBe(1);
+    // The look comes every 1.5 s.
+    expect(await tab.after(5_999)).toBe(1);
+    expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("waits 4.5 s again for a mouse that moves 10 s after the enlargement came back", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+    // Back at 4.5 s, then 10 s more.
+    expect(await tab.after(14_500)).toBeCloseTo(ENLARGED, 6);
+
+    tab.move();
+    await tab.settled();
+
+    expect(await tab.after(4_499)).toBe(1);
+    expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
+  });
+
+  it("waits 4.5 s for a mouse that comes back right after it left the tab", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    tab.move();
+    await tab.settled();
+    tab.pointTo(OFF_THE_TAB);
+    expect(await tab.after(1_500)).toBeCloseTo(ENLARGED, 6);
+
+    tab.pointTo(ON_THE_TAB);
+    tab.move();
+    await tab.settled();
+
+    expect(await tab.after(4_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
   it("asks again after another rest, and enlarges once the frame is gone", async () => {
     let isFrame = true;
     const tab = await restingOver(() => isFrame);
-    expect(await tab.after(10_500)).toBe(1);
+    expect(await tab.after(4_500)).toBe(1);
 
     isFrame = false;
 
-    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
@@ -4312,7 +4359,7 @@ describe("BrowserViewViewport phone density", () => {
     const tab = await restingOver(overAnEmbeddedPage);
     tab.asks.mockReturnValue(Promise.withResolvers<boolean>().promise);
 
-    expect(await tab.after(10_500)).toBe(1);
+    expect(await tab.after(4_500)).toBe(1);
     expect(await tab.after(3_999)).toBe(1);
     // The checks went on meanwhile, without asking a second time.
     expect(pointAsks(tab.asks)).toBe(1);
@@ -4323,7 +4370,7 @@ describe("BrowserViewViewport phone density", () => {
     const tab = await restingOver(overAnEmbeddedPage);
     tab.asks.mockRejectedValue(new Error("The page is gone."));
 
-    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
@@ -4331,7 +4378,7 @@ describe("BrowserViewViewport phone density", () => {
     const tab = await restingOver(overTheTabsOwnPage);
     const answer = Promise.withResolvers<boolean>();
     tab.asks.mockReturnValueOnce(answer.promise);
-    expect(await tab.after(10_500)).toBe(1);
+    expect(await tab.after(4_500)).toBe(1);
 
     tab.pointTo(OFF_THE_TAB);
     expect(await tab.after(1_500)).toBeCloseTo(ENLARGED, 6);
@@ -4347,7 +4394,7 @@ describe("BrowserViewViewport phone density", () => {
     const tab = await restingOver(overTheTabsOwnPage);
     const answer = Promise.withResolvers<boolean>();
     tab.asks.mockReturnValueOnce(answer.promise);
-    expect(await tab.after(10_500)).toBe(1);
+    expect(await tab.after(4_500)).toBe(1);
     const { viewport, entry } = tab.harness;
     await viewport.apply(entry, {
       ...PHONE_INPUT,
@@ -4383,7 +4430,7 @@ describe("BrowserViewViewport phone density", () => {
       const tab = await restingOver(overTheTabsOwnPage);
       const answer = Promise.withResolvers<boolean>();
       tab.asks.mockReturnValueOnce(answer.promise);
-      expect(await tab.after(10_500)).toBe(1);
+      expect(await tab.after(4_500)).toBe(1);
 
       tab.pointTo(pointerTo);
       for (const type of events) tab.mouse(type, ON_POINTER);
@@ -4391,7 +4438,7 @@ describe("BrowserViewViewport phone density", () => {
 
       expect(await tab.after(1_000)).toBe(1);
       // The rest is counted again from there.
-      expect(await tab.after(9_000)).toBe(1);
+      expect(await tab.after(3_000)).toBe(1);
       expect(await tab.after(3_000)).toBeCloseTo(ENLARGED, 6);
     },
   );
@@ -4400,7 +4447,7 @@ describe("BrowserViewViewport phone density", () => {
     const tab = await restingOver(overAnEmbeddedPage);
     tab.harness.entry.desiredVisible = false;
 
-    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
@@ -4408,7 +4455,7 @@ describe("BrowserViewViewport phone density", () => {
     const tab = await restingOver(overAnEmbeddedPage);
     tab.harness.setWindowFocused(false);
 
-    expect(await tab.after(10_499)).toBe(1);
+    expect(await tab.after(4_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
@@ -5359,7 +5406,7 @@ describe("BrowserViewViewport phone density", () => {
       await tab.settled();
       tab.moveOnto(1);
       const asked = tab.keepAnswer(true);
-      await vi.advanceTimersByTimeAsync(10_500);
+      await vi.advanceTimersByTimeAsync(4_500);
       return { answer: await asked, from: 1, to: tab.enlarged };
     }
 
@@ -6686,7 +6733,7 @@ describe("BrowserViewViewport phone density", () => {
       tab.deliver({ ...tab.event("mouseMove", 1), x: UNDER.x - 40 });
       const asked = tab.keepAnswer(true);
       // The mouse rests; the enlargement's report has the page back.
-      await vi.advanceTimersByTimeAsync(10_500);
+      await vi.advanceTimersByTimeAsync(4_500);
       const answer = await asked;
 
       tab.press(1);
@@ -6712,7 +6759,7 @@ describe("BrowserViewViewport phone density", () => {
       });
       setDrawnCorner({ x: 100, y: 50 });
       const asked = tab.keepAnswer(true);
-      await vi.advanceTimersByTimeAsync(10_500);
+      await vi.advanceTimersByTimeAsync(4_500);
       const answer = await asked;
 
       tab.press(1);
@@ -7487,6 +7534,25 @@ describe("BrowserViewViewport phone density", () => {
         expect(tab.reached).toEqual(clickAt(UNDER, 1));
         expect(tab.sent).toHaveBeenCalledTimes(2);
         expect(tab.observed).toEqual(["press", "release"]);
+      });
+
+      it("sends the click at the enlarged scale when the window's page answers after the enlargement is back", async () => {
+        vi.useFakeTimers();
+        const tab = await windowTab(1);
+        await vi.advanceTimersByTimeAsync(2_000);
+        const press = tab.inWindow("mouseDown", UNDER);
+        tab.inWindow("mouseUp", UNDER);
+
+        await vi.advanceTimersByTimeAsync(3_000);
+        await tab.settled();
+        const { viewport, entry } = tab.harness;
+        expect(viewport.effectiveSurfaceScale(entry)).toBe(tab.enlarged);
+        expect(tab.sent).not.toHaveBeenCalled();
+        tab.answer(press, tab.registrationId);
+        await sending();
+
+        expect(tab.reached).toEqual(clickAt(UNDER, tab.enlarged));
+        expect(tab.sent).toHaveBeenCalledTimes(2);
       });
 
       it("queues nothing for a press off the tab, so a click on the tab goes through at once", async () => {

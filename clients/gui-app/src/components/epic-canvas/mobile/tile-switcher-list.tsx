@@ -101,7 +101,7 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
 
 /**
  * The task's tiles, by category: a category bar in the desktop rail's panels in
- * the user's rail order (the ones switched off in Settings > Layout behind a
+ * the user's rail order (the ones switched off in Settings' Layout tab behind a
  * trailing More), over the active category -
  * flat lists for Terminals/Browsers/Artifacts, the shared comments panel for
  * Comments, and the embedded desktop File-tree / Git-diff / Pull-requests /

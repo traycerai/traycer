@@ -1,3 +1,5 @@
+import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect } from "vitest";
@@ -10,7 +12,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { isValidElement } from "react";
+import { isValidElement, type ReactNode } from "react";
 import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -22,6 +24,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -47,13 +50,15 @@ import {
   installLegendListViewportMetrics,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { setHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
-import { composerContentImageRootHashes } from "@/lib/composer/composer-content-image-roots";
+import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
+import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
   subscribeSentChatMessages,
   type SentChatMessage,
 } from "@/components/share-on-x/sent-messages";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
+import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import {
   __getChatSessionRegistryForTests,
@@ -64,13 +69,18 @@ import { connectionChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { ListedEvicted } from "./chat-tile-evicted-send-listed";
+import { ListedChat } from "./chat-tile-evicted-send-listed";
 import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
 import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  mountTestSelectionAuthority,
+  type SelectionAuthorityFixture,
+} from "@/lib/host/test-support/selection-authority-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { useListedSandboxStatesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -101,6 +111,20 @@ export const CHAT_ARTIFACT = {
   name: "Chat 1",
   hostId: HOST_ID,
 };
+const VIEW_TAB_ID = "tab-evicted-send";
+const RESTORED_DRAFT: BoundRestoredChatDraft = {
+  tile: {
+    epicId: EPIC_ID,
+    chatId: CHAT_ARTIFACT.id,
+    viewTabId: VIEW_TAB_ID,
+    tileInstanceId: CHAT_ARTIFACT.instanceId,
+  },
+  hostId: HOST_ID,
+  canRetain: () => true,
+  mayConfirm: () => true,
+  mayEdit: () => true,
+  mayKeep: () => true,
+};
 export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 export interface ChatSourceFixture {
   readonly ownerUserId: string;
@@ -124,32 +148,6 @@ export const TEAM_ENVIRONMENT_LIST_RESPONSE = {
       kind: "team",
       hostCount: 1,
       providerHandle: "team",
-    },
-  ],
-} satisfies EnvironmentListResponseV11;
-
-const PERSONAL_ENVIRONMENT_LIST_RESPONSE = {
-  environments: [
-    {
-      environmentId: SAVED_CREATOR_USER_ID,
-      ownerKind: "user",
-      ownerId: SAVED_CREATOR_USER_ID,
-      roomId: "room-personal-1",
-      label: "Personal",
-      effectiveRole: "owner",
-      kind: "personal",
-      hostCount: 1,
-      providerHandle: null,
-    },
-  ],
-} satisfies EnvironmentListResponseV11;
-
-export const PERSONAL_AND_TEAM_VIEWER_ENVIRONMENT_LIST_RESPONSE = {
-  environments: [
-    ...PERSONAL_ENVIRONMENT_LIST_RESPONSE.environments,
-    {
-      ...TEAM_ENVIRONMENT_LIST_RESPONSE.environments[0],
-      effectiveRole: "viewer",
     },
   ],
 } satisfies EnvironmentListResponseV11;
@@ -193,6 +191,11 @@ const SETTINGS: ChatRunSettings = {
   serviceTier: null,
   agentMode: "regular",
   profileId: null,
+};
+
+/** The settings every opened stream's chat has. Reset for every test. */
+export const hostChatSettings: { current: ChatRunSettings } = {
+  current: SETTINGS,
 };
 
 export function draftOf(text: string): JsonContent {
@@ -292,6 +295,7 @@ function installChatStreams(): void {
       },
       sameTurnSteeringProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
+      autoPermissionModeProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -318,6 +322,35 @@ export function openStream(
     ownerUserId,
     turn: "settled",
   });
+}
+
+type SnapshotFrame = Parameters<ChatStreamCallbacks["onSnapshot"]>[0];
+
+/** `openStream` whose snapshot differs from the fixture's by `differs`. */
+export function openStreamWith(
+  stream: ChatStream,
+  differs: Partial<SnapshotFrame["snapshot"]>,
+  access: ChatAccessFixture,
+  ownerUserId: string,
+): void {
+  const { callbacks } = stream;
+  openStream(
+    {
+      ...stream,
+      callbacks: {
+        ...callbacks,
+        onSnapshot: (frame) => {
+          callbacks.onSnapshot({
+            ...frame,
+            snapshot: { ...frame.snapshot, ...differs },
+          });
+        },
+      },
+    },
+    access,
+    undefined,
+    ownerUserId,
+  );
 }
 
 /** `openStream` whose snapshot says a turn is streaming, or idle. */
@@ -361,7 +394,7 @@ export function openStreamInTurn(
           archivedAt: null,
           pinnedUserProviderHandle: null,
           isTitleEditedByUser: false,
-          settings: SETTINGS,
+          settings: hostChatSettings.current,
           activeSessionChain: null,
           claudePendingWakes: [],
           messages: [
@@ -561,6 +594,41 @@ function chatStarterRecord(
   };
 }
 
+export function cloudChatSummary(input: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly ownerHostId: string;
+  readonly creatorUserId: string | null | undefined;
+}): CloudChatSummary {
+  const summary = {
+    identity: {
+      taskId: input.taskId,
+      chatId: input.chatId,
+      ownerUserId: input.ownerUserId,
+    },
+    ownerHostId: input.ownerHostId,
+    createdAt: 1,
+    visibility:
+      input.ownerUserId === SAVED_CREATOR_USER_ID
+        ? ("private" as const)
+        : ("task" as const),
+    title: CHAT_ARTIFACT.name,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: input.ownerUserId === SAVED_CREATOR_USER_ID,
+  } satisfies Omit<CloudChatSummary, "creatorUserId">;
+  return input.creatorUserId === undefined
+    ? summary
+    : { ...summary, creatorUserId: input.creatorUserId };
+}
+
 const AT_REST: ChatServing = {
   ownerHostId: HOST_ID,
   state: "at-rest",
@@ -571,12 +639,25 @@ export interface Mounted {
   readonly witnessClient: FakeStreamClient;
   readonly witness: PoolChatServingWitness;
   readonly queryClient: QueryClient;
+  /** Where the chat's host connects and is lost; it starts connected. */
+  readonly authority: SelectionAuthorityFixture;
 }
 
-function mountEvictedTile(
-  source: ChatSourceFixture,
-  tabHostId: string,
-): Mounted {
+function mountListedTile(input: {
+  readonly source: ChatSourceFixture;
+  readonly tabHostId: string;
+  readonly evicted: boolean;
+  /** The tile's node already names the chat's owner. */
+  readonly tagged: boolean;
+  readonly frameTile: (tile: ReactNode) => ReactNode;
+}): Mounted {
+  const { source, tabHostId, evicted, tagged, frameTile } = input;
+  const authority = mountTestSelectionAuthority({
+    hosts: [
+      { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+    ],
+    readyComputers: [HOST_ID],
+  });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -603,7 +684,8 @@ function mountEvictedTile(
           <TooltipProvider>
             <ChatServingWitnessContext.Provider value={witness}>
               <TestEpicSessionWrapper epicId={EPIC_ID}>
-                <ListedEvicted
+                <ListedChat
+                  evicted={evicted}
                   chatId={CHAT_ARTIFACT.id}
                   record={chatStarterRecord(
                     source.ownerUserId,
@@ -612,15 +694,23 @@ function mountEvictedTile(
                 >
                   <TabHostProvider hostId={tabHostId}>
                     <PaneVisibleHost>
-                      <ChatTile
-                        node={{ ...CHAT_ARTIFACT, hostId: tabHostId }}
-                        viewTabId="tab-evicted-send"
-                        tileId="pane-evicted-send"
-                        isActive
-                      />
+                      {frameTile(
+                        <ChatTile
+                          node={{
+                            ...CHAT_ARTIFACT,
+                            hostId: tabHostId,
+                            ...(tagged
+                              ? { ownerUserId: source.ownerUserId }
+                              : {}),
+                          }}
+                          viewTabId={VIEW_TAB_ID}
+                          tileId="pane-evicted-send"
+                          isActive
+                        />,
+                      )}
                     </PaneVisibleHost>
                   </TabHostProvider>
-                </ListedEvicted>
+                </ListedChat>
               </TestEpicSessionWrapper>
             </ChatServingWitnessContext.Provider>
           </TooltipProvider>
@@ -628,40 +718,100 @@ function mountEvictedTile(
       </QueryClientProvider>
     </TestRouterProvider>,
   );
-  return { witnessClient, witness, queryClient };
+  return { witnessClient, witness, queryClient, authority };
+}
+
+function unframed(tile: ReactNode): ReactNode {
+  return tile;
+}
+
+/**
+ * `mountTaggedOnThePool` in a window started again, whose message box holds
+ * the draft of this chat on this computer until the chat takes it. jsdom
+ * measures that window's dock as tall as the pane, so the transcript draws no
+ * rows. Answers the message box; the chat's copy has not come yet.
+ */
+export async function mountRestoredOnThePool(
+  source: ChatSourceFixture,
+): Promise<HTMLElement> {
+  mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: true,
+    tagged: true,
+    frameTile: (tile) => (
+      <RestoredChatComposerOwner
+        binding={RESTORED_DRAFT}
+        showPending
+        liveRouteMatches
+        livePresented
+        maySettle
+        liveReadOnly={false}
+        composing={false}
+      >
+        {tile}
+      </RestoredChatComposerOwner>
+    ),
+  });
+  const box = await screen.findByTestId("composer-editor");
+  await waitFor(() => expect(streams).toHaveLength(1));
+  return box;
 }
 
 export function mountOnThePool(
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<Mounted> {
-  return mountOnThePoolBoundTo(HOST_ID, AT_REST, access, source);
+  return mountOnThePoolBoundTo(HOST_ID, access, source);
 }
 
-/**
- * The tile's bound host is `tabHostId`: its node and its tab both carry it.
- * `serving` is what the serving witness first says of the chat.
- */
-export async function mountOnThePoolBoundTo(
-  tabHostId: string,
-  serving: ChatServing,
+/** `mountOnThePool` with a server that never says where the chat is served. */
+export async function mountOnThePoolUnanswered(
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<Mounted> {
-  const mounted = mountEvictedTile(source, tabHostId);
-  // A tile bound to Traycer cloud has no computer to watch: it reads the chat
-  // from the cloud without the serving witness.
-  if (tabHostId !== POOL_HOST_ID) {
-    await waitFor(() => {
-      expect(mounted.witnessClient.sessions).toHaveLength(1);
-    });
-    act(() => {
-      mounted.witnessClient.sessions[0]?.emit(
-        { kind: "serving", hasBinaryPayload: false, serving },
-        null,
-      );
-    });
-  }
+  const mounted = mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: true,
+    tagged: false,
+    frameTile: unframed,
+  });
+  await openFirstStream(access, source);
+  return mounted;
+}
+
+/** The chat open on its own host, whose list says that it has the records. */
+export async function mountOnItsHost(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  const mounted = mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: false,
+    tagged: false,
+    frameTile: unframed,
+  });
+  await openFirstStream(access, source);
+  expect(sessionPeers()).toEqual([HOST_ID]);
+  return mounted;
+}
+
+async function openFirstStream(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<void> {
+  await answerFirstStream(access, source);
+  await waitFor(() => {
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+  });
+}
+
+async function answerFirstStream(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<void> {
   await waitFor(() => {
     expect(streams).toHaveLength(1);
   });
@@ -671,9 +821,82 @@ export async function mountOnThePoolBoundTo(
     undefined,
     source.ownerUserId,
   );
-  await waitFor(() => {
-    expect(screen.getByText("An earlier message")).not.toBeNull();
+}
+
+/** Who serves each chat session the app holds, in the order they were opened. */
+export function sessionPeers(): Array<string | undefined> {
+  return __getChatSessionRegistryForTests()
+    .listHandles()
+    .map((handle) => handle.servingHostId);
+}
+
+/** The server's word on where the chat is served. */
+export function serverSays(mounted: Mounted, serving: ChatServing): void {
+  act(() => {
+    mounted.witnessClient.sessions[0]?.emit(
+      { kind: "serving", hasBinaryPayload: false, serving },
+      null,
+    );
   });
+}
+
+/** The tile's bound host is `tabHostId`: its node and its tab both carry it. */
+export async function mountOnThePoolBoundTo(
+  tabHostId: string,
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  return mountOnTheCopy(
+    mountListedTile({
+      source,
+      tabHostId,
+      evicted: true,
+      tagged: false,
+      frameTile: unframed,
+    }),
+    { tabHostId, access, source },
+  );
+}
+
+/**
+ * `mountOnThePool` with the owner already on the tile's node, as the app keeps
+ * it once the tile has opened the copy. The task's list can then be replaced
+ * without the tile forgetting whose copy it reads.
+ */
+export function mountTaggedOnThePool(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  return mountOnTheCopy(
+    mountListedTile({
+      source,
+      tabHostId: HOST_ID,
+      evicted: true,
+      tagged: true,
+      frameTile: unframed,
+    }),
+    { tabHostId: HOST_ID, access, source },
+  );
+}
+
+async function mountOnTheCopy(
+  mounted: Mounted,
+  input: {
+    readonly tabHostId: string;
+    readonly access: ChatAccessFixture;
+    readonly source: ChatSourceFixture;
+  },
+): Promise<Mounted> {
+  const { tabHostId, access, source } = input;
+  // A tile bound to Traycer cloud has no computer to watch: it reads the chat
+  // from the cloud without the serving witness.
+  if (tabHostId !== POOL_HOST_ID) {
+    await waitFor(() => {
+      expect(mounted.witnessClient.sessions).toHaveLength(1);
+    });
+    serverSays(mounted, AT_REST);
+  }
+  await openFirstStream(access, source);
   return mounted;
 }
 
@@ -728,6 +951,35 @@ export function clickSend(): void {
   }
   expect(button.disabled).toBe(false);
   fireEvent.click(button);
+}
+
+/** The chat's host closes the session it opened after the hydrate, for good. */
+export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
+  closeStreamForGood(streams[1], code);
+}
+
+export function closeStreamForGood(
+  stream: ChatStream,
+  code: "CHAT_OPEN_FAILED" | "FORBIDDEN",
+): void {
+  act(() => {
+    stream.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        details: {
+          code,
+          reason: "host refused to open this chat",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: false,
+        },
+        signInVerdict: null,
+      },
+      null,
+      null,
+    );
+  });
 }
 
 export async function answerHydrate(index: number): Promise<void> {
@@ -791,12 +1043,29 @@ export function rowsWithText(text: string): HTMLElement[] {
 }
 
 export function imageRootHeld(): boolean {
-  return composerContentImageRootHashes().includes(HASH);
+  return heldComposerContents().flatMap(blobHashesFromContent).includes(HASH);
 }
 
 export function textInContent(content: JsonContent): string {
   if (content.type === "text") return content.text ?? "";
   return content.content?.map(textInContent).join("") ?? "";
+}
+
+/** The pool's arm for the chats of the viewer's team, which has not answered. */
+export function publishTeamChatArm(): PoolArmClient {
+  const client = new PoolArmClient();
+  publishEnvironmentArmScope(
+    {
+      poolHostId: poolEntry.hostId,
+      client,
+      viewerId: SAVED_CREATOR_USER_ID,
+      environmentIds: [TEAM_ENVIRONMENT_OWNER_ID],
+      environmentIdByTeamId: new Map([["team-1", TEAM_ENVIRONMENT_OWNER_ID]]),
+      supported: new Set(["environment.chats.subscribe"]),
+    },
+    false,
+  );
+  return client;
 }
 
 export function settleEvictedSendHostTier(): void {
@@ -835,6 +1104,8 @@ export function resetEvictedSendFixture(): void {
   cloudChatListTestState.data = undefined;
   cloudChatListTestState.requestCount = 0;
   hostDirectoryTestState.teamSandboxForCurrentChat = false;
+  hostDirectoryTestState.runningSandbox = null;
+  useListedSandboxStatesStore.setState({ byHostId: null });
   useComposerDraftStore.setState({ drafts: {} });
   useComposerRunSettingsStore.getState().resetForTests();
   useComposerHarnessMemoryStore.getState().resetForTests();
@@ -852,6 +1123,7 @@ export function resetEvictedSendFixture(): void {
   layoutPhaseProbe.current = null;
   streams.length = 0;
   snapshotMessages.length = 0;
+  hostChatSettings.current = SETTINGS;
   hydrates.length = 0;
   installChatStreams();
   epicHarness.install(SEED, "editor");

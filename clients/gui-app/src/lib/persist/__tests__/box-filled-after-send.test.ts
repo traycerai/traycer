@@ -73,7 +73,7 @@ async function mountQueueActions(renderer: Renderer) {
       persistChatRunSettings: () => undefined,
       onEditedRowLeftQueue: () => undefined,
       personWriteRefusal: () => null,
-      agentInstallRefusal: () => null,
+      sendWaitsRefusal: () => null,
     }),
   );
   onTestFinished(unmount);

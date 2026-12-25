@@ -81,7 +81,6 @@
       "clients/desktop/src/electron-main/ipc/platform-ipc.ts": 1,
       "clients/desktop/src/electron-main/ipc/traycer-cli-ipc.ts": 1,
       "clients/desktop/src/electron-main/perf/perf-renderer-log.ts": 1,
-      "clients/desktop/src/electron-main/windows/moved-tab-layout.ts": 1,
       "clients/desktop/src/electron-main/windows/window-factory.ts": 1,
       "clients/desktop/src/electron-main/windows/window-geometry.ts": 1,
       "clients/desktop/src/electron-main/windows/window-zoom.ts": 1,
@@ -223,7 +222,6 @@
     },
     "errorMessage": {
       "clients/desktop/src/electron-main/host/host-controller.ts": 1,
-      "clients/gui-app/src/components/settings/secrets/add-secret-dialog.tsx": 1,
       "clients/gui-app/src/lib/browser-view/tiles/webrtc-media-registry.ts": 1,
       "clients/gui-app/src/lib/workspace/file-edit-runtime.ts": 1,
       "clients/gui-app/src/stores/epics/open-epic/runtime/worker-runtime-environment.ts": 1,

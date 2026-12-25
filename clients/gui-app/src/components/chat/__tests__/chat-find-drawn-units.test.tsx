@@ -1,0 +1,671 @@
+import "../../../../__tests__/test-browser-apis";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import {
+  buildChatFindRows,
+  chatFindAnnotationsUnitId,
+  chatFindMessageContentUnitId,
+  chatFindMessageSenderUnitId,
+  chatFindNextStepsUnitId,
+  chatFindOmittedFilesUnitId,
+  chatFindSegmentUnitId,
+  chatFindBackgroundCommandUnitId,
+  type ChatFindUnit,
+} from "@/components/chat/chat-find";
+import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
+import { ChatMessage } from "@/components/chat/chat-message";
+import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
+import type {
+  ChatMessage as ChatMessageModel,
+  MessageSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
+import { ChatExpansionTestProviders } from "./chat-expansion-test-providers";
+import { ForceOpenHandle, type ForceOpen } from "./chat-find-drawn-units";
+import { makeMessage } from "./chat-message-fixtures";
+import { sendTool } from "./chat-messages-old-history-helpers";
+import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
+
+vi.mock("@/lib/composer/landing-image-store", () => ({
+  onLandingImagesDeleted: vi.fn(),
+  sessionObjectUrl: () => null,
+  getImageBytes: () => Promise.resolve(undefined),
+}));
+
+// A plan card mounts its closed dialog, which needs a theme and a host.
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => "light",
+}));
+
+vi.mock("@/hooks/agent/use-agent-plan-query", () => ({
+  useAgentPlanQuery: () => ({
+    data: undefined,
+    isError: false,
+    isFetching: false,
+  }),
+}));
+
+const TILE_INSTANCE_ID = "drawn-units-tile";
+
+let forceOpen: ForceOpen;
+
+function holdForceOpen(next: ForceOpen): void {
+  forceOpen = next;
+}
+
+// jsdom lays nothing out. A browser makes each child of a flex column a box of
+// its own, which is what keeps a canvas note's two spans apart.
+beforeEach(() => {
+  const browserStyles = document.createElement("style");
+  browserStyles.textContent = ".flex-col > span { display: block; }";
+  document.head.append(browserStyles);
+});
+
+afterEach(() => {
+  cleanup();
+  document.head.replaceChildren();
+});
+
+function draw(body: ReactNode): void {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChatExpansionTestProviders tileInstanceId={TILE_INSTANCE_ID}>
+        <TabHostProvider hostId="host-1">
+          <TooltipProvider>{body}</TooltipProvider>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    </QueryClientProvider>,
+  );
+}
+
+function countedRowUnits(
+  message: ChatMessageModel,
+): ReadonlyArray<ChatFindUnit> {
+  const [row] = buildChatFindRows(
+    [message],
+    TILE_INSTANCE_ID,
+    new Set(),
+    PLAIN_FIND_RENDERING,
+  );
+  return row.units;
+}
+
+/** The words counted for each unit of `message`, by unit id. */
+function countedUnits(message: ChatMessageModel): ReadonlyMap<string, string> {
+  return new Map(
+    countedRowUnits(message).map((unit) => [unit.unitId, unit.text]),
+  );
+}
+
+function drawnUnit(unitId: string): HTMLElement {
+  const element = queryMountedChatFindUnit(document.body, unitId);
+  if (element === null) throw new Error(`no element for ${unitId}`);
+  return element;
+}
+
+/** Each counted line is drawn, as often as it is counted, in its unit. */
+function expectUnit(
+  message: ChatMessageModel,
+  unitId: string,
+  text: string,
+): void {
+  expect(countedUnits(message).get(unitId)).toBe(text);
+  for (const line of text.split("\n")) {
+    expect({
+      line,
+      drawn: drawnTextMatches(drawnUnit(unitId), line, false).length,
+    }).toEqual({ line, drawn: findTextMatches(text, line, false).length });
+  }
+}
+
+function userMessage(fields: Partial<ChatMessageModel>): ChatMessageModel {
+  return {
+    ...makeMessage(1, "user"),
+    content: "why is it red?",
+    structuredContent: null,
+    ...fields,
+  };
+}
+
+function drawUser(message: ChatMessageModel): void {
+  draw(<UserMessageBody actions={null} message={message} />);
+}
+
+const PAGE_NOTE: BrowserAnnotationRecord = {
+  kind: "browser-annotation",
+  annotationId: "page-note",
+  tabId: "tab-1",
+  sessionId: "session-1",
+  origin: "https://example.com",
+  pageUrl: "https://example.com/",
+  pageTitle: "Example Domain",
+  source: {
+    kind: "browser",
+    tabId: "tab-1",
+    sessionId: "session-1",
+    origin: "https://example.com",
+    pageUrl: "https://example.com/",
+    pageTitle: "Example Domain",
+  },
+  capturedAt: 1,
+  comment: "Make the hero pop",
+  counts: { elements: 1, regions: 0, strokes: 0 },
+  elements: [],
+  imageFileName: "page.png",
+  imageHash: "hash-page",
+  droppedElementCount: 0,
+};
+
+const CANVAS_NOTE: BrowserAnnotationRecord = {
+  kind: "browser-annotation",
+  annotationId: "canvas-note",
+  source: {
+    kind: "canvas",
+    artifactId: "canvas-1",
+    boardPath: "boards/cart.html",
+    canvasPage: null,
+    artifactTitle: "Checkout",
+  },
+  capturedAt: 1,
+  comment: "Tighten the spacing",
+  counts: { elements: 1, regions: 0, strokes: 0 },
+  elements: [
+    {
+      selector: "main > button",
+      tagName: "button",
+      elementId: null,
+      classNames: [],
+      textPreview: "Pay now",
+      ariaRole: "button",
+      accessibleName: null,
+      boundingBox: {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        top: 0,
+        right: 1,
+        bottom: 1,
+        left: 0,
+      },
+      computedStyles: [],
+      sourceRange: null,
+      tid: null,
+      textRange: null,
+    },
+  ],
+  imageFileName: null,
+  imageHash: null,
+  droppedElementCount: 0,
+};
+
+function drawAssistant(message: ChatMessageModel): void {
+  draw(
+    <>
+      <ForceOpenHandle onReady={holdForceOpen} />
+      <AssistantMessageBody
+        turnId={null}
+        segments={message.segments}
+        backgroundToolBlockIds={new Set<string>()}
+        runState={null}
+        messageId={message.id}
+        elapsedStartedAt={0}
+        turnHasOnlyAutonomousResumeSegments={false}
+        autonomousResumeOwed={false}
+        foldedBackgroundEvents={undefined}
+        showCompletionFooter={false}
+        pausedDurationMs={0}
+        pausedSinceMs={null}
+        completedAt={5_000}
+        stopped={null}
+        meta={null}
+        manualRungAnchorId={null}
+        nextStepActions={null}
+        forkAction={null}
+        interviewDeliveryRetry={null}
+        routingSettledNoticeId={null}
+      />
+    </>,
+  );
+}
+
+function assistant(segment: MessageSegment): ChatMessageModel {
+  return { ...makeMessage(2, "assistant"), segments: [segment] };
+}
+
+/** The words counted anywhere under the message's units, drawn or not. */
+function drawnInPage(words: string): number {
+  return drawnTextMatches(document.body, words, false).length;
+}
+
+const STARTED_COMMAND: ToolSegment = {
+  ...sendTool("shell-1", ""),
+  agentMessageSend: null,
+  inputSummary: "deploy watcher",
+  inputDetail: { kind: "command", command: "tail -f deploy.log" },
+  managedCommand: {
+    event: "started",
+    commandId: "cmd-1",
+    description: "deploy watcher",
+    monitoring: true,
+    cwd: null,
+  },
+};
+
+const RESTARTED_COMMAND: ToolSegment = {
+  ...STARTED_COMMAND,
+  // Its own block: which cards are open outlives a test, by block id.
+  id: "shell-2",
+  managedCommand: {
+    event: "restarted",
+    commandId: "cmd-1",
+    description: "deploy watcher",
+    monitoring: true,
+    effectiveCommand: "tail -F deploy.log",
+    effectiveCwd: "/work/repo",
+    commandChanged: true,
+    cwdChanged: false,
+    outcome: { state: "running", pid: 4410, startedAtMs: 1 },
+  },
+};
+
+const COMPACTION: MessageSegment = {
+  id: "compaction-1",
+  kind: "compaction",
+  status: "completed",
+  trigger: "manual",
+  preTokens: 90_000,
+  postTokens: 9_000,
+  durationMs: 4_000,
+  summary: "We **fixed** the parser",
+  notApplied: false,
+  error: null,
+};
+
+describe("a segment's words, counted and drawn", () => {
+  it.each([
+    {
+      name: "a compaction's summary",
+      segment: COMPACTION,
+      unitId: chatFindSegmentUnitId("compaction-1"),
+      text: "We fixed the parser",
+    },
+    {
+      name: "a started background command",
+      segment: STARTED_COMMAND,
+      unitId: chatFindBackgroundCommandUnitId("shell-1"),
+      text: "tail -f deploy.log",
+    },
+    {
+      name: "a restarted background command",
+      segment: RESTARTED_COMMAND,
+      unitId: chatFindBackgroundCommandUnitId("shell-2"),
+      text: "tail -F deploy.log",
+    },
+  ])(
+    "agree on $name, which a match opens for good",
+    ({ segment, unitId, text }) => {
+      const message = assistant(segment);
+      drawAssistant(message);
+      const unit = countedRowUnits(message).find(
+        (candidate) => candidate.unitId === unitId,
+      );
+      if (unit === undefined) throw new Error(`no unit ${unitId}`);
+      const force = (open: boolean): void => {
+        act(() => {
+          for (const key of unit.owningChain) forceOpen(key, open);
+        });
+      };
+      expect(drawnInPage(text)).toBe(0);
+
+      force(true);
+      expectUnit(message, unitId, text);
+
+      force(false);
+      expect(drawnInPage(text)).toBe(1);
+    },
+  );
+
+  it.each([
+    { name: "a started background command", segment: STARTED_COMMAND },
+    { name: "a restarted background command", segment: RESTARTED_COMMAND },
+  ])("agree on the name of $name, without the app's words", ({ segment }) => {
+    const message = assistant(segment);
+    drawAssistant(message);
+
+    const unitId = chatFindSegmentUnitId(segment.id);
+    expectUnit(message, unitId, "deploy watcher");
+    for (const fixed of ["Monitor", "Restarted"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), fixed, false)).toHaveLength(0);
+    }
+  });
+
+  it("agree on a skill card's name", () => {
+    const message = assistant({
+      ...sendTool("skill-1", ""),
+      agentMessageSend: null,
+      skillChange: {
+        operation: "create",
+        environmentId: "environment-1",
+        skillId: "00000000-0000-4000-8000-000000000001",
+        name: "release-notes",
+        version: "1",
+        waiting: false,
+      },
+    });
+    drawAssistant(message);
+
+    const unitId = chatFindSegmentUnitId("skill-1");
+    expectUnit(message, unitId, "release-notes");
+    for (const fixed of ["skill", "Created"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), fixed, false)).toHaveLength(0);
+    }
+  });
+
+  it("agree on a provider notice's line, not the details it opens", () => {
+    const message = assistant({
+      id: "notice-1",
+      kind: "provider_notice",
+      receipt: null,
+      status: "completed",
+      noticeKind: "model_rerouted",
+      tone: "warning",
+      title: "Model changed",
+      message: "Switched to the safe model.",
+      details: [{ label: "Reason", value: "highRiskActivity" }],
+      parentId: null,
+    });
+    drawAssistant(message);
+    const unitId = chatFindSegmentUnitId("notice-1");
+    fireEvent.click(within(drawnUnit(unitId)).getByRole("button"));
+    expect(drawnUnit(unitId).textContent).toContain("highRiskActivity");
+
+    expectUnit(message, unitId, "Model changed · Switched to the safe model.");
+    for (const folded of ["Reason", "highRiskActivity"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), folded, false)).toHaveLength(
+        0,
+      );
+    }
+  });
+});
+
+/** How often `words` are lit: find lights only inside a unit's element. */
+function litInUnits(words: string): number {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>("[data-chat-find-unit]"),
+  ).reduce(
+    (total, unit) => total + drawnTextMatches(unit, words, false).length,
+    0,
+  );
+}
+
+describe("the app's own words", () => {
+  it("lights none of them", () => {
+    const thought: MessageSegment = {
+      id: "thought-1",
+      kind: "reasoning",
+      markdown: "body",
+      isStreaming: false,
+      durationMs: 6000,
+    };
+    const message: ChatMessageModel = {
+      ...makeMessage(2, "assistant"),
+      segments: [
+        thought,
+        {
+          id: "command-1",
+          kind: "command",
+          command: "echo hi",
+          cwd: null,
+          exitCode: 0,
+          isStreaming: false,
+          endState: null,
+          stopped: false,
+          progress: null,
+          startedAt: 0,
+          backgroundTask: null,
+          parentId: null,
+        },
+        { id: "text-1", kind: "text", markdown: "Done.", isStreaming: false },
+        { ...thought, id: "thinking-1", isStreaming: true, durationMs: null },
+        {
+          id: "changes-1",
+          kind: "file_change_group",
+          files: [],
+          artifacts: [],
+          checkpointManifest: null,
+          hasLaterOverlappingChanges: false,
+        },
+        {
+          ...sendTool("grep-1", ""),
+          agentMessageSend: null,
+          toolName: "Grep",
+          inputSummary: "needle",
+          status: "errored",
+          error: "boom",
+        },
+        {
+          id: "plan-1",
+          kind: "plan",
+          planId: "plan-1",
+          planStatus: "approved",
+          harnessId: "codex",
+          source: {
+            harnessId: "codex",
+            sessionId: null,
+            turnId: null,
+            kind: "structured",
+          },
+          title: "Refactor the search index",
+          summary: null,
+          markdownPreview: "",
+          fullContentRef: null,
+          steps: [],
+          actions: [],
+          approvalId: null,
+          supersededByPlanId: null,
+          isStreaming: false,
+          contentIdentity: "identity-1",
+        },
+        {
+          id: "todo-1",
+          kind: "todo",
+          items: [
+            {
+              id: "t1",
+              status: "completed",
+              text: "Wire the adapter",
+              priority: null,
+              activeForm: null,
+            },
+          ],
+        },
+      ],
+    };
+    drawAssistant(message);
+    draw(
+      <ChatMessage
+        message={{
+          ...makeMessage(3, "system"),
+          content: "",
+          segments: [
+            {
+              id: "imported-1",
+              kind: "imported-chat-marker",
+              sourceProvider: "claude",
+              importedAt: 1700000000000,
+              sourceCwd: "/repo/work",
+            },
+          ],
+        }}
+        actions={null}
+        backgroundToolBlockIds={new Set<string>()}
+        nextStepActions={null}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thought for 6s, ran 1 command" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Searched 1 place" }));
+    // The steps inside the groups are lit, so the words below could be.
+    expect(litInUnits("echo hi")).toBe(1);
+    expect(litInUnits("needle")).toBe(1);
+
+    for (const words of [
+      "ran 1 command",
+      "Thought for 6s",
+      "Thinking",
+      "Changes",
+      "Imported from Claude Code",
+      "error",
+      "Approved",
+      "1 of 1 Done",
+    ]) {
+      // On screen: most are a button's label, which the matcher itself skips.
+      expect(document.body.textContent).toContain(words);
+      expect({ words, lit: litInUnits(words) }).toEqual({ words, lit: 0 });
+    }
+  });
+});
+
+describe("the words around a message, counted and drawn", () => {
+  it("agree on a Slack message's sender, text and omitted files", () => {
+    const message = userMessage({
+      slackMessage: {
+        kind: "slack",
+        content: { type: "doc", content: [] },
+        author: {
+          displayName: "Priya",
+          slackUserId: "U1",
+          traycerUserId: null,
+        },
+        ts: "1.000100",
+        trigger: "mention",
+        followUp: false,
+        omitted: [
+          { fileName: "trace.log", reason: "unsupported_type" },
+          { fileName: "dump.bin", reason: "too_large" },
+        ],
+      },
+    });
+    drawUser(message);
+
+    expectUnit(message, chatFindMessageSenderUnitId(message.id), "Priya");
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      "why is it red?",
+    );
+    const omitted = chatFindOmittedFilesUnitId(message.id);
+    expectUnit(message, omitted, "trace.log, dump.bin");
+    expect(
+      drawnTextMatches(drawnUnit(omitted), "Not carried", false),
+    ).toHaveLength(0);
+  });
+
+  it("agree on an external message's sender", () => {
+    const message = userMessage({
+      externalMessage: {
+        sender: { displayName: "Ada Lovelace", provider: "slack" },
+        replyable: true,
+        late: false,
+      },
+    });
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageSenderUnitId(message.id),
+      "Ada Lovelace",
+    );
+  });
+
+  it("agree on the comment of a page note and the words of a canvas note", () => {
+    const message = userMessage({
+      browserAnnotations: [PAGE_NOTE, CANVAS_NOTE],
+    });
+    drawUser(message);
+
+    const unitId = chatFindAnnotationsUnitId(message.id);
+    expectUnit(
+      message,
+      unitId,
+      "Make the hero pop\nTighten the spacing\nPay now",
+    );
+  });
+
+  it("counts and lights neither an absent comment nor what was marked", () => {
+    const message = userMessage({
+      browserAnnotations: [{ ...PAGE_NOTE, comment: "" }],
+    });
+    drawUser(message);
+
+    const unitId = chatFindAnnotationsUnitId(message.id);
+    expect(countedUnits(message).has(unitId)).toBe(false);
+    for (const fixed of ["No comment", "1 element"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), fixed, false)).toHaveLength(0);
+    }
+  });
+
+  // The card draws a comment on one line, so a phrase runs over its line break.
+  it("agree on a comment of two lines", () => {
+    const message = userMessage({
+      browserAnnotations: [{ ...PAGE_NOTE, comment: "make it\npop" }],
+    });
+    drawUser(message);
+
+    const unitId = chatFindAnnotationsUnitId(message.id);
+    const counted = countedUnits(message).get(unitId) ?? "";
+    expect(findTextMatches(counted, "it pop", false)).toHaveLength(1);
+    expect(drawnTextMatches(drawnUnit(unitId), "it pop", false)).toHaveLength(
+      1,
+    );
+  });
+
+  it("agree on a sent message's mention chips when it has plain text only", () => {
+    const message = userMessage({
+      content: "open @src/app.tsx now",
+      attachments: [],
+    });
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      "open app.tsx now",
+    );
+  });
+
+  it("agree on the next steps of a bot's message to the person", () => {
+    const send = {
+      ...sendTool("send-1", "Done."),
+      nextSteps: ["Ship it today", "Write the notes"],
+    };
+    const message: ChatMessageModel = {
+      ...makeMessage(2, "assistant"),
+      segments: [send],
+    };
+    drawAssistant(message);
+
+    const unitId = chatFindNextStepsUnitId(send.id);
+    expectUnit(message, unitId, "Ship it today\nWrite the notes");
+    expect(
+      drawnTextMatches(drawnUnit(unitId), "Copy next step", false),
+    ).toHaveLength(0);
+  });
+});

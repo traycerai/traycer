@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -35,6 +36,7 @@ import {
 import {
   connectingHostOption,
   findHostOption,
+  noComputerOption,
   unavailableHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
@@ -128,6 +130,7 @@ import {
 } from "@/lib/worktree/default-branch-name";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { bindingEntryToFolderIntent } from "@/lib/worktree/binding-to-intent";
+import { useRememberLiveFolders } from "@/stores/chats/last-live-chat";
 import {
   WorktreeScriptsDialog,
   type WorktreeScriptsContext,
@@ -151,6 +154,7 @@ import {
   QUEUE_EDIT_FOLDERS_FIXED_NOTE,
   QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE,
   locationSelectionChanges,
+  branchForSummary,
   workspaceRunBranchLabel,
 } from "./workspace-run-item";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -181,7 +185,7 @@ import {
   type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 /**
@@ -390,7 +394,7 @@ function HomeSurface(props: HomeSurfaceProps) {
   // Must be the SAME host `ActiveHostWorkspaceControls` resolves for the
   // scope below - the staged slot and the folder rows it stages into have to
   // agree on which machine they describe. That resolution is the composer
-  // surface pin (pin ?? effective), so read the same primitive; a draft opened
+  // surface pin (its pick ?? `newBotHost`), so read the same hook; a draft opened
   // for one machine is fixed to it instead, as its composer's placement is.
   const namedHostId = useLandingDraftNamedHostId(props.draftId);
   const namedHostClient = useHostClientForHostId(namedHostId);
@@ -446,8 +450,8 @@ function HomeSurface(props: HomeSurfaceProps) {
  * Two host scopes, and the name is now historical: `fixed` addresses a
  * caller-supplied host with an inert picker, and what used to be the "active"
  * scope is the composer's window-keyed SURFACE PIN, which
- * resolves to `pin ?? effective` and follows the effective host only until the
- * user names one. Neither scope writes the app-wide selection any more.
+ * resolves to `pin ?? newBotHost` and follows that rule only until the user
+ * names one. Neither scope writes the app-wide selection any more.
  */
 type ActiveHostWorkspaceControlsProps = {
   readonly stagingKey: WorktreeStagingKey;
@@ -489,6 +493,33 @@ type ActiveHostWorkspaceControlsProps = {
 
 type HostWorkspaceControlsLayout = "inline" | "stacked";
 
+/** The host a scope's rows describe, and the client that reads it. */
+function useScopedHost(
+  hostScope: ActiveHostWorkspaceControlsProps["hostScope"],
+) {
+  // Fixed and dialog-local choices take precedence over the composer's pin.
+  const composerPin = useComposerSurfaceHostPin();
+  const active = hostScope.kind === "active";
+  const activeHostId = active
+    ? composerPin.resolvedHostId
+    : hostWorkspaceControlsScopeHostId(hostScope);
+  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
+  // Only the serving computer is read through the client that follows it.
+  const following = composerPin.resolvedFrom === "effective";
+  const composerHostClient = useHostClientForHostId(
+    active && !following ? activeHostId : null,
+  );
+  const scopedClient = active ? composerHostClient : hostScope.hostClient;
+  return {
+    composerPin,
+    activeHostId,
+    activeHostClient:
+      poolUnavailable || activeHostId === null ? null : scopedClient,
+    /** Nothing picked: the chip can stand for this machine while it starts. */
+    unpicked: active && composerPin.honoredSelection === null,
+  };
+}
+
 export function ActiveHostWorkspaceControls(
   props: ActiveHostWorkspaceControlsProps,
 ) {
@@ -496,34 +527,17 @@ export function ActiveHostWorkspaceControls(
     props.disabled,
     props.stagingKey.surface,
   );
-  // Fixed and dialog-local choices take precedence over the composer's pin.
-  const composerPin = useComposerSurfaceHostPin();
-  const activeHostId =
-    props.hostScope.kind === "active"
-      ? composerPin.resolvedHostId
-      : hostWorkspaceControlsScopeHostId(props.hostScope);
-  // A pin whose host went offline follows the serving peer. Only an
-  // honored pin can read its own machine's folders.
-  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
-  const pinResolvedHostClient = useHostClientForHostId(
-    props.hostScope.kind === "active" ? composerPin.honoredSelection : null,
-  );
-  const scopedClient =
-    props.hostScope.kind === "active"
-      ? pinResolvedHostClient
-      : props.hostScope.hostClient;
-  const activeHostClient = poolUnavailable ? null : scopedClient;
+  const { composerPin, activeHostId, activeHostClient, unpicked } =
+    useScopedHost(props.hostScope);
   // The merged list supplies both the picker row and the workspace label.
   // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
   const listedHostOption = findHostOption(hostOptions.hosts, activeHostId);
-  const following =
-    props.hostScope.kind === "active" && composerPin.honoredSelection === null;
   const hostLabel =
-    listedHostOption?.name ?? (following ? "Local" : "Unavailable");
+    listedHostOption?.name ?? (unpicked ? "Local" : "Unavailable");
   const activeRows = useActiveHostRows({
     activeHostId,
-    following,
+    following: unpicked,
     hostLabel,
     hosts: hostOptions.hosts,
     localHost: hostOptions.localHost,
@@ -738,8 +752,7 @@ function useWorkspaceControlsDisablement(
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 } {
-  const { startPageAwaitingHost } = useHostReadinessController();
-  const hostStarting = startPageAwaitingHost && surface === "landing";
+  const hostStarting = useAwaitsHostOnStartPage(surface === "landing");
   return {
     disabled: propDisabled || hostStarting,
     disabledReason: hostStarting ? HOST_PROGRESS_IDLE_HEADING : null,
@@ -755,7 +768,7 @@ function useActiveHostRows(args: {
   readonly localHost: LocalHostReading;
   readonly surface: WorktreeStagingKey["surface"];
 }): ActiveHostRows {
-  const { startPageAwaitingHost } = useHostReadinessController();
+  const hostStarting = useAwaitsHostOnStartPage(args.surface === "landing");
   // The directory's retained id: known before this machine's row is listed,
   // and kept while its host is down.
   const localHostId = useReactiveLocalHostId();
@@ -763,8 +776,7 @@ function useActiveHostRows(args: {
   // the composer gets its host as soon as the authority dials it.
   const awaitedLocalHostId =
     args.following &&
-    startPageAwaitingHost &&
-    args.surface === "landing" &&
+    hostStarting &&
     (!args.localHost.running || args.localHost.settingUp)
       ? localHostId
       : null;
@@ -856,6 +868,13 @@ function activeHostRows(args: {
     }
     return { shownHostId: null, selected: null, listed: null, hosts };
   }
+  if (activeHostId === POOL_HOST_ID)
+    return {
+      shownHostId: activeHostId,
+      selected: noComputerOption(),
+      listed: null,
+      hosts,
+    };
   const selected =
     activeListed ??
     (args.following
@@ -2112,14 +2131,6 @@ function repoIdentifierForResolvedFolder(
   return entry.kind === "local-only" ? null : entry.repoIdentifier;
 }
 
-function branchForSummary(
-  summary: WorktreeWorkspaceSummaryV15 | null,
-): string | null {
-  if (summary === null) return null;
-  const mainEntry = summary.worktrees.find((w) => w.isMain) ?? null;
-  return mainEntry?.branch ?? summary.mainBranch ?? null;
-}
-
 interface InEpicSurfaceProps {
   readonly surface: BoundOwnerSurface;
   readonly hostLabel: string;
@@ -2271,6 +2282,31 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         ),
       ),
     [bindingEntries, rememberedByPath, summariesByPath],
+  );
+  useRememberLiveFolders(
+    {
+      epicId: surface.epicId,
+      chatId: surface.ownerId,
+      hostId: surface.hostId,
+    },
+    useMemo(
+      () =>
+        surface.bindingResolved
+          ? bindingEntries.map((entry, index) => ({
+              entry,
+              summary: workspaces[index],
+              missing: surface.missingWorktreePaths.includes(
+                entry.workspacePath,
+              ),
+            }))
+          : null,
+      [
+        surface.bindingResolved,
+        surface.missingWorktreePaths,
+        bindingEntries,
+        workspaces,
+      ],
+    ),
   );
 
   // In-epic surfaces address their bound owner host (`props.activeHostId` is

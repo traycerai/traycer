@@ -809,7 +809,7 @@ function RulesSection({
           spellCheck={false}
           font="mono"
           // The code scale: a long-form mono document that follows
-          // Appearance ▸ Code font size, like the markdown editor.
+          // Customization ▸ Code font size, like the markdown editor.
           size="code"
           data-testid={`auto-policy-input-${props.sectionKey}`}
         />

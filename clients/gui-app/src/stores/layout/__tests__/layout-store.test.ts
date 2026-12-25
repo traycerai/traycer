@@ -2101,6 +2101,36 @@ describe("the defaults that changed for a new install only", () => {
     expect(getLayoutSnapshot().arrangement.sidebarStartCollapsed).toBe(true);
   });
 
+  it("reads the stored title buttons in the menu's order, without one this build does not know", async () => {
+    await rehydrateFrom({
+      basePreset: "default",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        taskTitleActions: ["cleanUpWorktrees", "usage", "dashboard"],
+      },
+    });
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+
+    // Applying a preset keeps them.
+    useLayoutStore.getState().applyPreset("compact");
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+  });
+
+  it("reads a record from before the title buttons as none chosen", async () => {
+    const arrangement: Record<string, unknown> = { ...DEFAULT_ARRANGEMENT };
+    delete arrangement.taskTitleActions;
+    await rehydrateFrom({ basePreset: "default", overrides: {}, arrangement });
+
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([]);
+  });
+
   it("migrates a former schema-order usageProviders list saved alongside an unrelated edit on upgrade, while preserving custom orders", async () => {
     const legacySchemaOrder = rateLimitCapableProviderIdSchema.options;
     writeLayoutRecordAtVersion(

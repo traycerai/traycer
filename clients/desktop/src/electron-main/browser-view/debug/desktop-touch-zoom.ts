@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { recordValue } from "../guards";
-import type {
-  DesktopTouchInput,
-  DesktopTouchPlan,
-  DesktopTouchViewportMetrics,
+import {
+  wheelScaleOf,
+  type DesktopTouchInput,
+  type DesktopTouchPlan,
+  type DesktopTouchViewportMetrics,
 } from "./desktop-touch-frames";
 
 const TOUCH_ZOOM_WORLD = "traycerDesktopTouchZoom";
@@ -478,6 +479,11 @@ export class DesktopTouchZoom {
     this.settleAllPendingTaps();
   }
 
+  /** The page has lost its fingers already: what they do next is a pinch's. */
+  takeGesture(): void {
+    this.pinchConsumedGesture = true;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -941,8 +947,7 @@ export class DesktopTouchZoom {
 
     const dVisualX = wantVisualX - curVisualX;
     const dVisualY = wantVisualY - curVisualY;
-    const displayScale =
-      guestScale > 0 && Number.isFinite(guestScale) ? guestScale : 1;
+    const displayScale = wheelScaleOf(guestScale);
     // Chromium's `ui::MouseWheelEvent` quantizes wheel offsets to integers;
     // carrying the fractional remainder across pinch steps prevents sub-pixel
     // drift even under `k = 2.5` phone-density transforms (`scale ≈ 0.24`).
@@ -1011,8 +1016,7 @@ export class DesktopTouchZoom {
     const errX = scroll.wantVisualX - ox;
     const errY = scroll.wantVisualY - oy;
     if (Math.abs(errX) < 0.5 && Math.abs(errY) < 0.5) return;
-    const displayScale =
-      guestScale > 0 && Number.isFinite(guestScale) ? guestScale : 1;
+    const displayScale = wheelScaleOf(guestScale);
     const sendDX = Math.round(errX * displayScale * scale);
     const sendDY = Math.round(errY * displayScale * scale);
     if (sendDX === 0 && sendDY === 0) return;

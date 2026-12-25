@@ -112,6 +112,97 @@ describe("<NotificationIndicatorIcon />", () => {
     ).toBe("failure");
   });
 
+  it("says the same state in words as in a glyph", () => {
+    const states: ReadonlyArray<{
+      readonly state: Partial<NotificationIndicatorState>;
+      readonly running: IndicatorRunningKind;
+      readonly testId: string;
+      readonly name: string;
+      readonly wordsName: string;
+      /** What `words` prints; empty where it draws only a mark. */
+      readonly text: string;
+    }> = [
+      {
+        state: { unreadFailure: true },
+        running: false,
+        testId: "failure",
+        name: "Task needs attention",
+        wordsName: "Task needs attention",
+        text: "Failed",
+      },
+      {
+        state: { pendingApproval: true },
+        running: false,
+        testId: "approval",
+        name: "Task waiting for your approval",
+        wordsName: "Task waiting for your approval",
+        text: "Needs you",
+      },
+      {
+        state: { pendingInterview: true },
+        running: false,
+        testId: "interview",
+        name: "Task waiting for your interview response",
+        wordsName: "Task waiting for your interview response",
+        text: "Needs you",
+      },
+      {
+        state: { unreadDone: true },
+        running: false,
+        testId: "done",
+        name: "Task completed",
+        wordsName: "Unread",
+        text: "",
+      },
+      {
+        state: {},
+        running: "turn",
+        testId: "activity",
+        name: "Task activity in progress",
+        wordsName: "Task activity in progress",
+        text: "",
+      },
+      {
+        state: {},
+        running: "background",
+        testId: "background-activity",
+        name: "Background activity — agent idle",
+        wordsName: "Background activity — agent idle",
+        text: "",
+      },
+    ];
+
+    for (const row of states) {
+      for (const presentation of ["glyph", "words"] as const) {
+        render(
+          <NotificationIndicatorIcon
+            state={{ ...DEFAULT_STATE, ...row.state }}
+            running={row.running}
+            activityCoverage="indeterminate"
+            subjectId="subject-1"
+            testIdPrefix="indicator"
+            className={undefined}
+            style={undefined}
+            runningTitle="Task activity in progress"
+            defaultIcon={null}
+            agentSurface="gui"
+            presentation={presentation}
+          />,
+        );
+        const status = screen.getByRole("status");
+        const words = presentation === "words";
+        expect(status.getAttribute("aria-label")).toBe(
+          words ? row.wordsName : row.name,
+        );
+        expect(
+          screen.getByTestId(`indicator-${row.testId}-subject-1`),
+        ).toBeDefined();
+        if (words) expect(status.textContent).toBe(row.text);
+        cleanup();
+      }
+    }
+  });
+
   it("renders status icons ahead of running, then running ahead of completion", () => {
     const { rerender } = renderIcon(
       {

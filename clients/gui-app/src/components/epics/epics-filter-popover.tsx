@@ -31,6 +31,10 @@ import {
   negotiatedOrganizationHistorySupportsV14,
 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { negotiatedOrganizationHistorySupportsTaskKinds } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
+import {
+  withToggledValue,
+  withToggledWorkspace,
+} from "@/lib/history-filter-values";
 import type {
   HistorySearchPatch,
   HistorySearchState,
@@ -471,25 +475,6 @@ function ChatHostFilterOptions(props: {
   return (
     <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">No hosts yet</p>
   );
-}
-
-function withToggledValue<T extends string>(
-  values: ReadonlyArray<T>,
-  value: T,
-): ReadonlyArray<T> {
-  return values.includes(value)
-    ? values.filter((current) => current !== value)
-    : [...values, value];
-}
-
-function withToggledWorkspace(
-  values: ReadonlyArray<HistoryWorkspaceRef>,
-  value: HistoryWorkspaceRef,
-): ReadonlyArray<HistoryWorkspaceRef> {
-  const valueKey = workspaceKey(value);
-  return values.some((current) => workspaceKey(current) === valueKey)
-    ? values.filter((current) => workspaceKey(current) !== valueKey)
-    : [...values, value];
 }
 
 /**

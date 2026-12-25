@@ -201,6 +201,8 @@ export function rebasePhoneDraft(
     "captures",
     "accountFollowsDefault",
     "returnedSandbox",
+    "placedHost",
+    "keptWorkspace",
   ];
   let changed = false;
   for (const key of fields) {

@@ -41,6 +41,7 @@ import {
   clearCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // The message actions' hook reads the tab's host client, which these chats do
 // not have.
@@ -246,7 +247,8 @@ function realMessageActions() {
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
-    agentInstalling: false,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -280,6 +282,7 @@ function realMessageActions() {
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
   };
   return renderHook(() => useChatMessageActions(input), { wrapper }).result

@@ -8,7 +8,7 @@ import {
 } from "@/components/settings/secrets/secrets-header-details-visibility";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 
-/** Where a Secrets form below the header can take the header's `Details` away. */
+/** Where the Secrets page below the header can take the header's `Details` away. */
 export function SecretsHeaderDetailsScope(props: {
   readonly children: ReactNode;
 }): ReactNode {

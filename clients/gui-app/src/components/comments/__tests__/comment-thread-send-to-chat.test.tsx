@@ -165,6 +165,36 @@ describe("a comment thread's Send to", () => {
     expect(onQuoted).toHaveBeenCalledOnce();
   });
 
+  // Without the item's key the bot could not tell which item of the canvas
+  // the discussion is about.
+  it("names the drawn item a discussion is on", async () => {
+    const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
+    const onItem = thread("thread-1", "rectangle");
+    renderSendTo(
+      task,
+      [
+        {
+          ...onItem,
+          data: {
+            ...onItem.data,
+            anchorKind: "canvas-point",
+            page: "page-1",
+            noteId: "note-7",
+          },
+        },
+      ],
+      () => undefined,
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Send 1 to\s*bot-first$/ }),
+    );
+
+    expect(draftOf("bot-first")).toContain(
+      "Comments on page-1 · note-7 · rectangle",
+    );
+  });
+
   it("counts the selected discussions in its words and sends them all to the recipient picked from the list", async () => {
     const task = warmSendToTask(EPIC_ID, [
       bot("bot-first", 1),

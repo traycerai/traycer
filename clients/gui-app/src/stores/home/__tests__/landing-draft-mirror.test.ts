@@ -15,6 +15,15 @@ import {
   OWNER_HOST_ID,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import "fake-indexeddb/auto";
+import {
+  accountFactsOverride,
+  resetAccountFacts,
+} from "@/hooks/host/__tests__/new-task-host-seams";
+import {
+  accountFacts,
+  sandboxOption,
+} from "@/lib/composer/__tests__/new-task-host-fixture";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement, Profiler } from "react";
 import { act, render, renderHook } from "@testing-library/react";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
@@ -184,7 +193,7 @@ async function reloadWebLandingAndTabs(): Promise<void> {
 
 const SPLIT_TASK_TAB_ID = "saved-split-task";
 
-/** A task tab to sit beside a draft in a split: only one draft is open here. */
+/** A task tab to sit beside a draft in a split. */
 function openSplitTaskTab(): TabRef {
   useEpicCanvasStore
     .getState()
@@ -202,7 +211,7 @@ function listedWebLandingDrafts(count: number) {
     return {
       ...document,
       lastTouchedAt: index,
-      // The oldest is the one open draft; the others are closed on the host.
+      // The oldest is open on the host; the others are closed on the host.
       portable:
         index === 0
           ? { ...document.portable, content: EMPTY_LANDING_DRAFT_CONTENT }
@@ -236,6 +245,7 @@ function omitLegacyListedDraft(draftId: string): void {
       draft.pendingView?.kind === "close-requested"
         ? "requested"
         : draft.closed,
+    closedOnThisDevice: draft.closedOnThisDevice === true,
   });
   useLandingDraftStore.setState({
     drafts: state.drafts.filter(({ id }) => id !== draftId),
@@ -1033,6 +1043,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
         const rows = [oldest, retained, ...newer];
         await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        useLandingDraftStore.getState().openDraft(oldest.draftId);
         const left: TabRef = { kind: "draft", id: oldest.draftId };
         const right = openSplitTaskTab();
         expect(
@@ -1044,7 +1055,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             leftRatio: 0.6,
           }),
         ).toBe(true);
-        expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+        expect(persistedLandingDraftIds()).toContain(oldest.draftId);
 
         await reloadWebLandingAndTabs();
         const layoutItem = () =>
@@ -1059,7 +1070,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           useLandingDraftStore
             .getState()
             .drafts.some(({ id }) => id === left.id),
-        ).toBe(false);
+        ).toBe(true);
         expect(layoutItem()).toMatchObject(split);
         await listDraftsOnHost([], [], "unrelated-host");
         expect(layoutItem()).toMatchObject(split);
@@ -1104,6 +1115,49 @@ describe("landing draft host-mirror bookkeeping", () => {
         }
       },
     );
+
+    it("restores a saved view by the serving computer, not by a sandbox the order names for a new task", async () => {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: OWNER_HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+        readyComputers: [OWNER_HOST_ID],
+      });
+      accountFactsOverride.current = accountFacts({
+        hosts: [sandboxOption("own-sandbox", "awake", "me", false)],
+        servingHostId: null,
+        unleased: [],
+      });
+      try {
+        const [oldest, retained, ...newer] = listedLegacyWebLandingDrafts(32);
+        const rows = [
+          { ...oldest, portable: { ...oldest.portable, closed: true } },
+          retained,
+          ...newer,
+        ];
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        useLandingDraftStore.getState().openDraft(oldest.draftId);
+        useLandingDraftStore.getState().clearActiveDraft();
+        useLandingDraftStore.setState({ resumeDraftId: null });
+        omitLegacyListedDraft(oldest.draftId);
+        await reloadWebLandingAndTabs();
+
+        await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+
+        const restored = useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === oldest.draftId);
+        expect(restored?.closed).toBe(true);
+        expect(restored?.pendingView).toBeUndefined();
+      } finally {
+        resetAccountFacts();
+      }
+    });
 
     it.each([
       { closed: false, placement: "foreign before listing" },
@@ -1172,7 +1226,9 @@ describe("landing draft host-mirror bookkeeping", () => {
           tabSourceRefs().some(
             (source) => tabRefKey(source) === tabRefKey(ref),
           ),
-        ).toBe(!resolvedClosed);
+        ).toBe(
+          !resolvedClosed && !(placement === "owner after listing" && closed),
+        );
       },
     );
 
@@ -1998,7 +2054,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(result.current).toMatchObject({ kind: "draft", id: "own-list-0" });
   });
 
-  it("restores a host-held landing draft from a fresh listing as an open tab", async () => {
+  it("restores a host-held landing draft from a fresh listing in the Drafts control with no tab", async () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     const hostOnly = frozenLandingHostDocument("host-only-draft", 1, null);
     await listDraftsOnHost([hostOnly], [], hostOnly.ownerHostId);
@@ -2006,9 +2062,10 @@ describe("landing draft host-mirror bookkeeping", () => {
     const { result } = renderHook(() =>
       useHeaderTabForRef({ kind: "draft", id: "host-only-draft" }),
     );
-    expect(result.current).toMatchObject({
-      kind: "draft",
+    expect(result.current).toBeNull();
+    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
       id: "host-only-draft",
+      closedOnThisDevice: true,
     });
   });
 
@@ -3970,6 +4027,12 @@ describe("landing draft host-mirror bookkeeping", () => {
     }
 
     async function openSession(): Promise<ControlledStream> {
+      return openSessionWithRows([]);
+    }
+
+    async function openSessionWithRows(
+      rows: readonly Extract<DraftDocument, { readonly kind: "landing" }>[],
+    ): Promise<ControlledStream> {
       const stream = controlledStream();
       acquireDraftMirrorSession({
         hostId,
@@ -3977,7 +4040,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           request: (method: string) =>
             method === "drafts.list"
               ? Promise.resolve({
-                  drafts: [],
+                  drafts: rows,
                   tombstones: [],
                   snapshotSeq: 0,
                   scopeId: null,
@@ -4023,12 +4086,29 @@ describe("landing draft host-mirror bookkeeping", () => {
     }
 
     it("follows a successor that arrives while the ancestor row is still present", async () => {
-      const activateTabSpy = vi
-        .spyOn(tabCommandCoordinator, "activateTab")
-        .mockReturnValue(null);
       try {
+        __resetTabSyncCoordinatorForTesting();
+        installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+        await Promise.resolve();
         openAncestorAsResume("resume-old");
-        const stream = await openSession();
+        const stream = await openSessionWithRows([
+          frozenLandingHostDocument("resume-old", 1, null),
+        ]);
+        tabCommandCoordinator.activateTab({
+          kind: "draft",
+          draftId: "resume-old",
+          settings: null,
+          create: true,
+        });
+        await vi.waitFor(() => {
+          expect(
+            useTabsStore
+              .getState()
+              .stripOrder.some(
+                (ref) => ref.kind === "draft" && ref.id === "resume-old",
+              ),
+          ).toBe(true);
+        });
 
         emitUpsert(stream, 1, {
           ...frozenLandingHostDocument("resume-new", 1, null),
@@ -4042,8 +4122,12 @@ describe("landing draft host-mirror bookkeeping", () => {
           ).toEqual(["resume-new"]);
         });
         expect(resumableLandingDraftId()).toBe("resume-new");
+        expect(useTabsStore.getState().stripOrder.map(({ id }) => id)).toEqual([
+          "resume-new",
+        ]);
       } finally {
-        activateTabSpy.mockRestore();
+        __resetTabSyncCoordinatorForTesting();
+        useTabsStore.setState(useTabsStore.getInitialState(), true);
       }
     });
 
@@ -4053,9 +4137,24 @@ describe("landing draft host-mirror bookkeeping", () => {
         .mockReturnValue(null);
       try {
         openAncestorAsResume("resume-old");
-        const stream = await openSession();
+        const stream = await openSessionWithRows([
+          frozenLandingHostDocument("resume-old", 1, null),
+        ]);
+        await vi.waitFor(() => {
+          expect(
+            useLandingDraftStore
+              .getState()
+              .drafts.find((draft) => draft.id === "resume-old")?.hostRevision,
+          ).toBe(1);
+        });
 
-        emitDelete(stream, 1, "resume-old");
+        stream.emit({
+          kind: "delete",
+          hasBinaryPayload: false,
+          storeSeq: 1,
+          draftId: "resume-old",
+          revision: 2,
+        });
         await vi.waitFor(() => {
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
         });

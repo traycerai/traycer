@@ -238,6 +238,11 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly snapshotMeta: SnapshotMetaEpic | null;
   readonly snapshotLoaded: boolean;
   /**
+   * Whether the records are the last ones known, kept while the task loads
+   * again. Never true together with `snapshotLoaded`. See `task-reload.ts`.
+   */
+  readonly reloading: boolean;
+  /**
    * Renderer-local divergence: this replica holds root or body bytes the host
    * has not acknowledged. Leg (iv) of the sync indicator's inputs, and NOT the
    * host's own durability (that is {@link EpicControlProjection.rootDirty}).
@@ -266,6 +271,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   commentThreads: EMPTY_COMMENT_THREADS_SLICE,
   snapshotMeta: null,
   snapshotLoaded: false,
+  reloading: false,
   isDirty: false,
   locallyDivergentRoomIds: [],
   localRootEditRevision: 0,

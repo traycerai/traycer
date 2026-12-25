@@ -1,12 +1,13 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { AlertTriangle, ChevronRight } from "lucide-react";
 import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
 import { ENV_CREDENTIAL_AUTH_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import type {
-  AgentFailure,
-  AgentFailureReason,
-} from "@traycer/protocol/persistence/epic/content-blocks";
+import type { AgentFailure } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  BOT_COULD_NOT_REPLY,
+  errorRowPresentation,
+} from "@/components/chat/segments/error-row-words";
 import { FallbackManualRungActions } from "@/components/chat/fallback/fallback-manual-rungs";
 import {
   RoutingSettledCard,
@@ -34,16 +35,11 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import {
-  agentFailureHeadline,
-  agentFailurePresentation,
-  presentationForUntypedCode,
-  type AgentFailurePresentation,
-} from "@traycer/protocol/host/agent/gui/agent-failure-presentation";
 import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { buildReportIssueDraftContext } from "@/lib/report-issue-draft-context";
 import { capturePersistedAgentError } from "@/lib/report-issue-error-capture";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
@@ -138,30 +134,6 @@ interface ErrorSegmentProps {
 }
 
 /**
- * How the row presents, and its headline when it is an interruption.
- *
- * A typed reason decides it; a row with none is red unless its CODE is one the
- * client can vouch for (`presentationForUntypedCode` - a torn-down session is
- * "Session ended", not an error).
- */
-function errorRowPresentation(
-  reason: AgentFailureReason | null,
-  code: string | null,
-): {
-  readonly presentation: AgentFailurePresentation;
-  readonly headline: string | null;
-} {
-  if (reason === null) {
-    const untyped = presentationForUntypedCode(code);
-    if (untyped !== null) return untyped;
-  }
-  return {
-    presentation: agentFailurePresentation(reason),
-    headline: agentFailureHeadline(reason),
-  };
-}
-
-/**
  * The row's first line: either the failure's own name, or the ERROR overline.
  *
  * `headline` non-null is the INTERRUPTED row and carries the reason in the same
@@ -200,13 +172,16 @@ function ErrorSegmentHeading({
   if (courierSkin) {
     return (
       <span className="font-medium text-destructive">
-        The bot couldn&apos;t reply.
+        {BOT_COULD_NOT_REPLY}
       </span>
     );
   }
   return (
     <div className="flex items-center gap-2">
-      <span className="text-overline font-semibold uppercase text-destructive">
+      <span
+        data-find-skip=""
+        className="text-overline font-semibold uppercase text-destructive"
+      >
         {harnessId === "codex" ? "Codex turn failed" : "Error"}
       </span>
       {code !== null && code.length > 0 ? (
@@ -243,18 +218,18 @@ export function ErrorSegment({
   const payer = useSandboxHostPayer(
     useMaybeChatTranscript()?.payerHostId ?? null,
   );
-  // Built at CLICK time, never at render. This row is durable transcript: it
-  // mounts whenever the chat is opened, which is one or more commits BEFORE
-  // `SupportContextRegistryBridge`'s effects publish that chat's own
-  // id/harness/model (chat state arrives through a store subscription, so it
-  // trails a route change by two commits). Both `buildReportIssueDraftContext`
-  // and `capturePersistedAgentError` snapshot that registry, and the harness
-  // id doubles as the fingerprint's `causalProvider` - so building at render
-  // would file the report under the PREVIOUSLY open chat and cluster it under
-  // the wrong provider. Report time is the only moment the registry is known
-  // to describe this row's chat. Deferring also keeps the draft honest when
-  // the runtime accumulator replaces a same-blockId error under a MOUNTED row
-  // (blockId is this row's React key) - the click reads today's props.
+  // Built at CLICK time, never at render. Both `buildReportIssueDraftContext`
+  // and `capturePersistedAgentError` snapshot the support registry, which
+  // describes the FOCUSED chat as it is now. This row is durable transcript:
+  // it can be drawn while another pane has the focus, and it stays mounted while
+  // its chat's model or account changes. The harness id doubles as the
+  // fingerprint's `causalProvider`, so building at render could file the
+  // report under another chat and cluster it under the wrong provider. The
+  // press focuses this row's pane first, so report time is the only moment the
+  // registry is known to describe this row's chat. Deferring also keeps the
+  // draft honest when the runtime accumulator replaces a same-blockId error
+  // under a MOUNTED row (blockId is this row's React key) - the click reads
+  // today's props.
   //
   // The real message/code reach ONLY the private diagnostics branch - the
   // public prefill stays null-bodied because both fields are host/harness-
@@ -416,7 +391,6 @@ function ErrorSegmentRow({
   const courierSkin = useCourierSkin();
   return (
     <div
-      data-chat-find-unit={findUnitId ?? undefined}
       data-failure-presentation={presentation}
       data-sandbox-refusal={sandboxRefusal === null ? undefined : "true"}
       className={cn(
@@ -436,28 +410,34 @@ function ErrorSegmentRow({
           aria-hidden
         />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <ErrorSegmentHeading
-            headline={interrupted ? headline : null}
-            harnessId={harnessId}
-            code={code}
-            courierSkin={courierSkin}
-          />
-          {sandboxRefusal === null && courierSkin ? (
-            <ErrorSegmentDetails message={message} />
-          ) : (
-            <span className="whitespace-pre-wrap break-words text-foreground/90">
-              {sandboxRefusal === null ? message : sandboxRefusal.description}
-            </span>
-          )}
-          {sandboxRefusal === null ||
-          sandboxRefusal.hostDetail === null ? null : (
-            <span
-              data-testid="sandbox-refusal-host-detail"
-              className="whitespace-pre-wrap break-words text-muted-foreground"
-            >
-              Last setup status: {sandboxRefusal.hostDetail}
-            </span>
-          )}
+          <div
+            data-chat-find-unit={findUnitId ?? undefined}
+            className="flex min-w-0 flex-col gap-1"
+          >
+            <ErrorSegmentHeading
+              headline={interrupted ? headline : null}
+              harnessId={harnessId}
+              code={code}
+              courierSkin={courierSkin}
+            />
+            {sandboxRefusal === null && courierSkin ? (
+              <ErrorSegmentDetails findUnitId={findUnitId} message={message} />
+            ) : (
+              <span className="whitespace-pre-wrap break-words text-foreground/90">
+                {sandboxRefusal === null ? message : sandboxRefusal.description}
+              </span>
+            )}
+            {sandboxRefusal === null ||
+            sandboxRefusal.hostDetail === null ? null : (
+              <span
+                data-testid="sandbox-refusal-host-detail"
+                className="whitespace-pre-wrap break-words text-muted-foreground"
+              >
+                <span data-find-skip="">Last setup status: </span>
+                {sandboxRefusal.hostDetail}
+              </span>
+            )}
+          </div>
           {code === ENV_CREDENTIAL_AUTH_ERROR_CODE ? (
             <EnvCredentialSettingsAction harnessId={harnessId} />
           ) : null}
@@ -474,10 +454,25 @@ function ErrorSegmentRow({
  * The failure in its provider's own words, folded under Details in a bot's
  * conversation, where the heading already says what happened.
  */
-function ErrorSegmentDetails(props: { readonly message: string }): ReactNode {
+function ErrorSegmentDetails(props: {
+  readonly findUnitId: string | null;
+  readonly message: string;
+}): ReactNode {
+  const find = useCardFind(props.findUnitId ?? "");
+  const [open, setOpen] = useState(false);
+  // A match opens it as a press would, so it stays open after find.
+  if (find?.forcedOpen === true && !open) setOpen(true);
   return (
-    <Collapsible className="group/error-details">
+    <Collapsible
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) find?.release();
+        setOpen(next);
+      }}
+      className="group/error-details"
+    >
       <CollapsibleTrigger
+        data-find-skip=""
         variant="quiet"
         className="-ml-1 flex w-fit items-center text-ui-xs"
       >

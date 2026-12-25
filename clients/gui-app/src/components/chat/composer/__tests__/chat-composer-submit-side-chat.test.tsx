@@ -1,6 +1,6 @@
 import { createRef, type RefObject } from "react";
-import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatQueueDeliveryPolicy,
   ChatRunSettings,
@@ -12,8 +12,24 @@ import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import {
   useChatComposerSubmit,
   type ChatComposerSideChatInput,
+  type ComposerFilesSupply,
 } from "../use-chat-composer-submit";
-import { createPromptTextEditorHandle } from "./composer-prompt-editor-handle-fixtures";
+import {
+  createFakeComposerPromptEditorHandle,
+  createPromptTextEditorHandle,
+} from "./composer-prompt-editor-handle-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  fileComputer,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import { sendableContent } from "@/lib/composer/message-files";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import {
   readComposerDraftSnapshot,
@@ -23,6 +39,12 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import type { Attachment } from "@/lib/composer/types";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+
+vi.mock("@/lib/reportable-error-toast", () => ({
+  reportableErrorToast: toasts.error,
+}));
 
 /**
  * `/btw` interception inside `useChatComposerSubmit`, modeled on
@@ -51,6 +73,7 @@ function mountSubmit(args: {
   readonly onSideChat:
     | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
     | null;
+  readonly supplyFiles: ComposerFilesSupply;
 }) {
   const pickerStore = createComposerPickerStore();
   const toolbarStore = createComposerToolbarStore({
@@ -103,6 +126,7 @@ function mountSubmit(args: {
         queueEditTargetId: null,
         // The gate is off in these fixtures: they predate it and assert the
         // inline behaviour, which is what `false` preserves exactly.
+        supplyFiles: args.supplyFiles,
         getDraftBlobBridgeSupported: () => false,
       }),
     ),
@@ -132,6 +156,7 @@ describe("useChatComposerSubmit: /btw side-chat interception", () => {
       editorRef,
       onSubmitMessage,
       onSideChat,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -159,6 +184,7 @@ describe("useChatComposerSubmit: /btw side-chat interception", () => {
       editorRef,
       onSubmitMessage,
       onSideChat,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -183,6 +209,7 @@ describe("useChatComposerSubmit: /btw side-chat interception", () => {
       editorRef,
       onSubmitMessage,
       onSideChat: null,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -209,6 +236,7 @@ describe("useChatComposerSubmit: /btw side-chat interception", () => {
       editorRef,
       onSubmitMessage,
       onSideChat,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -233,6 +261,7 @@ describe("useChatComposerSubmit: /btw side-chat interception", () => {
       editorRef,
       onSubmitMessage,
       onSideChat,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -285,6 +314,7 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
       editorRef,
       onSubmitMessage: null,
       onSideChat: () => answer.promise,
+      supplyFiles: () => null,
     });
     act(() => {
       result.current.submitDraft("enter");
@@ -356,4 +386,97 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
       expect(readComposerDraftSnapshot(address)).toEqual(edited);
     },
   );
+});
+
+describe("useChatComposerSubmit: a side chat's files", () => {
+  const HOST = "files-host";
+
+  /** `/btw why` with `file` attached, as the editor holds it. */
+  function sideQuestion(file: DeviceFile): JsonContent {
+    return {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "/btw why is it slow?" }],
+        },
+        ...(docOfDeviceFiles([file]).content ?? []),
+      ],
+    };
+  }
+
+  function mountSideQuestion(file: DeviceFile, supply: ComposerFilesSupply) {
+    const clear = vi.fn();
+    const { handle } = createFakeComposerPromptEditorHandle({
+      content: sideQuestion(file),
+      ready: true,
+      selection: null,
+      isEmpty: false,
+      onFocus: null,
+      onClear: clear,
+    });
+    const editorRef = createRef<ComposerPromptEditorHandle | null>();
+    editorRef.current = handle;
+    const onSideChat = vi.fn((_input: ChatComposerSideChatInput) => true);
+    const { result } = mountSubmit({
+      taskId: "task-btw-files",
+      editorRef,
+      onSubmitMessage: null,
+      onSideChat,
+      supplyFiles: supply,
+    });
+    return { result, onSideChat, clear };
+  }
+
+  beforeEach(() => {
+    toasts.error.mockClear();
+  });
+
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  it("uploads what the computer lacks before the question is asked aside", async () => {
+    installHostDirectoryRows([sandboxHostEntry(HOST, null)]);
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST,
+      files: [file],
+      held: [file],
+    });
+    const { result, onSideChat } = mountSideQuestion(file, computer.supply);
+
+    act(() => {
+      result.current.submitDraft("enter");
+    });
+    await waitFor(() => expect(onSideChat).toHaveBeenCalledTimes(1));
+
+    expect(computer.put).toHaveBeenCalledTimes(1);
+    expect(computer.put.mock.invocationCallOrder[0]).toBeLessThan(
+      onSideChat.mock.invocationCallOrder[0],
+    );
+    const asked = onSideChat.mock.calls[0][0];
+    expect(sendableContent(asked.content, asked.files)).not.toBeNull();
+  });
+
+  it("asks nothing and keeps the draft when a team's computer cannot be given the file", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(HOST, { id: "team-1", name: "Team" }),
+    ]);
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({ hostId: HOST, files: [file], held: [] });
+    const { result, onSideChat, clear } = mountSideQuestion(
+      file,
+      computer.supply,
+    );
+
+    act(() => {
+      result.current.submitDraft("enter");
+    });
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledTimes(1));
+
+    expect(toasts.error.mock.calls[0][0]).toBe("a.csv isn't available.");
+    expect(onSideChat).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+  });
 });

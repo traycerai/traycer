@@ -1,51 +1,40 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   EnvironmentSecret,
-  SecretVersion,
+  EnvironmentSecretsDestroyRequestV11,
+  EnvironmentSecretsDestroyResponseV11,
 } from "@traycer/protocol/host/environment-schemas";
-import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
+import {
+  invalidateEnvironmentReads,
+  useEnvironmentHandOver,
+} from "@/hooks/environment/use-environment-cloud";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
+import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import {
   useSecretsEnvironment,
+  useSecretsOperationMutation,
   useSecretsRead,
   useSecretsWrite,
 } from "@/hooks/environment/use-environment-secrets-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
+import {
+  failedWriteLine,
+  mayHaveLanded,
+} from "@/lib/environment/environment-cloud-calls";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
+import { secretRemoveUnconfirmedMessage } from "@/lib/sandboxes/secrets-page-copy";
 
 interface SecretRowTarget {
   readonly client: HostClient<HostRpcRegistry>;
   /** The secret by id, and its current version as the list last named it. */
   readonly secret: Pick<EnvironmentSecret, "secretId" | "currentVersionId">;
   readonly removing: boolean;
-}
-
-/**
- * The current version by the newer of the list and a versions read, either of
- * which may be the older answer. Only a read that records the list's version
- * superseded or destroyed came after it, and then its own current version or
- * its absence stands. Any other read may predate the list: one that never saw
- * that version, or saw it still pending. A list that names no current value
- * is never overruled: nothing is offered against a value that may be gone.
- */
-export function latestCurrentVersionId(
-  listed: Pick<EnvironmentSecret, "currentVersionId">,
-  read: { readonly versions: readonly SecretVersion[] } | undefined,
-): string | null {
-  if (read === undefined || listed.currentVersionId === null) {
-    return listed.currentVersionId;
-  }
-  const seen = read.versions.find(
-    (version) => version.versionId === listed.currentVersionId,
-  );
-  const replaced =
-    seen !== undefined &&
-    (seen.supersededAt !== null || seen.destroyedAt !== null);
-  if (!replaced) return listed.currentVersionId;
-  return read.versions.find((version) => version.current)?.versionId ?? null;
+  /** Off, the versions are read only when `versions.refetch` asks. */
+  readonly reads: boolean;
 }
 
 /** A secret's versions read, polled while its removal is unfinished. */
@@ -55,7 +44,7 @@ export function useSecretVersions(props: SecretRowTarget) {
   const versions = useSecretsRead({
     method: "environment.secrets.versions",
     params: { secretId: props.secret.secretId, environmentId },
-    enabled: resolved,
+    enabled: resolved && props.reads,
     poll: polling,
   });
   const removal = versions.data?.removal;
@@ -80,31 +69,80 @@ export function useSecretVersions(props: SecretRowTarget) {
   };
 }
 
-/** Remove targets the current version, which authn revokes. */
+export const REMOVE_FAILED = "That didn't go through.";
+
+function removedIn(list: SecretsList, secretId: string): boolean {
+  return (
+    list.removed.some((removed) => removed.id === secretId) ||
+    !list.secrets.some((secret) => secret.secretId === secretId)
+  );
+}
+
+/**
+ * Remove targets the current version, which authn revokes. When its answer is
+ * lost the list decides: a secret it no longer names was removed, and one it
+ * still names is a Remove that failed.
+ */
 export function useSecretRemove() {
   const queryClient = useQueryClient();
   const mayWriteNow = useSecretsMayWriteNow();
-  return useSecretsWrite({
-    method: "environment.secrets.destroy",
+  const listNow = useSecretsListNow();
+  const handOver = useEnvironmentHandOver();
+  return useSecretsOperationMutation<
+    EnvironmentSecretsDestroyResponseV11,
+    EnvironmentSecretsDestroyRequestV11
+  >({
     mutationKey: settingsDetailsMutationKeys.secretDestroy(),
-    failedText: "That didn't go through.",
-    mayWrite: (request) => mayWriteNow(request.environmentId),
-    onSuccess: async (answer) => {
-      if (answer.outcome !== "refused") {
-        await invalidateEnvironmentReads(queryClient, SECRET_READS);
+    failedText: REMOVE_FAILED,
+    mutationFn: async (request, send, sendFollowed) => {
+      const { environmentId, secretId } = request;
+      if (!mayWriteNow(environmentId)) throw new Error(REMOVE_FAILED);
+      try {
+        return await sendFollowed(
+          "environment.secrets.destroy",
+          request,
+          (answer) =>
+            answer.outcome === "refused"
+              ? undefined
+              : invalidateEnvironmentReads(queryClient, SECRET_READS),
+        );
+      } catch (error) {
+        if (!mayHaveLanded(error)) throw error;
+        const list =
+          (await listNow.readNow(environmentId, () =>
+            send("environment.secrets.list", { environmentId }),
+          )) ?? listNow.lastRead(environmentId);
+        if (list === null || !removedIn(list, secretId)) throw error;
+        void invalidateEnvironmentReads(queryClient, [
+          "environment.secrets.versions",
+        ]);
+        if (environmentId !== null) {
+          handOver(environmentId);
+        }
+        return { outcome: "revoked" };
       }
     },
   });
 }
 
-export function useSecretRowActions(props: SecretRowTarget) {
-  const versions = useSecretVersions(props);
+/** What a failed Remove says: one that may have landed names the key. */
+export function secretRemoveErrorLine(error: unknown, name: string): string {
+  return failedWriteLine(
+    error,
+    secretRemoveUnconfirmedMessage(name),
+    REMOVE_FAILED,
+  );
+}
+
+export function useSecretRowActions(props: Omit<SecretRowTarget, "reads">) {
+  const versions = useSecretVersions({ ...props, reads: true });
   const mayWriteNow = useSecretsMayWriteNow();
   const verify = useSecretsWrite({
     method: "environment.secrets.verify",
     mutationKey: settingsDetailsMutationKeys.secretVerify(),
     failedText: "Couldn't check.",
     mayWrite: (request) => mayWriteNow(request.environmentId),
+    onAnswer: () => undefined,
   });
   const remove = useSecretRemove();
   return { ...versions, verify, remove };

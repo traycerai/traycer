@@ -173,7 +173,8 @@ function TaskListControls(props: {
  * height and inset, and starts with the header's three buttons, so they stay
  * put as the sidebar opens and closes under them: the toggle, the bell and
  * History, with the arrows at the row's end. Then Home, Tracy, New Task and the
- * "Tasks" label over the rows.
+ * "Tasks" label over the rows. On the open Duo the bell and New Task are on
+ * its rail instead.
  */
 function OpenTabsControls(props: SideStripTopBlockProps): ReactNode {
   return (

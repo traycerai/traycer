@@ -82,6 +82,11 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
     snapshot: withArrangement({ sidebarSide: "right" }),
   },
   {
+    name: "sidebar: a button chosen by the task title",
+    surface: "sidebar",
+    snapshot: withArrangement({ taskTitleActions: ["dashboard"] }),
+  },
+  {
     name: "chat: a value change on Context usage (no Position row)",
     surface: "chat",
     snapshot: withOverrides({ contextUsage: { style: "ring" } }),

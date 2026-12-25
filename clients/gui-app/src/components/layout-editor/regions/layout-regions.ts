@@ -44,9 +44,9 @@ import type { RegionId } from "@/lib/layout/region-id";
  * Every region the editor can address, said once (resolves O-2).
  *
  * This is the one declarative registry (L-03), and it feeds five callers: the
- * docked inspector's section renderer, the full-width `Settings > Layout` host,
+ * docked inspector's section renderer, the full-width Layout tab in Settings,
  * the index grouped by surface, the filter, and the quick verbs and search
- * launch entries.
+ * entries.
  *
  * An index rather than a table: each surface states its own regions in its own
  * file, and this map is where the twenty-nine are joined so a caller holding

@@ -610,6 +610,8 @@ export interface OpenEpicState {
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
   readonly artifactRecordMode: EpicRuntimeProjection["artifactRecordMode"];
+  /** The last selected record source for drawing during a lane hold. */
+  readonly artifactRecordDisplayMode: EpicRuntimeProjection["artifactRecordMode"];
   readonly poolTaskUnserved: EpicRuntimeProjection["poolTaskUnserved"];
   readonly poolReplacementWriteEvidence: EpicRuntimeProjection["poolReplacementWriteEvidence"];
   readonly poolReplacementReparentFailures: readonly PoolReplacementReparentFailure[];
@@ -822,6 +824,8 @@ export interface OpenEpicState {
    */
   readonly epicDeleted: EpicDeletedAttribution | null;
   readonly snapshotLoaded: boolean;
+  /** See `EpicRecordsProjection.reloading`; what is drawn asks `showsTask`. */
+  readonly reloading: boolean;
   /**
    * Live major-migration state for this epic, mirrored from `epic.subscribe@1.0`
    * `migrationStarted` and `migrationProgress` frames. `idle` is the default
@@ -2970,6 +2974,18 @@ export function createOpenEpicStore(
       : acknowledged;
   }
 
+  function artifactDisplayModeAfter(
+    current: OpenEpicState,
+    patch: Partial<StoreProjection>,
+  ): OpenEpicState["artifactRecordDisplayMode"] {
+    if (patch.accessLost ?? current.accessLost) return null;
+    const deleted =
+      patch.epicDeleted === undefined ? current.epicDeleted : patch.epicDeleted;
+    return deleted === null
+      ? (patch.artifactRecordMode ?? current.artifactRecordDisplayMode)
+      : null;
+  }
+
   function applyProjection(
     patch: Partial<Omit<EpicRuntimeProjection, "snapshotAppliedAt">>,
     revision: number,
@@ -3059,6 +3075,7 @@ export function createOpenEpicStore(
       markTaskGate(epicId, store, "snapshotLoadedMs", performance.now());
     api.setState({
       ...projected,
+      artifactRecordDisplayMode: artifactDisplayModeAfter(current, projected),
       displayedWriterByArtifactId,
       ...(projected.isDirty === undefined ? {} : projectDirtyState(current)),
       ...(bindingEpoch === undefined ? {} : { bindingVersion: bindingEpoch }),
@@ -6967,6 +6984,7 @@ export function createOpenEpicStore(
           indexWrites: NO_INDEX_WRITES,
           ...INITIAL_CONTROL_PROJECTION,
           artifactRecordMode: null,
+          artifactRecordDisplayMode: null,
           // Not on the control slice, so it has its own seed. `null` is "no arm
           // selected yet", which is what every reader already treats it as.
           installedArm: null,

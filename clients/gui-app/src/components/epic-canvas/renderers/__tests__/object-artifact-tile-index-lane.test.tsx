@@ -1,3 +1,8 @@
+import {
+  ArtifactIndexDisplaySessionContext,
+  ArtifactIndexSessionContext,
+  useArtifactIndexDisplaySession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 /**
  * The real `ObjectArtifactTile` on a task read through the index lane. The
  * `SandboxSource` it hands the frame is fed to a real `ArtifactServer`: a
@@ -69,6 +74,13 @@ import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-regi
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
+
+const taskSelection = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  get TASK_STATE_SELECTION_SUPPORTED() {
+    return taskSelection.enabled;
+  },
+}));
 
 const EPIC_ID = "epic-tile-outside";
 const TAB_ID = "tab-tile-outside";
@@ -502,7 +514,93 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
   afterEach(() => {
     cleanup();
     disposeIndexLaneRig();
+    taskSelection.enabled = false;
     mocks.sessionClient = null;
+  });
+
+  it("keeps the mounted page and its cached bytes through a deletion answer during a hold", async () => {
+    rig.lane.upsert([pageEntry(confirmedHead(HEAD_WITH_SCRIPT, 1), {})]);
+    function Page(props: { readonly held: boolean }) {
+      const display = useArtifactIndexDisplaySession();
+      return (
+        <ArtifactIndexDisplaySessionContext.Provider value={display}>
+          <ArtifactIndexSessionContext.Provider
+            value={props.held ? null : display}
+          >
+            <WhenSessionOpen>
+              <TabHostContext.Provider value="host-tile">
+                <ObjectArtifactTile node={NODE} epicId={EPIC_ID} />
+              </TabHostContext.Provider>
+            </WhenSessionOpen>
+          </ArtifactIndexSessionContext.Provider>
+        </ArtifactIndexDisplaySessionContext.Provider>
+      );
+    }
+    const { rerender } = render(<Page held={false} />, {
+      wrapper: rig.Wrapper,
+    });
+    const frame = await screen.findByTestId("sandbox-frame");
+    const source = latestSource();
+    const server = serverOf(source);
+    expect(textOf(await server.serve(entryRequestOf(source)))).toContain(
+      PAGE_MARKER,
+    );
+    const index = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (index === null) throw new Error("Expected the index to be active.");
+
+    act(() => index.setTaskSelectionHeld(true));
+    rerender(<Page held />);
+    act(() => rig.lane.remove([markerOf("page")]));
+    expect(screen.getByTestId("sandbox-frame")).toBe(frame);
+    expect(mocks.frameMounts).toBe(1);
+    expect(textOf(await server.serve(entryRequestOf(source)))).toContain(
+      PAGE_MARKER,
+    );
+
+    act(() => {
+      index.setTaskSelectionHeld(false);
+      index.flush();
+    });
+    rerender(<Page held={false} />);
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+    expect(textOf(await server.serve(entryRequestOf(source)))).not.toContain(
+      PAGE_MARKER,
+    );
+  });
+
+  it("waits for a fresh answer to read an uncached object after index confirmation recovers", async () => {
+    taskSelection.enabled = true;
+    const source = await mountPage(confirmedHead(HEAD_WITH_SCRIPT, 1), {});
+    const index = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (index === null) throw new Error("Expected the index to be active.");
+    const pinFrames = rig.lane.session.sentOfKind("pin").length;
+    expect(index.pinAnswerConfirmed("page")).toBe(true);
+
+    rig.lane.mode = "queued";
+    act(() => {
+      rig.lane.setIndexConfirmed(false);
+      rig.lane.flush();
+      rig.lane.setIndexConfirmed(true);
+      rig.lane.flush();
+      index.flush();
+    });
+    expect(index.pinAnswerConfirmed("page")).toBe(false);
+    expect(rig.lane.session.sentOfKind("pin")).toHaveLength(pinFrames + 1);
+
+    vi.useFakeTimers();
+    try {
+      const reply = read(source, SHA_B);
+      // Let the read attempt dispatch while the peer still holds its reply.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sessionReads).toHaveLength(0);
+      await act(async () => {
+        rig.lane.flush();
+        expect(deliveredBytes(await reply)).toEqual(FIRST_PAGE_BYTES);
+      });
+      expect(sessionReads.map((request) => request.sha256)).toEqual([SHA_B]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("serves a file outside the page from the task peer, through the session's requester and not the tile's reader", async () => {

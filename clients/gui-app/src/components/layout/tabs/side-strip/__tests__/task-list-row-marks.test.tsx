@@ -49,6 +49,13 @@ const headerItems = vi.hoisted(() => ({ items: [] as HeaderStripItem[] }));
 /** The cloud listing the list reads: empty unless a case lists a task's time. */
 const listing = vi.hoisted(() => ({ tasks: [] as unknown[] }));
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
     tasks: listing.tasks,

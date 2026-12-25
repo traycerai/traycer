@@ -230,7 +230,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
             testId={undefined}
             variant={undefined}
           />
-          <ChatSearchWaitNote failing={false} />
+          <ChatSearchWaitNote failing={false} brief={null} />
         </div>
       ) : null}
     </div>

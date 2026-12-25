@@ -1,11 +1,23 @@
-import { expect, test, type CDPSession, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type CDPSession,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { z } from "zod";
 import {
+  boxOf,
   centreOf,
   fixture,
   nextFrames,
   wheelsDelivered,
 } from "./support/fixtures";
+import {
+  NOTHING_IN_CHATS,
+  RESTYLED_IN_CHATS,
+  restyledDuring,
+} from "./support/restyled-elements";
 
 /**
  * Switching between two kept threads (two task tabs, each holding a hosted
@@ -45,6 +57,14 @@ declare global {
       readonly rowCount: (name: ThreadName) => number;
       readonly hasText: (name: ThreadName, text: string) => boolean;
       readonly setTurn: (name: ThreadName, streaming: boolean) => void;
+      readonly putLateContent: (
+        name: ThreadName,
+        rowKey: string,
+        kind: "picture" | "comparison" | "pair" | "page",
+      ) => void;
+      readonly deliverLateContent: () => void;
+      readonly remeasure: () => void;
+      readonly chooseLook: (theme: "light" | "dark", textSize: number) => void;
       readonly paint: (name: ThreadName) => {
         readonly opacity: number;
         readonly held: boolean;
@@ -63,6 +83,10 @@ const STRICT_BOTTOM_PX = 1;
 const HELD_PX = 2;
 const LONG_END_MARKER = "LONG-END-MARKER";
 const STILL_FRAMES = 12;
+
+// A trace reads every element's scroll position after each step, which forces
+// the layout that a case here counts.
+test.use({ trace: "off" });
 
 async function view(page: Page): Promise<ThreadView> {
   const current = await page.evaluate(() => window.__switchProbe.view());
@@ -115,13 +139,18 @@ async function switchTo(page: Page, name: ThreadName): Promise<ThreadView> {
  */
 const LONG_STEPS = 40;
 
-/** Loads the page with both bodies mounted, the short thread shown. */
-async function open(page: Page, warm: boolean): Promise<void> {
+/** The page with the short thread shown and the long one not opened yet. */
+async function loadShort(page: Page, query: string): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
-    `${fixture("kept-thread-switch")}?steps=${String(LONG_STEPS)}`,
+    `${fixture("kept-thread-switch")}?steps=${String(LONG_STEPS)}${query}`,
   );
   await page.waitForFunction(() => window.__switchProbe.ready());
+}
+
+/** Loads the page with both bodies mounted, the short thread shown. */
+async function load(page: Page, query: string): Promise<void> {
+  await loadShort(page, query);
   // The long body mounts on its first show, as a retained tab's does; once it
   // has shown its tail, both bodies are mounted.
   await clickSwitch(page, "long");
@@ -134,6 +163,10 @@ async function open(page: Page, warm: boolean): Promise<void> {
     )
     .toBe(true);
   await clickSwitch(page, "short");
+}
+
+async function open(page: Page, warm: boolean): Promise<void> {
+  await load(page, "");
   if (!warm) return;
   // A warm-up round trip: the claim is about switches after the first. Each
   // leg settles, so no landing is still in flight when the timed switch shows
@@ -376,6 +409,371 @@ test("a switch between two kept threads forces no layout and no style recalc", a
     [toLong.forcedStyles, toShort.forcedStyles],
     `forced style recalcs: ${JSON.stringify(summary)}`,
   ).toEqual([0, 0]);
+});
+
+/** One part of a long answer: a heading, prose, a list, code and a table. */
+function answerPart(part: number): string {
+  const n = String(part);
+  return [
+    `## Section ${n}`,
+    `The \`handler${n}\` reads the **body** first and then [checks it](https://example.test/${n}).`,
+    Array.from(
+      { length: 5 },
+      (_unused, i) => `- **step ${String(i)}** calls \`run${n}\``,
+    ).join("\n"),
+    `\`\`\`ts\n${`const value = await run${n}(input.items[0], { retry: 1 });\n`.repeat(20)}\`\`\``,
+    `| Name | Before | After |\n|---|---:|---:|\n${"| row | 7 | 9 |\n".repeat(5)}`,
+  ].join("\n\n");
+}
+
+/** Gives the shown thread an answer of 15 such parts, and waits until it is drawn. */
+async function giveLongAnswer(page: Page, name: ThreadName): Promise<void> {
+  const text = Array.from({ length: 15 }, (_unused, i) => answerPart(i)).join(
+    "\n\n",
+  );
+  await page.evaluate(
+    ([thread, answer]) => window.__switchProbe.appendTurn(thread, answer, 0),
+    [name, `${text}\n\nLONG-ANSWER-END`] as const,
+  );
+  await page.waitForFunction(
+    (thread) => window.__switchProbe.hasText(thread, "LONG-ANSWER-END"),
+    name,
+  );
+}
+
+/** What a round trip restyles: to the long thread, and back to the short one. */
+async function restyledByRoundTrip(
+  page: Page,
+  cdp: CDPSession,
+): Promise<readonly [number, number]> {
+  await switchTo(page, "long");
+  await switchTo(page, "short");
+  const toLong = await restyledDuring(cdp, () => clickSwitch(page, "long"));
+  await settle(page);
+  const toShort = await restyledDuring(cdp, () => clickSwitch(page, "short"));
+  return [toLong, toShort];
+}
+
+for (const { threads, query, longAnswers } of [
+  { threads: "threads with short answers", query: "", longAnswers: false },
+  { threads: "threads with long answers", query: "", longAnswers: true },
+  {
+    threads: "chats of one task with long answers",
+    query: "&samePane",
+    longAnswers: true,
+  },
+]) {
+  test(`a switch between two kept ${threads} restyles next to nothing in them`, async ({
+    page,
+  }) => {
+    await load(page, query);
+    if (longAnswers) {
+      for (const name of ["long", "short"] as const) {
+        await clickSwitch(page, name);
+        await giveLongAnswer(page, name);
+      }
+    }
+    const cdp = await page.context().newCDPSession(page);
+    const whole = await restyledByRoundTrip(page, cdp);
+    // The same switches with nothing in either chat to style: the difference
+    // is what they restyle inside the chats.
+    await page.addStyleTag({ content: NOTHING_IN_CHATS });
+    const around = await restyledByRoundTrip(page, cdp);
+    const counts = JSON.stringify({ whole, around });
+    expect(whole[0] - around[0], counts).toBeLessThan(RESTYLED_IN_CHATS);
+    expect(whole[1] - around[1], counts).toBeLessThan(RESTYLED_IN_CHATS);
+  });
+}
+
+test("a chat opened for the first time restyles next to nothing in the long chat of its task that it replaces", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  const firstShow = async (leftIsEmpty: boolean): Promise<number> => {
+    await loadShort(page, "&samePane");
+    await giveLongAnswer(page, "short");
+    if (leftIsEmpty) {
+      await page.addStyleTag({
+        content:
+          '[data-testid="stable-tile-surface-record-tile-short"] > * { display: none !important; }',
+      });
+    }
+    await nextFrames(page, STILL_FRAMES);
+    return restyledDuring(cdp, () => clickSwitch(page, "long"));
+  };
+  const whole = await firstShow(false);
+  const around = await firstShow(true);
+  expect(whole - around, JSON.stringify({ whole, around })).toBeLessThan(
+    RESTYLED_IN_CHATS,
+  );
+});
+
+test("a hidden thread of the pane on screen takes the pane's new size while hidden", async ({
+  page,
+}) => {
+  await load(page, "&samePane");
+  await nextFrames(page, STILL_FRAMES);
+  const row = page.locator('[data-thread="long"] [data-row-key]').last();
+  const width = async (): Promise<number> => (await boxOf(row)).width;
+  const before = await width();
+  await page.setViewportSize({ width: 700, height: 640 });
+  await expect.poll(width).toBeLessThan(before);
+});
+
+for (const { when, leave } of [
+  {
+    when: "that was there when the thread was left",
+    leave: async (page: Page) => {
+      await page.evaluate(() => window.__switchProbe.deliverLateContent());
+      await expect(countIn(page)).not.toHaveText("0");
+      await expect(countIn(page)).toHaveAttribute("data-in-view", "true");
+      await clickSwitch(page, "short");
+    },
+  },
+  {
+    when: "that arrives in a hidden thread",
+    leave: async (page: Page) => {
+      await clickSwitch(page, "short");
+      await nextFrames(page, STILL_FRAMES);
+      await page.evaluate(() => window.__switchProbe.deliverLateContent());
+    },
+  },
+]) {
+  test(`a page ${when} runs on there, and is not told that it left the view`, async ({
+    page,
+  }) => {
+    await open(page, false);
+    await switchTo(page, "long");
+    await putLateContent(page, "page");
+    await leave(page);
+    await nextFrames(page, STILL_FRAMES);
+    const count = async (): Promise<number> =>
+      Number(await countIn(page).textContent());
+    const before = await count();
+    await expect.poll(count).toBeGreaterThan(before + STILL_FRAMES);
+    // A player pauses when it is told so.
+    expect(await countIn(page).getAttribute("data-in-view")).not.toBe("false");
+  });
+}
+
+/** What the page put in the thread has counted. */
+function countIn(page: Page): Locator {
+  return page
+    .frameLocator('iframe[title="A page in the chat"]')
+    .locator("#count");
+}
+
+/** Puts content that has not arrived yet in the shown long thread's last row. */
+async function putLateContent(
+  page: Page,
+  kind: "pair" | "page",
+): Promise<void> {
+  await page.evaluate((content) => {
+    const rowKey = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-thread="long"] [data-row-key]',
+      ),
+    ).at(-1)?.dataset.rowKey;
+    if (rowKey === undefined) throw new Error("the long thread has no row");
+    window.__switchProbe.putLateContent("long", rowKey, content);
+  }, kind);
+}
+
+test("nothing in a hidden thread takes the focus or a click", async ({
+  page,
+}) => {
+  await open(page, false);
+  await switchTo(page, "long");
+  await page.evaluate(() => {
+    const row = Array.from(
+      document.querySelectorAll('[data-thread="long"] [data-row-key]'),
+    ).at(-1);
+    if (row === undefined) throw new Error("the long thread has no row");
+    const button = document.createElement("button");
+    button.dataset.testid = "covering-button";
+    button.style.cssText = "position:absolute;inset:0;z-index:50";
+    row.append(button);
+  });
+  const { x, y } = await centreOf(page.getByTestId("covering-button"));
+  const taken = (): Promise<{ focus: boolean; click: boolean }> =>
+    page.evaluate(
+      ([left, top]) => {
+        const button = document.querySelector<HTMLElement>(
+          '[data-testid="covering-button"]',
+        );
+        button?.focus();
+        return {
+          focus: document.activeElement === button,
+          click: document.elementFromPoint(left, top) === button,
+        };
+      },
+      [x, y] as const,
+    );
+  expect(await taken()).toEqual({ focus: true, click: true });
+  await clickSwitch(page, "short");
+  expect(await taken()).toEqual({ focus: false, click: false });
+});
+
+/**
+ * Puts into the shown thread's last row what the focus can reach although no
+ * control is there: a wide block of code, and a button in a shadow root.
+ */
+async function putOutOfTheRule(page: Page, name: ThreadName): Promise<void> {
+  await page.evaluate((thread) => {
+    const row = Array.from(
+      document.querySelectorAll(`[data-thread="${thread}"] [data-row-key]`),
+    ).at(-1);
+    if (row === undefined) throw new Error("the thread has no row");
+    const code = document.createElement("pre");
+    code.dataset.testid = `wide-code-${thread}`;
+    code.style.cssText = "width:200px;overflow-x:auto";
+    code.textContent = "a line of code far wider than its box ".repeat(9);
+    const island = document.createElement("div");
+    island.dataset.testid = `island-${thread}`;
+    island.attachShadow({ mode: "open" }).innerHTML =
+      "<p>words in a shadow root</p><button>Press</button>";
+    row.append(code, island);
+  }, name);
+  await nextFrames(page, 2);
+}
+
+/** Which thread the focus is in, if any. */
+async function focusedThread(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () =>
+      document.activeElement
+        ?.closest("[data-thread]")
+        ?.getAttribute("data-thread") ?? null,
+  );
+}
+
+test("Tab goes round a hidden thread's code and shadow roots, also out of an embedded page", async ({
+  page,
+}) => {
+  await open(page, false);
+  for (const name of ["long", "short"] as const) {
+    await switchTo(page, name);
+    await putOutOfTheRule(page, name);
+  }
+  // In front of both threads, so that the hidden one comes next.
+  await page.evaluate(async () => {
+    const frame = document.createElement("iframe");
+    frame.title = "An embedded page";
+    frame.srcdoc = "<button>In the page</button>";
+    const loaded = new Promise((resolve) => {
+      frame.addEventListener("load", resolve, { once: true });
+    });
+    document.body.prepend(frame);
+    await loaded;
+  });
+  const goThrough = async (): Promise<Set<string | null>> => {
+    const visited = new Set<string | null>();
+    for (let i = 0; i < 25; i += 1) {
+      await page.keyboard.press("Tab");
+      visited.add(await focusedThread(page));
+    }
+    return visited;
+  };
+  for (const [shown, hidden] of [
+    ["short", "long"],
+    ["long", "short"],
+  ] as const) {
+    await clickSwitch(page, shown);
+    await page
+      .frameLocator('iframe[title="An embedded page"]')
+      .getByRole("button")
+      .focus();
+    const visited = await goThrough();
+    expect(visited).toContain(shown);
+    expect(visited).not.toContain(hidden);
+  }
+});
+
+for (const { what, focus } of [
+  {
+    what: "a wide block of code",
+    focus: async (page: Page) => {
+      await page.getByTestId("wide-code-long").focus();
+    },
+  },
+  {
+    what: "a shadow root",
+    focus: async (page: Page) => {
+      // By name: a button that isn't visible has no role.
+      await page.getByTestId("island-long").locator("button").focus();
+    },
+  },
+]) {
+  test(`the focus doesn't stay in ${what} of a thread that is hidden`, async ({
+    page,
+  }) => {
+    await open(page, false);
+    await switchTo(page, "long");
+    await putOutOfTheRule(page, "long");
+    await focus(page);
+    expect(await focusedThread(page)).toBe("long");
+    // By code, as a shortcut does it: a click would move the focus itself.
+    await page.getByTestId("strip-short").evaluate((tab) => {
+      if (tab instanceof HTMLElement) tab.click();
+    });
+    await page.waitForFunction(() => window.__switchProbe.shown() === "short");
+    await expect.poll(() => focusedThread(page)).toBe(null);
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await nextFrames(page, STILL_FRAMES);
+    expect(
+      await page
+        .getByTestId("wide-code-long")
+        .evaluate((code) => code.scrollLeft),
+    ).toBe(0);
+    // A Tab goes on from there: to the thread beside it, not deeper into it.
+    const towards = await page.evaluate(() => {
+      const [long, short] = ["long", "short"].map((name) =>
+        document.querySelector(`[data-thread="${name}"]`),
+      );
+      if (!long || !short) throw new Error("both threads are kept");
+      return long.compareDocumentPosition(short) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+        ? "Tab"
+        : "Shift+Tab";
+    });
+    await page.keyboard.press(towards);
+    expect(await focusedThread(page)).toBe("short");
+    // Nor does code move it back there.
+    await focus(page);
+    await expect.poll(() => focusedThread(page)).toBe("short");
+  });
+}
+
+test("a selection gives none of a hidden thread's text", async ({ page }) => {
+  await open(page, false);
+  await switchTo(page, "long");
+  await putOutOfTheRule(page, "long");
+  const selected = (): Promise<string> =>
+    page.evaluate(() => document.getSelection()?.toString() ?? "");
+  // Made before the thread is hidden.
+  for (const { element, words } of [
+    { element: page.getByTestId("wide-code-long"), words: "a line of code" },
+    {
+      element: page.getByTestId("island-long").getByRole("paragraph"),
+      words: "words in a shadow root",
+    },
+  ]) {
+    await element.evaluate((node) => {
+      document.getSelection()?.selectAllChildren(node);
+    });
+    expect(await selected()).toContain(words);
+    await clickSwitch(page, "short");
+    await expect.poll(selected).toBe("");
+    await clickSwitch(page, "long");
+  }
+  // Made while it is hidden, over the whole page.
+  await clickSwitch(page, "short");
+  await page.evaluate(() => {
+    document.getSelection()?.selectAllChildren(document.body);
+  });
+  await expect.poll(selected).not.toContain("a line of code");
+  expect(await selected()).not.toBe("");
 });
 
 test("content arriving while hidden: a following thread shown again is at the new strict bottom", async ({

@@ -498,7 +498,11 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
     currentUserId,
     activityRefreshScope,
     hostId,
-  } = useHistoryQuery({ search: DEFAULT_HISTORY_SEARCH, nowMs: null });
+  } = useHistoryQuery({
+    search: DEFAULT_HISTORY_SEARCH,
+    nowMs: null,
+    filterOptions: false,
+  });
   // Memoized so the id list below only changes when the page does, not on
   // every render's fresh empty array.
   const pageItems = useMemo(() => data?.items ?? [], [data]);
@@ -665,6 +669,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
                 className="text-muted-foreground"
                 defaultIcon={null}
                 withPills={item.taskType === "epic"}
+                presentation="glyph"
               />
               {item.taskType === "epic" && item.kind === "factory" ? (
                 <FactoryBadge

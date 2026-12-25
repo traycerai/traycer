@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 export interface ChatStreamFailureRemovalInput {
@@ -52,6 +53,8 @@ export interface ChatLiveMoveState {
   readonly targetHostId: string;
   readonly targetLabel: string | null;
   readonly phase: "moving" | "failed";
+  /** The destination has taken this move, so its chat stream answers for it. */
+  readonly accepted: boolean;
   readonly errorMessage: string | null;
   /**
    * Snapshot of the outgoing session's rendered transcript captured right
@@ -134,6 +137,7 @@ export function beginChatLiveMove(input: {
       targetHostId: input.targetHostId,
       targetLabel: input.targetLabel,
       phase: "moving",
+      accepted: false,
       errorMessage: null,
       carriedMessages: input.carriedMessages,
       carriedTranscriptWindow: input.carriedTranscriptWindow,
@@ -212,6 +216,7 @@ export function completeChatLiveMoveRequest(input: {
       targetHostId: input.ownerHostId,
       targetLabel: input.targetLabel ?? prior?.targetLabel ?? null,
       phase: "moving",
+      accepted: true,
       errorMessage: null,
       carriedMessages: prior?.carriedMessages ?? null,
       carriedTranscriptWindow: prior?.carriedTranscriptWindow ?? null,
@@ -252,6 +257,7 @@ export function failChatLiveMove(input: {
       targetHostId: existing?.state.targetHostId ?? input.targetHostId,
       targetLabel: existing?.state.targetLabel ?? input.targetLabel,
       phase: "failed",
+      accepted: false,
       errorMessage: input.errorMessage,
       carriedMessages: null,
       carriedTranscriptWindow: null,
@@ -310,6 +316,23 @@ export function getChatLiveMove(
   chatId: string,
 ): ChatLiveMoveState | null {
   return entries.get(keyOf(epicId, chatId))?.state ?? null;
+}
+
+/**
+ * Whether a chat session's close at `hostId` is from an earlier move there,
+ * while `liveMove` still waits for the host to take it.
+ */
+export function isEarlierMoveClose(
+  liveMove: ChatLiveMoveState,
+  hostId: string,
+  fatalCode: string,
+): boolean {
+  return (
+    fatalCode === CHAT_MOVE_FAILED &&
+    liveMove.phase === "moving" &&
+    !liveMove.accepted &&
+    liveMove.targetHostId === hostId
+  );
 }
 
 export function isChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {

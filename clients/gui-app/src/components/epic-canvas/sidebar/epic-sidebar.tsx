@@ -1,4 +1,7 @@
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
@@ -182,7 +185,10 @@ import {
 } from "@/lib/epic-tree-cascade";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasArtifactRecords,
+} from "@/lib/registries/artifact-index-seam";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
@@ -1228,7 +1234,7 @@ function LeftPanelSection(props: {
   readonly collapsible: boolean;
   readonly collapsed: boolean;
 }) {
-  const index = useArtifactIndexSession();
+  const index = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
     projectionHasArtifactRecords,
     projectionHasArtifactRecords(null),
@@ -1405,8 +1411,8 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   const handoff = useNewTaskHandoff(props.epicId);
   const index = useSidebarArtifactIndexTree();
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   if (index === null && !projected) return ARTIFACTS_PANEL_SKELETON;
   const tree = (
@@ -2560,9 +2566,10 @@ function LegacyArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
 
 function IndexedArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const index = useSidebarArtifactIndexTree();
+  const active = useArtifactIndexSession();
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
-  if (index === null) return null;
+  if (index === null || active !== index.session) return null;
   if (index.state.active) return <SidebarBulkSelectionActions />;
   return (
     <ArtifactHeaderActions
