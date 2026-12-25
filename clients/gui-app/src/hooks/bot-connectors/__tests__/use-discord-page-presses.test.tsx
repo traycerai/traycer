@@ -49,6 +49,7 @@ vi.mock(
 const OPEN_TRIP: ReturnView = {
   github: false,
   discord: null,
+  teamsApproval: null,
   discordInstall: null,
   key: "discord",
   name: "Discord",

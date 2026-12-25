@@ -96,6 +96,13 @@ import {
 import { useLastUsage } from "./use-row-panel";
 import { GithubListRow } from "./github-list-row";
 import { useDiscordListing } from "./use-discord-listing";
+import {
+  onlySharedTeams,
+  ownTeamsConnection,
+  type TeamsRowConnection,
+} from "./teams-connection-model";
+import { TeamsConnectionRow } from "./teams-connection-row";
+import type { TeamsListing } from "./use-teams-listing";
 
 const NO_RETURNS: readonly ReturnView[] = [];
 const GITHUB = "github";
@@ -148,6 +155,8 @@ export function EnvironmentConnectorList(props: {
   readonly addingKey: string | null;
   /** False when the services couldn't be read, so none can be offered. */
   readonly offersServices: boolean;
+  /** Teams is left out of the listings until its connection is read. */
+  readonly teamsUnread: boolean;
   /** How many connectors the page's own forms have saved. */
   readonly saved: number;
   readonly search: string;
@@ -190,7 +199,7 @@ export function EnvironmentConnectorList(props: {
     {
       read: listRead(
         props.offersServices,
-        webhook.settled && discordAnswered(discord),
+        ownListsRead(webhook.settled, discord, props.teamsUnread),
         entries,
       ),
       offersServices: props.offersServices,
@@ -450,9 +459,20 @@ function useTouchedConnectors(entries: readonly Entry[]): readonly string[] {
   return touched;
 }
 
-/** Whether it is known which Discord servers there are, or none are told. */
-function discordAnswered(discord: DiscordShown): boolean {
-  return discord.kind !== "servers" || discord.listing.answered;
+/**
+ * Whether what says if there is a webhook, a Discord server or a Teams
+ * connection has answered, or Teams' read has failed.
+ */
+function ownListsRead(
+  webhooksRead: boolean,
+  discord: DiscordShown,
+  teamsUnread: boolean,
+): boolean {
+  return (
+    webhooksRead &&
+    (discord.kind !== "servers" || discord.listing.answered) &&
+    !teamsUnread
+  );
 }
 
 function DiscordPicker(props: { readonly discord: DiscordShown }): ReactNode {
@@ -463,9 +483,9 @@ function DiscordPicker(props: { readonly discord: DiscordShown }): ReactNode {
 }
 
 /**
- * A webhook or a Discord server may be the one connector of one's own, so with
- * none yet the list counts as read only once the bots that have a webhook and
- * Discord's servers are.
+ * A webhook, a Discord server or Teams may be the one connector of one's own,
+ * so with none yet the list counts as read only once `ownListsRead` says they
+ * are.
  */
 function listRead(
   offersServices: boolean,
@@ -590,6 +610,7 @@ function webhookEntry(
                   installKey: null,
                   connectedBy: null,
                   bots,
+                  more: 0,
                 }}
               />
             ),
@@ -622,6 +643,32 @@ function listingAttempt(
   );
 }
 
+/** Teams as its bots' own apps have it, whatever the shared app's row says. */
+interface OwnTeams {
+  readonly teams: TeamsListing;
+  readonly connection: TeamsRowConnection;
+}
+
+function ownTeams(
+  { key }: ConnectorListing,
+  { teams }: ConnectorListPage,
+): OwnTeams | null {
+  const connection = ownTeamsConnection(teams, key);
+  return teams === null || connection === null ? null : { teams, connection };
+}
+
+/** The row offers no Connect whose failure it would have to show. */
+function nothingToConnect(
+  listing: ConnectorListing,
+  { teams }: ConnectorListPage,
+  own: OwnTeams | null,
+  connected: boolean,
+): boolean {
+  return own === null
+    ? connected && !onlySharedTeams(teams, listing)
+    : worksWithoutSignIn(own.connection);
+}
+
 function listingEntry(
   listing: ConnectorListing,
   page: ConnectorListPage,
@@ -632,15 +679,19 @@ function listingEntry(
   },
 ): Entry {
   const { key, name, catalogueId, standing } = listing;
+  const own = ownTeams(listing, page);
   // One whose approval ended still asks for something: what its Reconnect
   // came to has to show.
   const connected =
-    standing === "connected" && !connectorApprovalEnded(listing.service);
+    own === null
+      ? standing === "connected" && !connectorApprovalEnded(listing.service)
+      : own.connection.state === "connected";
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
   const slack = slackStanding(listing, page.slack);
+  const settled = nothingToConnect(listing, page, own, connected);
   const shown =
-    failed && standsWithoutAttempt(attempt, connected, slack) ? null : attempt;
+    failed && standsWithoutAttempt(attempt, settled, slack) ? null : attempt;
   const entry = {
     key,
     connector: key,
@@ -681,39 +732,60 @@ function listingEntry(
         content: failed ? (
           <ConnectorAttemptFailed {...identity} />
         ) : (
-          <ConnectorAttempt {...identity} />
+          <ConnectorAttempt
+            {...identity}
+            onCopyRequest={
+              key === "teams" ? (page.teams?.connect.copyRequest ?? null) : null
+            }
+          />
         ),
       },
     };
   }
-  if (standing === "absent" && !slackHasRow(slack))
-    return { ...entry, row: null };
+  if (own !== null)
+    return {
+      ...entry,
+      words: [...entry.words, ...teamsWords(own.connection)],
+      row: {
+        rank: teamsRank(own.connection),
+        attempt: null,
+        awaitsAdmin: false,
+        connected,
+        content: <TeamsConnectionRow listing={listing} page={page} {...own} />,
+      },
+    };
+  return { ...entry, row: settledRow(listing, page, slack, connected) };
+}
+
+/** Null where nothing is connected or asked for: the connector is a tile. */
+function settledRow(
+  listing: ConnectorListing,
+  page: ConnectorListPage,
+  slack: SlackStanding,
+  connected: boolean,
+): EntryRowState | null {
+  const { standing } = listing;
+  if (standing === "absent" && !slackHasRow(slack)) return null;
   const wait = connectorApprovalWait(listing.service);
   if (standing === "approval" && wait !== null) {
     const approved = wait.phase === "approved";
     return {
-      ...entry,
-      row: {
-        rank: NEEDS_THE_PERSON,
-        // The admin's yes lights the row up, as a finished connection does.
-        attempt: null,
-        awaitsAdmin: !approved,
-        connected: approved,
-        content: (
-          <ConnectorApprovalRow listing={listing} page={page} wait={wait} />
-        ),
-      },
+      rank: NEEDS_THE_PERSON,
+      // The admin's yes lights the row up, as a finished connection does.
+      attempt: null,
+      awaitsAdmin: !approved,
+      connected: approved,
+      content: (
+        <ConnectorApprovalRow listing={listing} page={page} wait={wait} />
+      ),
     };
   }
   return {
-    ...entry,
-    row: {
-      rank: standingRank(listing, slack),
-      attempt: null,
-      awaitsAdmin: false,
-      connected,
-      content: <SettledConnector listing={listing} page={page} />,
-    },
+    rank: standingRank(listing, slack),
+    attempt: null,
+    awaitsAdmin: false,
+    connected,
+    content: <SettledConnector listing={listing} page={page} />,
   };
 }
 
@@ -775,11 +847,11 @@ function discordEntries(
 /** Whether a failed attempt has nothing to add to how its connector stands. */
 function standsWithoutAttempt(
   attempt: ReturnView,
-  connected: boolean,
+  settled: boolean,
   slack: SlackStanding,
 ): boolean {
   // It took nothing from a connector that is still connected.
-  if (connected) return !slack.connectAgain;
+  if (settled) return !slack.connectAgain;
   // Slack's request page never sends the person back, so their trip runs out.
   return (
     attempt.failure?.code === "connector_state_expired" &&
@@ -804,6 +876,21 @@ function standingRank(
   )
     return NEEDS_THE_PERSON;
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;
+}
+
+function worksWithoutSignIn(connection: TeamsRowConnection): boolean {
+  return connection.state === "connected" && connection.signIn === null;
+}
+
+function teamsRank(connection: TeamsRowConnection): number {
+  return worksWithoutSignIn(connection) ? SETTLED : NEEDS_THE_PERSON;
+}
+
+/** The organization is found by its name while the row shows it. */
+function teamsWords(connection: TeamsRowConnection): readonly string[] {
+  return connection.state === "connected" && connection.organization !== null
+    ? [connection.organization]
+    : [];
 }
 
 function serviceCategory(catalogueId: string | null): string | null {

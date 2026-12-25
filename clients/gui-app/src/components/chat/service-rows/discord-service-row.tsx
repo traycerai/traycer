@@ -154,6 +154,7 @@ function DiscordStanding(props: {
           look="row"
           view={attempt}
           onEnterCode={code.open}
+          onCopyRequest={null}
           onCancel={() => void row.leave()}
           locked={locked}
           cancelLocked={locked}

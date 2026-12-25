@@ -128,6 +128,7 @@ export function SlackWaysOn(props: {
       view={attempt}
       look="row"
       onEnterCode={props.onEnterCode}
+      onCopyRequest={null}
       onCancel={props.slack.leave}
       locked={props.locked}
       cancelLocked={props.cancelLocked}

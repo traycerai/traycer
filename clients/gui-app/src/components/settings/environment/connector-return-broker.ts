@@ -59,6 +59,7 @@ import type {
   ConnectorReturnPurpose,
   ConnectorReturnResult,
   ConnectorReturnSelection,
+  TeamsApproval,
 } from "@traycer/protocol/environment/connector-returns";
 import {
   CONNECT_FAILED,
@@ -67,6 +68,7 @@ import {
   isAccessDenial,
   teamsRefusalLine,
 } from "./connector-refusal";
+import { readTeamsConnection } from "@traycer-clients/shared/environment/configuration-teams-connection";
 import {
   continuingToEvents,
   createToolsRow,
@@ -156,12 +158,28 @@ export interface ConnectorPress {
         person?: boolean;
         discord?: DiscordStart;
       }
-    | { kind: "custom"; serverId: string; updatedAt: string };
+    | { kind: "custom"; serverId: string; updatedAt: string }
+    | TeamsTarget;
   /**
    * Told once, while the page that pressed is still there. `cancelledHere`: in
    * the app, and not on the service's own page.
    */
   readonly ended?: (end: ReturnEnd, cancelledHere: boolean) => void;
+}
+
+interface TeamsTarget {
+  readonly kind: "teams";
+  readonly approval: TeamsApproval;
+  /** The bot whose row began it. Null from Settings. */
+  readonly botAddress: string | null;
+}
+
+/** Whether it was pressed for a service that is already connected. */
+function startsAgain(target: ConnectorPress["target"]): boolean {
+  return (
+    target.kind === "service" &&
+    (target.reconnect === true || target.person === true)
+  );
 }
 
 /** What a connection was started for, so it can start again from a fresh read. */
@@ -177,7 +195,8 @@ type Origin =
   | {
       readonly kind: "github";
       readonly account: GithubTarget["account"];
-    };
+    }
+  | TeamsTarget;
 
 function pressedOrigin(target: ConnectorPress["target"]): Origin {
   switch (target.kind) {
@@ -185,6 +204,8 @@ function pressedOrigin(target: ConnectorPress["target"]): Origin {
       return { kind: "github", account: target.account };
     case "custom":
       return { kind: "custom", serverId: target.serverId };
+    case "teams":
+      return target;
     case "service":
       return {
         kind: "service",
@@ -240,6 +261,8 @@ export interface ReturnView {
   readonly discord: DiscordTrip | null;
   /** The install of the Discord server it is for. Null: the person picks one. */
   readonly discordInstall: string | null;
+  /** What a trip for bots' own Teams apps asks for. Null after a restart. */
+  readonly teamsApproval: TeamsApproval | null;
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -250,6 +273,8 @@ const RETENTION_MS = 86_400_000;
 const RECHECK_MS = 3_000;
 const SLOW_RECHECK_MS = 15_000;
 const SLOW_RECHECK_AFTER_MS = 30_000;
+/** The browser can end an attempt and never come back to say so. */
+const OPEN_RECHECK_MS = 5_000;
 /** The first read after an attempt's deadline, by when the server has ended it. */
 const EXPIRED_RECHECK_MS = 1_000;
 /** How long after its deadline an attempt is still read: a lost read or a fast clock gets another. */
@@ -683,7 +708,7 @@ function discordSelection(
 }
 
 async function selectStart(
-  target: Exclude<ConnectorPress["target"], GithubTarget>,
+  target: Exclude<ConnectorPress["target"], GithubTarget | TeamsTarget>,
   admission: ConnectorReturnAdmission,
   current: () => boolean,
 ): Promise<ConnectorReturnSelection> {
@@ -728,6 +753,42 @@ function startFailure(
   };
 }
 
+async function freshServerTarget(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  serverId: string,
+): Promise<ConnectorPress["target"] | null> {
+  const { servers } = await listConfigurationMcpServers(cloud, environmentId);
+  const server = servers.find((item) => item.serverId === serverId);
+  if (server === undefined)
+    throw new SetupRefusal("mcp_server_not_found", null);
+  if (server.oauthConnected) return null;
+  if (server.updatedAt === undefined)
+    throw new SetupRefusal("connector_return_unavailable", null);
+  return {
+    kind: "custom",
+    serverId,
+    updatedAt: new Date(server.updatedAt).toISOString(),
+  };
+}
+
+/** Null when the service is connected and nothing asks to connect it again. */
+function freshServiceTarget(
+  row: EnvironmentConnectorSummary,
+  origin: Extract<Origin, { readonly kind: "service" }>,
+): ConnectorPress["target"] | null {
+  const { discord, person, reconnect } = origin;
+  if (!reconnect && !person && connectorServiceConnection(row) === "connected")
+    return null;
+  return {
+    kind: "service",
+    row,
+    reconnect,
+    person,
+    ...(discord === null ? {} : { discord }),
+  };
+}
+
 /**
  * The same connector as it stands now, to start again. Null when there is
  * nothing left to connect.
@@ -739,20 +800,16 @@ async function freshTarget(input: {
   readonly connected: GithubTarget["connected"];
 }): Promise<ConnectorPress["target"] | null> {
   const { cloud, environmentId, origin, connected } = input;
-  if (origin.kind === "custom") {
-    const { serverId } = origin;
-    const { servers } = await listConfigurationMcpServers(cloud, environmentId);
-    const server = servers.find((item) => item.serverId === serverId);
-    if (server === undefined)
-      throw new SetupRefusal("mcp_server_not_found", null);
-    if (server.oauthConnected) return null;
-    if (server.updatedAt === undefined)
-      throw new SetupRefusal("connector_return_unavailable", null);
-    return {
-      kind: "custom",
-      serverId,
-      updatedAt: new Date(server.updatedAt).toISOString(),
-    };
+  if (origin.kind === "custom")
+    return freshServerTarget(cloud, environmentId, origin.serverId);
+  if (origin.kind === "teams") return origin;
+  if (origin.kind === "service" && origin.catalogueId === "teams") {
+    // A saved attempt doesn't tell whether it was for bots' own apps.
+    const connection = await readTeamsConnection(cloud, environmentId);
+    if (connection.state === "connected" && connection.signIn === null)
+      return null;
+    if (connection.state !== "unavailable")
+      return { kind: "teams", approval: "full", botAddress: null };
   }
   const row = await readService(
     cloud,
@@ -760,20 +817,7 @@ async function freshTarget(input: {
     origin.kind === "github" ? "github" : origin.catalogueId,
   );
   if (row === undefined) throw new SetupRefusal("revision_conflict", null);
-  if (origin.kind === "service") {
-    const { discord, person, reconnect } = origin;
-    return !reconnect &&
-      !person &&
-      connectorServiceConnection(row) === "connected"
-      ? null
-      : {
-          kind: "service",
-          row,
-          reconnect,
-          person,
-          ...(discord === null ? {} : { discord }),
-        };
-  }
+  if (origin.kind === "service") return freshServiceTarget(row, origin);
   if (!("github" in row))
     throw new SetupRefusal("connector_return_unavailable", null);
   const { account } = origin;
@@ -985,6 +1029,8 @@ class Connection {
 
   readonly key: string;
   private readonly github: Pick<GithubTarget, "connected"> | null;
+  /** Every end of a Teams trip can change what its bots' rows say. */
+  private readonly movesBots: boolean;
 
   constructor(
     private readonly subject: ConnectionSubject,
@@ -995,6 +1041,9 @@ class Connection {
     const discord = origin.kind === "service" ? origin.discord : null;
     this.key = key;
     this.github = github;
+    this.movesBots =
+      origin.kind === "teams" ||
+      (origin.kind === "service" && origin.catalogueId === "teams");
     this.cloud = press.cloud;
     this.environmentId = press.environmentId;
     this.view = {
@@ -1018,6 +1067,7 @@ class Connection {
       asksForEvents: false,
       discord: discord?.trip ?? null,
       discordInstall: discord?.server?.install.installKey ?? null,
+      teamsApproval: origin.kind === "teams" ? origin.approval : null,
     };
   }
   /** The trip's return link always names its first attempt. */
@@ -1064,9 +1114,21 @@ class Connection {
     publish();
     if (doing === null) this.readEnd();
   }
+  /** How long until an open or undecided attempt is read again. */
+  private recheckStep(now: number, deadline: number): number {
+    // A watched browser trip keeps the pace of an undecided one.
+    if (this.view.state.kind === "waiting" && !this.watchesBrowser()) {
+      this.undecidedSince = null;
+      return OPEN_RECHECK_MS;
+    }
+    this.undecidedSince ??= now;
+    return now < deadline && now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
+      ? RECHECK_MS
+      : SLOW_RECHECK_MS;
+  }
   /**
    * Sentry asks for its second approval in the browser that gave the first, so
-   * only a read tells the app. One would take away the line of a failed press.
+   * a read can bring news of it. One would take away the line of a failed press.
    */
   private watchesBrowser(): boolean {
     return (
@@ -1076,8 +1138,8 @@ class Connection {
     );
   }
   /**
-   * Reads an undecided status again with no press until it changes: every
-   * few seconds while the attempt lasts, then for a while after its deadline.
+   * Reads an open or undecided attempt again with no press until it changes:
+   * every few seconds while it lasts, then for a while after its deadline.
    * Returns whether a read is due now.
    */
   private watch(): boolean {
@@ -1085,8 +1147,12 @@ class Connection {
     this.recheck = undefined;
     const now = Date.now();
     const deadline = this.attempt?.expiresAtMs;
+    const { kind } = this.view.state;
     if (
-      (this.view.state.kind !== "pending" && !this.watchesBrowser()) ||
+      (kind !== "pending" && kind !== "waiting") ||
+      (kind === "waiting" &&
+        this.view.catalogueId === "sentry" &&
+        !this.watchesBrowser()) ||
       this.view.busy ||
       deadline === undefined ||
       now > deadline + EXPIRED_RECHECK_FOR_MS ||
@@ -1095,11 +1161,7 @@ class Connection {
       this.undecidedSince = null;
       return false;
     }
-    this.undecidedSince ??= now;
-    const step =
-      now < deadline && now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
-        ? RECHECK_MS
-        : SLOW_RECHECK_MS;
+    const step = this.recheckStep(now, deadline);
     const expired = deadline + EXPIRED_RECHECK_MS;
     const due = now + step < deadline || now >= expired ? now + step : expired;
     if (due <= deadline + EXPIRED_RECHECK_FOR_MS)
@@ -1307,7 +1369,7 @@ class Connection {
       this.update({ kind: "failed" }, null, line);
       if (this.press.lifetime()) this.press.refused(code, serverId, this.view);
       void this.app
-        .refresh(this.environmentId, false, false, false)
+        .refresh(this.environmentId, this.movesBots, false, false)
         .then(retire);
       return;
     }
@@ -1315,7 +1377,7 @@ class Connection {
     const epoch = ++this.epoch;
     this.update({ kind: "rereading" }, "checking", null);
     void this.app
-      .refresh(this.environmentId, false, false, true)
+      .refresh(this.environmentId, this.movesBots, false, true)
       .catch(() => undefined)
       .then(async () => {
         if (!this.live() || epoch !== this.epoch || this.gaveWay()) return;
@@ -1344,6 +1406,33 @@ class Connection {
     return { admission, selection };
   }
 
+  private async admitTeams(
+    { approval, botAddress }: TeamsTarget,
+    current: () => boolean,
+  ) {
+    const { environmentId, cloud } = this;
+    const admission = await requireConnectorReturnCapability(
+      cloud,
+      environmentId,
+      "teams",
+      false,
+      "teams",
+    ).catch(refuseCapability);
+    if (!admission.teamsOwnApps)
+      throw new SetupRefusal("connector_return_unavailable", null);
+    const row = await readService(cloud, environmentId, "teams");
+    if (!current() || row === undefined)
+      throw new SetupRefusal("revision_conflict", null);
+    return {
+      admission,
+      selection: {
+        ...selectedPart(row, false),
+        teamsApproval: approval,
+        ...(botAddress === null ? {} : { botAddress }),
+      },
+    };
+  }
+
   private async admitStart(
     target: ConnectorPress["target"],
     current: () => boolean,
@@ -1353,6 +1442,7 @@ class Connection {
   } | null> {
     const { environmentId, cloud } = this;
     if (target.kind === "github") return this.admitGithub(target, current);
+    if (target.kind === "teams") return this.admitTeams(target, current);
     if (target.kind === "custom") {
       const { servers } = await listConfigurationMcpServers(
         cloud,
@@ -1361,11 +1451,7 @@ class Connection {
       requireCustomServer(servers, target, current);
     }
     const row = target.kind === "service" ? target.row : null;
-    const step = targetConnectStep(
-      row,
-      target.kind === "service" &&
-        (target.reconnect === true || target.person === true),
-    );
+    const step = targetConnectStep(row, startsAgain(target));
     if (step?.kind === "done") {
       this.end("connected");
       return null;
@@ -1404,7 +1490,9 @@ class Connection {
     const {
       continueTo,
       githubLinkId: _bound,
-      discord: _bot,
+      discord: _discordBot,
+      teamsApproval: _approval,
+      botAddress: _bot,
       ...saved
     } = selection;
     this.askedForEvents =
@@ -1672,7 +1760,10 @@ class Connection {
     const current = () =>
       this.live() && this.attempt === attempt && epoch === this.epoch;
     let row: EnvironmentConnectorSummary | undefined;
-    if (selection.catalogueId !== null) {
+    // Bots' own Teams apps connect without the install the list's row shows.
+    const ownApps =
+      selection.catalogueId === "teams" && committed.install === null;
+    if (selection.catalogueId !== null && !ownApps) {
       row = await readService(cloud, environmentId, selection.catalogueId);
       if (!current()) return;
       if (!matchesCommittedService(selection, committed, row)) {
@@ -1724,7 +1815,7 @@ class Connection {
   private async handToWaitingRow(attempt: Attempt): Promise<void> {
     const epoch = this.epoch;
     this.update({ kind: "pending" }, "checking", null);
-    await this.app.refresh(this.environmentId, false, false, false);
+    await this.app.refresh(this.environmentId, this.movesBots, false, false);
     if (this.live() && epoch === this.epoch && this.attempt === attempt)
       this.end("awaiting_approval");
   }
@@ -1847,22 +1938,23 @@ class Connection {
   }
 
   private showWaiting(samePhase: boolean, expiresAtMs: number): void {
-    if (!this.cancelling && expiresAtMs > Date.now()) {
-      this.update(
-        {
-          kind: "waiting",
-          copied:
-            samePhase &&
-            this.view.state.kind === "waiting" &&
-            this.view.state.copied,
-        },
-        null,
-        this.view.exhausted ? EXHAUSTED : null,
-      );
-      this.drainReceipt();
+    if (this.cancelling || expiresAtMs <= Date.now()) {
+      this.update({ kind: "pending" }, null, null);
       return;
     }
-    this.update({ kind: "pending" }, null, null);
+    const { state, busy, exhausted } = this.view;
+    const shown = samePhase && state.kind === "waiting";
+    // A read that finds the same step open, with nothing new approved, leaves
+    // what the row says of it.
+    if (shown && !busy && this.approvedPlace === this.view.approvedPlace)
+      this.watch();
+    else
+      this.update(
+        { kind: "waiting", copied: shown && state.copied },
+        null,
+        exhausted ? EXHAUSTED : null,
+      );
+    this.drainReceipt();
   }
 
   private async accept(
@@ -1928,13 +2020,23 @@ class Connection {
         this.rememberEnded(attempt, envelope.expiresAtMs);
         if (this.gaveWay()) return;
         this.end("cancelled");
-        await this.app.refresh(this.environmentId, false, false, false);
+        await this.app.refresh(
+          this.environmentId,
+          this.movesBots,
+          false,
+          false,
+        );
         return;
       case "awaiting_approval":
         if (this.github === null) await this.handToWaitingRow(attempt);
         else {
           this.end("awaiting_approval");
-          await this.app.refresh(this.environmentId, false, false, false);
+          await this.app.refresh(
+            this.environmentId,
+            this.movesBots,
+            false,
+            false,
+          );
         }
         return;
       case "choose-site":
@@ -1977,31 +2079,35 @@ class Connection {
       if (epoch === this.epoch && stillOpen(answer))
         this.againOnceEnded = false;
     } catch (error) {
-      if (!this.live() || epoch !== this.epoch || this.attempt !== attempt)
-        return;
-      if (
-        error instanceof ConnectorReturnRefusal &&
-        [
-          "connector_callback_forbidden",
-          "connector_app_update_required",
-          "github_connect_required",
-        ].includes(error.code)
-      ) {
-        this.fail(error.code, null);
-      } else {
-        // The next read of a watched browser trip makes up for a lost one.
-        this.update(
-          this.watchesBrowser() ? this.view.state : { kind: "pending" },
-          null,
-          null,
-        );
-      }
+      if (this.live() && epoch === this.epoch && this.attempt === attempt)
+        this.readFailed(error);
     } finally {
       if (this.checking === epoch) {
         this.checking = null;
         this.resend = false;
       }
     }
+  }
+  private readFailed(error: unknown): void {
+    if (
+      error instanceof ConnectorReturnRefusal &&
+      [
+        "connector_callback_forbidden",
+        "connector_app_update_required",
+        "github_connect_required",
+      ].includes(error.code)
+    )
+      this.fail(error.code, null);
+    // The next read of a watched browser trip makes up for a lost one.
+    else if (this.watchesBrowser()) this.update(this.view.state, null, null);
+    else if (
+      this.view.state.kind === "waiting" &&
+      !this.view.busy &&
+      !this.againOnceEnded
+    )
+      // A lost read says nothing of the open step, so it still stands.
+      this.watch();
+    else this.update({ kind: "pending" }, null, null);
   }
 
   /** The person's own Refresh. An automatic read never sends a claim again. */
@@ -2451,6 +2557,18 @@ export function returnActions(view: ReturnView) {
   };
 }
 
+function targetCatalogueId(target: ConnectorPress["target"]): string | null {
+  switch (target.kind) {
+    case "custom":
+      return null;
+    case "teams":
+      return "teams";
+    case "github":
+    case "service":
+      return target.row.catalogueId;
+  }
+}
+
 export async function beginConnector(
   press: ConnectorPress,
   app: ConnectorRuntime,
@@ -2461,7 +2579,7 @@ export async function beginConnector(
   const github = target.kind === "github" ? target : null;
   const key = connectorKey(
     environmentId,
-    target.kind === "custom" ? null : target.row.catalogueId,
+    targetCatalogueId(target),
     target.kind === "custom" ? target.serverId : null,
   );
   const prior = activeOwner(key);

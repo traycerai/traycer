@@ -442,6 +442,7 @@ function WaitingForBrowser(props: {
               view={attempt}
               look="row"
               onEnterCode={() => setTyping(attempt.phase)}
+              onCopyRequest={null}
             />
           )}
           {attempt !== null && phase === "waiting" ? (
@@ -450,6 +451,7 @@ function WaitingForBrowser(props: {
               view={attempt}
               look="row"
               onEnterCode={() => setTyping(attempt.phase)}
+              onCopyRequest={null}
             />
           ) : null}
         </FormButtons>

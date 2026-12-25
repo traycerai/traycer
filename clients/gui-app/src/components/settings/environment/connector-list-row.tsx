@@ -142,6 +142,7 @@ export type ConnectorTone =
   | "busy"
   | "waiting"
   | "asked"
+  | "attention"
   | "failed";
 
 interface ConnectorToneLook {
@@ -160,8 +161,9 @@ const TONES: Readonly<Record<ConnectorTone, ConnectorToneLook>> = {
   plain: PLAIN,
   busy: PLAIN,
   done: { ...PLAIN, Icon: Check, icon: "text-success-foreground" },
-  waiting: { Icon: Clock, line: "text-warning-foreground", icon: "" },
   asked: { ...PLAIN, Icon: Clock },
+  waiting: { Icon: Clock, line: "text-warning-foreground", icon: "" },
+  attention: { Icon: CircleAlert, line: "text-warning-foreground", icon: "" },
   failed: { Icon: CircleAlert, line: "text-destructive", icon: "" },
 };
 

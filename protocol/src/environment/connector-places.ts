@@ -48,6 +48,11 @@ export const connectorPlaceRowSchema = lazySchema(() =>
     thread: identifier.nullable(),
     name: placeName,
     kind: outsidePlaceSchema.shape.kind,
+    /**
+     * What the service lists the place under, as a Teams channel's team. `name`
+     * is then the place's own name alone. Missing or null: under nothing.
+     */
+    group: placeName.nullable().optional(),
     /** A thread's own place, as shown. Null on a place. */
     inPlace: placeName.nullable(),
     level: listeningLevelSchema,

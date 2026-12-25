@@ -567,6 +567,7 @@ describe("a Connect that needs Slack's own page", () => {
       asksForEvents: true,
       discordInstall: null,
       discord: null,
+      teamsApproval: null,
     };
   }
 
@@ -1290,14 +1291,21 @@ describe("Add again and Try again when somebody has to connect Slack first", () 
 });
 
 describe("a bot's owner who may not change the connectors", () => {
-  it("is told whom to ask on a press, and Dismiss brings the tile back without a write", async () => {
+  it.each([
+    {
+      who: "Dana Reed",
+      line: "Dana Reed can let you add it to Slack.",
+    },
+    { who: null, line: "Ask a team admin to let you add it to Slack." },
+  ])("is told on a press: $line", async ({ who, line }) => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       slackApp: NONE,
+      mayChange: false,
       chatServices: [
         slackService({
           canEdit: false,
-          whoCanConnect: "Dana Reed",
+          whoCanConnect: who,
           requestText: "Please",
         }),
       ],
@@ -1307,7 +1315,7 @@ describe("a bot's owner who may not change the connectors", () => {
 
     await user.click(await findTile());
 
-    await screen.findByText("Dana Reed can let you add it to Slack.");
+    await screen.findByText(line);
     expect(buttonNamed("Copy request").disabled).toBe(false);
 
     await user.click(buttonNamed("Dismiss"));

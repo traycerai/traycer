@@ -428,6 +428,7 @@ async function openBot(
                   installKey: "S1",
                   connectedBy: null,
                   bots: [RELEASE_BOT],
+                  more: 0,
                 }}
                 catalogueId="sentry"
                 canEdit

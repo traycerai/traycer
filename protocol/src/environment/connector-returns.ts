@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { connectorBotAddressSchema } from "./connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "./connector-catalogue";
 import {
   connectorInstallDiscordBotSchema,
@@ -48,6 +49,8 @@ export const connectorReturnCapabilitiesSchema = lazySchema(() =>
     continuesToEvents: z.literal(true).optional(),
     /** Reads `discord` in a selection, and connects one server beside another. */
     discordBots: z.literal(true).optional(),
+    /** A bot can have its own app in Teams, so a trip may name `teamsApproval`. */
+    teamsOwnApps: z.literal(true).optional(),
   }),
 );
 // An older app may see an additional provider, but cannot start it.
@@ -57,6 +60,7 @@ export const connectorReturnCapabilitiesReaderSchema = lazySchema(() =>
     fixedMcpCatalogueIds: z.array(z.string().min(1)),
     continuesToEvents: z.literal(true).optional().catch(undefined),
     discordBots: z.literal(true).optional().catch(undefined),
+    teamsOwnApps: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ConnectorReturnCapabilities = z.infer<
@@ -105,6 +109,17 @@ export function continuesToEventsProvider(
   }
 }
 
+/**
+ * What a trip for bots' own Teams apps asks Microsoft for. `full`: a Global
+ * administrator's approval for every bot, then the person's own sign-in.
+ * `submit`: this person may send bots in. `sign_in`: only the sign-in that is
+ * missing, with a choice of account.
+ */
+export const teamsApprovalSchema = lazySchema(() =>
+  z.enum(["full", "submit", "sign_in"]),
+);
+export type TeamsApproval = z.infer<typeof teamsApprovalSchema>;
+
 export const connectorReturnSelectionSchema = lazySchema(() =>
   z
     .strictObject({
@@ -130,12 +145,26 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
        * service with the `discordBots` capability: any other refuses it.
        */
       discord: connectorInstallDiscordBotSchema.optional(),
+      /** The trip connects bots' own apps, and answers with no install. */
+      teamsApproval: teamsApprovalSchema.optional(),
+      /** The bot whose row began it, which hears an administrator's answer. */
+      botAddress: connectorBotAddressSchema.optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
       if (
         selection.discord !== undefined &&
         (catalogueId !== "discord" || part !== "events")
+      )
+        return false;
+      if (
+        selection.teamsApproval !== undefined &&
+        (catalogueId !== "teams" || part !== "events")
+      )
+        return false;
+      if (
+        selection.botAddress !== undefined &&
+        selection.teamsApproval === undefined
       )
         return false;
       if (catalogueId === "github") {
@@ -577,7 +606,7 @@ function browserAnswerShapes(reader: boolean) {
     adminMessage,
     ...names,
   });
-  return { object, label, names, retry, adminMessage, refused };
+  return { object, shown, label, names, retry, adminMessage, refused };
 }
 
 const organizationState = lazySchema(() =>
@@ -595,7 +624,7 @@ export type ConnectorReturnOrganizationBody = z.infer<
 >;
 
 function receiveAnswerSchema(reader: boolean) {
-  const { object, names, retry, refused } = browserAnswerShapes(reader);
+  const { object, shown, names, retry, refused } = browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({ kind: z.literal("continue"), url: httpsUrl }),
     object({
@@ -606,6 +635,8 @@ function receiveAnswerSchema(reader: boolean) {
       code: manualCode,
       expiresAtMs,
       copied: z.boolean(),
+      /** An admin still has to approve what this connection asks for. */
+      approved: shown(z.literal(false)),
       /** The project list could not be read, so every project is connected. */
       projects: z.null().optional(),
       message: z.string().optional(),

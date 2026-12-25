@@ -14,7 +14,12 @@ export function CopyDiscordAdminMessage(props: {
   );
   if (data !== undefined)
     return (
-      <CopyMessageButton look="row" message={data} describedBy={undefined} />
+      <CopyMessageButton
+        look="row"
+        message={data}
+        label={COPY.copyMessage}
+        describedBy={undefined}
+      />
     );
   return (
     <Button

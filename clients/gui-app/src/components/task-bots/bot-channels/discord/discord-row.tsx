@@ -80,6 +80,7 @@ export function DiscordChannel(
     mentionsOnly: hears?.mentionsOnly === true,
     first: hears?.first === true,
     connected: hears !== null,
+    teams: null,
     disabled,
     locked: shown.locked,
     leaveOthers,
@@ -181,6 +182,7 @@ function DiscordRowButtons(
         look="row"
         view={attempt}
         onEnterCode={props.onEnterCode}
+        onCopyRequest={null}
         onCancel={() => void row.leave()}
         locked={props.locked}
         cancelLocked={props.removeLocked}

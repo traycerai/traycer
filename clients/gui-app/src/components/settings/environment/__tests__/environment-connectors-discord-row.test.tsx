@@ -244,6 +244,7 @@ function failedTrip(
     workspace: null,
     asksForEvents: false,
     discord: null,
+    teamsApproval: null,
     discordInstall: null,
     ...about,
   };

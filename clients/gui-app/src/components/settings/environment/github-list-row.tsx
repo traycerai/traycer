@@ -172,6 +172,7 @@ function GithubHead(
       title="GitHub"
       catalogueId="github"
       bots={null}
+      onCopyRequest={null}
     />
   );
 }
@@ -390,7 +391,12 @@ function AccountActions(
   return (
     <>
       {message === null ? null : (
-        <CopyMessageButton look="row" message={message} describedBy={nameId} />
+        <CopyMessageButton
+          look="row"
+          message={message}
+          label={LIST_COPY.copyMessage}
+          describedBy={nameId}
+        />
       )}
       {start === null ? null : (
         <Button

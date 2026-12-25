@@ -5,7 +5,9 @@ import type {
   ServiceRequestReaderProps,
   ServiceRowProps,
 } from "./service-row-view";
-import { SlackRequestReader, SlackRowInChat } from "./slack-service-row";
+import { ChatServiceRequestReader } from "./chat-service-request-reader";
+import { SlackRowInChat } from "./slack-service-row";
+import { TeamsRowInChat } from "./teams-service-row";
 
 /**
  * Where a chat service hands over its own row, by its id in the catalogue: for
@@ -21,6 +23,8 @@ export function ServiceRowFor(
       return <SlackRowInChat {...row} />;
     case "discord":
       return <DiscordRowInChat {...row} />;
+    case "teams":
+      return <TeamsRowInChat {...row} />;
     default:
       return <ChannelsServiceRow {...row} />;
   }
@@ -33,7 +37,8 @@ export function ServiceRequestReader(
   const { catalogueId, ...reader } = props;
   switch (catalogueId) {
     case "slack":
-      return <SlackRequestReader {...reader} />;
+    case "teams":
+      return <ChatServiceRequestReader {...reader} provider={catalogueId} />;
     default:
       return reader.children(null);
   }

@@ -15,6 +15,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChannelSwitch, type ChannelRowMenu } from "../channel-row";
 import { ChannelSubmenu } from "../channel-submenu";
 import {
@@ -99,6 +100,82 @@ function RowWithPanel(props: {
 }
 
 afterEach(cleanup);
+
+const HEARS: ServiceRowStatus = {
+  text: "@Reviewer",
+  detail: " · everything in Engineering › Alerts",
+  tone: "plain",
+};
+const HEARS_WHOLE = "@Reviewer · everything in Engineering › Alerts";
+
+/** jsdom lays nothing out, so every element is 0 wide until told otherwise. */
+function cutEveryLine(): void {
+  vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(500);
+}
+
+describe("a line with a detail", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("is said whole over the row's button where it is cut", async () => {
+    cutEveryLine();
+    const user = userEvent.setup();
+    render(<Row status={HEARS} menu={menuOf({})} />);
+
+    await user.tab();
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(HEARS_WHOLE);
+  });
+
+  it("has no tooltip where it fits", async () => {
+    const user = userEvent.setup();
+    render(<Row status={HEARS} menu={menuOf({})} />);
+
+    await user.tab();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Telegram settings" }),
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("is not said by itself when a line that was pointed at is cut later", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <TooltipProvider delayDuration={0}>
+        <Row status={HEARS} menu={menuOf({})} />
+      </TooltipProvider>,
+    );
+    const settings = screen.getByRole("button", { name: "Telegram settings" });
+    await user.hover(settings);
+    await user.unhover(settings);
+
+    cutEveryLine();
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <Row
+          status={{ ...HEARS, detail: " · everything in General" }}
+          menu={menuOf({})}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("is said whole over the line itself where there is nothing to open", async () => {
+    cutEveryLine();
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Row status={HEARS} menu={null} />
+      </TooltipProvider>,
+    );
+
+    await user.hover(screen.getByText("@Reviewer"));
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(HEARS_WHOLE);
+  });
+});
 
 describe("ServiceRow", () => {
   it("offers its settings button, described by the status, and presses it", async () => {

@@ -177,6 +177,7 @@ export function DiscordTrip(props: {
                 look="row"
                 view={view}
                 onEnterCode={() => setTyping(view.phase)}
+                onCopyRequest={null}
                 onCancel={leave}
               />
               {cancels ? (
