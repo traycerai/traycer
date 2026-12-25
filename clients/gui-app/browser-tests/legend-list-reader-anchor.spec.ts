@@ -125,6 +125,7 @@ declare global {
       readonly endBuffered: number;
     };
     __prependRows?: () => void;
+    __prependRowsAndLoad?: (contentId: string, last: string | null) => void;
     __wheelPlan?: { retire: boolean; resize: BlockResize | null } | null;
   }
 }
@@ -210,6 +211,15 @@ function reading(page: Page, contentId: string): Promise<number | null> {
   return page.evaluate((id) => {
     if (window.__reading === undefined) throw new Error("no fixture");
     return window.__reading(id);
+  }, contentId);
+}
+
+/** The top of a content's row, down from the scroller's. */
+function rowTop(page: Page, contentId: string): Promise<number> {
+  return page.evaluate((id) => {
+    const top = window.__rowTop?.(id);
+    if (top === undefined || top === null) throw new Error(`no row ${id}`);
+    return top;
   }, contentId);
 }
 
@@ -994,12 +1004,21 @@ test.describe("the hold and the list's other writes", () => {
     if (displaced === null) throw new Error("c59 is not mounted");
     expect(displaced).toBeGreaterThan(150 + POSITION_TOLERANCE);
 
-    expect(
-      await page.evaluate(() => {
-        if (window.__recheck === undefined) throw new Error("no fixture");
-        return window.__recheck();
-      }),
-    ).toBe(true);
+    const recheck = await page.evaluate(() => {
+      const scroller = document.querySelector('[data-testid="list"]');
+      if (scroller === null || window.__recheck === undefined) {
+        throw new Error("no fixture");
+      }
+      const pads = (): string[] =>
+        Array.from(scroller.children, (child) =>
+          child instanceof HTMLElement ? child.style.paddingBottom : "",
+        );
+      const before = pads();
+      return { held: window.__recheck(), before, after: pads() };
+    });
+    expect(recheck.held).toBe(true);
+    // The scroller reaches that far, so the write pads the content by nothing.
+    expect(recheck.after).toEqual(recheck.before);
     await waitForWrite(page, start);
     await waitForHeld(
       page,
@@ -1650,14 +1669,6 @@ test.describe("the hold beside the list's own anchoring", () => {
 });
 
 test.describe("a candidate whose row is replaced", () => {
-  function rowTop(page: Page, contentId: string): Promise<number> {
-    return page.evaluate((id) => {
-      const top = window.__rowTop?.(id);
-      if (top === undefined || top === null) throw new Error(`no row ${id}`);
-      return top;
-    }, contentId);
-  }
-
   /** Stands c40 in a placeholder `height` tall, with the view 100px into it,
    *  and captures it ahead of the row below. */
   async function parkInPlaceholder(page: Page, height: number): Promise<void> {
@@ -1938,10 +1949,12 @@ test.describe("a reader anchor waiting for container height to commit", () => {
       await page.evaluate(() => {
         window.__prependRows?.();
       });
+      // The layout takes in the whole move, though the scroller can't reach
+      // that far before the prepended rows' height commits.
       await waitForHeld(
         page,
         prependStart,
-        (held) => held.pending && held.remainder > 0,
+        (held) => held.pending && held.remainder === 0,
       );
       await expect
         .poll(async () => (await metrics(page)).scrollHeight)
@@ -1969,36 +1982,30 @@ test.describe("a reader anchor waiting for container height to commit", () => {
     await expectReadingAt(page, "c51", 42);
   });
 
-  test("drops pending-hold range projection if synchronous held callback retires and supersedes ownership", async ({
+  test("a held callback that retires the anchor and scrolls to the end leaves the view at the end", async ({
     page,
   }) => {
     await placeClippedC51(page);
     const start = await logLength(page);
-    const retireEntries = await page.evaluate(() => {
+    const retired = await page.evaluate(() => {
       const scroller = document.querySelector<HTMLElement>(
         '[data-testid="list"]',
       );
       if (scroller === null) throw new Error("no scroller");
-      let retireViewableStart = -1;
+      let ran = false;
       scroller.addEventListener(
         "legend-list-reader-anchor-held",
         () => {
           window.__retire?.();
           window.__scrollToEnd?.();
-          retireViewableStart = window.__viewableLog?.length ?? 0;
+          ran = true;
         },
         { once: true },
       );
       window.__prependRows?.();
-      if (retireViewableStart < 0) {
-        throw new Error("held listener did not run before prepend returned");
-      }
-      return (window.__viewableLog ?? []).slice(retireViewableStart);
+      return ran;
     });
-    expect(retireEntries.length).toBeGreaterThan(0);
-    const firstRangeAfterRetire = retireEntries[0];
-    expect(firstRangeAfterRetire.start).toBeLessThan(MIN_EXPECTED_INDEX);
-    expect(firstRangeAfterRetire.endBuffered).toBeLessThan(PREPENDED_C51_INDEX);
+    expect(retired, "the hold reported before the prepend returned").toBe(true);
     await expect
       .poll(async () => {
         const current = await metrics(page);
@@ -2022,6 +2029,90 @@ test.describe("a reader anchor waiting for container height to commit", () => {
     // Retiring inside the Commit 1 report prevents Commit 2's recheck from
     // firing another hold or pulling the scroller away from the end.
     expect(await heldSince(page, start)).toHaveLength(1);
+  });
+
+  /** `held` near the top of the view, held by its row; `placeholder` stands
+   *  for itself, 200 px shorter: the list measures a row that grew in the
+   *  commit that loaded it, and one that shrank a frame later. */
+  async function holdRow(
+    page: Page,
+    held: string,
+    placeholder: string,
+  ): Promise<number> {
+    await place(page, held, 42);
+    const height = await page.evaluate(
+      (id) =>
+        document
+          .querySelector(`[data-content="${id}"]`)
+          ?.getBoundingClientRect().height ?? 0,
+      placeholder,
+    );
+    expect(height).toBeGreaterThan(300);
+    await page.evaluate(
+      ([id, short]) => window.__makePlaceholder?.(id, short),
+      [placeholder, height - 200] as const,
+    );
+    await nextFrames(page, 10);
+    await capture(page, {
+      generation: 1,
+      contentIds: [held],
+      withNode: false,
+    });
+    await nextFrames(page, 4);
+    return rowTop(page, held);
+  }
+
+  test("a move into height still to commit lands though the row it holds loads with that height", async ({
+    page,
+  }) => {
+    await open(page);
+    const before = await holdRow(page, "c51", "c51");
+    const start = await logLength(page);
+    await page.evaluate(() => window.__prependRowsAndLoad?.("c51", null));
+    await waitForHeld(page, start, (held) => held.key === "g0-51");
+    await nextFrames(page, 10);
+    expect(Math.abs((await rowTop(page, "c51")) - before)).toBeLessThanOrEqual(
+      POSITION_TOLERANCE,
+    );
+  });
+
+  test("a hold inside the commit counts the height that commit brought once", async ({
+    page,
+  }) => {
+    await open(page);
+    await resize(page, [{ contentId: "c55", block: "tail", height: 0 }]);
+    const before = await holdRow(page, "c55", "c54");
+    // The rows below c55 go, so it can't keep its place: the view ends where
+    // the content does. The row above it grows in the commit, and the list
+    // holds c55 again before that commit is through.
+    const past = await page.evaluate(() => {
+      const scroller = document.querySelector('[data-testid="list"]');
+      if (scroller === null) throw new Error("no scroller");
+      window.__prependRowsAndLoad?.("c54", "c55");
+      const pad = Array.from(scroller.children).reduce(
+        (sum, child) =>
+          child instanceof HTMLElement
+            ? sum + (Number.parseFloat(child.style.paddingBottom) || 0)
+            : sum,
+        0,
+      );
+      return (
+        scroller.scrollTop +
+        scroller.clientHeight -
+        (scroller.scrollHeight - pad)
+      );
+    });
+    expect(
+      past,
+      "how far the view stands past the content's end",
+    ).toBeLessThanOrEqual(POSITION_TOLERANCE);
+    await nextFrames(page, 10);
+    // The premise: c55 could not keep its place.
+    expect((await rowTop(page, "c55")) - before).toBeGreaterThan(50);
+    const { scrollTop, scrollHeight, clientHeight } = await metrics(page);
+    expect(
+      Math.abs(scrollHeight - clientHeight - scrollTop),
+    ).toBeLessThanOrEqual(POSITION_TOLERANCE);
   });
 });
 

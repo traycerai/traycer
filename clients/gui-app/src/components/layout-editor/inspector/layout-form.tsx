@@ -27,7 +27,10 @@ import {
   type LayoutArea,
   type LayoutAreaId,
 } from "@/components/layout-editor/inspector/layout-areas";
-import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
+import {
+  LAYOUT_REGION_LIST,
+  regionFacts,
+} from "@/components/layout-editor/regions/region-facts";
 import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-grammar";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
@@ -55,8 +58,10 @@ export function LayoutAllSettings(): ReactNode {
   const filterRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const finding = filter.trim().length > 0;
-  const { facts } = useLayoutFormContext();
-  const results = layoutFindResults(filter, snapshot, facts);
+  const { facts, shell } = useLayoutFormContext();
+  const results = layoutFindResults(filter, snapshot, facts).filter(
+    ({ region }) => region === null || regionFacts(region).shellGate(shell),
+  );
 
   const openArea = (area: LayoutAreaId): void => {
     if (area !== "presets")
