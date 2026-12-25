@@ -224,9 +224,15 @@ describe("hiding and revealing", () => {
     expect(hideSecrets(address, false).text).toBe(address);
   });
 
-  it("hides a short password after an email login, and not a port", () => {
-    const login = "node server.js sam@acme.example:pw12";
-    expect(hideSecrets(login, false).text).not.toContain("pw12");
+  it.each(["pw12", "12345678"])(
+    "hides the password %s after an email login",
+    (password) => {
+      const login = `node server.js sam@acme.example:${password}`;
+      expect(hideSecrets(login, false).text).not.toContain(password);
+    },
+  );
+
+  it("leaves a port after an email login readable", () => {
     const port = "node server.js sam@acme.example:8080/v1";
     expect(hideSecrets(port, false).text).toBe(port);
   });

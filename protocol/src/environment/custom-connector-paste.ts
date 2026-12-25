@@ -91,9 +91,9 @@ const SECRET_LABEL =
   /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pw|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_]key$|(?<!by|com|tres)pass$|pwd$|^(?!no[-_]).*[-_]auth$)/i;
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
-/** `sam@acme.example:password`. Digits alone there are a port. */
+/** `sam@acme.example:password`. Up to five digits alone there are a port. */
 const EMAIL_LOGIN =
-  /(?<![^\s@:])[^\s@:]+@[^\s@:]+\.[a-z]+:(?!\d+(?![^\s/]))([^\s/]+)/gi;
+  /(?<![^\s@:])[^\s@:]+@[^\s@:]+\.[a-z]+:(?!\d{1,5}(?![^\s/]))([^\s/]+)/gi;
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const MARK = "•";
 
