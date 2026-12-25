@@ -24,6 +24,10 @@ import { listedComputer } from "@/components/epic-canvas/renderers/__tests__/lis
 import { SkillStoreShell } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import {
+  setCourierDetailedView,
+  setDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
@@ -77,6 +81,7 @@ afterEach(() => {
   cleanUpQueueEditTileTest();
   liveCloneFixture.current?.spine.dispose();
   liveCloneFixture.current = null;
+  setDefaultDetailedView(false);
   // The view a case picked for the chat, as another window's clear drops it.
   window.localStorage.clear();
   window.dispatchEvent(new StorageEvent("storage", { key: null }));
@@ -258,6 +263,42 @@ describe("a bot's chat the task has no record of", () => {
       expect(drawn()).toBe("conversation");
     },
   );
+
+  it.each([
+    ["by this device's default", () => setDefaultDetailedView(true)],
+    [
+      "by their choice for the chat",
+      () => setCourierDetailedView(CHAT_ARTIFACT.id, true),
+    ],
+  ])(
+    "waits for no list for one who sees bots in Detailed view %s",
+    async (_how, seeInDetail) => {
+      seeInDetail();
+      const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+      openChatOf(COLLEAGUE, { tagged: true, list: () => answer.promise });
+      await settleLegendList();
+      expect(drawn()).toBe("transcript");
+      const list = transcriptList();
+
+      answer.resolve(listed(COLLEAGUE, {}));
+      await settleLegendList();
+      expect(transcriptList()).toBe(list);
+      expect(drawn()).toBe("detailed");
+    },
+  );
+
+  it("waits for the list for one who chose this conversation on a device that shows bots in Detailed view", async () => {
+    setDefaultDetailedView(true);
+    setCourierDetailedView(CHAT_ARTIFACT.id, false);
+    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    openChatOf(COLLEAGUE, { tagged: true, list: () => answer.promise });
+    await settleLegendList();
+    expect(drawn()).toBe("loading");
+
+    answer.resolve(listed(COLLEAGUE, {}));
+    await settleLegendList();
+    expect(drawn()).toBe("conversation");
+  });
 
   it("draws the transcript at once when the list fails, and keeps it through the next computer's answer", async () => {
     const { rerender } = openChatOf(COLLEAGUE, {
