@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { SpendScopeKey } from "@traycer/protocol/host/provider-credential-home-schemas";
@@ -8,7 +8,7 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { profileCommitId } from "@/components/providers/provider-profile-model";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
 import {
   hasUsableProfileCredential,
   isRateLimitCapableProvider,
@@ -23,14 +23,13 @@ import {
 
 /**
  * A usage limit belongs to an account, while each computer signed in to that
- * account reads it on its own. Passes the readings of the computer that just
- * sent `list` on to every other entry of the same account that holds an older
- * one, so an account shows one number whichever computer a surface looks at.
+ * account reads it on its own. Gives every computer's entry for an account in
+ * `list` the newest reading any of them took, so an account shows one number
+ * whichever computer a surface looks at.
  *
- * Runs when a computer's list arrives, not when a reading does: a sign-in can
- * have moved to another account since the last list, and its reading must not
- * reach the account it left. Every reading refetches the lists
- * (`convergeProvidersList`), so the two arrive together.
+ * Runs when a computer's list arrives, not when a reading does, because the
+ * list settles two things about the readings before it: which account each
+ * sign-in belongs to by now, and when each reading was really taken.
  */
 export function shareAccountUsage(
   queryClient: QueryClient,
@@ -42,51 +41,98 @@ export function shareAccountUsage(
     for (const profile of profiles) {
       const account = signedInAccount(profile);
       if (account === null) continue;
-      const reading = queryClient.getQueryData<ProviderRateLimitEnvelope>(
+      dateOwnReading(
+        queryClient,
         usageKey(hostId, providerId, profile),
+        profile.usageUpdatedAt,
       );
-      const takenAt = usageReadingTakenAt(reading, profile.usageUpdatedAt);
-      if (reading === undefined || takenAt === null) continue;
-      shareReading(queryClient, providerId, account, {
-        ...reading,
-        latest: reading.lastGood,
-        lastGoodAt: takenAt,
-        fromAnotherComputer: true,
-      });
+      shareNewestReading(
+        queryClient,
+        accountEntries(queryClient, providerId, account),
+      );
     }
   }
 }
 
-function shareReading(
+/**
+ * A computer can answer with a reading it took long before, such as the last
+ * good one while the provider refuses it a new one. Dated by its arrival, that
+ * reading would replace newer ones from other computers.
+ */
+function dateOwnReading(
+  queryClient: QueryClient,
+  key: QueryKey,
+  usageUpdatedAt: number | null,
+): void {
+  const held = queryClient.getQueryState<ProviderRateLimitEnvelope>(key);
+  const takenAt = usageReadingTakenAt(held?.data, usageUpdatedAt);
+  if (held?.data === undefined || takenAt === held.data.lastGoodAt) return;
+  queryClient.setQueryData<ProviderRateLimitEnvelope>(
+    key,
+    { ...held.data, lastGoodAt: takenAt },
+    { updatedAt: held.dataUpdatedAt },
+  );
+}
+
+interface AccountEntry {
+  readonly key: QueryKey;
+  readonly held: ProviderRateLimitEnvelope | undefined;
+  /** When this computer itself last answered; 0 when it never has. */
+  readonly answeredAt: number;
+  /** Whether this computer's list has arrived since it last answered. */
+  readonly settled: boolean;
+}
+
+function accountEntries(
   queryClient: QueryClient,
   providerId: RateLimitProviderId,
   account: SpendScopeKey,
-  reading: ProviderRateLimitEnvelope & { readonly lastGoodAt: number },
-): void {
-  for (const [hostId, list] of profileObservations(queryClient)) {
-    const provider = list.providers.find(
-      (candidate) => candidate.providerId === providerId,
-    );
-    for (const profile of provider?.profiles ?? []) {
+): ReadonlyArray<AccountEntry> {
+  return [...profileObservations(queryClient)].flatMap(([hostId, list]) => {
+    const listedAt =
+      queryClient.getQueryState(providersListQueryKey(hostId))?.dataUpdatedAt ??
+      0;
+    const profiles =
+      list.providers.find((provider) => provider.providerId === providerId)
+        ?.profiles ?? [];
+    return profiles.flatMap((profile) => {
       const candidate = signedInAccount(profile);
       if (candidate === null || !spendScopeKeysEqual(candidate, account))
-        continue;
+        return [];
       const key = usageKey(hostId, providerId, profile);
-      const held = queryClient.getQueryState<ProviderRateLimitEnvelope>(key);
-      if (refusesToRead(held?.data)) continue;
-      // By its arrival, not by this computer's list row: that list can still
-      // be the one from before the reading, and would date it too early.
-      if ((held?.data?.lastGoodAt ?? 0) >= reading.lastGoodAt) continue;
-      queryClient.setQueryData<ProviderRateLimitEnvelope>(
-        key,
-        reading,
-        // The time this computer itself last answered. It is still asked on
-        // its own schedule, because its answer also sets the limit status it
-        // reports, which the switch prompt reads.
-        { updatedAt: held?.dataUpdatedAt ?? 0 },
-      );
-    }
+      const state = queryClient.getQueryState<ProviderRateLimitEnvelope>(key);
+      const answeredAt = state?.dataUpdatedAt ?? 0;
+      return [
+        { key, held: state?.data, answeredAt, settled: listedAt >= answeredAt },
+      ];
+    });
+  });
+}
+
+function shareNewestReading(
+  queryClient: QueryClient,
+  entries: ReadonlyArray<AccountEntry>,
+): void {
+  const newest = entries.reduce<ProviderRateLimitEnvelope | undefined>(
+    (found, { held, settled }) =>
+      settled && readingAt(held) > readingAt(found) ? held : found,
+    undefined,
+  );
+  if (newest === undefined) return;
+  for (const { key, held, answeredAt } of entries) {
+    if (refusesToRead(held) || readingAt(held) >= readingAt(newest)) continue;
+    queryClient.setQueryData<ProviderRateLimitEnvelope>(
+      key,
+      { ...newest, latest: newest.lastGood, fromAnotherComputer: true },
+      // The computer is still asked on its own schedule, because its answer
+      // also sets the limit status it reports, which the switch prompt reads.
+      { updatedAt: answeredAt },
+    );
   }
+}
+
+function readingAt(held: ProviderRateLimitEnvelope | undefined): number {
+  return held?.lastGoodAt ?? 0;
 }
 
 /**
@@ -104,6 +150,8 @@ function refusesToRead(held: ProviderRateLimitEnvelope | undefined): boolean {
 }
 
 function signedInAccount(profile: ProviderProfile): SpendScopeKey | null {
+  // The sign-in stored on the computer is not the account its row names.
+  if (profile.credentialHome?.materialMatchesBinding === "no") return null;
   const identity = profile.credentialIdentity;
   return identity?.kind === "spend-scoped" &&
     hasUsableProfileCredential(profile)

@@ -138,8 +138,9 @@ export interface ProviderRateLimitEnvelope {
   readonly credentialGeneration: string | null;
   readonly episode: number;
   /**
-   * Set while `lastGood` is a reading another computer signed in to the same
-   * account took (`shareAccountUsage`), which `lastGoodAt` then dates exactly.
+   * Set while `latest` and `lastGood` are a reading another computer signed in
+   * to the same account took (`shareAccountUsage`), and `episode` that
+   * reading's. `lastGoodAt` then dates it exactly.
    */
   readonly fromAnotherComputer?: true;
 }

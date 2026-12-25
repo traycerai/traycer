@@ -151,6 +151,39 @@ describe("one usage reading per account across computers", () => {
     expect(shown("mac", "mac-row")).toMatchObject({ lastGood: weekly(3) });
   });
 
+  it("keeps the newer number when a computer answers with one it took long before", () => {
+    const mac = signIn("mac-row", "personal", "authenticated", NOW - MINUTE_MS);
+    const linux = signIn(
+      "linux-row",
+      "personal",
+      "authenticated",
+      NOW - 120 * MINUTE_MS,
+    );
+    lists("linux", linux);
+    reads("mac", "mac-row", weekly(3), NOW - MINUTE_MS);
+    lists("mac", mac);
+    // The provider refuses Linux a new reading, so it repeats its last one.
+    vi.advanceTimersByTime(MINUTE_MS);
+    reads("linux", "linux-row", weekly(97), Date.now());
+    lists("mac", mac);
+    lists("linux", linux);
+
+    expect(shown("linux", "linux-row")).toMatchObject({ lastGood: weekly(3) });
+
+    // A turn there moves the computer's own date and not what it answered.
+    vi.advanceTimersByTime(MINUTE_MS);
+    lists("linux", { ...linux, usageUpdatedAt: Date.now() });
+    expect(shown("mac", "mac-row")).toMatchObject({ lastGood: weekly(3) });
+  });
+
+  it("gives a computer listed last the reading another already holds", () => {
+    reads("mac", "mac-row", weekly(3), NOW);
+    lists("mac", signIn("mac-row", "personal", "authenticated", NOW));
+    lists("linux", signIn("linux-row", "personal", "authenticated", null));
+
+    expect(shown("linux", "linux-row")).toMatchObject({ lastGood: weekly(3) });
+  });
+
   it("keeps a computer's fresh reading while its list is still the one from before", () => {
     lists(
       "linux",
@@ -210,7 +243,8 @@ describe("one usage reading per account across computers", () => {
     lists("linux", signIn("linux-row", "personal", "authenticated", null));
     reads("mac", "mac-row", weekly(3), NOW - 10 * MINUTE_MS);
     // Read as "work", which the app learns only from the list that follows.
-    reads("linux", "linux-row", weekly(80), NOW);
+    vi.advanceTimersByTime(MINUTE_MS);
+    reads("linux", "linux-row", weekly(80), Date.now());
     lists("mac", signIn("mac-row", "personal", "authenticated", null));
     lists("linux", signIn("linux-row", "work", "authenticated", null));
 
