@@ -91,8 +91,9 @@ const SECRET_LABEL =
   /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pw|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_]key$|(?<!by|com|tres)pass$|pwd$|^(?!no[-_]).*[-_]auth$)/i;
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
-/** `sam@acme.example:password` */
-const EMAIL_LOGIN = /(?<![^\s@:])[^\s@:]+@[^\s@:]+\.[a-z]+:([^\s/]{6,})/gi;
+/** `sam@acme.example:password`. Up to five digits alone there are a port. */
+const EMAIL_LOGIN =
+  /(?<![^\s@:])[^\s@:]+@[^\s@:]+\.[a-z]+:(?!\d{1,5}(?![^\s/]))([^\s/]+)/gi;
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const MARK = "•";
 
@@ -375,7 +376,12 @@ function secretsAndPlaces(text: string): {
         // A host pasted without `https://`.
         else if (SITE.test(part)) addLabels(part);
   }
-  for (const [, password = ""] of text.matchAll(EMAIL_LOGIN)) add(password);
+  for (const login of text.matchAll(EMAIL_LOGIN)) {
+    const [whole, password = ""] = login;
+    const to = login.index + whole.length;
+    if (password.length >= 6) add(password);
+    else if (!password.includes(MARK)) places.push([to - password.length, to]);
+  }
   // An address with an id like this in it may need no other key.
   for (const [address] of text.matchAll(/:\/\/[^\s"'`<>]+/g))
     for (const [id] of address.matchAll(UUID)) add(id);
@@ -620,7 +626,7 @@ export function isCommandLine(line: string): boolean {
   const [program = ""] = words;
   return (
     (LAUNCHER.test(program) && words.length > 1) ||
-    /^(?:\/|~\/|\.\.?\/|[A-Z]:[\\/])\S/.test(program)
+    /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])\S/.test(program)
   );
 }
 
@@ -1241,7 +1247,15 @@ function jsonServers(text: string): readonly ServerDraft[] | null {
 }
 
 function tomlValue(text: string): unknown {
-  const json = text
+  // TOML's `'...'` has no escapes, and JSON has no such string.
+  const quoted = /^[[{]/.test(text)
+    ? text.replace(
+        /("(?:\\.|[^"\\])*")|'([^']*)'/g,
+        (_whole, double: string | undefined, literal: string) =>
+          double ?? JSON.stringify(literal),
+      )
+    : text;
+  const json = quoted
     .replace(
       /^\{(.*)\}$/s,
       (_whole, inside: string) =>
@@ -1260,15 +1274,14 @@ function tomlValue(text: string): unknown {
   }
 }
 
-/** The lines of a TOML text, an array written over several of them as one. */
+/** The lines of a TOML text without comments, an array written over several
+ * of them as one. */
 function tomlLines(text: string): readonly string[] {
   const lines: string[] = [];
   let open = 0;
   for (const line of text.split(/\r?\n/)) {
     const array = open > 0 || /^\s*"?[\w-]+"?\s*=\s*\[/.test(line);
-    const code = array
-      ? line.replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*/g, "$1")
-      : line;
+    const code = line.replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*/g, "$1");
     if (open > 0) lines[lines.length - 1] += ` ${code.trim()}`;
     else lines.push(code);
     const bare = array ? code.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "") : "";

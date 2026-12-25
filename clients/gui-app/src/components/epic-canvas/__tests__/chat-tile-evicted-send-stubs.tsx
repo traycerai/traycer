@@ -34,6 +34,23 @@ vi.mock("@/lib/host", async () => {
     useHostRuntimeClient: () => support.MOCK_HOST_CLIENT,
   };
 });
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => {
+    const support = await import("./chat-tile-evicted-send-mock-state");
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote")
+      >();
+    return {
+      ...actual,
+      hasReadyRemoteSession: (hostId: string) =>
+        (hostId === support.HOST_ID &&
+          support.hostDirectoryTestState.runningSandbox !== null) ||
+        actual.hasReadyRemoteSession(hostId),
+    };
+  },
+);
 vi.mock("@/hooks/host/use-tab-host-client", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
   return { useTabHostClient: () => support.MOCK_HOST_CLIENT };

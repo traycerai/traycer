@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { splitPromptIntoComposerSegments } from "@/lib/composer/segments";
 import { createLegacyMentionAttachment } from "../legacy";
 
 describe("createLegacyMentionAttachment browser-tab rehydration", () => {
@@ -17,6 +18,18 @@ describe("createLegacyMentionAttachment browser-tab rehydration", () => {
       tabId: "",
       sessionId: "",
       url: "",
+    });
+  });
+
+  it("reads a dashboard request's token as the request, not as a file", () => {
+    const [mention] = splitPromptIntoComposerSegments(
+      "@dashboard-request:request-1 Only count pull requests",
+    );
+    if (mention.type !== "mention") throw new Error("expected a mention");
+    expect(createLegacyMentionAttachment(mention.path)).toMatchObject({
+      contextType: "dashboard-request",
+      label: "Dashboard request",
+      requestId: "request-1",
     });
   });
 

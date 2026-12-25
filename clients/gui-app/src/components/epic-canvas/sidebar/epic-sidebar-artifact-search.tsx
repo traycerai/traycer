@@ -429,7 +429,12 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
       // to nothing and is reported in place instead of opening anything.
       if (indexSession === null) {
         open(
-          epicNodeRefForNodeId(handle.store.getState(), hit.artifactId, hostId),
+          epicNodeRefForNodeId(
+            handle.store.getState(),
+            hit.artifactId,
+            hostId,
+            activeHostId,
+          ),
         );
         return;
       }

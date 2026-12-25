@@ -30,6 +30,7 @@ function projectsSchema(reader: boolean) {
     return reader ? z.object(shape) : z.strictObject(shape);
   }
   const trouble = { id: projectId, name: projectName };
+  const troubleLimit = reader ? Infinity : GITLAB_PROJECT_TROUBLE_LIMIT;
   return object({
     all: z.boolean(),
     count,
@@ -48,13 +49,10 @@ function projectsSchema(reader: boolean) {
             : gitlabProjectRefusalSchema,
         }),
       )
-      .max(GITLAB_PROJECT_TROUBLE_LIMIT)
+      .max(troubleLimit)
       .optional(),
     /** GitLab switched their webhooks off. */
-    stopped: z
-      .array(object(trouble))
-      .max(GITLAB_PROJECT_TROUBLE_LIMIT)
-      .optional(),
+    stopped: z.array(object(trouble)).max(troubleLimit).optional(),
     /** Set when there are more projects than one connection covers. */
     left: object({ total: count, connected: count }).nullable().optional(),
     /** The GitLab username that connected it. */

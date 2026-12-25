@@ -222,6 +222,7 @@ function mount(initial: Props): {
         epicId: CHAT.epicId,
         chatId: CHAT.chatId,
         hostId: CHAT.hostId,
+        reopenRefusedHost: null,
         ...props,
       }),
     { wrapper: page.Wrapper, initialProps: initial },

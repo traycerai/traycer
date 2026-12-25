@@ -151,7 +151,7 @@ function ChatUsageDialogBody(props: {
           <span className="min-w-0 truncate">Usage — {target.chatTitle}</span>
         </span>
       }
-      description={`Cost and token usage for this ${noun}'s full history.`}
+      description={usageDescription(noun, target.workersLeftOut ?? 0)}
       headerControls={null}
       footer={null}
     >
@@ -164,6 +164,13 @@ function ChatUsageDialogBody(props: {
       />
     </UsageDialogFrame>
   );
+}
+
+function usageDescription(noun: string, workersLeftOut: number): string {
+  const own = `Cost and token usage for this ${noun}'s full history.`;
+  if (workersLeftOut === 0) return own;
+  const workers = workersLeftOut === 1 ? "worker's" : "workers'";
+  return `${own} Its ${workers} usage is not included.`;
 }
 
 function ChatUsageDialogContent(props: {
