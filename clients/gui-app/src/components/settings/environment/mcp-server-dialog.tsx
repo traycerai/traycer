@@ -76,6 +76,8 @@ export function AddConnectorDialog(
     readonly onSaved: (
       switchedOn: McpServerEnableOutcome,
       name: string,
+      serverId: string,
+      address: string,
     ) => void;
   },
 ): ReactNode {
@@ -150,6 +152,8 @@ export function EditConnectorDialog(
     readonly onSaved: (
       switchedOn: McpServerEnableOutcome,
       name: string,
+      serverId: string,
+      address: string,
     ) => void;
   },
 ): ReactNode {

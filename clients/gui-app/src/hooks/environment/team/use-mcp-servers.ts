@@ -4,7 +4,7 @@ import type {
   QueryKey,
   UseQueryResult,
 } from "@tanstack/react-query";
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import {
   putConfigurationMcpServer,
   listConfigurationMcpServers,
@@ -117,6 +117,24 @@ export function useConfigurationMcpServersQuery(
     enabled: source.kind === "pool",
     poll,
   });
+}
+
+/**
+ * Whether the environment's server list is being read. It redraws its caller
+ * alone: reading `fetchStatus` from the query would redraw whoever draws the
+ * rows at the start of every reread.
+ */
+export function useConfigurationMcpServersReading(): boolean {
+  const source = useConfigurationSource();
+  const viewerId = useCloudChatViewerId();
+  return (
+    useIsFetching({
+      queryKey: configurationMcpServersKey(
+        source.kind === "pool" ? source.environmentId : "",
+        viewerId,
+      ),
+    }) > 0
+  );
 }
 
 /**
