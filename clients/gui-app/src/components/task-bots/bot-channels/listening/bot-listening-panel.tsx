@@ -98,7 +98,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
     <AllPlaces {...places} />
   ) : (
     <>
-      <WhoCanMessage bot={bot} provider={provider} />
+      <WhoCanMessage bot={bot} provider={provider} locked={props.locked} />
       <SetPlaces
         {...places}
         teams={teams}
@@ -139,6 +139,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
 function WhoCanMessage(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  readonly locked: boolean;
 }): ReactNode {
   return (
     <div className="flex min-w-0 flex-col border-b border-border/60 empty:hidden">
