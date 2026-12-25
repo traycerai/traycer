@@ -313,6 +313,12 @@ export function readStartPageOpening(draftId: string): StartPageOpening | null {
   return Object.hasOwn(byDraftId, draftId) ? byDraftId[draftId] : null;
 }
 
+/** Whether the box holds text that is not in its draft yet, which its draft must outlive. */
+export function startPageTextWaits(draftId: string): boolean {
+  const typed = readStartPageOpening(draftId)?.typed ?? null;
+  return typed !== null && contentHasInput(typed);
+}
+
 /** Records a message its Start page's stage has taken. */
 export function recordStartPageOpening(
   opening: Pick<

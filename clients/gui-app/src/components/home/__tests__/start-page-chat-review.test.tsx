@@ -31,11 +31,16 @@ import type {
   VoiceDictationState,
 } from "@/hooks/composer/use-voice-dictation";
 import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
+import { deliverStartPageOpening } from "@/lib/sandboxes/start-page-opening";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import {
   adoptLandingDraft,
   useLandingDraftStore,
@@ -332,6 +337,45 @@ describe("a disabled sign-in while the chat is shown", () => {
     expect(
       within(chat()).queryByRole("button", { name: "Choose profile" }),
     ).toBeNull();
+  });
+});
+
+describe("a task that arrives while a word is being composed", () => {
+  it("gives the new chat the typed text with that word, once", async () => {
+    await mountStartPage(ACCEPTING_HOST);
+    await pressSend();
+    const box = editableIn(chat());
+    typeInto(box, TYPED);
+    const userId = useAuthStore.getState().profile?.userId;
+    if (userId === undefined) throw new Error("expected a signed-in user");
+    const task = {
+      epicId: "composed-epic",
+      chatId: "composed-chat",
+      hostId: SANDBOX_HOST_ID,
+      userId,
+    };
+
+    act(() => {
+      fireEvent.compositionStart(box);
+      // The keyboard has written the word to the page, and the editor has not
+      // read it yet.
+      const written = box.querySelector("p")?.firstChild;
+      if (!(written instanceof Text))
+        throw new Error("expected the typed text");
+      written.appendData(" quickly");
+      deliverStartPageOpening(DRAFT_ID, task);
+    });
+
+    await chatGone();
+    expect(readComposerDraftSnapshot(task).content).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: `${TYPED} quickly` }],
+        },
+      ],
+    });
   });
 });
 
