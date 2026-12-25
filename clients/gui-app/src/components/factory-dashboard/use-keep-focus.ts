@@ -16,7 +16,7 @@ export const OPEN_TAB_SELECTOR =
 
 /**
  * A focused control can go away: a tab an agent removed, a name field that is
- * done. The browser then leaves the focus on the page, and the open tab takes
+ * done, a tab in a row that folded. The browser then leaves the focus on the page, and the open tab takes
  * it. A person who left the dashboard themselves is not called back.
  */
 export function useKeepFocus(root: RefObject<HTMLElement | null>): KeepFocus {

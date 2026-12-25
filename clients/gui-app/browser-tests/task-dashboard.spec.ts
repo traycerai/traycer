@@ -369,6 +369,36 @@ test.describe("with a mouse", () => {
     });
   }
 
+  test("a half-typed name stays as the row folds into one menu and back", async ({
+    page,
+  }) => {
+    await openDialog(page, "tabs=long&open=long3");
+    await page.getByTestId("dashboard-menu").click();
+    await page.getByRole("menuitem", { name: "Rename tab" }).click();
+    const field = page.getByTestId("dashboard-tab-name");
+    await expect(field).toBeFocused();
+    await page.keyboard.type("To");
+    await page.setViewportSize(PHONE);
+    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(field).toBeFocused();
+    await page.keyboard.type("da");
+    await page.setViewportSize(DIALOG);
+    await expect(page.getByRole("tab").first()).toBeVisible();
+    await expect(field).toBeFocused();
+    await page.keyboard.type("y");
+    await expect(field).toHaveValue("Today");
+  });
+
+  test("a focused tab keeps the focus as a narrow row folds", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 440, height: 844 });
+    await openDialog(page, "open=work");
+    await tabNamed(page, "Work").focus();
+    await page.setViewportSize({ width: 270, height: 844 });
+    await expect(page.getByTestId("dashboard-tab-menu")).toBeFocused();
+  });
+
   test("Escape closes the menu alone, and closing the dialog returns focus", async ({
     page,
   }) => {

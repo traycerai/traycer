@@ -21,6 +21,7 @@ import {
   OLDER_WORK_ANSWERS,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import {
   OTHER_TASK_ID,
   READABLE_ELSEWHERE,
@@ -68,6 +69,35 @@ function renderReport(
     onAskTitle,
   );
 }
+
+/** An item whose result is an artifact the agent named by its path. */
+function artifactItem(itemId: string): HostWorkItemsReadResponseV11 {
+  const answer = workItemAnswer(itemId);
+  return {
+    ...answer,
+    item: {
+      ...answer.item,
+      kind: "artifact",
+      result: {
+        type: "artifact",
+        path: `.traycer/epics/${DASHBOARD_EPIC_ID}/artifacts/notes`,
+      },
+    },
+  };
+}
+
+const NOTES: ArtifactProjection = {
+  id: "notes",
+  kind: "spec",
+  title: "Notes",
+  folderName: "notes",
+  parentId: null,
+  artifactRoomId: null,
+  createdAt: 0,
+  updatedAt: 0,
+  status: null,
+  createdManually: false,
+};
 
 async function openByDefects(): Promise<HTMLElement> {
   fireEvent.click(await screen.findByRole("button", { name: "1 open" }));
@@ -278,20 +308,7 @@ describe("a work item's history", () => {
       age: "current",
       tabs: BUILT_IN_TABS,
       overrides: {
-        "host.work.items.read": ({ itemId }) => {
-          const answer = workItemAnswer(itemId);
-          return {
-            ...answer,
-            item: {
-              ...answer.item,
-              kind: "artifact",
-              result: {
-                type: "artifact",
-                path: `.traycer/epics/${DASHBOARD_EPIC_ID}/artifacts/notes`,
-              },
-            },
-          };
-        },
+        "host.work.items.read": ({ itemId }) => artifactItem(itemId),
         "epic.resolveArtifactByPath": () => ({ artifact: null }),
       },
     });
@@ -317,20 +334,7 @@ describe("a work item's history", () => {
       age: "current",
       tabs: BUILT_IN_TABS,
       overrides: {
-        "host.work.items.read": ({ itemId }) => {
-          const read = workItemAnswer(itemId);
-          return {
-            ...read,
-            item: {
-              ...read.item,
-              kind: "artifact",
-              result: {
-                type: "artifact",
-                path: `.traycer/epics/${DASHBOARD_EPIC_ID}/artifacts/notes`,
-              },
-            },
-          };
-        },
+        "host.work.items.read": ({ itemId }) => artifactItem(itemId),
         "epic.resolveArtifactByPath": () => lookup,
       },
     });
@@ -344,6 +348,39 @@ describe("a work item's history", () => {
     await answered();
 
     expect(failed).not.toHaveBeenCalled();
+  });
+
+  it("opens a late artifact without closing the dashboard opened since", async () => {
+    const { answered, onOpenChange, reopen, session, viewTabId } =
+      renderWorkDashboard({
+        age: "current",
+        tabs: BUILT_IN_TABS,
+        overrides: {
+          "host.work.items.read": ({ itemId }) => artifactItem(itemId),
+          "epic.resolveArtifactByPath": () => ({
+            artifact: { artifactId: "notes", kind: "spec" },
+          }),
+        },
+      });
+    const region = await openByDefects();
+    fireEvent.click(
+      within(region).getByRole("button", { name: "Open artifact" }),
+    );
+    await answered();
+
+    reopen();
+    act(() => {
+      session.store.setState({
+        artifacts: { allIds: ["notes"], byId: { notes: NOTES } },
+      });
+    });
+
+    const { tilesByInstanceId } =
+      useEpicCanvasStore.getState().canvasByTabId[viewTabId] ?? {};
+    expect(Object.values(tilesByInstanceId ?? {})).toEqual([
+      expect.objectContaining({ id: "notes" }),
+    ]);
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 
   it("shows the history without reasons on an older computer", async () => {
