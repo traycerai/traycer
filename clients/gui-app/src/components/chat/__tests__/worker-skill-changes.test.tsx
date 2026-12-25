@@ -344,6 +344,24 @@ describe("a chat of which only a part is loaded", () => {
     ]);
   });
 
+  it("keeps a change in a turn that is not loaded while the index is replaced", () => {
+    const [one, , three] = rows;
+    const replaced = windowOf({
+      rowCount: index.length,
+      spans: [],
+      skeleton: [],
+      skeletonComplete: false,
+      invalidated: true,
+      carriedSkeleton: index,
+    });
+
+    expect(
+      standing(
+        laidInto([one, three], [workerChange("notes", at(12))], replaced),
+      ),
+    ).toEqual([["One."], ["Three."]]);
+  });
+
   it("puts a change in the newest turn before the index names it", () => {
     const withoutNewest = windowOf({
       rowCount: index.length - 1,
