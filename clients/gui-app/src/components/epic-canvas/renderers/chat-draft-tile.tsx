@@ -74,8 +74,12 @@ import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annota
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
-import { mapWithConcurrency } from "@/lib/map-with-concurrency";
-import { uploadDraftFile } from "@/lib/composer/file-attachment-upload";
+import { readFileBytes } from "@/lib/composer/file-attachment-upload";
+import { sendableContent, suppliedOrTold } from "@/lib/composer/message-files";
+import {
+  useSupplyMessageFiles,
+  type SupplyFilesInput,
+} from "@/hooks/composer/use-supply-message-files";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { openLocalStoreRepair } from "@/stores/local-store/local-store-repair-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -103,7 +107,11 @@ import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pac
 import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
+import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   useResolvedWorkspaceFolders,
@@ -529,9 +537,6 @@ function useTransferTargetReady(draft: ChatDraft): boolean {
 }
 
 function useRecoverDraft(draft: ChatDraft, localSync: LocalDraftSync | null) {
-  const client = useHostClientForHostId(draft.hostId);
-  const put = usePutFileBlob(useDraftsPutFileBlob());
-  const takePress = useWritePress();
   const { take, holder } = useWriteSlot<"move">();
   const draftRef = useRef(draft);
   const localSyncRef = useRef(localSync);
@@ -565,26 +570,8 @@ function useRecoverDraft(draft: ChatDraft, localSync: LocalDraftSync | null) {
       const movedRevision = targetDraft.revision;
       activeRevisionRef.current = movedRevision;
       queuedRetryRef.current = false;
-      const press = takePress();
-      const current = () =>
-        !writePressEnded(press) &&
-        client?.getActiveHostId() === targetDraft.hostId &&
-        sendsAsQueueOwner(client, targetDraft.userId);
       const sync = localSyncRef.current;
       void recoverChatDraft(targetDraft, {
-        uploadFiles: async (files) => {
-          if (!client || !current())
-            throw new Error("Reconnect to transfer attachments.");
-          await mapWithConcurrency(files, 1, (file) =>
-            uploadDraftFile({
-              file,
-              target: { hostId: targetDraft.hostId, client },
-              put,
-              press,
-              current,
-            }),
-          );
-        },
         flushLocalDraft: sync ? sync.flush : null,
         readPendingEdit: sync ? sync.readPendingEdit : null,
       }).finally(() => {
@@ -600,7 +587,7 @@ function useRecoverDraft(draft: ChatDraft, localSync: LocalDraftSync | null) {
         if (shouldRetry) runMove();
       });
     },
-    [client, put, takePress, take],
+    [take],
   );
   return { move, holder };
 }
@@ -700,8 +687,7 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
       openChatInDraftTabs(input);
       return null;
     }
-    // The text stays the draft's unsent edit, which uploads a file and offers
-    // a retry.
+    // The text stays the draft's unsent edit, for the person to send.
     forgetSentText(draft.id);
     closeSentDraft(draft.id);
     return later === null
@@ -2136,6 +2122,45 @@ function prepareWorkspaceSend(input: {
   };
 }
 
+/** Whether the draft was already sent with its folders still to be set up. */
+function leavesFoldersToLater(draft: ChatDraft): boolean {
+  return draft.submission?.request.deferWorktreeProvisioning === true;
+}
+
+/**
+ * A retry sends the request it saved, with that request's files. Its first try
+ * may have made the chat, so the computer looks among that chat's files too.
+ */
+function draftFilesToSupply(input: {
+  readonly current: ChatDraft;
+  readonly written: JsonContent;
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly epicId: string;
+  readonly press: WritePress;
+}): SupplyFilesInput {
+  const { current, written, hostClient, epicId, press } = input;
+  const { submission } = current;
+  const attached = submission?.files ?? current.files;
+  return {
+    content: submission?.request.initialMessage?.content ?? written,
+    target:
+      hostClient === null
+        ? null
+        : {
+            hostId: current.hostId,
+            client: hostClient,
+            epicId,
+            chatId: submission === null ? null : current.chatId,
+          },
+    press,
+    signal: null,
+    readKept: async (hash) => {
+      const kept = attached.find((file) => file.hash === hash);
+      return kept === undefined ? undefined : readFileBytes(kept.file);
+    },
+  };
+}
+
 function finishWorkspaceSend(input: {
   readonly epicId: string;
   readonly draftId: string;
@@ -2292,7 +2317,8 @@ function DraftEditor(props: {
     pathsReachTarget: useTypedPathsReach(activeHostId),
     memoryOnlyImages: true,
     fileRoute: {
-      target: hostClient ? { client: hostClient, hostId: activeHostId } : null,
+      target: null,
+      awaitsUpload: false,
       put,
       settleDraft: () => undefined,
       saveLocal: async (file) => {
@@ -2314,6 +2340,7 @@ function DraftEditor(props: {
     draftId: null,
     memoryOnly: true,
   });
+  const supplyMessageFiles = useSupplyMessageFiles();
   const create = useEpicSendChatDraft(hostClient, userId);
   const takePress = useWritePress();
   const held = composerAttachmentsHoldSend(
@@ -2443,7 +2470,10 @@ function DraftEditor(props: {
         setProblem("Check the model and task folders before sending.");
         return;
       }
-      if (!current.submission && ownsWorkspace) {
+      const preparesWorkspace = [!current.submission, ownsWorkspace].every(
+        Boolean,
+      );
+      if (preparesWorkspace) {
         if (
           !settings.model ||
           carriedSettingsPending ||
@@ -2453,6 +2483,19 @@ function DraftEditor(props: {
           setProblem("Check the model and task folders before sending.");
           return;
         }
+      }
+      const written = buildSubmittedChatJSONContent(
+        current.content,
+        pickerStore.getState().knownSlashCommands,
+      );
+      const files = suppliedOrTold(
+        await supplyMessageFiles(
+          draftFilesToSupply({ current, written, hostClient, epicId, press }),
+        ),
+        "message",
+      );
+      if (files === null) return;
+      if (preparesWorkspace) {
         const prepared = prepareWorkspaceSend({
           epicId,
           current,
@@ -2467,9 +2510,7 @@ function DraftEditor(props: {
         sendWorkspaceMode = prepared.workspaceMode;
         sendWorktreeIntent = prepared.worktreeIntent;
         deferWorktreeProvisioning = prepared.deferWorktreeProvisioning;
-      } else if (
-        current.submission?.request.deferWorktreeProvisioning === true
-      ) {
+      } else if (leavesFoldersToLater(current)) {
         deferWorktreeProvisioning = true;
         registerDeferredWorkspaceSeed({
           epicId,
@@ -2480,10 +2521,7 @@ function DraftEditor(props: {
         });
       }
       await sendChatDraft(current, {
-        content: buildSubmittedChatJSONContent(
-          current.content,
-          pickerStore.getState().knownSlashCommands,
-        ),
+        content: written,
         settings,
         // Until the bot's settings are read, the agent shown is a default's.
         showsAnotherPick: !settingsPending && showsAnotherPick(toolbarState),
@@ -2496,7 +2534,7 @@ function DraftEditor(props: {
           laterEdit(current, latest, destination),
         readLaterText: laterTextReader(current.id),
         onFlushError: saveFailed,
-        dispatch: async (request, files) => {
+        dispatch: async (request) => {
           const targetHostId = request.hostId;
           const currentTarget = () =>
             !writePressEnded(press) &&
@@ -2504,22 +2542,14 @@ function DraftEditor(props: {
             sendsAsQueueOwner(hostClient, userId);
           if (!hostClient || !currentTarget())
             throw new Error("Reconnect to this computer and retry.");
-          await mapWithConcurrency(files, 1, (file) =>
-            uploadDraftFile({
-              file,
-              target: { hostId: targetHostId, client: hostClient },
-              put,
-              press,
-              current: currentTarget,
-            }),
-          );
           if (!request.initialMessage)
             throw new Error("The draft has no opening message.");
-          const { content, unresolved } = await reinlineRefusedSendContent({
+          const resent = await reinlineRefusedSendContent({
             content: request.initialMessage.content,
             hostId: targetHostId,
           });
-          if (unresolved.length > 0)
+          const content = sendableContent(resent.content, files);
+          if (resent.unresolved.length > 0 || content === null)
             throw new Error("An attachment isn't available. Try again.");
           if (!currentTarget())
             throw new Error(

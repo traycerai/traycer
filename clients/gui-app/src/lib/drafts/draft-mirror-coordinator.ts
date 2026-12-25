@@ -209,6 +209,7 @@ import {
   resolveLandingDraftRetirementOwner,
   unsettledLandingDraftRetirementIds,
 } from "./landing-draft-retirement";
+import { supplySavedDraftFiles } from "./saved-draft-files";
 import { recoveryDraftIds } from "@/lib/tab-recovery/history";
 
 type SessionEntry = {
@@ -2371,6 +2372,10 @@ export function upsertMirroredDraft(
         () => undefined,
       ),
     );
+  void sent.then(
+    () => supplySavedDraftFiles(draft, owner.place),
+    () => undefined,
+  );
   return sent;
 }
 
