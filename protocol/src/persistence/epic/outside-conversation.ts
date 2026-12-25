@@ -10,15 +10,23 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  */
 
 /**
- * A channel, group, chat, direct message, team or issue in a service. `name`
- * is what a person sees, sign included ("#eng"); a direct message's is the
- * other person's name.
+ * A channel, group, chat, direct message, team, issue or project in a service.
+ * `name` is what a person sees, sign included ("#eng"); a direct message's is
+ * the other person's name. Empty when the service gave none.
  */
 export const outsidePlaceSchema = lazySchema(() =>
   z.object({
     id: z.string().min(1),
-    name: z.string().min(1),
-    kind: z.enum(["public", "private", "group", "direct", "team", "issue"]),
+    name: z.string(),
+    kind: z.enum([
+      "public",
+      "private",
+      "group",
+      "direct",
+      "team",
+      "issue",
+      "project",
+    ]),
   }),
 );
 export type OutsidePlace = z.infer<typeof outsidePlaceSchema>;
@@ -41,6 +49,11 @@ export const externalMessagePlaceSchema = lazySchema(() =>
     message: z.string().min(1),
     /** It mentions the bot, or is a direct message. */
     asked: z.boolean(),
+    /**
+     * Posts in a row by bots at the thread's end. Null: not in a thread, or not
+     * known.
+     */
+    botsInARow: z.number().int().nonnegative().nullable(),
     /** Opens the message in the service. */
     url: z.string().nullable(),
   }),
@@ -84,6 +97,8 @@ export const externalMessageNoteSchema = lazySchema(() =>
     }),
     /** Someone new wrote. The text is not shown before the team says yes. */
     z.object({ kind: z.literal("held") }),
+    /** `content` is the whole line, in Traycer's words. */
+    z.object({ kind: z.literal("told") }),
   ]),
 );
 export type ExternalMessageNote = z.infer<typeof externalMessageNoteSchema>;
