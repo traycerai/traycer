@@ -39,6 +39,38 @@ async function contentWidth(page: Page): Promise<number> {
     .evaluate((node) => Math.round(node.getBoundingClientRect().width));
 }
 
+async function stripWidth(page: Page): Promise<number> {
+  return strip(page).evaluate((node) =>
+    Math.round(node.getBoundingClientRect().width),
+  );
+}
+
+/**
+ * Puts a finger on the sidebar's edge and drags it by `deltaX`, leaving it
+ * down; the answer lifts it. The press is 10px into the content beside the
+ * sidebar, where the handle's press area reaches, clear of the rows' controls.
+ */
+async function holdSidebarEdge(
+  page: Page,
+  deltaX: number,
+): Promise<() => Promise<void>> {
+  const edge = await strip(page).evaluate(
+    (node) => node.getBoundingClientRect().right,
+  );
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", x: number) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y: 400 }],
+    });
+  await touch("touchStart", edge + 10);
+  await touch("touchMove", edge + 10 + deltaX);
+  return async () => {
+    await touch("touchEnd", edge + 10 + deltaX);
+    await cdp.detach();
+  };
+}
+
 test.beforeEach(async ({ page }) => {
   await page.goto(`${fixture("side-tab-strip")}?edge=left&shell=duo&viewer=1`);
   await expect(showButton(page)).toBeVisible();
@@ -69,6 +101,33 @@ test("the button docks the sidebar and only the button hides it", async ({
   await page.getByTestId("side-tab-strip-collapse").tap();
   await expect(showButton(page)).toBeVisible();
   expect(await contentWidth(page)).toBe(868);
+});
+
+test("a finger widens the docked sidebar, and the width is kept", async ({
+  page,
+}, testInfo) => {
+  await showButton(page).tap();
+  await expect.poll(() => stripWidth(page)).toBe(240);
+  expect(await contentWidth(page)).toBe(628);
+
+  const releaseWider = await holdSidebarEdge(page, 100);
+  await expect.poll(() => stripWidth(page)).toBe(340);
+  expect(await contentWidth(page)).toBe(528);
+  await releaseWider();
+
+  // Far past the sidebar's maximum, which leaves the content more than 384:
+  // held there, and after the release.
+  const releaseFarPast = await holdSidebarEdge(page, 400);
+  await expect.poll(() => stripWidth(page)).toBe(400);
+  expect(await contentWidth(page)).toBe(468);
+  await releaseFarPast();
+  await expect.poll(() => stripWidth(page)).toBe(400);
+  await page.screenshot({ path: testInfo.outputPath("widest.png") });
+
+  await page.getByTestId("side-tab-strip-collapse").tap();
+  await expect(showButton(page)).toBeVisible();
+  await showButton(page).tap();
+  await expect.poll(() => stripWidth(page)).toBe(400);
 });
 
 test("a swipe carries the sidebar over the content and a task pick closes it", async ({

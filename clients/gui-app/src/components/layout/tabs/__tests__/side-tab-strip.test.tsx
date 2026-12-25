@@ -54,7 +54,11 @@ import {
   warmEpic,
   warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
+import {
+  MobileSidebarRoomContext,
+  MobileStripFormContext,
+  type MobileSidebarRoom,
+} from "@/components/layout/tabs/mobile-strip-form-context";
 import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
@@ -665,6 +669,8 @@ interface StripOptions {
    * where the person collapsed a strip that fits, and then offers the toggle.
    */
   readonly phoneForm: "expanded" | "hidden" | null;
+  /** The sidebar's width and room, which the shell answers with its form. */
+  readonly phoneRoom: MobileSidebarRoom | null;
 }
 
 const LEFT_STRIP: StripOptions = {
@@ -672,12 +678,14 @@ const LEFT_STRIP: StripOptions = {
   ownsTitleBar: false,
   hydrated: true,
   phoneForm: null,
+  phoneRoom: null,
 };
 
 /** The phone shell's sidebar beside the content, which lists the task history. */
 const PHONE_EXPANDED_STRIP: StripOptions = {
   ...LEFT_STRIP,
   phoneForm: "expanded",
+  phoneRoom: { widthPx: 240, contentWidth: 868, tiles: 1 },
 };
 
 /** Test-only drawer form of the task list; production uses a separate phone drawer. */
@@ -774,12 +782,14 @@ function buildRouter(
             >
               <SheetJoinScope>
                 <MobileStripFormContext.Provider value={strip.phoneForm}>
-                  <TaskListInDrawerContext.Provider value={drawer.value}>
-                    <SideTabStrip
-                      edge={strip.edge}
-                      ownsTitleBar={strip.ownsTitleBar}
-                    />
-                  </TaskListInDrawerContext.Provider>
+                  <MobileSidebarRoomContext value={strip.phoneRoom}>
+                    <TaskListInDrawerContext.Provider value={drawer.value}>
+                      <SideTabStrip
+                        edge={strip.edge}
+                        ownsTitleBar={strip.ownsTitleBar}
+                      />
+                    </TaskListInDrawerContext.Provider>
+                  </MobileSidebarRoomContext>
                 </MobileStripFormContext.Provider>
               </SheetJoinScope>
             </WindowsBridgeContext.Provider>
@@ -904,6 +914,7 @@ function resetStores(): void {
   useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   useSideTabStripStore.setState({
     widthPx: 240,
+    mobileWidthPx: 240,
     collapsed: false,
     dragCollapsed: null,
     groupBy: "kind",
@@ -1345,6 +1356,112 @@ describe("<SideTabStrip />", () => {
       });
       expect(screen.getByTestId("sidebar-task-history")).toBeTruthy();
     });
+
+    it.each<[string, StripOptions, string, ReadonlyArray<string>]>([
+      [
+        "docked",
+        {
+          ...PHONE_EXPANDED_STRIP,
+          phoneRoom: { widthPx: 300, contentWidth: 868, tiles: 1 },
+        },
+        "300px",
+        ["phone-strip-resize-handle"],
+      ],
+      [
+        "off screen",
+        {
+          ...PHONE_EXPANDED_STRIP,
+          phoneForm: "hidden",
+          phoneRoom: { widthPx: 300, contentWidth: 868, tiles: 1 },
+        },
+        "300px",
+        [],
+      ],
+      ["on a desktop", LEFT_STRIP, "240px", ["side-tab-strip-resize-handle"]],
+    ])(
+      "draws its width and its own resize handle: %s",
+      async (_where, options, width, handles) => {
+        const strip = await renderStrip("/elsewhere", options);
+
+        expect(strip.style.width).toBe(width);
+        expect(
+          within(strip)
+            .queryAllByRole("slider", { name: /resize/i })
+            .map((handle) => handle.dataset.testid),
+        ).toEqual(handles);
+      },
+    );
+
+    it.each([
+      { contentWidth: 868, widthPx: 240, nudged: 264 },
+      // One pane keeps 384 of 700, so the sidebar stops at 316.
+      { contentWidth: 700, widthPx: 300, nudged: 316 },
+    ])(
+      "widens from $widthPx to $nudged on ArrowRight in a $contentWidth shell",
+      async ({ contentWidth, widthPx, nudged }) => {
+        await renderStrip("/elsewhere", {
+          ...PHONE_EXPANDED_STRIP,
+          phoneRoom: { widthPx, contentWidth, tiles: 1 },
+        });
+
+        fireEvent.keyDown(
+          screen.getByRole("slider", { name: "Resize sidebar" }),
+          { key: "ArrowRight" },
+        );
+
+        expect(useSideTabStripStore.getState().mobileWidthPx).toBe(nudged);
+      },
+    );
+
+    it.each([
+      {
+        how: "is cancelled",
+        end: (_handle: HTMLElement): void => {
+          fireEvent.keyDown(window, { key: "Escape" });
+        },
+      },
+      {
+        how: "is released where it began",
+        end: (handle: HTMLElement): void => {
+          fireEvent(
+            handle,
+            pointerEvent("pointerup", {
+              pointerId: 3,
+              clientX: 316,
+              clientY: 10,
+              button: 0,
+            }),
+          );
+        },
+      },
+    ])(
+      "keeps the person's wider width when a press on the handle $how",
+      async ({ end }) => {
+        useSideTabStripStore.setState({ mobileWidthPx: 400 });
+        const strip = await renderStrip("/elsewhere", {
+          ...PHONE_EXPANDED_STRIP,
+          phoneRoom: { widthPx: 316, contentWidth: 700, tiles: 1 },
+        });
+        // The room has cut the person's width, so the strip measures the cut.
+        vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(
+          new DOMRect(0, 0, 316, 800),
+        );
+
+        const handle = screen.getByRole("slider", { name: "Resize sidebar" });
+        fireEvent(
+          handle,
+          pointerEvent("pointerdown", {
+            pointerId: 3,
+            clientX: 316,
+            clientY: 10,
+            button: 0,
+          }),
+        );
+        end(handle);
+
+        expect(useSideTabStripStore.getState().mobileWidthPx).toBe(400);
+      },
+    );
   });
 
   it("reserves skeleton rows before hydration while the top block and the foot stay live", async () => {
