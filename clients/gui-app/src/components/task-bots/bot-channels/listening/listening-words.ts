@@ -1,16 +1,17 @@
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
-import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { postsIn24h } from "@/components/chat/external-sender-label";
 import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
+import {
+  CHANNEL_LEVELS,
+  LINEAR_LEVELS,
+  type ServiceLevels,
+} from "./listening-levels";
 import { threadPlace } from "./listening-names";
 
-type LevelLabels = Readonly<Record<ListeningLevel, string>>;
-
 /** How one service's list of what a bot hears speaks. */
-export interface ListeningWords {
+export interface ListeningWords extends ServiceLevels {
   /** The panel's own title. Null: "Listening in <service>". */
   readonly title: string | null;
-  readonly placeLevels: LevelLabels;
-  readonly threadLevels: LevelLabels;
   /** A thread's title is its first message, so it is quoted. */
   readonly quotesThreads: boolean;
   /** A thread the service gave no title. */
@@ -29,12 +30,6 @@ export interface ListeningWords {
   readonly countsAll: boolean;
 }
 
-const CHANNEL_LEVELS: LevelLabels = {
-  everything: "Everything",
-  replies: "People’s replies",
-  mentions: "Mentions",
-};
-
 function counted({ posts }: ConnectorPlaceRow): string | null {
   return posts === null
     ? null
@@ -43,17 +38,14 @@ function counted({ posts }: ConnectorPlaceRow): string | null {
 
 const CHANNEL_WORDS: ListeningWords = {
   title: null,
-  placeLevels: CHANNEL_LEVELS,
-  threadLevels: CHANNEL_LEVELS,
+  ...CHANNEL_LEVELS,
   quotesThreads: true,
   unnamedThread: "a thread",
   traycerThread: "A Traycer thread",
   besideReceiver: (row) => {
     const inPlace = threadPlace(row);
     if (inPlace !== null) return `in ${inPlace}`;
-    const posts = counted(row);
-    if (posts === null) return null;
-    return `${posts} ${posts === "1" ? "post" : "posts"} in 24 h`;
+    return row.posts === null ? null : postsIn24h(row.posts);
   },
   namesSetter: true,
   elsewhere: "Mentions, direct messages, threads it follows",
@@ -63,16 +55,7 @@ const CHANNEL_WORDS: ListeningWords = {
 
 const LINEAR_WORDS: ListeningWords = {
   title: "Linear",
-  placeLevels: {
-    everything: "All comments",
-    replies: "Every reply",
-    mentions: "Mentions and replies",
-  },
-  threadLevels: {
-    everything: "All comments",
-    replies: "Every reply",
-    mentions: "Mentions only",
-  },
+  ...LINEAR_LEVELS,
   quotesThreads: false,
   unnamedThread: "an issue",
   traycerThread: "Its own thread",
@@ -88,13 +71,4 @@ const LINEAR_WORDS: ListeningWords = {
 
 export function listeningWords(provider: PlacesProvider): ListeningWords {
   return provider === "linear" ? LINEAR_WORDS : CHANNEL_WORDS;
-}
-
-/** A place's or a thread's level, as its service says it. */
-export function levelLabel(
-  words: ListeningWords,
-  row: Pick<ConnectorPlaceRow, "thread">,
-  level: ListeningLevel,
-): string {
-  return (row.thread === null ? words.placeLevels : words.threadLevels)[level];
 }

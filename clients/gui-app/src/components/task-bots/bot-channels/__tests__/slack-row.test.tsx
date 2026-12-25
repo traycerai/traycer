@@ -15,6 +15,7 @@ import type {
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import {
   BOT,
   DISABLED_SLACK,
@@ -442,21 +443,152 @@ describe("a Connect that needs Slack's own page", () => {
     expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
   });
 
-  it.each(["cancelled", "failed"] as const)(
-    "offers Slack again once the trip is %s, and the next press opens the page",
-    async (end) => {
-      const server = pageFirst(NOT_CONNECTED_SLACK, SIGN_IN);
-      await addUntilTheTrip(server);
+  it.each([
+    [
+      "names the bot, which the server says waits",
+      [
+        slackService({
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+        }),
+      ],
+      BOT.botChatId,
+    ],
+    ["names no bot where the server says nothing of a wait", null, null],
+  ] as const)("%s", async (_title, afterConnect, waitingBot) => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      slackApp: SIGN_IN,
+      onSlackAppConnect: () => {
+        server.state.chatServices = afterConnect;
+        return SIGN_IN;
+      },
+    });
+    await addUntilTheTrip(server);
 
-      endTrip(0, end);
-      const user = userEvent.setup();
-      await user.click(await findTile());
+    expect(slackPage.trips[0]).toMatchObject({ waitingBot });
+  });
 
-      await waitFor(() => {
-        expect(slackPage.trips).toHaveLength(2);
-      });
-    },
-  );
+  it("offers Slack again once the trip is cancelled, and the next press opens the page", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, SIGN_IN);
+    await addUntilTheTrip(server);
+
+    endTrip(0, "cancelled");
+    const user = userEvent.setup();
+    await user.click(await findTile());
+
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(2);
+    });
+  });
+
+  it("says Couldn't connect when the trip cannot start, and Try again opens the page", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, SIGN_IN);
+    await addUntilTheTrip(server);
+
+    endTrip(0, "failed");
+    expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
+    const user = userEvent.setup();
+    await user.click(buttonNamed("Try again"));
+
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(2);
+    });
+  });
+
+  it("keeps the row's buttons when Finish in Slack cannot start a trip", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [
+        slackService({
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          requestText: "Please approve",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await user.click(
+      await screen.findByRole("button", { name: "Finish in Slack" }),
+    );
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(1);
+    });
+
+    endTrip(0, "failed");
+
+    expect(
+      await screen.findByText("Couldn't connect. Try again."),
+    ).not.toBeNull();
+    expect(buttonNamed("Finish in Slack")).not.toBeNull();
+    expect(buttonNamed("Copy request")).not.toBeNull();
+    expect(buttonNamed("Cancel")).not.toBeNull();
+  });
+
+  function attemptView(
+    state: ReturnView["state"],
+    failure: ReturnView["failure"],
+  ): ReturnView {
+    return {
+      github: false,
+      key: "slack",
+      name: "Slack",
+      catalogueId: "slack",
+      phase: 1,
+      state,
+      busy: false,
+      doing: null,
+      failure,
+      browserFailed: false,
+      second: false,
+      cancelling: false,
+      exhausted: false,
+      copyLimit: false,
+      line: null,
+      workspace: null,
+    };
+  }
+
+  it("keeps the attempt open when Cancel fails, and ignores a late connected return", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, CONNECTED);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    const view = await addUntilTheTrip(server);
+    const user = userEvent.setup();
+
+    await user.click(buttonNamed("Cancel"));
+    slackPage.attempt = attemptView({ kind: "cancel-retry" }, null);
+    view.rerender(EDITABLE, server);
+
+    expect(await screen.findByText("Couldn't cancel")).not.toBeNull();
+    expect(buttonNamed("Cancel again")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+
+    slackPage.attempt = null;
+    endTrip(0, "connected");
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
+  });
+
+  it("lets Try again recover when a joined attempt fails without telling the row", async () => {
+    const server = pageFirst(NOT_CONNECTED_SLACK, CONNECTED);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    const view = await addUntilTheTrip(server);
+    const user = userEvent.setup();
+
+    slackPage.attempt = attemptView(
+      { kind: "failed" },
+      { code: "connector_state_expired", reason: null, approvalUrl: null },
+    );
+    view.rerender(EDITABLE, server);
+
+    expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
+    slackPage.attempt = null;
+    await user.click(buttonNamed("Try again"));
+
+    await inSlack();
+    expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
+  });
 
   it("reads both again and calls no route when it is canceled on Slack's page", async () => {
     const server = pageFirst(NOT_CONNECTED_SLACK, CONNECTED);
@@ -563,6 +695,130 @@ describe("the presses that go to chat-services", () => {
     });
     expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
   });
+
+  it("keeps the wait's controls when It was turned down fails", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServiceUpdateFailure: { kind: "unavailable" },
+      chatServices: [
+        slackService({
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          requestText: "Please approve",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await screen.findByText("Waiting for approval");
+
+    await user.click(buttonNamed("More for Slack"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "It was turned down" }),
+    );
+
+    expect(
+      await screen.findByText("Couldn't update Slack. Try again."),
+    ).not.toBeNull();
+    expect(buttonNamed("Copy request")).not.toBeNull();
+    expect(buttonNamed("Finish in Slack")).not.toBeNull();
+    expect(buttonNamed("More for Slack")).not.toBeNull();
+    expect(buttonNamed("Cancel")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+});
+
+describe("Add again and Try again when somebody has to connect Slack first", () => {
+  it.each<
+    [
+      string,
+      {
+        readonly slackApp: SlackAppState;
+        readonly facts: Partial<ChatService>;
+        readonly button: string;
+        readonly expected: string;
+      },
+    ]
+  >([
+    [
+      "removed and somebody else can connect",
+      {
+        slackApp: NONE,
+        facts: {
+          removed: true,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        },
+        button: "Add again",
+        expected: "Dana Reed can connect Slack",
+      },
+    ],
+    [
+      "removed and Slack must be connected again",
+      {
+        slackApp: NONE,
+        facts: { removed: true, reconnect: true },
+        button: "Add again",
+        expected: "Connect Slack again",
+      },
+    ],
+    [
+      "turned-down wait and somebody else can connect",
+      {
+        slackApp: NONE,
+        facts: {
+          waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+          whoCanConnect: "Dana Reed",
+        },
+        button: "Try again",
+        expected: "Dana Reed can connect Slack",
+      },
+    ],
+    [
+      "turned-down wait and Slack must be connected again",
+      {
+        slackApp: NONE,
+        facts: {
+          waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+          reconnect: true,
+        },
+        button: "Try again",
+        expected: "Connect Slack again",
+      },
+    ],
+    [
+      "stored refusal and somebody else can connect",
+      {
+        slackApp: { state: "none", refusal: "admin_denied" },
+        facts: { whoCanConnect: "Dana Reed", requestText: "Please" },
+        button: "Try again",
+        expected: "Dana Reed can connect Slack",
+      },
+    ],
+  ])(
+    "shows who must connect after %s, and Dismiss returns without ending the server record",
+    async (_name, { slackApp, facts, button, expected }) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        slackApp,
+        chatServices: [slackService(facts)],
+      });
+      const user = userEvent.setup();
+      mount(server, EDITABLE);
+
+      await user.click(await screen.findByRole("button", { name: button }));
+
+      expect(await screen.findByText(expected)).not.toBeNull();
+      expect(opsOf(server, "slack-app.connect")).toEqual([]);
+
+      await user.click(buttonNamed("Dismiss"));
+
+      expect(
+        await screen.findByRole("button", { name: button }),
+      ).not.toBeNull();
+      expect(opsOf(server, "chat-services.update")).toEqual([]);
+    },
+  );
 });
 
 describe("Add again on a bot removed in Slack", () => {
@@ -836,6 +1092,46 @@ describe("✕ on a row the server remembers without an install", () => {
       ]);
     });
     expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
+  });
+
+  it("does not call chat-services when dismissing admin_denied on a server without it", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: null,
+      chatServiceUpdateFailure: { kind: "unavailable" },
+      onSlackAppConnect: () =>
+        connectAnswer({ state: "none", refusal: "admin_denied" }),
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await user.click(await findTile());
+    expect(await screen.findByText(TURNED_DOWN)).not.toBeNull();
+
+    await user.click(buttonNamed("Dismiss"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("locks non-removal Slack actions when the bot's sandbox is removed", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      slackApp: CONNECTED,
+      chatServices: [slackService({ permissions: "refused" })],
+    });
+    const user = userEvent.setup();
+    mount(server, { ...EDITABLE, sandboxRemoved: true });
+    const allow = await screen.findByRole("button", {
+      name: "Allow new permissions",
+    });
+
+    expect(buttonOf(allow).disabled).toBe(true);
+    await user.click(buttonNamed("More for Slack"));
+    const item = await screen.findByRole("menuitem", {
+      name: "Remove from Slack",
+    });
+    expect(item.getAttribute("aria-disabled")).toBeNull();
   });
 });
 
@@ -1336,6 +1632,10 @@ describe("the Slack row by keyboard", () => {
 
     await user.keyboard(" ");
     await inSlack();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(
+      document.activeElement?.closest('[data-service="slack"]'),
+    ).not.toBeNull();
 
     await tabTo(user, buttonNamed("More for Slack"));
     await user.keyboard("{Enter}");
@@ -1368,6 +1668,24 @@ describe("the Slack row by keyboard", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(tile()).not.toBeNull();
     });
+    expect(document.activeElement).toBe(tile());
     expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
+  });
+
+  it("moves focus to Add after Cancel when another service stays in the list", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK, TELEGRAM],
+      slackApp: { state: "waiting", installKey: INSTALL_KEY },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await tabTo(user, await screen.findByRole("button", { name: "Cancel" }));
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    });
+    expect(document.activeElement).toBe(buttonNamed("Add"));
   });
 });

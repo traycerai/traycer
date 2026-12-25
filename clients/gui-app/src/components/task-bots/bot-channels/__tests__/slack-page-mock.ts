@@ -1,7 +1,8 @@
-import type { SlackPage } from "@/hooks/bot-connectors/use-slack-page";
+import type {
+  SlackPage,
+  SlackPageTrip,
+} from "@/hooks/bot-connectors/use-slack-page";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
-
-type Trip = Parameters<SlackPage["open"]>[0];
 
 /**
  * Slack's own page, held open: the test reads the trips a row asked for and
@@ -9,13 +10,15 @@ type Trip = Parameters<SlackPage["open"]>[0];
  * `vi.mock("@/hooks/bot-connectors/use-slack-page", ...)`.
  */
 export const slackPage: {
-  readonly trips: Trip[];
+  readonly trips: SlackPageTrip[];
   attempt: ReturnView | null;
-} = { trips: [], attempt: null };
+  onCancel: (() => boolean | Promise<boolean>) | null;
+} = { trips: [], attempt: null, onCancel: null };
 
 export function resetSlackPage(): void {
   slackPage.trips.length = 0;
   slackPage.attempt = null;
+  slackPage.onCancel = null;
 }
 
 export function useSlackPage(): SlackPage {
@@ -23,6 +26,11 @@ export function useSlackPage(): SlackPage {
     attempt: slackPage.attempt,
     open: (trip) => {
       slackPage.trips.push(trip);
+    },
+    cancel: async () => {
+      if (slackPage.onCancel !== null) return slackPage.onCancel();
+      slackPage.attempt = null;
+      return true;
     },
   };
 }

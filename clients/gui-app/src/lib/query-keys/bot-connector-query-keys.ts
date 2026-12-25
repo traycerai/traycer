@@ -37,6 +37,10 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
 const UNNAMED_BOT = "unnamed-bot";
+const taskChatServicesPrefix = [
+  "bot-connector-settings",
+  "task-chat-services",
+] as const;
 
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
@@ -132,6 +136,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  /** The chat services of every bot of a task. */
+  taskChatServices: (
+    scope: BotConnectorReadScope,
+    taskId: string,
+  ): readonly unknown[] => [
+    ...taskChatServicesPrefix,
+    ...scopeParts(scope),
+    taskId,
+  ],
   slackApp: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -222,13 +235,11 @@ export function isBotConnectorRead(
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
 ): boolean {
-  const owner =
-    queryKey[1] === usagePrefix[1]
-      ? scopeParts(scope)
-      : [...scopeParts(scope), ...botParts(bot)];
   return (
     queryKey[0] === "bot-connector-settings" &&
-    owner.every((part, index) => queryKey[index + 2] === part)
+    readOwner(queryKey[1], scope, bot).every(
+      (part, index) => queryKey[index + 2] === part,
+    )
   );
 }
 
@@ -238,6 +249,19 @@ export function isUnnamedBotRead(queryKey: readonly unknown[]): boolean {
     usagePrefix.every((part, index) => queryKey[index] === part) &&
     queryKey.at(-1) === UNNAMED_BOT
   );
+}
+
+/** What a read of `kind` that shows `bot` names after its kind. */
+function readOwner(
+  kind: unknown,
+  scope: BotConnectorReadScope,
+  bot: ConnectorBotKey,
+): readonly unknown[] {
+  if (kind === usagePrefix[1]) return scopeParts(scope);
+  if (kind === taskChatServicesPrefix[1]) {
+    return [...scopeParts(scope), bot.taskId];
+  }
+  return [...scopeParts(scope), ...botParts(bot)];
 }
 
 /** The reads that show which GitLab projects reach a bot, for every bot. */

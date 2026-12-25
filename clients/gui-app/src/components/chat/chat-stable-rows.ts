@@ -2,6 +2,7 @@ import type {
   BackgroundEventEnding,
   ChatMessage,
 } from "@/stores/composer/chat-store";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { buildRowKeyToIndex } from "./chat-messages-scroll-helpers";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 
@@ -340,6 +341,7 @@ export function isTranscriptListRowUnchanged(
   if (a.ordinal !== b.ordinal) return false;
   if (a.kind === "hydrated") {
     if (b.kind !== "hydrated") return false;
+    if (!jsonValuesEqual(a.outsideFold, b.outsideFold)) return false;
     if (a.part === null || b.part === null) {
       // One side splits and the other does not: the row changed shape, so it
       // is never unchanged however its fields compare.

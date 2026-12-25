@@ -1426,7 +1426,7 @@ export interface HarnessOptions {
   readonly botName: string;
   readonly canEdit: boolean;
   readonly saving: boolean;
-  readonly sandboxRemoved: boolean;
+  readonly sandboxRemoved?: boolean;
   readonly onConnect?: (
     provider: BotChannelProvider | ConnectorMentionChoice["provider"],
     success: () => void,

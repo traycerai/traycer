@@ -2,12 +2,12 @@ import { useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
-import { levelChoices } from "@/components/task-bots/bot-channels/listening/listening-levels";
-import { rowName } from "@/components/task-bots/bot-channels/listening/listening-names";
 import {
+  levelChoices,
   levelLabel,
-  listeningWords,
-} from "@/components/task-bots/bot-channels/listening/listening-words";
+} from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { rowName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
   Select,
   SelectContent,

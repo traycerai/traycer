@@ -50,9 +50,10 @@ function readOf(form: BotChannelsForm): string {
 /** What the bot settings dialog does around the section: Save runs the writes. */
 function Harness(props: HarnessOptions): ReactNode {
   const [saved, setSaved] = useState("");
-  const mentions = useBotMentions(props.bot, props.canEdit, false);
+  const removed = props.sandboxRemoved === true;
+  const mentions = useBotMentions(props.bot, props.canEdit, removed);
   const form = useBotChannelsForm({
-    removalsOnly: false,
+    removalsOnly: removed,
     bot: props.bot,
     botName: props.botName,
     saved: BLUE_SAVED,
@@ -86,7 +87,7 @@ function Harness(props: HarnessOptions): ReactNode {
         mentions={mentions}
         profile={props.botName}
         disabled={props.saving}
-        sandboxRemoved={props.sandboxRemoved}
+        sandboxRemoved={removed}
         onConnect={(provider, success) => {
           connectRequests.push(provider);
           if (props.onConnect !== undefined) {

@@ -121,6 +121,12 @@ interface AttemptActionsProps {
 
 /** What can be done about an open attempt now. */
 export function AttemptActions(props: AttemptActionsProps): ReactNode {
+  const phase = attemptPhase(props.view);
+  // Opening has only Cancel; keeping it outside the fragment lets focus move
+  // onto the first way-on button once one mounts beside Cancel.
+  if (phase === "opening" || phase === "cancelling") {
+    return <CancelAttempt view={props.view} />;
+  }
   return (
     <>
       <AttemptWaysOn {...props} />

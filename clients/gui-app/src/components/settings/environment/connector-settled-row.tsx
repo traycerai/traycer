@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { ArrowUpRight } from "lucide-react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -10,9 +11,11 @@ import {
   type LinearNeed,
 } from "@traycer/protocol/environment/linear-standing";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { CopyRequestButton } from "@/components/task-bots/bot-channels/copy-request-button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
@@ -27,10 +30,13 @@ import {
   endsAdminWait,
   linearWithoutBots,
   serverActionOffered,
+  slackStanding,
   type ConnectorListing,
   type RenderedConnectorRows,
+  type SlackStanding,
 } from "./connector-list-model";
 import {
+  ConnectorLine,
   ConnectorMenu,
   ConnectorRowHead,
   ConnectorRowPanel,
@@ -69,6 +75,7 @@ export interface ConnectorRowPage {
 export interface ConnectorListPage extends ConnectorRowPage {
   readonly environmentId: string | null;
   readonly rows: RenderedConnectorRows;
+  readonly slack: SlackServiceResponse | null;
   /** The connector whose disconnect is on its way. */
   readonly disconnectingKey: string | null;
   /** Connects or reconnects it, or disconnects one that is connected. */
@@ -112,8 +119,17 @@ function needLine(need: LinearNeed, personal: boolean): StandingLine {
   };
 }
 
-function standingLine(listing: ConnectorListing): StandingLine | null {
+function standingLine(
+  listing: ConnectorListing,
+  slack: SlackStanding,
+): StandingLine | null {
   const { server, managed } = listing;
+  if (slack.request !== null)
+    return { tone: "asked", line: "Waiting for approval" };
+  if (slack.connectAgain) {
+    const account = connectorShownAccount(listing.service);
+    return account === null ? null : { tone: "plain", line: account };
+  }
   const address =
     server === undefined || managed ? null : connectorAddress(server);
   switch (listing.standing) {
@@ -158,7 +174,7 @@ function SettledService(props: SettledRowProps): ReactNode {
       turnOn={null}
       pending={page.disconnectingKey === listing.key}
       items={
-        page.canEdit && service !== undefined
+        page.canEdit && service !== undefined && listing.standing !== "absent"
           ? [
               {
                 label: disconnectLabel,
@@ -385,12 +401,7 @@ function SettledRow(
         name={name}
         catalogueId={catalogueId}
         wraps={wraps}
-        status={
-          <Standing
-            name={name}
-            standing={rowLine(listing, page.usage, personal)}
-          />
-        }
+        status={<Standing listing={listing} page={page} />}
         actions={
           <>
             {difference === undefined ? null : (
@@ -475,6 +486,7 @@ function rowLine(
   listing: ConnectorListing,
   usage: ConnectorListPage["usage"],
   personal: boolean,
+  slack: SlackStanding,
 ): StandingLine | null {
   const need = shownNeed(listing);
   if (need !== null) return needLine(need, personal);
@@ -483,18 +495,31 @@ function rowLine(
       tone: "done",
       line: COPY.noBots(connectorShownAccount(listing.service)),
     };
-  return standingLine(listing);
+  return standingLine(listing, slack);
 }
 
-function Standing(props: {
-  readonly name: string;
-  readonly standing: StandingLine | null;
-}): ReactNode {
-  const { name, standing } = props;
-  return standing === null ? null : (
-    <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
-      {null}
-    </ConnectorStatus>
+function Standing(props: SettledRowProps): ReactNode {
+  const { listing, page } = props;
+  const personal = useConfigurationIsPersonal();
+  const slack = slackStanding(listing, page.slack);
+  const standing = rowLine(listing, page.usage, personal, slack);
+  return (
+    <>
+      {standing === null ? null : (
+        <ConnectorStatus
+          name={listing.name}
+          tone={standing.tone}
+          line={standing.line}
+        >
+          {null}
+        </ConnectorStatus>
+      )}
+      {slack.leftBehind.length === 0 ? null : (
+        <ConnectorLine tone="plain">
+          {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove them in Slack.`}
+        </ConnectorLine>
+      )}
+    </>
   );
 }
 
@@ -622,28 +647,60 @@ function TurnOnButton(props: {
   );
 }
 
+/** Whether a press can finish the connection, or sign in to it. */
+function offersConnect(listing: ConnectorListing): boolean {
+  const { standing } = listing;
+  return (
+    standing === "unfinished" ||
+    standing === "absent" ||
+    (standing === "signed-out" && serverActionOffered(listing))
+  );
+}
+
 /** Finishes a connection, or signs in to somebody's own connector. */
 function ConnectButton(
   props: SettledRowProps & { readonly variant: "default" | "outline" },
 ): ReactNode {
   const { listing, page } = props;
-  const { standing, service, need } = listing;
-  if (
-    !page.canEdit ||
-    page.environmentId === null ||
-    // Only a Linear admin can give what is missing.
-    need?.kind === "admin" ||
-    !(
-      standing === "unfinished" ||
-      (standing === "signed-out" && serverActionOffered(listing))
-    )
-  )
-    return null;
+  const { service, standing, need } = listing;
+  if (!page.canEdit || page.environmentId === null) return null;
+  const disabled = page.held || listing.blocked;
+  const slack = slackStanding(listing, page.slack);
+  if (slack.connectAgain && service !== undefined)
+    return (
+      <Button
+        type="button"
+        disabled={disabled}
+        onClick={({ currentTarget }) =>
+          page.onReconnect(service, currentTarget)
+        }
+      >
+        Connect Slack again
+        <ArrowUpRight aria-hidden />
+      </Button>
+    );
+  if (slack.request !== null)
+    return (
+      <>
+        <CopyRequestButton text={slack.request} next size="default" />
+        <Button
+          type="button"
+          variant="outline"
+          disabled={disabled}
+          onClick={(event) => page.onPress(listing, event.currentTarget)}
+        >
+          Finish in Slack
+          <ArrowUpRight aria-hidden />
+        </Button>
+      </>
+    );
+  // Only a Linear admin can give what is missing.
+  if (need?.kind === "admin" || !offersConnect(listing)) return null;
   return (
     <Button
       type="button"
       variant={props.variant}
-      disabled={page.held || listing.blocked}
+      disabled={disabled}
       onClick={({ currentTarget }) => {
         if (need !== null && service !== undefined)
           page.onReconnect(service, currentTarget);

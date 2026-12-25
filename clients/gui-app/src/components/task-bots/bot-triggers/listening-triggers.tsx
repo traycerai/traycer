@@ -2,11 +2,9 @@ import type { ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { levelLabel } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
-import {
-  levelLabel,
-  listeningWords,
-} from "@/components/task-bots/bot-channels/listening/listening-words";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import { ServiceTitle } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
 
