@@ -428,7 +428,10 @@ function rowSettlements(
   return settlements;
 }
 
-/** Whether a row the list holds is another person's message. */
+/**
+ * Whether a row the list holds is another person's message. A line saying what
+ * happened in a place outside is nobody's.
+ */
 function isOtherPersonRow(
   row: TranscriptListRow,
   authorship: Authorship,
@@ -436,6 +439,7 @@ function isOtherPersonRow(
   return (
     row.kind === "hydrated" &&
     row.model.role === "user" &&
+    !isExternalNoteLine(row.model) &&
     personSide(row.model, authorship) !== "you"
   );
 }
