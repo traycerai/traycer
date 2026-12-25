@@ -32,6 +32,7 @@ const BOT_QUERY = {
 };
 const STAMP = "2026-12-12T08:30:00.000Z";
 const TELEGRAM_ID = "22222222-2222-4222-8222-222222222222";
+const TICKET = "ticket_0123456789-abcdef";
 
 const BINDING_WRITE: ConnectorBindingWrite = {
   id: "binding-1",
@@ -638,6 +639,63 @@ describe("botConnectorSettingsViaHttp routes", () => {
       expect(sent[0]?.request.body).toEqual(body);
     },
   );
+
+  it("reads what a ticket offers with GET and the ticket in the path", async () => {
+    const choice = {
+      username: "my_triage_bot",
+      choices: [{ bot: BOT, botName: "Triage Bot", taskName: "Checkout" }],
+      chosen: BOT,
+    };
+    const { transport, sent } = transportAnswering(json(200, choice));
+
+    expect(
+      await call(transport, { op: "telegram.ticket", ticket: TICKET }),
+    ).toEqual({ kind: "ok", answer: { op: "telegram.ticket", choice } });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe(
+      `/api/connector-bindings/telegram/ticket/${TICKET}`,
+    );
+    expect(sent[0]?.url.search).toBe("");
+  });
+
+  it("attaches a ticket's bot with a POST and reads the link", async () => {
+    const url = "https://t.me/traycer_bot?start=attach";
+    const { transport, sent } = transportAnswering(json(200, { url }));
+
+    expect(
+      await call(transport, {
+        op: "telegram.attach",
+        write: { ...BOT, ticket: TICKET },
+      }),
+    ).toEqual({ kind: "ok", answer: { op: "telegram.attach", url } });
+    expect(sent[0]?.request.method).toBe("POST");
+    expect(sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/channels/telegram/attach",
+    );
+    expect(sent[0]?.request.body).toEqual({ ...BOT, ticket: TICKET });
+  });
+
+  it.each<BotConnectorSettingsRequest>([
+    { op: "telegram.ticket", ticket: TICKET },
+    { op: "telegram.attach", write: { ...BOT, ticket: TICKET } },
+  ])("reads an ended ticket on $op as not found", async (request) => {
+    const { transport } = transportAnswering(json(404, { code: "ANY" }));
+
+    expect(await call(transport, request)).toEqual({ kind: "not_found" });
+  });
+
+  it("reads a bot already connected on a refused attach", async () => {
+    const { transport } = transportAnswering(
+      json(409, { code: "ALREADY_CONNECTED" }),
+    );
+
+    expect(
+      await call(transport, {
+        op: "telegram.attach",
+        write: { ...BOT, ticket: TICKET },
+      }),
+    ).toEqual({ kind: "telegram_connected" });
+  });
 
   it.each([
     [

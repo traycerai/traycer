@@ -145,7 +145,7 @@ describe("the channel list", () => {
         screen.getByRole("button", { name: `Connect ${name}` }).textContent,
       ).toBe("Connect");
     }
-    expect(screen.queryByRole("switch", { name: "Telegram" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Telegram" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Connect Discord" }));
 
@@ -271,7 +271,9 @@ describe("the channel list", () => {
     await screen.findByText("Couldn't load Channels.");
 
     expect(switchNamed("Slack")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Telegram" })).toBeTruthy();
+    expect(
+      await screen.findByRole("switch", { name: "Telegram" }),
+    ).toBeTruthy();
     expect(screen.queryByText("GitHub")).toBeNull();
   });
 

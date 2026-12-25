@@ -14,7 +14,6 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
@@ -51,13 +50,6 @@ const OWN_APP: SlackAppState = {
 describe("the picture a Save of a changed look sends", () => {
   const MASCOT_FAILED = "Couldn't save Mascot. Save again to retry.";
   const NEVER = new Promise<void>(() => undefined);
-  const TELEGRAM: BotChannel = {
-    provider: "telegram",
-    state: "connected",
-    installKey: "TG1",
-    enabled: true,
-    handle: "triage_bot",
-  };
 
   /** What the server had been sent when the host was asked to save the look. */
   let sentAtAppearance: ReadonlyArray<string> = [];
@@ -328,23 +320,16 @@ describe("the picture a Save of a changed look sends", () => {
     ["hangs as it is uploaded", () => ({ pictureStageGate: NEVER })],
     ["hangs as it is named", () => ({ pictureUpdateGate: NEVER })],
   ])(
-    "saves the look, turns the other channel off and closes, saying nothing, when the picture %s",
+    "saves the look and closes, saying nothing, when the picture %s",
     async (_name, failing) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const server = newServer({
         ...failing(),
-        channels: [ENABLED_SLACK, TELEGRAM],
+        channels: [ENABLED_SLACK],
       });
       const user = newUser();
       const dialog = await openReady(server, true);
 
-      await user.click(
-        within(dialog).getByRole("button", { name: "Telegram" }),
-      );
-      await user.click(
-        await screen.findByRole("switch", { name: "Direct messages" }),
-      );
-      await user.click(screen.getByRole("button", { name: "Close Telegram" }));
       await pickOtherMascot(user, dialog);
       await user.click(saveButton());
       await waitFor(() => {
@@ -356,9 +341,6 @@ describe("the picture a Save of a changed look sends", () => {
 
       await closed();
       expect(host.appearanceWrites).toBe(1);
-      expect(opsOf(server, "channels.update")).toMatchObject([
-        { write: { provider: "telegram", enabled: false } },
-      ]);
       expect(server.state.picture.pictureId).toBeNull();
     },
   );

@@ -31,6 +31,7 @@ import type { SlackAppState } from "@traycer/protocol/environment/connector-slac
 import type {
   TelegramChannelResponse,
   TelegramState,
+  TelegramTicketResponse,
 } from "@traycer/protocol/environment/connector-telegram";
 import type {
   BotChannelProvider,
@@ -232,6 +233,8 @@ interface ServerState {
     string,
     BotConnectorSettingsFailure | undefined
   > | null;
+  /** What the claim dialog reads for a ticket; fails as the Telegram read does. */
+  telegramTicket: TelegramTicketResponse;
   /** What the Telegram read answers; a claim and the writes move it. */
   telegram: TelegramChannelResponse;
   telegramReadFailure: BotConnectorSettingsFailure | null;
@@ -415,6 +418,8 @@ export interface Server {
 export const TELEGRAM_SETUP_ID = "22222222-2222-4222-8222-222222222222";
 export const TELEGRAM_INSTALL_KEY = "33333333-3333-4333-8333-333333333333";
 export const TELEGRAM_OPEN_LINK = "https://t.me/triage_bot";
+/** The link attaching a ticket's bot answers with. */
+export const TELEGRAM_ATTACH_LINK = "https://t.me/traycer_bot?start=attach";
 
 /** The link the `count`th claim of a server answers with. */
 export function telegramCodeUrl(count: number): string {
@@ -454,20 +459,15 @@ function telegramStateOf(
   });
 }
 
-/** The Telegram calls of a bot's Channels; the claim page's are not served. */
-type TelegramRequest = Exclude<
-  Extract<BotConnectorSettingsRequest, { op: `telegram.${string}` }>,
-  { op: "telegram.ticket" | "telegram.attach" }
+type TelegramRequest = Extract<
+  BotConnectorSettingsRequest,
+  { op: `telegram.${string}` }
 >;
 
 function isTelegramRequest(
   request: BotConnectorSettingsRequest,
 ): request is TelegramRequest {
-  return (
-    request.op.startsWith("telegram.") &&
-    request.op !== "telegram.ticket" &&
-    request.op !== "telegram.attach"
-  );
+  return request.op.startsWith("telegram.");
 }
 
 /** The claim and the writes, each moving the state the read answers. */
@@ -486,6 +486,14 @@ function telegramAnswers(
         state.telegramReadFailure ?? {
           kind: "ok",
           answer: { op, telegram: state.telegram },
+        }
+      );
+    }
+    if (op === "telegram.ticket") {
+      return (
+        state.telegramReadFailure ?? {
+          kind: "ok",
+          answer: { op, choice: state.telegramTicket },
         }
       );
     }
@@ -527,6 +535,8 @@ function telegramAnswers(
           kind: "ok",
           answer: { op, state: move({ kind: "none" }) },
         };
+      case "telegram.attach":
+        return { kind: "ok", answer: { op, url: TELEGRAM_ATTACH_LINK } };
       case "telegram.finish":
         return {
           kind: "ok",
@@ -1300,6 +1310,7 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsByCursor: null,
     optionsSelectedScopeKeyByCursor: null,
     optionsFailureByCursor: null,
+    telegramTicket: { username: "my_triage_bot", choices: [], chosen: null },
     telegram: telegramRead(telegramStateOf(init.channels)),
     telegramReadFailure: null,
     telegramClaimFailure: null,
@@ -1425,7 +1436,7 @@ function telegramGateFor(
   state: ServerState,
   op: TelegramRequest["op"],
 ): Promise<void> | null {
-  if (op === "telegram.get") return null;
+  if (op === "telegram.get" || op === "telegram.ticket") return null;
   return op === "telegram.claim"
     ? state.telegramClaimGate
     : state.telegramWriteGate;

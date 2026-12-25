@@ -40,6 +40,7 @@ import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
+import { ConnectorAppLinkInbox } from "../ipc/connector-app-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
@@ -402,6 +403,7 @@ export async function runDesktopStartup(): Promise<void> {
 
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
+  readonly connectorAppLinks: ConnectorAppLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
@@ -492,6 +494,7 @@ async function runTestStartupPhases(
     ),
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorAppLinks: new ConnectorAppLinkInbox(),
     pendingAuthReturnSignal: false,
     bridge: null,
   };
@@ -516,6 +519,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     ),
     config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorAppLinks: new ConnectorAppLinkInbox(),
     pendingAuthReturnSignal: false,
     bridge: null,
   };
@@ -685,6 +689,7 @@ export function runPreReady(state: BootState): void {
   registerDeepLinkHandling(
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
+    (link) => state.connectorAppLinks.receive(link),
   );
 }
 
@@ -1998,22 +2003,20 @@ function wireAppLifecycle(
   services: LifecycleServices,
   authorizeWindowTeardown: () => void,
 ): void {
-  state.connectorReturns.install(
-    services.bridge,
-    services.windowRegistry,
-    () => {
-      if (services.quitState.isQuitting()) return;
-      if (services.windowRegistry.records().length === 0) {
-        openWindowWithoutLiveWindow(services);
-      } else {
-        // Dead renderers still occupy their saved window IDs.
-        void services.windowRegistry.create({
-          initialRoute: null,
-          beforeLoad: null,
-        });
-      }
-    },
-  );
+  const reopen = (): void => {
+    if (services.quitState.isQuitting()) return;
+    if (services.windowRegistry.records().length === 0) {
+      openWindowWithoutLiveWindow(services);
+    } else {
+      // Dead renderers still occupy their saved window IDs.
+      void services.windowRegistry.create({
+        initialRoute: null,
+        beforeLoad: null,
+      });
+    }
+  };
+  for (const inbox of [state.connectorReturns, state.connectorAppLinks])
+    inbox.install(services.bridge, services.windowRegistry, reopen);
 
   app.on("window-all-closed", () => {
     // macOS: keep the app alive so the dock / tray stays responsive.

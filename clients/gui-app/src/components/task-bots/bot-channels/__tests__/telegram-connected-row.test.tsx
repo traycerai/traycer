@@ -248,17 +248,21 @@ describe("a connected bot's row", () => {
 });
 
 describe("getting into Telegram", () => {
-  it("opens the person's own link where Telegram is installed", async () => {
+  it("asks for the person's link once for two presses in one frame, and opens it where Telegram is installed", async () => {
     const view = mountConnected(CONNECTED, { installed: true });
     await drawn(view);
 
-    await view.user.click(
-      screen.getByRole("button", { name: "Open in Telegram" }),
-    );
+    const open = screen.getByRole("button", { name: "Open in Telegram" });
+    act(() => {
+      open.click();
+      open.click();
+    });
 
     await waitFor(() =>
-      expect(view.runnerHost.openedExternalLinks).toEqual([PERSON_LINK]),
+      expect(view.runnerHost.openedExternalLinks).not.toEqual([]),
     );
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    expect(view.runnerHost.openedExternalLinks).toEqual([PERSON_LINK]);
     expect(cloud.requests.map((request) => request.body)).toEqual([
       { installKey: TELEGRAM_INSTALL_KEY },
     ]);

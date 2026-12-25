@@ -203,6 +203,7 @@ function host(options: {
     deviceDescriber: null,
     linkLoginDeepLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,

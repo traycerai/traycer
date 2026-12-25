@@ -50,6 +50,7 @@ import {
 import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
+import { MobileConnectorAppLinks } from "../connector-app-links";
 import { MobileConnectorReturns } from "../connector-returns";
 import { readPackagedIapKey } from "../iap-key";
 import { MobileRunnerHost } from "../mobile-runner-host";
@@ -331,11 +332,19 @@ function bootstrap(): void {
   const connectorReturns = Capacitor.isNativePlatform()
     ? new MobileConnectorReturns(config)
     : null;
-  linkLoginDeepLinks?.start(connectorReturns);
+  const connectorAppLinks = Capacitor.isNativePlatform()
+    ? new MobileConnectorAppLinks(config.returnScheme)
+    : null;
+  linkLoginDeepLinks?.start(connectorReturns, connectorAppLinks);
   // The probe gates connector returns only. Sign-in and mounting the GUI
   // must still work if the native bridge never answers.
   void connectorReturns?.checkRegistration(AuthSession);
-  void mount({ pushRegistration, linkLoginDeepLinks, connectorReturns });
+  void mount({
+    pushRegistration,
+    linkLoginDeepLinks,
+    connectorReturns,
+    connectorAppLinks,
+  });
 }
 
 /**
@@ -352,6 +361,7 @@ async function mount(input: {
   readonly pushRegistration: MobilePushRegistration | null;
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly connectorAppLinks: MobileConnectorAppLinks | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
   // The stylesheet that matches `setPhoneLayoutOnly` above: the installed
@@ -421,6 +431,7 @@ async function mount(input: {
       : null,
     linkLoginDeepLinks,
     connectorReturns: input.connectorReturns,
+    connectorAppLinks: input.connectorAppLinks,
     // Native-only, like the two above: the share sheet is the OS surface a
     // phone user saves through, and neither plugin has a web implementation
     // worth preferring over the browser save APIs gui-app already falls back

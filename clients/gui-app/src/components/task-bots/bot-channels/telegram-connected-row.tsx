@@ -20,6 +20,7 @@ import { useTelegramInstalledQuery } from "@/hooks/bot-connectors/use-telegram-i
 import { useTelegramPersonLinkMutation } from "@/hooks/bot-connectors/use-telegram-person-link-mutation";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
 import { ChannelSwitch, ChannelTitle } from "./channel-row";
@@ -56,15 +57,17 @@ function useInTelegram(
   const openLink = useOpenLink();
   const installed = useTelegramInstalledQuery();
   const link = useTelegramPersonLinkMutation();
+  const slot = useWriteSlot<"open">();
   const here = isMobileApp() || installed.data === true;
   const go = (url: string): void => {
     if (here) void openLink(url, "auth", null);
     else show({ kind: "scan", url });
   };
   return {
-    opening: link.isPending,
+    opening: slot.holder !== null,
     open: () => {
-      if (link.isPending) return;
+      const release = slot.take("open");
+      if (release === null) return;
       if (!here) show({ kind: "scan", url: null });
       link.mutate(connected.installKey, {
         onSuccess: go,
@@ -72,6 +75,7 @@ function useInTelegram(
           show(null);
           toast.error("Couldn’t open Telegram. Try again.");
         },
+        onSettled: release,
       });
     },
     addToGroup: () => go(`https://t.me/${connected.username}?startgroup=true`),

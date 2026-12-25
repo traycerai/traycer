@@ -20,8 +20,10 @@ import {
   EDITABLE,
   ENABLED_SLACK,
   NOT_CONNECTED_SLACK,
+  UNCONNECTED_GITHUB,
   buttonNamed,
   buttonOf,
+  chatMention,
   createServer,
   isChecked,
   mount,
@@ -801,16 +803,16 @@ describe("a bot with its own Slack app connected", () => {
   });
 
   it("is left alone by a Save of another channel's edit, which still lands", async () => {
-    const server = connectedServer({ channels: [ENABLED_SLACK, TELEGRAM] });
+    const server = connectedServer({
+      channels: [ENABLED_SLACK],
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [chatMention("discord")],
+    });
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await slackSwitchOn();
 
-    await user.click(buttonNamed("Telegram"));
-    await user.click(
-      await screen.findByRole("switch", { name: "Direct messages" }),
-    );
-    await user.click(buttonNamed("Close Telegram"));
+    await user.click(await screen.findByRole("switch", { name: "Discord" }));
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
@@ -818,9 +820,7 @@ describe("a bot with its own Slack app connected", () => {
         screen.getByRole("status", { name: "Save result" }).textContent,
       ).toMatch(/:true$/);
     });
-    expect(opsOf(server, "channels.update")).toMatchObject([
-      { write: { provider: "telegram", enabled: false } },
-    ]);
+    expect(opsOf(server, "mentions.update")).toHaveLength(1);
     expect(opsOf(server, "slack-app.connect")).toEqual([]);
     expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
   });
@@ -888,11 +888,8 @@ describe("the Slack row's reach", () => {
     expect(screen.queryByRole("button", { name: "Slack" })).toBeNull();
     const failed = reads(server);
 
-    await user.click(buttonNamed("Telegram"));
-    expect(
-      await screen.findByRole("switch", { name: "Direct messages" }),
-    ).not.toBeNull();
-    await user.click(buttonNamed("Close Telegram"));
+    const telegram = await screen.findByRole("switch", { name: "Telegram" });
+    expect(telegram.hasAttribute("disabled")).toBe(false);
 
     server.state.slackAppFailure = null;
     await user.click(buttonNamed("Retry"));
@@ -933,34 +930,31 @@ describe("while the read of the Slack app is out", () => {
   };
 
   it.each<[string, BotChannel, string, string]>([
-    ["installed", TELEGRAM, "Telegram", "Direct messages"],
+    ["connected", TELEGRAM, "switch", "Telegram"],
     [
-      "not installed",
+      "not connected",
       { provider: "telegram", state: "not_connected" },
+      "button",
       "Connect Telegram",
-      "Create bot",
     ],
   ])(
     "draws the rest with Telegram %s, and only the Slack row loads",
-    async (_name, telegram, press, control) => {
+    async (_name, telegram, role, control) => {
       const gate = Promise.withResolvers<void>();
       const server = createServer({
         channels: [DISABLED_SLACK, telegram],
         slackApp: NONE,
         slackAppGetGate: gate.promise,
       });
-      const user = userEvent.setup();
       mount(server, EDITABLE);
-      const row = await screen.findByRole("button", { name: press });
+      const drawn = await screen.findByRole(role, { name: control });
       const region = screen.getByRole("region", { name: "Channels" });
       expect(reads(server)).toBe(1);
       expect(
         within(spinningRow(region)).getByText(SPINNER_FRAME),
       ).not.toBeNull();
       expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
-      expect(buttonOf(row).disabled).toBe(false);
-      await user.click(row);
-      expect(await screen.findByText(control)).not.toBeNull();
+      expect(drawn.hasAttribute("disabled")).toBe(false);
 
       act(() => gate.resolve());
       expect(await findSlackSwitch()).not.toBeNull();

@@ -172,6 +172,34 @@ interface TelegramClaimPress {
  * `POST /api/connector-bindings/channels/telegram/claim`: one code, or null
  * for a claim cancelled meanwhile, whose setup is ended here.
  */
+async function sendTelegramClaim(
+  { kind, overLimit, cancelled }: TelegramClaimPress,
+  pressed: PressedTelegramWrite,
+): Promise<TelegramClaimAnswer | null> {
+  try {
+    const { code } = await sendBotConnectorCall(
+      pressed.client,
+      {
+        op: "telegram.claim",
+        write: { ...pressed.bot, kind, overLimit },
+      },
+      originOf(pressed),
+    );
+    if (!cancelled()) return code;
+    await sendBotConnectorCall(
+      pressed.client,
+      {
+        op: "telegram.cancel",
+        write: { ...pressed.bot, setupId: code.setupId },
+      },
+      originOf(pressed),
+    );
+    return null;
+  } finally {
+    void refreshBotConnectorReads(pressed.queryClient, readsOf(pressed));
+  }
+}
+
 function useTelegramClaimMutation(
   bot: ConnectorBotKey,
 ): UseMutationResult<TelegramClaimAnswer | null, Error, TelegramClaimPress> {
@@ -184,30 +212,7 @@ function useTelegramClaimMutation(
     PressedTelegramWrite
   >(() => capturePress(viewer, queryClient, bot), {
     mutationKey: botConnectorMutationKeys.claimTelegram(viewer, bot),
-    mutationFn: async ({ kind, overLimit, cancelled }, pressed) => {
-      try {
-        const { code } = await sendBotConnectorCall(
-          pressed.client,
-          {
-            op: "telegram.claim",
-            write: { ...pressed.bot, kind, overLimit },
-          },
-          originOf(pressed),
-        );
-        if (!cancelled()) return code;
-        await sendBotConnectorCall(
-          pressed.client,
-          {
-            op: "telegram.cancel",
-            write: { ...pressed.bot, setupId: code.setupId },
-          },
-          originOf(pressed),
-        );
-        return null;
-      } finally {
-        void refreshBotConnectorReads(pressed.queryClient, readsOf(pressed));
-      }
-    },
+    mutationFn: sendTelegramClaim,
   });
 }
 
@@ -224,6 +229,33 @@ type TelegramStateRequest = Extract<
 >;
 
 /** The writes that answer with the bot's state, which is shown at once. */
+async function sendTelegramState(
+  request: TelegramStateRequest,
+  pressed: PressedTelegramWrite,
+): Promise<void> {
+  try {
+    const answer = await sendBotConnectorCall(
+      pressed.client,
+      request,
+      originOf(pressed),
+    );
+    pressed.queryClient.setQueryData<TelegramChannelResponse>(
+      botConnectorQueryKeys.telegram(
+        { client: pressed.client, signIn: pressed.drawn },
+        pressed.bot,
+      ),
+      (current) =>
+        current && {
+          canEdit: current.canEdit,
+          state: answer.state,
+          notices: answer.op === "telegram.enable-groups" ? answer.notices : [],
+        },
+    );
+  } finally {
+    void refreshBotConnectorReads(pressed.queryClient, readsOf(pressed));
+  }
+}
+
 function useTelegramStateMutation(
   bot: ConnectorBotKey,
 ): UseMutationResult<void, Error, TelegramStateRequest> {
@@ -236,30 +268,7 @@ function useTelegramStateMutation(
     PressedTelegramWrite
   >(() => capturePress(viewer, queryClient, bot), {
     mutationKey: botConnectorMutationKeys.writeTelegram(viewer, bot),
-    mutationFn: async (request, pressed) => {
-      try {
-        const answer = await sendBotConnectorCall(
-          pressed.client,
-          request,
-          originOf(pressed),
-        );
-        pressed.queryClient.setQueryData<TelegramChannelResponse>(
-          botConnectorQueryKeys.telegram(
-            { client: pressed.client, signIn: pressed.drawn },
-            pressed.bot,
-          ),
-          (current) =>
-            current && {
-              canEdit: current.canEdit,
-              state: answer.state,
-              notices:
-                answer.op === "telegram.enable-groups" ? answer.notices : [],
-            },
-        );
-      } finally {
-        void refreshBotConnectorReads(pressed.queryClient, readsOf(pressed));
-      }
-    },
+    mutationFn: sendTelegramState,
   });
 }
 
@@ -415,6 +424,32 @@ export function useBotTelegram(args: {
   const hold = (next: TelegramStep | null): void =>
     setHeld(next === null ? null : { stamp, step: next });
 
+  const takeCode = async (
+    press: ClaimPress,
+    overLimit: boolean,
+  ): Promise<TelegramCode | null> => {
+    // A cancelled claim still ends its setup, which this one could join.
+    await press.done;
+    if (press.cancelled) return null;
+    const claimed = claims.mutateAsync({
+      kind: "person",
+      overLimit,
+      cancelled: () => press.cancelled,
+    });
+    press.done = claimed.catch(() => null);
+    const made = await claimed;
+    if (made === null) return null;
+    const next: TelegramCode = {
+      url: made.url,
+      setupId: made.setupId,
+      endsAt: made.codeEndsAt,
+      setupEndsAt: made.setupEndsAt,
+      claimedAt: Date.now(),
+    };
+    hold({ kind: "code", code: next });
+    return next;
+  };
+
   const claim = async (
     overLimit: boolean,
     /** Shown until the code is here; null keeps the code on screen. */
@@ -428,33 +463,14 @@ export function useBotTelegram(args: {
     };
     claiming.current = press;
     if (meanwhile !== null) hold(meanwhile);
-    try {
-      // A cancelled claim still ends its setup, which this one could join.
-      await press.done;
-      if (press.cancelled) return null;
-      const claimed = claims.mutateAsync({
-        kind: "person",
-        overLimit,
-        cancelled: () => press.cancelled,
+    return takeCode(press, overLimit)
+      .catch((error: unknown) => {
+        if (!press.cancelled) hold(stepAfter(failureOf(error)));
+        return null;
+      })
+      .finally(() => {
+        if (claiming.current === press) claiming.current = null;
       });
-      press.done = claimed.catch(() => null);
-      const made = await claimed;
-      if (made === null) return null;
-      const next: TelegramCode = {
-        url: made.url,
-        setupId: made.setupId,
-        endsAt: made.codeEndsAt,
-        setupEndsAt: made.setupEndsAt,
-        claimedAt: Date.now(),
-      };
-      hold({ kind: "code", code: next });
-      return next;
-    } catch (error: unknown) {
-      if (!press.cancelled) hold(stepAfter(failureOf(error)));
-      return null;
-    } finally {
-      if (claiming.current === press) claiming.current = null;
-    }
   };
 
   /** Shows `next` before the server answers, and what was there if it fails. */
@@ -477,9 +493,8 @@ export function useBotTelegram(args: {
     } catch {
       queryClient.setQueryData<TelegramChannelResponse>(queryKey, before);
       toast.error(failed);
-    } finally {
-      release();
     }
+    release();
   };
 
   const toNone = (request: TelegramStateRequest, failed: string): void => {

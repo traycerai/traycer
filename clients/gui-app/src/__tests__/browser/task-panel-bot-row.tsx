@@ -1250,6 +1250,14 @@ function connectorAnswer(
         kind: "ok",
         answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
       };
+    case "telegram.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          telegram: { canEdit: true, state: { kind: "none" }, notices: [] },
+        },
+      };
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":
