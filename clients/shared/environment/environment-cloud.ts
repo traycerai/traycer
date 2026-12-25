@@ -423,12 +423,22 @@ export function parseSettings<T>(
 const SAFE_CODE = /^[A-Za-z0-9_.-]+$/u;
 const MAX_CODE_LENGTH = 64;
 
-/** A code is compared against literals and never shown or logged. */
-export function errorBodyCode(body: unknown): string | null {
-  if (typeof body !== "object" || body === null) return null;
-  if (!("code" in body)) return null;
-  const code: unknown = body.code;
+/** Compared against literals, and never shown or logged. */
+function safeCode(code: unknown): string | null {
   if (typeof code !== "string" || code.length === 0) return null;
   if (code.length > MAX_CODE_LENGTH) return null;
   return SAFE_CODE.test(code) ? code : null;
+}
+
+export function errorBodyCode(body: unknown): string | null {
+  return typeof body === "object" && body !== null && "code" in body
+    ? safeCode(body.code)
+    : null;
+}
+
+/** Why, where a refusal says more than its code. */
+export function errorBodyReason(body: unknown): string | null {
+  return typeof body === "object" && body !== null && "reason" in body
+    ? safeCode(body.reason)
+    : null;
 }

@@ -13,6 +13,7 @@ import {
   cancelSentryAdminRequest,
   renewSentryAdminRequest,
   startConfigurationConnectorInstall,
+  PagerDutyWebhookRefusal,
   switchOnPagerDutyWebhook,
   unlinkGithubPerson,
 } from "../configuration-connectors";
@@ -1175,4 +1176,18 @@ describe("switching PagerDuty's webhook on", () => {
       expect(failure instanceof ConnectorRevisionConflictError).toBe(changed);
     },
   );
+
+  it("keeps the reason PagerDuty's refusal gives", async () => {
+    const { cloud } = cloudAnswering(403, {
+      code: "connector_provider_refused",
+      reason: "webhook_limit",
+    });
+
+    const failure = await thrownBy(
+      switchOnPagerDutyWebhook(cloud, ENVIRONMENT_ID, installSnapshot),
+    );
+
+    expect(failure).toBeInstanceOf(PagerDutyWebhookRefusal);
+    expect(failure).toMatchObject({ reason: "webhook_limit" });
+  });
 });

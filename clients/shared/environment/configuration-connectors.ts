@@ -31,6 +31,7 @@ import {
   EnvironmentCloudError,
   environmentPath,
   errorBodyCode,
+  errorBodyReason,
   isSuccess,
   parseSettings,
   readSettings,
@@ -94,6 +95,14 @@ export class ConnectorStartRefusal extends EnvironmentCloudError {
   ) {
     super(kind, message);
     this.name = "ConnectorStartRefusal";
+  }
+}
+
+/** PagerDuty itself said no. Trying again changes nothing until `reason` does. */
+export class PagerDutyWebhookRefusal extends EnvironmentCloudError {
+  constructor(readonly reason: string) {
+    super("refused", SETTINGS_REFUSED_MESSAGE);
+    this.name = "PagerDutyWebhookRefusal";
   }
 }
 
@@ -241,8 +250,12 @@ export async function switchOnPagerDutyWebhook(
   );
   requireOriginSignIn(cloud);
   if (isSuccess(answer)) return;
-  throw errorBodyCode(answer.body) === "connector_install_changed"
-    ? new ConnectorRevisionConflictError(SETTINGS_REFUSED_MESSAGE)
+  const code = errorBodyCode(answer.body);
+  if (code === "connector_install_changed")
+    throw new ConnectorRevisionConflictError(SETTINGS_REFUSED_MESSAGE);
+  const reason = errorBodyReason(answer.body);
+  throw code === "connector_provider_refused" && reason !== null
+    ? new PagerDutyWebhookRefusal(reason)
     : settingsRefusal(answer);
 }
 

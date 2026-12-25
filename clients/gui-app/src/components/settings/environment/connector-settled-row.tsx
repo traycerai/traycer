@@ -6,6 +6,7 @@ import {
   connectorAddress,
   connectorComputersOff,
   connectorShortName,
+  type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -21,6 +22,7 @@ import {
   type ConnectorApprovalWait,
 } from "./connector-approval";
 import { useAddedBot } from "./connector-added-bot";
+import { FailureActions, FailureNote } from "./connector-attempt";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
   botsStopping,
@@ -376,6 +378,22 @@ function webhookTurnOn(
     : null;
 }
 
+function headWraps(
+  listing: ConnectorListing,
+  difference: ConnectorDifference | undefined,
+  addToTeam: string | undefined,
+): boolean {
+  return (
+    difference !== undefined ||
+    addToTeam !== undefined ||
+    listing.standing === "stopped"
+  );
+}
+
+function addedRowClass(added: unknown): string | undefined {
+  return added === null ? undefined : "connector-row-connected";
+}
+
 /** Someone who may only read the tools there has nothing a write could hold. */
 function menuHeld(
   page: ConnectorListPage,
@@ -405,20 +423,24 @@ function SettledRow(
   const editable = page.canEdit && listing.standing !== "unsure";
   const givesBots = page.canEdit && takesBots(service);
   const webhook = useWebhookSwitch({
-    service,
+    listing,
     environmentId: page.environmentId,
     onIssue: page.onIssue,
   });
   return (
     // The same short tint as a connector that was just connected.
-    <div
-      className={adding.added === null ? undefined : "connector-row-connected"}
-    >
+    <div className={addedRowClass(adding.added)}>
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={difference !== undefined || addToTeam !== undefined}
-        status={<Standing listing={listing} usedBy={usedBy} />}
+        wraps={headWraps(listing, difference, addToTeam)}
+        status={
+          <Standing
+            listing={listing}
+            refusal={webhook.refusal}
+            usedBy={usedBy}
+          />
+        }
         actions={
           <>
             {difference === undefined ? null : (
@@ -461,6 +483,7 @@ function SettledRow(
               variant="outline"
               turnOn={props.turnOn}
             />
+            <FailureActions failure={webhook.refusal} />
             <TurnOnButton
               name={name}
               label={COPY.switchOn}
@@ -488,6 +511,7 @@ function SettledRow(
         }
       />
       <ConnectorRowPanel>
+        <FailureNote failure={webhook.refusal} />
         <GitlabProjects
           service={service}
           environmentId={page.environmentId}
@@ -521,11 +545,16 @@ function SettledRow(
 
 function Standing(props: {
   readonly listing: ConnectorListing;
+  /** What Switch on was just refused for, which says more than the standing. */
+  readonly refusal: ConnectorFailureLine | null;
   readonly usedBy: ConnectorBots;
 }): ReactNode {
-  const { listing } = props;
+  const { listing, refusal } = props;
   const { name, catalogueId } = listing;
-  const standing = standingLine(listing, props.usedBy);
+  const standing =
+    refusal === null
+      ? standingLine(listing, props.usedBy)
+      : ({ tone: "failed", line: refusal.line } as const);
   return standing === null ? null : (
     <>
       <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
