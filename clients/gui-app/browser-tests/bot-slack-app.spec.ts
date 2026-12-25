@@ -23,7 +23,7 @@ const STATES: ReadonlyArray<{
   },
   { name: "creating", shows: "Adding @", last: "Cancel" },
   { name: "waiting", shows: "Waiting for approval", last: "Cancel" },
-  { name: "install", shows: "Install in Slack", last: "Cancel" },
+  { name: "install", shows: "Install in Slack", last: "Dismiss" },
   { name: "connected", shows: "@Relay Check", last: "More for Slack" },
 ];
 
@@ -163,13 +163,18 @@ for (const form of [
       await expectRowFits(lastControl(dialog, "More for Slack"), form.rowLimit);
     });
 
-    for (const from of ["creating", "waiting", "install"]) {
+    const ends: ReadonlyArray<[string, LastControl]> = [
+      ["creating", "Cancel"],
+      ["waiting", "Cancel"],
+      ["install", "Dismiss"],
+    ];
+    for (const [from, end] of ends) {
       test(`fits its row after a Cancel fails from ${from}`, async ({
         page,
       }, testInfo) => {
         const dialog = await openChannels(page, from);
+        await lastControl(dialog, end).click();
         const cancel = lastControl(dialog, "Cancel");
-        await cancel.click();
         await expect(
           dialog.getByText("Couldn't cancel. Try again."),
         ).toBeVisible();
@@ -204,8 +209,8 @@ test("a failed Cancel beside Install fits a 360-wide phone", async ({
 }, testInfo) => {
   await page.setViewportSize({ width: 360, height: 800 });
   const dialog = await openChannels(page, "install");
+  await lastControl(dialog, "Dismiss").click();
   const cancel = lastControl(dialog, "Cancel");
-  await cancel.click();
   const line = dialog.getByText("Couldn't cancel. Try again.");
   await expect(line).toBeVisible();
   await nextFrames(page, 6);

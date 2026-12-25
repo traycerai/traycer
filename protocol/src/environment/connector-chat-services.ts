@@ -19,21 +19,18 @@ const label = lazySchema(() => z.string().min(1).max(512));
 const httpsUrl = lazySchema(() => z.url({ protocol: /^https$/ }).max(2_048));
 const count = lazySchema(() => z.number().int().nonnegative());
 
+/**
+ * What the admins decide about: Traycer in the workspace, this bot as the
+ * workspace's first ("Waiting for approval of @Reviewer"), or this bot where
+ * they approve every one ("Waiting for approval").
+ */
+const waitingFor = lazySchema(() => z.enum(["workspace", "first_bot", "bot"]));
+
 const chatServiceWaitingSchema = lazySchema(() =>
   z.strictObject({
-    /**
-     * What the admins decide about: Traycer in the workspace, this bot as the
-     * workspace's first ("Waiting for approval of @Reviewer"), or this bot
-     * where they approve every one ("Waiting for approval").
-     */
-    for: z.enum(["workspace", "first_bot", "bot"]),
+    for: waitingFor,
     /** A person said, or the service told us, that it was turned down. */
     turnedDown: z.boolean(),
-    /**
-     * "Finish in Slack". Null for the workspace's own wait, where the app starts
-     * Connect again, and for a wait that ends by itself.
-     */
-    finishUrl: httpsUrl.nullable(),
   }),
 );
 
@@ -45,6 +42,11 @@ const chatServiceWaitingSchema = lazySchema(() =>
 export const chatServiceSchema = lazySchema(() =>
   z.strictObject({
     provider: connectorProviderIdSchema,
+    /**
+     * False when the asking person may not change what the bot's environment is
+     * connected to: every write is refused. Absent when they may.
+     */
+    canEdit: z.boolean().optional(),
     /** The workspace's or organization's name. Null when none is connected. */
     account: label.nullable(),
     /**
@@ -53,8 +55,10 @@ export const chatServiceSchema = lazySchema(() =>
      */
     reconnect: z.boolean(),
     /**
-     * Someone who can connect it, when the asking person can't: "Dana Reed can
-     * connect Slack". Null when they can, or nobody is known.
+     * Someone who can connect it, when the asking person can't, also while it is
+     * connected: "Dana Reed can connect Slack". Null when they can, or nobody is
+     * known. Somebody who only sees the bot is told no account, and so nobody
+     * once it is connected.
      */
     whoCanConnect: label.nullable(),
     /** The install covers a whole organisation, which isn't supported. */
@@ -137,6 +141,45 @@ export function chatServicesOf(
     )?.services ?? []
   );
 }
+
+const waitingBotSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    provider: connectorProviderIdSchema,
+    title: z.string().min(1).max(1_000),
+    for: waitingFor,
+    /** Whether the person may end its wait. */
+    canEdit: z.boolean(),
+  }),
+);
+export type WaitingBot = z.infer<typeof waitingBotSchema>;
+const waitingBotReaderSchema = lazySchema(() =>
+  waitingBotSchema.strip().extend({ for: waitingFor.catch("bot") }),
+);
+
+/**
+ * The same route with `environmentId` alone: every bot of the environment that
+ * waits for a service's admins and that the person may see, for the service's
+ * row in Settings. One that was turned down no longer waits.
+ */
+export const waitingBotsResponseSchema = lazySchema(() =>
+  z.strictObject({ bots: z.array(waitingBotSchema) }),
+);
+
+/**
+ * Strips additive fields, and leaves out a bot this app cannot read. One that
+ * waits for something this app does not know stays, as waiting for itself: it
+ * is still named, and ending the workspace's wait does not touch it.
+ */
+export const waitingBotsResponseReaderSchema = lazySchema(() =>
+  z.object({
+    bots: z.array(z.unknown()).transform((bots) =>
+      bots.flatMap((bot) => {
+        const parsed = waitingBotReaderSchema.safeParse(bot);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    ),
+  }),
+);
 
 /**
  * `PUT` on the same route: the row's own buttons that no other route has.
