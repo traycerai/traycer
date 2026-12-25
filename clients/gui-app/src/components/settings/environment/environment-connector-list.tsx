@@ -723,12 +723,11 @@ function discordEntries(
   discord: Exclude<DiscordShown, { readonly kind: "ordinary" }>,
   page: ConnectorListPage,
 ): readonly Entry[] {
-  const servers = discord.kind === "servers" ? discord.listing.servers : [];
   const shared = {
     connector: DISCORD,
     name: listing.name,
     category: serviceCategory(DISCORD),
-    words: [...listing.words, ...servers.map((server) => server.name)],
+    words: listing.words,
     connect: null,
     tile: null,
   };
@@ -765,9 +764,10 @@ function discordEntries(
             : null,
       },
     ];
-  return rows.map(({ key, needsThePerson, ...row }) => ({
+  return rows.map(({ key, serverName, needsThePerson, ...row }) => ({
     ...shared,
     key,
+    words: serverName === null ? listing.words : [...listing.words, serverName],
     row: { ...row, rank: needsThePerson ? NEEDS_THE_PERSON : SETTLED },
   }));
 }

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import type {
@@ -223,6 +224,14 @@ export function DiscordUnread(props: {
           onClick={props.retry}
         >
           Retry
+          {props.fetching ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="discord-retry-reading"
+              variant={undefined}
+              tone="muted"
+            />
+          ) : null}
         </Button>
       }
     />
@@ -323,13 +332,15 @@ function DiscordServerButton(props: DiscordServerProps): ReactNode {
     return (
       <Button
         type="button"
+        // A bot's name can be wider than a narrow row.
+        className="max-w-[min(15rem,calc(100cqw-4rem))]"
         disabled={refused !== null && links.editing}
         onClick={(event) => {
           if (refused === null) links.openChat(bot.taskId, bot.botChatId);
           else links.edit(bot, "channels", event.currentTarget, null);
         }}
       >
-        Open {bot.title}
+        <span className="truncate">Open {bot.title}</span>
       </Button>
     );
   }

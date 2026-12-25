@@ -19,6 +19,8 @@ import type { ConnectorListPage } from "./connector-settled-row";
 
 interface DiscordEntryRow {
   readonly key: string;
+  /** The server it is the row of, which a search finds it by. */
+  readonly serverName: string | null;
   readonly needsThePerson: boolean;
   /** Null while no add or trip of this row's is under way or has failed. */
   readonly attempt: ListAttempt | null;
@@ -43,6 +45,7 @@ export function discordEntryRows(
     ...(coming ? [comingRow(discord)] : []),
     ...discord.waits.map((wait) => ({
       key: `${DISCORD}:${wait.id}`,
+      serverName: null,
       needsThePerson: true,
       attempt: null,
       awaitsAdmin: false,
@@ -78,6 +81,7 @@ function attemptIn(
 function comingRow(discord: DiscordListing): DiscordEntryRow {
   return {
     key: DISCORD,
+    serverName: null,
     needsThePerson: true,
     attempt: attemptIn(discord, null),
     awaitsAdmin: false,
@@ -99,6 +103,7 @@ function serverRow(
   const arrived = !coming && discord.arrived === serverId;
   return {
     key: arrived ? DISCORD : `${DISCORD}:${serverId}`,
+    serverName: server.name,
     needsThePerson:
       work !== null || server.state === "removed" || server.answersAsTraycer,
     attempt: attemptIn(discord, serverId),

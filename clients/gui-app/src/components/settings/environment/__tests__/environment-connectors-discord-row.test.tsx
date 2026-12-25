@@ -259,6 +259,13 @@ function standings(): string[] {
     .map(standingOf);
 }
 
+/** The lines of the rows a search leaves on screen. */
+function shownStandings(): string[] {
+  return connectorsNamed("Discord")
+    .filter((item) => !isTile(item) && item.closest("[hidden]") === null)
+    .map(standingOf);
+}
+
 async function rowSaying(line: string): Promise<HTMLElement> {
   await waitFor(() => expect(standings()).toContain(line));
   const row = connectorsNamed("Discord").find(
@@ -300,6 +307,10 @@ describe("connecting Discord from the list", () => {
     await finishPage(ACME);
 
     const row = await rowSaying("Connected · Acme HQ · 1 bot");
+    // A name wider than the row is cut short, inside it.
+    expect(
+      (await within(row).findByText("Open Checkout Reviewer")).className,
+    ).toContain("truncate");
     await waitForOffer(() =>
       expect(offeredBy(row)).toEqual([
         "Open Checkout Reviewer",
@@ -439,10 +450,16 @@ describe("Discord while its servers aren't read", () => {
     const row = await rowSaying("Couldn't load Discord.");
     expect(offeredBy(row)).toEqual(["Retry"]);
     const answer = client.hold("discord.servers");
+    expect(within(row).queryByTestId("discord-retry-reading")).toBeNull();
     choose(row, "Retry");
     await waitFor(() =>
-      expect(rowButton(row, "Retry")?.hasAttribute("disabled")).toBe(true),
+      expect(
+        within(row)
+          .getByRole("button", { name: /Retry/ })
+          .hasAttribute("disabled"),
+      ).toBe(true),
     );
+    within(row).getByTestId("discord-retry-reading");
     discord.fail(null);
     answer();
 
@@ -778,6 +795,59 @@ describe("Discord in the list's two parts", () => {
         connectorsNamed("Discord")[0].contains(document.activeElement),
       ).toBe(true),
     );
+  });
+});
+
+describe("searching Discord's rows", () => {
+  beforeEach(() => {
+    discord.join(ACME, 2, {});
+    discord.join("Pixel Club", 1, {});
+  });
+
+  it("finds one server by its name, and both by Discord's", async () => {
+    await mountPage("editor");
+    await rowSaying("Connected · Pixel Club · 1 bot");
+    const search = screen.getByRole("searchbox");
+
+    await userEvent.type(search, "pixel");
+    await waitFor(() =>
+      expect(shownStandings()).toEqual(["Connected · Pixel Club · 1 bot"]),
+    );
+
+    await userEvent.clear(search);
+    await userEvent.type(search, "discord");
+    await waitFor(() => expect(shownStandings()).toHaveLength(2));
+  });
+});
+
+describe("a server that goes while its bot is being picked", () => {
+  it("takes the question with it, and adds no bot to another", async () => {
+    discord.join(ACME, 1, {});
+    const sent = await mountPage("editor");
+    choose(await rowSaying("Connected · Acme HQ · 1 bot"), "Add a bot");
+    const dialog = await opened("Add a bot to Discord");
+
+    discord.forget(ACME);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    expect(sent.writes).toEqual([]);
+  });
+});
+
+describe("the browser fixture's Discord", () => {
+  const listed = {
+    op: "bots.list",
+    query: { environmentId: "env-a" },
+  } as const;
+
+  it("leaves the list of bots to a server without Discord's", () => {
+    const without = new ConnectorListDiscord();
+
+    expect(without.answer(listed, "env-a")).toBeNull();
+    expect(discord.answer(listed, "env-a")).toMatchObject({ kind: "ok" });
   });
 });
 

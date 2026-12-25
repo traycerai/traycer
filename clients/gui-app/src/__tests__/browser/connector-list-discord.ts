@@ -97,6 +97,11 @@ export class ConnectorListDiscord {
     ];
   }
 
+  /** Takes Traycer's server out of the list, as if another page had. */
+  forget(name: string): void {
+    this.servers = this.servers.filter((server) => server.name !== name);
+  }
+
   /** A bot that a server's admin has to let in. */
   waitForAdmin(): void {
     this.served = true;
@@ -229,6 +234,8 @@ export class ConnectorListDiscord {
     request: BotConnectorSettingsRequest,
     environmentId: string,
   ): BotConnectorSettingsResult | null {
+    // A server without Discord's bots has its own list of them.
+    if (request.op === "bots.list" && !this.served) return null;
     if (request.op === "bots.list")
       return this.failing === request.op
         ? { kind: "unavailable" }
