@@ -3276,7 +3276,6 @@ describe("Settings picks refused by the update restart OPEN", () => {
       vi.mocked(toast.error).mockClear();
       useAppLocalNotificationsStore.getState().activateIdentity("user-1");
       useDesktopDialogStore.setState({ reportIssueAvailable: true });
-      const fallbackShown = observeAnySettingsToast();
       const socketReady = dial.nextSocket();
 
       await act(async () => {
@@ -3289,15 +3288,20 @@ describe("Settings picks refused by the update restart OPEN", () => {
           kind: "fatalError",
           details,
         });
-        await fallbackShown;
       });
 
+      // Outside `act`: one that never ends leaves every later case in this
+      // worker with an empty page.
+      await waitFor(
+        () =>
+          expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+            "host is restarting for an update",
+          ),
+        { timeout: 3_000 },
+      );
       expect(vi.mocked(toast)).not.toHaveBeenCalledWith(
         "host-a is already installing an update.",
         { id: "host-transport-notice" },
-      );
-      expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
-        "host is restarting for an update",
       );
       expect(vi.mocked(toast.error).mock.calls[0][1]?.cancel).toMatchObject({
         label: "Report issue",
