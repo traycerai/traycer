@@ -32,22 +32,26 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
+  | "Resume trigger"
   | "Connector"
   | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector" | "Dashboard";
+  readonly kind: "Trigger" | "Resume trigger" | "Connector" | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
   /** A longer verdict belongs below the summary so it can wrap. */
   readonly verdictNotice?: ReactNode;
+  /** On the closed row, to where the verdict took effect. */
+  readonly link?: ReactNode;
   readonly body: ReactNode;
   readonly footer: ReactNode;
 }
 
 const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
   Trigger: "Proposed trigger",
+  "Resume trigger": "Proposed trigger",
   Connector: "Proposed connector",
   Dashboard: "Dashboard request",
 };
@@ -91,7 +95,7 @@ export function ProposalRequestShell({
               subject,
               mono: false,
               at: null,
-              answerLink: null,
+              answerLink: request.link ?? null,
               notice: verdictNotice ?? null,
               facts: null,
             }
@@ -112,7 +116,7 @@ export interface RequestSettledHead {
   /** Whether the subject is a command or a name, set in mono. */
   readonly mono: boolean;
   readonly at: number | null;
-  /** The jump to the person's answer further down, in place of the time. */
+  /** A link in place of the time: to the person's answer, or out of the app. */
   readonly answerLink: ReactNode;
   /** Visible even when the details are collapsed. */
   readonly notice: ReactNode;
@@ -266,9 +270,12 @@ function SettledShell(props: {
           />
           <span
             className={cn(
-              "shrink-0 font-medium whitespace-nowrap transition-colors",
+              // A verdict that names who answered gives way to a long name.
+              "max-w-2/3 shrink-0 truncate font-medium transition-colors",
               // The trigger notice spells out the verdict below the toggle.
-              props.kind === "Trigger" && settled.notice !== null && "sr-only",
+              (props.kind === "Trigger" || props.kind === "Resume trigger") &&
+                settled.notice !== null &&
+                "sr-only",
               open
                 ? "text-foreground"
                 : "text-foreground/80 group-hover/settled:text-foreground group-focus-within/settled:text-foreground",

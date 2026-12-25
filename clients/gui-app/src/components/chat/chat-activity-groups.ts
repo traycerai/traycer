@@ -10,6 +10,7 @@ import {
   isKnownInterviewDisplayToolName,
   toolUseIdFromInterviewBlockId,
 } from "@traycer/protocol/host/agent/gui/interview-tools";
+import { drawnConnectorLine } from "@/components/courier/courier-connector-lines";
 import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { filePathFromInputDetail } from "@/lib/segment-summary";
 import {
@@ -43,6 +44,7 @@ import {
   thoughtClockDuration,
   type ActivitySummaryStep,
 } from "@traycer/protocol/host/agent/gui/activity-summary";
+import { drawnPlaceLine } from "@/components/courier/courier-places";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type {
   ToolCallMcpAppStamp,
@@ -571,6 +573,7 @@ export function endsSandboxGroup(segment: MessageSegment): boolean {
         segment.request !== undefined ||
         segment.feedbackDraft !== null ||
         isProposalCard(segment) ||
+        segment.connectorPost !== undefined ||
         personMessageOf(segment) !== null
       );
     default:
@@ -596,6 +599,17 @@ function isHostMadeCard(segment: ToolSegment): boolean {
   return isProposalCard(segment) || segment.skillChange !== undefined;
 }
 
+/**
+ * Whether a line stands under the call: about one of the bot's services, or
+ * who a place there is given to.
+ */
+function hasServiceLine({ connectorLine }: ToolSegment): boolean {
+  return (
+    drawnConnectorLine(connectorLine) !== null ||
+    drawnPlaceLine(connectorLine) !== null
+  );
+}
+
 function shouldPromoteToolSegment(
   segment: ToolSegment,
   promotedToolBlockIds: ReadonlySet<string>,
@@ -607,11 +621,14 @@ function shouldPromoteToolSegment(
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
   if (isHostMadeCard(segment)) return true;
+  if (hasServiceLine(segment)) return true;
   // So does a dashboard preview, for its Keep and Discard.
   if (dashboardPreviewRequestId(segment) !== null) return true;
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
+  // So does a message posted into a service.
+  if (segment.connectorPost !== undefined) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that
   // outlives the turn, exactly what the backgrounded-command rule below is for:
