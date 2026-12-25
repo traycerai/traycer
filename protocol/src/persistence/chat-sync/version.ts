@@ -240,7 +240,12 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // verbatim.
 // 1.26 carries the host's optional trigger proposal on a tool block.
 // 1.27 adds the optional deferred trigger sibling. Preserve raw blocks on republish.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 27 } as const;
+// 1.28 carries what a bot's connectors do: `connectorLine` on a tool call and
+// an approval, `answersEvent` on a tool call, `change` in a request stamp, `to`
+// and `heldBecause` in a trigger proposal, and `event` and `deliveryId` on an
+// outside message. All optional. No reader floor: an older reader keeps the
+// raw block or row and re-emits it verbatim.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 28 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

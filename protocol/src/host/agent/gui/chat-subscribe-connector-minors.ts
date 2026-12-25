@@ -60,3 +60,10 @@ export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;
  * (`environmentSecretsUsable`).
  */
 export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
+
+/**
+ * What a bot's connectors do, in its chat: `connectorLine` and `answersEvent`
+ * on rows and on `tool_call.completed`, and `connector_line.stamped`. The host
+ * deletes the two keys and drops the event below it.
+ */
+export const CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR = 71;
