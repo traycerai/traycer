@@ -6,7 +6,8 @@ import { TelegramSetup } from "./telegram-setup";
 
 /** A bot's Telegram row, for a request in its chat to be added there. */
 export interface TelegramProposalRow {
-  readonly loading: boolean;
+  /** The row has no answer: it is being read, or could not be. */
+  readonly unread: boolean;
   /** Whether this person may add the bot, as far as is known yet. */
   readonly canEdit: boolean;
   /** Its name there, "@acme_bot", once it is connected. */
@@ -16,27 +17,43 @@ export interface TelegramProposalRow {
   readonly add: () => void;
 }
 
-export function useTelegramProposal(
-  bot: ConnectorBotKey,
-  mayEdit: boolean,
-): TelegramProposalRow {
-  const telegram = useBotTelegram({ bot, offered: true, canEdit: mayEdit });
+export function useTelegramProposal(args: {
+  readonly bot: ConnectorBotKey;
+  readonly canEdit: boolean;
+  readonly dismissRequest: () => void;
+}): TelegramProposalRow {
+  const { dismissRequest } = args;
+  const telegram = useBotTelegram({
+    bot: args.bot,
+    offered: true,
+    canEdit: args.canEdit,
+  });
   const press = useTelegramCodePress(telegram);
   const { standing } = telegram;
   const row = {
-    loading: standing === null,
-    canEdit: standing === null ? mayEdit : telegram.canEdit,
+    unread: standing === null,
+    canEdit: standing === null ? args.canEdit : telegram.canEdit,
     add: () => press.press(false),
   };
   if (standing === null || standing.kind === "none")
     return { ...row, name: null, setup: null };
   if (standing.kind === "connected")
     return { ...row, name: `@${standing.username}`, setup: null };
+  // Dismissing a setup ends its request with it. A phone without Telegram
+  // offers Cancel in that place, which leaves the request open.
+  const dismiss = (): void => {
+    telegram.dismiss();
+    if (standing.kind !== "no_app") dismissRequest();
+  };
   return {
     ...row,
     name: null,
     setup: (
-      <TelegramSetup standing={standing} telegram={telegram} press={press} />
+      <TelegramSetup
+        standing={standing}
+        telegram={{ ...telegram, dismiss }}
+        press={press}
+      />
     ),
   };
 }

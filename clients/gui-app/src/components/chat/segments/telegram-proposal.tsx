@@ -20,6 +20,7 @@ import {
 } from "./use-connector-proposal-dismiss";
 
 const NAME = connectorProviderLabel("telegram");
+const noPress = (): void => undefined;
 
 interface TelegramProposalProps {
   readonly blockId: string;
@@ -38,9 +39,30 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
         renderRequest={props.renderRequest}
       />
     );
-  return proposals === null ? null : (
-    <OpenTelegramProposal {...props} bot={proposals.bot} />
-  );
+  // A copy of the chat has no bot to add, only what it asked for.
+  if (proposals === null)
+    return (
+      <ConnectorProposalCard
+        blockId={props.blockId}
+        readOnly
+        renderRequest={props.renderRequest}
+        name={NAME}
+        addedBot={undefined}
+        environmentLabel={undefined}
+        returnControls={null}
+        waiting={false}
+        workspace={null}
+        connected={false}
+        dismissed={false}
+        showConnect={false}
+        reconnect={false}
+        connectDisabled
+        dismissDisabled
+        onConnect={noPress}
+        onDismiss={noPress}
+      />
+    );
+  return <OpenTelegramProposal {...props} bot={proposals.bot} />;
 }
 
 function OpenTelegramProposal(
@@ -49,14 +71,21 @@ function OpenTelegramProposal(
   const { blockId, bot } = props;
   const session = useChatTileSession();
   const chat = useChatById(bot.botChatId);
-  const row = useTelegramProposal(
-    bot,
-    useCanEditProposals() && session !== null,
-  );
   const { dismissMutation, hostCanDismiss } = useProposalDismiss(
     session,
     blockId,
   );
+  const dismissDisabled = !hostCanDismiss || dismissMutation.isPending;
+  function dismissRequest(): void {
+    if (dismissDisabled || session === null) return;
+    dismissMutation.mutate(proposalDismissRequest(session, blockId));
+  }
+  const canEditProposals = useCanEditProposals();
+  const row = useTelegramProposal({
+    bot,
+    canEdit: canEditProposals && session !== null,
+    dismissRequest,
+  });
   return (
     <ConnectorProposalCard
       blockId={blockId}
@@ -70,15 +99,12 @@ function OpenTelegramProposal(
       workspace={row.name}
       connected={row.name !== null}
       dismissed={false}
-      showConnect
+      showConnect={!row.unread}
       reconnect={false}
-      connectDisabled={row.loading || dismissMutation.isPending}
-      dismissDisabled={!hostCanDismiss || dismissMutation.isPending}
+      connectDisabled={dismissMutation.isPending}
+      dismissDisabled={dismissDisabled}
       onConnect={row.add}
-      onDismiss={() => {
-        if (session === null) return;
-        dismissMutation.mutate(proposalDismissRequest(session, blockId));
-      }}
+      onDismiss={dismissRequest}
     />
   );
 }
