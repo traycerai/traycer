@@ -741,7 +741,11 @@ function courierRequestItem(
         quotedBlockId={segment.id}
         text={request.subject}
       >
-        <ProposalRequestShell request={request} askedAt={segment.startedAt} />
+        <ProposalRequestShell
+          blockId={segment.id}
+          request={request}
+          askedAt={segment.startedAt}
+        />
       </CourierRequestBubble>
     );
     if (segment.deferredTriggerProposal !== undefined) {

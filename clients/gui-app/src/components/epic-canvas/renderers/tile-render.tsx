@@ -232,6 +232,18 @@ function tileRenderer<K extends TileKindId>(
 }
 
 /**
+ * Whether opening the tile leaves its sandbox asleep: a person's own chat that
+ * Traycer cloud also has, which is read there until something needs the sandbox.
+ */
+function opensAsleep(node: EpicCanvasTileRef): boolean {
+  return (
+    node.type === "chat" &&
+    node.ownerUserId !== undefined &&
+    !node.ownerUserId.startsWith("env_")
+  );
+}
+
+/**
  * The gesture a tile's open wake is recorded under: Open terminal for a
  * terminal, Open files for a workspace file, none for any other tile.
  */
@@ -281,11 +293,13 @@ function renderBoundTile(
 ): ReactNode {
   return (
     <TabHostProvider hostId={hostId}>
-      <SandboxWakeOnTileOpen
-        hostId={hostId}
-        instanceId={args.node.instanceId}
-        gesture={tileWakeGesture(args.node)}
-      />
+      {opensAsleep(args.node) ? null : (
+        <SandboxWakeOnTileOpen
+          hostId={hostId}
+          instanceId={args.node.instanceId}
+          gesture={tileWakeGesture(args.node)}
+        />
+      )}
       <BrowserSessionsHostBoundary
         hostId={hostId}
         scope={{ kind: "epic", epicId: args.epicId }}

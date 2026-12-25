@@ -21,10 +21,8 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import {
-  approvalCardText,
   fileEditApprovalHeading,
   fileEditPathSummary,
-  nameIsWholeInput,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { isJudgeUnavailableReason } from "@/components/chat/segments/approval-card-disclosure";
 import {
@@ -39,6 +37,13 @@ import {
   SettledFacts,
   UndeliveredNotice,
 } from "@/components/chat/segments/request-question-card";
+import {
+  denialNote,
+  requestCardFindUnitId,
+  toolPermissionText,
+  type PermissionSubject,
+  type ToolPermissionText,
+} from "@/components/chat/segments/request-card-text";
 import { useRequestAnswerDownLink } from "@/components/chat/segments/request-answer-links";
 import {
   RequestAsk,
@@ -77,25 +82,12 @@ import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import type { RequestDecision } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { cn } from "@/lib/utils";
 
 type PermissionRequest = Extract<ChatRequest, { kind: "permission" }>;
 type PermissionApproval = PermissionRequest["payload"]["approval"];
-
-/**
- * What a permission is for, as the transcript records it: a tool call, at its
- * approval block, or a file edit, at its stamped `file_change` row with the
- * paths of the rows folded into it. A child's request in its parent's chat
- * has no block and passes the live card's.
- */
-export type PermissionSubject =
-  | { readonly kind: "tool"; readonly segment: ApprovalSegment }
-  | {
-      readonly kind: "fileEdit";
-      readonly paths: ReadonlyArray<string>;
-      readonly operation: string;
-    };
 
 /**
  * The subject with each edited path shown under the chat's workspace folder;
@@ -199,9 +191,10 @@ function OpenPermissionCard(props: {
     );
   }
   const approval = live?.payload.approval ?? null;
+  const find = useCardFind(props.requestId);
   return (
     <RequestShell
-      find={null}
+      find={find}
       label="Permission request from the agent"
       kind="Permission"
       askedAt={approval?.card.requestedAt ?? null}
@@ -215,12 +208,14 @@ function OpenPermissionCard(props: {
     >
       {props.subject.kind === "fileEdit" ? (
         <FileEditPermissionBody
+          requestId={props.requestId}
           subject={props.subject}
           card={approval?.kind === "fileEdit" ? approval.card : null}
           detailed={props.detailed}
         />
       ) : (
         <ToolPermissionBody
+          requestId={props.requestId}
           segment={props.subject.segment}
           approval={approval}
           detailed={props.detailed}
@@ -264,9 +259,11 @@ function SettledPermissionCard(props: {
   const approval = session.live?.payload.approval ?? null;
   const chosen = CHOSEN_DECISION[settlement.outcome] ?? null;
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
+  const find = useCardFind(props.requestId);
+  const note = denialNote(settlement);
   return (
     <RequestShell
-      find={null}
+      find={find}
       label="Permission request from the agent"
       kind="Permission"
       askedAt={null}
@@ -303,22 +300,29 @@ function SettledPermissionCard(props: {
     >
       {subject.kind === "fileEdit" ? (
         <FileEditPermissionBody
+          requestId={props.requestId}
           subject={subject}
           card={approval?.kind === "fileEdit" ? approval.card : null}
           detailed={props.detailed}
         />
       ) : (
         <ToolPermissionBody
+          requestId={props.requestId}
           segment={subject.segment}
           approval={approval}
           detailed={props.detailed}
         />
       )}
-      {settlement.outcome === "denied" && settlement.note !== null ? (
+      {note === null ? null : (
         <p className="m-0 break-words text-foreground/85">
-          {session.isOwner ? "Your note" : "Note"}: {settlement.note}
+          {session.isOwner ? "Your note" : "Note"}:{" "}
+          <span
+            data-chat-find-unit={requestCardFindUnitId(props.requestId, "note")}
+          >
+            {note}
+          </span>
         </p>
-      ) : null}
+      )}
       {outcomeSentence === null ? null : (
         <RequestWhy>{outcomeSentence}</RequestWhy>
       )}
@@ -412,6 +416,7 @@ function permissionSummary(subject: PermissionSubject): {
 
 /** An edit's shell body: what it asks, and the files it touches. */
 function FileEditPermissionBody(props: {
+  readonly requestId: string;
   readonly subject: Extract<PermissionSubject, { kind: "fileEdit" }>;
   /** The live request's card, while it is on the stream. */
   readonly card: ChatFileEditApprovalState | null;
@@ -430,6 +435,7 @@ function FileEditPermissionBody(props: {
         operation={subject.operation}
         headline={null}
         paths={subject.paths}
+        pathsFindUnitId={requestCardFindUnitId(props.requestId, "details")}
         displayFacts={props.detailed ? (card?.displayFacts ?? []) : []}
       />
     </>
@@ -442,19 +448,24 @@ function FileEditPermissionBody(props: {
  * facts.
  */
 function ToolPermissionBody(props: {
+  readonly requestId: string;
   readonly segment: ApprovalSegment;
   /** The live request's card, while it is on the stream. */
   readonly approval: PermissionApproval | null;
   readonly detailed: boolean;
 }): ReactNode {
   const { approval, detailed } = props;
-  const { title, details } = toolPermissionContent(props.segment, approval);
   const card = approval?.kind === "tool" ? approval.card : null;
   const displayFacts = card?.displayFacts ?? [];
   return (
     <>
-      <RequestAsk>{title}</RequestAsk>
-      {details}
+      <ToolPermissionAsk
+        requestId={props.requestId}
+        text={toolPermissionText(
+          props.segment,
+          approval?.card.toolName ?? null,
+        )}
+      />
       {detailed && displayFacts.length > 0 ? (
         <ApprovalDisplayFacts facts={displayFacts} />
       ) : null}
@@ -465,47 +476,54 @@ function ToolPermissionBody(props: {
   );
 }
 
-interface PermissionContent {
-  readonly title: string;
-  readonly details: ReactNode;
-}
-
 /**
- * What a call asks, and its input as the shell shows it: a shell call's
- * command whole in the mono block; any other call by its name, with the body
- * the blocking approval card draws for its input.
+ * What a call asks, and its input as the shell shows it: a command whole in
+ * the mono block; any other call by its name, with the body the blocking
+ * approval card draws for its input.
  */
-function toolPermissionContent(
-  segment: ApprovalSegment,
-  approval: PermissionApproval | null,
-): PermissionContent {
-  if (segment.inputDetail?.kind === "command") {
-    return {
-      title: "Run this command?",
-      details: <RequestCommand command={segment.inputDetail.command} />,
-    };
+function ToolPermissionAsk(props: {
+  readonly requestId: string;
+  readonly text: ToolPermissionText;
+}): ReactNode {
+  const { requestId, text } = props;
+  const asked = requestCardFindUnitId(requestId, "asked");
+  switch (text.kind) {
+    case "command":
+      return (
+        <>
+          <RequestAsk>
+            {text.isShellCall ? "Run this command?" : "Allow this?"}
+          </RequestAsk>
+          <div data-chat-find-unit={asked}>
+            <RequestCommand command={text.command} />
+          </div>
+        </>
+      );
+    case "description":
+      return (
+        <RequestAsk>
+          {text.description === null ? (
+            "Allow this?"
+          ) : (
+            <span data-chat-find-unit={asked}>{text.description}</span>
+          )}
+        </RequestAsk>
+      );
+    case "call":
+      return (
+        <>
+          <RequestAsk>
+            Use <span data-chat-find-unit={asked}>{text.name}</span>?
+          </RequestAsk>
+          <div
+            data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+            className="flex min-w-0 flex-col gap-2"
+          >
+            <ApprovalCallDetails toolName={null} text={text.input} />
+          </div>
+        </>
+      );
   }
-  const toolName = segment.toolName ?? approval?.card.toolName ?? null;
-  if (toolName === null) {
-    return { title: segment.description ?? "Allow this?", details: null };
-  }
-  const wholeInput = nameIsWholeInput(toolName, segment.inputDetail);
-  if (wholeInput) {
-    return {
-      title: "Allow this?",
-      details: <RequestCommand command={toolName} />,
-    };
-  }
-  const text = approvalCardText(
-    toolName,
-    segment.inputSummary,
-    segment.description ?? "",
-    segment.inputDetail,
-  );
-  return {
-    title: `Use ${bareToolName(toolName)}?`,
-    details: <ApprovalCallDetails toolName={null} text={text} />,
-  };
 }
 
 /**
