@@ -213,15 +213,19 @@ function severalSkillsSentence(
   const first = done.at(0);
   // The menu lists the replaced ones too.
   const told = skills.length - count("replaced");
-  const said = (as: SkillChangeOutcome, words: string): readonly string[] =>
-    count(as) === 0 ? [] : [`${String(count(as))} ${words}`];
+  // Counted twice, a single one makes a reader look for another.
+  const onlyOne = first === undefined && told === 1;
+  const said = (as: SkillChangeOutcome, words: string): readonly string[] => {
+    if (count(as) === 0) return [];
+    return [onlyOne ? words : `${String(count(as))} ${words}`];
+  };
   const decisions = [
     ...said("waiting", "waiting for approval"),
     ...said("declined", "declined"),
   ];
   if (first === undefined)
     return {
-      verb: "Proposed changes to",
+      verb: onlyOne ? "Proposed a change to" : "Proposed changes to",
       skills: skillCount(told === 0 ? skills.length : told),
       rest: told === 0 ? " · replaced" : listed(decisions),
     };
