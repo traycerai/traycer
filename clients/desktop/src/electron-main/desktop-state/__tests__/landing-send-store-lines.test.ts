@@ -391,11 +391,16 @@ function signOut({ store, ledger }: App): void {
   store.retireAccount(credentialAccountHash(ACCOUNT), ledger.clearFence());
 }
 
-/** What the drive holds, as the next start reads it: the list it then writes whole. */
+/**
+ * What the drive holds, as the next start reads it: the list it then writes
+ * whole, without the mark that tells this writing from every other.
+ */
 function nextStart(drive: Drive, ledger: Ledger): unknown {
   const app = launch(drive, ledger);
   app.store.dispose();
-  return JSON.parse(drive.text(LIST) ?? "null");
+  return JSON.parse(drive.text(LIST) ?? "null", (key, value: unknown) =>
+    key === "written" ? undefined : value,
+  );
 }
 
 function sentIds(list: unknown): readonly string[] {
@@ -409,6 +414,11 @@ function sentIds(list: unknown): readonly string[] {
     "draft of 2",
     "draft of 3",
   ].filter((id) => text.includes(`"${id}":{`));
+}
+
+/** Which drafts the next start no longer shows. */
+function sentAfter(drive: Drive, ledger: Ledger): readonly string[] {
+  return sentIds(nextStart(drive.after("killed"), ledger));
 }
 
 /** Nothing of these words in any file of the folder. */
@@ -612,6 +622,90 @@ describe("one line per change", () => {
     },
   );
 
+  it.each([
+    ["words that were being blanked", "power lost"],
+    ["words on their way", "killed"],
+  ] as const)(
+    "loses no later change behind a letter cut through in %s",
+    (words, end) => {
+      const app = started();
+      retire(app, "a");
+      enter(app, "1", "ü".repeat(50));
+      if (words === "words that were being blanked") arrived(app, "1");
+      const before = sentAfter(app.drive, app.ledger);
+      const drive = app.drive.after(end);
+      const text = drive.text(LINES) ?? "";
+      const cut = Buffer.byteLength(text.slice(0, text.indexOf("üü"))) + 1;
+      drive.writeAt(LINES, cut, " ".repeat(20), { kind: "keep" });
+      // The app died in the next line, and nobody was told it is saved.
+      drive.writeAt(LINES, Buffer.byteLength(text), '{"generation":1,"del', {
+        kind: "keep",
+      });
+
+      const next = launch(drive, app.ledger);
+      expect(retire(next, "b")).toBe("draft-retired");
+      expect(sentAfter(drive, app.ledger).toSorted()).toEqual(
+        [...before, "b"].toSorted(),
+      );
+    },
+  );
+
+  it("does not blank words at the start while the line that replaces them may not be on the drive", () => {
+    const app = started();
+    enter(app, "1", "words of 1");
+    const forced = app.drive.text(LINES) ?? "";
+    enter(app, "2", "words of 2");
+    // The app was killed while the drive was still asked to keep the second line.
+    const drive = Drive.holding({
+      [LIST]: app.drive.text(LIST) ?? "",
+      [LINES]: forced + (app.drive.text(LINES) ?? "").slice(forced.length),
+    });
+    launch(drive, app.ledger);
+    const left = Drive.holding({
+      [LIST]: drive.after("power lost").text(LIST) ?? "",
+      [LINES]: (drive.text(LINES) ?? "").slice(0, forced.length),
+    });
+    expect(contentsOf(nextStart(left, app.ledger))).toMatchObject({
+      words: ["words of 1"],
+    });
+  });
+
+  it.each([
+    [
+      "a field's name is wrong",
+      '"hostDeleteConfirmedAt"',
+      '"hostDeleteConfirmedAx"',
+    ],
+    [
+      "its number is taken",
+      '{"sequence":2,"hostDelete',
+      '{"sequence":1,"hostDelete',
+    ],
+    [
+      "its number is too high",
+      '{"sequence":2,"hostDelete',
+      '{"sequence":9,"hostDelete',
+    ],
+  ])("costs no other change when one can be read but %s", (_, right, wrong) => {
+    const app = started();
+    retire(app, "a");
+    retire(app, "b");
+    enter(app, "1", "words of 1");
+    retire(app, "c");
+    const rows = (app.drive.text(LINES) ?? "").split("\n");
+    expect(rows[1]).toContain(right);
+    rows[1] = rows[1].replace(right, wrong);
+    const drive = Drive.holding({
+      [LIST]: app.drive.text(LIST) ?? "",
+      [LINES]: rows.join("\n"),
+    });
+
+    // The draft of the damaged line is known from its open deletion.
+    expect(
+      contentsOf(nextStart(drive.after("power lost"), app.ledger)),
+    ).toEqual({ sent: ["first", "a", "b", "c"], words: ["words of 1"] });
+  });
+
   it("brings a sent draft back into the list from its open deletion when its own line is damaged", () => {
     const app = started();
     retire(app, "a");
@@ -777,6 +871,21 @@ describe("words that have arrived", () => {
     },
   );
 
+  it("are not on their way again when signing out could not empty the lines", () => {
+    const app = started();
+    enter(app, "1", "words of 1");
+    // The list is then what it was before Enter, and the lines still stand.
+    app.drive.refuses = (path, access) =>
+      access === "write" && basename(path) === LINES;
+    expect(() => signOut(app)).toThrow("held");
+    app.drive.refuses = () => false;
+    const drive = app.drive.after("killed");
+    expect(contentsOf(nextStart(drive, app.ledger))).toMatchObject({
+      words: [],
+    });
+    expectNoWords(drive, "words of 1");
+  });
+
   it("are gone after signing out when the app died in the middle of their line", () => {
     const app = started();
     enter(app, "1", "words of 1");
@@ -803,12 +912,25 @@ describe("words that have arrived", () => {
     expectNoWords(drive, "words of 1");
   });
 
-  it("are gone at the next start when the app died between a Clear and writing the list", () => {
+  it("are gone at the next start when their blanking did not reach the drive", () => {
     const app = started();
     enter(app, "1", "words of 1");
     arrived(app, "1");
-    app.ledger.noteClear();
     const drive = app.drive.after("power lost");
+    expect(drive.text(LINES)).toContain("words of 1");
+    launch(drive, app.ledger);
+    expectNoWords(drive, "words of 1");
+  });
+
+  it("are gone at the next start when the app died between a Clear and writing the list", () => {
+    const app = started();
+    enter(app, "1", "words of 1");
+    // Half of their line, which no start counts and no later line has covered.
+    const drive = Drive.holding({
+      [LIST]: app.drive.text(LIST) ?? "",
+      [LINES]: (app.drive.text(LINES) ?? "").slice(0, -20),
+    });
+    app.ledger.noteClear();
     launch(drive, app.ledger);
     expectNoWords(drive.after("power lost"), "words of 1");
   });

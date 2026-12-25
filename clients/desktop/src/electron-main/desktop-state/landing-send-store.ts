@@ -590,9 +590,8 @@ export class LandingSendStore {
     this.changes.resume(lines, list.text);
     this.listGeneration = list.generation;
     this.listTexts = list.texts;
-    if (lines.kind === "other-list") this.wholeListOwed = true;
+    if (lines.kind !== "none" && !this.changes.open) this.wholeListOwed = true;
     if (lines.kind !== "continued" || lines.damaged === 0) return;
-    this.wholeListOwed = true;
     this.options.logger.warn("[landing-sends] skipped damaged changes", {
       damaged: lines.damaged,
       used: lines.lines.length,
@@ -4082,10 +4081,15 @@ function withoutConfirmedDeleteTargets(
     : state.deliveries;
 }
 
+/**
+ * No two writings are alike, though the list may be the same: lines behind an
+ * earlier one must not fit a later one.
+ */
 function fileText(state: LandingSendsState, generation: number): string {
   return `${JSON.stringify({
     formatVersion: FORMAT_VERSION,
     generation,
+    written: randomUUID(),
     body: {
       chatSends: state.chatSends,
       restoreReceipts: state.restoreReceipts,
@@ -4222,13 +4226,7 @@ function parseFile(
   const continued = parseList(withLines(parsed, lines.lines), now);
   return continued.kind === "ok"
     ? { ...continued, list: { ...list, lines } }
-    : {
-        ...alone,
-        list: {
-          ...list,
-          lines: { ...lines, lines: [], damaged: lines.lines.length },
-        },
-      };
+    : continued;
 }
 
 function parseList(parsed: unknown, now: number): ParsedList {

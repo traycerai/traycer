@@ -1,19 +1,23 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { isRecord } from "../browser-view/guards";
+import { readLandingDraftRetirements } from "./landing-draft-retirements";
 import type { UndeliveredSendsFs } from "./undelivered-sends-store";
 
 /** The lines are not folded into the list before they weigh this much. */
 const MIN_FOLD_BYTES = 256 * 1024;
 
-const changeSchema = z.object({
-  generation: z.number().int().nonnegative(),
-  deliveryRevision: z.number().int(),
-  sequence: z.number().int().nonnegative(),
-  hardCapActive: z.boolean(),
-  entries: z.record(z.string(), z.unknown()),
-  deliveries: z.array(z.unknown()).optional(),
-});
+const changeSchema = z
+  .object({
+    generation: z.number().int().nonnegative(),
+    deliveryRevision: z.number().int(),
+    sequence: z.number().int().nonnegative(),
+    hardCapActive: z.boolean(),
+    entries: z.record(z.string(), z.unknown()),
+    deliveries: z.array(z.unknown()).optional(),
+  })
+  // One row the list can't be read with would cost all the other lines too.
+  .refine((change) => readLandingDraftRetirements(change, 0) !== null);
 /** What one save changed, as finished values: no line needs the one before it. */
 type Change = z.infer<typeof changeSchema>;
 
@@ -92,16 +96,20 @@ export class ChangeLines {
     );
   }
 
-  /** Takes up the file as it was read together with `listText`. */
+  /**
+   * Takes up the file as it was read together with `listText`. More than one
+   * text means the app died before the older ones were blanked. The newest
+   * line may then not be on the drive yet, so nothing is written into the file.
+   */
   resume(read: ReadLines, listText: string): void {
-    const usable = read.kind === "continued" && read.damaged === 0;
+    const usable =
+      read.kind === "continued" && read.damaged === 0 && read.texts.length < 2;
     this.end = usable ? read.end : null;
     this.filled =
       read.kind === "continued" ? read.filled : read.kind === "other-list";
     this.texts = usable ? read.texts : [];
     this.torn = false;
     this.listBytes = Buffer.byteLength(listText);
-    this.blankOlderTexts();
   }
 
   /** The next save has to be a whole list. */
@@ -229,21 +237,15 @@ export function readLines(text: string | null, listText: string): ReadLines {
     const at = end + Buffer.byteLength(head);
     end = at + Buffer.byteLength(tail) + 1;
     const change = changeSchema.safeParse(jsonOf(head));
-    if (!change.success) {
-      damaged += 1;
-      continue;
-    }
-    if (tail.trim() === "") {
-      lines.push({ change: change.data, texts: null });
-      continue;
-    }
-    const changed = textsSchema.safeParse(jsonOf(tail));
-    if (!changed.success) damaged += 1;
-    lines.push({
-      change: change.data,
-      texts: changed.success ? changed.data : null,
-    });
-    texts.push({ at, bytes: Buffer.byteLength(tail) });
+    const changed =
+      tail.trim() === "" ? null : textsSchema.safeParse(jsonOf(tail));
+    // A letter that was cut through reads as one of another length, so no
+    // place behind it is right.
+    const cut = row.includes("\uFFFD");
+    if (cut || !change.success || changed?.success === false) damaged += 1;
+    if (!change.success) continue;
+    lines.push({ change: change.data, texts: changed?.data ?? null });
+    if (changed !== null) texts.push({ at, bytes: Buffer.byteLength(tail) });
   }
   const filled = text.length > first.length + 1;
   return { kind: "continued", lines, damaged, end, texts, filled };
@@ -261,15 +263,18 @@ export function withLines(
     !isRecord(parsed.body.retirements.entries)
   )
     return parsed;
+  const { retirements } = parsed.body;
   const entries = new Map(Object.entries(parsed.body.retirements.entries));
   let list: Record<string, unknown> = parsed;
   let body = parsed.body;
-  let sequence = 0;
+  let sequence =
+    typeof retirements.sequence === "number" ? retirements.sequence : 0;
   let hardCapActive = false;
   for (const { change, texts } of lines) {
     for (const [id, row] of Object.entries(change.entries))
       entries.set(id, row);
-    ({ sequence, hardCapActive } = change);
+    sequence = Math.max(sequence, change.sequence);
+    hardCapActive = change.hardCapActive;
     list = { ...list, generation: change.generation };
     body = {
       ...body,
@@ -279,6 +284,17 @@ export function withLines(
         : { deliveries: change.deliveries }),
       ...texts,
     };
+  }
+  // A wrong digit can give a draft the number of another one, and the list is
+  // not believed with a number in it twice.
+  const taken = new Set<unknown>();
+  for (const [id, row] of entries) {
+    if (!isRecord(row)) continue;
+    if (taken.has(row.sequence)) {
+      sequence += 1;
+      entries.set(id, { ...row, sequence });
+    }
+    taken.add(row.sequence);
   }
   // A damaged line can take the number of a deletion with it. The deletion
   // names it, and without it the whole list would not be believed.
