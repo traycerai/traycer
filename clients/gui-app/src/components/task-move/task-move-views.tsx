@@ -973,16 +973,14 @@ export function SetupMarkBox(props: {
   const initial = props.fallbackName.trim().slice(0, 1).toUpperCase();
   const fallback =
     initial.length > 0 ? (
-      <span className="text-ui-xs font-semibold text-muted-foreground">
-        {initial}
-      </span>
+      <span className="text-ui-xs font-semibold">{initial}</span>
     ) : (
-      <Plug className="size-4 text-muted-foreground" />
+      <Plug className="size-4" />
     );
   return (
     <span
       aria-hidden
-      className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/6"
+      className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/6 text-muted-foreground"
     >
       {props.catalogueId === null ? (
         fallback

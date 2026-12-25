@@ -70,9 +70,7 @@ export function ConnectorApprovalRow(props: {
           <>
             <ConnectorBotsButton
               usedBy={usedBy}
-              catalogueId={catalogueId}
-              canEdit={false}
-              adding={null}
+              whenNone={null}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />

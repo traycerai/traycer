@@ -55,6 +55,7 @@ import {
   mountDiscord,
   buttonIn,
   moreOf,
+  disconnectEntry,
   offersDisconnect,
 } from "./environment-connectors-plain-row-fixtures";
 
@@ -516,11 +517,11 @@ describe("Connected catalogue rows", () => {
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Slack"))).toEqual([
         "Reconnect",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     expect(isTile(connectorNamed("Slack"))).toBe(false);
-    await press("Slack", "Disconnect");
+    await press("Slack", "Disconnect for Acme");
     confirmDisconnect();
     await waitFor(() =>
       expect(menuProgress(moreOf("Slack"))).toEqual({
@@ -612,7 +613,7 @@ describe("Connected catalogue rows", () => {
         ["Tools", "Disconnect"],
         ["Turn on Square", "Tools", "Disconnect"],
         ["Reconnect", "Tools", "Disconnect"],
-        ["Reconnect", "Disconnect"],
+        ["Reconnect", "Disconnect for Acme"],
       ]),
     );
     const asEditor = standings();
@@ -663,7 +664,7 @@ describe("Connected catalogue rows", () => {
       });
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await press(row, "Disconnect");
+      await press(row, disconnectEntry(row));
       const first = within(await screen.findByRole("dialog"));
       expect(first.getByText(`Disconnect ${named}?`)).toBeTruthy();
       expect(
@@ -676,7 +677,7 @@ describe("Connected catalogue rows", () => {
       await settled(harness);
       expect(authnWritesSince(harness, 0)).toEqual([]);
 
-      await press(row, "Disconnect");
+      await press(row, disconnectEntry(row));
       const confirm = within(await screen.findByRole("dialog")).getByRole(
         "button",
         { name: "Disconnect" },
@@ -835,13 +836,13 @@ describe("Connected catalogue rows", () => {
         expect(
           FOUR_SERVICES.map((name) => offeredBy(connectorNamed(name))),
         ).toEqual([
-          ["Tools", "Disconnect"],
+          ["Tools", "Disconnect for Acme"],
           ["Tools", "Disconnect"],
           ["Disconnect"],
           ["Disconnect"],
         ]),
       );
-      await press(pressed, "Disconnect");
+      await press(pressed, disconnectEntry(pressed));
       confirmDisconnect();
       await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
 
@@ -930,7 +931,7 @@ describe("Connected catalogue rows", () => {
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
       await offersDisconnect(row);
       await settled(harness);
-      await press(row, "Disconnect");
+      await press(row, disconnectEntry(row));
       const confirm = within(screen.getByRole("dialog")).getByRole("button", {
         name: "Disconnect",
       });

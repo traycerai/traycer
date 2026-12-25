@@ -65,7 +65,6 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
     descriptor: service.descriptor,
     read,
   });
-  const webhook = binding.provider === "webhook";
   const row = useRef<HTMLLIElement>(null);
   useFocusKept(row, removed, props.onFocusLost);
   return (
@@ -79,9 +78,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
       <TriggerServiceMark provider={binding.provider} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5 text-ui-sm">
-          <span className="shrink-0 font-medium">
-            {webhook ? "Incoming webhook" : provider}
-          </span>
+          <span className="shrink-0 font-medium">{provider}</span>
           {account === "" ? null : (
             <span className="min-w-0 truncate text-muted-foreground">
               {account}
@@ -96,19 +93,17 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
             }
           />
         </span>
-        {webhook
-          ? null
-          : lines.map((line) => (
-              <span
-                key={line}
-                className={cn(
-                  "text-ui-xs wrap-anywhere text-muted-foreground",
-                  removed && "line-through",
-                )}
-              >
-                {line}
-              </span>
-            ))}
+        {lines.map((line) => (
+          <span
+            key={line}
+            className={cn(
+              "text-ui-xs wrap-anywhere text-muted-foreground",
+              removed && "line-through",
+            )}
+          >
+            {line}
+          </span>
+        ))}
         {binding.provider === "pagerduty" && !removed ? (
           <PagerDutyTriggerLines
             binding={binding}
@@ -139,12 +134,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
             variant={undefined}
           />
         ) : null}
-        <Controls
-          {...props}
-          name={[webhook ? "Incoming webhook" : serviceName, ...lines].join(
-            ", ",
-          )}
-        />
+        <Controls {...props} name={[serviceName, ...lines].join(", ")} />
       </div>
     </li>
   );
@@ -158,7 +148,7 @@ function Controls(
 ): ReactNode {
   const { item, service, live, name, disabled, onChange } = props;
   const { binding, removed, pending } = item;
-  const { id, paused, provider } = binding;
+  const { id, paused } = binding;
   if (removed)
     return (
       <Button
@@ -194,7 +184,7 @@ function Controls(
           }
         />
       ) : null}
-      {live && provider !== "webhook" ? (
+      {live ? (
         <Button
           type="button"
           size="icon-sm-touch"
@@ -207,24 +197,22 @@ function Controls(
           <Pencil aria-hidden />
         </Button>
       ) : null}
-      {provider === "webhook" ? null : (
-        <Button
-          type="button"
-          size="icon-sm-touch"
-          variant="ghost"
-          disabled={disabled || !removable}
-          aria-busy={pending}
-          aria-label={`Remove ${name}`}
-          data-testid={`bot-trigger-remove-${id}`}
-          data-trigger-focus
-          onClick={() => {
-            if (removal !== null)
-              onChange({ op: "remove", bindingId: id, keep: removal.keep });
-          }}
-        >
-          <Trash2 aria-hidden />
-        </Button>
-      )}
+      <Button
+        type="button"
+        size="icon-sm-touch"
+        variant="ghost"
+        disabled={disabled || !removable}
+        aria-busy={pending}
+        aria-label={`Remove ${name}`}
+        data-testid={`bot-trigger-remove-${id}`}
+        data-trigger-focus
+        onClick={() => {
+          if (removal !== null)
+            onChange({ op: "remove", bindingId: id, keep: removal.keep });
+        }}
+      >
+        <Trash2 aria-hidden />
+      </Button>
     </>
   );
 }

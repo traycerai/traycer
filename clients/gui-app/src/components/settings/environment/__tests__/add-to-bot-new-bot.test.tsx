@@ -32,7 +32,11 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { AddToBotButton } from "../add-to-bot-button";
-import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
+import {
+  AddToFirstBotButton,
+  ConnectorBotList,
+  ConnectorBotsButton,
+} from "../connector-bots";
 import type { ConnectorUse } from "../connector-list-model";
 import { NewBotWindowHost } from "../new-bot-window";
 
@@ -204,11 +208,16 @@ describe("making a new bot from Add to a bot", () => {
       renderRow: (environmentId: string): ReactNode => (
         <ConnectorBotsButton
           usedBy={usedBy(environmentId, [])}
-          catalogueId="sentry"
-          canEdit
+          whenNone={
+            <AddToFirstBotButton
+              usedBy={usedBy(environmentId, [])}
+              catalogueId="sentry"
+              canEdit
+              adding={null}
+            />
+          }
           expanded={false}
           onToggle={() => undefined}
-          adding={null}
         />
       ),
     },
@@ -329,11 +338,16 @@ describe("making a new bot from Add to a bot", () => {
       <NewBotWindowHost>
         <ConnectorBotsButton
           usedBy={usedBy("env-empty", [])}
-          catalogueId="sentry"
-          canEdit
+          whenNone={
+            <AddToFirstBotButton
+              usedBy={usedBy("env-empty", [])}
+              catalogueId="sentry"
+              canEdit
+              adding={null}
+            />
+          }
           expanded={false}
           onToggle={() => undefined}
-          adding={null}
         />
       </NewBotWindowHost>
     ));
@@ -440,11 +454,16 @@ describe("making a new bot from Add to a bot", () => {
         <div key={row.era}>
           <ConnectorBotsButton
             usedBy={usedBy("env-redraw", row.bots)}
-            catalogueId="sentry"
-            canEdit
+            whenNone={
+              <AddToFirstBotButton
+                usedBy={usedBy("env-redraw", row.bots)}
+                catalogueId="sentry"
+                canEdit
+                adding={null}
+              />
+            }
             expanded={false}
             onToggle={() => undefined}
-            adding={null}
           />
         </div>
       );

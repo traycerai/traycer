@@ -21,8 +21,8 @@ export const connectorProposalStampSchema = lazySchema(() =>
     /**
      * The proposal is to add this bot itself to the service, so the card is the
      * bot's row there. `asked` until the bot is in it; `added` keeps the name
-     * people see there and the link that opens it, for the closed card. Absent:
-     * a proposal to connect the service.
+     * as people see it there ("@Reviewer" in Slack) and the link that opens it,
+     * for the closed card. Absent: a proposal to connect the service.
      */
     channel: z
       .object({
@@ -102,6 +102,7 @@ export function canCarryDeferredTrigger(
   value: Record<string, unknown>,
 ): boolean {
   return (
+    value.webhook === undefined &&
     value.triggerProposal === undefined &&
     value.connectorProposal === undefined &&
     value.skillChange === undefined &&

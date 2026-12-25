@@ -21,6 +21,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { INCIDENT } from "@/components/chat/__tests__/incident-fixtures";
+import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import {
   BOT_CHAT_ID,
   EPIC_ID,
@@ -31,12 +34,6 @@ import {
   threadStartHost,
   type AnsweredThread,
 } from "@/components/courier/__tests__/thread-start-host-fixture";
-import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
-import {
-  INCIDENT,
-  incidentMessage,
-} from "@/components/chat/__tests__/incident-fixtures";
-import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import { ThreadStartProviders } from "@/components/courier/__tests__/thread-start-providers";
@@ -55,17 +52,30 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
+import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import {
+  useRenderedMessages,
+  type RenderedMessagesInput,
+} from "@/stores/chats/rendered-messages";
+import {
+  applyRangeResponse,
+  applySkeletonChunk,
+  applyWindowedSnapshot,
   emptyTranscriptWindow,
+  hydratedRecords,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
-import type { ChatMessage } from "@/stores/composer/chat-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   __resetThreadStartMessagesForTests,
   keepThreadStartMessage,
@@ -89,6 +99,13 @@ const DELETED = "Started from a deleted message";
 const NEUTRAL = "Started from a message";
 const PRESENT_LINE = `Started by you from a message at ${courierClockLabel(1_700_000_000_000)}`;
 const OWNER_ID = "owner-1";
+/** The person signed in: not the account the threads run under. */
+const READER: AuthProfile = {
+  userId: "reader-1",
+  userName: "Robin Reader",
+  email: "robin@example.test",
+  avatarUrl: null,
+};
 const ANCHOR_BLOCK_ID = "anchor-block";
 const ANCHOR_AT = 1_700_000_000_000;
 const SCOPE_KEY = "courier-thread-start-test-scope";
@@ -331,18 +348,55 @@ interface ThreadSetup {
     readonly hostId: string | null;
     readonly userId: string | null;
   } | null;
-  /** The outside conversation the threads belong to. */
-  readonly external: ChatProjection["external"];
 }
 
 const DEFAULT_SETUP: ThreadSetup = {
   threadIds: [THREAD_ID],
   anchorMessageId: ANCHOR_BLOCK_ID,
-  external: null,
   bot: { hostId: HOST_ID, userId: OWNER_ID },
 };
 
-/** A task holding the bot and its threads, in the real registry. */
+/** Records who started each of `threadIds`; `null` leaves them without a starter. */
+function recordStarter(
+  session: OpenEpicStoreHandle,
+  threadIds: ReadonlyArray<string>,
+  starterUserId: string | null,
+): void {
+  act(() => {
+    session.store.setState({
+      chatRecordStarters:
+        starterUserId === null
+          ? {}
+          : Object.fromEntries(
+              threadIds.map((id) => [
+                chatRecordKey(OWNER_ID, HOST_ID, id),
+                starterUserId,
+              ]),
+            ),
+    });
+  });
+}
+
+/** Puts `ownerUserId` on the thread's record, which names no starter. */
+function ownWithNoStarter(
+  session: OpenEpicStoreHandle,
+  ownerUserId: string,
+): void {
+  act(() => {
+    session.store.setState(({ chats }) => ({
+      chatRecordStarters: {},
+      chats: {
+        ...chats,
+        byId: {
+          ...chats.byId,
+          [THREAD_ID]: { ...chats.byId[THREAD_ID], userId: ownerUserId },
+        },
+      },
+    }));
+  });
+}
+
+/** A task holding the bot and its threads, which the reader started, in the real registry. */
 function warmThreads(setup: ThreadSetup): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, [
     ...(setup.bot === null
@@ -364,7 +418,6 @@ function warmThreads(setup: ThreadSetup): OpenEpicStoreHandle {
         chatKind: "thread",
         threadOf: BOT_CHAT_ID,
         createdAt: ANCHOR_AT,
-        external: setup.external,
         ...(setup.anchorMessageId === null
           ? {}
           : { anchorMessageId: setup.anchorMessageId, anchorAt: ANCHOR_AT }),
@@ -374,6 +427,7 @@ function warmThreads(setup: ThreadSetup): OpenEpicStoreHandle {
   const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (session === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(session, HOST_ID);
+  recordStarter(session, setup.threadIds, READER.userId);
   return session;
 }
 
@@ -485,7 +539,7 @@ function tilesTreeWithVisibility(input: {
                 chatId={id}
                 sessionHostId={HOST_ID}
                 hasMessages
-                outsideStarter={null}
+                opener={null}
               />
             </div>
           </div>
@@ -526,15 +580,6 @@ function mountThread(
   return session;
 }
 
-/** What the conversation's scope puts above the list's first row. */
-function TimelineHeader(): ReactNode {
-  return (
-    <div data-testid={`opening-${THREAD_ID}`}>
-      {use(ChatTimelineHeaderContext)}
-    </div>
-  );
-}
-
 /** The thread's start before it holds a message, over the same task. */
 function renderEmptyThreadStart(): void {
   const session = warmThreads({
@@ -555,7 +600,7 @@ function renderEmptyThreadStart(): void {
           chatId={THREAD_ID}
           sessionHostId={HOST_ID}
           hasMessages={false}
-          outsideStarter={null}
+          opener={null}
         />
       </ThreadStartProviders>
     </EpicSessionContext>,
@@ -598,19 +643,21 @@ afterEach(() => {
   botTileOpen.value = false;
   __getChatSessionRegistryForTests().disposeAll();
   coolAllEpics();
+  useAuthStore.setState({ profile: null });
 });
 
 beforeEach(() => {
   botTileOpen.value = false;
   threadStartHost.reset();
+  useAuthStore.setState({ profile: READER });
 });
 
 describe("how a thread's opening line and header say it started", () => {
   it("renders the real header path after the authoritative thread projection", () => {
     const session = warmThreads({
-      ...DEFAULT_SETUP,
       threadIds: ["ancestor", THREAD_ID],
       anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
     });
     act(() => {
       session.store.setState((state) => ({
@@ -645,9 +692,9 @@ describe("how a thread's opening line and header say it started", () => {
 
   it("keeps an archived ancestor in the folded path while the thread row is static", async () => {
     const session = warmThreads({
-      ...DEFAULT_SETUP,
       threadIds: ["ancestor-a", "ancestor-b", "source", THREAD_ID],
       anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
     });
     act(() => {
       seedHeaderPath(
@@ -681,9 +728,9 @@ describe("how a thread's opening line and header say it started", () => {
 
   it("stops the stored path at a known-unwritten ancestor", () => {
     const session = warmThreads({
-      ...DEFAULT_SETUP,
       threadIds: ["ancestor-a", "source", THREAD_ID],
       anchorMessageId: null,
+      bot: { hostId: HOST_ID, userId: OWNER_ID },
     });
     act(() => {
       seedHeaderPath(
@@ -836,122 +883,6 @@ describe("how a thread's opening line and header say it started", () => {
   });
 });
 
-describe("a thread started from outside Traycer", () => {
-  const AT = courierClockLabel(ANCHOR_AT);
-  const wrote = makeMessageAt(0, "user", ANCHOR_AT);
-  const EVENT = incidentMessage(0, ANCHOR_AT, INCIDENT);
-
-  function sentBy(
-    displayName: string | null,
-    provider: string,
-  ): NonNullable<ChatMessage["externalMessage"]> {
-    return {
-      sender: { displayName, provider },
-      replyable: true,
-      late: false,
-      occurredAt: ANCHOR_AT,
-    };
-  }
-
-  function from(displayName: string | null, provider: string): ChatMessage {
-    return { ...wrote, externalMessage: sentBy(displayName, provider) };
-  }
-
-  /** The line over a conversation whose first loaded message is `first`. */
-  function lineOver(input: {
-    readonly first: ChatMessage;
-    readonly outside: boolean;
-    readonly transcriptWindow: TranscriptWindow | null;
-  }): string | null {
-    const session = warmThreads({
-      ...DEFAULT_SETUP,
-      anchorMessageId: null,
-      external: input.outside
-        ? {
-            provider: "pagerduty",
-            conversationId: "conversation-1",
-            title: INCIDENT.title,
-            url: null,
-          }
-        : null,
-    });
-    render(
-      <EpicSessionContext value={session}>
-        <ThreadStartProviders
-          queryClient={newThreadStartQueryClient()}
-          taskId={EPIC_ID}
-          chatId={THREAD_ID}
-          tile={LIVE_TILE}
-          visible
-        >
-          <CourierConversationScope
-            taskId={EPIC_ID}
-            chatId={THREAD_ID}
-            sessionHostId={HOST_ID}
-            messageInput
-            loaded
-            messages={[input.first]}
-            transcriptWindow={input.transcriptWindow}
-          >
-            <TimelineHeader />
-          </CourierConversationScope>
-        </ThreadStartProviders>
-      </EpicSessionContext>,
-    );
-    return openingLine(THREAD_ID);
-  }
-
-  it.each([
-    ["the service of an event", EVENT, `Started by PagerDuty at ${AT}`],
-    [
-      "the service of an event somebody caused",
-      {
-        ...EVENT,
-        externalMessage: {
-          ...sentBy("Dana Reed", "github"),
-          event: INCIDENT,
-        },
-      },
-      `Started by GitHub at ${AT}`,
-    ],
-    [
-      "the service of a message no person sent",
-      from(null, "sentry"),
-      `Started by Sentry at ${AT}`,
-    ],
-    [
-      "the person who wrote it",
-      from("Dana Reed", "teams"),
-      `Started by Dana Reed at ${AT}`,
-    ],
-    [
-      "nobody for a writer without a name",
-      from("", "teams"),
-      `Started at ${AT}`,
-    ],
-  ])("names %s", (_name, first, line) => {
-    expect(lineOver({ first, outside: true, transcriptWindow: null })).toBe(
-      line,
-    );
-  });
-
-  it.each([
-    [true, `Started at ${AT}`],
-    [false, `Started by you at ${AT}`],
-  ])(
-    "claims no writer while its first message isn't loaded (outside: %s)",
-    (outside, line) => {
-      expect(
-        lineOver({
-          first: from("Dana Reed", "teams"),
-          outside,
-          transcriptWindow: { ...emptyTranscriptWindow(), rowCount: 40 },
-        }),
-      ).toBe(line);
-    },
-  );
-});
-
 describe("the message a thread started from, at its top", () => {
   const REGION = { name: "Message this thread starts from" };
   const PAIR = { chatId: THREAD_ID, ownerUserId: OWNER_ID };
@@ -972,10 +903,6 @@ describe("the message a thread started from, at its top", () => {
       },
     });
   });
-  afterEach(() => {
-    useAuthStore.setState({ profile: null });
-  });
-
   it("shows what the computer answers, with text that can be quoted", async () => {
     threadStartHost.answerThreads([
       { ...PAIR, start: "present", message: MESSAGE },
@@ -1571,7 +1498,7 @@ describe("what a thread's start costs", () => {
                   chatId={THREAD_ID}
                   sessionHostId={HOST_ID}
                   hasMessages
-                  outsideStarter={null}
+                  opener={null}
                 />
               </div>
             ) : null}
@@ -1822,5 +1749,494 @@ describe("the empty start of a new thread", () => {
     renderEmptyThreadStart();
 
     expect(screen.queryByText(/Started by/)).toBeNull();
+  });
+});
+
+const COLLEAGUE_ID = "user-dana";
+const STRANGER_ID = "user-unlisted";
+const AT_START = `at ${courierClockLabel(ANCHOR_AT)}`;
+
+/** The environment's directory, which knows one colleague. */
+const KNOWS_DANA: MemberResolver = (userId) =>
+  userId === COLLEAGUE_ID
+    ? { displayName: "Dana Okafor", avatarUrl: null }
+    : null;
+
+describe("who the opening line says started a thread", () => {
+  function openingWithStarter(
+    setup: ThreadSetup,
+    starterUserId: string | null,
+  ): void {
+    const session = warmThreads(setup);
+    recordStarter(session, setup.threadIds, starterUserId);
+    drawOpening(session, setup, LIVE_TILE);
+  }
+
+  function drawOpening(
+    session: OpenEpicStoreHandle,
+    setup: ThreadSetup,
+    tile: ThreadStartTile,
+  ): void {
+    render(
+      <PersonMembersContext value={KNOWS_DANA}>
+        {tilesTree(newThreadStartQueryClient(), session, setup.threadIds, tile)}
+      </PersonMembersContext>,
+    );
+  }
+
+  it.each([
+    ["the reader", READER.userId, `Started by you ${AT_START}`],
+    ["a named colleague", COLLEAGUE_ID, `Started by Dana Okafor ${AT_START}`],
+    ["the system", "system", `Started ${AT_START}`],
+    ["a person nobody here can name", STRANGER_ID, `Started ${AT_START}`],
+    ["no one its record names", null, `Started ${AT_START}`],
+  ])("for %s", (_starter, starterUserId, line) => {
+    openingWithStarter(
+      { ...DEFAULT_SETUP, anchorMessageId: null },
+      starterUserId,
+    );
+
+    expect(openingLine(THREAD_ID)).toBe(line);
+  });
+
+  it.each([
+    [COLLEAGUE_ID, `Started by Dana Okafor from a message ${AT_START}`],
+    [STRANGER_ID, `Started from a message ${AT_START}`],
+  ])(
+    "keeps the message it started from beside the starter %s",
+    async (starterUserId, line) => {
+      threadStartHost.answerWith(THREAD, "present");
+      openingWithStarter(DEFAULT_SETUP, starterUserId);
+
+      await vi.waitFor(() => expect(openingLine(THREAD_ID)).toBe(line));
+    },
+  );
+
+  it("says you for the reader's own thread from a message, whose record names no starter", async () => {
+    threadStartHost.answerWith(
+      { chatId: THREAD_ID, ownerUserId: READER.userId },
+      "present",
+    );
+    const setup = {
+      ...DEFAULT_SETUP,
+      bot: { hostId: HOST_ID, userId: READER.userId },
+    };
+    const session = warmThreads(setup);
+    ownWithNoStarter(session, READER.userId);
+    drawOpening(session, setup, {
+      ...LIVE_TILE,
+      owner: { hostId: HOST_ID, userId: READER.userId },
+    });
+
+    await vi.waitFor(() =>
+      expect(openingLine(THREAD_ID)).toBe(
+        `Started by you from a message ${AT_START}`,
+      ),
+    );
+  });
+
+  it("says you while no starter is recorded for a thread this window created", () => {
+    noteChatCreatedHere(THREAD_ID);
+    onTestFinished(() => forgetChatCreatedHere(THREAD_ID));
+    openingWithStarter({ ...DEFAULT_SETUP, anchorMessageId: null }, null);
+
+    expect(openingLine(THREAD_ID)).toBe(`Started by you ${AT_START}`);
+  });
+});
+
+type OutsideMessage = Extract<
+  Extract<OpenMessage, { readonly role: "user" }>["message"],
+  { readonly kind: "external" }
+>;
+
+const WORDS: OutsideMessage["content"] = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+};
+
+/** A message from outside as the host stores it: under the thread's owner. */
+function fromOutside(
+  messageId: string,
+  displayName: string | null,
+  more: Partial<OutsideMessage>,
+): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: OWNER_ID },
+    message: {
+      kind: "external",
+      content: WORDS,
+      sender: { displayName, provider: "slack", standing: "outside" },
+      replyable: true,
+      late: false,
+      ...more,
+    },
+    timestamp: 1,
+    sessionAnchor: null,
+  };
+}
+
+function fromMember(messageId: string, userId: string): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId },
+    message: { kind: "user", content: WORDS, browserAnnotations: [] },
+    timestamp: 1,
+    sessionAnchor: null,
+  };
+}
+
+function fromAgent(messageId: string): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "worker-1",
+      displayName: "Worker",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    message: { kind: "user", content: WORDS, browserAnnotations: [] },
+    timestamp: 1,
+    sessionAnchor: null,
+  };
+}
+
+const REACTION: OpenMessage = fromOutside("reaction", "Omar Lee", {
+  note: { kind: "reaction", emoji: "👍", removed: false },
+});
+
+const READER_DISPLAY = renderedMessagesDisplayContext(
+  {
+    profile: READER,
+    collaborators: [],
+    modelLabels: new Map(),
+    modelReasoningLabels: new Map(),
+    modelServiceTierLabels: new Map(),
+  },
+  () => null,
+  null,
+);
+
+/** What the list draws above its first row. */
+function ListTop(): ReactNode {
+  return use(ChatTimelineHeaderContext);
+}
+
+/** The thread's conversation, its records drawn as the app draws them. */
+function Conversation(props: {
+  readonly records: ReadonlyArray<OpenMessage>;
+  readonly transcriptWindow: TranscriptWindow | null;
+}): ReactNode {
+  const input: RenderedMessagesInput = {
+    messages: props.records,
+    events: [],
+    rowContext: {},
+    pendingUserMessages: [],
+    withdrawnMessageId: null,
+    liveAssistantMessage: null,
+    activeTurn: null,
+    runStatus: "idle",
+    setupCardWindows: [],
+    epicId: EPIC_ID,
+    ownerId: THREAD_ID,
+    ownerKind: "chat",
+    viewTabId: "tab-1",
+  };
+  const messages = useRenderedMessages(input, READER_DISPLAY);
+  return (
+    <CourierConversationScope
+      taskId={EPIC_ID}
+      chatId={THREAD_ID}
+      sessionHostId={HOST_ID}
+      messageInput
+      loaded
+      messages={messages}
+      transcriptWindow={props.transcriptWindow}
+    >
+      <div data-testid={`opening-${THREAD_ID}`}>
+        <ListTop />
+      </div>
+    </CourierConversationScope>
+  );
+}
+
+/** A long thread's transcript, of which only its last three rows are loaded. */
+function onlyTheEndOf(records: ReadonlyArray<OpenMessage>): TranscriptWindow {
+  const tail = records.length - 3;
+  return applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: 1,
+      rowCount: records.length,
+      indexRevision: null,
+      tail: {
+        fromOrdinal: tail,
+        rowIds: records.slice(tail).map(({ messageId }) => messageId),
+        messages: records.slice(tail),
+        events: [],
+      },
+    },
+    null,
+    null,
+  );
+}
+
+/** The same once the index of every row has arrived. */
+function withItsIndex(
+  window: TranscriptWindow,
+  records: ReadonlyArray<OpenMessage>,
+): TranscriptWindow {
+  return applySkeletonChunk(window, {
+    epoch: 1,
+    fromOrdinal: 0,
+    entries: [
+      ...buildRowSkeleton(
+        {
+          chatId: THREAD_ID,
+          activeTurnId: null,
+          messages: [...records],
+          events: [],
+        },
+        () => "",
+        null,
+      ),
+    ],
+    isFinal: true,
+  });
+}
+
+/** The same once its first `count` rows are read. */
+function withItsStart(
+  window: TranscriptWindow,
+  records: ReadonlyArray<OpenMessage>,
+  count: number,
+): TranscriptWindow {
+  const start = records.slice(0, count);
+  return applyRangeResponse(
+    window,
+    {
+      requestId: "start",
+      epoch: 1,
+      fromOrdinal: 0,
+      rowIds: start.map(({ messageId }) => messageId),
+      incompleteRowIds: [],
+      messages: start,
+      events: [],
+      rowContext: {},
+      reachedStart: true,
+      reachedEnd: false,
+    },
+    null,
+    null,
+  );
+}
+
+describe("who the opening line says started a thread with a conversation outside", () => {
+  /** Draws the thread's conversation, and draws it again as more of it loads. */
+  function openThread(input: {
+    readonly outside: boolean;
+    /** `null`: the record names no starter, and the reader owns the thread. */
+    readonly starterUserId: string | null;
+  }): (
+    records: ReadonlyArray<OpenMessage>,
+    transcriptWindow: TranscriptWindow | null,
+  ) => void {
+    const session = warmThreads({ ...DEFAULT_SETUP, anchorMessageId: null });
+    if (input.starterUserId === null) ownWithNoStarter(session, READER.userId);
+    else recordStarter(session, [THREAD_ID], input.starterUserId);
+    if (input.outside) {
+      act(() => {
+        session.store.setState(({ chats }) => ({
+          chats: {
+            ...chats,
+            byId: {
+              ...chats.byId,
+              [THREAD_ID]: {
+                ...chats.byId[THREAD_ID],
+                external: {
+                  provider: "slack",
+                  conversationId: "C-eng",
+                  title: "#eng",
+                  url: null,
+                },
+              },
+            },
+          },
+        }));
+      });
+    }
+    const queryClient = newThreadStartQueryClient();
+    const tree = (
+      records: ReadonlyArray<OpenMessage>,
+      transcriptWindow: TranscriptWindow | null,
+    ): ReactNode => (
+      <PersonMembersContext value={KNOWS_DANA}>
+        <EpicSessionContext value={session}>
+          <ThreadStartProviders
+            queryClient={queryClient}
+            taskId={EPIC_ID}
+            chatId={THREAD_ID}
+            tile={LIVE_TILE}
+            visible
+          >
+            <Conversation
+              records={records}
+              transcriptWindow={transcriptWindow}
+            />
+          </ThreadStartProviders>
+        </EpicSessionContext>
+      </PersonMembersContext>
+    );
+    let view: RenderResult | null = null;
+    return (records, transcriptWindow) => {
+      if (view === null) view = render(tree(records, transcriptWindow));
+      else view.rerender(tree(records, transcriptWindow));
+    };
+  }
+
+  const OUTSIDE_READERS = { outside: true, starterUserId: READER.userId };
+
+  it("names the outside writer, not the reader its record holds as its starter", () => {
+    openThread(OUTSIDE_READERS)([fromOutside("m-0", "Priya Shah", {})], null);
+
+    expect(openingLine(THREAD_ID)).toBe(`Started by Priya Shah ${AT_START}`);
+  });
+
+  it("names the outside writer where only the first message says it came from outside", () => {
+    openThread({ ...OUTSIDE_READERS, outside: false })(
+      [fromOutside("m-0", "Priya Shah", {})],
+      null,
+    );
+
+    expect(openingLine(THREAD_ID)).toBe(`Started by Priya Shah ${AT_START}`);
+  });
+
+  it("names no one where the service gave the writer no name", () => {
+    openThread(OUTSIDE_READERS)([fromOutside("m-0", null, {})], null);
+
+    expect(openingLine(THREAD_ID)).toBe(`Started ${AT_START}`);
+  });
+
+  it.each([
+    ["nobody caused", null, "pagerduty", "PagerDuty"],
+    ["somebody caused", "Priya Shah", "github", "GitHub"],
+  ])(
+    "names the service of an event %s",
+    (_who, displayName, provider, service) => {
+      openThread(OUTSIDE_READERS)(
+        [
+          fromOutside("m-0", displayName, {
+            sender: { displayName, provider },
+            event: INCIDENT,
+          }),
+        ],
+        null,
+      );
+
+      expect(openingLine(THREAD_ID)).toBe(`Started by ${service} ${AT_START}`);
+    },
+  );
+
+  it.each([
+    ["you to the person its record names", READER.userId, "you"],
+    ["you to its owner where no starter is recorded", null, "you"],
+    ["the outside writer to anyone else", COLLEAGUE_ID, "Priya Shah"],
+  ])(
+    "says %s, when that person wrote from their linked account",
+    (_who, starterUserId, name) => {
+      openThread({ outside: true, starterUserId })(
+        [fromOutside("m-0", "Priya Shah", { fromCreator: true })],
+        null,
+      );
+
+      expect(openingLine(THREAD_ID)).toBe(`Started by ${name} ${AT_START}`);
+    },
+  );
+
+  it.each([
+    ["the reader", READER.userId, "you"],
+    ["a colleague", COLLEAGUE_ID, "Dana Okafor"],
+  ])(
+    "names %s who wrote its first message in Traycer",
+    (_who, writerId, name) => {
+      openThread({ outside: true, starterUserId: STRANGER_ID })(
+        [fromMember("m-0", writerId), fromOutside("m-1", "Priya Shah", {})],
+        null,
+      );
+
+      expect(openingLine(THREAD_ID)).toBe(`Started by ${name} ${AT_START}`);
+    },
+  );
+
+  it.each([
+    ["a note of what someone did", "whole", REACTION],
+    ["a note of what someone did", "windowed", REACTION],
+    ["another agent's message", "whole", fromAgent("agent")],
+    ["another agent's message", "windowed", fromAgent("agent")],
+  ])(
+    "counts the first person's message after %s, in a %s transcript",
+    (_first, transcript, first) => {
+      const records = [
+        first,
+        fromOutside("m-1", "Priya Shah", {}),
+        fromOutside("m-2", "Omar Lee", {}),
+      ];
+      openThread(OUTSIDE_READERS)(
+        records,
+        transcript === "whole"
+          ? null
+          : withItsIndex(onlyTheEndOf(records), records),
+      );
+
+      expect(openingLine(THREAD_ID)).toBe(`Started by Priya Shah ${AT_START}`);
+    },
+  );
+
+  it("says you for the reader's own thread that they wrote first in, whose record names no starter", () => {
+    openThread({ outside: false, starterUserId: null })(
+      [fromMember("m-0", READER.userId)],
+      null,
+    );
+
+    expect(openingLine(THREAD_ID)).toBe(`Started by you ${AT_START}`);
+  });
+
+  it("names no one for the reader's own thread that nothing marks as outside, until its first message loads", () => {
+    const records = Array.from({ length: 30 }, (_unused, index) =>
+      fromOutside(`m-${String(index)}`, "Priya Shah", {}),
+    );
+    const show = openThread({ outside: false, starterUserId: null });
+    const end = onlyTheEndOf(records);
+    show(hydratedRecords(end).messages, end);
+    expect(openingLine(THREAD_ID)).toBe(`Started ${AT_START}`);
+
+    show(records, null);
+    expect(openingLine(THREAD_ID)).toBe(`Started by Priya Shah ${AT_START}`);
+  });
+
+  it("names no one until the first message of a long thread loads, and never a later writer", () => {
+    const records = [
+      fromOutside("m-0", "Priya Shah", {}),
+      ...Array.from({ length: 29 }, (_unused, index) =>
+        fromOutside(`m-${String(index + 1)}`, "Omar Lee", {}),
+      ),
+    ];
+    const show = openThread(OUTSIDE_READERS);
+    const end = onlyTheEndOf(records);
+    show(hydratedRecords(end).messages, end);
+    expect(openingLine(THREAD_ID)).toBe(`Started ${AT_START}`);
+
+    const indexed = withItsIndex(end, records);
+    show(hydratedRecords(indexed).messages, indexed);
+    expect(openingLine(THREAD_ID)).toBe(`Started ${AT_START}`);
+
+    const read = withItsStart(indexed, records, 3);
+    show(hydratedRecords(read).messages, read);
+    expect(openingLine(THREAD_ID)).toBe(`Started by Priya Shah ${AT_START}`);
   });
 });

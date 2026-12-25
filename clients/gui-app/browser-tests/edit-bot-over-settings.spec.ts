@@ -13,12 +13,9 @@ test.use({ viewport: { width: 1280, height: 800 } });
 
 const BOT = "Triage bot";
 
-async function openBotList(
-  page: Page,
-  connector: "slack" | "sentry",
-): Promise<Locator> {
+async function openBotList(page: Page): Promise<Locator> {
   await page.goto(fixture("edit-bot-over-settings"));
-  const row = page.locator(`[data-connector="${connector}"]`);
+  const row = page.locator('[data-connector="sentry"]');
   await row.getByRole("button", { name: "1 bot" }).click();
   return row;
 }
@@ -79,7 +76,7 @@ async function expectOnlyTheBotWindowClosed(page: Page): Promise<void> {
 test("Escape closes only the bot's window, and focus is back on its Edit button", async ({
   page,
 }) => {
-  const row = await openBotList(page, "slack");
+  const row = await openBotList(page);
   const edit = await editBot(page, row);
   await expect(page.getByRole("dialog", { includeHidden: true })).toHaveCount(
     2,
@@ -94,7 +91,7 @@ test("Escape closes only the bot's window, and focus is back on its Edit button"
 test("the window's Close button closes only it, and focus is back on its Edit button", async ({
   page,
 }) => {
-  const row = await openBotList(page, "slack");
+  const row = await openBotList(page);
   const edit = await editBot(page, row);
 
   await closeBotWindow(page);
@@ -106,7 +103,7 @@ test("the window's Close button closes only it, and focus is back on its Edit bu
 test("Add to a bot keeps focus on its button while the bot opens, and gives it back when the bot closes", async ({
   page,
 }) => {
-  const row = await openBotList(page, "sentry");
+  const row = await openBotList(page);
   const add = row.getByRole("button", { name: "Add to a bot" });
   await add.click();
   await recordFocusOnBody(page);
@@ -128,7 +125,7 @@ test("Add to a bot keeps focus on its button while the bot opens, and gives it b
 test("Escape closes only the New bot window, and focus is back on Add to a bot", async ({
   page,
 }) => {
-  const row = await openBotList(page, "sentry");
+  const row = await openBotList(page);
   const add = row.getByRole("button", { name: "Add to a bot" });
   await add.click();
   await page
@@ -148,7 +145,7 @@ test("Escape closes only the New bot window, and focus is back on Add to a bot",
 test("a sign-in renewed under the bot's window keeps it and its text, and closing focuses the connector's row", async ({
   page,
 }) => {
-  const row = await openBotList(page, "slack");
+  const row = await openBotList(page);
   await editBot(page, row);
   await botWindow(page).getByRole("tab", { name: "Profile" }).click();
   const name = botWindow(page).getByRole("textbox", { name: "Name" });
@@ -180,7 +177,6 @@ const SIZES = [
 async function openSettingsFromApp(
   page: Page,
   behind: "home" | "task",
-  connector: "slack" | "sentry",
 ): Promise<Locator> {
   await page.goto(`${fixture("edit-bot-over-settings")}?start=home`);
   await page.waitForFunction("window.__editBotOverSettings !== undefined");
@@ -189,7 +185,7 @@ async function openSettingsFromApp(
     await expect(page.locator("[data-task-view]")).toBeVisible();
   }
   await page.evaluate("window.__editBotOverSettings.openSettings()");
-  const row = page.locator(`[data-connector="${connector}"]`);
+  const row = page.locator('[data-connector="sentry"]');
   await row.getByRole("button", { name: "1 bot" }).click();
   return row;
 }
@@ -226,7 +222,7 @@ for (const size of SIZES) {
     test("Ask in chat from Home ends on the bot's chat, its request written", async ({
       page,
     }, testInfo) => {
-      const row = await openSettingsFromApp(page, "home", "sentry");
+      const row = await openSettingsFromApp(page, "home");
 
       await askInChat(page, row);
 
@@ -240,8 +236,9 @@ for (const size of SIZES) {
     test("a Listening link from Home ends on that chat in the task", async ({
       page,
     }) => {
-      const row = await openSettingsFromApp(page, "home", "slack");
+      const row = await openSettingsFromApp(page, "home");
       await editBot(page, row);
+      await botWindow(page).getByRole("tab", { name: "Channels" }).click();
       await botWindow(page)
         .getByRole("button", { name: /Listening in|Slack/ })
         .first()
@@ -258,7 +255,7 @@ test("Ask in chat over the bot's own task ends on the bot's chat, in the same ta
   page,
 }) => {
   await page.setViewportSize({ width: 1152, height: 800 });
-  const row = await openSettingsFromApp(page, "task", "sentry");
+  const row = await openSettingsFromApp(page, "task");
   const tabs = await page.evaluate("window.__editBotOverSettings.taskTabs()");
   expect(tabs).toHaveLength(1);
 
@@ -276,7 +273,7 @@ test.describe("on a phone", () => {
   test("Edit opens the bot over the Settings page, and closing it leaves the page on Connectors", async ({
     page,
   }) => {
-    const row = await openBotList(page, "slack");
+    const row = await openBotList(page);
     const edit = await editBot(page, row);
 
     await closeBotWindow(page);
@@ -288,7 +285,7 @@ test.describe("on a phone", () => {
   test("Add to a bot opens the picked bot over the Settings page", async ({
     page,
   }) => {
-    const row = await openBotList(page, "sentry");
+    const row = await openBotList(page);
     const add = row.getByRole("button", { name: "Add to a bot" });
     await add.click();
     await page

@@ -37,6 +37,7 @@ import {
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
   mountSettings,
+  sentryServiceRow,
   slackServiceRow,
 } from "./environment-connectors-plain-row-support";
 import { connectorNamed } from "./connector-list-test-support";
@@ -49,10 +50,10 @@ const SIGN_IN: BotConnectorSignIn = {
   credential: 1,
 };
 
-/** Answers the usage read with Slack's one bot, and everything else as the bot's own server does. */
-class SlackBotClient implements BotConnectorSettingsClient {
+/** Answers the usage read with Sentry's one bot, and everything else as the bot's own server does. */
+class SentryBotClient implements BotConnectorSettingsClient {
   private readonly server: Server;
-  /** Whether the bot is still among those using Slack. */
+  /** Whether the bot is still among those using Sentry. */
   listed = true;
 
   constructor(server: Server) {
@@ -77,7 +78,7 @@ class SlackBotClient implements BotConnectorSettingsClient {
       environmentId: "env-a",
       installs: [
         {
-          provider: "slack",
+          provider: "sentry",
           installKey: SLACK_INSTALL_KEY,
           ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
           complete: true,
@@ -115,7 +116,7 @@ export const DEFAULT_PAGE_STATE: PageState = {
   taskTab: false,
 };
 
-/** Settings' Connectors page with Slack connected and one bot using it. */
+/** Settings' Connectors page with Slack and Sentry connected, and one bot using Sentry. */
 export async function mountBotPage(initial: PageState) {
   const mounted = await mountSettings({});
   const { harness } = mounted;
@@ -127,10 +128,18 @@ export async function mountBotPage(initial: PageState) {
   });
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
     json(200, {
-      connectors: [slackServiceRow(SELECTED_TOOLS_SERVER_ID, true)],
+      connectors: [
+        slackServiceRow(SELECTED_TOOLS_SERVER_ID, true),
+        sentryServiceRow({
+          status: "connected",
+          statusReason: null,
+          approval: null,
+          tools: null,
+        }),
+      ],
     }),
   );
-  const client = new SlackBotClient(
+  const client = new SentryBotClient(
     createServer({ channels: [DISABLED_SLACK], bindings: [], descriptors: [] }),
   );
   let current = initial;
@@ -168,9 +177,9 @@ export async function mountBotPage(initial: PageState) {
   };
 }
 
-/** Presses Slack's "1 bot" and then its Edit button, and gives the task its list. */
-export async function editSlackBot(user: UserEvent) {
-  const row = await waitFor(() => connectorNamed("Slack"));
+/** Presses Sentry's "1 bot" and then its Edit button, and gives the task its list. */
+export async function editSentryBot(user: UserEvent) {
+  const row = await waitFor(() => connectorNamed("Sentry"));
   await user.click(await within(row).findByRole("button", { name: "1 bot" }));
   const edit = await within(row).findByRole("button", {
     name: `Edit ${BOT.title}`,
@@ -193,9 +202,9 @@ export async function typeName(
   return name;
 }
 
-/** Slack's row, found by its marker: the window over it hides it from roles. */
-export function slackRow(): HTMLElement | null {
-  return document.querySelector<HTMLElement>('[data-connector="slack"]');
+/** Sentry's row, found by its marker: the window over it hides it from roles. */
+export function sentryRow(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-connector="sentry"]');
 }
 
 /** The control a row hands focus to: its first one that can take it. */

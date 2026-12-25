@@ -155,6 +155,7 @@ export function TriggerProposalProvider(props: {
           hostId,
           tabId: surfaceId,
           canEdit,
+          publishedCopy: false,
           connect,
           confirmation,
           waitingTriggers,

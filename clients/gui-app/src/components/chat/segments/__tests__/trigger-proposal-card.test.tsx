@@ -243,6 +243,7 @@ function drawAndCount(
       ? { deferredTriggerProposal: proposal }
       : { triggerProposal: proposal },
     false,
+    () => null,
   );
 }
 

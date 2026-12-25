@@ -19,6 +19,8 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useHostBinding } from "@/lib/host";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -259,8 +261,21 @@ SESSION.store.setState({
     allIds: CHATS.map((entry) => entry.id),
     byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
   },
+  // The reader started the thread its opening line speaks of.
+  chatRecordStarters: {
+    [chatRecordKey(OWNER_ID, HOST_ID, "thread-header-thread")]: OWNER_ID,
+  },
   // The task's chat list has answered, so the header can name a path.
   chatRecordListAuthoritative: true,
+});
+
+useAuthStore.setState({
+  profile: {
+    userId: OWNER_ID,
+    userName: "Robin Reader",
+    email: "robin@example.test",
+    avatarUrl: null,
+  },
 });
 
 if (new URLSearchParams(window.location.search).get("detailed") === "1") {
@@ -322,7 +337,7 @@ export function HeaderFixture(): ReactNode {
                       chatId="thread-header-thread"
                       sessionHostId={HOST_ID}
                       hasMessages
-                      outsideStarter={null}
+                      opener={null}
                     />
                   </div>
                 )}
