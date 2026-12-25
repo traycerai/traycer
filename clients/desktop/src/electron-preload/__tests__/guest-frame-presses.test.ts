@@ -16,6 +16,8 @@ import { GUEST_FRAME_PRESS_CHANNEL } from "../../ipc-contracts/guest-frame-press
 import {
   GUEST_EMBED_ANSWER_CHANNEL,
   GUEST_EMBED_QUESTION_CHANNEL,
+  type GuestEmbedAgain,
+  type GuestEmbedPlace,
 } from "../../ipc-contracts/guest-embed-channel";
 import {
   GUEST_FRAMES_KEY,
@@ -169,7 +171,10 @@ function follow(
 }
 
 /** An iframe in `parent`, drawn at `scale`. */
-function frameIn(parent: Element | ShadowRoot, scale: number): Element {
+function frameIn(
+  parent: Element | ShadowRoot,
+  scale: number,
+): HTMLIFrameElement {
   const frame = document.createElement("iframe");
   parent.append(frame);
   layOutFrame(frame, scale);
@@ -592,7 +597,31 @@ describe("what the preload tells main a finger would land on", () => {
   /** In the visual viewport; on the frame only with its offset counted. */
   const AT = { x: 50, y: 50 };
 
+  /** The one iframe of the page, laid out unscaled. */
+  const UNSCALED: GuestEmbedPlace = {
+    index: 0,
+    count: 1,
+    left: 15,
+    top: 25,
+    scaleX: 1,
+    scaleY: 1,
+    pageScale: 2,
+  };
+
   let ask: (event: unknown, question: unknown) => void;
+
+  /**
+   * Has the window list the iframes of its document, those in shadow roots left
+   * out, as a browser does. jsdom's list holds other objects than the iframes'
+   * `contentWindow`.
+   */
+  function listFramesInWindow(): void {
+    const frames = [...document.querySelectorAll("iframe")];
+    vi.stubGlobal("length", frames.length);
+    frames.forEach((frame, at) =>
+      vi.stubGlobal(String(at), frame.contentWindow),
+    );
+  }
 
   beforeAll(() => {
     answerEmbedQuestions();
@@ -637,12 +666,16 @@ describe("what the preload tells main a finger would land on", () => {
       Object.defineProperty(frame, "contentDocument", { value: null });
     findAt(document, frame, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
     vi.stubGlobal("visualViewport", VIEW);
+    listFramesInWindow();
     ipc.send.mockClear();
 
-    ask({}, { id: "question-1", hasNestedEmbed, ...AT });
+    ask({}, { id: "question-1", hasNestedEmbed, again: null, ...AT });
 
     expect(ipc.send.mock.calls).toEqual([
-      [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed }],
+      [
+        GUEST_EMBED_ANSWER_CHANNEL,
+        { id: "question-1", isEmbed, place: isEmbed ? UNSCALED : null },
+      ],
     ]);
   });
 
@@ -656,11 +689,199 @@ describe("what the preload tells main a finger would land on", () => {
       vi.stubGlobal("visualViewport", VIEW);
       ipc.send.mockClear();
 
-      ask({}, { id: "question-1", hasNestedEmbed, ...AT });
+      ask({}, { id: "question-1", hasNestedEmbed, again: null, ...AT });
 
       expect(ipc.send.mock.calls).toEqual([
-        [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed: false }],
+        [
+          GUEST_EMBED_ANSWER_CHANNEL,
+          { id: "question-1", isEmbed: false, place: null },
+        ],
       ]);
     },
   );
+
+  /** An iframe the preload cannot read, under the point. */
+  function unreadableUnderPoint(
+    parent: Element | ShadowRoot,
+    scale: number,
+  ): HTMLElement {
+    const frame = frameIn(parent, scale);
+    Object.defineProperty(frame, "contentDocument", { value: null });
+    findAt(document, frame, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+    vi.stubGlobal("visualViewport", VIEW);
+    return frame;
+  }
+
+  /** What the preload answers to the question `id`. */
+  function answerTo(id: string, again: GuestEmbedAgain | null): unknown {
+    listFramesInWindow();
+    ipc.send.mockClear();
+    ask({}, { id, hasNestedEmbed: false, again, ...AT });
+    return ipc.send.mock.calls[0]?.[1];
+  }
+
+  it("tells where the content of an iframe it cannot read is drawn, and which of the window's frames it is", () => {
+    document.body.replaceChildren();
+    frameIn(document.body, 1);
+    unreadableUnderPoint(document.body, 0.5);
+    frameIn(document.body, 1);
+
+    expect(answerTo("question-1", null)).toEqual({
+      id: "question-1",
+      isEmbed: true,
+      place: {
+        index: 1,
+        count: 3,
+        left: 7.5,
+        top: 17.5,
+        scaleX: 0.5,
+        scaleY: 0.5,
+        pageScale: 2,
+      },
+    });
+  });
+
+  it.each([
+    { how: "turned", on: "frame", transform: "matrix(0, 1, -1, 0, 0, 0)" },
+    { how: "mirrored", on: "frame", transform: "matrix(-1, 0, 0, 1, 0, 0)" },
+    {
+      how: "in a turned element",
+      on: "around",
+      transform: "matrix(0, 1, -1, 0, 0, 0)",
+    },
+  ])("gives no place for an iframe that is $how", ({ on, transform }) => {
+    const around = document.createElement("div");
+    document.body.replaceChildren(around);
+    const frame = unreadableUnderPoint(around, 1);
+    const turned = on === "around" ? around : frame;
+    turned.style.transform = transform;
+
+    expect(answerTo("question-1", null)).toEqual({
+      id: "question-1",
+      isEmbed: true,
+      place: null,
+    });
+  });
+
+  it("gives no place for an iframe in a shadow root, which the window does not list", () => {
+    const host = document.createElement("div");
+    document.body.replaceChildren(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    const frame = unreadableUnderPoint(shadow, 1);
+    findAt(document, host, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+    findAt(shadow, frame, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+
+    expect(answerTo("question-1", null)).toEqual({
+      id: "question-1",
+      isEmbed: true,
+      place: null,
+    });
+  });
+
+  it("gives the place of an iframe that a transform only moves and enlarges", () => {
+    document.body.replaceChildren();
+    const frame = unreadableUnderPoint(document.body, 2);
+    frame.style.transform = "matrix(2, 0, 0, 2, 40, 10)";
+
+    expect(answerTo("question-1", null)).toMatchObject({
+      place: { left: 30, top: 40, scaleX: 2, scaleY: 2 },
+    });
+  });
+
+  it("tells where the iframe of an earlier question is now, though the point is on something else", () => {
+    const plain = document.createElement("div");
+    document.body.replaceChildren(plain);
+    const frame = unreadableUnderPoint(document.body, 1);
+    answerTo("question-1", null);
+
+    layOutFrame(frame, 0.5);
+    findAt(document, plain, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+
+    expect(
+      answerTo("question-2", { id: "question-1", mayHaveScrolled: false }),
+    ).toEqual({
+      id: "question-2",
+      isEmbed: true,
+      place: { ...UNSCALED, left: 7.5, top: 17.5, scaleX: 0.5, scaleY: 0.5 },
+    });
+  });
+
+  it("tells where the iframe is only two frames later when asked again after a finger may have scrolled the page", () => {
+    document.body.replaceChildren();
+    const frame = unreadableUnderPoint(document.body, 1);
+    answerTo("question-1", null);
+    const drawn: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (draw: FrameRequestCallback) =>
+      drawn.push(draw),
+    );
+    const drawFrame = (): void => {
+      for (const draw of drawn.splice(0)) draw(0);
+    };
+
+    answerTo("question-2", { id: "question-1", mayHaveScrolled: true });
+    expect(ipc.send).not.toHaveBeenCalled();
+    layOutFrame(frame, 0.5);
+    drawFrame();
+    expect(ipc.send).not.toHaveBeenCalled();
+    drawFrame();
+
+    expect(ipc.send.mock.calls).toEqual([
+      [
+        GUEST_EMBED_ANSWER_CHANNEL,
+        {
+          id: "question-2",
+          isEmbed: true,
+          place: {
+            ...UNSCALED,
+            left: 7.5,
+            top: 17.5,
+            scaleX: 0.5,
+            scaleY: 0.5,
+          },
+        },
+      ],
+    ]);
+  });
+
+  it("gives no place when asked again for an iframe that moved on a page zoomed in", () => {
+    document.body.replaceChildren();
+    const frame = unreadableUnderPoint(document.body, 1);
+    vi.stubGlobal("visualViewport", { ...VIEW, width: 200 });
+    vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(
+      400,
+    );
+    answerTo("question-1", null);
+
+    expect(
+      answerTo("question-2", { id: "question-1", mayHaveScrolled: false }),
+    ).toEqual({
+      id: "question-2",
+      isEmbed: true,
+      place: UNSCALED,
+    });
+
+    layOutFrame(frame, 0.5);
+
+    expect(
+      answerTo("question-3", { id: "question-1", mayHaveScrolled: false }),
+    ).toEqual({
+      id: "question-3",
+      isEmbed: true,
+      place: null,
+    });
+  });
+
+  it("gives no place when asked again for a question that is not its last first one", () => {
+    document.body.replaceChildren();
+    unreadableUnderPoint(document.body, 1);
+    answerTo("question-1", null);
+
+    expect(
+      answerTo("question-3", { id: "question-2", mayHaveScrolled: false }),
+    ).toEqual({
+      id: "question-3",
+      isEmbed: true,
+      place: null,
+    });
+  });
 });

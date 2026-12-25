@@ -198,6 +198,11 @@ export class EmbedScroll {
     return this.told === "taken" || this.told === "scrolling";
   }
 
+  /** Whether the finger scrolls something in the embedded page. */
+  isScrolling(): boolean {
+    return this.told === "scrolling";
+  }
+
   /**
    * Whether it took two together, which it does only if the page, and every
    * one around it, leaves a pinch to the browser.
@@ -229,7 +234,7 @@ export class EmbedScroll {
     density: number,
   ): ToldStep {
     if (this.sessionId === undefined) return { points, seconds };
-    const isScrolling = this.told === "scrolling";
+    const isScrolling = this.isScrolling();
     const origins = new Map(this.origins);
     // A finger that lands during the scroll is told truly first.
     for (const point of points)

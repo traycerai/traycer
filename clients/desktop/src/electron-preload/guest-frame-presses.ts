@@ -3,6 +3,7 @@ import {
   GUEST_EMBED_ANSWER_CHANNEL,
   GUEST_EMBED_QUESTION_CHANNEL,
   type GuestEmbedAnswer,
+  type GuestEmbedPlace,
   type GuestEmbedQuestion,
 } from "../ipc-contracts/guest-embed-channel";
 import {
@@ -68,22 +69,121 @@ export function offerGuestFrames(): void {
 
 /** Tells main, also while the next page loads, what a finger would land on. */
 export function answerEmbedQuestions(): void {
+  let found: {
+    readonly id: string;
+    readonly frame: Element | null;
+    readonly place: GuestEmbedPlace | null;
+  } | null = null;
   ipcRenderer.on(
     GUEST_EMBED_QUESTION_CHANNEL,
-    (_event, { id, hasNestedEmbed, ...point }: GuestEmbedQuestion) => {
-      const view = window.visualViewport;
-      const x = point.x + (view?.offsetLeft ?? 0);
-      const y = point.y + (view?.offsetTop ?? 0);
-      const target = elementAt(x, y);
-      const answer: GuestEmbedAnswer = {
-        id,
-        isEmbed:
-          (hasNestedEmbed || !isInThisProcess(target)) &&
-          isFrameUnder(target, x, y),
+    (_event, { id, hasNestedEmbed, again, ...point }: GuestEmbedQuestion) => {
+      const tell = (isEmbed: boolean, place: GuestEmbedPlace | null): void => {
+        const answer: GuestEmbedAnswer = { id, isEmbed, place };
+        ipcRenderer.send(GUEST_EMBED_ANSWER_CHANNEL, answer);
       };
-      ipcRenderer.send(GUEST_EMBED_ANSWER_CHANNEL, answer);
+      if (again === null) {
+        const view = window.visualViewport;
+        const x = point.x + (view?.offsetLeft ?? 0);
+        const y = point.y + (view?.offsetTop ?? 0);
+        const target = elementAt(x, y);
+        const isEmbed =
+          (hasNestedEmbed || !isInThisProcess(target)) &&
+          isFrameUnder(target, x, y);
+        const frame = isEmbed && isUpright(target) ? target : null;
+        const place = placeOf(frame);
+        found = { id, frame, place };
+        tell(isEmbed, place);
+        return;
+      }
+      const first = found?.id === again.id ? found : null;
+      const tellPlace = (): void => {
+        const place = placeOf(first?.frame ?? null);
+        const hasMoved =
+          place?.left !== first?.place?.left ||
+          place?.top !== first?.place?.top;
+        tell(true, hasMoved && isZoomedIn() ? null : place);
+      };
+      if (!again.mayHaveScrolled) tellPlace();
+      // The next frame can have begun before the scroll. Sent to a place from
+      // before it, the finger would shake the page.
+      else
+        requestAnimationFrame(() => {
+          requestAnimationFrame(tellPlace);
+        });
     },
   );
+}
+
+/**
+ * Such a page goes the finger's way only when the app moves it, which it cannot
+ * during a load. A finger that begins to scroll it from an embedded page has to
+ * end there.
+ */
+function isZoomedIn(): boolean {
+  const width = window.visualViewport?.width ?? Infinity;
+  return width < document.documentElement.clientWidth - 1;
+}
+
+/** Where the page `frame` holds is. Null for one the window does not list. */
+function placeOf(frame: Element | null): GuestEmbedPlace | null {
+  if (
+    !(
+      frame instanceof HTMLIFrameElement || frame instanceof HTMLFrameElement
+    ) ||
+    frame.contentWindow === null
+  )
+    return null;
+  // Those in shadow roots are left out of the window's list.
+  const index = Array.from(
+    { length: window.length },
+    (_, at) => window[at],
+  ).indexOf(frame.contentWindow);
+  if (index === -1) return null;
+  const box = frame.getBoundingClientRect();
+  const style = getComputedStyle(frame);
+  const view = window.visualViewport;
+  const scaleX = box.width / frame.offsetWidth;
+  const scaleY = box.height / frame.offsetHeight;
+  return {
+    index,
+    count: window.length,
+    left:
+      box.left +
+      (frame.clientLeft + parseFloat(style.paddingLeft)) * scaleX -
+      (view?.offsetLeft ?? 0),
+    top:
+      box.top +
+      (frame.clientTop + parseFloat(style.paddingTop)) * scaleY -
+      (view?.offsetTop ?? 0),
+    scaleX,
+    scaleY,
+    pageScale: view?.scale ?? 1,
+  };
+}
+
+/** A computed `transform` that does more than move and enlarge. */
+const TURNS = /^matrix(3d|\((?!\d\S*, 0, 0, \d))/;
+
+/** Whether `element` is drawn neither turned, mirrored nor slanted. */
+function isUpright(element: Element | null): boolean {
+  for (let at = element; at !== null; at = outerElement(at)) {
+    const { offsetPath, rotate, scale, transform } = getComputedStyle(at);
+    if (
+      TURNS.test(transform) ||
+      /\d/.test(rotate) ||
+      /-/.test(scale) ||
+      /\(/.test(offsetPath)
+    )
+      return false;
+  }
+  return true;
+}
+
+/** The element `element` is drawn in, also from inside an open shadow root. */
+function outerElement(element: Element): Element | null {
+  if (element.assignedSlot !== null) return element.assignedSlot;
+  const parent = element.parentNode;
+  return parent instanceof ShadowRoot ? parent.host : element.parentElement;
 }
 
 /** Whether `target` holds a page this one can read, which shares its process. */

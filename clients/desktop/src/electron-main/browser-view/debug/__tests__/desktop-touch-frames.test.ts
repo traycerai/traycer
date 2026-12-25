@@ -7,12 +7,14 @@ import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/
 import {
   GUEST_EMBED_ANSWER_CHANNEL,
   GUEST_EMBED_QUESTION_CHANNEL,
+  type GuestEmbedPlace,
   type GuestEmbedQuestion,
 } from "../../../../ipc-contracts/guest-embed-channel";
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
   DesktopTouchFrames,
   mapTouchPointsForDispatch,
+  type DesktopTouchEmbed,
 } from "../desktop-touch-frames";
 import { TouchFingers } from "../touch-fingers";
 import {
@@ -57,12 +59,27 @@ interface DocumentScene {
 
 /** A frame of the tab as main sees it, with the frames embedded in it. */
 interface FrameFake {
+  readonly frameTreeNodeId: number;
   readonly processId: number;
+  readonly url: string;
   readonly frames: readonly FrameFake[];
 }
 
+let lastFrameTreeNodeId = 0;
+
 function frameOf(processId: number, frames: readonly FrameFake[]): FrameFake {
-  return { processId, frames };
+  lastFrameTreeNodeId += 1;
+  return {
+    frameTreeNodeId: lastFrameTreeNodeId,
+    processId,
+    url: "",
+    frames,
+  };
+}
+
+/** The frame main sees for the embedded page `frameId`, of another process. */
+function embeddedFrame(frameId: string): FrameFake {
+  return { ...frameOf(2, []), url: `https://frame.test/${frameId}` };
 }
 
 function subtreeOf(frame: FrameFake): FrameFake[] {
@@ -78,11 +95,17 @@ class TouchSceneHarness {
   private nextSessionSeq = 0;
   /** Whether the tab is on its way to another document. */
   pageChanging = false;
+  /** Whether the frames of the page main looked at can't be read any more. */
+  private isPageGone = false;
   /** The frames embedded in the tab's page, whose own process is 1. */
   readonly frames: FrameFake[] = [];
   /** What the guest's preload was asked. */
   readonly asked: GuestEmbedQuestion[] = [];
   private onQuestion: ((question: GuestEmbedQuestion) => void) | null = null;
+  /** The embedded pages whose address is not the one made of their name. */
+  readonly addresses = new Map<string, string>();
+  /** An embedded page the browser's list of targets leaves out. */
+  unlisted: string | null = null;
   /** How far the view of the tab's page has moved, as under a pinch zoom. */
   viewOffset = { x: 0, y: 0 };
 
@@ -97,10 +120,20 @@ class TouchSceneHarness {
       isPageChanging: () => this.pageChanging,
     });
     const embedded = this.frames;
+    const read = (): FrameFake[] => {
+      if (this.isPageGone)
+        throw new Error(
+          "Render frame was disposed before WebFrameMain could be accessed",
+        );
+      return embedded;
+    };
     Object.defineProperty(this.webContents, "mainFrame", {
       value: {
         processId: 1,
-        frames: embedded,
+        url: "https://example.test/root",
+        get frames(): FrameFake[] {
+          return read();
+        },
         get framesInSubtree(): FrameFake[] {
           return subtreeOf(frameOf(1, embedded));
         },
@@ -156,6 +189,12 @@ class TouchSceneHarness {
     this.session.notifyDocumentCommitted();
   }
 
+  /** The next page comes, and takes the old one's frames with it. */
+  replacePage(): void {
+    this.isPageGone = true;
+    this.commitNavigation();
+  }
+
   nextQuestion(): Promise<GuestEmbedQuestion> {
     return new Promise((resolve) => {
       this.onQuestion = resolve;
@@ -167,6 +206,20 @@ class TouchSceneHarness {
       id,
       isEmbed,
     });
+  }
+
+  /** What the preload says of an embedded page under the finger. */
+  answerPlace(id: string, place: GuestEmbedPlace | null): void {
+    this.webContents.emit("ipc-message", {}, GUEST_EMBED_ANSWER_CHANNEL, {
+      id,
+      isEmbed: true,
+      place,
+    });
+  }
+
+  /** Has the preload answer each question from now on with `place`. */
+  tellPlace(place: GuestEmbedPlace | null): void {
+    this.onQuestion = ({ id }) => this.answerPlace(id, place);
   }
 
   detachFrame(frameId: string): void {
@@ -264,13 +317,21 @@ class TouchSceneHarness {
       });
     }
 
+    if (method === "Target.getTargetInfo") {
+      const { frameId } = this.documentForSession(sessionId);
+      return Promise.resolve({ targetInfo: { targetId: frameId } });
+    }
+
     if (method === "Target.getTargets") {
       const targetInfos = [...this.documents.values()]
-        .filter((doc) => doc.outOfProcess)
+        .filter((doc) => doc.outOfProcess && doc.frameId !== this.unlisted)
         .map((doc) => ({
           targetId: doc.frameId,
           type: "iframe",
-          url: `https://frame.test/${doc.frameId}`,
+          parentFrameId: doc.parentFrameId,
+          url:
+            this.addresses.get(doc.frameId) ??
+            `https://frame.test/${doc.frameId}`,
         }));
       return Promise.resolve({ targetInfos });
     }
@@ -574,8 +635,15 @@ const FINGER_DOWN = {
 /** Frames whose every touch lands in one out-of-process iframe. */
 function framesOverOneOopif() {
   const sent: RecordedCommand[] = [];
-  const page = {
+  const page: {
+    live: boolean;
+    changing: boolean;
+    embed: DesktopTouchEmbed | null;
+    answerTouchSwitch: (enabled: boolean) => Promise<unknown>;
+  } = {
     live: true,
+    changing: false,
+    embed: null,
     answerTouchSwitch: (_enabled: boolean): Promise<unknown> =>
       Promise.resolve({}),
   };
@@ -595,6 +663,8 @@ function framesOverOneOopif() {
         };
       }
       if (method === "DOM.getNodeForLocation") {
+        // An embedded page found past the debugger holds none of its own.
+        if (page.embed !== null && sessionId !== undefined) return {};
         return { backendNodeId: 20, frameId: "root" };
       }
       if (method === "DOM.describeNode") {
@@ -619,8 +689,8 @@ function framesOverOneOopif() {
       sessionId: "oopif-session-1",
       isLive: () => page.live,
     }),
-    isPageChanging: () => false,
-    isEmbedAt: () => Promise.resolve(false),
+    isPageChanging: () => page.changing,
+    embedAt: () => Promise.resolve(page.embed),
   });
   return { frames, sent, page };
 }
@@ -663,7 +733,7 @@ describe("DesktopTouchFrames", () => {
       },
       frameSession: (frameId) => attachedFrameSession(harness, frameId),
       isPageChanging: () => false,
-      isEmbedAt: () => Promise.resolve(false),
+      embedAt: () => Promise.resolve(null),
     });
 
     // Touch on border inset of oopif-a (x=25 inside borderBox [20..300], left of content [30..290]) stays on top.
@@ -1790,7 +1860,7 @@ describe("a finger on a zoomed page whose view has moved", () => {
         harness.webContents.debugger.sendCommand(method, params, sessionId),
       frameSession: (frameId) => attachedFrameSession(harness, frameId),
       isPageChanging: () => false,
-      isEmbedAt: () => Promise.resolve(false),
+      embedAt: () => Promise.resolve(null),
     });
 
     const plan = await frames.plan({
@@ -3110,6 +3180,288 @@ describe("a finger on a tab whose next page is loading", () => {
     await expect(tab.step("touchMove", [OWN])).resolves.toEqual(REFUSED);
 
     expect(tab.touches()).toEqual([]);
+  });
+
+  /** Where the preload says the first of two embedded pages is, pinched to 2. */
+  const PLACE: GuestEmbedPlace = {
+    index: 0,
+    count: 2,
+    left: 40,
+    top: 100,
+    scaleX: 2,
+    scaleY: 4,
+    pageScale: 2,
+  };
+
+  /** A tab with the two embedded pages of the scene, as main sees them. */
+  async function twoEmbedScene() {
+    const tab = await scene();
+    tab.harness.frames.push(embeddedFrame("oopif-a"), embeddedFrame("oopif-b"));
+    return tab;
+  }
+
+  const attaches = (harness: TouchSceneHarness) =>
+    harness.webContents.debugger.commands.filter(
+      ({ method }) => method === "Target.attachToTarget",
+    );
+
+  it.each([
+    { session: "none yet", touchedBefore: false },
+    { session: "one from a finger before the load", touchedBefore: true },
+  ])(
+    "sends a finger on an embedded page during a load to that page, with $session, and asks the tab's page nothing",
+    async ({ touchedBefore }) => {
+      const tab = await twoEmbedScene();
+      if (touchedBefore) {
+        await tab.step("touchStart", [EMBEDDED]);
+        await tab.step("touchEnd", []);
+      }
+      expect(attaches(tab.harness)).toHaveLength(touchedBefore ? 1 : 0);
+      tab.harness.webContents.debugger.commands.length = 0;
+      tab.harness.startNavigation();
+      tab.harness.tellPlace(PLACE);
+
+      await expect(tab.step("touchStart", [EMBEDDED])).resolves.toEqual(OK);
+
+      expect(tab.touches()).toEqual([
+        {
+          sessionId: tab.harness.sessionByFrameId.get("oopif-a"),
+          type: "touchStart",
+          touchPoints: [{ id: 0, x: 15, y: 20 }],
+        },
+      ]);
+      expect(attaches(tab.harness)).toHaveLength(touchedBefore ? 0 : 1);
+      expect(tab.questions()).toEqual([]);
+    },
+  );
+
+  it("sends a finger to the one of two embedded pages at one address that the preload's index names", async () => {
+    const tab = await scene();
+    const address = "https://frame.test/same";
+    for (const frameId of ["oopif-a", "oopif-b"]) {
+      tab.harness.addresses.set(frameId, address);
+      tab.harness.frames.push({ ...embeddedFrame(frameId), url: address });
+    }
+    tab.harness.startNavigation();
+    tab.harness.tellPlace({ ...PLACE, index: 1 });
+
+    await expect(tab.step("touchStart", [EMBEDDED])).resolves.toEqual(OK);
+
+    expect([...tab.harness.sessionByFrameId.keys()]).toEqual(["oopif-b"]);
+    expect(tab.touches().map(({ sessionId }) => sessionId)).toEqual([
+      tab.harness.sessionByFrameId.get("oopif-b"),
+    ]);
+  });
+
+  it.each<{
+    readonly when: string;
+    readonly place: GuestEmbedPlace;
+    /** Changes the tab once the preload is asked. */
+    readonly spoil: (harness: TouchSceneHarness) => void;
+    readonly own: readonly FrameFake[];
+  }>([
+    {
+      when: "a frame is replaced while the preload is asked",
+      place: PLACE,
+      spoil: ({ frames }) => {
+        frames[1] = embeddedFrame("oopif-b");
+      },
+      own: [],
+    },
+    {
+      when: "the preload counts a frame more than main",
+      place: { ...PLACE, count: 3 },
+      spoil: () => undefined,
+      own: [],
+    },
+    {
+      when: "the browser lists one embedded page less",
+      place: PLACE,
+      spoil: (harness) => {
+        harness.unlisted = "oopif-b";
+      },
+      own: [],
+    },
+    {
+      when: "an address is not the one main has",
+      place: PLACE,
+      spoil: ({ addresses }) => {
+        addresses.set("oopif-b", "https://frame.test/elsewhere");
+      },
+      own: [],
+    },
+    {
+      when: "the index is past the last frame",
+      place: { ...PLACE, index: 2 },
+      spoil: () => undefined,
+      own: [],
+    },
+    {
+      when: "the index is not whole",
+      place: { ...PLACE, index: 0.5 },
+      spoil: () => undefined,
+      own: [],
+    },
+    {
+      when: "a number is not finite",
+      place: { ...PLACE, left: Number.NaN },
+      spoil: () => undefined,
+      own: [],
+    },
+    {
+      when: "a scale is 0",
+      place: { ...PLACE, scaleX: 0 },
+      spoil: () => undefined,
+      own: [],
+    },
+    {
+      when: "the frame named is of the tab's own process",
+      place: { ...PLACE, count: 3 },
+      spoil: () => undefined,
+      own: [frameOf(1, [])],
+    },
+  ])(
+    "drops a finger on an embedded page during a load when $when",
+    async ({ place, spoil, own }) => {
+      const tab = await twoEmbedScene();
+      tab.harness.frames.unshift(...own);
+      tab.harness.startNavigation();
+      const asked = tab.harness.nextQuestion();
+      const start = tab.step("touchStart", [EMBEDDED]);
+      const { id } = await asked;
+      spoil(tab.harness);
+
+      tab.harness.answerPlace(id, place);
+
+      await expect(start).resolves.toEqual(REFUSED);
+      expect(tab.touches()).toEqual([]);
+    },
+  );
+
+  it("drops a finger on an embedded page as one on a changed page when the next page comes while the browser's lists are read", async () => {
+    const tab = await twoEmbedScene();
+    const { reached, release } = tab.harness.holdAnswer(
+      ({ method }) => method === "Target.getTargets",
+    );
+    tab.harness.startNavigation();
+    tab.harness.tellPlace(PLACE);
+    const start = tab.step("touchStart", [EMBEDDED]);
+    await reached;
+
+    tab.harness.replacePage();
+    release();
+
+    await expect(start).resolves.toEqual(REFUSED);
+    expect(tab.touches()).toEqual([]);
+  });
+
+  it("asks where the embedded page is at each later step, and ends the gesture once the preload cannot tell", async () => {
+    const tab = await twoEmbedScene();
+    tab.harness.startNavigation();
+    tab.harness.tellPlace(PLACE);
+    await tab.step("touchStart", [EMBEDDED]);
+    const first = tab.harness.asked[0]?.id;
+
+    tab.harness.tellPlace({ ...PLACE, left: 20, top: 60 });
+    await expect(tab.step("touchMove", [EMBEDDED])).resolves.toEqual(OK);
+    tab.harness.tellPlace(null);
+    await expect(
+      tab.step("touchMove", [{ ...EMBEDDED, y: 300 }]),
+    ).resolves.toEqual(REFUSED);
+    await expect(tab.step("touchEnd", [])).resolves.toEqual(OK);
+
+    expect(tab.harness.asked.map(({ again }) => again)).toEqual([
+      null,
+      { id: first, mayHaveScrolled: true },
+      { id: first, mayHaveScrolled: true },
+    ]);
+    expect(tab.touches()).toMatchObject([
+      { type: "touchStart", touchPoints: [{ id: 0, x: 15, y: 20 }] },
+      { type: "touchMove", touchPoints: [{ id: 0, x: 20, y: 25 }] },
+      { type: "touchCancel" },
+    ]);
+  });
+
+  it("has the preload wait for a scroll to be drawn for a move, but not once the embedded page scrolls, nor for the lift", async () => {
+    const tab = await twoEmbedScene();
+    tab.harness.startNavigation();
+    tab.harness.tellPlace(PLACE);
+    await tab.step("touchStart", [EMBEDDED]);
+    const unmoved = tab.harness.asked[0]?.id;
+    await tab.step("touchEnd", [EMBEDDED]);
+    await tab.step("touchStart", [EMBEDDED]);
+    const first = tab.harness.asked[2]?.id;
+    await tab.step("touchMove", [{ ...EMBEDDED, y: 250 }]);
+
+    for (const payload of ["landed", "taken", "scroll"])
+      tab.harness.webContents.debugger.emitMessage(
+        "Runtime.bindingCalled",
+        { name: "traycerEmbedScrollReport", payload },
+        tab.harness.sessionByFrameId.get("oopif-a"),
+      );
+    await tab.step("touchMove", [{ ...EMBEDDED, y: 230 }]);
+    await tab.step("touchEnd", [{ ...EMBEDDED, y: 230 }]);
+
+    expect(tab.harness.asked.map(({ again }) => again)).toEqual([
+      null,
+      { id: unmoved, mayHaveScrolled: false },
+      null,
+      { id: first, mayHaveScrolled: true },
+      { id: first, mayHaveScrolled: false },
+      { id: first, mayHaveScrolled: false },
+    ]);
+  });
+
+  it("lifts a finger from an embedded page the preload can no longer place", async () => {
+    const tab = await twoEmbedScene();
+    tab.harness.startNavigation();
+    tab.harness.tellPlace(PLACE);
+    await tab.step("touchStart", [EMBEDDED]);
+
+    tab.harness.tellPlace(null);
+    await expect(tab.step("touchEnd", [EMBEDDED])).resolves.toEqual(OK);
+
+    expect(tab.harness.touchCommands().at(-1)?.params).toMatchObject({
+      type: "touchEnd",
+      touchPoints: [{ id: 0 }],
+    });
+  });
+
+  it("makes nothing of the touches on an embedded page found during a load, and names no element around it, though the load ends while touch is switched on there", async () => {
+    const { frames, page } = framesOverOneOopif();
+    page.changing = true;
+    page.embed = {
+      frameId: "oopif-1",
+      session: { sessionId: "oopif-session-1", isLive: () => true },
+      place: PLACE,
+      placeNow: () => Promise.resolve(PLACE),
+    };
+    page.answerTouchSwitch = () => {
+      page.changing = false;
+      return Promise.resolve({});
+    };
+    const start = await frames.plan(FINGER_DOWN);
+    start.commit();
+
+    const move = await frames.plan({ ...FINGER_DOWN, type: "touchMove" });
+
+    for (const plan of [start, move])
+      expect(plan).toMatchObject({ outerFrames: [], isPlain: true });
+  });
+
+  it("asks the preload nothing for a finger on an embedded page of a tab that is not loading", async () => {
+    const tab = await twoEmbedScene();
+
+    await expect(tab.step("touchStart", [EMBEDDED])).resolves.toEqual(OK);
+
+    expect(tab.harness.asked).toEqual([]);
+    expect(tab.touches()).toEqual([
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-a"),
+        type: "touchStart",
+        touchPoints: [{ id: 0, x: 70, y: 50 }],
+      },
+    ]);
   });
 });
 
