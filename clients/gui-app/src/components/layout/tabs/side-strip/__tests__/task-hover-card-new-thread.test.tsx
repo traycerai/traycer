@@ -183,6 +183,7 @@ function setHostIndicatorAnswer(
               unreadFailure: false,
               unreadDone: unreadIds.has(chatId),
               unreadCount: 0,
+              unreadWorthReading: unreadIds.has(chatId),
             },
           ]),
         ),
@@ -604,6 +605,7 @@ describe("the hover card's unread threads", () => {
         unreadFailure: false,
         unreadDone,
         unreadCount: 0,
+        unreadWorthReading: unreadDone,
       });
       indicators.setState({
         epics: {},

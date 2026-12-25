@@ -309,6 +309,7 @@ const FLAGS = {
   pendingFork: false,
   unreadDone: false,
   unreadCount: null,
+  unreadWorthReading: false,
 };
 
 /** The tab strip's answer, kept stable while its inputs are the same. */
