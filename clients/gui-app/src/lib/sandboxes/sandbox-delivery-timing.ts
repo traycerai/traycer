@@ -166,6 +166,85 @@ export function stagedResubmitTiming(
   };
 }
 
+/**
+ * What a Send passes on its way to the sandbox's create request, one after
+ * another. `issued` is the request leaving this window, `answered` its answer.
+ */
+type SandboxCreateStep =
+  | "handed"
+  | "draftFlushed"
+  | "sourceRemoved"
+  | "taskCreated"
+  | "confirmed"
+  | "run"
+  | "environment"
+  | "boundary"
+  | "issued"
+  | "answered";
+
+interface SandboxCreateTiming {
+  readonly startedAt: number;
+  readonly reached: Map<SandboxCreateStep | "catalogue", number>;
+}
+
+const creates = new Map<string, SandboxCreateTiming>();
+
+/** Starts the clock at the person's Send, `pressedAt` on this module's clock. */
+export function beginSandboxCreateTiming(
+  pendingId: string,
+  pressedAt: number,
+): void {
+  creates.set(pendingId, { startedAt: pressedAt, reached: new Map() });
+  markSandboxCreate(pendingId, "handed");
+}
+
+/** This module's clock, for the press that `beginSandboxCreateTiming` takes. */
+export function sandboxTimingNow(): number {
+  return readNow();
+}
+
+/**
+ * A step keeps its first time. A run with no press behind it, as after a
+ * reload, starts the clock itself; any other step without one is dropped.
+ * `catalogue` is the catalogue's answer, which the request does not wait for.
+ */
+export function markSandboxCreate(
+  pendingId: string | null,
+  step: SandboxCreateStep | "catalogue",
+): void {
+  if (pendingId === null) return;
+  const now = readNow();
+  let create = creates.get(pendingId);
+  if (create === undefined) {
+    if (step !== "run") return;
+    create = { startedAt: now, reached: new Map() };
+    creates.set(pendingId, create);
+  }
+  if (!create.reached.has(step))
+    create.reached.set(step, Math.round(now - create.startedAt));
+}
+
+/** One line per create request. The pending id is its only identifier. */
+export function finishSandboxCreateTiming(pendingId: string | null): void {
+  if (pendingId === null) return;
+  const create = creates.get(pendingId);
+  if (create === undefined) return;
+  creates.delete(pendingId);
+  // Superseded before the request left: there is no create to say anything of.
+  if (!create.reached.has("issued")) return;
+  appLogger.info("[sandbox-create]", {
+    pendingId,
+    ...Object.fromEntries(
+      [...create.reached].map(([step, ms]) => [`${step}Ms`, ms]),
+    ),
+  });
+}
+
+/** A run that ended without a create request says nothing. */
+export function dropSandboxCreateTiming(pendingId: string | null): void {
+  if (pendingId !== null) creates.delete(pendingId);
+}
+
 /** Moves only this module's clock: React's scheduler reads `performance.now` too. */
 export function setSandboxDeliveryClockForTests(
   clock: (() => number) | null,
