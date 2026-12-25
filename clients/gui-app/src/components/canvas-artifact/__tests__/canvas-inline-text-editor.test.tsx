@@ -62,6 +62,15 @@ function mountReading(
 }
 
 function mountTarget(target: CanvasRetypeTarget, readText: ReadText): Mounted {
+  return mountField(target, readText, false);
+}
+
+/** `detached`: the field's selection or board is not there now. */
+function mountField(
+  target: CanvasRetypeTarget,
+  readText: ReadText,
+  detached: boolean,
+): Mounted {
   const onClose = vi.fn();
   const onSaved = vi.fn();
   const onUnanswered = vi.fn();
@@ -79,7 +88,7 @@ function mountTarget(target: CanvasRetypeTarget, readText: ReadText): Mounted {
         target={target}
         readText={readText}
         onClose={onClose}
-        detached={false}
+        detached={detached}
         onKeep={() => undefined}
         onSend={() => undefined}
         onSaved={onSaved}
@@ -137,6 +146,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   act(() => {
     useCanvasSelectionStore.getState().clear();
   });
@@ -301,6 +311,63 @@ describe("CanvasInlineTextEditor cancelling", () => {
     await leave();
 
     expect(pendingSaves).toHaveLength(0);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("CanvasInlineTextEditor dropping a text that could not be saved", () => {
+  const escape = (): boolean =>
+    fireEvent.keyDown(textarea(), { code: "Escape" });
+  const mountDetached = (): Mounted =>
+    mountField({ text: "Hello", textNodeIndex: null }, readsHello, true);
+
+  it("asks on Escape after a refusal, and closes only on yes", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = mount(null);
+    type("Draft that was refused");
+    await enter();
+    await startedSaves(1);
+    await settleSave(0, REFUSED);
+
+    escape();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      "Discard this text? Unsaved text will be lost.",
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("Draft that was refused");
+
+    confirm.mockReturnValue(true);
+    escape();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("asks on Escape in a detached field with changed text", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = mountDetached();
+    type("Only here");
+
+    escape();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("Only here");
+  });
+
+  it("closes a detached field without asking when its text is unchanged", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = mountDetached();
+
+    escape();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("closes an ordinary field with changed text without asking", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = mount(null);
+    type("Never sent");
+
+    escape();
+    expect(confirm).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
   });
 });

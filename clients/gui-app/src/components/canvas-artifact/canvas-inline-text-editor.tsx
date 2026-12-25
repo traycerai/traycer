@@ -180,6 +180,16 @@ export function CanvasInlineTextEditor(props: {
           event.preventDefault();
           // Too late to take back, and a refusal must still be seen.
           if (sent.current && !saved) return;
+          // A text that could not be saved is nowhere but in this field.
+          if (
+            !saved &&
+            (props.detached || action.message !== null) &&
+            draft.value !== props.target.text &&
+            !window.confirm("Discard this text? Unsaved text will be lost.")
+          ) {
+            input.current?.focus();
+            return;
+          }
           cancelled.current = true;
           props.onClose();
         }

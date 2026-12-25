@@ -135,6 +135,34 @@ export function parseCanvasPoint(value: unknown): CanvasPoint | null {
     ? { x: value.x, y: value.y }
     : null;
 }
+/** How far a list inside the page is scrolled, and the selector to find it by. */
+export interface CanvasListScroll extends CanvasPoint {
+  readonly selector: string;
+}
+/** How far the page is scrolled, and every list inside it that is. */
+export interface CanvasScroll extends CanvasPoint {
+  readonly lists: readonly CanvasListScroll[];
+}
+export const CANVAS_SCROLLED_LISTS_MAX = 50;
+export const CANVAS_LIST_SELECTOR_MAX_CHARS = 4000;
+export function parseCanvasScroll(value: unknown): CanvasScroll | null {
+  const position = parseCanvasPoint(value);
+  if (position === null || !canvasRecord(value)) return null;
+  const lists = Array.isArray(value.lists) ? value.lists : [];
+  return {
+    ...position,
+    lists: lists
+      .slice(0, CANVAS_SCROLLED_LISTS_MAX)
+      .flatMap((list: unknown) => {
+        const scrolled = parseCanvasPoint(list);
+        return scrolled !== null &&
+          canvasRecord(list) &&
+          text(list.selector, CANVAS_LIST_SELECTOR_MAX_CHARS)
+          ? [{ ...scrolled, selector: list.selector }]
+          : [];
+      }),
+  };
+}
 export function parseCanvasBox(value: unknown): CanvasBox | null {
   if (!canvasRecord(value)) return null;
   const { x, y, width, height } = value;
