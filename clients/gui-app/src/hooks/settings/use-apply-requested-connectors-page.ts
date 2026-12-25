@@ -58,11 +58,13 @@ async function rereadConnectors(
 export function useApplyRequestedConnectorsPage(): void {
   const queries = useQueryClient();
   const requested = useConnectorsPageStore((state) => state.requested);
-  const { data, isPending, isError } = useEnvironmentListQuery(
-    requested !== null,
+  const { data, isPending, isError, isFetching } = useEnvironmentListQuery(
+    requested !== null ? "at-once" : false,
   );
   useEffect(() => {
     if (requested === null || isPending) return;
+    // A failure that is being read again is not yet an answer.
+    if (isError && isFetching) return;
     clearConnectorsPageRequest(requested);
     if (isError) return;
     const { acts, followPick } = useSettingsEnvironmentPickStore.getState();
@@ -80,5 +82,5 @@ export function useApplyRequestedConnectorsPage(): void {
     // The choice opens on what is there now, not on what was read before.
     if (requested.addToBot === true)
       void reread.then(() => requestBotChoice(requested));
-  }, [data, isError, isPending, queries, requested]);
+  }, [data, isError, isFetching, isPending, queries, requested]);
 }
