@@ -490,6 +490,21 @@ describe("what a row of workers' skill changes says", () => {
       "Reword steps",
     ],
     [
+      "counts a worker that only declined another change than the live one on the row",
+      [
+        updated("reword", 1, "notes"),
+        updated("reword", 2, "drafts"),
+        decision("tidy", 3, "notes"),
+      ],
+      "declined",
+      [
+        "Reword steps notes minute 1",
+        "Reword steps drafts minute 2",
+        "Tidy folders notes minute 3",
+      ],
+      "2 workers",
+    ],
+    [
       "counts a worker that only decided, where the proposal is not on the row",
       [updated("links", 2, "drafts"), decision("tidy", 3, "notes")],
       "accepted",
