@@ -1645,7 +1645,7 @@ describe("createElectronTabs", () => {
     ]);
   });
 
-  it("sends a touch while the next page loads but refuses a mouse press and a key, and every one of them from the commit", async () => {
+  it("sends a touch and a key while the next page loads but refuses a mouse press, and every one of them from the commit", async () => {
     const recorder = createTabRecorder();
     const inputs: BrowserViewElectronTabCdpDispatch[] = [];
     const h = setupWithNativeCapture(
@@ -1750,7 +1750,7 @@ describe("createElectronTabs", () => {
     expect(refusals()).toEqual([
       ["cdpDispatchTouchEvent", null],
       ["cdpDispatchPointerEvent", NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE],
-      ["cdpDispatchNativeKeyEvent", NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE],
+      ["cdpDispatchNativeKeyEvent", null],
     ]);
 
     h.commitNavigation();
@@ -1847,6 +1847,42 @@ describe("createElectronTabs", () => {
       const tab = await capturingTab();
       const control = 2;
       await tab.send([aimed("mouseWheel", 0), aimed("mouseWheel", control)]);
+
+      tab.h.startNavigation();
+      expect(tab.refusals()).toEqual([null, null]);
+
+      tab.h.commitNavigation();
+      expect(tab.refusals()).toEqual([
+        NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      ]);
+    });
+
+    it("sends a key and text until the commit and refuses them from then", async () => {
+      const tab = await capturingTab();
+      const frameDocument = {
+        captureGeneration: 4,
+        navigationGeneration: 7,
+        viewGeneration: null,
+      };
+      await tab.send([
+        {
+          kind: "cdpDispatchNativeKeyEvent",
+          type: "keyDown",
+          key: "a",
+          code: "KeyA",
+          text: "a",
+          modifiers: 0,
+          unmodifiedText: "a",
+          windowsVirtualKeyCode: 65,
+          location: 0,
+          isKeypad: false,
+          autoRepeat: false,
+          commands: null,
+          frameDocument,
+        },
+        { kind: "cdpInsertNativeText", text: "a", frameDocument },
+      ]);
 
       tab.h.startNavigation();
       expect(tab.refusals()).toEqual([null, null]);

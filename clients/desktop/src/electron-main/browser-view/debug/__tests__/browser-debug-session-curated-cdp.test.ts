@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { FIELD_SAMPLE } from "../../manager/__tests__/input-event-fixtures";
+import type { BrowserCdpInputCommand } from "../../manager/browser-view-agent-focus";
+import { TEXT_NOT_TYPED_MESSAGE } from "../typed-word";
 import {
   commandKey,
   createHarness,
+  createHarnessWith,
 } from "./browser-debug-session-test-support";
 import type {
   BrowserDebugSessionHarness,
@@ -3245,5 +3249,222 @@ describe("BrowserDebugSession's phone density on one attachment", () => {
     await Promise.all([set, ready]);
 
     expect(tab.widthsSent()).toEqual([390]);
+  });
+});
+
+describe("BrowserDebugSession native text", () => {
+  async function insertText(options: {
+    readonly text: string;
+    readonly loading: boolean;
+    readonly openWord: string | null;
+  }) {
+    const { session, webContents } = createHarnessWith({
+      interceptFileChooser: () => false,
+      isPageChanging: () => options.loading,
+    });
+    await session.acquire().ready();
+    if (options.openWord !== null)
+      session.typedWord.replace(options.openWord, "caret", true, false);
+    const from = webContents.debugger.commands.length;
+    const result = await session.dispatch(ROOT_TARGET, {
+      kind: "cdpInsertNativeText",
+      text: options.text,
+      frameDocument: null,
+    });
+    const input = webContents.debugger.commands
+      .slice(from)
+      .filter((command) => command.method.startsWith("Input."))
+      .map(({ method, params }) =>
+        method === "Input.dispatchKeyEvent"
+          ? `${String(params.type)}:${String(params.key)}`
+          : `${method}:${String(params.text)}`,
+      );
+    return { result, input };
+  }
+
+  it.each([
+    {
+      what: "types letters while a load runs",
+      loading: true,
+      openWord: null,
+      input: ["char:n", "char:o"],
+    },
+    {
+      what: "takes an open word back before typing while a load runs",
+      loading: true,
+      openWord: "n",
+      input: ["rawKeyDown:Backspace", "keyUp:Backspace", "char:n", "char:o"],
+    },
+    {
+      what: "inserts the text in one command without a load",
+      loading: false,
+      openWord: null,
+      input: ["Input.insertText:no"],
+    },
+  ])("$what", async ({ loading, openWord, input }) => {
+    await expect(
+      insertText({ text: "no", loading, openWord }),
+    ).resolves.toEqual({
+      result: { kind: "cdpInsertNativeText", ok: true },
+      input,
+    });
+  });
+
+  it("refuses a line break while a load runs and sends nothing", async () => {
+    await expect(
+      insertText({ text: "a\nb", loading: true, openWord: null }),
+    ).resolves.toEqual({
+      result: {
+        kind: "cdpInsertNativeText",
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: TEXT_NOT_TYPED_MESSAGE,
+          code: null,
+        },
+      },
+      input: [],
+    });
+  });
+});
+
+describe("BrowserDebugSession typing told to the field reports", () => {
+  function key(
+    type: "rawKeyDown" | "keyUp",
+    name: string,
+    modifiers: number,
+  ): BrowserCdpInputCommand {
+    return {
+      kind: "cdpDispatchKeyEvent",
+      type,
+      key: name,
+      code: null,
+      text: null,
+      modifiers,
+      unmodifiedText: null,
+      windowsVirtualKeyCode: null,
+      location: 0,
+      isKeypad: false,
+      autoRepeat: false,
+      commands: [],
+    };
+  }
+
+  const inputs: ReadonlyArray<{
+    readonly what: string;
+    readonly command: BrowserCdpInputCommand;
+    readonly waits: boolean;
+  }> = [
+    { what: "a key", command: key("rawKeyDown", "Delete", 0), waits: true },
+    { what: "a shortcut", command: key("rawKeyDown", "x", 2), waits: true },
+    {
+      what: "the key down of a letter",
+      command: key("rawKeyDown", "X", 8),
+      waits: false,
+    },
+    {
+      what: "inserted text",
+      command: { kind: "cdpInsertText", text: "a" },
+      waits: true,
+    },
+    {
+      what: "native text",
+      command: {
+        kind: "cdpInsertNativeText",
+        text: "a",
+        frameDocument: null,
+      },
+      waits: true,
+    },
+    { what: "a key up", command: key("keyUp", "Delete", 0), waits: false },
+  ];
+
+  it.each(inputs)(
+    "has a report waited for after $what: $waits",
+    async ({ command, waits }) => {
+      vi.useFakeTimers();
+      try {
+        const { session } = createHarness();
+        await session.acquire().ready();
+        session.fieldReports.reported(FIELD_SAMPLE);
+        await session.dispatch(ROOT_TARGET, command);
+        let answered = false;
+
+        void session.fieldReports.onceTyped().then(() => {
+          answered = true;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(answered).toBe(!waits);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("waits past the report of the first of two native letters", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session } = createHarnessWith({
+        interceptFileChooser: () => false,
+        isPageChanging: () => true,
+      });
+      await session.acquire().ready();
+      const holds = (sampleSeq: number, text: string) => ({
+        ...FIELD_SAMPLE,
+        sampleSeq,
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+      session.fieldReports.reported(holds(1, "a"));
+      await session.dispatch(ROOT_TARGET, {
+        kind: "cdpInsertNativeText",
+        text: "aa",
+        frameDocument: null,
+      });
+      const answers: unknown[] = [];
+
+      void session.fieldReports.onceTyped().then((answer) => {
+        answers.push(answer);
+      });
+      session.fieldReports.reported(holds(2, "aa"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answers).toEqual([]);
+      session.fieldReports.reported(holds(3, "aaa"));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(answers).toEqual([holds(3, "aaa")]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("has no report waited for after native text the open word already holds", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session } = createHarnessWith({
+        interceptFileChooser: () => false,
+        isPageChanging: () => true,
+      });
+      await session.acquire().ready();
+      session.fieldReports.reported(FIELD_SAMPLE);
+      session.typedWord.replace("a", "caret", true, true);
+      await session.dispatch(ROOT_TARGET, {
+        kind: "cdpInsertNativeText",
+        text: "a",
+        frameDocument: null,
+      });
+      let answered = false;
+
+      void session.fieldReports.onceTyped().then(() => {
+        answered = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(answered).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
