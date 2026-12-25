@@ -9,6 +9,10 @@ import {
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
+import {
+  CANCEL_APPROVAL_FAILED,
+  useCancelConnectorApproval,
+} from "@/hooks/environment/use-cancel-connector-approval";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
@@ -102,7 +106,10 @@ import {
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
-import { connectorApprovalWait } from "./connector-approval";
+import {
+  connectorApprovalWait,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
 import {
   attemptFailure,
   availableConnectorName,
@@ -444,19 +451,20 @@ function changingConnectors(
     readonly isPending: boolean;
     readonly variables: ConnectorAction | undefined;
   },
-  direct: {
+  endings: ReadonlyArray<{
     readonly isPending: boolean;
     readonly variables: { readonly catalogueId: string } | undefined;
-  },
+  }>,
 ): {
   readonly writing: boolean;
   readonly disconnectingKey: string | null;
   readonly addingKey: string | null;
 } {
-  if (direct.isPending)
+  const ending = endings.find(({ isPending }) => isPending);
+  if (ending !== undefined)
     return {
       writing: true,
-      disconnectingKey: direct.variables?.catalogueId ?? null,
+      disconnectingKey: ending.variables?.catalogueId ?? null,
       addingKey: null,
     };
   const running = action.isPending ? action.variables : undefined;
@@ -831,12 +839,13 @@ function EnvironmentMcpServers({
     rememberConnectRefusal(connectRefusalLine(reason), origin),
   );
   const direct = useDirectConnectorDisconnect();
+  const cancelApproval = useCancelConnectorApproval();
   const openLink = useOpenLink();
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
-  const { writing, disconnectingKey, addingKey } = changingConnectors(
-    action,
+  const { writing, disconnectingKey, addingKey } = changingConnectors(action, [
     direct,
-  );
+    cancelApproval,
+  ]);
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const latestPress = useRef(0);
@@ -1099,35 +1108,6 @@ function EnvironmentMcpServers({
       },
     });
   };
-  /** Ends every part of a service at once, as its row stood at the press. */
-  const endService = (
-    service: EnvironmentConnectorSummary,
-    on: {
-      readonly environmentId: string;
-      readonly failed: string;
-      readonly ended: (uninstallUrl: string | null) => void;
-    },
-  ): void => {
-    const catalogueId = ownedCatalogueId(service.catalogueId);
-    if (catalogueId === null) return;
-    const release = disconnectSlot.take("disconnect");
-    if (release === null) return;
-    startPress();
-    void direct
-      .mutateAsync({
-        environmentId: on.environmentId,
-        catalogueId,
-        actionSnapshot: service.actionSnapshot,
-        read: renderedRead,
-        viewCurrent: pageCurrent,
-      })
-      .then((uninstallUrl) => {
-        setIssue(null);
-        on.ended(uninstallUrl);
-      })
-      .catch(() => setIssue({ kind: "refused", line: on.failed }))
-      .finally(release);
-  };
   /**
    * Every connected part of a service: the atomic action, or the guarded
    * tools row. Either asks first, and sends the row as it stood at the press.
@@ -1165,16 +1145,27 @@ function EnvironmentMcpServers({
         void refetchConnectorServices();
         return;
       }
-      const send = (): void =>
-        endService(service, {
-          environmentId,
-          failed: DISCONNECT_FAILED,
-          ended: (uninstallUrl) => {
+      const send = (): void => {
+        const release = disconnectSlot.take("disconnect");
+        if (release === null) return;
+        startPress();
+        void direct
+          .mutateAsync({
+            environmentId,
+            catalogueId,
+            actionSnapshot: service.actionSnapshot,
+            read: renderedRead,
+            viewCurrent: pageCurrent,
+          })
+          .then((uninstallUrl) => {
+            setIssue(null);
             // Sentry keeps our app until the person uninstalls it there.
             if (uninstallUrl !== null && pageCurrent())
               void openLink(uninstallUrl, "account", null);
-          },
-        });
+          })
+          .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
+          .finally(release);
+      };
       // No sign-in brings back a token someone pasted.
       const pasted =
         server !== undefined &&
@@ -1502,13 +1493,21 @@ function EnvironmentMcpServers({
         service,
         CONNECTOR_CATALOGUE.find((item) => item.id === service.catalogueId),
       ),
-    onCancelApproval: (service: EnvironmentConnectorSummary): void => {
+    onCancelApproval: (
+      catalogueId: string,
+      { cancel }: ConnectorApprovalWait,
+    ): void => {
       if (environmentId === null) return;
-      endService(service, {
-        environmentId,
-        failed: CONNECTOR_LIST_COPY.cancelFailed,
-        ended: () => undefined,
-      });
+      const release = disconnectSlot.take("disconnect");
+      if (release === null) return;
+      startPress();
+      void cancelApproval
+        .mutateAsync({ environmentId, catalogueId, cancel })
+        .then(() => setIssue(null))
+        .catch(() =>
+          setIssue({ kind: "refused", line: CANCEL_APPROVAL_FAILED }),
+        )
+        .finally(release);
     },
     onEdit: (
       server: ConfigurationConnectorServer,

@@ -7,7 +7,10 @@ import {
   type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
 import { sentryAdminMessage } from "@traycer/protocol/environment/connector-list";
-import { renewSentryAdminRequest } from "@traycer-clients/shared/environment/configuration-connectors";
+import {
+  cancelSentryAdminRequest,
+  renewSentryAdminRequest,
+} from "@traycer-clients/shared/environment/configuration-connectors";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 
 /** How a request to a service's own admin stands. */
@@ -27,6 +30,11 @@ export interface ConnectorApprovalWait {
     cloud: EnvironmentCloud,
     environmentId: string,
   ) => Promise<ConnectorApproval>;
+  /** Ends the request alone, whatever else of the service is connected. */
+  readonly cancel: (
+    cloud: EnvironmentCloud,
+    environmentId: string,
+  ) => Promise<void>;
 }
 
 const SENTRY_PHASES: Readonly<
@@ -52,6 +60,7 @@ export function connectorApprovalWait(
     approval: install.approval,
     message: (url) => sentryAdminMessage(place, url),
     renew: renewSentryAdminRequest,
+    cancel: cancelSentryAdminRequest,
   };
 }
 

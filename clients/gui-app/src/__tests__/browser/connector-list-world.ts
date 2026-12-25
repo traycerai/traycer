@@ -268,16 +268,15 @@ export class ConnectorListWorld {
       this.change("sentry", { reason: "sentry_admin_requested", approval });
       return jsonEnvironmentAnswer({ approval });
     }
-    if (
-      route === "connector-services/sentry/disconnect" &&
-      this.service("sentry").events === "awaiting_approval"
-    ) {
-      this.change("sentry", {
-        events: "disconnected",
-        reason: null,
-        approval: undefined,
-      });
-      return jsonEnvironmentAnswer({ status: "disconnected" });
+    if (route === "connector-installs/sentry/request/cancel") {
+      if (this.service("sentry").events === "awaiting_approval") {
+        this.change("sentry", {
+          events: "disconnected",
+          reason: null,
+          approval: undefined,
+        });
+      }
+      return jsonEnvironmentAnswer({});
     }
     if (route === "items/mcp_server")
       return jsonEnvironmentAnswer({

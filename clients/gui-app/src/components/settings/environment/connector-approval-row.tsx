@@ -93,7 +93,7 @@ export function ConnectorApprovalRow(props: {
                 type="button"
                 variant="ghost"
                 disabled={page.held}
-                onClick={() => page.onCancelApproval(service)}
+                onClick={() => page.onCancelApproval(service.catalogueId, wait)}
               >
                 {COPY.cancel}
                 {cancelling ? <MutedAgentSpinner /> : null}

@@ -13,7 +13,10 @@ import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-us
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
-import { connectorApprovalEnded } from "./connector-approval";
+import {
+  connectorApprovalEnded,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
   canToggleConnector,
@@ -71,7 +74,10 @@ export interface ConnectorListPage extends ConnectorRowPage {
   /** Signs in again to one that still works. It keeps working meanwhile. */
   readonly onReconnect: (service: EnvironmentConnectorSummary) => void;
   /** Withdraws the request to a service's own admin. */
-  readonly onCancelApproval: (service: EnvironmentConnectorSummary) => void;
+  readonly onCancelApproval: (
+    catalogueId: string,
+    wait: ConnectorApprovalWait,
+  ) => void;
   readonly onEdit: (
     server: ConfigurationConnectorServer,
     opener: HTMLElement,

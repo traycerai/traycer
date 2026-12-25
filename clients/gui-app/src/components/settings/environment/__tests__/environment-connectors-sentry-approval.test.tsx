@@ -8,6 +8,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -46,16 +47,25 @@ import {
   standingOf,
   waitForOffer,
 } from "./connector-list-test-support";
-import { BASE, EMPTY_ACTION_SNAPSHOT } from "./environment-connectors-support";
+import {
+  BASE,
+  EMPTY_ACTION_SNAPSHOT,
+  SELECTED_TOOLS_SERVER_ID,
+  withHeldConnectorNotifications,
+} from "./environment-connectors-support";
+import { pastedTokenServer } from "./environment-connectors-plain-row-fixtures";
 import {
   OneBotUsageClient,
   SENTRY_ACTION_SNAPSHOT,
   SERVICES_READ,
+  catalogueEntryById,
   disconnectRoute,
   holdNext,
+  mountEnvPage,
   mountServiceRows,
   press,
   sentryServiceRow,
+  serverDeclaration,
   settled,
   slackServiceRow,
   type HeldAnswer,
@@ -68,6 +78,7 @@ import {
 const OLD_LINK = `https://platform.example.test/sentry/approve/${"a".repeat(43)}`;
 const NEW_LINK = `https://platform.example.test/sentry/approve/${"b".repeat(43)}`;
 const RENEW_ROUTE = `POST ${BASE}/connector-installs/sentry/request/renew`;
+const CANCEL_ROUTE = `POST ${BASE}/connector-installs/sentry/request/cancel`;
 const WAITING = "Waiting for a Sentry admin · Acme";
 const LINK_ENDED = "The link has ended · Acme";
 const APPROVED = "A Sentry admin approved Acme";
@@ -134,6 +145,29 @@ function renderPage(harness: TeamPageHarness): void {
   render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 }
 
+const botReadCount = { value: 0 };
+
+const botReadOptions = queryOptions({
+  queryKey: ["bot-connector-settings", "bot-1"],
+  queryFn: () => {
+    botReadCount.value += 1;
+    return Promise.resolve(botReadCount.value);
+  },
+});
+
+function BotReadsProbe(): null {
+  useQuery(botReadOptions);
+  return null;
+}
+
+function mountBotReads(): {
+  readonly Probe: () => null;
+  readonly reads: () => number;
+} {
+  botReadCount.value = 0;
+  return { Probe: BotReadsProbe, reads: () => botReadCount.value };
+}
+
 /** The page where the bots of a connector can be opened, which needs a router. */
 async function renderPageWithBots(
   harness: TeamPageHarness,
@@ -175,23 +209,34 @@ function requestsOf(harness: TeamPageHarness, route: string): number {
 }
 
 describe("Sentry's row while its admin has to approve", () => {
-  it("copies the message with the link, and Cancel disconnects at once without opening Sentry", async () => {
+  it("copies the message with the link, and Cancel withdraws the request without disconnecting or opening Sentry", async () => {
     const { harness, change } = mountSentry(
       "editor",
       waiting("sentry_admin_requested", approval(OLD_LINK, true)),
       [],
     );
-    harness.cloudResponses.set(disconnectRoute("sentry"), () => {
+    const botSettings = mountBotReads();
+    harness.cloudResponses.set(CANCEL_ROUTE, () => {
       change(notConnected);
-      return jsonAnswer(200, {
+      return jsonAnswer(200, {});
+    });
+    harness.cloudResponses.set(disconnectRoute("sentry"), () =>
+      jsonAnswer(200, {
         status: "disconnected",
         sentryUninstallUrl: "https://sentry.io/settings/acme/sentry-apps/",
-      });
-    });
+      }),
+    );
     userEvent.setup();
-    renderPage(harness);
+    render(
+      <>
+        <botSettings.Probe />
+        <EnvironmentMcpServersPage />
+      </>,
+      { wrapper: harness.Wrapper },
+    );
     const row = await sentryRow(WAITING);
     expect(offeredBy(row)).toEqual(["Copy message", "Cancel"]);
+    const botReadsBefore = botSettings.reads();
 
     choose(row, "Copy message");
     await within(row).findByRole("button", { name: "Copied" });
@@ -205,29 +250,171 @@ describe("Sentry's row while its admin has to approve", () => {
     expect(authnWritesSince(harness, before)).toEqual([
       {
         method: "POST",
-        path: `${BASE}/connector-services/sentry/disconnect`,
-        body: { actionSnapshot: SENTRY_ACTION_SNAPSHOT },
+        path: `${BASE}/connector-installs/sentry/request/cancel`,
+        body: {},
       },
     ]);
     expect(openConnectorAuthorization).not.toHaveBeenCalled();
+    expect(botSettings.reads()).toBe(botReadsBefore + 1);
   });
 
-  it("says so when Cancel is refused", async () => {
-    const { harness } = mountSentry(
+  it("keeps connected pasted-token tools when Cancel withdraws the request", async () => {
+    const sentry = catalogueEntryById("sentry");
+    const declaration = serverDeclaration(
+      SELECTED_TOOLS_SERVER_ID,
+      "sentry",
+      sentry.url,
+      { key: "sentry", revision: 1, toolToggles: {}, offFor: [] },
+    );
+    const toolsSnapshot = {
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      updatedAt: "2026-12-12T08:30:00.000Z",
+    };
+    let cancelled = false;
+    const harness = mountEnvPage({
+      servers: () => [declaration],
+      hostServers: [],
+      revision: () => "1",
+      mcpServers: () => ({ servers: [pastedTokenServer(declaration)] }),
+      services: () => ({
+        connectors: [
+          {
+            ...(cancelled
+              ? notConnected
+              : waiting("sentry_admin_requested", approval(OLD_LINK, true))),
+            tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
+            actionSnapshot: {
+              tools: toolsSnapshot,
+              install: cancelled ? null : SENTRY_ACTION_SNAPSHOT.install,
+            },
+          },
+        ],
+      }),
+    });
+    harness.cloudResponses.set(CANCEL_ROUTE, () => {
+      cancelled = true;
+      return { status: 204, text: "" };
+    });
+    harness.cloudResponses.set(disconnectRoute("sentry"), () =>
+      jsonAnswer(200, { status: "disconnected" }),
+    );
+    renderPage(harness);
+    const row = await sentryRow(WAITING);
+    expect(offeredBy(row)).toEqual(["Copy message", "Cancel"]);
+
+    const before = harness.cloudRequests.length;
+    choose(row, "Cancel");
+
+    const settledRow = await sentryRow("Setup not finished");
+    await settled(harness);
+    expect(isTile(settledRow)).toBe(false);
+    expect(offeredBy(settledRow)).toEqual(["Reconnect", "Tools", "Disconnect"]);
+    expect(authnWritesSince(harness, before)).toEqual([
+      {
+        method: "POST",
+        path: `${BASE}/connector-installs/sentry/request/cancel`,
+        body: {},
+      },
+    ]);
+    expect(
+      harness.paramsOf("environment.configuration.mcpServers.delete"),
+    ).toEqual([]);
+    expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
+      [],
+    );
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("sends one cancel request for two quick Cancel presses and holds the row until the list settles", async () => {
+    const { harness, change } = mountSentry(
       "editor",
       waiting("sentry_admin_requested", approval(OLD_LINK, true)),
       [],
     );
-    harness.cloudResponses.set(disconnectRoute("sentry"), () =>
-      jsonAnswer(409, {}),
-    );
+    harness.cloudResponses.set(CANCEL_ROUTE, () => {
+      change(notConnected);
+      return jsonAnswer(200, {});
+    });
     renderPage(harness);
+    const row = await sentryRow(WAITING);
+    await settled(harness);
+    const heldCancel = holdNext(harness, CANCEL_ROUTE);
+    const button = within(row).getByRole("button", { name: "Cancel" });
 
-    choose(await sentryRow(WAITING), "Cancel");
+    await withHeldConnectorNotifications(async () => {
+      act(() => {
+        fireEvent.click(button);
+        fireEvent.click(button);
+      });
+      await heldCancel.asked();
+    });
+    await waitFor(() => expect(button).toHaveProperty("disabled", true));
+    expect(within(button).getByTestId("muted-agent-spinner")).toBeTruthy();
 
-    expect(await screen.findByText("Couldn't cancel")).toBeTruthy();
-    expect(standingOf(connectorNamed("Sentry"))).toBe(WAITING);
+    const heldRead = holdNext(harness, SERVICES_READ);
+    heldCancel.release(null);
+    await heldRead.asked();
+    expect(button).toHaveProperty("disabled", true);
+    expect(isTile(connectorNamed("Sentry"))).toBe(false);
+
+    heldRead.release(null);
+    await waitForOffer(() => expectTile("Sentry"));
+    await settled(harness);
+    expect(requestsOf(harness, CANCEL_ROUTE)).toBe(1);
+    expect(requestsOf(harness, disconnectRoute("sentry"))).toBe(0);
   });
+
+  it.each([
+    { label: "refused", status: 409 },
+    { label: "missing on an older server", status: 404 },
+  ] as const)(
+    "keeps the waiting row and shows the failure without disconnecting when Cancel is $label ($status)",
+    async ({ status }) => {
+      const { harness, change } = mountSentry(
+        "editor",
+        waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+        [],
+      );
+      const botSettings = mountBotReads();
+      harness.cloudResponses.set(CANCEL_ROUTE, () => jsonAnswer(status, {}));
+      harness.cloudResponses.set(disconnectRoute("sentry"), () => {
+        change(notConnected);
+        return jsonAnswer(200, { status: "disconnected" });
+      });
+      render(
+        <>
+          <botSettings.Probe />
+          <EnvironmentMcpServersPage />
+        </>,
+        { wrapper: harness.Wrapper },
+      );
+
+      await sentryRow(WAITING);
+      await settled(harness);
+      const botReadsBefore = botSettings.reads();
+      const before = harness.cloudRequests.length;
+      choose(connectorNamed("Sentry"), "Cancel");
+
+      expect(
+        await screen.findByText("Couldn't cancel. Try again."),
+      ).toBeTruthy();
+      await settled(harness);
+      expect(standingOf(connectorNamed("Sentry"))).toBe(WAITING);
+      expect(offeredBy(connectorNamed("Sentry"))).toEqual([
+        "Copy message",
+        "Cancel",
+      ]);
+      expect(authnWritesSince(harness, before)).toEqual([
+        {
+          method: "POST",
+          path: `${BASE}/connector-installs/sentry/request/cancel`,
+          body: {},
+        },
+      ]);
+      expect(openConnectorAuthorization).not.toHaveBeenCalled();
+      expect(botSettings.reads()).toBe(botReadsBefore);
+    },
+  );
 
   it.each([
     { who: "a teammate of the person who asked", role: "editor" as const },
