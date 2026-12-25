@@ -54,7 +54,11 @@ function outside(
   };
 }
 
-function divider(eventId: string, open: boolean): OutsideFoldEdges {
+function divider(
+  eventId: string,
+  open: boolean,
+  sentAt: ReadonlyArray<number>,
+): OutsideFoldEdges {
   return {
     head: {
       events: [eventId],
@@ -62,8 +66,10 @@ function divider(eventId: string, open: boolean): OutsideFoldEdges {
       count: 1,
       written: true,
       open,
+      sentAt,
     },
     end: false,
+    endsAtLine: false,
   };
 }
 
@@ -83,7 +89,7 @@ describe("courierThreadMarks around an outside fold", () => {
   it("ends the bot's run at a closed divider and marks nothing for it", () => {
     const marks = marksOf([
       row("before", bubble(1), null),
-      row("fold", outside(2, null), divider("message-2", false)),
+      row("fold", outside(2, null), divider("message-2", false, [])),
       row("after", bubble(3), null),
     ]);
 
@@ -94,8 +100,8 @@ describe("courierThreadMarks around an outside fold", () => {
 
   it("starts a new run after the last row of an open fold", () => {
     const marks = marksOf([
-      row("message", outside(1, null), divider("message-1", true)),
-      row("answer", bubble(2), { head: null, end: true }),
+      row("message", outside(1, null), divider("message-1", true, [])),
+      row("answer", bubble(2), { head: null, end: true, endsAtLine: false }),
       row("after", bubble(3), null),
     ]);
 
@@ -113,6 +119,69 @@ describe("courierThreadMarks around an outside fold", () => {
     expect([...marks.authorStart]).toEqual(["before", "after"]);
     expect([...marks.afterRunEnd]).toEqual(["note"]);
     expect(marks.personBubbleTime.size).toBe(0);
+  });
+
+  it.each([
+    { state: "closed", open: false, unread: { from: "fold", count: 1 } },
+    { state: "open", open: true, unread: { from: null, count: 0 } },
+  ])(
+    "counts the unseen sends a $state divider holds from the divider alone",
+    ({ open, unread }) => {
+      const marks = courierThreadMarks(
+        [
+          row(
+            "fold",
+            outside(1, null),
+            divider("message-1", open, [AT, AT + 2]),
+          ),
+        ],
+        {
+          now: AT + 3,
+          unseen: { after: AT + 1, upTo: AT + 3 },
+          greetedAt: null,
+          group: true,
+          authors: null,
+          viewerUserId: null,
+          ownerUserId: null,
+        },
+      );
+
+      expect({ from: marks.unreadFrom, count: marks.unreadCount }).toEqual(
+        unread,
+      );
+    },
+  );
+
+  it("opens a new run for the part of a turn that stands after an open fold", () => {
+    const turn: ChatMessage = {
+      ...makeMessageAt(2, "assistant", AT + 2),
+      segments: ["first", "second"].map((id) => ({
+        id,
+        kind: "text",
+        markdown: id,
+        isStreaming: false,
+      })),
+    };
+    const part = (
+      key: string,
+      index: number,
+      outsideFold: OutsideFoldEdges | null,
+    ): TranscriptListRow => ({
+      kind: "hydrated",
+      key,
+      ordinal: null,
+      model: turn,
+      part: { index, count: 2 },
+      ...(outsideFold === null ? {} : { outsideFold }),
+    });
+
+    const marks = marksOf([
+      row("message", outside(1, null), divider("message-1", true, [])),
+      part("answer", 0, { head: null, end: true, endsAtLine: false }),
+      part("after", 1, null),
+    ]);
+
+    expect([...marks.authorStart]).toEqual(["answer", "after"]);
   });
 });
 
@@ -135,6 +204,24 @@ describe("courierThreadMarks, a private chat with a finished outside exchange", 
     );
   }
 
+  /** A finished event a trigger brought, kept without its details: it names no sender. */
+  function triggered(index: number): TranscriptListRow {
+    const event = finished(index, null);
+    if (event.kind !== "hydrated" || event.model.externalMessage === undefined)
+      throw new Error("not external");
+    const { externalMessage } = event.model;
+    return {
+      ...event,
+      model: {
+        ...event.model,
+        externalMessage: {
+          ...externalMessage,
+          sender: { ...externalMessage.sender, displayName: null },
+        },
+      },
+    };
+  }
+
   /** What the viewer's own chat draws of `rows`, with the folds of `open` opened. */
   function drawn(
     rows: ReadonlyArray<TranscriptListRow>,
@@ -144,7 +231,12 @@ describe("courierThreadMarks, a private chat with a finished outside exchange", 
     const folded = foldOutsideExchanges({
       rows,
       turnEvents,
+      waitingEvents: new Set(),
       openEvents: new Set(open),
+      closedEvents: new Set(),
+      before: null,
+      isOnScreen: () => false,
+      followsEnd: true,
     }).rows;
     const marks = courierThreadMarks(folded, {
       now: AT,
@@ -167,6 +259,18 @@ describe("courierThreadMarks, a private chat with a finished outside exchange", 
     expect(drawn(rows, new Map(), ["message-1"])).toEqual({
       rows: 3,
       group: true,
+    });
+  });
+
+  it("stays private with a fold of an event a trigger brought, closed or open", () => {
+    const answer = bubble(2);
+    const rows = [mine, triggered(1), row(answer.id, answer, null)];
+    const turnEvents = new Map([[answer.id, ["message-1"]]]);
+
+    expect(drawn(rows, turnEvents, [])).toEqual({ rows: 2, group: false });
+    expect(drawn(rows, turnEvents, ["message-1"])).toEqual({
+      rows: 3,
+      group: false,
     });
   });
 

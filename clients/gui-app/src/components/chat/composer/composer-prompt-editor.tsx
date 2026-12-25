@@ -621,15 +621,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       editable: !disabled,
       editorProps: {
         attributes: editorAttributesObject,
-        handleKeyDown(view, event) {
-          if (
-            event.key === "Backspace" ||
-            event.key === "Delete" ||
-            event.key === "Enter" ||
-            event.key === "Tab" ||
-            ((event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key))
-          )
-            beginComposerInput(view);
+        handleKeyDown(view) {
+          beginComposerInput(view);
           return false;
         },
         handleTextInput(view) {

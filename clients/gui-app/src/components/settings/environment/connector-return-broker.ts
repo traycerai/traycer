@@ -202,7 +202,7 @@ export interface ReturnView {
   readonly failure: ConnectorFailure | null;
   /** The sign-in page never opened, so only a copied link reaches it. */
   readonly browserFailed: boolean;
-  /** The first approval is in, and the browser opened again for the second. */
+  /** The first approval is in, and the browser asks for the second. */
   readonly second: boolean;
   /** A cancel is on its way to the server. Another press would do nothing. */
   readonly cancelling: boolean;
@@ -211,6 +211,8 @@ export interface ReturnView {
   readonly line: string | null;
   /** The workspace the typed code verified for a second approval. */
   readonly workspace: string | null;
+  /** What the browser has approved, while it asks once more. */
+  readonly approvedPlace: string | null;
   /** Whether the open browser trip asks for the bot's approval. */
   readonly asksForEvents: boolean;
 }
@@ -905,6 +907,7 @@ class Connection {
   private againOnceEnded = false;
   private browserFailed = false;
   private second = false;
+  private approvedPlace: string | null = null;
   private cancellingRun: Promise<boolean> | null = null;
   /** Presses made elsewhere while this attempt was already open. */
   private readonly followers: Follower[] = [];
@@ -941,6 +944,7 @@ class Connection {
       cancelling: false,
       line: null,
       workspace: null,
+      approvedPlace: null,
       asksForEvents: false,
     };
   }
@@ -976,7 +980,8 @@ class Connection {
       busy: doing !== null,
       doing,
       browserFailed: this.browserFailed,
-      second: this.second,
+      second: this.second || this.approvedPlace !== null,
+      approvedPlace: this.approvedPlace,
       cancelling: this.cancelling,
       line,
       catalogueId: this.attempt?.selection.catalogueId ?? null,
@@ -986,6 +991,17 @@ class Connection {
     this.watch();
     publish();
     if (doing === null) this.readEnd();
+  }
+  /**
+   * Sentry asks for its second approval in the browser that gave the first, so
+   * only a read tells the app. One would take away the line of a failed press.
+   */
+  private watchesBrowser(): boolean {
+    return (
+      this.view.state.kind === "waiting" &&
+      this.view.catalogueId === "sentry" &&
+      this.view.line === null
+    );
   }
   /**
    * Reads an undecided status again with no press until it changes: every
@@ -998,7 +1014,7 @@ class Connection {
     const now = Date.now();
     const deadline = this.attempt?.expiresAtMs;
     if (
-      this.view.state.kind !== "pending" ||
+      (this.view.state.kind !== "pending" && !this.watchesBrowser()) ||
       this.view.busy ||
       deadline === undefined ||
       now > deadline + EXPIRED_RECHECK_FOR_MS ||
@@ -1044,6 +1060,7 @@ class Connection {
     this.proof = null;
     this.inherited = null;
     this.claimingReceipt = null;
+    this.approvedPlace = null;
     if (attempt && this.live()) {
       const { store, scope, client } = this.app;
       void runConnectorOperation(client, async () => {
@@ -1627,6 +1644,15 @@ class Connection {
     this.end("connected");
   }
 
+  /** The list's own row says who has to approve, so it is read before this ends. */
+  private async handToWaitingRow(attempt: Attempt): Promise<void> {
+    const epoch = this.epoch;
+    this.update({ kind: "pending" }, "checking", null);
+    await this.app.refresh(this.environmentId, false, false, false);
+    if (this.live() && epoch === this.epoch && this.attempt === attempt)
+      this.end("awaiting_approval");
+  }
+
   private recoverCancellation(
     attempt: Attempt,
     envelope: ConnectorReturnEnvelope,
@@ -1829,8 +1855,11 @@ class Connection {
         await this.app.refresh(this.environmentId, false, false, false);
         return;
       case "awaiting_approval":
-        this.end("awaiting_approval");
-        await this.app.refresh(this.environmentId, false, false, false);
+        if (this.github === null) await this.handToWaitingRow(attempt);
+        else {
+          this.end("awaiting_approval");
+          await this.app.refresh(this.environmentId, false, false, false);
+        }
         return;
       case "choose-site":
         this.update({ kind: "sites", sites: result.sites }, null, null);
@@ -1839,6 +1868,7 @@ class Connection {
         await this.authorize(attempt, envelope, result.launchNonce, source);
         return;
       case "waiting":
+        this.approvedPlace = result.workspaceLabel ?? null;
         this.showWaiting(samePhase, envelope.expiresAtMs);
         return;
       case "pending":
@@ -1883,7 +1913,12 @@ class Connection {
       ) {
         this.fail(error.code, null);
       } else {
-        this.update({ kind: "pending" }, null, null);
+        // The next read of a watched browser trip makes up for a lost one.
+        this.update(
+          this.watchesBrowser() ? this.view.state : { kind: "pending" },
+          null,
+          null,
+        );
       }
     } finally {
       if (this.checking === epoch) {

@@ -2,6 +2,7 @@
 import { renderHook } from "@testing-library/react";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type {
+  ExternalMessageEvent,
   ExternalMessageNote,
   ExternalMessagePlace,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
@@ -9,8 +10,11 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import {
   foldOutsideExchanges,
+  waitingOutsideEvents,
+  type DrawnIssues,
   type FoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
+import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
@@ -24,6 +28,7 @@ import {
   type OutsideFoldHead,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 
 export type UserRow = Extract<Message, { role: "user" }>;
 export type AssistantRow = Extract<Message, { role: "assistant" }>;
@@ -109,6 +114,30 @@ export function outsideRow(input: Outside): UserRow {
     timestamp: input.at,
     sessionAnchor: null,
   };
+}
+
+/** An issue a trigger brought: from a service, in no place, and never ended. */
+export function eventRow(
+  id: string,
+  at: number,
+  named: Pick<ExternalMessageEvent, "title" | "reference">,
+): UserRow {
+  const row = outsideRow({ ...priya(id, at), ended: false });
+  return {
+    ...row,
+    message: {
+      kind: "external",
+      content: row.message.content,
+      sender: { displayName: null, provider: "sentry" },
+      replyable: false,
+      late: false,
+      event: { ...named, url: null, facts: [], triggers: [], batch: null },
+    },
+  };
+}
+
+export function issueRow(id: string, at: number, reference: string): UserRow {
+  return eventRow(id, at, { title: "TypeError in checkout", reference });
 }
 
 export function ownerRow(id: string, at: number): UserRow {
@@ -266,6 +295,21 @@ export interface Run {
   readonly activeTurn: RenderedMessagesInput["activeTurn"];
 }
 
+/** What the reader chose and sees, and how the issues were last drawn. */
+export interface Reading {
+  readonly open: ReadonlyArray<string>;
+  readonly closed: ReadonlyArray<string>;
+  readonly before: DrawnIssues | null;
+  readonly isOnScreen: (rowKey: string) => boolean;
+  readonly followsEnd: boolean;
+}
+
+export const EVERYTHING = (): boolean => true;
+const NOTHING = (): boolean => false;
+
+export const IDLE: Run = { events: [], activeTurn: null };
+
+/** A chat's first draw, with nothing closed. */
 export function draw(
   messages: ReadonlyArray<Message>,
   open: ReadonlyArray<string>,
@@ -273,15 +317,35 @@ export function draw(
     rows: ReadonlyArray<TranscriptListRow>,
   ) => ReadonlyArray<TranscriptListRow>,
 ): Drawn {
-  return drawRun(messages, { events: [], activeTurn: null }, open, withRows);
+  return drawRun(messages, IDLE, open, withRows);
+}
+
+/** The draw after `previous`, of `messages` with everything on the screen. */
+export function redraw(
+  previous: Drawn,
+  messages: ReadonlyArray<Message>,
+): Drawn {
+  return drawAs(
+    messages,
+    IDLE,
+    {
+      open: [],
+      closed: [],
+      before: previous.drawnIssues,
+      isOnScreen: EVERYTHING,
+      followsEnd: true,
+    },
+    asListed,
+  );
 }
 
 export interface Drawn extends FoldedOutsideRows {
+  /** Every loaded row, those the bot's conversation leaves out too. */
+  readonly rendered: ReadonlyArray<ChatMessage>;
   /** The list before any fold. */
   readonly listed: ReadonlyArray<TranscriptListRow>;
 }
 
-/** The list a bot's conversation draws, as `ChatMessages` derives it. */
 function renderedInput(
   messages: ReadonlyArray<Message>,
   run: Run,
@@ -303,10 +367,34 @@ function renderedInput(
   };
 }
 
+/** {@link draw}, of turns the computer tells of. */
 export function drawRun(
   messages: ReadonlyArray<Message>,
   run: Run,
   open: ReadonlyArray<string>,
+  withRows: (
+    rows: ReadonlyArray<TranscriptListRow>,
+  ) => ReadonlyArray<TranscriptListRow>,
+): Drawn {
+  return drawAs(
+    messages,
+    run,
+    {
+      open,
+      closed: [],
+      before: null,
+      isOnScreen: NOTHING,
+      followsEnd: true,
+    },
+    withRows,
+  );
+}
+
+/** The list a bot's conversation draws, as `ChatMessages` derives it. */
+export function drawAs(
+  messages: ReadonlyArray<Message>,
+  run: Run,
+  reading: Reading,
   withRows: (
     rows: ReadonlyArray<TranscriptListRow>,
   ) => ReadonlyArray<TranscriptListRow>,
@@ -330,12 +418,23 @@ export function drawRun(
       null,
     ),
   );
+  const turnEvents = outsideTurnEvents(rendered);
   return {
+    rendered,
     listed,
     ...foldOutsideExchanges({
       rows: listed,
-      turnEvents: outsideTurnEvents(rendered),
-      openEvents: new Set(open),
+      turnEvents,
+      waitingEvents: waitingOutsideEvents({
+        messages: rendered,
+        turnEvents,
+        judgingApprovalIds: new Set(),
+      }),
+      openEvents: new Set(reading.open),
+      closedEvents: new Set(reading.closed),
+      before: reading.before,
+      isOnScreen: reading.isOnScreen,
+      followsEnd: reading.followsEnd,
     }),
   };
 }
@@ -346,6 +445,23 @@ export function asListed(
   return rows;
 }
 
+/** Where the New line goes and what it counts, everything after `after` being unseen. */
+export function unreadSince(
+  rows: ReadonlyArray<TranscriptListRow>,
+  after: number,
+): { readonly from: string | null; readonly count: number } {
+  const marks = courierThreadMarks(rows, {
+    now: DAY_TWO,
+    unseen: { after, upTo: DAY_TWO },
+    greetedAt: null,
+    group: false,
+    authors: null,
+    viewerUserId: null,
+    ownerUserId: null,
+  });
+  return { from: marks.unreadFrom, count: marks.unreadCount };
+}
+
 export function dividerWords(head: OutsideFoldHead): string {
   const words = `${head.label} · ${String(head.count)}`;
   return head.open ? `(${words})` : `[${words}]`;
@@ -353,7 +469,8 @@ export function dividerWords(head: OutsideFoldHead): string {
 
 /**
  * One line per item: the row and part it draws, then what a fold draws around
- * it: `[label · count]` closed, `(label · count)` open, and `end`.
+ * it: `[label · count]` closed, `(label · count)` open, `end`, and
+ * `endsAtLine`.
  */
 export function shape(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -366,7 +483,10 @@ export function shape(
         : `${row.model.id}#${String(row.part.index)}`;
     const head = row.outsideFold?.head ?? null;
     const divider = head === null ? "" : ` ${dividerWords(head)}`;
-    return `${id}${divider}${row.outsideFold?.end === true ? " end" : ""}`;
+    const end = row.outsideFold?.end === true ? " end" : "";
+    const endsAtLine =
+      row.outsideFold?.endsAtLine === true ? " endsAtLine" : "";
+    return `${id}${divider}${end}${endsAtLine}`;
   });
 }
 

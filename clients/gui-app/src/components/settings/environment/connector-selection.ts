@@ -27,6 +27,10 @@ import {
   listConfigurationMcpServers,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  connectorApprovalEnded,
+  connectorApprovalWait,
+} from "./connector-approval";
 
 type DirectProvider = DirectStartProvider | "sentry";
 
@@ -137,6 +141,13 @@ export function unifiedConnectStep(
     return { kind: "start", provider: "slack" };
   }
   const provider = directProvider(service);
+  // The admin's approval is waiting to be taken up. No sign-in comes before it.
+  if (
+    provider !== null &&
+    connectorApprovalWait(service)?.phase === "approved"
+  ) {
+    return { kind: "start", provider };
+  }
 
   if (service.tools !== null && service.tools.status === "disconnected") {
     return { kind: "tools" };
@@ -150,6 +161,9 @@ function reconnectConnectStep(
 ): UnifiedConnectStep {
   if (service.catalogueId === "slack" && hasDirectEvents(service)) {
     return { kind: "start", provider: "slack" };
+  }
+  if (connectorApprovalEnded(service)) {
+    return { kind: "start", provider: "sentry" };
   }
   return unifiedConnectStep(service);
 }

@@ -30,7 +30,9 @@ const PROPOSAL: TriggerProposalStamp = {
   dismissed: false,
 };
 
-export function TriggerProposalCardFixture() {
+export function TriggerProposalCardFixture(props: {
+  readonly proposal: TriggerProposalStamp;
+}) {
   const [connected, setConnected] = useState(false);
   const [added, setAdded] = useState(false);
   let actions: ReactNode;
@@ -82,7 +84,7 @@ export function TriggerProposalCardFixture() {
       >
         <TriggerProposalCard
           blockId="proposal-block"
-          proposal={PROPOSAL}
+          proposal={props.proposal}
           eventLabel="Issue created"
           status={added ? "Trigger added" : null}
           disconnected={!connected}
@@ -95,9 +97,10 @@ export function TriggerProposalCardFixture() {
 
 const CONNECTOR = {
   name: "Sentry",
+  catalogueId: "sentry",
   readOnly: false,
   environmentLabel: undefined,
-  returnControls: null,
+  standing: null,
   waiting: false,
   workspace: null,
   connected: false,
@@ -231,6 +234,12 @@ function Fixture() {
   if (scene.has("pending-requests")) return <PendingRequestsFixture />;
   if (scene.has("deferred"))
     return <DeferredTriggerScene column={TRANSCRIPT} />;
-  return <TriggerProposalCardFixture />;
+  if (scene.has("resume"))
+    return (
+      <TriggerProposalCardFixture
+        proposal={{ ...PROPOSAL, heldBecause: "paused" }}
+      />
+    );
+  return <TriggerProposalCardFixture proposal={PROPOSAL} />;
 }
 createRoot(root).render(<Fixture />);

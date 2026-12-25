@@ -168,7 +168,7 @@ describe("Add a bot to Slack", () => {
     if (state.task !== "none")
       openTask(state.task === "viewer" ? null : "editor", [NEWCOMER]);
     await mountPage(server, { ...CONNECTED, read: state.read });
-    await waitFor(() => expect(lineOf(slack())).toContain("Acme · "));
+    await waitFor(() => expect(lineOf(slack())).toContain("Acme"));
 
     expect(button(slack(), ADD)).toBeNull();
     expect(menuOf(slack())).toEqual(["Disconnect for Acme"]);

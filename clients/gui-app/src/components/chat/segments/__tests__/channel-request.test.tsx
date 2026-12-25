@@ -658,6 +658,7 @@ describe("a request to add the bot to Slack", () => {
       copyLimit: false,
       line: null,
       workspace: null,
+      approvedPlace: null,
       asksForEvents: true,
     };
     const server = new SlackChatServer({

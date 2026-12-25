@@ -6,6 +6,11 @@ import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
+import {
+  connectorApprovalEnded,
+  connectorApprovalWait,
+  type ConnectorApprovalWait,
+} from "@/components/settings/environment/connector-approval";
 
 /**
  * The chat an injected answer is about. `ownerUserId` stays null: this card
@@ -50,6 +55,8 @@ export type ProposalCardView =
       readonly connectEnabled: boolean;
       /** A part of the service is connected already. */
       readonly reconnect: boolean;
+      /** The service's own admin has to approve it first. */
+      readonly approval: ConnectorApprovalWait | null;
     }
   | { readonly kind: "dismiss-only"; readonly name: string };
 
@@ -92,12 +99,20 @@ export function proposalCardView(input: {
     return { kind: "dismiss-only", name };
   }
   const connection = connectorServiceConnection(entry);
-  if (connection === "connected") return { kind: "connected", name };
+  const approvalEnded = connectorApprovalEnded(entry);
+  if (connection === "connected" && !approvalEnded)
+    return { kind: "connected", name };
+  const approval = connectorApprovalWait(entry);
   return {
     kind: "connect",
     name,
     connectEnabled: input.connectReady,
-    // A GitHub request that waits is not an account that was connected.
-    reconnect: !("github" in entry) && connection === "partly_connected",
+    // A request that waits is not an account that was connected.
+    reconnect:
+      approvalEnded ||
+      (!("github" in entry) &&
+        approval === null &&
+        connection === "partly_connected"),
+    approval,
   };
 }

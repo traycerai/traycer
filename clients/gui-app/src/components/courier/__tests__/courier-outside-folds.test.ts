@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { waitingOutsideEvents } from "@/components/courier/courier-outside-folds";
+import { outsideTurnEvents } from "@/components/courier/outside-events";
+import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
 import {
   questionInput,
+  settlement,
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
 import {
@@ -13,6 +16,8 @@ import {
   ALERTS,
   priya,
   outsideRow,
+  eventRow,
+  issueRow,
   ownerRow,
   turn,
   call,
@@ -20,13 +25,20 @@ import {
   words,
   post,
   posted,
+  EVERYTHING,
+  IDLE,
   draw,
+  drawAs,
+  redraw,
   asListed,
+  unreadSince,
   shape,
   type AssistantRow,
   type ContentBlock,
   type ToolCallBlock,
+  type UserRow,
   type Outside,
+  type Drawn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
 
 const ONE = "Priya Shah · #eng · 1";
@@ -449,17 +461,7 @@ describe("foldOutsideExchanges: a message the bot sent the person", () => {
       asListed,
     );
 
-    const marks = courierThreadMarks(drawn.rows, {
-      now: DAY_TWO,
-      unseen: { after: DAY_ONE, upTo: DAY_TWO },
-      greetedAt: null,
-      group: false,
-      authors: null,
-      viewerUserId: null,
-      ownerUserId: null,
-    });
-
-    expect({ from: marks.unreadFrom, count: marks.unreadCount }).toEqual({
+    expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
       from: "assistant:t1",
       count: 1,
     });
@@ -580,5 +582,872 @@ describe("foldOutsideExchanges: a turn that answered several messages", () => {
     );
 
     expect(shape(drawn.rows)).toEqual([`ask [${ONE}]`, "mine", "assistant:t1"]);
+  });
+});
+
+const ISSUE = "Sentry · CHECKOUT-42";
+const ONE_ISSUE = `${ISSUE} · 1`;
+
+/** The issue every case below starts from, as the message `issue`. */
+const ISSUE_ROW = issueRow("issue", DAY_ONE, "CHECKOUT-42");
+const ANSWERED = reply("answer", DAY_ONE + 1, "issue");
+const LATER = ownerRow("later", DAY_ONE + 100);
+
+function steerRows(
+  id: string,
+  at: number,
+): { readonly block: ContentBlock; readonly row: UserRow } {
+  const row = ownerRow(id, at);
+  if (row.message.kind !== "user") throw new Error("expected a typed message");
+  return {
+    row,
+    block: {
+      type: "steer",
+      blockId: `steer:${id}`,
+      status: "completed",
+      timestamp: at,
+      queueItemId: id,
+      messageId: id,
+      mode: "safe_point",
+      sender: null,
+      content: row.message.content,
+    },
+  };
+}
+
+/** A question raised for the person, open, naming `event` or none. */
+function question(
+  blockId: string,
+  at: number,
+  event: string | null,
+): ToolCallBlock {
+  return {
+    ...call(blockId, at),
+    request: stampOf(blockId, questionInput(null, []), null),
+    ...(event === null ? {} : { answersEvent: { messageId: event } }),
+  };
+}
+
+/** A question still being asked, which names no message. */
+function interview(blockId: string, at: number): ContentBlock {
+  return {
+    type: "interview",
+    blockId,
+    status: "streaming",
+    timestamp: at,
+    toolName: "AskUserQuestion",
+    title: null,
+    description: null,
+    questions: [],
+    answers: [],
+    error: null,
+    metadata: null,
+    outcome: null,
+    draftAnswers: [],
+    settlement: null,
+    diagnostics: [],
+    delivery: null,
+    settlementExtensions: {},
+  };
+}
+
+/**
+ * A permission prompt, waiting while `decision` is null. A decided one is drawn
+ * in the row of the send before it.
+ */
+function approval(
+  blockId: string,
+  at: number,
+  event: string | null,
+  decision: { readonly approved: boolean; readonly reason: null } | null,
+): Extract<ContentBlock, { type: "approval" }> {
+  return {
+    type: "approval",
+    blockId,
+    status: decision === null ? "streaming" : "completed",
+    timestamp: at,
+    toolName: "bash",
+    description: null,
+    inputSummary: null,
+    inputDetail: null,
+    decision,
+    request: {
+      ...stampOf(blockId, null, decision === null ? null : settlement({})),
+      ...(event === null ? {} : { answersEvent: { messageId: event } }),
+    },
+  };
+}
+
+/** A connector card that names no message, drawn in the row of the send before it. */
+function proposal(
+  blockId: string,
+  at: number,
+  dismissed: boolean,
+): ToolCallBlock {
+  return {
+    ...call(blockId, at),
+    connectorProposal: {
+      catalogueId: "github",
+      reason: "Find relevant issues.",
+      dismissed,
+    },
+  };
+}
+
+describe("foldOutsideExchanges: an issue", () => {
+  const answered: ReadonlyArray<Message> = [
+    ISSUE_ROW,
+    turn("t1", DAY_ONE + 1, [ANSWERED]),
+  ];
+
+  it("closes an answered one into a divider once something newer follows", () => {
+    const drawn = draw([...answered, LATER], [], asListed);
+
+    expect(shape(drawn.rows)).toEqual([`issue [${ONE_ISSUE}]`, "later"]);
+    expect([...drawn.closedOver]).toEqual([
+      ["issue", "issue"],
+      ["assistant:t1", "issue"],
+    ]);
+    expect([...drawn.hiddenRowIds]).toEqual(["assistant:t1"]);
+  });
+
+  it.each([
+    { left: "answered with nothing after it", messages: answered },
+    {
+      left: "not answered, with something after it",
+      messages: [
+        ISSUE_ROW,
+        turn("t1", DAY_ONE + 1, [words("thought", DAY_ONE + 1, "issue")]),
+        LATER,
+      ],
+    },
+  ])("leaves one $left in full", ({ messages }) => {
+    const drawn = draw(messages, [], asListed);
+
+    expect(drawn.rows).toBe(drawn.listed);
+  });
+
+  it("says nobody wrote it, so its divider makes no group chat", () => {
+    const drawn = draw([...answered, LATER], [], asListed);
+
+    expect(
+      drawn.rows.map((row) =>
+        row.kind === "hydrated" ? row.outsideFold?.head?.written : undefined,
+      ),
+    ).toEqual([false, undefined]);
+  });
+
+  it("counts a row that is not loaded as something newer", () => {
+    const drawn = draw(answered, [], (rows) => [
+      ...rows,
+      {
+        kind: "placeholder",
+        key: "unloaded",
+        ordinal: 2,
+        entry: null,
+        provenance: "index",
+      },
+    ]);
+
+    expect(shape(drawn.rows)).toEqual([`issue [${ONE_ISSUE}]`, "placeholder"]);
+  });
+
+  it.each([
+    {
+      name: "its reference",
+      row: ISSUE_ROW,
+      label: ISSUE,
+    },
+    {
+      name: "its title where it has no reference",
+      row: eventRow("issue", DAY_ONE, {
+        title: "TypeError in checkout",
+        reference: null,
+      }),
+      label: "Sentry · TypeError in checkout",
+    },
+  ])("names the service and $name", ({ row, label }) => {
+    const drawn = draw(
+      [row, turn("t1", DAY_ONE + 1, [ANSWERED]), LATER],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual([`issue [${label} · 1]`, "later"]);
+  });
+
+  it("shares a divider with the same issue again that day", () => {
+    const drawn = draw(
+      [
+        ...answered,
+        issueRow("again", DAY_ONE + 10, "CHECKOUT-42"),
+        turn("t2", DAY_ONE + 11, [reply("a2", DAY_ONE + 11, "again")]),
+        LATER,
+      ],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual([`issue [${ISSUE} · 2]`, "later"]);
+  });
+});
+
+const FOUR = [1, 2, 3, 4];
+/** Four issues one turn answered. */
+const BUSY_DAY: ReadonlyArray<Message> = [
+  ...FOUR.map((n) =>
+    issueRow(`issue-${String(n)}`, DAY_ONE + n, `CHECKOUT-${String(n)}`),
+  ),
+  turn(
+    "t1",
+    DAY_ONE + 10,
+    FOUR.map((n) =>
+      reply(`answer-${String(n)}`, DAY_ONE + 10 + n, `issue-${String(n)}`),
+    ),
+  ),
+];
+
+function closedIssue(n: number): string {
+  return `issue-${String(n)} [Sentry · CHECKOUT-${String(n)} · 1]`;
+}
+
+describe("foldOutsideExchanges: a day of issues", () => {
+  const asked: ReadonlyArray<Message> = [
+    ...BUSY_DAY,
+    LATER,
+    turn("t2", DAY_ONE + 101, [reply("to-owner", DAY_ONE + 101, null)]),
+  ];
+
+  it("folds each under its own divider above the owner's exchange", () => {
+    const drawn = draw(asked, [], asListed);
+
+    expect(shape(drawn.rows)).toEqual([
+      ...FOUR.map(closedIssue),
+      "later",
+      "assistant:t2",
+    ]);
+  });
+
+  it("closes an opened one with the rules of the divider after it", () => {
+    const drawn = draw(asked, ["issue-2"], asListed);
+
+    expect(shape(drawn.rows)).toEqual([
+      closedIssue(1),
+      "issue-2 (Sentry · CHECKOUT-2 · 1)",
+      "assistant:t1#1",
+      closedIssue(3),
+      closedIssue(4),
+      "later",
+      "assistant:t2",
+    ]);
+  });
+
+  it("ends at the line of an open divider after it", () => {
+    const drawn = draw(asked, ["issue-2", "issue-3"], asListed);
+
+    expect(shape(drawn.rows)).toEqual([
+      closedIssue(1),
+      "issue-2 (Sentry · CHECKOUT-2 · 1)",
+      "assistant:t1#1 endsAtLine",
+      "issue-3 (Sentry · CHECKOUT-3 · 1)",
+      "assistant:t1#2",
+      closedIssue(4),
+      "later",
+      "assistant:t2",
+    ]);
+  });
+
+  it("draws an end under an opened one that no divider follows", () => {
+    const drawn = draw(asked, ["issue-4"], asListed);
+
+    expect(shape(drawn.rows)).toEqual([
+      ...[1, 2, 3].map(closedIssue),
+      "issue-4 (Sentry · CHECKOUT-4 · 1)",
+      "assistant:t1#3 end",
+      "later",
+      "assistant:t2",
+    ]);
+  });
+
+  it.each([
+    { folds: "all closed", open: [] },
+    { folds: "the second opened", open: ["issue-2"] },
+  ])("counts every unread answer once, $folds", ({ open }) => {
+    const drawn = draw(BUSY_DAY, open, asListed);
+
+    expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
+      from: "issue-1",
+      count: 4,
+    });
+  });
+});
+
+describe("foldOutsideExchanges: an issue a card waits over", () => {
+  const second = issueRow("other", DAY_ONE, "CHECKOUT-7");
+  const first = reply("answer", DAY_ONE + 2, "issue");
+  const next = reply("other-answer", DAY_ONE + 4, "other");
+  const both = (
+    blocks: ReadonlyArray<ContentBlock>,
+  ): ReadonlyArray<Message> => [
+    ISSUE_ROW,
+    second,
+    turn("t1", DAY_ONE + 1, blocks),
+    LATER,
+  ];
+
+  it("keeps it in full while a question that names it is open", () => {
+    const drawn = draw(
+      [
+        ISSUE_ROW,
+        turn("t1", DAY_ONE + 1, [
+          ANSWERED,
+          question("request", DAY_ONE + 2, "issue"),
+        ]),
+        LATER,
+      ],
+      [],
+      asListed,
+    );
+
+    expect(drawn.rows).toBe(drawn.listed);
+  });
+
+  it.each([
+    {
+      card: "a card in the first answer's row",
+      blocks: [first, proposal("card", DAY_ONE + 3, false), next],
+    },
+    {
+      card: "a question",
+      blocks: [first, question("card", DAY_ONE + 3, null), next],
+    },
+    {
+      card: "an interview",
+      blocks: [first, interview("card", DAY_ONE + 3), next],
+    },
+    {
+      card: "a permission prompt",
+      blocks: [first, approval("card", DAY_ONE + 3, null, null), next],
+    },
+  ])(
+    "holds every issue of its turn while $card names none and waits",
+    ({ blocks }) => {
+      const drawn = draw(both(blocks), [], asListed);
+
+      expect(drawn.rows).toBe(drawn.listed);
+    },
+  );
+
+  it("holds only the issue an open question names", () => {
+    const drawn = draw(
+      both([first, question("card", DAY_ONE + 3, "issue"), next]),
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual([
+      "issue",
+      "other [Sentry · CHECKOUT-7 · 1]",
+      "assistant:t1#0",
+      "assistant:t1#1",
+      "later",
+    ]);
+  });
+
+  it("holds nothing for a prompt the judge still has", () => {
+    // No request yet: it becomes one only if the judge hands it to the person.
+    const judged = {
+      ...approval("card", DAY_ONE + 3, null, null),
+      request: null,
+    };
+    const { rendered } = draw(both([first, judged, next]), [], asListed);
+
+    expect(
+      waitingOutsideEvents({
+        messages: rendered,
+        turnEvents: outsideTurnEvents(rendered),
+        judgingApprovalIds: new Set(["card"]),
+      }),
+    ).toEqual(new Set());
+  });
+
+  it("lets them all fold once that card is settled", () => {
+    const drawn = draw(
+      both([first, proposal("card", DAY_ONE + 3, true), next]),
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual([
+      `issue [${ONE_ISSUE}]`,
+      "other [Sentry · CHECKOUT-7 · 1]",
+      "later",
+    ]);
+  });
+
+  it("holds the issue a turn began with after the owner steered into it", () => {
+    const steer = steerRows("steer", DAY_ONE + 3);
+    const drawn = draw(
+      [
+        ISSUE_ROW,
+        turn("t1", DAY_ONE + 1, [
+          ANSWERED,
+          steer.block,
+          question("request", DAY_ONE + 4, null),
+        ]),
+        steer.row,
+        LATER,
+      ],
+      [],
+      asListed,
+    );
+
+    expect(drawn.rows).toBe(drawn.listed);
+  });
+});
+
+/** The row that draws the send `blockId` is drawn, and no fold covers it. */
+function expectKept(drawn: Drawn, blockId: string): void {
+  const sent = drawn.listed.flatMap((row) =>
+    row.kind === "hydrated" &&
+    assistantTurnPartSegments(row.model.segments, row.part).some(
+      (segment) => segment.id === blockId,
+    )
+      ? [row]
+      : [],
+  );
+  expect(sent).toHaveLength(1);
+  const [row] = sent;
+  expect(drawn.rows.map(({ key }) => key)).toContain(row.key);
+  expect(drawn.closedOver.has(row.key)).toBe(false);
+  expect(drawn.hiddenRowIds.has(row.model.id)).toBe(false);
+}
+
+describe("foldOutsideExchanges: a reply to the person beside an issue", () => {
+  const personal = reply("personal", DAY_ONE + 5, null);
+  const steer = steerRows("steer", DAY_ONE + 3);
+
+  it.each([
+    {
+      when: "the owner's message was in the turn from the start",
+      messages: [
+        ISSUE_ROW,
+        ownerRow("mine", DAY_ONE + 1),
+        turn("t1", DAY_ONE + 2, [
+          reply("answer", DAY_ONE + 2, "issue"),
+          personal,
+        ]),
+        LATER,
+      ],
+      folded: true,
+    },
+    {
+      when: "the owner steered in after the issue was answered",
+      messages: [
+        ISSUE_ROW,
+        turn("t1", DAY_ONE + 1, [ANSWERED, steer.block, personal]),
+        steer.row,
+        LATER,
+      ],
+      folded: true,
+    },
+    {
+      when: "it is all a turn holding only the issue wrote",
+      messages: [ISSUE_ROW, turn("t1", DAY_ONE + 1, [personal]), LATER],
+      folded: false,
+    },
+    {
+      when: "it follows the answer in a turn holding only the issue",
+      messages: [
+        ISSUE_ROW,
+        turn("t1", DAY_ONE + 1, [ANSWERED, personal]),
+        LATER,
+      ],
+      folded: true,
+    },
+    {
+      when: "it shares a row with a decided prompt that names the issue",
+      messages: [
+        ISSUE_ROW,
+        turn("t1", DAY_ONE + 1, [
+          ANSWERED,
+          personal,
+          approval("prompt", DAY_ONE + 6, "issue", {
+            approved: true,
+            reason: null,
+          }),
+        ]),
+        LATER,
+      ],
+      folded: true,
+    },
+  ])("is never folded away when $when", ({ messages, folded }) => {
+    const drawn = draw(messages, [], asListed);
+
+    expectKept(drawn, "personal");
+    expect(shape(drawn.rows)[0]).toBe(
+      folded ? `issue [${ONE_ISSUE}]` : "issue",
+    );
+  });
+
+  it("counts the answer and the reply once each while the issue is open", () => {
+    const drawn = draw(
+      [ISSUE_ROW, turn("t1", DAY_ONE + 1, [ANSWERED, personal]), LATER],
+      ["issue"],
+      asListed,
+    );
+
+    expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
+      from: "assistant:t1",
+      count: 2,
+    });
+  });
+});
+
+const SECOND = "Sentry · CHECKOUT-2";
+const SECOND_ROW = issueRow("second", DAY_ONE + 10, "CHECKOUT-2");
+const SECOND_ANSWER = turn("t2", DAY_ONE + 11, [
+  reply("second-answer", DAY_ONE + 11, "second"),
+]);
+const THIRD_ROW = issueRow("third", DAY_ONE + 20, "CHECKOUT-3");
+/** The one issue answered, with nothing newer: drawn in full. */
+const FIRST_DRAW: ReadonlyArray<Message> = [
+  ISSUE_ROW,
+  turn("t1", DAY_ONE + 1, [ANSWERED]),
+];
+/** A second issue arrives, so the first would fold. */
+const ARRIVED: ReadonlyArray<Message> = [...FIRST_DRAW, SECOND_ROW];
+const KEPT = [`issue (${ONE_ISSUE})`, "assistant:t1 end", "second"];
+const FOLDED = [`issue [${ONE_ISSUE}]`, "second"];
+
+/** The draw in which the first issue was kept open. */
+function drawKept(): Drawn {
+  return redraw(draw(FIRST_DRAW, [], asListed), ARRIVED);
+}
+
+function arrival(
+  previous: Drawn,
+  messages: ReadonlyArray<Message>,
+  onScreen: ReadonlyArray<string>,
+): Drawn {
+  return drawAs(
+    messages,
+    IDLE,
+    {
+      open: [],
+      closed: [],
+      before: previous.drawnIssues,
+      isOnScreen: (key) => onScreen.includes(key),
+      followsEnd: true,
+    },
+    asListed,
+  );
+}
+
+describe("foldOutsideExchanges: an issue on the screen as it would fold", () => {
+  it.each([
+    { seen: "its card", onScreen: ["issue"], drawn: KEPT },
+    { seen: "its answer", onScreen: ["assistant:t1"], drawn: KEPT },
+    { seen: "no row of it", onScreen: ["second"], drawn: FOLDED },
+  ])("is judged by $seen", ({ onScreen, drawn }) => {
+    const next = arrival(draw(FIRST_DRAW, [], asListed), ARRIVED, onScreen);
+
+    expect(shape(next.rows)).toEqual(drawn);
+  });
+
+  it("folds on a chat's first draw whatever is on the screen", () => {
+    const drawn = drawAs(
+      ARRIVED,
+      IDLE,
+      {
+        open: [],
+        closed: [],
+        before: null,
+        isOnScreen: EVERYTHING,
+        followsEnd: true,
+      },
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual(FOLDED);
+  });
+
+  it("stays closed once it is a fold, though its line is on the screen", () => {
+    const next = redraw(draw(ARRIVED, [], asListed), [
+      ...ARRIVED,
+      SECOND_ANSWER,
+      THIRD_ROW,
+    ]);
+
+    expect(shape(next.rows)).toEqual([
+      `issue [${ONE_ISSUE}]`,
+      `second (${SECOND} · 1)`,
+      "assistant:t2 end",
+      "third",
+    ]);
+  });
+
+  it("folds when its rows were not loaded in the draw before", () => {
+    const next = redraw(draw([SECOND_ROW], [], asListed), ARRIVED);
+
+    expect(shape(next.rows)).toEqual(FOLDED);
+  });
+
+  it.each([
+    {
+      stays: "the kept one",
+      onScreen: ["issue"],
+      drawn: [
+        `issue (${ONE_ISSUE})`,
+        "assistant:t1",
+        `second [${SECOND} · 1]`,
+        "third",
+      ],
+    },
+    {
+      stays: "the newly answered one",
+      onScreen: ["second"],
+      drawn: [
+        `issue [${ONE_ISSUE}]`,
+        `second (${SECOND} · 1)`,
+        "assistant:t2 end",
+        "third",
+      ],
+    },
+  ])(
+    "leaves $stays open when it alone is on the screen as another folds",
+    ({ onScreen, drawn }) => {
+      const next = arrival(
+        drawKept(),
+        [...ARRIVED, SECOND_ANSWER, THIRD_ROW],
+        onScreen,
+      );
+
+      expect(shape(next.rows)).toEqual(drawn);
+    },
+  );
+
+  it("stays open off the screen while no other issue starts to fold", () => {
+    const next = arrival(drawKept(), [...ARRIVED, SECOND_ANSWER], []);
+
+    expect(shape(next.rows)).toEqual([...KEPT, "assistant:t2"]);
+  });
+
+  it.each([
+    { from: "the reader", id: "mine", as: {}, folds: true },
+    {
+      from: "an agent",
+      id: "mine",
+      as: {
+        agentSenderInfo: {
+          agentId: "agent-2",
+          senderTitle: null,
+          expectReply: false,
+          responseId: null,
+        },
+      },
+      folds: false,
+    },
+    {
+      from: "another member",
+      id: "mine",
+      as: { senderUserId: "member-2" },
+      folds: false,
+    },
+    {
+      from: "an answer to a request",
+      id: "request-answer:r1",
+      as: {},
+      folds: false,
+    },
+    {
+      from: "an answer to questions",
+      id: "mine",
+      as: {
+        questionAnswers: { questionMessageId: "question", answers: [] },
+      },
+      folds: false,
+    },
+  ])(
+    "folds for a new message of the reader's own: $from",
+    ({ id, as, folds }) => {
+      const drawn = drawAs(
+        [...ARRIVED, SECOND_ANSWER, ownerRow(id, DAY_ONE + 100)],
+        IDLE,
+        {
+          open: [],
+          closed: [],
+          before: drawKept().drawnIssues,
+          isOnScreen: EVERYTHING,
+          followsEnd: true,
+        },
+        (rows) =>
+          rows.map((row) =>
+            row.kind === "hydrated" && row.model.id === id
+              ? { ...row, model: { ...row.model, ...as } }
+              : row,
+          ),
+      );
+
+      expect(shape(drawn.rows)).toEqual(
+        folds
+          ? [`issue [${ONE_ISSUE}]`, `second [${SECOND} · 1]`, id]
+          : [
+              `issue (${ONE_ISSUE})`,
+              "assistant:t1 endsAtLine",
+              `second (${SECOND} · 1)`,
+              "assistant:t2 end",
+              id,
+            ],
+      );
+    },
+  );
+
+  it("stays open when an older message of the reader's loads above it", () => {
+    const next = arrival(
+      drawKept(),
+      [ownerRow("old", DAY_ONE - 10), ...ARRIVED],
+      [],
+    );
+
+    expect(shape(next.rows)).toEqual(["old", ...KEPT]);
+  });
+
+  const mine = ownerRow("mine", DAY_ONE + 100);
+
+  it.each([
+    {
+      does: "keeps the one on their screen as it starts to fold",
+      before: () => draw(FIRST_DRAW, [], asListed),
+      messages: [...FIRST_DRAW, mine],
+      onScreen: ["issue"],
+      drawn: [`issue (${ONE_ISSUE})`, "assistant:t1 end", "mine"],
+    },
+    {
+      does: "leaves one already kept open",
+      before: drawKept,
+      messages: [...ARRIVED, mine],
+      onScreen: [],
+      drawn: [...KEPT, "mine"],
+    },
+    {
+      does: "folds one off their screen as it starts to",
+      before: () => draw(FIRST_DRAW, [], asListed),
+      messages: [...FIRST_DRAW, mine],
+      onScreen: [],
+      drawn: [`issue [${ONE_ISSUE}]`, "mine"],
+    },
+  ])(
+    "for a message sent by a reader who scrolled up, $does",
+    ({ before, messages, onScreen, drawn }) => {
+      const next = drawAs(
+        messages,
+        IDLE,
+        {
+          open: [],
+          closed: [],
+          before: before().drawnIssues,
+          isOnScreen: (key) => onScreen.includes(key),
+          followsEnd: false,
+        },
+        asListed,
+      );
+
+      expect(shape(next.rows)).toEqual(drawn);
+    },
+  );
+
+  const asking = question("request", DAY_ONE + 2, "issue");
+
+  it.each([
+    { between: "nothing", mine: [] },
+    {
+      between: "an earlier message of the reader's",
+      mine: [ownerRow("mine", DAY_ONE + 5)],
+    },
+  ])(
+    "stays open when its question is answered, with $between under it",
+    ({ mine }) => {
+      const asked = (block: ContentBlock): ReadonlyArray<Message> => [
+        ISSUE_ROW,
+        turn("t1", DAY_ONE + 1, [ANSWERED, block]),
+        ...mine,
+        SECOND_ROW,
+      ];
+      const next = redraw(
+        draw(asked(asking), [], asListed),
+        asked({
+          ...asking,
+          request: stampOf("request", questionInput(null, []), settlement({})),
+        }),
+      );
+
+      expect(shape(next.rows)).toEqual([
+        `issue (${ONE_ISSUE})`,
+        "assistant:t1#0",
+        "assistant:t1#1 end",
+        ...mine.map(({ messageId }) => messageId),
+        "second",
+      ]);
+    },
+  );
+
+  it("folds when the reader closes it, and is not opened again", () => {
+    const close = (previous: Drawn, messages: ReadonlyArray<Message>): Drawn =>
+      drawAs(
+        messages,
+        IDLE,
+        {
+          open: [],
+          closed: ["issue"],
+          before: previous.drawnIssues,
+          isOnScreen: EVERYTHING,
+          followsEnd: true,
+        },
+        asListed,
+      );
+    const closed = close(drawKept(), ARRIVED);
+    const next = redraw(closed, [...ARRIVED, SECOND_ANSWER, THIRD_ROW]);
+
+    expect(shape(closed.rows)).toEqual(FOLDED);
+    expect(shape(next.rows)).toEqual([
+      `issue [${ONE_ISSUE}]`,
+      `second (${SECOND} · 1)`,
+      "assistant:t2 end",
+      "third",
+    ]);
+  });
+});
+
+describe("foldOutsideExchanges: the same issue twice in a day, one kept", () => {
+  const again: ReadonlyArray<Message> = [
+    issueRow("again", DAY_ONE + 10, "CHECKOUT-42"),
+    turn("t2", DAY_ONE + 11, [reply("a2", DAY_ONE + 11, "again")]),
+  ];
+  const all: ReadonlyArray<Message> = [...FIRST_DRAW, ...again, THIRD_ROW];
+
+  it("gives a closed one and a kept one a line each", () => {
+    const next = redraw(draw([...FIRST_DRAW, ...again], [], asListed), all);
+
+    expect(shape(next.rows)).toEqual([
+      `issue [${ONE_ISSUE}]`,
+      `again (${ONE_ISSUE})`,
+      "assistant:t2 end",
+      "third",
+    ]);
+  });
+
+  it("gives two kept ones one line", () => {
+    const first = draw(FIRST_DRAW, [], asListed);
+    const kept = redraw(first, [...FIRST_DRAW, ...again.slice(0, 1)]);
+    const next = redraw(kept, all);
+
+    expect(shape(next.rows)).toEqual([
+      `issue (${ISSUE} · 2)`,
+      "assistant:t1",
+      "again",
+      "assistant:t2 end",
+      "third",
+    ]);
   });
 });

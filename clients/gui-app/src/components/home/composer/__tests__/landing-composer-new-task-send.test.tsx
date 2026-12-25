@@ -54,6 +54,7 @@ import {
   sharedComposerMocks,
 } from "./landing-composer-real-actions-harness";
 import * as actionsModule from "@/components/home/hooks/use-landing-composer-actions";
+import { sendDraftOnceReady } from "@/hooks/composer/use-send-once-ready";
 import { markOpenedDraftAsNewTask } from "@/components/task-bots/intro-drafts";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
@@ -431,6 +432,28 @@ describe("a pending new task across draft and chat transitions", () => {
     expect(extractPlainTextFromComposerJSONContent(draft.content)).toBe(
       "unfinished thought",
     );
+  });
+});
+
+describe("a message another window asked to send", () => {
+  it("is sent by the composer once it can, with its text and the permission asked for", async () => {
+    await newTaskOn("host-test");
+    expect(createEpic).not.toHaveBeenCalled();
+
+    // The composer's own permission is supervised.
+    sendDraftOnceReady(DRAFT_ID, "full_access");
+    await advance(0);
+
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(sentText()).toBe("hello");
+    expect(
+      payloadAt(createEpic.mock.calls[0]?.[0], [
+        "chat",
+        "initialMessage",
+        "settings",
+        "permissionMode",
+      ]),
+    ).toBe("full_access");
   });
 });
 

@@ -305,18 +305,24 @@ describe("ConnectorProposalLive GitHub", () => {
       directory: teamViewerDirectory,
       canEdit: true,
       viewer: false,
+      explained: true,
+      label: "Acme",
     },
     {
       name: "a non-editor",
       directory: proposalDirectory,
       canEdit: false,
       viewer: false,
+      explained: false,
+      label: "Personal",
     },
     {
       name: "a chat viewer",
       directory: proposalDirectory,
       canEdit: true,
       viewer: true,
+      explained: false,
+      label: "Personal",
     },
   ])(
     "offers $name no GitHub Connect, destination or picker",
@@ -348,7 +354,17 @@ describe("ConnectorProposalLive GitHub", () => {
           (request) => request.url.pathname === "/api/environments",
         ),
       ).toBe(true);
-      expect(screen.queryByText(markedLine(/Connect GitHub to/))).toBeNull();
+      // Only the person who may answer the bot, but not change connectors,
+      // is told why, and is given the words to pass on.
+      expect(
+        screen.queryByText(markedLine(`Connect GitHub to ${access.label}`)) !==
+          null,
+      ).toBe(access.explained);
+      expect(
+        screen.queryByText(
+          `Can you connect GitHub to ${access.label} in Traycer?`,
+        ) !== null,
+      ).toBe(access.explained);
       expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
       expect(screen.queryByText("Choose a GitHub account")).toBeNull();
     },
@@ -396,7 +412,7 @@ describe("ConnectorProposalLive GitHub", () => {
       }
       expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
       expect(wireCalls(wire, "redeem")).toHaveLength(1);
       expect(wireCalls(wire, "choose")).toEqual([]);
 

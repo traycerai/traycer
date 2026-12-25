@@ -83,6 +83,7 @@ const OPEN_TRIP: ReturnView = {
   copyLimit: false,
   line: null,
   workspace: null,
+  approvedPlace: null,
   asksForEvents: true,
 };
 const FAILED_TRIP: ReturnView = { ...OPEN_TRIP, state: { kind: "failed" } };

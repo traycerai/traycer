@@ -338,6 +338,34 @@ describe("OpenRequestsReader", () => {
     ).toBeDefined();
   });
 
+  it("lists a question about a change in a service by that question", () => {
+    const base = permissionRequest("change", {});
+    seatRequests(session, OWNER_ACCESS, [
+      {
+        ...base,
+        payload: {
+          ...base.payload,
+          change: {
+            provider: "sentry",
+            question: "Resolve this issue in Sentry?",
+            subject: "CHECKOUT-42 · checkout-web",
+            url: null,
+            always: null,
+          },
+        },
+      },
+    ]);
+    renderLine(null, true);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+
+    expect(
+      within(screen.getByTestId("open-requests-list")).getByRole("button", {
+        name: /Resolve this issue in Sentry\?/,
+      }),
+    ).toBeDefined();
+  });
+
   it("titles a post's request by its question, without the text it sends", () => {
     const base = permissionRequest("post", {});
     seatRequests(session, OWNER_ACCESS, [

@@ -3,6 +3,7 @@ import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import {
@@ -43,6 +44,7 @@ import {
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import { useConfigurationIsPersonal } from "./configuration-source";
+import { StoppingBots } from "./connector-bots";
 import { canConnectTools, type ConnectorListing } from "./connector-list-model";
 import { ConnectorLine } from "./connector-list-row";
 import { jiraBotsOf } from "./connector-selection";
@@ -377,6 +379,8 @@ export function DisconnectJiraDialog(props: {
   readonly environmentId: string;
   /** The connector as its row names it. */
   readonly name: string;
+  /** Those the shared connection stops with it. Null where that can't be told. */
+  readonly bots: readonly ConnectorUsageBot[] | null;
   readonly opener: HTMLElement | null;
   readonly onClose: () => void;
   readonly onConfirm: () => void;
@@ -384,11 +388,15 @@ export function DisconnectJiraDialog(props: {
   const { service } = props;
   const personal = useConfigurationIsPersonal();
   const team = useConfigurationName();
-  const { data: bots = [] } = useJiraAppBotsQuery(props.environmentId);
-  const names = bots.flatMap(({ jiraApp }) =>
+  const { data: apps = [] } = useJiraAppBotsQuery(props.environmentId);
+  const names = apps.flatMap(({ jiraApp }) =>
     jiraApp.state === "connected" ? [jiraApp.name] : [],
   );
   const cost = JIRA_APP_COPY.leaving(names, jiraBotsOf(service)?.count ?? 0);
+  const reach =
+    connectorServiceConnection(service) === "not_connected"
+      ? null
+      : disconnectReach(personal, team, props.name, props.bots?.length ?? null);
   return (
     <ConfirmDestructiveDialog
       open
@@ -396,12 +404,8 @@ export function DisconnectJiraDialog(props: {
       title={JIRA_APP_COPY.disconnectAsked(personal ? null : team)}
       description={
         <JiraAppsLeft
-          text={
-            connectorServiceConnection(service) === "not_connected"
-              ? cost
-              : `${cost} ${disconnectReach(personal, team, props.name)}`
-          }
-          pages={jiraAppsPages(bots)}
+          text={reach === null ? cost : `${cost} ${reach}`}
+          pages={jiraAppsPages(apps)}
         />
       }
       cascadeSummary={null}
@@ -410,6 +414,8 @@ export function DisconnectJiraDialog(props: {
       blockedReason={null}
       returnFocusTo={props.opener}
       onConfirm={props.onConfirm}
-    />
+    >
+      {props.bots?.length ? <StoppingBots bots={props.bots} /> : null}
+    </ConfirmDestructiveDialog>
   );
 }

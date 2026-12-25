@@ -48,6 +48,25 @@ for (const width of [390, 768, 1280]) {
   });
 }
 
+test("the resume card fits at 390px and 1280px", async ({ page }) => {
+  await page.goto(`${fixture("trigger-proposal-card")}?resume`);
+  const card = page.getByTestId("trigger-proposal");
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    await nextFrames(page, 2);
+    await expect(card.getByText("Resume trigger")).toBeVisible();
+    await expect(card.getByText("checkout-web · Issue created")).toBeVisible();
+    await expect(card.getByText("Fatal", { exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Not now" })).toBeInViewport({
+      ratio: 0.99,
+    });
+    await expect(card.getByRole("button", { name: "Connect" })).toBeInViewport({
+      ratio: 0.99,
+    });
+    await expectNoOverflow(card, width);
+  }
+});
+
 test.describe("pending requests in narrow touch columns", () => {
   test.use({
     hasTouch: true,
@@ -117,7 +136,7 @@ test.describe("pending requests in narrow touch columns", () => {
       for (const card of [focused, detailed]) {
         await expectNoOverflow(card, width);
         await expect(card).toContainText("Sentry");
-        for (const name of ["Connect", "Dismiss"]) {
+        for (const name of ["Not now", "Connect"]) {
           const button = card.getByRole("button", { name, exact: true });
           await expect(button).toBeVisible();
           await button.scrollIntoViewIfNeeded();
