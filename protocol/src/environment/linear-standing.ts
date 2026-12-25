@@ -20,7 +20,7 @@ export type LinearNeed =
   | {
       readonly kind: "teams";
       readonly workspace: string | null;
-      /** Null while the workspace's address isn't known. */
+      /** Linear's page of the workspace's apps. Null while its address isn't known. */
       readonly url: string | null;
     };
 
@@ -50,7 +50,12 @@ export function linearNeed(
     };
   }
   if (status === "connected" && statusReason === LINEAR_NO_TEAMS) {
-    return { kind: "teams", workspace, url: linearWorkspaceUrl(service) };
+    const url = linearWorkspaceUrl(service);
+    return {
+      kind: "teams",
+      workspace,
+      url: url === null ? null : `${url}/settings/applications`,
+    };
   }
   return approvalEnded(status, statusReason)
     ? { kind: "approval", workspace }

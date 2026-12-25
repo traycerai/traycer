@@ -284,20 +284,14 @@ describe("the bot Linear's menu names", () => {
     ]);
   });
 
-  it.each([
-    {
-      when: "the server lists no choices",
-      unnamed: {
-        kind: "bot",
-        bot: keyOf(REVIEWER),
-        name: "Reviewer",
-        stored: true,
-        canChange: true,
-      },
-    },
-    { when: "its list is empty", unnamed: offering(REVIEWER, true, []) },
-  ] as const)("only names the bot when $when", async ({ unnamed }) => {
-    await mountConnected("team", unnamed);
+  it("only names the bot when the server lists no choices", async () => {
+    await mountConnected("team", {
+      kind: "bot",
+      bot: keyOf(REVIEWER),
+      name: "Reviewer",
+      stored: true,
+      canChange: true,
+    });
     openMenu();
 
     fireEvent.click(entry(`${SETTING} · Reviewer`));

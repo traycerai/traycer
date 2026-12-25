@@ -4,7 +4,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
@@ -246,6 +246,30 @@ describe("Linear's row in each state", () => {
       expect(connectorsNamed("Linear")).toHaveLength(0);
       fireEvent.change(search, { target: { value: "acme" } });
       expect(connectorsNamed("Linear")).toHaveLength(1);
+    },
+  );
+});
+
+describe("Open Linear on Linear's row", () => {
+  it.each(["personal", "team"] as const)(
+    "%s: opens the workspace's page of apps",
+    async (viewer) => {
+      const mounted = await mountLinearRow(
+        viewer,
+        { state: LINEAR_NO_TEAMS, ...UNSET },
+        NO_TEAMS_LINE,
+      );
+      const opened = vi.spyOn(mounted.harness.runnerHost, "openExternalLink");
+
+      const button = rowButton(connectorNamed("Linear"), "Open Linear");
+      if (button === undefined) throw new Error("The row has no Open Linear.");
+      fireEvent.click(button);
+
+      await waitFor(() =>
+        expect(opened.mock.calls).toEqual([
+          ["https://linear.app/acme/settings/applications"],
+        ]),
+      );
     },
   );
 });

@@ -24,6 +24,7 @@ import {
   createServer,
   mountInTask,
   opsOf,
+  pendingFields,
   slackService,
   sectionLoaded,
   type HarnessOptions,
@@ -31,7 +32,9 @@ import {
 import {
   ADDED,
   ENGINEERING,
+  EVERYWHERE,
   HANDLE,
+  IN_ENGINEERING,
   ISSUE,
   NOT_INSTALLED,
   linearServer,
@@ -286,12 +289,59 @@ describe("Linear's row", () => {
         .getByRole("combobox", { name: "What it hears in Engineering" })
         .matches(":disabled"),
     ).toBe(true);
-    expect(
-      within(panel)
-        .getByRole("button", { name: "Teams All teams" })
-        .matches(":disabled"),
-    ).toBe(true);
   });
+
+  it.each([
+    {
+      who: "someone who may not change it",
+      options: { ...EDITABLE, canEdit: false },
+      choice: EVERYWHERE,
+      chosen: "All teams",
+      teams: [
+        ["All teams", "true"],
+        ["Engineering", "false"],
+        ["Design", "false"],
+      ],
+    },
+    {
+      who: "the owner once the bot's sandbox is gone",
+      options: { ...EDITABLE, sandboxRemoved: true },
+      choice: IN_ENGINEERING,
+      chosen: "Engineering",
+      teams: [
+        ["All teams", "false"],
+        ["Engineering", "true"],
+        ["Design", "false"],
+      ],
+    },
+  ])(
+    "lists the teams, locked, for $who",
+    async ({ options, choice, chosen, teams }) => {
+      const user = userEvent.setup();
+      const { server } = await show({ ...ADDED, choice }, options);
+      const panel = await openPanel(user);
+
+      await user.click(
+        within(panel).getByRole("button", { name: `Teams ${chosen}` }),
+      );
+      const list = await screen.findByRole("dialog", { name: "Teams" });
+      await within(list).findByRole("button", { name: "Design" });
+
+      const places = within(list).getAllByRole("button");
+      expect(
+        places.map((place) => [
+          place.textContent,
+          place.getAttribute("aria-pressed"),
+        ]),
+      ).toEqual(teams);
+      expect(places.filter((place) => !place.matches(":disabled"))).toEqual([]);
+
+      for (const place of places) await user.click(place);
+
+      expect(pendingFields()).toBe("");
+      expect(opsOf(server, "mentions.update")).toEqual([]);
+    },
+  );
 
   it("stays removable once the bot's sandbox is gone, and offers no tile after", async () => {
     await show(ADDED, { ...EDITABLE, sandboxRemoved: true });
@@ -456,6 +506,31 @@ describe("Linear's panel", () => {
       "Everywhere elseReviewer · Mentions and replies",
     ]);
   });
+
+  it.each([{ how: "set" as const }, { how: "asked" as const }])(
+    "names nobody under a team or an issue whose level was $how",
+    async ({ how }) => {
+      const user = userEvent.setup();
+      const setBy = { how, name: "Ana" };
+      await show(
+        {
+          ...ADDED,
+          rows: [
+            { ...ENGINEERING, setBy },
+            { ...ISSUE, setBy },
+          ],
+        },
+        EDITABLE,
+      );
+      const panel = await openPanel(user);
+
+      expect(rowsOf(panel)).toEqual([
+        "EngineeringIssue triage · 12 todayAll comments",
+        "ENG-42 Checkout fails on expired cardsIts own threadEvery reply",
+        "Everywhere elseReviewer · Mentions and replies",
+      ]);
+    },
+  );
 
   it.each([
     {

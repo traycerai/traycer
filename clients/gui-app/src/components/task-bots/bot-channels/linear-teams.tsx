@@ -26,7 +26,10 @@ function ChosenTeams(props: MentionServiceProps): ReactNode {
   );
 }
 
-/** The Linear teams a bot answers in: all of them, or the ones picked here. */
+/**
+ * The Linear teams a bot answers in: all of them, or the ones picked here.
+ * The list opens for whoever may only look, with its teams locked.
+ */
 export function LinearTeams(props: MentionServiceProps): ReactNode {
   const { where } = props.service;
   const phone = useBotEditorSheet();
@@ -44,7 +47,6 @@ export function LinearTeams(props: MentionServiceProps): ReactNode {
           popup="dialog"
           size={phone ? "sm" : "xs"}
           aria-labelledby={`${label} ${chosen}`}
-          disabled={props.locked}
           className="max-w-3/4 pointer-coarse:min-h-11"
         >
           <span id={chosen} className="truncate">

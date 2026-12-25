@@ -19,6 +19,8 @@ export interface ListeningWords {
   readonly traycerThread: string;
   /** What a row shows after its receiver. */
   readonly besideReceiver: (row: ConnectorPlaceRow) => string | null;
+  /** A row says who set its level. */
+  readonly namesSetter: boolean;
   /** What the bot hears wherever nobody set a level. */
   readonly elsewhere: string;
   /** The last row names the bot, as the rows over it name their receivers. */
@@ -53,6 +55,7 @@ const CHANNEL_WORDS: ListeningWords = {
     if (posts === null) return null;
     return `${posts} ${posts === "1" ? "post" : "posts"} in 24 h`;
   },
+  namesSetter: true,
   elsewhere: "Mentions, direct messages, threads it follows",
   elsewhereNamesBot: false,
   countsAll: true,
@@ -77,6 +80,7 @@ const LINEAR_WORDS: ListeningWords = {
     const posts = counted(row);
     return posts === null ? null : `${posts} today`;
   },
+  namesSetter: false,
   elsewhere: "Mentions and replies",
   elsewhereNamesBot: true,
   countsAll: false,

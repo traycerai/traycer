@@ -111,7 +111,7 @@ export function ListeningRow(props: {
             thread={row.thread !== null}
           />
         )}
-        {row.setBy === null ? null : (
+        {row.setBy === null || !words.namesSetter ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">
             {`${row.setBy.how === "set" ? "Set by" : "Asked by"} ${row.setBy.name}`}
           </div>

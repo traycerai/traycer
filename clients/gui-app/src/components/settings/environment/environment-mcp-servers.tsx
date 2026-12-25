@@ -1179,8 +1179,10 @@ function EnvironmentMcpServers({
           .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
           .finally(release);
       };
-      // No sign-in brings back a token someone pasted.
+      // No sign-in brings back a token someone pasted. Linear's question
+      // has its own words either way.
       const pasted =
+        catalogueId !== "linear" &&
         server !== undefined &&
         (server.authType !== "OAUTH" || server.ownCredential);
       setDisconnect({

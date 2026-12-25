@@ -171,9 +171,12 @@ describe("what Linear's connection waits for", () => {
   );
 
   it.each([
-    { key: "acme works", url: "https://linear.app/acme%20works" },
+    {
+      key: "acme works",
+      url: "https://linear.app/acme%20works/settings/applications",
+    },
     { key: null, url: null },
-  ])("names the workspace's address $url", ({ key, url }) => {
+  ])("names the workspace's page of apps $url", ({ key, url }) => {
     expect(
       linearNeed(
         service("linear", "connected", "linear_no_teams", {

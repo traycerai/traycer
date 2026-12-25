@@ -159,6 +159,16 @@ class LinearBotsClient implements BotConnectorSettingsClient {
   }
 }
 
+/** Linear's tools server, as the environment declares it. */
+export function linearDeclaration() {
+  return serverDeclaration(
+    SELECTED_TOOLS_SERVER_ID,
+    "linear",
+    catalogueEntryById("linear").url,
+    { key: "linear", revision: 1, toolToggles: {}, offFor: [] },
+  );
+}
+
 export interface LinearPage {
   readonly harness: TeamPageHarness;
   readonly world: LinearWorld;
@@ -176,12 +186,7 @@ export function prepareLinearPage(
   const world = { ...start };
   const environmentId = viewer === "personal" ? "env-personal" : "env-a";
   const environmentPath = `/api/v3/environments/${environmentId}`;
-  const declaration = serverDeclaration(
-    SELECTED_TOOLS_SERVER_ID,
-    "linear",
-    catalogueEntryById("linear").url,
-    { key: "linear", revision: 1, toolToggles: {}, offFor: [] },
-  );
+  const declaration = linearDeclaration();
   let added = false;
   const declared = () =>
     world.state?.tools === true || added ? [declaration] : [];
