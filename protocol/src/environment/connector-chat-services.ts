@@ -47,6 +47,11 @@ const chatServiceWaitingSchema = lazySchema(() =>
 export const chatServiceSchema = lazySchema(() =>
   z.strictObject({
     provider: connectorProviderIdSchema,
+    /**
+     * False when the asking person may not change what the bot's environment is
+     * connected to: every write is refused. Absent when they may.
+     */
+    canEdit: z.boolean().optional(),
     /** The workspace's or organization's name. Null when none is connected. */
     account: label.nullable(),
     /**
@@ -55,8 +60,10 @@ export const chatServiceSchema = lazySchema(() =>
      */
     reconnect: z.boolean(),
     /**
-     * Someone who can connect it, when the asking person can't: "Dana Reed can
-     * connect Slack". Null when they can, or nobody is known.
+     * Someone who can connect it, when the asking person can't, also while it is
+     * connected: "Dana Reed can connect Slack". Null when they can, or nobody is
+     * known. Somebody who only sees the bot is told no account, and so nobody
+     * once it is connected.
      */
     whoCanConnect: label.nullable(),
     /** The install covers a whole organisation, which isn't supported. */
