@@ -911,9 +911,12 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
       ).toEqual([]),
     );
 
+    // The question is gone for good, whatever the cloud would say later.
+    const later = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
     await restartApp("user-1");
-    await heldBodyJournal.flush();
+    await settleAnswers();
     expect(asked).toHaveBeenCalledTimes(1);
+    expect(later).not.toHaveBeenCalled();
     expect(await journalKeys()).toHaveLength(1);
     expect(await heldBodyJournal.take("user-1", EPIC_ID)).toHaveLength(1);
   });
@@ -994,6 +997,24 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
       expect(asked).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps no question when a computer can't find the task, and deletes nothing after a restart", async () => {
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const handle = openTask({ owner: VIEWER });
+    mountCoordinator();
+    await emitSignalAndWaitClose(handle, UNAVAILABLE);
+    expect(
+      await __getOpenEpicRegistryForTests().tasksWithOpenAccessQuestion(
+        "user-1",
+      ),
+    ).toEqual([]);
+
+    await restartApp("user-1");
+    await settleAnswers();
+    expect(asked).not.toHaveBeenCalled();
+    expect(await journalKeys()).toHaveLength(1);
+  });
 
   it("asks nothing after a restart about a task whose drafts have all arrived", async () => {
     const registry = __getOpenEpicRegistryForTests();
