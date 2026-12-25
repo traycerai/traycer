@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Plus } from "lucide-react";
+import { preloadAddSkillDialog } from "@/components/settings/settings-lazy";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { unavailableAria } from "./unavailable-aria";
@@ -27,6 +28,7 @@ export function AddSkillButton(props: {
         disabled={locked === null && props.onAdd === null}
         {...unavailableAria(locked)}
         className="aria-disabled:opacity-50"
+        onPointerDown={props.onAdd === null ? undefined : preloadAddSkillDialog}
         onClick={props.onAdd ?? undefined}
       >
         <Plus />

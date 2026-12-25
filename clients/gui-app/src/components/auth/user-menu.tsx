@@ -29,6 +29,7 @@ import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useShownChord } from "@/stores/settings/keybinding-store";
+import { preloadSettingsModal } from "@/components/settings/settings-lazy";
 
 export interface UserMenuProps {
   readonly userName: string;
@@ -133,6 +134,9 @@ export function UserMenu(props: UserMenuProps) {
           {props.showAppSettings ? (
             <DropdownMenuItem
               data-testid="user-menu-manage-hosts"
+              onPointerDown={() => {
+                preloadSettingsModal("host");
+              }}
               onSelect={() => {
                 setOpen(false);
                 getSystemTabModalApi()?.openSettings({
@@ -151,6 +155,9 @@ export function UserMenu(props: UserMenuProps) {
           {props.showAppSettings ? (
             <DropdownMenuItem
               data-testid="user-menu-app-settings"
+              onPointerDown={() => {
+                preloadSettingsModal("general");
+              }}
               onSelect={() => {
                 setOpen(false);
                 Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {

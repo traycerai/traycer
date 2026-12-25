@@ -10,6 +10,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
+
+await loadSettingsCode();
 
 function SettingsShell(): ReactNode {
   const actions = useSystemTabModalActions();

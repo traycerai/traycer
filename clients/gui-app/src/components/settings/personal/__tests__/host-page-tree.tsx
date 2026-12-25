@@ -6,6 +6,9 @@ import { useHostsRunningConfigurationRead } from "@/components/settings/environm
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
+
+await loadSettingsCode();
 
 /** Reads the team's members while the person is elsewhere. */
 function TeamMembersSeed(props: { readonly environmentId: string }): ReactNode {

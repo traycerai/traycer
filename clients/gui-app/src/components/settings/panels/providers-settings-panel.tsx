@@ -19,6 +19,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { providerMcpTab } from "@/components/settings/settings-lazy";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -112,7 +113,6 @@ import {
 import { ProviderAuthBadge, ProviderAuthLine } from "./provider-auth-display";
 import { TraycerSubscriptionSection } from "./traycer-subscription-section";
 import { ProviderRateLimitForProvider } from "./provider-rate-limit-section";
-import { ProviderMcpTab } from "./provider-mcp-tab";
 import {
   useAntigravityAccountTabsAllowed,
   type AntigravityAccountTabContext,
@@ -1736,7 +1736,7 @@ function ProviderMcpTabBody(props: {
     );
   }
   return (
-    <ProviderMcpTab
+    <providerMcpTab.Component
       providerId={state.providerId}
       capabilities={mcp}
       providerLabel={PROVIDER_DISPLAY_NAMES[state.providerId]}

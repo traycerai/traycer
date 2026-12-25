@@ -21,6 +21,9 @@ import {
   ProviderNativeRpcError,
   type SkillsMutateData,
 } from "@/hooks/providers/native-response-map";
+import { markdownEditor } from "@/components/markdown-editor-lazy";
+
+await markdownEditor.preload();
 
 const BOTH: SkillAuthoring = {
   canWrite: true,

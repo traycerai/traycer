@@ -28,6 +28,9 @@ import {
   unmountSkillsPage,
   type RepositoryRow,
 } from "./skill-store-test-support";
+import { addSkillDialog } from "@/components/settings/settings-lazy";
+
+await addSkillDialog.preload();
 
 afterEach(unmountSkillsPage);
 

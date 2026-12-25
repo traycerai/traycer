@@ -35,6 +35,7 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
 
 async function renderModal(): Promise<void> {
   const client = new QueryClient({
@@ -75,6 +76,9 @@ function isSelected(tab: string): boolean {
 function lit(): Element | null {
   return document.querySelector("[data-settings-anchor-flash]");
 }
+
+// What the cases read straight after an opening is loaded before them.
+await loadSettingsCode();
 
 describe("a settings search result on the mounted modal", () => {
   beforeEach(() => {

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
+import { useMarkdownEditorBesideRead } from "@/components/markdown-editor-lazy";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -23,6 +24,7 @@ import { useConfigurationName } from "./team-pick-label";
 
 /** The selected environment's versioned approval policy. */
 export function EnvironmentPolicy(): ReactNode {
+  useMarkdownEditorBesideRead(true);
   const query = useConfigurationPolicyQuery();
   const read = useBoundedRead(query);
   const [conflict, setConflict] = useState(false);

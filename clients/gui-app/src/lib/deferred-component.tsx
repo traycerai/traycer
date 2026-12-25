@@ -1,6 +1,6 @@
 import {
   createElement,
-  useEffect,
+  useLayoutEffect,
   useSyncExternalStore,
   type ComponentType,
   type ReactNode,
@@ -13,6 +13,27 @@ import {
  * server can take longer to transform a cold module graph, so it has no limit.
  */
 const LOAD_TIMEOUT_MS = 10_000;
+
+/** What a deferred component's code has come to. */
+export interface DeferredCodeState<Props extends object> {
+  readonly component: ComponentType<Props> | null;
+  readonly failure: { readonly error: unknown } | null;
+}
+
+/** One view's code, loaded once for the window. */
+export interface DeferredCode<Props extends object> {
+  /** The code as it stands. Starts the load if nothing has yet. */
+  readonly useCode: () => DeferredCodeState<Props>;
+  /**
+   * Starts the load if it has not started. Every call returns the same
+   * promise; it rejects when the load fails or times out.
+   */
+  readonly preload: () => Promise<void>;
+  /** Whether the code is here, so that a render draws the view at once. */
+  readonly isLoaded: () => boolean;
+  /** Loads again after a failure. For a person's own press, never a render. */
+  readonly retry: () => void;
+}
 
 /**
  * A component whose code is not part of the app's first load.
@@ -30,30 +51,24 @@ const LOAD_TIMEOUT_MS = 10_000;
  *   is thrown from the render waiting for it to the nearest error boundary, as
  *   a failed `React.lazy` import is. As with `React.lazy`, the failure stays
  *   for the window's life, unless the slow load later succeeds.
+ *
+ * A view inside a page that must outlive the failure is a `deferredView`.
  */
 export interface DeferredComponent<Props extends object> {
   readonly Component: (props: Props) => ReactNode;
-  /**
-   * Starts the load if it has not started. Every call returns the same
-   * promise; it rejects when the load fails or times out.
-   */
+  /** As `DeferredCode.preload`. */
   readonly preload: () => Promise<void>;
 }
 
-interface DeferredState<Props extends object> {
-  readonly component: ComponentType<Props> | null;
-  readonly failure: { readonly error: unknown } | null;
-}
-
-export function deferredComponent<Props extends object>(
+export function deferredCode<Props extends object>(
   load: () => Promise<ComponentType<Props>>,
-): DeferredComponent<Props> {
+): DeferredCode<Props> {
   // Replaced, never mutated: a new state is what re-renders a waiting render,
   // a failure included.
-  let state: DeferredState<Props> = { component: null, failure: null };
+  let state: DeferredCodeState<Props> = { component: null, failure: null };
   let loading: Promise<void> | null = null;
   const listeners = new Set<() => void>();
-  const publish = (next: DeferredState<Props>): void => {
+  const publish = (next: DeferredCodeState<Props>): void => {
     state = next;
     for (const listener of listeners) listener();
   };
@@ -63,12 +78,19 @@ export function deferredComponent<Props extends object>(
       listeners.delete(listener);
     };
   };
-  const snapshot = (): DeferredState<Props> => state;
+  const snapshot = (): DeferredCodeState<Props> => state;
 
   const preload = (): Promise<void> => {
-    loading ??= new Promise<void>((resolve, reject) => {
+    if (loading !== null) return loading;
+    const attempt = new Promise<void>((resolve, reject) => {
       const fail = (error: unknown): void => {
-        if (state.component !== null) return;
+        if (state.component !== null) {
+          // The attempt a retry replaced got here first.
+          resolve();
+          return;
+        }
+        // That attempt has failed already, and the retry is still loading.
+        if (loading !== attempt) return;
         publish({ component: null, failure: { error } });
         reject(
           error instanceof Error
@@ -104,22 +126,43 @@ export function deferredComponent<Props extends object>(
         },
       );
     });
-    return loading;
+    loading = attempt;
+    return attempt;
   };
 
-  const Component = (props: Props): ReactNode => {
+  const useCode = (): DeferredCodeState<Props> => {
     const current = useSyncExternalStore(subscribe, snapshot);
-    useEffect(() => {
+    // Before the paint: the load should not wait for a blank frame.
+    useLayoutEffect(() => {
       if (current.component === null && current.failure === null) {
         // The render reports a failure; this effect only starts the load.
         preload().catch(() => undefined);
       }
     }, [current]);
-    if (current.failure !== null) throw current.failure.error;
-    return current.component === null
-      ? null
-      : createElement(current.component, props);
+    return current;
   };
 
+  return {
+    useCode,
+    preload,
+    isLoaded: () => state.component !== null,
+    retry: () => {
+      if (state.failure === null) return;
+      loading = null;
+      publish({ component: null, failure: null });
+      preload().catch(() => undefined);
+    },
+  };
+}
+
+export function deferredComponent<Props extends object>(
+  load: () => Promise<ComponentType<Props>>,
+): DeferredComponent<Props> {
+  const { useCode, preload } = deferredCode(load);
+  const Component = (props: Props): ReactNode => {
+    const { component, failure } = useCode();
+    if (failure !== null) throw failure.error;
+    return component === null ? null : createElement(component, props);
+  };
   return { Component, preload };
 }

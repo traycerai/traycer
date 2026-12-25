@@ -627,6 +627,9 @@ import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
+
+await loadSettingsCode();
 
 const SETTINGS_REF: TabRef = { kind: "settings", id: "settings" };
 
@@ -4600,6 +4603,8 @@ describe("<SandboxesSettingsPanel />", () => {
       typeScript(await scriptEditor("Linux"), TYPED_SCRIPT);
 
       pickTeam();
+      // The other configuration opens on its list.
+      openTab(SETUP_TAB);
       expect(unsavedMark()).toBeNull();
       expect(await scriptText()).toBe("echo acme");
 
@@ -4643,6 +4648,8 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(locked.state.doc.toString()).toBe(PERSONAL_SCRIPT);
 
       pickTeam();
+      // The other configuration opens on its list.
+      openTab(SETUP_TAB);
       const teamAdd = await addButton();
       await waitFor(() => expect(teamAdd.disabled).toBe(false));
       expect(teamAdd.getAttribute("aria-busy")).toBe("false");

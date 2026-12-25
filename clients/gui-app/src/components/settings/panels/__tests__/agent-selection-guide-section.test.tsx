@@ -250,6 +250,9 @@ vi.mock(
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { AgentSelectionGuideSection } from "@/components/settings/panels/agent-selection-guide-section";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
+import { markdownEditor } from "@/components/markdown-editor-lazy";
+
+await markdownEditor.preload();
 
 function renderPanel() {
   return render(

@@ -176,6 +176,9 @@ vi.mock("@/components/settings/environment/environment-mcp-servers", () => ({
 }));
 
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
+
+await loadSettingsCode();
 
 const originalMatchMedia = window.matchMedia.bind(window);
 const originalInnerWidth = window.innerWidth;

@@ -4,6 +4,7 @@ import {
   SettingsSidebar,
   type SettingsSidebarVariant,
 } from "@/components/settings/settings-sidebar";
+import { SETTINGS_PAGES } from "@/components/settings/settings-lazy";
 import {
   SETTINGS_SECTION_GROUPS,
   SETTINGS_SECTIONS,
@@ -670,6 +671,34 @@ describe("<SettingsSidebar /> section navigation history", () => {
       router.history.back();
     });
     expect(router.state.location.pathname).toBe("/task-stub");
+  });
+});
+
+describe("<SettingsSidebar /> press", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  // The page's code then has the time between press and release to arrive.
+  it("starts loading a page with the press on its entry, and not on a hover", async () => {
+    const load = vi
+      .spyOn(SETTINGS_PAGES.storage, "preload")
+      .mockResolvedValue(undefined);
+    const router = buildRouter("/settings/general");
+    render(
+      <KeybindingProvider router={router}>
+        <RouterProvider router={router} />
+      </KeybindingProvider>,
+    );
+    const entry = await screen.findByTestId("settings-sidebar-item-storage");
+
+    fireEvent.pointerEnter(entry);
+    fireEvent.pointerMove(entry);
+    expect(load).not.toHaveBeenCalled();
+    fireEvent.pointerDown(entry);
+
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });
 

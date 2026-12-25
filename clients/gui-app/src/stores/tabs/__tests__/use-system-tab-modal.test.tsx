@@ -51,6 +51,23 @@ import {
   type SettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
+// What an opening starts loading is asserted here; the code itself is not this
+// suite's, and would still be arriving after its last case.
+const loadingStarted = vi.hoisted((): { calls: string[] } => ({ calls: [] }));
+vi.mock("@/components/settings/settings-lazy", async (importOriginal) => {
+  const record = (what: string) => (section: string | null) => {
+    loadingStarted.calls.push(`${what} ${section ?? "list"}`);
+  };
+  return {
+    ...(await importOriginal<
+      typeof import("@/components/settings/settings-lazy")
+    >()),
+    preloadSettingsModal: record("modal"),
+    preloadSettingsSurface: record("surface"),
+    preloadSettingsPage: record("page"),
+  };
+});
+
 function GuardedRoot() {
   useSystemTabModalRefreshGuard();
   return <Outlet />;
@@ -1031,6 +1048,75 @@ describe("openSettings carries tab and draft into the settings-open-intent store
         kind: "region",
         regionId: "contextUsage",
       });
+    });
+  });
+
+  describe("starts loading Settings with the press, before anything draws it", () => {
+    type Opening = Parameters<SystemTabModalApi["openSettings"]>[0];
+    const BARE: Opening = {
+      section: null,
+      tab: null,
+      draft: null,
+      resetToGeneral: false,
+      hostId: null,
+    };
+
+    async function started(
+      run: (api: SystemTabModalApi) => void,
+    ): Promise<readonly string[]> {
+      render(<RouterProvider router={buildIntentRouter()} />);
+      await waitFor(() => expect(modalProbe.current).not.toBeNull());
+      let calls: readonly string[] = [];
+      act(() => {
+        if (modalProbe.current === null) throw new Error("no modal API");
+        loadingStarted.calls = [];
+        run(modalProbe.current);
+        // Read before React has drawn anything of it.
+        calls = [...loadingStarted.calls];
+      });
+      return calls;
+    }
+
+    it("the modal with the page asked for", async () => {
+      setInnerWidth(1024);
+      expect(
+        await started((api) =>
+          api.openSettings({ ...BARE, section: "permissions" }),
+        ),
+      ).toEqual(["modal permissions"]);
+    });
+
+    it("the modal with General when no page is asked for, whichever was open last", async () => {
+      setInnerWidth(1024);
+      useSettingsSectionStore.setState({ section: "permissions" });
+      expect(await started((api) => api.openSettings(BARE))).toEqual([
+        "modal general",
+      ]);
+    });
+
+    it("the page picked in the open modal", async () => {
+      setInnerWidth(1024);
+      expect(await started((api) => api.setSection("appearance"))).toEqual([
+        "page appearance",
+      ]);
+    });
+
+    it("the tab's body with the page the held tab was left on", async () => {
+      setInnerWidth(1024);
+      openHeldSettingsTab("/settings/appearance");
+      expect(await started((api) => api.openSettings(BARE))).toEqual([
+        "surface appearance",
+      ]);
+    });
+
+    it("the phone's list alone, or the page asked for with it", async () => {
+      setInnerWidth(375);
+      expect(
+        await started((api) => {
+          api.openSettings(BARE);
+          api.openSettings({ ...BARE, section: "permissions" });
+        }),
+      ).toEqual(["surface list", "surface permissions"]);
     });
   });
 

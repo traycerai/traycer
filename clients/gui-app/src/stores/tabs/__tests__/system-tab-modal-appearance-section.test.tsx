@@ -69,6 +69,7 @@ import {
   PHONE_WIDTH,
   setWindowWidth,
 } from "@/__tests__/window-width";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
 
 // The inspector's waiting-task count reads a notification feed off a host.
 vi.mock(
@@ -252,6 +253,9 @@ afterEach(() => {
   setSystemModalsAvailable(false);
   vi.restoreAllMocks();
 });
+
+// What the cases read straight after an opening is loaded before them.
+await loadSettingsCode();
 
 describe("Composer across a change of Settings shape", () => {
   it.each([

@@ -168,6 +168,8 @@ import "@/index.css";
 import "@/components/layout-editor/layout-editor.css";
 import { createPageQueryClient } from "./page-query-client";
 
+const pageLoaded = () => true;
+
 /**
  * THE CANVAS INTERACTION REGRESSION (L-115 .. L-135), in real Chrome with real
  * mouse input.
@@ -1688,6 +1690,7 @@ function SettingsFixturePane(): ReactNode {
   useSettingsAnchorReveal(
     VARIANT.panel === "layout" ? "appearance" : VARIANT.panel,
     paneRef,
+    pageLoaded,
   );
   return (
     <SettingsDensityContext.Provider value="compact">

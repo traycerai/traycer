@@ -13,6 +13,7 @@ vi.mock("@/components/epics/history-modal-content", () => ({
   HistoryModalContent: () => <div data-testid="history-body-probe" />,
 }));
 
+import "@/components/settings/__tests__/settings-early-load-stand-in";
 import { useEffect } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import {

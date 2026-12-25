@@ -14,6 +14,9 @@ const KINDS_DIR = resolve(__dirname, "../../stores/tabs/kinds");
  * in dev. That regression shipped once already: the epic canvas graph moved out of
  * `epic-tab-route-components` (which was warmed) into `epic-surface` (which was
  * not), and nothing failed.
+ *
+ * Settings is the exception, and is not declared in this folder: it loads with
+ * the press that opens it (`settings-lazy.ts`), not ahead of it.
  */
 function lazyImportSpecifiers(): ReadonlyArray<{
   readonly file: string;
@@ -45,7 +48,6 @@ describe("lazy surface modules are warmed at startup", () => {
         "@/components/home/landing-draft-surface",
         "@/providers/draft-surface-provider",
         "@/components/epics/history-surface",
-        "@/components/settings/settings-surface",
       ]),
     );
   });

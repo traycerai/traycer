@@ -25,6 +25,7 @@ import {
   MarkdownEditPreview,
   MarkdownPreview,
 } from "@/components/markdown-edit-preview";
+import { useMarkdownEditorBesideRead } from "@/components/markdown-editor-lazy";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -311,6 +312,8 @@ function EditableSkillDetail(props: {
 }): ReactNode {
   const { form, editing, setEditing, exitIntent, setExitIntent, baselineRef } =
     props.editor;
+  // So that Edit opens the editor at once.
+  useMarkdownEditorBesideRead(true);
   // What the form last reset from: nothing yet on mount, so a content that
   // mounts over a draft (the pane focused again) leaves the draft alone,
   // and one that mounts with no draft takes the file as it is now.

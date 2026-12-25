@@ -14,7 +14,6 @@ const DESKTOP_MODULES = [
   "@/components/home/landing-draft-surface",
   "@/providers/draft-surface-provider",
   "@/components/epics/history-surface",
-  "@/components/settings/settings-surface",
   "@/components/sample-workspace/sample-workspace-surface",
 ];
 
@@ -103,7 +102,6 @@ describe("warmRouteChunks", () => {
     await settleImports();
 
     expect([...imported].toSorted()).toEqual([...EPIC_MODULES].toSorted());
-    expect(imported).not.toContain("@/components/settings/settings-surface");
     expect(imported).not.toContain("@/components/epics/history-surface");
   });
 
@@ -197,7 +195,6 @@ describe("routeChunkWarmers", () => {
       "@/components/home/landing-draft-surface",
       "@/providers/draft-surface-provider",
       "@/components/epics/history-surface",
-      "@/components/settings/settings-surface",
       "@/components/sample-workspace/sample-workspace-surface",
     ]);
   });

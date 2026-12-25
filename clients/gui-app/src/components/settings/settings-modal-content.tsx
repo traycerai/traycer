@@ -3,9 +3,6 @@ import {
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
 import { use, useLayoutEffect, useRef, type ReactNode } from "react";
-import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
-import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
-import { GettingStartedSettingsPanel } from "./panels/getting-started-settings-panel";
 import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
@@ -15,37 +12,12 @@ import {
   shownSettingsSection,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
-import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
-import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
-import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
-import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
-import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
-import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindings-settings-panel";
-import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
-import { WorktreesSettingsPanel } from "@/components/settings/panels/worktrees-settings-panel";
-import { HostsPage } from "@/components/settings/hosts/hosts-page";
-import { DevicesSessionsPanel } from "@/components/settings/panels/devices-sessions-panel";
-import { LinkPhonePanel } from "@/components/settings/panels/link-phone-panel";
-import { DeleteAccountSettingsPanel } from "@/components/settings/panels/delete-account-settings-panel";
-import { AppDiagnosticsSettingsPanel } from "@/components/settings/panels/app-diagnostics-settings-panel";
-import { AppNotificationsSettingsPanel } from "@/components/settings/panels/app-notifications-settings-panel";
-import { AlertsSettingsPanel } from "@/components/settings/panels/alerts-settings-panel";
-import { DiagnosticsSettingsPanel } from "@/components/settings/panels/diagnostics-settings-panel";
-import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
-import { McpServersSettingsPanel } from "@/components/settings/environment/environment-mcp-servers";
-import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
-import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
-import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
-import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
-import { UsageSettingsPanel } from "@/components/settings/panels/usage-settings-panel";
-import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
-import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
+import {
+  preloadSettingsPage,
+  SETTINGS_PAGES,
+} from "@/components/settings/settings-lazy";
 import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
-import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
-import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
-import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
-import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
@@ -118,55 +90,6 @@ export function SettingsModalContent(
   return <SettingsDefaultHost value={held}>{content}</SettingsDefaultHost>;
 }
 
-/**
- * The panel each section renders. A `Record` keyed by the union rather than a
- * `switch`: `satisfies` keeps it exhaustive (a new section id is a compile
- * error here) without a `case` per entry.
- */
-const SETTINGS_PANELS = {
-  "dev-artifact-proof": ArtifactProofRoute,
-  "dev-canvas-proof": CanvasProofRoute,
-  "getting-started": GettingStartedSettingsPanel,
-  general: GeneralSettingsPanel,
-  browser: BrowserSettingsPanel,
-  // Retired: `SettingsPanelForSection` shows their replacement instead
-  // (`shownSettingsSection`), as their routes redirect there.
-  "browser-agent-access": PermissionsSettingsPanel,
-  appearance: AppearanceSettingsPanel,
-  // Retired: a tab of Customization, opened by its route.
-  layout: AppearanceSettingsPanel,
-  "opening-behavior": OpeningBehaviorPanel,
-  "app-notifications": AppNotificationsSettingsPanel,
-  alerts: AlertsSettingsPanel,
-  environments: EnvironmentsPage,
-  providers: ProvidersSettingsPanel,
-  secrets: SecretsSettingsPanel,
-  "mcp-servers": McpServersSettingsPanel,
-  skills: SkillsSettingsPage,
-  "agent-definitions": AgentsSettingsPanel,
-  "machine-setup": SandboxesSettingsPanel,
-  // Retired with notification hooks; opens Alerts like its route.
-  notifications: AlertsSettingsPanel,
-  permissions: PermissionsSettingsPanel,
-  "message-review": TeamMessageReview,
-  agents: AgentsSettingsPanel,
-  fallback: FallbackSettingsPanel,
-  keybindings: KeybindingsSettingsPanel,
-  shell: ShellSettingsPanel,
-  worktrees: WorktreesSettingsPanel,
-  host: HostsPage,
-  devices: DevicesSessionsPanel,
-  "link-phone": LinkPhonePanel,
-  "delete-account": DeleteAccountSettingsPanel,
-  "app-diagnostics": AppDiagnosticsSettingsPanel,
-  diagnostics: DiagnosticsSettingsPanel,
-  usage: UsageSettingsPanel,
-  credits: CreditsSettingsPanel,
-  sandboxes: SandboxesSettingsPanel,
-  storage: StorageSettingsPanel,
-  members: MembersSettingsPanel,
-} satisfies Record<SettingsSectionId, () => ReactNode>;
-
 export function SettingsPanelForSection(props: {
   readonly section: SettingsSectionId;
 }): ReactNode {
@@ -178,13 +101,16 @@ export function SettingsPanelForSection(props: {
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both
   // and there is no arrangement of surfaces that gets two of them.
-  useSettingsAnchorReveal(section, use(SettingsPaneContext));
+  const page = SETTINGS_PAGES[section];
+  // A page that failed together with the frame loads again when the frame
+  // that was asked for again arrives: one press, not two.
+  useLayoutEffect(() => preloadSettingsPage(section), [section]);
+  useSettingsAnchorReveal(section, use(SettingsPaneContext), page.isLoaded);
   const retiredSetup = props.section === "machine-setup";
   // Before paint, so the page never shows its list first.
   useLayoutEffect(() => {
     if (retiredSetup) revealSandboxesSetup();
   }, [retiredSetup]);
-  const Panel = SETTINGS_PANELS[section];
   const pendingSandboxRequest = useSandboxesPageStore(
     (state) => section === "sandboxes" && state.requestedConfiguration !== null,
   );
@@ -196,7 +122,7 @@ export function SettingsPanelForSection(props: {
         {/* Outside the frame: a Local pick's offer page reads no configuration. */}
         <LocalMovePageOr section={section}>
           <PersonalPageFrame section={section}>
-            <Panel />
+            <page.Component />
           </PersonalPageFrame>
         </LocalMovePageOr>
       </SettingsRetiredHostTabContext>

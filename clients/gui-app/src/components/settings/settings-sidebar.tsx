@@ -43,6 +43,7 @@ import {
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
+import { preloadSettingsPage } from "@/components/settings/settings-lazy";
 
 export type SettingsSidebarMode =
   | {
@@ -245,6 +246,9 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       <button
         type="button"
         data-testid={`settings-sidebar-item-${section.id}`}
+        onPointerDown={() => {
+          preloadSettingsPage(section.id);
+        }}
         onClick={() => {
           Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
             source: "direct_ui",
@@ -297,6 +301,9 @@ function SettingsSidebarRouteItem(props: {
       to={`/settings/${section.id}`}
       replace={variant !== "mobile-list"}
       data-testid={`settings-sidebar-item-${section.id}`}
+      onPointerDown={() => {
+        preloadSettingsPage(section.id);
+      }}
       onClick={() => {
         Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
           source: "direct_ui",

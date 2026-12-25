@@ -110,6 +110,9 @@ import {
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
+
+await loadSettingsCode();
 
 describe("<SettingsModalContent />", () => {
   afterEach(() => {

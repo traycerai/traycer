@@ -71,6 +71,9 @@ import {
   useSystemTabModalController,
   type SystemTabModalApi,
 } from "@/stores/tabs/use-system-tab-modal";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
+
+await loadSettingsCode();
 
 vi.mock("@/components/epic-tabs/epic-surface", () => ({
   EpicSurface: () => <div data-testid="task" />,

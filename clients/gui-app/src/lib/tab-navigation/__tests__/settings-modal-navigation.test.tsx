@@ -59,11 +59,13 @@ import {
   setWindowWidth,
 } from "@/__tests__/window-width";
 
+const pageLoaded = () => true;
+
 /** The Sandboxes page's own tab state, and the watcher that spends its reveal. */
 function SandboxesPageProbe() {
   const { tab, selectTab } = useSandboxesTab("personal");
   const paneRef = useRef<HTMLDivElement | null>(null);
-  useSettingsAnchorReveal("sandboxes", paneRef);
+  useSettingsAnchorReveal("sandboxes", paneRef, pageLoaded);
   return (
     <div ref={paneRef}>
       <button

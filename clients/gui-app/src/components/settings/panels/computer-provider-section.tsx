@@ -16,9 +16,11 @@ import { ProviderNativeSubagentsGroup } from "./provider-native-subagents-group"
 import { ClaudeSessionNameGroup } from "./claude-session-name-group";
 import { ProviderAutoJudgeSection } from "./provider-auto-judge-section";
 import { ProviderCliCandidatesSection } from "./provider-cli-candidates-section";
-import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
-import { ProviderSkillsTab } from "./provider-skills-tab";
-import { ProviderPluginsTab } from "./provider-plugins-tab";
+import {
+  providerModelProvidersTab,
+  providerPluginsTab,
+  providerSkillsTab,
+} from "@/components/settings/settings-lazy";
 import { ProviderCatalogTimeoutGroup } from "@/components/settings/panels/provider-catalog-timeout-group";
 import { providerPackPreparingForProvider } from "@/components/providers/provider-pack-readiness";
 import { Switch } from "@/components/ui/switch";
@@ -186,7 +188,7 @@ export function ComputerProviderSection({
         );
       }
       return (
-        <ProviderModelProvidersTab
+        <providerModelProvidersTab.Component
           providerId={state.providerId}
           providerLabel={PROVIDER_DISPLAY_NAMES[state.providerId]}
           capabilities={modelProviders}
@@ -201,14 +203,14 @@ export function ComputerProviderSection({
     }
     case "plugins":
       return (
-        <ProviderPluginsTab
+        <providerPluginsTab.Component
           state={state}
           accountContext={antigravityAccountContext}
         />
       );
     case "skills":
       return (
-        <ProviderSkillsTab
+        <providerSkillsTab.Component
           state={state}
           accountContext={antigravityAccountContext}
         />

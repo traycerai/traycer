@@ -28,9 +28,12 @@ import {
   type SandboxSetupBuildLogPage,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import { markdownEditor } from "@/components/markdown-editor-lazy";
 import { createAppQueryClient } from "@/lib/query-client";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SettingsPage } from "./sandbox-setup-settings-page-test-support";
+
+await markdownEditor.preload();
 
 const state = vi.hoisted(() => ({
   auth: null as object | null,

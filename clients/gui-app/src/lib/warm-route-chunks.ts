@@ -25,8 +25,12 @@ import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
  * cold-start RPC storm because `requestIdleCallback` defers it to thread gaps.
  *
  * The phone warms only its epic list at first idle. Waiting for the first
- * route render delays a restored task without improving first paint. Settings,
- * History and draft surfaces stay off the phone warm-up list.
+ * route render delays a restored task without improving first paint. History
+ * and draft surfaces stay off the phone warm-up list.
+ *
+ * Settings is warmed nowhere. Code loaded here is held for the window's life,
+ * and most starts never open Settings: its pages load with the press that
+ * opens them (`settings-lazy.ts`).
  */
 let warmed = false;
 
@@ -89,10 +93,6 @@ const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   {
     module: "@/components/epics/history-surface",
     load: () => import("@/components/epics/history-surface"),
-  },
-  {
-    module: "@/components/settings/settings-surface",
-    load: () => import("@/components/settings/settings-surface"),
   },
   // The experimental layout editor's sample workspace (Settings >
   // Appearance). Off by default, and never a phone boot path.

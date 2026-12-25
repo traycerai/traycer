@@ -12,6 +12,8 @@ import {
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
+const pageLoaded = () => true;
+
 /**
  * The reveal watcher, tested for the two things that actually broke it.
  *
@@ -44,7 +46,7 @@ const ANCHOR = "test-anchor";
  */
 function Harness(props: { readonly section: "general" | "appearance" }) {
   const paneRef = useRef<HTMLDivElement | null>(null);
-  useSettingsAnchorReveal(props.section, paneRef);
+  useSettingsAnchorReveal(props.section, paneRef, pageLoaded);
   return (
     <div data-testid="outer" style={{ overflowY: "auto" }}>
       <div ref={paneRef} data-testid="pane" style={{ overflowY: "auto" }}>
@@ -60,7 +62,7 @@ function Harness(props: { readonly section: "general" | "appearance" }) {
  */
 function ConcealedHarness(props: { readonly concealed: boolean }) {
   const paneRef = useRef<HTMLDivElement | null>(null);
-  useSettingsAnchorReveal("general", paneRef);
+  useSettingsAnchorReveal("general", paneRef, pageLoaded);
   return (
     <div data-testid="outer" style={{ overflowY: "auto" }}>
       <div ref={paneRef} data-testid="pane" style={{ overflowY: "auto" }}>
@@ -75,7 +77,7 @@ function ConcealedHarness(props: { readonly concealed: boolean }) {
 /** A watcher with one named anchor on screen. */
 function AnchorHarness(props: { readonly anchor: string }) {
   const paneRef = useRef<HTMLDivElement | null>(null);
-  useSettingsAnchorReveal("general", paneRef);
+  useSettingsAnchorReveal("general", paneRef, pageLoaded);
   return (
     <div data-testid="outer" style={{ overflowY: "auto" }}>
       <div ref={paneRef} data-testid="pane" style={{ overflowY: "auto" }}>
@@ -96,7 +98,7 @@ function PageHarness(props: {
   readonly panel: "shell" | "bespoke";
 }) {
   const paneRef = useRef<HTMLDivElement | null>(null);
-  useSettingsAnchorReveal(props.section, paneRef);
+  useSettingsAnchorReveal(props.section, paneRef, pageLoaded);
   const row = <div data-settings-anchor={ANCHOR}>row</div>;
   return (
     <div data-testid="outer" style={{ overflowY: "auto" }}>
@@ -127,7 +129,7 @@ function CoveredSurface(props: {
   readonly row: boolean;
 }) {
   const paneRef = useRef<HTMLDivElement | null>(null);
-  useSettingsAnchorReveal(props.section, paneRef);
+  useSettingsAnchorReveal(props.section, paneRef, pageLoaded);
   return (
     <div hidden={props.covered}>
       <div ref={paneRef} data-settings-panel-pane data-testid={props.name}>
@@ -358,7 +360,7 @@ describe("useSettingsAnchorReveal", () => {
       readonly section: "appearance" | "general";
     }): ReactNode {
       const paneRef = useRef<HTMLDivElement | null>(null);
-      useSettingsAnchorReveal(props.section, paneRef);
+      useSettingsAnchorReveal(props.section, paneRef, pageLoaded);
       return <div ref={paneRef}>{props.section}</div>;
     }
 
@@ -511,6 +513,32 @@ describe("useSettingsAnchorReveal", () => {
     flushFrame();
 
     expect(flashedElement()).not.toBeNull();
+    expect(pending()).toBeNull();
+  });
+
+  it("keeps a page result until the page's code is here", () => {
+    let loaded = false;
+    const isLoaded = () => loaded;
+    function LoadingPage(): ReactNode {
+      const paneRef = useRef<HTMLDivElement | null>(null);
+      useSettingsAnchorReveal("general", paneRef, isLoaded);
+      return <div ref={paneRef} data-testid="loading-page" />;
+    }
+    render(<LoadingPage />);
+    const scroll = spyOnScroll("loading-page");
+    act(() => {
+      useSettingsSearchStore.getState().requestReveal("general", null);
+    });
+    flushFrames(3);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(pending()).not.toBeNull();
+
+    loaded = true;
+    flushFrame();
+
+    expect(scroll).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ top: 0 }),
+    );
     expect(pending()).toBeNull();
   });
 
@@ -714,7 +742,7 @@ function rect(top: number, height: number): DOMRect {
  */
 function UnfocusableFirstHarness() {
   const paneRef = useRef<HTMLDivElement | null>(null);
-  useSettingsAnchorReveal("general", paneRef);
+  useSettingsAnchorReveal("general", paneRef, pageLoaded);
   return (
     <div ref={paneRef}>
       <div data-settings-anchor={ANCHOR}>

@@ -8,6 +8,9 @@ import {
   MarkdownEditPreview,
   MarkdownPreview,
 } from "@/components/markdown-edit-preview";
+import { markdownEditor } from "@/components/markdown-editor-lazy";
+
+await markdownEditor.preload();
 
 const TEST_ID = "markdown-edit-preview";
 

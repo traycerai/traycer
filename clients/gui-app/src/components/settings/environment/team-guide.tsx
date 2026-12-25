@@ -3,6 +3,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { EnvironmentConfigurationGuideGetResponseV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { AgentSelectionGuideEditorSurface } from "@/components/agent-selection-guide-editor-surface";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
+import { useMarkdownEditorBesideRead } from "@/components/markdown-editor-lazy";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
@@ -176,6 +177,7 @@ function GuideOnHost({
   readonly needsHost: ReactNode;
   readonly page: GuidePage;
 }): ReactNode {
+  useMarkdownEditorBesideRead(true);
   const query = useConfigurationGuideQuery(target);
   const read = useBoundedRead(query);
   const canEdit = useCanEditConfiguration();

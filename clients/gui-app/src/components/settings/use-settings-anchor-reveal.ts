@@ -149,6 +149,9 @@ function putOutLitRow(): void {
  * A request with a `null` anchor is a page result: once the requested section
  * is the one on screen, its pane scrolls back to the top and nothing is marked.
  *
+ * `pageLoaded` says whether that section's code is here. Until it is, the pane
+ * is empty and there is no top to go back to.
+ *
  * A request for a `place` is the page's own to land and to spend
  * (`useLayoutRegionLanding`). This only drops it: when the surface closes, as
  * any request, or when the person leaves its page, since it has no deadline.
@@ -156,6 +159,7 @@ function putOutLitRow(): void {
 export function useSettingsAnchorReveal(
   activeSection: SettingsSectionId | null,
   paneRef: { readonly current: HTMLElement | null },
+  pageLoaded: () => boolean,
 ): void {
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
   const clearReveal = useSettingsSearchStore((state) => state.clearReveal);
@@ -187,6 +191,7 @@ export function useSettingsAnchorReveal(
         expired ||
         (pane !== null &&
           activeSection === pendingReveal.section &&
+          pageLoaded() &&
           revealIn(pane, pendingReveal.anchor))
       ) {
         clearReveal(pendingReveal);
@@ -198,7 +203,7 @@ export function useSettingsAnchorReveal(
     frame = requestAnimationFrame(attempt);
 
     return () => cancelAnimationFrame(frame);
-  }, [pendingReveal, activeSection, paneRef, clearReveal]);
+  }, [pendingReveal, activeSection, paneRef, pageLoaded, clearReveal]);
 
   // Leaving the page is as final as picking another area on it: a place that
   // kept waiting would scroll and take the focus on some later visit. Only the

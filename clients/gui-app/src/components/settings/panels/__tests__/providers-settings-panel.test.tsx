@@ -1591,6 +1591,20 @@ import {
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  providerMcpTab,
+  providerModelProvidersTab,
+  providerPluginsTab,
+  providerSkillsTab,
+} from "@/components/settings/settings-lazy";
+
+// The rows of these tabs, not their loading, are this suite's subject.
+await Promise.all([
+  providerMcpTab.preload(),
+  providerModelProvidersTab.preload(),
+  providerPluginsTab.preload(),
+  providerSkillsTab.preload(),
+]);
 
 const OPENCODE_CANDIDATES: readonly ProviderCliCandidate[] = [
   {

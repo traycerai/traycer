@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect } from "vitest";
+import { addSkillDialog } from "@/components/settings/settings-lazy";
 import {
   WHOLE_ENVIRONMENT,
   listedSkill,
@@ -9,6 +10,8 @@ import {
   type SkillMode,
   type SkillSourceRef,
 } from "./skill-store-test-support";
+
+await addSkillDialog.preload();
 
 export const BRANCH_COMMIT = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
 

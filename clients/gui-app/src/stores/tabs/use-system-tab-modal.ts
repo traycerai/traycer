@@ -22,6 +22,11 @@ import {
   settingsSectionPath,
 } from "@/stores/tabs/kinds/settings";
 import {
+  preloadSettingsModal,
+  preloadSettingsPage,
+  preloadSettingsSurface,
+} from "@/components/settings/settings-lazy";
+import {
   activateTabIntent,
   dropSystemTab,
   promoteHistoryTabIntent,
@@ -158,6 +163,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
         );
       };
       if (!systemModalsShowAsModals()) {
+        preloadSettingsSurface(opts.section);
         // No `search` reducer: leaving the current route drops the overlay
         // params on its own, and the settings routes carry no search schema.
         const navigation =
@@ -170,6 +176,11 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // Settings the person opened as a tab is one instance with the modal:
       // opening Settings selects that tab, on the asked-for section.
       if (systemTabHeldAsTab("settings")) {
+        const intent = resolveSettingsTabIntent({
+          subSection: opts.section,
+          resetToGeneral: opts.resetToGeneral,
+        });
+        preloadSettingsSurface(intent.section);
         activateTabIntent(
           (to) => {
             // The controller answers only for a turn it refuses. One it takes
@@ -178,10 +189,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
             reportOpening(navigation, opts, pageShown);
             return navigation;
           },
-          resolveSettingsTabIntent({
-            subSection: opts.section,
-            resetToGeneral: opts.resetToGeneral,
-          }),
+          intent,
           {
             search: (prev) => withOverlayCleared(prev),
             onRejected: opts.onRejected,
@@ -194,9 +202,9 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // opening resets it: an explicit section / the reset flag wins,
       // otherwise fall back to General. Section navigation afterwards never
       // touches the router, and an open modal is not pushed a second time.
-      useSettingsSectionStore
-        .getState()
-        .setSection(opts.resetToGeneral ? "general" : (opts.section ?? null));
+      const section = opts.resetToGeneral ? "general" : opts.section;
+      preloadSettingsModal(section ?? "general");
+      useSettingsSectionStore.getState().setSection(section);
       if (
         parseSystemTabOverlayView(router.state.location.search).settingsOverlay
       )
@@ -267,6 +275,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
   }, [router]);
 
   const setSection = useCallback((section: SettingsSectionId) => {
+    preloadSettingsPage(section);
     // Store-only: section nav must not navigate the root route (that re-rendered
     // the whole shell behind the modal).
     useSettingsSectionStore.getState().setSection(section);
@@ -401,6 +410,7 @@ export function useSystemModalPromotion(
         subSection: section,
         resetToGeneral: false,
       }).section;
+      if (kind === "settings") preloadSettingsSurface(settingsSection);
       const historyParams = historySearchToParams(
         useHistorySearchStore.getState().search,
       );

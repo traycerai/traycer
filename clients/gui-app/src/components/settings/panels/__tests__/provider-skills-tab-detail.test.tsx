@@ -22,6 +22,7 @@ import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-
 import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { ProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import { fileContentRevision } from "@/lib/workspace/file-content-revision";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
 
 type SkillsListMutateResult = {
   readonly kind: "skills";
@@ -318,6 +319,9 @@ const FIND_SKILLS: ProviderSkill = {
   path: "/Users/dev/.agents/skills/find-skills",
   source: "shared",
 };
+
+// What the cases read straight after an opening is loaded before them.
+await loadSettingsCode();
 
 describe("<ProviderSkillsTab /> skill detail", () => {
   beforeEach(() => {

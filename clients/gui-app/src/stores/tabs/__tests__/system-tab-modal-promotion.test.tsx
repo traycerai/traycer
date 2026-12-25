@@ -1,3 +1,4 @@
+import "@/components/settings/__tests__/settings-early-load-stand-in";
 import { useEffect, type ReactNode } from "react";
 import {
   act,

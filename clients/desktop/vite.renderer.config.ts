@@ -15,6 +15,7 @@ import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
 import { unicodeLicense } from "../gui-app/vite/unicode-license";
 import { reactCompilerPlugin } from "./scripts/react-compiler-plugin";
+import { settingsChunks } from "./scripts/settings-chunks";
 import { CONTENT_SECURITY_POLICY } from "./src/shared/content-security-policy";
 import { START_FILES_ID } from "./src/shared/start-files";
 
@@ -93,10 +94,6 @@ export default defineConfig((): UserConfig => {
     [
       "startup-chat-tile",
       resolve(guiAppRoot, "src/components/epic-canvas/renderers/chat-tile.tsx"),
-    ],
-    [
-      "startup-settings",
-      resolve(guiAppRoot, "src/components/settings/settings-modal-content.tsx"),
     ],
     ["renderer-app", rendererApp],
   ] as const;
@@ -259,6 +256,36 @@ export default defineConfig((): UserConfig => {
                 test: (id: string) => id === normalizePath(root),
                 priority: startupRoots.length - index,
               })),
+              // After the start has taken its own.
+              {
+                debugName: "settings",
+                name: settingsChunks({
+                  entry: normalizePath(
+                    resolve(__dirname, "src", "renderer-shell", "index.html"),
+                  ),
+                  settings: normalizePath(
+                    resolve(guiAppRoot, "src", "components", "settings"),
+                  ),
+                  routes: normalizePath(resolve(guiAppRoot, "src", "routes")),
+                  start: [rendererApp],
+                  doors: [
+                    "components/chat/segments/trigger-proposal-provider.tsx",
+                    "components/task-bots/bot-settings-dialog.tsx",
+                  ].map((path) =>
+                    normalizePath(resolve(guiAppRoot, "src", path)),
+                  ),
+                  editor: normalizePath(
+                    resolve(
+                      guiAppRoot,
+                      "src",
+                      "components",
+                      "markdown-code-mirror-editor.tsx",
+                    ),
+                  ),
+                }),
+                includeDependenciesRecursively: false,
+                priority: 0,
+              },
             ],
           },
         },

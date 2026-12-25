@@ -63,6 +63,9 @@ import { LAPTOP_ID, STUDIO_ID } from "./settings-cloud-sweep-record";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { installListLayout } from "@/components/settings/hosts/__tests__/hosts-list-layout";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
+
+await loadSettingsCode();
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",

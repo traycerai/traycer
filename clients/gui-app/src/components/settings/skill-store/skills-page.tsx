@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { addSkillDialog } from "@/components/settings/settings-lazy";
 import { useQueryClient } from "@tanstack/react-query";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -34,7 +35,6 @@ import {
 import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { ActivityTab, ActivityTabDot } from "./activity-tab";
 import { AddSkillButton } from "./add-skill-button";
-import { AddSkillDialog } from "./add-skill-dialog";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { NeedsApproval } from "./needs-approval";
@@ -315,7 +315,7 @@ export function SkillsPage(props: {
           />
         )}
         {addSkill.open === null ? null : (
-          <AddSkillDialog
+          <addSkillDialog.Component
             environment={environment}
             {...addSkill.open}
             onAdded={(shownOn) => {

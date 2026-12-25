@@ -1,4 +1,5 @@
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
+import { useMarkdownEditorBesideRead } from "@/components/markdown-editor-lazy";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import {
@@ -264,6 +265,11 @@ function SandboxesTabs(props: {
 }): ReactNode {
   const { listCount, setupEnvironmentId } = props;
   const setup = useSandboxSetupTab(setupEnvironmentId);
+  // Mounted from the first visit on: its editor is a large load of its own,
+  // which an opening of the list has no use for.
+  const [setupVisited, setSetupVisited] = useState(false);
+  if (props.tab === "setup" && !setupVisited) setSetupVisited(true);
+  useMarkdownEditorBesideRead(props.tab === "setup");
   return (
     <Tabs value={props.tab} onValueChange={props.onSelectTab} className="gap-5">
       <TabsList variant="line" size="wrap" className="w-full">
@@ -299,7 +305,7 @@ function SandboxesTabs(props: {
           {SANDBOXES_TAB_GROUPS.defaults.label}
         </TabsTrigger>
       </TabsList>
-      {/* Every tab is mounted while hidden, so a row's result and an unsaved
+      {/* A tab stays mounted while hidden, so a row's result and an unsaved
           edit survive a look at another tab. Radix leaves a force-mounted
           pane visible, hence the class. */}
       <TabsContent
@@ -311,7 +317,7 @@ function SandboxesTabs(props: {
       </TabsContent>
       <TabsContent
         value="setup"
-        forceMount
+        forceMount={setupVisited ? true : undefined}
         className="data-[state=inactive]:hidden"
       >
         {setupEnvironmentId === null ? null : (

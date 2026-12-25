@@ -90,6 +90,7 @@ import {
   restoreWindowWidth,
   setWindowWidth,
 } from "@/__tests__/window-width";
+import { loadSettingsCode } from "@/components/settings/__tests__/settings-code-fixture";
 
 const PRESENTATION: DefaultHostReadinessPresentation = {
   targetKind: "local",
@@ -284,6 +285,9 @@ afterEach(() => {
   useSettingsSectionStore.setState({ section: null });
   __resetTabNavigationControllerForTesting();
 });
+
+// What the cases read straight after an opening is loaded before them.
+await loadSettingsCode();
 
 describe("Settings behind the host readiness gate on a wide window", () => {
   it("keeps /settings/host as the routed page on a cold load while the default host is loading", async () => {

@@ -44,21 +44,34 @@ SettingsLayout
 ```
 
 On a window wider than a phone, Settings opens as a **modal** via
-`settings-modal-content.tsx`, which maps each `SettingsSectionId` to its panel
-in a `switch`. A `/settings/<section>` route reached on a wide window (a deep
-link, a restored route, a window widened past the phone width) becomes the
-modal on that section over the page beneath (`showSystemModal` in
-`lib/tab-navigation.ts`). The modal's "Open Settings as a tab" button moves
-it into the Settings tab, marked `openedAsTab` (`useSystemModalPromotion`):
-while that tab is open, every way into Settings selects it instead of the
+`settings-modal-content.tsx`, which draws the page `SETTINGS_PAGES`
+(`settings-lazy.ts`) holds for each `SettingsSectionId`. A
+`/settings/<section>` route reached on a wide window (a deep link, a restored
+route, a window widened past the phone width) becomes the modal on that section
+over the page beneath (`showSystemModal` in `lib/tab-navigation.ts`). The
+modal's "Open Settings as a tab" button moves it into the Settings tab, marked
+`openedAsTab` (`useSystemModalPromotion`): while that tab is open, every way into Settings selects it instead of the
 modal (`systemTabHeldAsTab`), and the strip shows it as a row above the
 task list's header, under Home, drawn like a task row (`SideSystemTabRow`).
 The routes are that tab's and the phone's Settings page. A new section must
-be added in BOTH places - the route file under `src/routes/` AND the modal
-`switch` - or the modal renders a blank pane for that section.
+be added in BOTH places - the route file under `src/routes/` AND
+`SETTINGS_PAGES`, which does not compile without it.
+
+**Loading.** The window starts without Settings' code. `settings-lazy.ts` is
+its only door: the modal's body, the tab's (and the phone's) body, each page by
+itself, and the large parts of a page (four Providers tabs, the Add skill
+dialog) are each a `deferredView` there. Nothing outside may import one of them
+directly, or the start carries it again; the desktop build fails and names it.
+What opens Settings starts the load with the press (`preloadSettingsModal`,
+`preloadSettingsSurface`, `preloadSettingsPage`), so the body and its page
+arrive side by side, and a page that is here is drawn in the render that opens
+it. A page that cannot load says so in its own pane with a Try again button.
+`clients/desktop/scripts/settings-chunks.ts` decides which file holds what. A
+suite about a page's content awaits `loadSettingsCode()`
+(`__tests__/settings-code-fixture.ts`) at the top of its file.
 
 Five other places enumerate section ids, and four of them fail loudly when one
-is missed. `settings-modal-content.tsx`, `stores/tabs/kinds/settings.tsx`
+is missed. `settings-lazy.ts`, `stores/tabs/kinds/settings.tsx`
 and `report-issue-dialog.tsx`'s `ROUTE_TEMPLATE_LABELS` are exhaustive over a
 union or over `FileRouteTypes["fullPaths"]`, so a compile error catches them.
 `lib/analytics.ts` is exhaustive only because `ANALYTICS_SETTINGS_SECTIONS` is
@@ -505,8 +518,8 @@ and marks it for 1.8s. Visible, not merely present: a scope gate keeps its
 content mounted inside a hidden `<Activity>` while the host connects, and an
 element found there would spend the request on a scroll to nowhere
 (`checkVisibility()`, falling back to `offsetParent`). A page result arms a
-request too, with a `null` anchor: once the requested section is on screen its
-pane scrolls to the top and nothing is marked — navigating to the section
+request too, with a `null` anchor: once the requested section is on screen and
+its page has loaded, its pane scrolls to the top and nothing is marked — navigating to the section
 already showing would otherwise move nothing. The pane is the
 `[data-settings-panel-pane]` element each SURFACE (`settings-surface.tsx`,
 `settings-modal-content.tsx`) wraps its panel in, not anything a panel renders,
