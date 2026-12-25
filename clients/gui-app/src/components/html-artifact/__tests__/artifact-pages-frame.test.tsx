@@ -97,6 +97,8 @@ interface PagesOptions {
   readonly openArtifactLink:
     | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
     | null;
+  /** The artifact whose reader finds their place again when it is shown again. */
+  readonly keepPlaceFor: string | undefined;
 }
 
 const FILLING_ONE_PAGE: PagesOptions = {
@@ -108,6 +110,7 @@ const FILLING_ONE_PAGE: PagesOptions = {
   overlay: null,
   onCommentPage: null,
   openArtifactLink: null,
+  keepPlaceFor: undefined,
 };
 
 function renderPages(overrides: Partial<PagesOptions>) {
@@ -142,6 +145,7 @@ function renderPages(overrides: Partial<PagesOptions>) {
         overlay={options.overlay}
         sourceEquivalent={undefined}
         menuItems={options.menuItems}
+        keepPlaceFor={options.keepPlaceFor}
       />
     </ArtifactExpansion>
   );
@@ -412,6 +416,26 @@ describe("the floating controls chip", () => {
   });
 });
 
+describe("the page's name in a phone's row", () => {
+  it("takes a title the page reports later, and goes back to the file's name on an empty one", () => {
+    vi.stubGlobal("innerWidth", 390);
+    const { report } = renderPages({
+      pages: ["index.html", "q3-findings.html"],
+    });
+    report((page) => page.onNavigate("q3-findings.html"));
+    const row = screen.getByRole("toolbar", {
+      name: "HTML artifact controls",
+    });
+    expect(within(row).getByText("Q3 findings")).toBeTruthy();
+
+    act(() => frameProps().onHtmlTitle?.("Revenue by region"));
+    expect(within(row).getByText("Revenue by region")).toBeTruthy();
+
+    act(() => frameProps().onHtmlTitle?.(""));
+    expect(within(row).getByText("Q3 findings")).toBeTruthy();
+  });
+});
+
 describe("the reader's place across a reload", () => {
   const PLACE = {
     top: 1200,
@@ -538,6 +562,30 @@ describe("the reader's place across a reload", () => {
     expect(restore).toHaveBeenCalledExactlyOnceWith(trailing, {
       onlyIfAtTop: false,
     });
+  });
+});
+
+describe("an artifact shown again on a version with fewer pages", () => {
+  it("goes Back past the pages the version lacks, and never to the page on show", async () => {
+    const user = userEvent.setup();
+    const before = renderPages({
+      pages: ["index.html", "report.html", "extra.html"],
+      keepPlaceFor: "kept-artifact",
+    });
+    before.report((page) => page.onNavigate("report.html"));
+    before.report((page) => page.onNavigate("extra.html"));
+    before.report((page) => page.onNavigate("report.html"));
+    cleanup();
+
+    const { navigation } = renderPages({
+      pages: ["index.html", "report.html"],
+      keepPlaceFor: "kept-artifact",
+    });
+    expect(navigation().path).toBe("report.html");
+    await user.click(button("Back"));
+
+    expect(navigation().path).toBe("index.html");
+    expect(button("Back").disabled).toBe(true);
   });
 });
 

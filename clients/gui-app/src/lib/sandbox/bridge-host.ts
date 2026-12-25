@@ -167,6 +167,7 @@ export interface SandboxBridgeEvents {
   /** The canvas document's first paint is on the screen. */
   readonly onPainted?: () => void;
   readonly onHtmlZoom?: (scale: number) => void;
+  readonly onHtmlTitle?: (title: string) => void;
   readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onDoubleClick?: (element: CanvasElement) => void;
   readonly onTextSelection?: (selection: CanvasTextSelection | null) => void;
@@ -1382,7 +1383,7 @@ export class SandboxBridgeHost {
     }
   }
 
-  /** The viewer script's one notification carries a scroll or a zoom. */
+  /** The viewer script's one notification carries a scroll, or a zoom and the page's title. */
   private relayHtmlView(params: unknown): void {
     const scroll = isRecord(params) ? parseHtmlScroll(params.scroll) : null;
     if (scroll !== null) {
@@ -1392,6 +1393,8 @@ export class SandboxBridgeHost {
     const scale = parseHtmlZoom(params);
     if (scale === null) return;
     this.options.events.onHtmlZoom?.(scale);
+    if (isRecord(params) && typeof params.title === "string")
+      this.options.events.onHtmlTitle?.(params.title.trim().slice(0, 200));
     // A zoom moves every box on the page, whether or not it also scrolled.
     if (this.canvasEnabled()) this.receivePageActivity({ kind: "layout" });
   }
