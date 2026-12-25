@@ -1754,7 +1754,7 @@ function removeClosedTilePendingCreate(
  * another machine is not one of them.
  */
 function chatTilesAtAddress(
-  state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
+  state: CanvasTiles,
   epicId: string,
   chatId: string,
   hostId: string,
@@ -1770,18 +1770,18 @@ function chatTilesAtAddress(
   }> = [];
   Object.entries(state.tabsById).forEach(([tabId, tab]) => {
     if (tab?.epicId !== epicId) return;
-    const canvas = state.canvasByTabId[tabId];
-    if (canvas === undefined) return;
-    collectPanes(canvas.root).forEach((pane) => {
-      pane.tabInstanceIds.forEach((instanceId) => {
-        const tile = canvas.tilesByInstanceId[instanceId];
-        if (
-          tile?.type === "chat" &&
-          tile.id === chatId &&
-          tile.hostId === hostId
-        ) {
-          targets.push({ tabId, paneId: pane.id, instanceId });
-        }
+    tabCanvases(state, tabId).forEach((canvas) => {
+      collectPanes(canvas.root).forEach((pane) => {
+        pane.tabInstanceIds.forEach((instanceId) => {
+          const tile = canvas.tilesByInstanceId[instanceId];
+          if (
+            tile?.type === "chat" &&
+            tile.id === chatId &&
+            tile.hostId === hostId
+          ) {
+            targets.push({ tabId, paneId: pane.id, instanceId });
+          }
+        });
       });
     });
   });

@@ -1065,7 +1065,7 @@ function routeTerminalNotification(
       { kind: "chat", epicId: payload.epicId, chatId: payload.terminalId },
       receivedAt,
       originHostId,
-    )
+    ) !== "none"
   ) {
     return;
   }
@@ -1319,17 +1319,14 @@ function routeEpicChatNotification(
   ) {
     return true;
   }
-  if (
-    routeOpenChatNotification(
-      navigate,
-      payload,
-      receivedAt,
-      context.targetHostId,
-    )
-  ) {
-    parkChatTranscriptJump(payload, context);
-    return true;
-  }
+  const landing = routeOpenChatNotification(
+    navigate,
+    payload,
+    receivedAt,
+    context.targetHostId,
+  );
+  if (landing === "shown") parkChatTranscriptJump(payload, context);
+  if (landing !== "none") return true;
   if (
     context.requiresTargetHost &&
     routeChatOnTargetHost(navigate, payload, receivedAt, context.targetHostId)
@@ -1482,23 +1479,29 @@ function findOtherHostChatTile(
   return null;
 }
 
+/**
+ * What became of a notification for a chat open here: `declined` when the
+ * person kept the comment the assistant's modal would have closed on.
+ */
+type OpenChatLanding = "shown" | "declined" | "none";
+
 function routeOpenChatNotification(
   navigate: NotificationNavigate,
   payload: ChatNotificationPayload,
   receivedAt: number,
   targetHostId: string | null,
-): boolean {
+): OpenChatLanding {
   const chatId = payload.chatId;
-  if (chatId === undefined) return false;
+  if (chatId === undefined) return "none";
   // A pending agent is neither restored nor focused for a jump it cannot
   // serve; the fresh-tile route this falls back to meets the shared open gate.
   if (isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId)) {
-    return false;
+    return "none";
   }
   // The assistant's canvas draws its bot's chat alone, so a tile of another
   // chat there is not one to land on: the chat opens over the screen.
   const role = roleOnAssistantScreen(payload.epicId, chatId);
-  if (role !== null && role !== "own") return false;
+  if (role !== null && role !== "own") return "none";
   const state = useEpicCanvasStore.getState();
   const preferredTabId = state.resolveTabIdForEpic(payload.epicId);
   const candidateTabIds = [
@@ -1545,7 +1548,7 @@ function routeOpenChatNotification(
         return closed === undefined ? [] : [{ tabId, payload: closed }];
       })
       .at(0);
-    if (closedMatch === undefined) return false;
+    if (closedMatch === undefined) return "none";
     const node = closedMatch.payload.node;
     if (
       !preservedTileRecordIsLive(
@@ -1555,18 +1558,18 @@ function routeOpenChatNotification(
       )
     ) {
       state.discardClosedTilePayload(closedMatch.tabId, node.instanceId);
-      return false;
+      return "none";
     }
     state.restoreClosedTilePreview(closedMatch.tabId, null, node);
     const restored = findOpenTileInTab(closedMatch.tabId, {
       id: node.id,
       hostId: node.hostId,
     });
-    if (restored === null) return false;
+    if (restored === null) return "none";
     match = { tabId: closedMatch.tabId, ...restored };
   }
 
-  closeTileModal(match.tabId);
+  if (!closeTileModal(match.tabId)) return "declined";
   const nestedFocus = state.prepareSetActiveTileTabFocusTarget(
     match.tabId,
     match.paneId,
@@ -1588,7 +1591,7 @@ function routeOpenChatNotification(
     }),
     undefined,
   );
-  return true;
+  return "shown";
 }
 
 function routeLegacyTerminalNotification(

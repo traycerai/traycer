@@ -79,6 +79,9 @@ import { dismissPip, getPipSnapshot } from "@/lib/browser-view/pip/pip-store";
 import { setMobileApp } from "@/lib/mobile-app";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { unsentDraft } from "@/stores/comments/__tests__/anchored-draft-fixtures";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { tileModalView } from "@/stores/epics/canvas/tile-modal";
@@ -2428,6 +2431,77 @@ describe("route focus opens the requested artifact", () => {
       expect(modalTile()).toBeNull();
       expect(openArtifactIds(TAB_ID)).toEqual([BOT_ID]);
       expect(activeArtifactId(TAB_ID)).toBe(BOT_ID);
+    });
+
+    it("keeps the modal, its unsent comment and the address when the person will not drop it for the bot's chat", () => {
+      holdChats(openSession(), HOST_ID);
+      seedScreen([BOT_TILE]);
+      act(() => {
+        openTileReportingPlacement(
+          tileIntent(SPEC_NODE, { tabId: TAB_ID }, "explicit", "direct_ui"),
+          commitWithoutNavigation,
+          { ...MANUAL_TILE_OPEN, provenance: "user" },
+        );
+      });
+      const shown = modalTile();
+      if (shown === null) throw new Error("expected an open modal");
+      useAnchoredDraftStore
+        .getState()
+        .setDraft(ASSISTANT_ID, unsentDraft(shown.instanceId));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const jumps = useChatTranscriptJumpStore.getState().requestsByChatId;
+      onTestFinished(() => {
+        confirm.mockRestore();
+        useAnchoredDraftStore.getState().clearDrafts();
+        useChatTranscriptJumpStore.setState({ requestsByChatId: jumps });
+      });
+
+      // A notification naming a message parks a jump to it once the chat shows.
+      act(() => {
+        routeNotificationForHost(
+          navigateMock as UseNavigateResult<string>,
+          {
+            kind: "chat",
+            epicId: ASSISTANT_ID,
+            chatId: BOT_ID,
+            hostId: HOST_ID,
+            messageId: "message-1",
+          },
+          5_150,
+          { originHostId: HOST_ID, effectiveHostId: HOST_ID },
+        );
+      });
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(modalTile()).toBe(shown);
+      expect(navigateMock).not.toHaveBeenCalled();
+      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toBe(
+        jumps,
+      );
+    });
+
+    it("opens no modal for a followed route to the chat still opening on the screen", () => {
+      openSession();
+      recordsStore.set([record({ id: BOT_ID, type: "chat" })]);
+      seedScreen([
+        {
+          type: "chat-opening",
+          id: BOT_ID,
+          instanceId: BOT_TILE.instanceId,
+          name: "New chat",
+          hostId: HOST_ID,
+        },
+      ]);
+
+      const followed = followNotification(chatNotification(BOT_ID), 5_160);
+      mountHook(followed);
+
+      expect(modalTile()).toBeNull();
+      // The route was served, onto the tile already on the screen.
+      expect(followed.focusTileInstanceId).toBe(BOT_TILE.instanceId);
+      expect(openTiles(TAB_ID).map((tile) => tile.type)).toEqual([
+        "chat-opening",
+      ]);
     });
 
     it("opens a notified worker's chat in the modal", async () => {

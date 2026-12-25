@@ -53,6 +53,7 @@ import type {
   EpicCanvasState,
   EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { LaneServedSession } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
@@ -189,6 +190,24 @@ function canvasOf(tabId: string): EpicCanvasState {
 }
 
 function renderCanvas(epicId: string, canvas: EpicCanvasState): void {
+  renderCanvasWithChats(epicId, canvas, {
+    allIds: [BOT_CHAT.id],
+    byId: {
+      [BOT_CHAT.id]: chatProjection(BOT_CHAT.id, {
+        title: "Tracy",
+        userId: USER_ID,
+        hostId: TEST_HOST_ID,
+      }),
+    },
+  });
+}
+
+/** The canvas of a task whose records list `chats`. */
+function renderCanvasWithChats(
+  epicId: string,
+  canvas: EpicCanvasState,
+  chats: OpenEpicState["chats"],
+): void {
   useEpicCanvasStore
     .getState()
     .seedEpic(epicId, { tabId: TAB_ID, name: "Task" }, []);
@@ -197,18 +216,7 @@ function renderCanvas(epicId: string, canvas: EpicCanvasState): void {
   }));
   const opened = newEmptyEpicSessionForUser(epicId, TEST_HOST_ID, USER_ID);
   session = opened;
-  opened.handle.store.setState({
-    chats: {
-      allIds: [BOT_CHAT.id],
-      byId: {
-        [BOT_CHAT.id]: chatProjection(BOT_CHAT.id, {
-          title: "Tracy",
-          userId: USER_ID,
-          hostId: TEST_HOST_ID,
-        }),
-      },
-    },
-  });
+  opened.handle.store.setState({ chats });
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
@@ -331,6 +339,34 @@ describe("the assistant's canvas", () => {
     expect(Object.keys(canvasOf(TAB_ID).tilesByInstanceId).sort()).toEqual(
       [BOT_CHAT.instanceId, SPEC_A.instanceId, SPEC_B.instanceId].sort(),
     );
+  });
+
+  it("draws the chat where the task keeps its bots, while its records name no bot", () => {
+    const worker: EpicCanvasTileRef = {
+      ...BOT_CHAT,
+      id: "worker-1",
+      instanceId: "worker-tile",
+      name: "Worker",
+    };
+    renderCanvasWithChats(
+      ASSISTANT_ID,
+      {
+        root: group("g-split", "horizontal", [
+          { ...pane("p-bots", [BOT_CHAT.instanceId]), role: "bots" },
+          pane("p-threads", [worker.instanceId]),
+        ]),
+        activePaneId: "p-threads",
+        tilesByInstanceId: {
+          [BOT_CHAT.instanceId]: BOT_CHAT,
+          [worker.instanceId]: worker,
+        },
+        sizesByGroupId: {},
+      },
+      { allIds: [], byId: {} },
+    );
+
+    expect(screen.getByTestId(`body-${BOT_CHAT.id}`)).toBeTruthy();
+    expect(screen.queryByTestId(`body-${worker.id}`)).toBeNull();
   });
 
   it("shows what the chat opens in a modal, over a chat that stays mounted", async () => {

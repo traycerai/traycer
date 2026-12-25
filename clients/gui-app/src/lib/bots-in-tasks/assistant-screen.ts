@@ -10,6 +10,7 @@ import {
   useEpicCanvasStore,
   type CanvasTiles,
 } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -36,7 +37,8 @@ export function assistantBotChatId(state: TaskChatCensusState): string | null {
 
 /**
  * The one tile the assistant's canvas draws: its bot's chat, or `null` while
- * the canvas has no tab for it. Until the bot is known, the chat in front.
+ * the canvas has no tab for it. Until the bot is known, the chat in front where
+ * the task keeps its bots: a saved layout can have a worker's chat in front.
  */
 export function assistantChatTile(
   canvas: EpicCanvasState,
@@ -44,17 +46,23 @@ export function assistantChatTile(
 ): MobileTileSelection | null {
   if (botChatId !== null) {
     return (
-      flattenMobileTiles(canvas).find(
-        // A chat still opening already has the id its record will have.
-        ({ ref }) => tileChatId(ref) === botChatId || ref.id === botChatId,
-      ) ?? null
+      flattenMobileTiles(canvas).find(({ ref }) => showsChat(ref, botChatId)) ??
+      null
     );
   }
-  const front = selectMobileTile(canvas);
+  const bots = findPaneByRole(canvas.root, "bots");
+  const front = selectMobileTile(
+    bots === null ? canvas : { ...canvas, activePaneId: bots.id },
+  );
   return front !== null &&
     (tileChatId(front.ref) !== null || front.ref.type === "chat-opening")
     ? front
     : null;
+}
+
+/** Whether a tile shows `chatId`. One still opening has its chat's id already. */
+function showsChat(tile: EpicCanvasTileRef, chatId: string): boolean {
+  return tileChatId(tile) === chatId || tile.id === chatId;
 }
 
 /**
@@ -74,7 +82,7 @@ export function assistantChatRole(
   const held =
     canvas === undefined ? null : assistantChatTile(canvas, botChatId);
   if (held === null) return "unknown";
-  return tileChatId(held.ref) === chatId ? "own" : "other";
+  return showsChat(held.ref, chatId) ? "own" : "other";
 }
 
 /** The one tile the assistant's canvas draws, read outside React. */

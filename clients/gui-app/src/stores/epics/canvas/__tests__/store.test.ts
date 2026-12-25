@@ -1567,6 +1567,31 @@ describe("closeConfirmedDeletedAgentTiles", () => {
       ],
     ).toEqual(sameIdOtherEpic);
   });
+
+  it("closes a chat open only in a tab's modal, showing the tile before it", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-deleted-modal", "Modal");
+    const otherChat: EpicCanvasTileRef = {
+      ...CHAT_A,
+      id: "chat-other",
+      instanceId: "inst-chat-other",
+    };
+    [SPEC_A, otherChat, CHAT_A].forEach((node) => {
+      store.placeTileInModalFromSource(tabId, node, SOURCE, undefined);
+    });
+
+    store.closeConfirmedDeletedAgentTiles(
+      "epic-deleted-modal",
+      CHAT_A.id,
+      TEST_HOST_ID,
+    );
+
+    const modal = useEpicCanvasStore.getState().modalCanvasByTabId[tabId];
+    expect(tileModalView(modal)?.tile.id).toBe(otherChat.id);
+    expect(
+      Object.values(modal?.tilesByInstanceId ?? {}).map((tile) => tile?.id),
+    ).toEqual([SPEC_A.id, otherChat.id]);
+  });
 });
 
 describe("closedTilePayloadsByTabId", () => {
