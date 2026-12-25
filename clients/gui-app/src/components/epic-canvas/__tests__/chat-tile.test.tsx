@@ -90,7 +90,10 @@ import type {
   SandboxCatalogue,
   SandboxCreateRequest,
 } from "@traycer/protocol/host/sandbox-control";
-import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCreateFetchResult,
+  SandboxLifecycleVerbFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -1776,6 +1779,7 @@ import {
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -26657,6 +26661,84 @@ describe("<ChatTile />", () => {
       );
       expect(document.body.textContent).not.toContain("when you type");
       expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+    });
+
+    it("says the sandbox is resuming once typing has asked, and rests again when the start fails", async () => {
+      const { runSandboxVerb } = signInWithStartsHeldOpen();
+      const answer = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+      runSandboxVerb.mockImplementation(() => answer.promise);
+      installResolvedToolbarCatalog();
+      const asleep = boxRow({
+        id: "sbx-typed-wake",
+        state: "suspended",
+        restingSince: 2_000,
+      });
+      const { queryClient } = await mountOverSandbox(asleep);
+      expect(document.body.textContent).toContain("an hour while awake");
+      expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+
+      pasteIntoBox("wake up");
+      await waitFor(() => expect(runSandboxVerb).toHaveBeenCalledOnce());
+      await listAnswers(queryClient, asleep);
+
+      expect(
+        screen.getByText(`Resuming ${SANDBOX_NAME} · pending`),
+      ).toBeTruthy();
+      expect(document.body.textContent).not.toContain("is suspended");
+      expect(document.body.textContent).not.toContain("an hour while awake");
+      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+
+      await act(async () => {
+        answer.resolve({ kind: "network-error", detail: "offline" });
+        await answer.promise;
+      });
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy(),
+      );
+      expect(document.body.textContent).toContain(
+        `${SANDBOX_NAME} is suspended`,
+      );
+      expect(
+        screen.queryByText(`Resuming ${SANDBOX_NAME} · pending`),
+      ).toBeNull();
+    });
+
+    it("says the sandbox is resuming once Resume is pressed, and gives the button and the failure back when refused", async () => {
+      const { runSandboxVerb } = signInWithStartsHeldOpen();
+      const answer = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+      runSandboxVerb.mockImplementation(() => answer.promise);
+      const asleep = boxRow({
+        id: "sbx-pressed-wake",
+        state: "suspended",
+        restingSince: 3_000,
+      });
+      await mountOverSandbox(asleep);
+
+      fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+      await waitFor(() => expect(runSandboxVerb).toHaveBeenCalledOnce());
+
+      expect(
+        await screen.findByText(`Resuming ${SANDBOX_NAME} · pending`),
+      ).toBeTruthy();
+      expect(document.body.textContent).not.toContain("is suspended");
+      expect(document.body.textContent).not.toContain("an hour while awake");
+      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+
+      await act(async () => {
+        answer.resolve(refusal(409, "sandbox_busy"));
+        await answer.promise;
+      });
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(`Couldn't resume ${SANDBOX_NAME}`);
+      expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+      expect(document.body.textContent).toContain(
+        `${SANDBOX_NAME} is suspended`,
+      );
+      expect(
+        screen.queryByText(`Resuming ${SANDBOX_NAME} · pending`),
+      ).toBeNull();
     });
 
     it("shows a chat opened in mid-wake, with nothing held for it, the same box and line", async () => {

@@ -214,8 +214,9 @@ export function resolveChatSandbox(
 }
 
 function slotLine(state: ChatSandboxState, text: string): ChatSandboxView {
+  const listed = "sandbox" in state ? state.sandbox.state : undefined;
   const allowsPoolActions = sandboxStateAllowsPoolActions(
-    "sandbox" in state ? state.sandbox.state : undefined,
+    state.kind === "moving" ? state.state : listed,
   );
   return {
     line: { place: "slot", text, state, allowsPoolActions },
@@ -223,7 +224,7 @@ function slotLine(state: ChatSandboxState, text: string): ChatSandboxView {
   };
 }
 
-/** The listed lifecycle gates new starts independently of the existing line. */
+/** The lifecycle gates new starts independently of the existing line. */
 export function sandboxStateAllowsPoolActions(
   state: HostSandboxState | undefined,
 ): boolean {
@@ -243,13 +244,25 @@ export function sandboxStateAllowsPoolActions(
 /**
  * Until the configuration it bills under resolves, a resting sandbox says its
  * state alone and nobody sends: no promise, no money, no wake with no payer.
+ * One just asked to start reads as on its way, before the list says so.
  */
 function restingView(
   state: Extract<ChatSandboxState, { readonly kind: "resting" }>,
   viewer: ChatSandboxViewer,
 ): ChatSandboxView {
-  const text = `${state.sandbox.displayName} is ${state.sandbox.state === "stopped" ? "stopped" : "suspended"}`;
-  const { configuration } = state;
+  const { sandbox, configuration } = state;
+  const stopped = sandbox.state === "stopped";
+  if (viewer.startAsked && !sandbox.frozen)
+    return movingView(
+      {
+        kind: "moving",
+        sandbox,
+        state: stopped ? "starting" : "resuming",
+        configuration,
+      },
+      viewer,
+    );
+  const text = `${sandbox.displayName} is ${stopped ? "stopped" : "suspended"}`;
   if (configuration === null) return slotLine(state, text);
   const known: RestingChatSandbox = { ...state, configuration };
   return {
@@ -257,24 +270,12 @@ function restingView(
       place: "footer",
       text,
       state: known,
-      allowsPoolActions: sandboxStateAllowsPoolActions(state.sandbox.state),
+      allowsPoolActions: sandboxStateAllowsPoolActions(sandbox.state),
     },
-    composer: restingComposer(known, viewer),
+    composer: mayWake(viewer)
+      ? { kind: "wake", sandbox: known }
+      : { kind: "ordinary" },
   };
-}
-
-function restingComposer(
-  known: RestingChatSandbox,
-  viewer: ChatSandboxViewer,
-): ChatSandboxComposer {
-  if (!mayWake(viewer)) return { kind: "ordinary" };
-  const { sandbox, configuration } = known;
-  return viewer.startAsked && !sandbox.frozen
-    ? {
-        kind: "waiting",
-        sandbox: { kind: "waiting", sandbox, configuration, until: "awake" },
-      }
-    : { kind: "wake", sandbox: known };
 }
 
 /** The box stays for whoever may wake the sandbox, under a payer known here. */
