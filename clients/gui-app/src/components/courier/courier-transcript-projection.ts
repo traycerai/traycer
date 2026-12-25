@@ -284,13 +284,9 @@ export function courierRowsAdjacent(
   transcriptWindow: TranscriptWindow | null,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
-  const { skeleton, spans, rowCount } = transcriptWindow;
+  const { rowCount } = transcriptWindow;
   let loaded: ReadonlySet<string> | null = null;
-  let blocks: LoadedBlockRows | null = null;
-  const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
-  const ordinalOf = (rowId: string): number | undefined =>
-    skeletonOrdinalByRowId(skeleton).get(rowId) ??
-    blockRows().ordinalByRowId.get(rowId);
+  const { ordinalOf, rowIdAt } = courierRowPlaces(transcriptWindow);
   return (earlier, later) => {
     const from = ordinalOf(earlier.id);
     if (from === undefined) return false;
@@ -299,11 +295,32 @@ export function courierRowsAdjacent(
     if (to === from + 1) return true;
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
-      const rowId =
-        skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal);
+      const rowId = rowIdAt(ordinal);
       if (rowId === undefined || !loaded.has(rowId)) return false;
     }
     return true;
+  };
+}
+
+/** Where rows stand in the transcript, and the rows that stand there. */
+export interface CourierRowPlaces {
+  readonly ordinalOf: (rowId: string) => number | undefined;
+  readonly rowIdAt: (ordinal: number) => string | undefined;
+}
+
+/** By the index, and by the loaded blocks for a row it does not name yet. */
+export function courierRowPlaces(
+  transcriptWindow: TranscriptWindow,
+): CourierRowPlaces {
+  const { skeleton, spans } = transcriptWindow;
+  let blocks: LoadedBlockRows | null = null;
+  const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
+  return {
+    ordinalOf: (rowId) =>
+      skeletonOrdinalByRowId(skeleton).get(rowId) ??
+      blockRows().ordinalByRowId.get(rowId),
+    rowIdAt: (ordinal) =>
+      skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal),
   };
 }
 
