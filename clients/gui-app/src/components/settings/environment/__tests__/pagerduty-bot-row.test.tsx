@@ -158,6 +158,10 @@ interface Cloud {
   readonly week: Pick<ConnectorScopeCounts, "byLevel" | "orMore">;
   readonly refuseCreate: boolean;
   readonly computer: ConnectorUsageBot["computer"] | null;
+  /** What a read of the bots waits for. */
+  held: Promise<void>;
+  /** Whether a read of the bots is refused. */
+  unread: boolean;
 }
 
 const CLOUD: Cloud = {
@@ -168,6 +172,8 @@ const CLOUD: Cloud = {
   week: { byLevel: { high: 4, low: 27 } },
   refuseCreate: false,
   computer: null,
+  held: Promise.resolve(),
+  unread: false,
 };
 
 function botClient(cloud: Cloud) {
@@ -181,10 +187,12 @@ function botClient(cloud: Cloud) {
   const client: BotConnectorSettingsClient = {
     signIn: () => signIn,
     subscribe: () => () => undefined,
-    send: (request) => {
+    send: async (request) => {
       requests.push(request);
       switch (request.op) {
         case "usage.list":
+          await cloud.held;
+          if (cloud.unread) return { kind: "unavailable" };
           return ok({
             op: "usage.list",
             usage: {
@@ -207,9 +215,10 @@ function botClient(cloud: Cloud) {
             bots: [{ ...BOT, taskTitle: "Checkout" }],
           });
         case "bindings.create":
-          if (cloud.refuseCreate) return Promise.resolve({ kind: "forbidden" });
+          if (cloud.refuseCreate) return { kind: "forbidden" };
           added = { ...request.binding, paused: false, origin: "manual" };
           cloud.bots = [
+            ...cloud.bots,
             {
               ...BOT,
               ...(cloud.computer === null ? {} : { computer: cloud.computer }),
@@ -228,7 +237,7 @@ function botClient(cloud: Cloud) {
           });
         case "bindings.remove":
           added = null;
-          cloud.bots = [];
+          cloud.bots = cloud.bots.filter(({ title }) => title !== BOT.title);
           return ok({ op: "bindings.remove" });
         case "counts.list":
           return ok({
@@ -242,7 +251,7 @@ function botClient(cloud: Cloud) {
           return ok({ op: "received.list", page });
         }
         default:
-          return Promise.resolve({ kind: "not_found" });
+          return { kind: "not_found" };
       }
     },
   };
@@ -396,9 +405,9 @@ describe("what a bot received from PagerDuty", () => {
     },
   };
 
-  async function openReceived() {
+  async function openReceived(shown: Cloud["pages"]) {
     const drawn = await draw(
-      { bots: [listening({ lastEvent: LAST_EVENT })], pages },
+      { bots: [listening({ lastEvent: LAST_EVENT })], pages: shown },
       null,
     );
     const bot = await openBot("PagerDuty");
@@ -408,16 +417,17 @@ describe("what a bot received from PagerDuty", () => {
     const list = await screen.findByRole("dialog", {
       name: "What Build bot received",
     });
-    await within(list).findByText("Checkout is failing");
+    await within(list).findAllByText("Checkout is failing");
     return { ...drawn, list };
   }
 
   it("lists a page at a time, with older ones until there are none", async () => {
-    const { server, list } = await openReceived();
+    const { server, list } = await openReceived(pages);
     const rows = () =>
       within(list)
         .getAllByRole("listitem")
         .map((row) => row.textContent);
+    // An older server doesn't say what happened.
     const first = `${clock(new Date(now).toISOString())}Checkout is failingHigh · checkout-api`;
     expect(rows()).toEqual([first]);
 
@@ -443,6 +453,36 @@ describe("what a bot received from PagerDuty", () => {
     expect(server.sent("received.list")).toEqual([
       { op: "received.list", query },
       { op: "received.list", query: { ...query, before: "cursor-2" } },
+    ]);
+  });
+
+  it("says what happened to an incident in each of its rows, in the words of a trigger", async () => {
+    const kinds = [
+      "incident.resolved",
+      "incident.escalated",
+      "incident.acknowledged",
+      "incident.reopened",
+      "incident.triggered",
+    ];
+    const { list } = await openReceived({
+      "": {
+        received: kinds.map((kind, index) =>
+          event({ deliveryId: `delivery-${index}`, kind }),
+        ),
+        next: null,
+      },
+    });
+
+    expect(
+      within(list)
+        .getAllByText(/ · checkout-api$/u)
+        .map((line) => line.textContent),
+    ).toEqual([
+      "Resolved · High · checkout-api",
+      "Escalated · High · checkout-api",
+      "Acknowledged · High · checkout-api",
+      "Reopened · High · checkout-api",
+      "Triggered · High · checkout-api",
     ]);
   });
 
@@ -478,7 +518,7 @@ describe("what a bot received from PagerDuty", () => {
       userId: BOT.botOwnerKey,
       appearance: undefined,
     });
-    const { list } = await openReceived();
+    const { list } = await openReceived(pages);
 
     await userEvent.click(
       within(list).getByRole("button", { name: /Checkout is failing/u }),
@@ -604,6 +644,25 @@ describe("PagerDuty's test, before a bot's first incident", () => {
     );
 
     expect(within(bot).queryByText(/PagerDuty test/u)).toBeNull();
+  });
+
+  it("says nothing of a late one any more once the report leaves it out", async () => {
+    let current = report({ testAskedAt: ago(61_000) });
+    const { bot, harness } = await drawTest({}, () => current);
+    expect(within(bot).getByText("PagerDuty test didn't arrive")).toBeTruthy();
+
+    // An incident arrived, for whichever bot.
+    current = report({ testAskedAt: null });
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey.includes("pagerduty-test"),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(within(bot).queryByText(/PagerDuty test/u)).toBeNull(),
+    );
+    expect(within(bot).queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("offers no other try to a person who can't edit", async () => {
@@ -787,6 +846,70 @@ describe("adding PagerDuty to a bot", () => {
     expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
   });
 
+  it("keeps the list open through Undo until the bots are read again", async () => {
+    const { cloud, server } = await draw(
+      { bots: [listening({ botChatId: "chat-b", title: "Deploy bot" })] },
+      null,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+    await addToBot();
+    await screen.findByText("Added");
+    const row = connectorNamed("PagerDuty");
+    const reads = server.sent("usage.list").length;
+    const read = Promise.withResolvers<void>();
+    cloud.held = read.promise;
+
+    await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
+
+    await waitFor(() =>
+      expect(server.sent("usage.list").length).toBeGreaterThan(reads),
+    );
+    // As last read, with the way to press the row's button still there.
+    expect(within(row).getByText("Deploy bot")).toBeTruthy();
+    expect(
+      within(row)
+        .getByRole("button", { name: "2 bots" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+
+    await act(async () => {
+      read.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(within(row).queryByText(BOT.title)).toBeNull());
+    expect(within(row).getByText("Deploy bot")).toBeTruthy();
+    expect(
+      within(row)
+        .getByRole("button", { name: "1 bot" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+
+  it("closes the list once the read after Undo has no bots", async () => {
+    const { cloud, server } = await draw({}, null);
+    await addToBot();
+    await screen.findByText("Added");
+    const reads = server.sent("usage.list").length;
+    const read = Promise.withResolvers<void>();
+    cloud.held = read.promise;
+
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+    await waitFor(() =>
+      expect(server.sent("usage.list").length).toBeGreaterThan(reads),
+    );
+    expect(screen.getByText(BOT.title)).toBeTruthy();
+
+    await act(async () => {
+      read.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(screen.queryByText(BOT.title)).toBeNull());
+    expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+  });
+
   it("says a refused add failed, and leaves nothing behind", async () => {
     const failed = vi.spyOn(toast, "error");
     const { harness } = await draw({ refuseCreate: true }, null);
@@ -898,4 +1021,37 @@ describe("adding PagerDuty to a bot", () => {
     const offAfterClear = within(bot).getByText(said);
     expect(offAfterClear.closest(".text-warning-foreground")).not.toBeNull();
   });
+});
+
+describe("the open list of a connector's bots", () => {
+  it.each(["pagerduty", "sentry"] as const)(
+    "stays while %s's bots are read again, and when they can't be",
+    async (provider) => {
+      const { cloud, harness } = await draw(
+        { provider, bots: [listening({})] },
+        null,
+      );
+      const bot = await openBot(provider === "sentry" ? "Sentry" : "PagerDuty");
+      const read = Promise.withResolvers<void>();
+      cloud.held = read.promise;
+      cloud.unread = true;
+
+      const reread = harness.queryClient.invalidateQueries();
+      await waitFor(() =>
+        expect(harness.queryClient.isFetching()).toBeGreaterThan(0),
+      );
+      expect(bot.isConnected).toBe(true);
+
+      await act(async () => {
+        read.resolve();
+        await reread;
+      });
+      await settled(harness);
+
+      expect(bot.isConnected).toBe(true);
+      await userEvent.click(screen.getByRole("button", { name: "1 bot" }));
+      expect(bot.isConnected).toBe(false);
+      expect(screen.getByText("Unknown")).toBeTruthy();
+    },
+  );
 });

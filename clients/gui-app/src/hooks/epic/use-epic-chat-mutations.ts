@@ -1,6 +1,9 @@
 import { toast } from "sonner";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  refreshConnectorUsage,
+  rereadConnectorUsage,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
 import {
   QueryClient,
@@ -1011,7 +1014,7 @@ export function useEpicRenameChat() {
       onSuccess: (_data, variables, ctx) => {
         const { epicId, chatId, title } = variables;
         useBotRenameStore.getState().note(epicId, chatId, title);
-        void refreshConnectorUsage(queryClient);
+        void rereadConnectorUsage(queryClient);
         // The visible session too: it may have been replaced while the
         // rename travelled, and its list fetched before it landed.
         for (const hostId of new Set([

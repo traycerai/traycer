@@ -5,6 +5,7 @@ import {
   usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
+import { eventKindWord } from "@/components/chat/segments/trigger-row-words";
 import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -175,10 +176,12 @@ function ReceivedRow(props: {
   readonly time: string;
   readonly onOpen: (chatId: string) => void;
 }): ReactNode {
-  const { title, level, place, chatId } = props.event;
-  const about = [level === null ? null : capitalized(level), place].filter(
-    (part) => part !== null,
-  );
+  const { title, kind, level, place, chatId } = props.event;
+  const about = [
+    kind === undefined ? null : eventKindWord(kind),
+    level === null ? null : capitalized(level),
+    place,
+  ].filter((part) => part !== null);
   const content = (
     <>
       <span className="w-18 shrink-0 text-muted-foreground tabular-nums">

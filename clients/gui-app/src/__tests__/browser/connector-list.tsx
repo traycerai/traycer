@@ -18,6 +18,7 @@ import "@/index.css";
 import {
   ConnectorListWorld,
   ENVIRONMENT_ID,
+  EVERY_INCIDENT,
   HOST_ID,
   githubAccount,
   type AttemptAnswer,
@@ -44,6 +45,8 @@ interface ConnectorListProbe {
   readonly attempts: () => readonly string[];
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
   readonly rereadPage: () => Promise<void>;
+  /** Has every read of the bots wait, until the answer is called. */
+  readonly holdBots: () => () => void;
 }
 
 declare global {
@@ -220,6 +223,43 @@ const SCENES: Readonly<Record<string, () => void>> = {
       ["Release notes", "Releases"],
     ];
   },
+  pagerDutyIncident: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.firstBotName = "Incident triage";
+    world.editable = [
+      ["Incident triage", "On-call"],
+      ["Code review", "Checkout"],
+    ];
+    const at = (minute: number) =>
+      new Date(new Date().setHours(14, minute, 0, 0)).toISOString();
+    world.botDetails = {
+      canEdit: true,
+      lastEvent: { at: at(31), chatId: "chat-0", deliveryId: "delivery-2" },
+      triggers: [
+        { bindingId: "binding-1", line: EVERY_INCIDENT, answers: null },
+      ],
+    };
+    // One incident, and an event that an older server sent.
+    world.received = [
+      ...["resolved", "acknowledged", "triggered"].map((happened, index) => ({
+        deliveryId: `delivery-${String(2 - index)}`,
+        at: at(31 - index * 4),
+        title: "Checkout is answering with errors",
+        kind: `incident.${happened}`,
+        level: "high",
+        place: "checkout-api",
+        chatId: "chat-0",
+      })),
+      {
+        deliveryId: "delivery-older",
+        at: at(2),
+        title: "Search is slow",
+        level: "low",
+        place: "search",
+        chatId: "chat-0",
+      },
+    ];
+  },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);
     world.countsBots = false;
@@ -236,6 +276,8 @@ const SOURCE: ConfigurationSource = {
   effectiveRole: viewer ? "viewer" : "editor",
 };
 
+let botsHeld: Promise<void> = Promise.resolve();
+
 const base = new ConnectorPageRunner({
   localHost: {
     hostId: HOST_ID,
@@ -247,7 +289,11 @@ const base = new ConnectorPageRunner({
     availability: "available",
   },
   onRequest: (request) => world.respond(request),
-  answerBots: (request) => Promise.resolve(world.respondToBots(request)),
+  answerBots: async (request) => {
+    const answer = world.respondToBots(request);
+    if (request.op === "usage.list") await botsHeld;
+    return answer;
+  },
 });
 
 const saved = new Map<string, ConnectorAttemptRecord>();
@@ -368,6 +414,11 @@ window.__connectorList = {
     for (const handler of deliveries) handler(delivery);
   },
   rereadPage: () => queryClient.invalidateQueries(),
+  holdBots: () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    botsHeld = promise;
+    return resolve;
+  },
 };
 
 const root = document.getElementById("root");

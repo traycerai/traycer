@@ -216,7 +216,7 @@ export async function refreshBotConnectorReads(
       (part, index) => key[index] === part,
     )
   )
-    void refreshConnectorUsage(queryClient);
+    void rereadConnectorUsage(queryClient);
   await queryClient.cancelQueries(filters);
   await queryClient.invalidateQueries(filters);
   void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
@@ -228,6 +228,14 @@ export function refreshGitlabProjectReads(client: QueryClient): Promise<void> {
   return refreshBotConnectorReads(client, {
     predicate: (query) => isGitlabProjectRead(query.queryKey),
   });
+}
+
+/** Asks which bots use what again, after a change to a bot. What was read
+ * stays until then, for a list that is open. */
+export async function rereadConnectorUsage(client: QueryClient): Promise<void> {
+  const filters = { queryKey: botConnectorQueryKeys.usagePrefix };
+  await client.cancelQueries(filters);
+  await client.invalidateQueries(filters);
 }
 
 /** A task loss can affect every account in a catalogue, including reads

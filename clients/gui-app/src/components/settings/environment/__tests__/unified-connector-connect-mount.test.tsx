@@ -116,6 +116,7 @@ function SlackRow() {
       title="Slack"
       catalogueId="slack"
       bots={null}
+      lastBots={null}
     />
   ) : (
     <ConnectorAttempt
@@ -123,6 +124,7 @@ function SlackRow() {
       title="Slack"
       catalogueId="slack"
       bots={null}
+      lastBots={null}
     />
   );
 }
@@ -137,6 +139,7 @@ function GithubRow() {
       title="GitHub"
       catalogueId="github"
       bots={null}
+      lastBots={null}
     />
   ) : (
     <ConnectorAttempt
@@ -144,6 +147,7 @@ function GithubRow() {
       title="GitHub"
       catalogueId="github"
       bots={null}
+      lastBots={null}
     />
   );
 }

@@ -14,7 +14,7 @@ import {
   useCancelConnectorApproval,
 } from "@/hooks/environment/use-cancel-connector-approval";
 import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
-import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import { useConnectorUsageReads } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
 import {
@@ -923,7 +923,10 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const { usage, lastUsage } = useConnectorUsageReads(
+    usageEnvId,
+    services.isFetching,
+  );
   const slack = useSlackServiceQuery(usageEnvId);
   const github = useGithubConnect(
     services,
@@ -949,6 +952,7 @@ function EnvironmentMcpServers({
     canEdit,
     held: actionsHeld,
     usage,
+    lastUsage,
     providers,
     overrideHosts: members,
     differences,

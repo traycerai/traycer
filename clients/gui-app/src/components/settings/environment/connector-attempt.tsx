@@ -19,11 +19,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 import { ATTEMPT_LOOKS, type AttemptLook } from "./attempt-look";
 import { attemptPhase } from "./connector-attempt-status";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
-import {
-  attemptFailure,
-  listedBots,
-  type ConnectorBots,
-} from "./connector-list-model";
+import { attemptFailure, type ConnectorBots } from "./connector-list-model";
 import {
   ConnectorLine,
   ConnectorRowHead,
@@ -403,19 +399,20 @@ interface AttemptProps {
   readonly catalogueId: string | null;
   /** The bots of a connection that is being repaired. */
   readonly bots: ConnectorBots;
+  /** What `bots` was before they were read again. */
+  readonly lastBots: ConnectorBots;
 }
 
 /** "1 bot" on an attempt's row, and the list it opens. */
-function useAttemptBots({ bots, catalogueId }: AttemptProps): {
+function useAttemptBots({ bots, lastBots, catalogueId }: AttemptProps): {
   readonly button: ReactNode;
   readonly list: ReactNode;
 } {
-  const [open, setOpen] = useRowPanel(bots);
-  const listed = open === "bots" ? listedBots(bots) : null;
+  const { open, setOpen, listed, usedBy } = useRowPanel(bots, lastBots);
   return {
     button: (
       <ConnectorBotsButton
-        usedBy={bots}
+        usedBy={usedBy}
         whenNone={null}
         expanded={open === "bots"}
         onToggle={() => setOpen(open === "bots" ? null : "bots")}

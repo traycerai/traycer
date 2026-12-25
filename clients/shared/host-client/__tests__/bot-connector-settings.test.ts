@@ -1908,6 +1908,7 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
       deliveryId: "delivery-a",
       at: STAMP,
       title: "Checkout is failing",
+      kind: "incident.resolved",
       level: "high",
       place: null,
     };

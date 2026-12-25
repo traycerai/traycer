@@ -431,6 +431,7 @@ function listingEntry(
       title: name,
       catalogueId,
       bots: repairedBots(listing.service, page.usage),
+      lastBots: repairedBots(listing.service, page.lastUsage),
     };
     return {
       ...entry,
