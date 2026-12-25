@@ -614,6 +614,14 @@ describe("messages from outside, in a bot's thread", () => {
     expect(head?.classList.contains("justify-end")).toBe(false);
   });
 
+  it("starts a line saying what happened there on that side too", async () => {
+    mount(scene(null, rowsOf([reactedOutside("Dan Kim", 1)])));
+    await settle();
+
+    const words = within(rowOfMessage("Dan Kim")).getByText(/^reacted 👍/);
+    expect(words.closest(".justify-end")).toBeNull();
+  });
+
   it("gives nobody a face for a line saying what happened there", async () => {
     mount(
       scene(null, [
