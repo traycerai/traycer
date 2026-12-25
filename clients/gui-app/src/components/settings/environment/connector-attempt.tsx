@@ -30,7 +30,10 @@ import {
   type ReturnView,
 } from "./connector-return-broker";
 import { ConnectorReturnPicker } from "./connector-return-controls";
-import { useKnownConfigurationName } from "./mcp-servers-model";
+import {
+  useKnownConfigurationName,
+  useTeamConnectorsUrl,
+} from "./mcp-servers-model";
 import { useReturnCode } from "./use-return-code";
 
 /** Copies what the person can send to whoever has to act. */
@@ -367,10 +370,12 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
 export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
   const environment = useKnownConfigurationName();
+  const connectorsUrl = useTeamConnectorsUrl();
   const failure = attemptFailure(view, {
     catalogueId,
     name: title,
     environment,
+    connectorsUrl,
   });
   return (
     <ConnectorRowHead

@@ -411,6 +411,12 @@ const toolsReaderSchema = lazySchema(() =>
     disconnectedToolsSchema.strip(),
   ]),
 );
+/**
+ * `status` "disconnected" with this reason is a connection the service ended.
+ * Without a reason, a person disconnected it.
+ */
+export const CONNECTOR_ACCESS_ENDED = "access_ended";
+
 const environmentInstallSchema = lazySchema(() =>
   connectorInstallSummarySchema.extend({
     botAddress: z.null(),

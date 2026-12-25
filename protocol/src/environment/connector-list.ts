@@ -92,15 +92,43 @@ export const CONNECTOR_LIST_COPY = {
   tools: "Tools",
   turnOn: "Turn on",
   turnOff: "Turn off",
+  switchOn: "Switch on",
   disconnect: "Disconnect",
   remove: "Remove",
   ownerApproved: "Approved on GitHub",
+  webhookOff: (name: string) => `Webhook switched off in ${name}`,
+  webhookDeleted: (name: string) => `Webhook deleted in ${name}`,
   ownerMustFinish: (login: string | null) =>
     `An owner of ${login ?? "this GitHub account"} can finish connecting`,
 } as const;
 
 function withPlace(line: string, place: string | null): string {
   return place === null ? line : `${line} · ${place}`;
+}
+
+/** A connector's bot with the computer it answers from, where that is known. */
+interface BotOnComputer {
+  readonly botChatId: string;
+  readonly computer?: {
+    readonly name: string;
+    /** Null while the computer is on. */
+    readonly offSince: string | null;
+  };
+}
+
+/** Which computers keep a connector's bots from answering. Null when none do. */
+export function connectorComputersOff(
+  bots: readonly BotOnComputer[],
+): string | null {
+  const off = bots.flatMap(({ computer }) =>
+    computer === undefined || computer.offSince === null ? [] : [computer.name],
+  );
+  if (off.length === 0) return null;
+  const names = new Set(off);
+  const computers =
+    names.size === 1 ? `${off[0]} is` : `${names.size} computers are`;
+  const silent = off.length === 1 ? "1 bot" : `${off.length} bots`;
+  return `${computers} off, ${silent} can't answer`;
 }
 
 /** A catalogue name as a tile splits it: "Atlassian" and "Jira, Confluence". */
@@ -329,12 +357,20 @@ function connectorPlaceNoun(catalogueId: string | null): string {
   }
 }
 
+/** The accounts a refusal is about, by name. */
+export interface ConnectorRefusedAccounts {
+  readonly signedIn: string;
+  /** The one the bots use, when it is another one. */
+  readonly connected?: string | undefined;
+}
+
 /** Why a connection failed, as the sign-in service answered it. */
 export interface ConnectorFailure extends GithubRefusalLogins {
   readonly code: string;
   readonly reason: string | null;
   /** Where a service's own admin can approve Traycer. */
   readonly approvalUrl: string | null;
+  readonly accounts?: ConnectorRefusedAccounts | undefined;
 }
 
 export interface ConnectorFailureLine {
@@ -345,6 +381,10 @@ export interface ConnectorFailureLine {
   readonly retry: boolean;
   /** What the person can send to whoever has to act. */
   readonly message: string | null;
+  /** The message as the row shows it. Null where the row only copies it. */
+  readonly note: string | null;
+  /** The service's own site, where the person can settle it. */
+  readonly site: { readonly label: string; readonly url: string } | null;
 }
 
 const ADMIN_REASONS = new Set([
@@ -353,25 +393,124 @@ const ADMIN_REASONS = new Set([
   "graph_access",
 ]);
 
+/** What a person sends to somebody, and the address it leads to. */
+export interface ConnectorRequest {
+  readonly text: string;
+  readonly url: string | null;
+}
+
+/** Where a connector is wanted. */
+interface ConnectorEnvironment {
+  /** The environment by name. Null where it isn't known. */
+  readonly environment: string | null;
+  /** The team's connectors on the web. Null in Personal, which is one person's. */
+  readonly connectorsUrl: string | null;
+}
+
+/** For a PagerDuty admin, when the person's own role can't connect it. */
+export function pagerDutyAdminRequest(
+  account: string | null,
+  { environment, connectorsUrl }: ConnectorEnvironment,
+): ConnectorRequest {
+  const there = account === null ? "PagerDuty" : `PagerDuty (${account})`;
+  if (environment !== null && connectorsUrl === null)
+    return {
+      text: `Can you give me an admin role in ${there}? I need it to connect PagerDuty to Traycer.`,
+      url: null,
+    };
+  const place = environment === null ? "" : ` to ${environment}`;
+  const end = connectorsUrl === null ? "." : ":";
+  return {
+    text: `Can you connect ${there}${place} in Traycer? You need to be an admin in PagerDuty and able to change connectors in Traycer${end}`,
+    url: connectorsUrl,
+  };
+}
+
+/** For a PagerDuty admin, when Traycer isn't installed in the account yet. */
+export function pagerDutyInstallRequest(
+  account: string | null,
+  url: string | null,
+): ConnectorRequest {
+  const there = account === null ? "" : ` (${account})`;
+  return {
+    text: `Can you install Traycer in our PagerDuty account${there}? Then I can connect it${url === null ? "." : ":"}`,
+    url,
+  };
+}
+
+const failedLine = (line: string): ConnectorFailureLine => ({
+  line,
+  waitsForSomeone: false,
+  retry: true,
+  message: null,
+  note: null,
+  site: null,
+});
+
+function requestLine(
+  line: string,
+  { text, url }: ConnectorRequest,
+): ConnectorFailureLine {
+  const ending = (address: string) =>
+    url === null ? text : `${text} ${address}`;
+  return {
+    ...failedLine(line),
+    message: ending(url ?? ""),
+    note: ending((url ?? "").replace(/^https?:\/\//, "")),
+  };
+}
+
+/** Signs a person in to their account, whichever region it is in. */
+const PAGERDUTY_SITE = "https://identity.pagerduty.com/";
+
+/** What only PagerDuty refuses. Null for what every service can. */
+function pagerDutyFailureLine(
+  { code, reason, approvalUrl, accounts }: ConnectorFailure,
+  environment: ConnectorEnvironment,
+): ConnectorFailureLine | null {
+  const signedIn = accounts?.signedIn ?? null;
+  if (code === "connector_account_mismatch")
+    return failedLine(
+      accounts?.connected === undefined
+        ? "You signed in to another PagerDuty account"
+        : `You signed in to ${accounts.signedIn}. Your bots use ${accounts.connected}.`,
+    );
+  if (code !== "connector_provider_refused") return null;
+  switch (reason) {
+    case "service_permission":
+      return requestLine(
+        "A PagerDuty admin has to connect this",
+        pagerDutyAdminRequest(signedIn, environment),
+      );
+    case "app_not_installed":
+      return requestLine(
+        "A PagerDuty admin has to install Traycer first",
+        pagerDutyInstallRequest(signedIn, approvalUrl),
+      );
+    case "webhook_limit":
+      return {
+        ...failedLine(
+          `${signedIn ?? "This PagerDuty account"} already has 10 webhooks, PagerDuty's limit`,
+        ),
+        site: { label: "Open PagerDuty", url: PAGERDUTY_SITE },
+      };
+    default:
+      return null;
+  }
+}
+
 /** A failed connection's line in the list, and what its row offers. */
 export function connectorFailureLine(
   failure: ConnectorFailure,
-  connector: {
+  connector: ConnectorEnvironment & {
     readonly catalogueId: string | null;
     readonly name: string;
-    /** The environment by name. Null where it isn't known. */
-    readonly environment: string | null;
   },
 ): ConnectorFailureLine {
   const { catalogueId, environment } = connector;
   const name = connectorShortName(catalogueId, connector.name);
   const noun = connectorPlaceNoun(catalogueId);
-  const failed = (line: string): ConnectorFailureLine => ({
-    line,
-    waitsForSomeone: false,
-    retry: true,
-    message: null,
-  });
+  const failed = failedLine;
   const final = (line: string): ConnectorFailureLine => ({
     ...failed(line),
     retry: false,
@@ -382,9 +521,8 @@ export function connectorFailureLine(
     message: `Can you let me add the Traycer app in our ${name} ${noun}, or connect it from Traycer yourself?`,
   });
   const adminNeeded: ConnectorFailureLine = {
-    line: "A Microsoft 365 admin has to approve it",
+    ...failed("A Microsoft 365 admin has to approve it"),
     waitsForSomeone: true,
-    retry: true,
     message: [
       "Can you approve Traycer for Microsoft Teams?",
       ...(failure.approvalUrl === null ? [] : [failure.approvalUrl]),
@@ -392,6 +530,11 @@ export function connectorFailureLine(
   };
   const account = githubAccountRefusalLine(failure.code, failure);
   if (account !== null) return failed(account);
+  const own =
+    catalogueId === "pagerduty"
+      ? pagerDutyFailureLine(failure, connector)
+      : null;
+  if (own !== null) return own;
   switch (failure.code) {
     case "connector_access_denied":
       return failed(`You cancelled in ${name}`);

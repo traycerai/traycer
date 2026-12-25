@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   seatsManagementPath,
   teamBillingPath,
+  teamConnectorsUrl,
 } from "@/components/settings/members/dashboard-urls";
 import { billingPathFor } from "@/lib/auth/platform-base-url";
 import {
@@ -31,6 +32,9 @@ describe("the dashboard's team routes", () => {
     ).toBe(`${ORIGIN}/team/acme/billing`);
     expect(seatsManagementPath("acme")).toBe("/team/acme/seat-management");
     expect(teamBillingPath("acme")).toBe("/team/acme/billing");
+    expect(teamConnectorsUrl(SIGN_IN, "acme")).toBe(
+      `${ORIGIN}/team/acme/connectors`,
+    );
     expect(
       billingPathFor({ type: "TEAM", teamId: "team-1" }, [
         { teamId: "team-1", slug: "acme" },

@@ -318,6 +318,7 @@ function connectorGateRead(input: {
               catalogueId: gateFailure.catalogueId,
               name: failedRow.name,
               environment: input.environmentName,
+              connectorsUrl: null,
             }).line,
             origin: gateFailure.origin,
           }
