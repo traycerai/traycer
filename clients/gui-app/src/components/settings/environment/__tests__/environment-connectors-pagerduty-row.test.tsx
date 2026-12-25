@@ -20,10 +20,17 @@ import {
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   mountConnectorReturns,
+  WIRE_PHASE_ID,
+  wireEnvelope,
   wireRefusal,
 } from "./connector-return-runtime-test-support";
 import {
@@ -483,6 +490,175 @@ describe("PagerDuty's row once PagerDuty ended the connection", () => {
       expect(requestsOf(harness, disconnectRoute("pagerduty"))).toBe(1);
     },
   );
+});
+
+/** Answers that only bots this person may not see use PagerDuty. */
+class UnseenBotUsageClient extends NoBotUsageClient {
+  override async send(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    const result = await super.send(request);
+    if (result.kind !== "ok" || result.answer.op !== "usage.list")
+      return result;
+    const { usage } = result.answer;
+    return {
+      kind: "ok",
+      answer: {
+        op: "usage.list",
+        usage: {
+          ...usage,
+          installs: usage.installs.map((row) => ({ ...row, moreBots: true })),
+        },
+      },
+    };
+  }
+}
+
+/** From now on `client` answers what `next` says, and not before the release. */
+function holdUsage(client: OneBotUsageClient, next: OneBotUsageClient) {
+  const answer = Promise.withResolvers<undefined>();
+  const send = vi.spyOn(client, "send").mockImplementation(async (request) => {
+    await answer.promise;
+    return next.send(request);
+  });
+  return {
+    asked: () => waitFor(() => expect(send).toHaveBeenCalled()),
+    release: () => answer.resolve(undefined),
+  };
+}
+
+/** PagerDuty's row right after its Connect, whose bots are still being read. */
+async function justConnected(
+  before: EnvironmentConnectorSummary,
+  action: "Connect" | "Reconnect",
+  usage: {
+    readonly before: OneBotUsageClient;
+    readonly after: OneBotUsageClient;
+  },
+) {
+  const { harness, change } = mountPagerDuty("editor", before);
+  let approved = false;
+  await mountConnectorReturns(harness, {
+    attempt: (call, operation) =>
+      operation === "status" && approved
+        ? wireEnvelope(
+            call,
+            {
+              kind: "connected",
+              actionSnapshot: SENTRY_ACTION_SNAPSHOT,
+              githubLink: null,
+            },
+            WIRE_PHASE_ID,
+          )
+        : null,
+  });
+  await renderPageWithBots(harness, usage.before);
+  await waitFor(() => connectorNamed("PagerDuty"));
+  await settled(harness);
+  await press("PagerDuty", action);
+  const waiting = await pagerDutyRow("Waiting for PagerDuty");
+  await waitFor(() =>
+    expect(
+      within(waiting).getByRole("button", { name: "Having trouble?" }),
+    ).toHaveProperty("disabled", false),
+  );
+  act(() => within(waiting).getByRole("button", { name: "Cancel" }).focus());
+
+  const held = holdUsage(usage.before, usage.after);
+  change(connectedRow(null));
+  approved = true;
+  act(() => refreshConnectorReturns());
+  await held.asked();
+  const row = await pagerDutyRow(CONNECTED);
+  return { harness, row, release: held.release };
+}
+
+const NEVER_CONNECTED: EnvironmentConnectorSummary = {
+  ...disconnectedService("pagerduty"),
+  tools: null,
+  events: { status: "disconnected", installs: [] },
+};
+
+describe("PagerDuty's row right after a finished Connect", () => {
+  it.each([
+    {
+      bots: "one bot",
+      after: new OneBotUsageClient("pagerduty"),
+      button: "1 bot",
+    },
+    {
+      bots: "no bot",
+      after: new NoBotUsageClient("pagerduty"),
+      button: "Add to a bot",
+    },
+    {
+      bots: "none this person may see",
+      after: new UnseenBotUsageClient("pagerduty"),
+      button: "More for PagerDuty",
+    },
+  ])(
+    "says Connected before its bots are read, then takes focus to them ($bots)",
+    async ({ after, button }) => {
+      const { row, release } = await justConnected(NEVER_CONNECTED, "Connect", {
+        before: new OneBotUsageClient(),
+        after,
+      });
+
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      expect(
+        within(row)
+          .getAllByRole("button")
+          .map((control) => control.getAttribute("aria-label")),
+      ).toEqual(["More for PagerDuty"]);
+      expect(within(row).queryByText(/Unknown|bot/u)).toBeNull();
+
+      release();
+
+      const shown = await within(row).findByRole("button", { name: button });
+      expect(within(row).queryByText("Unknown")).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(shown));
+    },
+  );
+
+  it("leaves focus where the person put it while the bots were read", async () => {
+    const { harness, row, release } = await justConnected(
+      NEVER_CONNECTED,
+      "Connect",
+      {
+        before: new OneBotUsageClient(),
+        after: new NoBotUsageClient("pagerduty"),
+      },
+    );
+    const more = within(row).getByRole("button", {
+      name: "More for PagerDuty",
+    });
+    act(() => more.focus());
+
+    release();
+
+    await within(row).findByRole("button", { name: "Add to a bot" });
+    await settled(harness);
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("keeps the bots it had while they are read again after a Reconnect", async () => {
+    const { harness, row, release } = await justConnected(
+      accessEnded,
+      "Reconnect",
+      {
+        before: new OneBotUsageClient("pagerduty"),
+        after: new OneBotUsageClient("pagerduty"),
+      },
+    );
+
+    const bots = within(row).getByRole("button", { name: "1 bot" });
+    await waitFor(() => expect(document.activeElement).toBe(bots));
+
+    release();
+
+    await settled(harness);
+    expect(document.activeElement).toBe(bots);
+  });
 });
 
 describe("Adding PagerDuty to a bot from its row", () => {

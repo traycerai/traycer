@@ -803,6 +803,32 @@ export function takesBots(
   );
 }
 
+/**
+ * What a row that is drawn anew may say of its bots. While they are read again
+ * that is the `last` answer, unless the connection is newer than it.
+ */
+export function usageForRow(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+  last: ConnectorUsageRead,
+): ConnectorUsageRead {
+  return usage === "loading" &&
+    last !== "loading" &&
+    last !== undefined &&
+    service !== undefined &&
+    usageInstalls(service, last).length > 0
+    ? last
+    : usage;
+}
+
+/** Whether a connected service's bots have yet to be read. */
+export function awaitsBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): boolean {
+  return usage === "loading" && service?.events?.status === "connected";
+}
+
 export function connectorBots(
   service: EnvironmentConnectorSummary | undefined,
   usage: ConnectorUsageRead,

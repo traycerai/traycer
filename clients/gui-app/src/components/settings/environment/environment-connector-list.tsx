@@ -52,6 +52,7 @@ import {
   matchesSearch,
   repairedBots,
   slackStanding,
+  usageForRow,
   type ConnectorListing,
   type SlackStanding,
 } from "./connector-list-model";
@@ -757,7 +758,13 @@ function listingEntry(
         content: <TeamsConnectionRow listing={listing} page={page} {...own} />,
       },
     };
-  return { ...entry, row: settledRow(listing, page, slack, connected) };
+  return {
+    ...entry,
+    row: settledRow(listing, page, slack, {
+      connected,
+      usage: usageForRow(listing.service, page.usage, now.usage),
+    }),
+  };
 }
 
 /** Null where nothing is connected or asked for: the connector is a tile. */
@@ -765,7 +772,7 @@ function settledRow(
   listing: ConnectorListing,
   page: ConnectorListPage,
   slack: SlackStanding,
-  connected: boolean,
+  now: { readonly connected: boolean; readonly usage: ConnectorUsageRead },
 ): EntryRowState | null {
   const { standing } = listing;
   if (standing === "absent" && !slackHasRow(slack)) return null;
@@ -787,8 +794,10 @@ function settledRow(
     rank: standingRank(listing, slack),
     attempt: null,
     awaitsAdmin: false,
-    connected,
-    content: <SettledConnector listing={listing} page={page} />,
+    connected: now.connected,
+    content: (
+      <SettledConnector listing={listing} page={page} usage={now.usage} />
+    ),
   };
 }
 

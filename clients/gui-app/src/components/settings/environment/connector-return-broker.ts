@@ -85,6 +85,12 @@ import {
 } from "./connector-selection";
 import { runConnectorOperation } from "./connector-return-operation";
 
+/**
+ * What a refresh does with the bots' own reads: nothing, start them again, or
+ * also wait for what they answer.
+ */
+export type BotsReread = "none" | "started" | "awaited";
+
 export interface ConnectorRuntime {
   readonly client: QueryClient;
   readonly scope: ConnectorAttemptScope;
@@ -98,7 +104,7 @@ export interface ConnectorRuntime {
   readonly stillCurrent: (cloud: EnvironmentCloud) => boolean;
   readonly refresh: (
     environmentId: string,
-    connected: boolean,
+    bots: BotsReread,
     githubChanged: boolean,
     fresh: boolean,
   ) => Promise<void>;
@@ -165,6 +171,11 @@ export interface ConnectorPress {
    * the app, and not on the service's own page.
    */
   readonly ended?: (end: ReturnEnd, cancelledHere: boolean) => void;
+  /**
+   * Whether the page goes on with what the bots can use, so that it has to be
+   * read before the attempt ends. That can take seconds.
+   */
+  readonly needsBots: boolean;
 }
 
 interface TeamsTarget {
@@ -444,6 +455,7 @@ async function restoreRecord(
       lifetime: current,
       read: null,
       refused: () => {},
+      needsBots: true,
     },
     app,
   );
@@ -981,7 +993,7 @@ interface ConnectionSubject {
   readonly origin: Origin;
 }
 
-type Follower = Pick<ConnectorPress, "ended" | "lifetime">;
+type Follower = Pick<ConnectorPress, "ended" | "lifetime" | "needsBots">;
 
 class Connection {
   view: ReturnView;
@@ -1030,7 +1042,9 @@ class Connection {
   readonly key: string;
   private readonly github: Pick<GithubTarget, "connected"> | null;
   /** Every end of a Teams trip can change what its bots' rows say. */
-  private readonly movesBots: boolean;
+  private readonly botsReread: BotsReread;
+  /** Whether the connector's own row is drawn from the bots' reads. */
+  private readonly rowNeedsBots: boolean;
 
   constructor(
     private readonly subject: ConnectionSubject,
@@ -1041,9 +1055,10 @@ class Connection {
     const discord = origin.kind === "service" ? origin.discord : null;
     this.key = key;
     this.github = github;
-    this.movesBots =
-      origin.kind === "teams" ||
-      (origin.kind === "service" && origin.catalogueId === "teams");
+    const service = origin.kind === "service" ? origin.catalogueId : null;
+    this.botsReread =
+      origin.kind === "teams" || service === "teams" ? "awaited" : "none";
+    this.rowNeedsBots = this.botsReread === "awaited" || service === "discord";
     this.cloud = press.cloud;
     this.environmentId = press.environmentId;
     this.view = {
@@ -1305,7 +1320,12 @@ class Connection {
     if (!this.live() || epoch !== this.epoch) return;
     if (target === null) {
       this.end("connected");
-      await this.app.refresh(environmentId, true, this.github !== null, false);
+      await this.app.refresh(
+        environmentId,
+        "awaited",
+        this.github !== null,
+        false,
+      );
       return;
     }
     await this.start(target, false);
@@ -1369,7 +1389,7 @@ class Connection {
       this.update({ kind: "failed" }, null, line);
       if (this.press.lifetime()) this.press.refused(code, serverId, this.view);
       void this.app
-        .refresh(this.environmentId, this.movesBots, false, false)
+        .refresh(this.environmentId, this.botsReread, false, false)
         .then(retire);
       return;
     }
@@ -1377,7 +1397,7 @@ class Connection {
     const epoch = ++this.epoch;
     this.update({ kind: "rereading" }, "checking", null);
     void this.app
-      .refresh(this.environmentId, this.movesBots, false, true)
+      .refresh(this.environmentId, this.botsReread, false, true)
       .catch(() => undefined)
       .then(async () => {
         if (!this.live() || epoch !== this.epoch || this.gaveWay()) return;
@@ -1619,7 +1639,7 @@ class Connection {
       return;
     }
     void this.app
-      .refresh(this.environmentId, false, false, false)
+      .refresh(this.environmentId, "none", false, false)
       .catch(() => undefined);
   }
 
@@ -1741,7 +1761,7 @@ class Connection {
       this.fail("revision_conflict", null);
       return;
     }
-    await this.app.refresh(this.environmentId, true, true, false);
+    await this.app.refresh(this.environmentId, "awaited", true, false);
     if (!current()) return;
     const notify =
       !this.cancelling && this.press.lifetime() ? this.github?.connected : null;
@@ -1791,7 +1811,12 @@ class Connection {
       }
       this.app.handOver(environmentId);
     }
-    await this.app.refresh(environmentId, true, false, false);
+    await this.app.refresh(
+      environmentId,
+      this.botsOnceConnected(),
+      false,
+      false,
+    );
     if (!current()) return;
     if (await this.adoptNext(attempt, result.next)) return;
     const continuation = this.eventsContinuation(selection, row);
@@ -1811,11 +1836,19 @@ class Connection {
     this.end("connected");
   }
 
+  /** What is read of the bots before a finished connection ends its attempt. */
+  private botsOnceConnected(): BotsReread {
+    return this.rowNeedsBots ||
+      [this.press, ...this.followers].some((press) => press.needsBots)
+      ? "awaited"
+      : "started";
+  }
+
   /** The list's own row says who has to approve, so it is read before this ends. */
   private async handToWaitingRow(attempt: Attempt): Promise<void> {
     const epoch = this.epoch;
     this.update({ kind: "pending" }, "checking", null);
-    await this.app.refresh(this.environmentId, this.movesBots, false, false);
+    await this.app.refresh(this.environmentId, this.botsReread, false, false);
     if (this.live() && epoch === this.epoch && this.attempt === attempt)
       this.end("awaiting_approval");
   }
@@ -1981,7 +2014,7 @@ class Connection {
       this.end("connected");
       await this.app.refresh(
         this.environmentId,
-        true,
+        "awaited",
         attempt.provider === "github",
         false,
       );
@@ -2022,7 +2055,7 @@ class Connection {
         this.end("cancelled");
         await this.app.refresh(
           this.environmentId,
-          this.movesBots,
+          this.botsReread,
           false,
           false,
         );
@@ -2033,7 +2066,7 @@ class Connection {
           this.end("awaiting_approval");
           await this.app.refresh(
             this.environmentId,
-            this.movesBots,
+            this.botsReread,
             false,
             false,
           );
