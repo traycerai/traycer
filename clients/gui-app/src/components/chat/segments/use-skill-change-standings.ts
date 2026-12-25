@@ -104,12 +104,23 @@ export function useSkillChangeStandings(
 ): readonly SkillChangeStanding[] {
   const environmentId = home?.environment.environmentId ?? null;
   const skillsFor = useListAnsweredSinceShown(environmentId, changes);
-  const decidedSkillIds = new Set(
-    changes
-      .filter((change) => listTells(change, home, skillsFor(change)) === "over")
-      .map((change) => change.skillId),
+  const decided = changes.filter(
+    (change) => listTells(change, home, skillsFor(change)) === "over",
   );
-  const histories = useSkillHistoriesQuery(environmentId, [...decidedSkillIds]);
+  const histories = useSkillHistoriesQuery(
+    environmentId,
+    [...new Set(decided.map((change) => change.skillId))],
+    // A decision stays as it was made.
+    (skillId, history) =>
+      decided
+        .filter((change) => change.skillId === skillId)
+        .every((change) =>
+          history.versions.some(
+            (entry) =>
+              entry.version === change.version && entry.decided !== null,
+          ),
+        ),
+  );
   return changes.map((change) =>
     standingOf(
       change,

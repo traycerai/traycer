@@ -1,5 +1,6 @@
-import { createContext, useEffect } from "react";
+import { createContext, useCallback, useEffect } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
@@ -18,9 +19,9 @@ export const WorkerSkillChangesContext =
 
 /**
  * What the workers of a bot, or of its thread, changed in the skill store,
- * oldest first: none until a read has answered. It is read while `reading`, now
- * and again every round, and keeps its last answer after that. A change is the
- * same object from one answer to the next.
+ * oldest first: none until a read has answered. It is read while `reading`:
+ * now, every round, and when the window gains focus. It keeps its last answer
+ * after that. A change is the same object from one answer to the next.
  */
 export function useWorkerSkillChanges(input: {
   readonly taskId: string;
@@ -46,20 +47,22 @@ export function useWorkerSkillChanges(input: {
       retry: false,
     }),
   );
+  const askAgain = useCallback(
+    () =>
+      queryClient.invalidateQueries(
+        { queryKey: skillStoreQueryKeys.workerChanges(userId, taskId, chatId) },
+        { cancelRefetch: false },
+      ),
+    [chatId, queryClient, taskId, userId],
+  );
+  useRefetchOnWindowFocus(askAgain);
   useEffect(() => {
     if (!reading) return undefined;
     return startVisibleInterval({
-      tick: () => {
-        void queryClient.invalidateQueries(
-          {
-            queryKey: skillStoreQueryKeys.workerChanges(userId, taskId, chatId),
-          },
-          { cancelRefetch: false },
-        );
-      },
+      tick: () => void askAgain(),
       intervalMs: WORKER_CHANGES_ROUND_MS,
       fireOnShow: true,
     });
-  }, [chatId, queryClient, reading, taskId, userId]);
+  }, [askAgain, reading]);
   return data ?? NO_CHANGES;
 }
