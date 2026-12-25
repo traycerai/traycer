@@ -3297,7 +3297,8 @@ function agentSurfaceOfKnown(
 /**
  * Payload kinds whose row is complete on itself: a rotation, the team rows
  * and the environment rows name secrets, hosts and people, never a chat to
- * open. A bot's rows name a conversation nothing in the app opens.
+ * open. A bot's rows name a conversation nothing in the app opens. An approved
+ * connection names an environment and a service.
  */
 const ROW_COMPLETE_PAYLOAD_KINDS = [
   "secret_rotated",
@@ -3317,6 +3318,7 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "sandbox_notice",
   "bot_thread_verdict",
   "bot_conversation",
+  "connector_approved",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 /** Never shown: readers drop these rows. */
@@ -3378,6 +3380,13 @@ function navigationPayloadFromKnown(
         chatId: known.chatId,
         requestId: known.requestId,
         requestBlockId: known.blockId,
+      };
+    case "bot_told":
+      return {
+        kind: "chat",
+        epicId: known.epicId,
+        chatId: known.chatId,
+        messageId: known.messageId,
       };
     case "epic":
       // Old terminal-agent-stopped rows use the persisted `epic` payload
