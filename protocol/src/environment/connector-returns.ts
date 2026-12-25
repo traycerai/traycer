@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { connectorBotAddressSchema } from "./connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "./connector-catalogue";
 import {
   connectorServiceActionSnapshotSchema,
@@ -44,6 +45,8 @@ export const connectorReturnCapabilitiesSchema = lazySchema(() =>
     fixedMcpCatalogueIds: z.array(z.string().refine(isFixedMcpCatalogueId)),
     /** One browser trip can collect the tools and the events approval. */
     continuesToEvents: z.literal(true).optional(),
+    /** A bot can have its own app in Teams, so a trip may name `teamsApproval`. */
+    teamsOwnApps: z.literal(true).optional(),
   }),
 );
 // An older app may see an additional provider, but cannot start it.
@@ -52,6 +55,7 @@ export const connectorReturnCapabilitiesReaderSchema = lazySchema(() =>
     providers: z.array(z.string().min(1)),
     fixedMcpCatalogueIds: z.array(z.string().min(1)),
     continuesToEvents: z.literal(true).optional().catch(undefined),
+    teamsOwnApps: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ConnectorReturnCapabilities = z.infer<
@@ -100,6 +104,17 @@ export function continuesToEventsProvider(
   }
 }
 
+/**
+ * What a trip for bots' own Teams apps asks Microsoft for. `full`: a Global
+ * administrator's approval for every bot, then the person's own sign-in.
+ * `submit`: this person may send bots in. `sign_in`: only the sign-in that is
+ * missing, with a choice of account.
+ */
+export const teamsApprovalSchema = lazySchema(() =>
+  z.enum(["full", "submit", "sign_in"]),
+);
+export type TeamsApproval = z.infer<typeof teamsApprovalSchema>;
+
 export const connectorReturnSelectionSchema = lazySchema(() =>
   z
     .strictObject({
@@ -118,6 +133,10 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       githubLinkId: z.uuid().optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
+      /** The trip connects bots' own apps, and answers with no install. */
+      teamsApproval: teamsApprovalSchema.optional(),
+      /** The bot whose row began it, which hears an administrator's answer. */
+      botAddress: connectorBotAddressSchema.optional(),
       /** The bot whose Add started this. A person who cancels in Slack ends that
        * bot's wait too. Send it once the server has answered that the bot waits:
        * an older sign-in service refuses it. */
@@ -125,6 +144,16 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
+      if (
+        selection.teamsApproval !== undefined &&
+        (catalogueId !== "teams" || part !== "events")
+      )
+        return false;
+      if (
+        selection.botAddress !== undefined &&
+        selection.teamsApproval === undefined
+      )
+        return false;
       if (
         selection.botChatId !== undefined &&
         (catalogueId !== "slack" || part === "person" || part === "tools")
@@ -545,11 +574,11 @@ function browserAnswerShapes(reader: boolean) {
     retry,
     ...names,
   });
-  return { object, label, names, retry, refused };
+  return { object, shown, label, names, retry, refused };
 }
 
 function receiveAnswerSchema(reader: boolean) {
-  const { object, names, retry, refused } = browserAnswerShapes(reader);
+  const { object, shown, names, retry, refused } = browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({ kind: z.literal("continue"), url: httpsUrl }),
     object({
@@ -560,6 +589,8 @@ function receiveAnswerSchema(reader: boolean) {
       code: manualCode,
       expiresAtMs,
       copied: z.boolean(),
+      /** An admin still has to approve what this connection asks for. */
+      approved: shown(z.literal(false)),
       /** The project list could not be read, so every project is connected. */
       projects: z.null().optional(),
       message: z.string().optional(),

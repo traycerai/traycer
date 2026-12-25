@@ -249,4 +249,37 @@ describe("connector usage projection", () => {
       [],
     );
   });
+
+  it("accepts optional more on complete rows without counting it in total, and rejects more on incomplete rows", () => {
+    const completeRow = {
+      provider: "teams",
+      installKey: "own-apps",
+      complete: true,
+      bots: [BOT],
+      total: 1,
+      more: 3,
+    };
+    expect(usage([completeRow]).installs).toEqual([completeRow]);
+    expect(
+      connectorUsageResponseSchema.safeParse({
+        environmentId: ENVIRONMENT_ID,
+        installs: [{ ...completeRow, total: 4 }],
+      }).success,
+    ).toBe(false);
+
+    const incompleteRow = {
+      provider: "teams",
+      installKey: "own-apps",
+      complete: false,
+      bots: [],
+      total: null,
+    };
+    expect(usage([incompleteRow]).installs).toEqual([incompleteRow]);
+    expect(
+      connectorUsageResponseSchema.safeParse({
+        environmentId: ENVIRONMENT_ID,
+        installs: [{ ...incompleteRow, more: 1 }],
+      }).success,
+    ).toBe(false);
+  });
 });
