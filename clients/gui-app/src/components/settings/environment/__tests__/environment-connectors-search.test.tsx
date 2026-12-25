@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import "./environment-mcp-servers-test-support";
 import {
   act,
@@ -259,6 +260,8 @@ describe("searching Connectors by a workspace name", () => {
 
   it("resets a selected category filter hiding Sentry and flashes Sentry's tile on reveal", async () => {
     await mountConnectorsRevealPage();
+    const toAdd = screen.getByRole("tab", { name: /^Add a connector/ });
+    await userEvent.click(toAdd);
     const categories = screen.getByRole("group", { name: "Category" });
     const all = within(categories).getByRole("button", { name: "All" });
     const development = within(categories).getByRole("button", {
@@ -270,12 +273,17 @@ describe("searching Connectors by a workspace name", () => {
     expect(all.getAttribute("aria-pressed")).toBe("false");
     expect(connectorsNamed("Sentry")).toEqual([]);
 
+    // The person is on the other part when Settings asks for the tile.
+    const yours = screen.getByRole("tab", { name: /^Your connectors/ });
+    await userEvent.click(yours);
+
     act(() => {
       useSettingsSearchStore
         .getState()
         .requestReveal("mcp-servers", connectorAnchor("sentry"));
     });
 
+    expect(toAdd.getAttribute("aria-selected")).toBe("true");
     expect(all.getAttribute("aria-pressed")).toBe("true");
     expect(development.getAttribute("aria-pressed")).toBe("false");
     await waitFor(() => {

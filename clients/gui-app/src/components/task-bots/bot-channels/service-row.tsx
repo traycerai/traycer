@@ -15,7 +15,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
+import {
+  ConnectorMarkBox,
+  ConnectorMarkImage,
+} from "@/components/settings/environment/connector-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -91,16 +94,11 @@ export function ServiceRow(props: {
       data-service={provider}
       className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3"
     >
-      <span
-        aria-hidden
-        className="row-span-2 flex size-8 items-center justify-center rounded-lg bg-foreground/6 text-ui-sm font-semibold text-muted-foreground sm:size-9"
-      >
-        <ConnectorMarkImage
-          id={provider}
-          className="size-4.5 sm:size-5"
-          fallback={name.slice(0, 1)}
-        />
-      </span>
+      <ConnectorMarkBox
+        id={provider}
+        className="row-span-2 size-8 rounded-lg text-ui-sm font-semibold text-muted-foreground sm:size-9"
+        fallback={name.slice(0, 1)}
+      />
       {menu === null ? (
         <span className="truncate text-ui-sm font-medium text-foreground">
           {name}

@@ -56,7 +56,7 @@ import { DiffersOnLink } from "./environment-host-controls";
 import { dropSecondPress } from "./drop-second-press";
 import { useConfigurationName } from "./mcp-servers-model";
 import { disconnectReach, disconnectTitle } from "./mcp-skills-copy";
-import { useRowPanel } from "./use-row-panel";
+import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
 interface GithubRowProps {
@@ -181,7 +181,7 @@ function GithubSettledHead(
   },
 ): ReactNode {
   const { page, connection, legacy } = props;
-  const usedBy = connectorBots(connection.row, page.usage);
+  const usedBy = connectorBots(connection.row, useLastUsage(page.usage));
   const [open, setOpen] = useRowPanel(usedBy);
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;
