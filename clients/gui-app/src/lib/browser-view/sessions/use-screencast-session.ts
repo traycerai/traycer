@@ -733,6 +733,13 @@ export function useScreencastSession(
     [controller, hostId, sessionId, tabId],
   );
 
+  useEffect(
+    () => () => {
+      controller.stopHearingLifts();
+    },
+    [controller],
+  );
+
   const retirePicture = useEffectEvent(
     (reason: "layout" | "stream" | "fallback") => {
       // A gesture can arrive before React commits the new presentation.

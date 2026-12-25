@@ -862,6 +862,161 @@ describe("a selection handle held", () => {
   });
 });
 
+describe("a finger beside others still on the page", () => {
+  const START = { clientX: 100, clientY: 100 } as const;
+
+  /** Takes the first finger's gesture from the page, with it still down. */
+  function holdInputAwhile(mounted: MountedController): void {
+    mounted.controller.setInputEnabled(false);
+    mounted.controller.setInputEnabled(true);
+    armViaGesture(mounted, 2);
+  }
+
+  const pointerTypes = (mounted: MountedController): string[] =>
+    framesOf(mounted, "pointer").map((frame) => frame.type);
+
+  it("starts nothing when it joins a gesture the page has lost", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    holdInputAwhile(mounted);
+    secondFingerDown(mounted, 2);
+
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  /** A lift the overlay does not hear: the finger is over another element. */
+  function liftElsewhere(
+    ending: "pointerUp" | "pointerCancel",
+    pointerId: number,
+  ): void {
+    const elsewhere = document.body.appendChild(document.createElement("div"));
+    fireEvent[ending](elsewhere, { pointerId, pointerType: "touch" });
+    elsewhere.remove();
+  }
+
+  it.each(["pointerUp", "pointerCancel"] as const)(
+    "begins a gesture once a lost finger has ended with %s elsewhere in the app",
+    (ending) => {
+      const mounted = mountPhone();
+      fingerDown(mounted, 1, START);
+      holdInputAwhile(mounted);
+      liftElsewhere(ending, 1);
+      secondFingerDown(mounted, 2);
+
+      expect(pointerTypes(mounted)).toEqual([
+        "touchStart",
+        "touchCancel",
+        "touchStart",
+      ]);
+    },
+  );
+
+  it("still counts a lost finger when another finger lifts elsewhere", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    holdInputAwhile(mounted);
+    liftElsewhere("pointerUp", 9);
+    secondFingerDown(mounted, 2);
+
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  it("listens on the window for lifts only while a finger is down", () => {
+    const mounted = mountPhone();
+    // Ids no earlier test leaves down: its controller still listens too.
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const liftListeners = (calls: typeof added.mock.calls) =>
+      calls.filter(
+        ([type]) => type === "pointerup" || type === "pointercancel",
+      );
+    fingerDown(mounted, 91, START);
+    secondFingerDown(mounted, 92);
+
+    fingerUp(mounted, 92, START);
+    expect(liftListeners(removed.mock.calls)).toEqual([]);
+
+    fingerUp(mounted, 91, START);
+    // The second finger's adds repeat the first's, which the window drops.
+    expect(liftListeners(removed.mock.calls)).toEqual(
+      liftListeners(added.mock.calls).slice(0, 2),
+    );
+  });
+
+  it("is not noted as a lost press when it joins a lost gesture while the page takes no input", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    fireEvent.pointerMove(mounted.overlay, {
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 100,
+      clientY: 160,
+    });
+    holdInputAwhile(mounted);
+    mounted.controller.setOpening(true);
+    secondFingerDown(mounted, 2);
+    fingerUp(mounted, 2, { clientX: 200, clientY: 300 });
+    mounted.controller.setOpening(false);
+    fireEvent(
+      mounted.imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: "typed after",
+      }),
+    );
+
+    expect(framesOf(mounted, "insertText").map((frame) => frame.text)).toEqual([
+      "typed after",
+    ]);
+  });
+
+  it("starts nothing when the first one landed while input was off", () => {
+    const mounted = mountPhone();
+    mounted.controller.setInputEnabled(false);
+    fingerDown(mounted, 1, START);
+    mounted.controller.setInputEnabled(true);
+    armViaGesture(mounted, 2);
+    secondFingerDown(mounted, 2);
+
+    expect(pointerTypes(mounted)).toEqual([]);
+
+    fingerUp(mounted, 2, START);
+    fingerUp(mounted, 1, START);
+    fingerDown(mounted, 3, START);
+    expect(pointerTypes(mounted)).toEqual(["touchStart"]);
+  });
+
+  it("does not hold back a new primary finger after a lift that never arrived", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    holdInputAwhile(mounted);
+
+    fingerDown(mounted, 2, START);
+    fireEvent.pointerMove(mounted.overlay, {
+      pointerId: 2,
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 100,
+      clientY: 160,
+    });
+    fingerUp(mounted, 2, { clientX: 100, clientY: 160 });
+
+    expect(pointerTypes(mounted)).toEqual([
+      "touchStart",
+      "touchCancel",
+      "touchStart",
+      "touchMove",
+      "touchEnd",
+    ]);
+  });
+});
+
 describe("the count of touches the page has been sent", () => {
   it("rises with each touchStart and rides the states shown after it", () => {
     const mounted = mountPhone();

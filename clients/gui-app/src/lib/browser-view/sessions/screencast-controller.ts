@@ -725,6 +725,8 @@ export interface ScreencastController {
   /** Only a single-finger mouse or wheel translation needs cancelling. */
   readonly cancelTouchForPinch: (pointerId: number) => boolean;
   readonly clearLocalArm: (notifyHost: boolean) => void;
+  /** For a tile that is gone: a lift that never came would keep it alive. */
+  readonly stopHearingLifts: () => void;
   /** The host ended this viewer: it answers nothing more. */
   readonly noteViewerEnded: () => void;
   /**
@@ -1682,6 +1684,11 @@ export function createScreencastController(options: {
    * meanwhile, only the finger's lift says whether the page lost a tap.
    */
   const refusedTouches = new Map<number, RefusedTouch>();
+  /**
+   * The fingers down on the page, also those it never gets. `isPrimary` can't
+   * tell which is the first: it counts one that rests elsewhere in the app too.
+   */
+  const fingersOnPage = new Set<number>();
   let focusPress: FocusPress | null = null;
   let pendingInput: PendingInput[] = [];
   let pressWaiters: (() => void)[] = [];
@@ -6897,6 +6904,37 @@ export function createScreencastController(options: {
     return true;
   };
 
+  const stopHearingLifts = (): void => {
+    window.removeEventListener("pointerup", onPageFingerLifted, true);
+    window.removeEventListener("pointercancel", onPageFingerLifted, true);
+  };
+
+  /** On the window: a finger the page has lost can lift anywhere in the app. */
+  function onPageFingerLifted(event: PointerEvent): void {
+    fingersOnPage.delete(event.pointerId);
+    if (fingersOnPage.size === 0) stopHearingLifts();
+  }
+
+  const noteFingerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    if (event.pointerType !== "touch") return;
+    // A primary finger is alone on the screen: any other's lift was missed.
+    if (event.isPrimary) fingersOnPage.clear();
+    fingersOnPage.add(event.pointerId);
+    window.addEventListener("pointerup", onPageFingerLifted, true);
+    window.addEventListener("pointercancel", onPageFingerLifted, true);
+  };
+
+  /**
+   * A finger that joins others on the page never begins a gesture, though the
+   * page may have lost theirs.
+   */
+  const joinsFingersOnPage = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): boolean =>
+    event.pointerType === "touch" ? fingersOnPage.size > 1 : !event.isPrimary;
+
   const isPageContact = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): boolean =>
@@ -6921,7 +6959,7 @@ export function createScreencastController(options: {
       readNativeTouch?.() !== true;
     if (joined !== undefined) joined.contact.secondFinger = true;
     else if (
-      (!event.isPrimary && !claimOnLift) ||
+      (joinsFingersOnPage(event) && !claimOnLift) ||
       nativeTouches.size > 0 ||
       activeTouch !== null
     )
@@ -7139,7 +7177,7 @@ export function createScreencastController(options: {
     sendKeptTouchMoves();
     const first = nativeTouches.values().next().value;
     if (
-      (first === undefined && !event.isPrimary) ||
+      (first === undefined && joinsFingersOnPage(event)) ||
       nativeTouches.has(event.pointerId) ||
       nativeTouches.size >= 2
     )
@@ -8457,6 +8495,7 @@ export function createScreencastController(options: {
       settlePressWaiters();
     },
     clearLocalArm,
+    stopHearingLifts,
     noteViewerEnded: () => {
       failSentCopies(false);
       clearLocalArm(false);
@@ -8684,6 +8723,7 @@ export function createScreencastController(options: {
       // settlement when the touch viewer can read page focus; its other
       // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
+        noteFingerDown(event);
         if (!inputEnabled) return;
         // A finger on a selection handle owns the gesture: the page gets no
         // contact until it lets go, so the selection is not dismissed.
