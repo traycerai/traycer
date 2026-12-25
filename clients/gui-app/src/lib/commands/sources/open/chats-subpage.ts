@@ -1520,6 +1520,11 @@ function openerPageHits(
  * owner or host is another chat. Any other row of the viewer's own is read as
  * the held rows are; a teammate's that the task's cloud list does not show yet
  * waits for it, since only that list can open it.
+ *
+ * A chat that moves changes computer in the search and in the cloud list, and
+ * nothing in either says which was read later. So a row that list places on
+ * another computer is left out until the two agree, unless a held copy agrees
+ * with it. Every cloud row counts, the ones folded into held chats included.
  */
 function openerSearchHits(
   held: HeldOpenerChats,
@@ -1533,10 +1538,16 @@ function openerSearchHits(
     if (chat.source === "local") localById.set(chat.chatId, chat);
     else
       cloudByOwnerAndId.set(
-        `${chat.ownerUserId ?? ""}\u0000${chat.chatId}`,
+        ownerAndId(chat.ownerUserId ?? "", chat.chatId),
         chat,
       );
   }
+  const cloudHostIds = new Map(
+    inputs.allCloudRows.map((chat) => [
+      ownerAndId(chat.identity.ownerUserId, chat.identity.chatId),
+      chat.ownerHostId,
+    ]),
+  );
   const census = chatSearchCensus(inputs.projection, rows);
   return rows.flatMap((row): OpenerSearchHit[] => {
     const projected = chatProjectionFromAnswer(row, viewerUserId);
@@ -1545,9 +1556,10 @@ function openerSearchHits(
       ? "bots"
       : chatSearchSlice(facts);
     const local = heldMatch(localById.get(row.chatId), row);
-    const cloud = cloudByOwnerAndId.get(
-      `${row.ownerUserId}\u0000${row.chatId}`,
-    );
+    const key = ownerAndId(row.ownerUserId, row.chatId);
+    const cloudHostId = cloudHostIds.get(key) ?? row.originHostId;
+    if (local === undefined && cloudHostId !== row.originHostId) return [];
+    const cloud = cloudByOwnerAndId.get(key);
     const chat = local ?? cloud ?? ownUnheldChat(held, projected, census);
     if (chat === null) return [];
     // One id per owner, chat and host, however the task holds the chat.
@@ -1608,6 +1620,10 @@ function placedKind(
   return settledTaskChatRole(facts, census) === "agent"
     ? "worker"
     : "legacy-chat";
+}
+
+function ownerAndId(ownerUserId: string, chatId: string): string {
+  return `${ownerUserId}\u0000${chatId}`;
 }
 
 /** `local` when it is the same chat as `row`: same owner and host, where known. */

@@ -754,6 +754,158 @@ describe("which row a match opens as", () => {
   });
 });
 
+describe("a match whose computer the cloud list disagrees with", () => {
+  function cloudListNames(ownerUserId: string, ownerHostId: string): void {
+    held.cloudChats = [
+      cloudChatOn({
+        chatId: "moved",
+        ownerUserId,
+        ownerHostId,
+        title: "Cloud alpha",
+        chatKind: "bot",
+        threadOf: null,
+        parentChatId: null,
+      }),
+    ];
+  }
+
+  it.each([
+    { whose: "a teammate's", ownerUserId: "teammate-1" },
+    { whose: "the viewer's own", ownerUserId: TITLE_SEARCH_VIEWER_ID },
+  ])(
+    "lists no hit for $whose chat until the two agree, then opens it on that computer",
+    async ({ ownerUserId }) => {
+      cloudListNames(ownerUserId, "host-a");
+      host.rows = [
+        chatRow({
+          chatId: "moved",
+          title: "Row alpha",
+          ownerUserId,
+          originHostId: "host-b",
+          origin: ownerUserId === TITLE_SEARCH_VIEWER_ID ? "own" : "foreign",
+        }),
+      ];
+      const view = mountOpener();
+      fireEvent.click(screen.getByRole("option", { name: "Bots" }));
+      await advance(100);
+      await advance(100);
+
+      await typeInto("alpha");
+
+      expect(recordedSearches(host).length).toBeGreaterThan(0);
+      expect(optionWith("Cloud alpha")).toBeNull();
+      expect(optionWith("Row alpha")).toBeNull();
+
+      cloudListNames(ownerUserId, "host-b");
+      view.rerender(openerElement());
+
+      const hit = optionWith("Cloud alpha");
+      if (hit === null) throw new Error("no Cloud alpha row");
+      fireEvent.click(hit);
+
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+      expect(openedRef()).toMatchObject({
+        type: "published-chat",
+        chatId: "moved",
+        ownerUserId,
+        ownerHostId: "host-b",
+        taskId: "epic-1",
+      });
+    },
+  );
+
+  it("still opens a held copy that matches the row, though the cloud list names another computer", async () => {
+    holdChats([heldChat("moved", { title: "Held alpha", hostId: "host-b" })]);
+    cloudListNames(TITLE_SEARCH_VIEWER_ID, "host-a");
+    host.rows = [
+      chatRow({ chatId: "moved", title: "Row alpha", originHostId: "host-b" }),
+    ];
+    await openPage("Bots");
+
+    await typeInto("alpha");
+
+    const hit = optionWith("Held alpha");
+    if (hit === null) throw new Error("no Held alpha row");
+    fireEvent.click(hit);
+
+    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+    expect(openedRef()).toMatchObject({
+      type: "chat",
+      id: "moved",
+      hostId: "host-b",
+    });
+  });
+
+  it("lists no hit on the row's computer when the viewer's own cloud row, folded into the held chat, names the held one", async () => {
+    holdChats([heldChat("moved", { title: "Held alpha", hostId: "host-a" })]);
+    cloudListNames(TITLE_SEARCH_VIEWER_ID, "host-a");
+    host.rows = [
+      chatRow({ chatId: "moved", title: "Row alpha", originHostId: "host-b" }),
+    ];
+    await openPage("Bots");
+
+    await typeInto("alpha");
+
+    expect(recordedSearches(host).length).toBeGreaterThan(0);
+    expect(optionWith("Row alpha")).toBeNull();
+    expect(optionWith("Held alpha")).toBeNull();
+    expect(optionWith("Cloud alpha")).toBeNull();
+  });
+
+  it("opens the row's computer when the cloud list has no row for the chat", async () => {
+    holdChats([heldChat("moved", { title: "Held alpha", hostId: "host-a" })]);
+    host.rows = [
+      chatRow({ chatId: "moved", title: "Row alpha", originHostId: "host-b" }),
+    ];
+    await openPage("Bots");
+
+    await typeInto("alpha");
+
+    const hit = optionWith("Row alpha");
+    if (hit === null) throw new Error("no Row alpha row");
+    fireEvent.click(hit);
+    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+    expect(openedRef()).toMatchObject({
+      type: "chat",
+      id: "moved",
+      hostId: "host-b",
+    });
+  });
+
+  it("lists no hit from an older page than the cloud list, then opens it once a new answer agrees", async () => {
+    cloudListNames("teammate-1", "host-b");
+    const rowOn = (originHostId: string) =>
+      chatRow({
+        chatId: "moved",
+        title: "Row alpha",
+        ownerUserId: "teammate-1",
+        originHostId,
+        origin: "foreign",
+      });
+    host.rows = [rowOn("host-a")];
+    await openPage("Bots");
+
+    await typeInto("alpha");
+
+    expect(recordedSearches(host).length).toBeGreaterThan(0);
+    expect(optionWith("Cloud alpha")).toBeNull();
+    expect(optionWith("Row alpha")).toBeNull();
+
+    host.rows = [rowOn("host-b")];
+    await typeInto("alph");
+
+    const hit = optionWith("Cloud alpha");
+    if (hit === null) throw new Error("no Cloud alpha row");
+    fireEvent.click(hit);
+    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+    expect(openedRef()).toMatchObject({
+      type: "published-chat",
+      chatId: "moved",
+      ownerHostId: "host-b",
+    });
+  });
+});
+
 describe("Workers page", () => {
   const worker = (id: string, title: string) =>
     chatRow({ chatId: id, title, chatKind: "agent", parentChatId: "x" });
