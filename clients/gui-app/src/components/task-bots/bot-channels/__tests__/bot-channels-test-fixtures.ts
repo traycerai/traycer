@@ -313,6 +313,7 @@ interface ServerState {
   teamsAppFailure: BotConnectorSettingsFailure | null;
   teamsChoices: TeamsAppChoices;
   teamsChoicesFailure: BotConnectorSettingsFailure | null;
+  teamsAppGetGate: Promise<void> | null;
   /** Holds each write about the bot's Teams app until it settles. */
   teamsWriteGate: Promise<void> | null;
   /** The state a write leaves, or its failure. Unset, a write changes nothing. */
@@ -1290,6 +1291,7 @@ export function createServer(init: Partial<ServerState>): Server {
     teamsAppFailure: null,
     teamsChoices: { ofName: null, choices: [] },
     teamsChoicesFailure: null,
+    teamsAppGetGate: null,
     teamsWriteGate: null,
     onTeamsWrite: null,
     ...init,
@@ -1397,6 +1399,8 @@ function appGate(
       return state.slackAppConnectGate;
     case "slack-app.disconnect":
       return state.slackAppDisconnectGate;
+    case "teams-app.get":
+      return state.teamsAppGetGate;
     case "teams-app.teams":
     case "teams-app.submit":
     case "teams-app.disconnect":

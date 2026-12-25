@@ -534,6 +534,16 @@ function inChatService(
   );
 }
 
+/** Whether the bot can be messaged through an app of its own. */
+function ownAppInService({ slackApp, teamsApp }: BotChannelsForm): boolean {
+  const teams = teamsApp.query.data?.teamsApp;
+  return (
+    (slackApp.own && slackApp.query.data?.state === "connected") ||
+    // Connected in no team yet, nobody there can reach the bot.
+    (teams?.state === "connected" && teams.teams.length > 0)
+  );
+}
+
 /**
  * The tab of a window opened on no tab in particular: Channels while the bot
  * is in no chat service. Null until the reads answer.
@@ -542,15 +552,24 @@ function openingTab(
   connectors: BotConnectorForms,
 ): "profile" | "channels" | null {
   const { mentions, sandboxRemoved } = connectors;
-  const { channels, slackApp } = connectors.channels;
-  const reads = slackApp.own ? [channels, slackApp.query] : [channels];
+  const { channels, slackApp, teamsApp } = connectors.channels;
+  const reads = [
+    channels,
+    ...(slackApp.own ? [slackApp.query] : []),
+    ...(teamsApp.own ? [teamsApp.query] : []),
+  ];
   if (sandboxRemoved || mentions.failed || reads.some((read) => read.isError))
     return "profile";
-  if (!channels.isSuccess || mentions.pending || slackApp.query.isLoading)
+  if (
+    !channels.isSuccess ||
+    mentions.pending ||
+    reads.some((read) => read.isLoading)
+  )
     return null;
-  const offered = slackApp.own || channels.data.length > 0;
-  const inSlack = slackApp.own && slackApp.query.data?.state === "connected";
-  return !offered || inSlack || inChatService(channels.data, mentions)
+  const offered = slackApp.own || teamsApp.own || channels.data.length > 0;
+  return !offered ||
+    ownAppInService(connectors.channels) ||
+    inChatService(channels.data, mentions)
     ? "profile"
     : "channels";
 }

@@ -47,7 +47,9 @@ import {
   restorePhoneViewport,
 } from "@/components/settings/__tests__/phone-viewport";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { OwnTeamsAppState } from "@/components/task-bots/bot-channels/teams-row";
 import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
+import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
 
 setupDialogChannelsHooks();
 
@@ -484,6 +486,13 @@ describe("the stored name and mascot", () => {
   });
 });
 
+/** The bot's own Teams app, connected and in one team. */
+function teamsAppInOneTeam(): OwnTeamsAppState {
+  const { app } = TEAMS_PAGE_STATES.on;
+  if (app.state !== "connected") throw new Error("Teams app not connected");
+  return { ...app, teams: app.teams.slice(0, 1) };
+}
+
 describe("the tab the window opens on", () => {
   it("is Channels for a bot in no chat service, once the reads answer", async () => {
     const reads = deferred();
@@ -495,6 +504,16 @@ describe("the tab the window opens on", () => {
     expect(selected("Profile")).toBe(true);
 
     reads.resolve();
+
+    await waitFor(() => expect(selected("Channels")).toBe(true));
+  });
+
+  it("is Channels for a bot whose own Teams app is in no team yet", async () => {
+    const server = createServer({
+      channels: [],
+      teamsApp: TEAMS_PAGE_STATES["each-approved"].app,
+    });
+    openWindow(server, OWNER_ID);
 
     await waitFor(() => expect(selected("Channels")).toBe(true));
   });
@@ -521,9 +540,42 @@ describe("the tab the window opens on", () => {
         mentionsFailure: { kind: "unavailable" as const },
       },
     },
+    {
+      name: "in Teams with its own app",
+      init: { channels: [DISABLED_SLACK], teamsApp: teamsAppInOneTeam() },
+    },
+    {
+      name: "whose Teams app read fails",
+      init: {
+        channels: [DISABLED_SLACK],
+        teamsAppFailure: { kind: "unavailable" as const },
+      },
+    },
   ])("is Profile for a bot $name", async ({ init }) => {
     const server = createServer(init);
     openWindow(server, OWNER_ID);
+    await readsAnswered(server);
+
+    expect(selected("Profile")).toBe(true);
+  });
+
+  it("stays on Profile until the Teams app read answers", async () => {
+    const read = deferred();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      teamsApp: teamsAppInOneTeam(),
+      teamsAppGetGate: read.promise,
+    });
+    openWindow(server, OWNER_ID);
+    await waitFor(() => {
+      expect(opsOf(server, "channels.list")).not.toHaveLength(0);
+      expect(opsOf(server, "teams-app.get")).not.toHaveLength(0);
+      // The held read is the only one still out.
+      expect(dialogState.queryClient.isFetching()).toBe(1);
+    });
+    expect(selected("Profile")).toBe(true);
+
+    read.resolve();
     await readsAnswered(server);
 
     expect(selected("Profile")).toBe(true);
