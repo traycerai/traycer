@@ -125,18 +125,42 @@ function timeSpan(firstAt: number, lastAt: number): string {
   return first === last ? first : `${first} to ${last}`;
 }
 
-/** The service and what people call the event there, "Sentry · CHECKOUT-42". */
+/**
+ * The service and what people call the event there, "Sentry · CHECKOUT-42". An
+ * incident goes by what it is about, "PagerDuty · search".
+ */
 export function externalEventName(
   sender: ExternalMessage["sender"],
   event: ExternalEvent,
 ): string {
-  const reference = connectorHeaderLabel(event.reference ?? "");
+  const about = sender.provider === "pagerduty" ? incidentService(event) : null;
   return [
-    connectorHeaderLabel(connectorProviderLabel(sender.provider)),
-    reference.length > 0 ? reference : connectorHeaderLabel(event.title),
+    connectorProviderLabel(sender.provider),
+    about ??
+      (connectorHeaderLabel(event.reference ?? "") ||
+        connectorHeaderLabel(event.title)),
   ]
+    .map(connectorHeaderLabel)
     .filter((part) => part.length > 0)
     .join(" · ");
+}
+
+/** An incident's urgency, as a computer words it. */
+const INCIDENT_URGENCIES: ReadonlySet<string> = new Set(["High", "Low"]);
+
+/**
+ * The PagerDuty service an incident is of. Its facts say what happened, then
+ * the urgency, then the service; either of those two can be missing.
+ */
+export function incidentService({ facts }: ExternalEvent): string | null {
+  const [, ...known] = facts;
+  const last = known.at(-1);
+  if (
+    last === undefined ||
+    (known.length === 1 && INCIDENT_URGENCIES.has(last))
+  )
+    return null;
+  return connectorHeaderLabel(last) || null;
 }
 
 /** Whether a row draws what a trigger brought, which no person here wrote. */
