@@ -264,7 +264,8 @@ export const telegramBotsResponseSchema = lazySchema(() =>
     /** How many bots of the environment have a Telegram bot. */
     connected: z.number().int().nonnegative(),
     waiting: z.array(telegramWaitingBotSchema),
-    choices: z.array(telegramChoiceSchema),
+    /** The bots this person may change that have one. Waiting ones aren't here. */
+    taken: z.array(connectorBotKeySchema),
   }),
 );
 export const telegramBotsResponseReaderSchema = lazySchema(() =>
@@ -275,7 +276,7 @@ export const telegramBotsResponseReaderSchema = lazySchema(() =>
         .extend({ bot: connectorBotKeySchema.strip() })
         .strip(),
     ),
-    choices: z.array(telegramChoiceReaderSchema),
+    taken: z.array(connectorBotKeySchema.strip()),
   }),
 );
 export type TelegramBotsResponse = z.infer<typeof telegramBotsResponseSchema>;
