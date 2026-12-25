@@ -380,6 +380,61 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element?.scrollIntoView({ block: "center", inline: "nearest" });
     return { revealed: element !== null };
   };
+  // Where what scrolls the element starts: a panel around it, or the page.
+  const scrollportTop = (element: Element): number => {
+    let around = element.parentElement;
+    while (around !== null) {
+      if (
+        around.scrollHeight > around.clientHeight &&
+        getComputedStyle(around).overflowY !== "visible"
+      )
+        return Math.max(around.getBoundingClientRect().top, 0);
+      around = around.parentElement;
+    }
+    return 0;
+  };
+  // The height of a bar kept over the top of what scrolls the element, such as
+  // a sticky header. Asked a little below the edge, where a bar set off from it
+  // is and a reading-progress line is not.
+  const pinnedBarHeight = (element: Element): number => {
+    const { left, width } = element.getBoundingClientRect();
+    const middle = Math.min(
+      Math.max(left + width / 2, 0),
+      window.innerWidth - 1,
+    );
+    const top = scrollportTop(element);
+    let over = document.elementFromPoint(middle, top + 12);
+    while (over !== null && !over.contains(element)) {
+      const { position } = getComputedStyle(over);
+      if (position === "sticky" || position === "fixed")
+        return over.getBoundingClientRect().bottom - top;
+      over = over.parentElement;
+    }
+    return 0;
+  };
+  // Moves the page only for an element that is out of view, or partly so: one
+  // the reader can see stays where they pressed it.
+  const scrollIntoClearView = (element: HTMLElement | SVGElement) => {
+    const { scrollMarginTop, scrollMarginBottom } = element.style;
+    element.style.scrollMarginTop = `${String(pinnedBarHeight(element) + 12)}px`;
+    element.style.scrollMarginBottom = "12px";
+    element.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    element.style.scrollMarginTop = scrollMarginTop;
+    element.style.scrollMarginBottom = scrollMarginBottom;
+  };
+  const keepElementInView = (params: Record<string, unknown>) => {
+    const element = locate(params);
+    if (!(element instanceof HTMLElement || element instanceof SVGElement))
+      return {};
+    scrollIntoClearView(element);
+    // That scroll can itself bring a sticky bar to the top.
+    scrollIntoClearView(element);
+    return {};
+  };
   // Adopts a source-side tid insertion into the live document, so a first
   // comment resolves its pin here without reloading the board.
   const validStampParams = (
@@ -508,6 +563,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       };
     },
     "traycer/canvas/reveal-element": revealElement,
+    "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
     "traycer/canvas/unstamp-tid": unstampTid,
     "traycer/canvas/set-text": setText,

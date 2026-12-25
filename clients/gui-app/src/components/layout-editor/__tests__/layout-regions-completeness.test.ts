@@ -101,6 +101,7 @@ const SURFACE_OWNED_LEAVES: Readonly<
 
 const EVERY_REGION_HIDDEN: LayoutOverrides = {
   homeTab: { shown: "hidden" },
+  tracyTab: { shown: "hidden" },
   usageLimits: { shown: "hidden" },
   resourceMonitor: { shown: "hidden" },
   minimap: { shown: "hidden" },
@@ -175,9 +176,9 @@ function keysReachableFromRows(region: RegionId): ReadonlyArray<string> {
 }
 
 describe("the region registry covers every region", () => {
-  it("lists all twenty-eight regions, grouped by surface", () => {
-    expect(LAYOUT_REGION_IDS).toHaveLength(28);
-    expect(new Set(LAYOUT_REGION_IDS).size).toBe(28);
+  it("lists all twenty-nine regions, grouped by surface", () => {
+    expect(LAYOUT_REGION_IDS).toHaveLength(29);
+    expect(new Set(LAYOUT_REGION_IDS).size).toBe(29);
     const surfaceOrder = LAYOUT_REGION_IDS.map(
       (id) => regionFacts(id).surface,
     ).map((surface) =>
@@ -185,6 +186,15 @@ describe("the region registry covers every region", () => {
     );
     expect(surfaceOrder).toEqual([...surfaceOrder].sort((a, b) => a - b));
     expect(surfaceOrder).not.toContain(-1);
+  });
+
+  it("shows Tracy by default in every preset, unlike Home", () => {
+    for (const preset of ["default", "compact", "detailed"] as const) {
+      expect(effectiveLayoutValues(preset, {}).tracyTab.shown, preset).toBe(
+        "shown",
+      );
+    }
+    expect(effectiveLayoutValues("default", {}).homeTab.shown).toBe("hidden");
   });
 
   it("gives every region a name, a place and something to search it by", () => {
@@ -363,7 +373,7 @@ describe("state words", () => {
     expect(
       regionStateWord(
         "runningAgents",
-        PRESET_VALUES.default,
+        PRESET_VALUES.detailed,
         DEFAULT_ARRANGEMENT,
         FACTS,
       ),

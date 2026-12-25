@@ -81,17 +81,6 @@ export function secretRowDetail(input: {
   return parts.join(" · ");
 }
 
-/** On a team's host, in place of the list's actions. */
-export const TEAM_SECRETS_LINE =
-  "Team secrets are used on the team's sandboxes.";
-
-/** {@link TEAM_SECRETS_LINE}; `computers`: the server gives secrets to computers. */
-export function teamSecretsLine(computers: boolean): string {
-  return computers
-    ? "Team secrets are used on the team's sandboxes and computers."
-    : TEAM_SECRETS_LINE;
-}
-
 /** On the page once the server gives secrets to computers. */
 export const SECRETS_CURSOR_LINE =
   "On a computer, a Cursor agent can use a secret only in commands it runs with Traycer's shell.";

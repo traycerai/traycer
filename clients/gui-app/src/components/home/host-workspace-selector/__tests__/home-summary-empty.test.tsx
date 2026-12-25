@@ -491,6 +491,7 @@ function renderControlWithDisabled(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={null}
           disabled={disabled}
           stagingKey={{
@@ -542,6 +543,7 @@ function renderControlInWorkspaceRow(rowWidth: number): QueryClient {
         <ComposerWorkspaceRow
           workspaceControls={
             <ActiveHostWorkspaceControls
+              folderless={false}
               sandboxStaging={null}
               disabled={false}
               stagingKey={{
@@ -591,6 +593,7 @@ function DelayedBranchValidationHarness() {
   return (
     <>
       <ActiveHostWorkspaceControls
+        folderless={false}
         sandboxStaging={null}
         disabled={false}
         stagingKey={{ surface: "landing", hostId: "host-home", draftId: null }}
@@ -831,6 +834,7 @@ describe("landing workspace summary empty state", () => {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <ActiveHostWorkspaceControls
+            folderless={false}
             sandboxStaging={{
               surfaceKey,
               task: null,
@@ -867,6 +871,42 @@ describe("landing workspace summary empty state", () => {
     queryClient.clear();
   });
 
+  it.each(["inline", "stacked"] as const)(
+    "offers the computer and no folders to a chat that starts with none (%s)",
+    (layout) => {
+      render(
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false, gcTime: 0 } },
+            })
+          }
+        >
+          <TooltipProvider>
+            <ActiveHostWorkspaceControls
+              folderless
+              sandboxStaging={null}
+              disabled={false}
+              stagingKey={{
+                surface: "landing",
+                hostId: "host-home",
+                draftId: null,
+              }}
+              workspaceSeed={null}
+              seedIntent={null}
+              seedIntentOverride={null}
+              layout={layout}
+              hostScope={{ kind: "active" }}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByRole("button", { name: /^Host:/ })).toBeDefined();
+      expect(screen.queryByTestId("folder-add")).toBeNull();
+    },
+  );
+
   it("offers Open terminal instead beside the staged block, and runs the surface's terminal when pressed", () => {
     const surfaceKey = "landing:window-test";
     const openTerminalInstead = vi.fn<() => void>();
@@ -877,6 +917,7 @@ describe("landing workspace summary empty state", () => {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <ActiveHostWorkspaceControls
+            folderless={false}
             sandboxStaging={{ surfaceKey, task: null, openTerminalInstead }}
             disabled={false}
             stagingKey={{

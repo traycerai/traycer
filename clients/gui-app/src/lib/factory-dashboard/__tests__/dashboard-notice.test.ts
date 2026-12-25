@@ -129,6 +129,17 @@ describe("what a notice says", () => {
     );
   });
 
+  it("names several renamed tabs as several", () => {
+    const set = notice("set", [
+      wholeTab("renamed", "usage", "Spend"),
+      wholeTab("renamed", "work", "Results"),
+    ]);
+
+    expect(noticeSentence(set, "overview")).toBe(
+      "renamed tabs to Spend and Results on Dec 21.",
+    );
+  });
+
   it("keeps a chart apart from a whole tab, whatever its tab's id", () => {
     const set = notice("set", [
       wholeTab("added", "spend", "Spend"),

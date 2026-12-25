@@ -621,6 +621,8 @@ function channelLocks(props: ChannelSectionProps) {
     sandboxRemoved,
     removeLocked,
     locked: removeLocked || sandboxRemoved,
+    // The row of a bot's own app offers nobody what they may not change.
+    ownAppLocked: props.disabled || sandboxRemoved,
   };
 }
 /** After its sandbox is gone, a bot's app can only be removed. */
@@ -713,7 +715,8 @@ function ChannelList(
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const section = useRef<HTMLElement>(null);
   const keyboard = useKeyboardStays(section);
-  const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
+  const { sandboxRemoved, removeLocked, locked, ownAppLocked } =
+    channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
   const mentionProps = {
@@ -882,15 +885,17 @@ function ChannelList(
   function ownSlack(): ListedService | AddableService | null {
     if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
     if (slack.state === null)
-      return addable("slack", locked || slack.busy, () => slack.press("add"));
+      return addable("slack", ownAppLocked || slack.busy || !slack.canAdd, () =>
+        slack.press("add"),
+      );
     return {
       provider: "slack",
       row: (
         <SlackServiceRow
           slack={slack}
           state={slack.state}
-          locked={locked}
-          removeLocked={removeLocked}
+          locked={ownAppLocked}
+          removeLocked={props.disabled}
           menu={beforeMenuPress(chatListening.slack.menu, () => {
             chatListening.teams.close();
             teams.closePanel();
@@ -902,7 +907,9 @@ function ChannelList(
   function ownTeams(): ListedService | AddableService | null {
     if (!form.teamsApp.own) return null;
     if (!teamsRowShown(teams))
-      return teams.add === null ? null : addable("teams", locked, teams.add);
+      return teams.add === null
+        ? null
+        : addable("teams", ownAppLocked, teams.add);
     return {
       provider: "teams",
       row: (

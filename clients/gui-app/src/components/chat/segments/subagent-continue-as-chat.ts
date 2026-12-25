@@ -14,6 +14,7 @@ import { subagentCardPath } from "@/components/chat/segments/subagent-display";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import type { SubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { useEpicContinueSubagent } from "@/hooks/epic/use-epic-continue-subagent-mutation";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
   openCreatedChatWhenProjected,
@@ -74,8 +75,9 @@ function openSubagentCard(
 /**
  * The open card's action, or `null` where it is not offered - no view open, a
  * harness whose subagents cannot be continued, a reader who cannot act on the
- * chat, a host that predates the verb - and outside a chat tile altogether (an
- * isolated render, a test). The control then is not drawn.
+ * chat, a host that predates the verb, the assistant task, where the copy would
+ * be a second bot - and outside a chat tile altogether (an isolated render, a
+ * test). The control then is not drawn.
  */
 export const SubagentContinueAsChatContext =
   createContext<SubagentContinueAsChat | null>(null);
@@ -127,6 +129,7 @@ export function useSubagentContinueAsChat(
     hostId,
     "epic.continueSubagent",
   );
+  const assistantTask = useIsAssistantTask(epicId);
   const { isPending: requestPending, mutate } = useEpicContinueSubagent();
   const owner = useMemo(
     () => openSubagentCard(args.messages, openId),
@@ -148,6 +151,7 @@ export function useSubagentContinueAsChat(
   const isStreaming = card?.isStreaming === true;
   // A workflow run rides a subagent card and is a fleet, not a conversation.
   const offered =
+    !assistantTask &&
     card !== null &&
     card.workflowMeta === null &&
     canAct &&

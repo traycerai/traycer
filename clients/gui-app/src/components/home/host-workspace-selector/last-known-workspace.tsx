@@ -14,15 +14,16 @@ const LAST_KNOWN = "Last known";
 
 /**
  * A chat's computer and folders as this app last had them, to read only. Its
- * rows name no host client, so opening them asks no host.
+ * rows name no host client, so opening them asks no host. `folders` is `null`
+ * for a chat of a task that has none.
  */
 export function LastKnownWorkspace(props: {
   readonly hostId: string;
-  readonly folders: ReadonlyArray<LiveChatFolder>;
+  readonly folders: ReadonlyArray<LiveChatFolder> | null;
 }) {
   const { hostId, folders } = props;
   const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
-  const items = useMemo(() => folders.map(lastKnownItem), [folders]);
+  const items = useMemo(() => folders?.map(lastKnownItem) ?? null, [folders]);
   return (
     <div
       data-layout-passive
@@ -34,14 +35,16 @@ export function LastKnownWorkspace(props: {
           {hostLabel}
         </span>
       )}
-      <div className="min-w-0 flex-[0_1_auto] overflow-hidden">
-        <WorkspaceSummaryTrigger
-          items={items}
-          readOnly
-          readOnlyNote={LAST_KNOWN}
-          bindingResolved
-        />
-      </div>
+      {items === null ? null : (
+        <div className="min-w-0 flex-[0_1_auto] overflow-hidden">
+          <WorkspaceSummaryTrigger
+            items={items}
+            readOnly
+            readOnlyNote={LAST_KNOWN}
+            bindingResolved
+          />
+        </div>
+      )}
       <span className="shrink-0 text-ui-xs">{LAST_KNOWN}</span>
     </div>
   );

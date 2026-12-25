@@ -108,7 +108,7 @@ export function TaskLabelsSheet(props: {
                 poolLabelFallback: false,
                 rightsUnknown: false,
               }}
-              surface={{ kind: "sheet", onClose: props.onClose }}
+              surface="sheet"
               autoFocusSearch={false}
               onExit={props.onClose}
               handleRef={panelHandle}
@@ -135,7 +135,7 @@ function TabTaskLabelsPanel(props: {
         poolLabelFallback: true,
         rightsUnknown: rights.rightsUnknown,
       }}
-      surface={{ kind: "sheet", onClose: props.onClose }}
+      surface="sheet"
       autoFocusSearch={false}
       onExit={props.onClose}
       handleRef={props.handleRef}

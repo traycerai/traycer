@@ -54,7 +54,10 @@ export interface TeamsRowControl {
   readonly dismissTrip: () => void;
   /** The first read failed, so nothing is known of the bot in Teams. */
   readonly unread: { readonly retry: () => void } | null;
-  /** Adds the bot to Teams. Null where a press could do nothing. */
+  /**
+   * Adds the bot to Teams, or tells somebody who may not add it whom to ask.
+   * Null where a press could do nothing.
+   */
   readonly add: (() => void) | null;
   readonly run: (step: TeamsRowStep) => void;
   /** Something the row asked for hasn't answered. */
@@ -154,6 +157,14 @@ function useAppStays(
 }
 
 type TeamsRowAbout = Omit<TeamsRowInput, "app" | "noTeams">;
+
+/** Somebody who may not add the bot reads whom to ask after a press on Teams. */
+function tellsWhomToAsk(app: OwnTeamsAppState, about: TeamsRowAbout): boolean {
+  return (
+    !hasApp(app) &&
+    teamsRow({ ...about, app, adding: true, noTeams: null }) !== null
+  );
+}
 
 /** The row, and the teams to choose from while it asks for them. */
 function useRowWithTeams(args: {
@@ -321,6 +332,8 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   const appStays = useAppStays(app, environmentId);
   const openLink = useOpenLink();
   const [refusalSeen, setRefusalSeen] = useState(false);
+  // Not kept as `adding` is, which adds the bot once this person may.
+  const [asking, setAsking] = useState(false);
   const [opened, setOpened] = useState<TeamsPanelKind | null>(null);
 
   const trip = adding && mayAdd ? connect.view : null;
@@ -329,7 +342,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     environment,
     canEdit,
     removalsOnly,
-    adding,
+    adding: adding || (asking && !mayAdd),
     pending,
     failed,
     refusalSeen,
@@ -375,6 +388,10 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   };
   const add = () => {
     args.onOpenPanel();
+    if (!mayAdd) {
+      setAsking(true);
+      return;
+    }
     begin?.();
     teamsApp.forgetFailed();
     setRefusalSeen(true);
@@ -389,7 +406,10 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
       rename: args.onRename,
       open: (url) => void openLink(url, "app", null),
       write,
-      leave,
+      leave: () => {
+        setAsking(false);
+        leave();
+      },
       cancelConnection: () => {
         if (environmentId !== null)
           change.mutate(
@@ -410,7 +430,10 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
       leaveUnconnected();
     },
     unread: unreadOf(app, query),
-    add: mayAdd && begin !== null && app !== null ? add : null,
+    add:
+      begin !== null && app !== null && (mayAdd || tellsWhomToAsk(app, about))
+        ? add
+        : null,
     run,
     pending,
     busy: pending.length > 0 || change.isPending,

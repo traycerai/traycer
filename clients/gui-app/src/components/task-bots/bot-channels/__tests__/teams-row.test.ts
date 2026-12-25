@@ -396,12 +396,15 @@ describe("a bot's Teams row", () => {
     });
   });
 
-  it.each(["not-in", "submitted"])(
-    "gives a person who can't edit only the line of %s",
-    (name) => {
+  it.each([
+    { name: "not-in", request: false },
+    { name: "submitted", request: true },
+  ])(
+    "gives a person who can't edit no step and no way out on $name",
+    ({ name, request }) => {
       const row = rowOf(TEAMS_PAGE_STATES[name], { canEdit: false });
 
-      expect(drawn(row)).toMatchObject(QUIET);
+      expect(drawn(row)).toMatchObject({ ...QUIET, request });
     },
   );
 

@@ -300,9 +300,30 @@ export function needsConnection(
     : null;
 }
 
-/** For somebody who only looks: the line without anything to press. */
-function readOnly(state: SlackRowState): SlackRowState {
-  return { ...row(state.status, [], null), attempt: null };
+/** Whether a press on Slack adds the bot, or tells whom to ask for that. */
+export function slackPressLeadsOn(
+  canEdit: boolean,
+  service: ChatService | null,
+): boolean {
+  return canEdit || (service !== null && service.whoCanConnect !== null);
+}
+
+/**
+ * For somebody who may not change the bot: the line, and whom to ask. What is
+ * left to press writes nothing.
+ */
+function readOnly(
+  state: SlackRowState,
+  { asked, service }: SlackRowFacts,
+): SlackRowState {
+  const tellsWhom = slackPressLeadsOn(false, service);
+  return row(
+    state.status,
+    state.buttons.filter(
+      ({ press }) => press === "copy_request" || (press === "add" && tellsWhom),
+    ),
+    asked ? "Dismiss" : null,
+  );
 }
 
 /**
@@ -321,7 +342,7 @@ export function slackRowState(facts: SlackRowFacts): SlackRowState | null {
       : row(waiting("Loading"), [], null);
   if (app.state === "connected") return inSlack(app.name, facts);
   const state = outsideSlack(app, facts);
-  return state === null || facts.canEdit ? state : readOnly(state);
+  return state === null || facts.canEdit ? state : readOnly(state, facts);
 }
 
 /** A press or an add under way, and a Cancel of it that did not go through. */

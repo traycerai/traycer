@@ -6,6 +6,7 @@ interface Posted {
   readonly method?: string;
   readonly params?: {
     readonly scale?: number;
+    readonly title?: string;
     readonly scroll?: { readonly top: number; readonly left: number };
   };
 }
@@ -239,6 +240,44 @@ describe("the plain-page viewer prelude", () => {
     expect(page.wheel({ ctrlKey: true, deltaY: -100 }).defaultPrevented).toBe(
       true,
     );
+  });
+
+  it("tells its host when the page takes another title, and not for another change in its head", async () => {
+    const page = runViewerPage();
+    const { document, MutationObserver } = page.window;
+    await new Promise((resolve) => {
+      document.addEventListener("DOMContentLoaded", resolve);
+    });
+    // Observers hear a change in the order they started watching, so once this
+    // one has, the page's own already has.
+    const headChanged = (change: () => void): Promise<void> =>
+      new Promise((resolve) => {
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(document.head, { childList: true, subtree: true });
+        change();
+      });
+    const alreadyPosted = page.posted.length;
+    const newTitles = () =>
+      page.posted
+        .slice(alreadyPosted)
+        .flatMap((message) =>
+          message.method === "traycer/notifications/html-view"
+            ? [message.params?.title]
+            : [],
+        );
+
+    await headChanged(() => {
+      document.title = "Findings";
+    });
+    expect(newTitles()).toEqual(["Findings"]);
+
+    await headChanged(() => {
+      document.head.appendChild(document.createElement("style"));
+    });
+    expect(newTitles()).toEqual(["Findings"]);
   });
 
   it("suppresses scroll reports when the layout box collapses, including pending debounced reports", () => {

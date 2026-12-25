@@ -694,59 +694,86 @@ test("a page that grows as its preview leaves the transcript's top moves no scro
   expect(Math.abs(after - before)).toBeLessThan(1);
 });
 
-// The phone layout has no Expand: it cannot raise a surface over the task.
-for (const viewport of [
-  { width: 900, height: 700, expandButtons: 1 },
-  { width: 390, height: 700, expandButtons: 0 },
-]) {
-  test(`an inline preview's controls stay at the transcript's top until the preview ends, ${String(viewport.width)}px wide`, async ({
-    page,
-  }) => {
-    await page.setViewportSize(viewport);
-    await openAt(page, `${fixture("chat-artifact-card")}?tall`);
-    await bringIntoView(page, CARD_A);
-    const preview = card(page, CARD_A);
-    const frame = page.locator(`iframe[title="${CARD_A}"]`);
-    const toolbar = preview.getByRole("toolbar", {
-      name: "HTML artifact controls",
-    });
-    // The toolbar's row, which is what sticks.
-    const row = toolbar.locator("xpath=..");
-    const scroller = page.locator(transcriptNode());
-    await expect
-      .poll(async () => (await boxOf(frame)).height)
-      .toBeGreaterThan(viewport.height * 2);
-
-    // Before any scrolling inside it, the row has its own room above the page
-    // and is on show with no pointer over the card.
-    await scrollEdgeTo(page, preview, "top", 40);
-    await expect(toolbar).toHaveCSS("opacity", "1");
-    await expect(toolbar.getByRole("button", { name: "Expand" })).toHaveCount(
-      viewport.expandButtons,
-    );
-    expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
-      (await boxOf(frame)).top,
-    );
-
-    // Far down the page the row holds the transcript's top, over the frame,
-    // and its control takes the pointer there. Open in panel is on the row at
-    // every width.
-    await scrollEdgeTo(page, preview, "top", -viewport.height);
-    const scrollportTop = (await boxOf(scroller)).top;
-    expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
-    expect(Math.abs((await boxOf(row)).top - scrollportTop)).toBeLessThan(1);
-    await toolbar.getByRole("button", { name: "Open in panel" }).click({
-      trial: true,
-    });
-
-    // It leaves with the preview's end rather than staying over what follows.
-    await scrollEdgeTo(page, preview, "bottom", 10);
-    expect((await boxOf(row)).top).toBeLessThan((await boxOf(scroller)).top);
-    expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
-      (await boxOf(preview)).bottom + 1,
-    );
+test("an inline preview's controls stay at the transcript's top until the preview ends", async ({
+  page,
+}) => {
+  const viewport = { width: 900, height: 700 };
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+  await bringIntoView(page, CARD_A);
+  const preview = card(page, CARD_A);
+  const frame = page.locator(`iframe[title="${CARD_A}"]`);
+  const toolbar = preview.getByRole("toolbar", {
+    name: "HTML artifact controls",
   });
-}
+  // The toolbar's row, which is what sticks.
+  const row = toolbar.locator("xpath=..");
+  const scroller = page.locator(transcriptNode());
+  await expect
+    .poll(async () => (await boxOf(frame)).height)
+    .toBeGreaterThan(viewport.height * 2);
+
+  // Before any scrolling inside it, the row has its own room above the page
+  // and is on show with no pointer over the card.
+  await scrollEdgeTo(page, preview, "top", 40);
+  await expect(toolbar).toHaveCSS("opacity", "1");
+  await expect(toolbar.getByRole("button", { name: "Expand" })).toHaveCount(1);
+  expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
+    (await boxOf(frame)).top,
+  );
+
+  // Far down the page the row holds the transcript's top, over the frame,
+  // and its control takes the pointer there.
+  await scrollEdgeTo(page, preview, "top", -viewport.height);
+  const scrollportTop = (await boxOf(scroller)).top;
+  expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
+  expect(Math.abs((await boxOf(row)).top - scrollportTop)).toBeLessThan(1);
+  await toolbar.getByRole("button", { name: "Open in panel" }).click({
+    trial: true,
+  });
+
+  // It leaves with the preview's end rather than staying over what follows.
+  await scrollEdgeTo(page, preview, "bottom", 10);
+  expect((await boxOf(row)).top).toBeLessThan((await boxOf(scroller)).top);
+  expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
+    (await boxOf(preview)).bottom + 1,
+  );
+});
+
+// A phone's card is a preview: one button over its corner, and no row.
+test("a phone preview's Open button stays at the transcript's top until the preview ends", async ({
+  page,
+}) => {
+  const viewport = { width: 390, height: 700 };
+  await page.setViewportSize(viewport);
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+  await bringIntoView(page, CARD_A);
+  const preview = card(page, CARD_A);
+  const frame = page.locator(`iframe[title="${CARD_A}"]`);
+  const open = preview.getByRole("button", { name: `Open ${CARD_A}` });
+  const scroller = page.locator(transcriptNode());
+  await expectTallFrame(page, viewport.height * 2);
+
+  await scrollEdgeTo(page, preview, "top", 40);
+  await expect(preview.getByRole("toolbar")).toHaveCount(0);
+  // It takes no room from the page.
+  expect((await boxOf(open)).top).toBeGreaterThanOrEqual(
+    (await boxOf(frame)).top,
+  );
+
+  await scrollEdgeTo(page, preview, "top", -viewport.height);
+  const scrollportTop = (await boxOf(scroller)).top;
+  expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
+  expect((await boxOf(open)).top).toBeGreaterThanOrEqual(scrollportTop);
+  expect((await boxOf(open)).top - scrollportTop).toBeLessThan(16);
+  await open.click({ trial: true });
+
+  // It leaves with the preview's end rather than staying over what follows.
+  await scrollEdgeTo(page, preview, "bottom", 10);
+  expect((await boxOf(open)).top).toBeLessThan((await boxOf(scroller)).top);
+  expect((await boxOf(open)).bottom).toBeLessThanOrEqual(
+    (await boxOf(preview)).bottom,
+  );
+});
 
 test("a blocker that lowers a raised card keeps its draft, its row and the approval", async ({
   page,

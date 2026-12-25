@@ -142,10 +142,17 @@ export function teamsRow(input: TeamsRowInput): TeamsRow | null {
     case "asked":
     case "sign_in":
     case "none":
-      return canEdit && !removalsOnly ? unaddedRow(input, app) : null;
+      if (removalsOnly) return null;
+      return canEdit ? unaddedRow(input, app) : askingRow(input, app);
   }
-  if (canEdit && !removalsOnly) return row;
-  return { ...row, request: null, action: null, end: canEdit ? row.end : null };
+  if (removalsOnly)
+    return {
+      ...row,
+      request: null,
+      action: null,
+      end: canEdit ? row.end : null,
+    };
+  return canEdit ? row : { ...row, action: null, end: null };
 }
 
 function addingRow(name: string, installKey: string | null): TeamsRow {
@@ -297,12 +304,29 @@ function noTeamRow(
   };
 }
 
+type UnaddedTeamsApp = Extract<
+  TeamsAppState,
+  { readonly state: "not_connected" | "asked" | "sign_in" | "none" }
+>;
+
+/**
+ * Whom to ask, for somebody who may not add the bot. Null where they have
+ * nothing to ask for. ✕ writes nothing.
+ */
+function askingRow(
+  input: TeamsRowInput,
+  app: UnaddedTeamsApp,
+): TeamsRow | null {
+  if (!input.adding) return null;
+  const row = standingRow({ ...input, refusalSeen: false }, app);
+  return row === null || row.request === null
+    ? null
+    : { ...row, action: null, end: PUT_AWAY };
+}
+
 function unaddedRow(
   input: TeamsRowInput,
-  app: Extract<
-    TeamsAppState,
-    { readonly state: "not_connected" | "asked" | "sign_in" | "none" }
-  >,
+  app: UnaddedTeamsApp,
 ): TeamsRow | null {
   const { bot, failed } = input;
   if (input.pending.some((write) => write.op !== "disconnect"))
@@ -324,6 +348,15 @@ function unaddedRow(
       action: primary(COPY.tryAgain, { kind: "write", write: failed }),
       end: PUT_AWAY,
     };
+  return standingRow(input, app);
+}
+
+/** How a bot that isn't in Teams stands there, by what the server says. */
+function standingRow(
+  input: TeamsRowInput,
+  app: UnaddedTeamsApp,
+): TeamsRow | null {
+  const { bot } = input;
   switch (app.state) {
     case "not_connected":
       return app.askName === null

@@ -5,6 +5,7 @@ import {
   AnchoredDraftPopover,
   type AnchoredDraftTidInsertion,
 } from "@/components/comments/anchored-draft-popover";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
@@ -28,11 +29,13 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "./canvas-comments";
+import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { getActiveTileOwner } from "@/stores/active-tile-owner";
 import type { CanvasSelection } from "./canvas-selection-store";
 import {
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -56,6 +59,7 @@ import {
   boardTextAfter,
   type CanvasBoardDocument,
 } from "./canvas-board-document";
+import { frameLocator } from "./canvas-element-locator";
 import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
@@ -152,7 +156,8 @@ export function CanvasSelectionProvider(
   const hostClient = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
-  const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
+  const docked = use(TileDockContext) !== null;
+  const commentsEnabled = useFrameCommentsEnabled();
   const [commentMessage, setCommentMessage] = useState<string | null>(null);
   const openComment = useCallback(
     async (selection: CanvasSelection): Promise<void> => {
@@ -292,10 +297,11 @@ export function CanvasSelectionProvider(
         .getState()
         .beginPick(selectionOwner, artifactId, path);
       const keyboardAt = document.activeElement;
-      const isLastAct = (): boolean =>
+      const isLastPick = (): boolean =>
         sequence === requestSequence.current &&
-        generation === useCanvasSelectionStore.getState().generation &&
-        keyboardAt === document.activeElement;
+        generation === useCanvasSelectionStore.getState().generation;
+      const isLastAct = (): boolean =>
+        isLastPick() && keyboardAt === document.activeElement;
       // The app takes the press, so the page would keep the text selected
       // before it, and report that text after its answer as if it were newer.
       void bridge.clearTextSelection();
@@ -326,6 +332,8 @@ export function CanvasSelectionProvider(
         useCanvasSelectionStore
           .getState()
           .completePick(selectionOwner, generation, selection);
+        const openBefore =
+          useAnchoredDraftStore.getState().byEpicId[epicId]?.draftId;
         if (
           selection !== null &&
           registry.view?.tool === "comment" &&
@@ -336,12 +344,23 @@ export function CanvasSelectionProvider(
             // open already, as for the same element, does not take it back.
             // The page can answer late, once the keyboard is wanted elsewhere.
             const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
-            if (isLastAct() && ownsAnchoredDraft(draft, owner))
-              focusOpenDraft(epicId);
+            if (!ownsAnchoredDraft(draft, owner)) return;
+            if (isLastAct()) focusOpenDraft(epicId);
+            // The reader kept the comment they had open. A phone's box is not
+            // beside what it is about, so there the outline goes back to it.
+            if (
+              docked &&
+              isLastPick() &&
+              draft.draftId === openBefore &&
+              draft.selection !== null &&
+              (draft.selection.boardPath !== selection.boardPath ||
+                !sameCanvasElement(draft.selection.element, selection.element))
+            )
+              useCanvasSelectionStore.getState().select(draft.selection);
           });
       });
     },
-    [artifactId, registry, selectionOwner, openComment, epicId, owner],
+    [artifactId, registry, selectionOwner, openComment, epicId, owner, docked],
   );
   const retire = useCallback(
     (path: string): void => {
@@ -506,42 +525,54 @@ export function CanvasSelectionProvider(
             fullscreenBoard={fullscreenBoard}
           />
         ) : null,
-      renderCommentDraft: () =>
-        props.viewOnly === true ? null : (
-          <AnchoredDraftPopover
-            epicId={epicId}
-            artifactId={artifactId}
-            {...owner}
-            hostClient={hostClient}
-            onCreated={() => undefined}
-            onClosed={() => undefined}
-            onTidInserted={adoptInsertedTid}
-            stamper={stamper}
-            captureFrameDocument={(path) => {
-              const filed = filedDocuments.current.get(path);
-              if (filed === undefined) return () => false;
-              const { bridge } = filed;
-              const listed = registry.get(path).bridge !== null;
-              const live = bridge.servedDocumentGeneration();
-              const generation = listed ? live : filed.generation;
-              // A listed board that reloaded since it was filed, or a page
-              // about to be taken off the list: only staying on the list tells
-              // them apart.
-              const mustStayListed = listed && live !== filed.generation;
-              return () =>
-                generation !== null &&
-                filedDocuments.current.get(path)?.bridge === bridge &&
-                bridge.servedDocumentGeneration() === generation &&
-                (!mustStayListed || registry.get(path).bridge === bridge);
-            }}
-            sendToChat={{
-              scope,
-              frameFor: (path) => registry.get(path).frame,
-              authorityFor: (path) =>
-                canvasSourceAuthority(registry.get(path).source),
-            }}
-          />
-        ),
+      renderCommentDraft: () => (
+        <AnchoredDraftPopover
+          epicId={epicId}
+          artifactId={artifactId}
+          {...owner}
+          hostClient={hostClient}
+          onCreated={() => undefined}
+          onClosed={() => {
+            // On a phone the box is not beside the element, so an outline
+            // left after it would mark nothing.
+            if (docked && registry.view?.commenting === true && holdsElement())
+              dropElement();
+          }}
+          onTidInserted={adoptInsertedTid}
+          stamper={stamper}
+          keepInView={({ selection }) => {
+            if (selection === null) return;
+            const locator = frameLocator(selection.element);
+            if (locator !== null)
+              void registry
+                .get(selection.boardPath)
+                .bridge?.keepElementInView(locator);
+          }}
+          captureFrameDocument={(path) => {
+            const filed = filedDocuments.current.get(path);
+            if (filed === undefined) return () => false;
+            const { bridge } = filed;
+            const listed = registry.get(path).bridge !== null;
+            const live = bridge.servedDocumentGeneration();
+            const generation = listed ? live : filed.generation;
+            // A listed board that reloaded since it was filed, or a page
+            // about to be taken off the list: only staying on the list tells
+            // them apart.
+            const mustStayListed = listed && live !== filed.generation;
+            return () =>
+              generation !== null &&
+              filedDocuments.current.get(path)?.bridge === bridge &&
+              bridge.servedDocumentGeneration() === generation &&
+              (!mustStayListed || registry.get(path).bridge === bridge);
+          }}
+          sendToChat={{
+            scope,
+            frameFor: (path) => registry.get(path).frame,
+            authorityFor: (path) =>
+              canvasSourceAuthority(registry.get(path).source),
+          }}
+        />
+      ),
       renderTextUndo: (store) =>
         props.viewOnly === true ? null : (
           <CanvasTextUndo
@@ -733,7 +764,7 @@ export function CanvasSelectionProvider(
       },
       renderOverlay: (path, editing) => (
         <>
-          {editing && props.viewOnly !== true ? (
+          {editing ? (
             <CanvasEditingOverlay
               scope={scope}
               {...owner}
@@ -768,6 +799,7 @@ export function CanvasSelectionProvider(
       scope,
       selectionOwner,
       commentsEnabled,
+      docked,
       epicId,
       owner,
       openComment,
@@ -877,7 +909,13 @@ export function CanvasSelectionProvider(
             : (event) => copySelectedText(event, artifactId)
         }
       >
-        {props.children}
+        <CanvasCommentedSpotProvider
+          epicId={epicId}
+          artifactId={artifactId}
+          owner={owner}
+        >
+          {props.children}
+        </CanvasCommentedSpotProvider>
         <CanvasCommentIndex
           scope={scope}
           registry={registry}

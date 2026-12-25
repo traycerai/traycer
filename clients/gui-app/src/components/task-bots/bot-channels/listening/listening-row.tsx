@@ -5,6 +5,7 @@ import { postsIn24h } from "@/components/chat/external-sender-label";
 import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
 import {
+  placeGroup,
   rowTitle,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
@@ -83,6 +84,30 @@ function Receiver(props: {
 }
 
 /**
+ * A row's first line. A group's name is cut before the place's own, so two
+ * channels of one long-named team still differ.
+ */
+function Title(props: {
+  readonly row: ConnectorPlaceRow;
+  readonly group: string | null;
+}): ReactNode {
+  const { row, group } = props;
+  if (group === null)
+    return (
+      <div className="truncate text-ui-sm text-foreground">{rowTitle(row)}</div>
+    );
+  return (
+    <div className="flex min-w-0 text-ui-sm text-foreground">
+      <span className="min-w-0 truncate">{group}</span>
+      <span className="shrink-0 whitespace-pre"> › </span>
+      <span className="max-w-[calc(100%-4rem)] shrink-0 truncate">
+        {rowTitle(row)}
+      </span>
+    </div>
+  );
+}
+
+/**
  * A place or a thread the bot hears, and beside it what `children` draws for
  * its level. A place nobody set shows its name alone: the bot gets it, at the
  * level every place starts on.
@@ -90,7 +115,7 @@ function Receiver(props: {
 export function ListeningRow(props: {
   readonly bot: ConnectorBotKey;
   readonly row: ConnectorPlaceRow;
-  /** Closer to its neighbours, in a long list. */
+  /** Closer to its neighbours, in a long list under its group's heading. */
   readonly dense: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -108,9 +133,7 @@ export function ListeningRow(props: {
       )}
     >
       <div className="min-w-0 flex-1">
-        <div className="truncate text-ui-sm text-foreground">
-          {rowTitle(row)}
-        </div>
+        <Title row={row} group={props.dense ? null : placeGroup(row)} />
         {untouched ? null : <Receiver bot={bot} row={row} />}
         {row.setBy === null ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">
