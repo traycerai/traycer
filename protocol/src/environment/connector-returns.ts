@@ -573,8 +573,6 @@ function receiveAnswerSchema(reader: boolean) {
       code: manualCode,
       expiresAtMs,
       copied: z.boolean(),
-      /** The project list could not be read, so every project is connected. */
-      projects: z.null().optional(),
       message: z.string().optional(),
       retry,
       ...names,
