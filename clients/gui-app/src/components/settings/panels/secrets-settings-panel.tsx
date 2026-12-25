@@ -25,9 +25,10 @@ import { hostAppVersionFromDirectoryEntry } from "@/lib/host/version-skew-copy";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import {
-  SECRETS_EMPTY_TEXT,
+  secretsEmptyText,
   TEAM_SECRETS_LINE,
   teamSecretsDescription,
+  teamSecretsLine,
 } from "@/lib/sandboxes/secrets-page-copy";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 
@@ -38,7 +39,10 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
-import { useEnvironmentSecretsWriter } from "@/hooks/environment/team/use-environment-secret-access";
+import {
+  useEnvironmentSecretsWriter,
+  useSecretsReachComputers,
+} from "@/hooks/environment/team/use-environment-secret-access";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 
@@ -72,13 +76,11 @@ function TeamSecretsSettingsPanel(): ReactNode {
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
   const scope = useTeamViewingHost();
-  const teamDescription = teamSecretsDescription(name);
   return (
     <SecretsListPanel
       client={client}
       hostId={client.getActiveHostId()}
-      description={personal ? SECRETS.page.description : teamDescription}
-      emptyText={personal ? SECRETS_EMPTY_TEXT : teamDescription}
+      teamName={personal ? null : name}
       hostName={(hostId) =>
         environmentReadData(scope.hosts)?.hosts.find(
           (host) => host.hostId === hostId,
@@ -99,8 +101,8 @@ function TeamSecretsSettingsPanel(): ReactNode {
 function SecretsListPanel(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string | null;
-  readonly description: string;
-  readonly emptyText: string;
+  /** Null for Personal, and for a computer's own. */
+  readonly teamName: string | null;
   readonly hostName: (hostId: string) => string;
 }): ReactNode {
   // The read pools the client itself, so the header and the page share one key.
@@ -116,18 +118,24 @@ function SecretsListPanel(props: {
     !list.data.secrets.some(isListedSecret) &&
     list.data.removed.every((entry) => entry.removal.outcome === "destroyed");
   const [headerAction, setHeaderAction] = useState<ReactNode>(null);
+  const { teamName } = props;
+  const computers = useSecretsReachComputers(props.client);
+  const teamDescription =
+    teamName === null ? null : teamSecretsDescription(teamName, computers);
   return (
     <SecretsHeaderDetailsScope>
       <SettingsPanelShell
         title={SECRETS.page.label}
-        description={empty ? undefined : props.description}
+        description={
+          empty ? undefined : (teamDescription ?? SECRETS.page.description)
+        }
         headerAction={headerAction}
         bodyClassName="overflow-visible rounded-none border-none bg-transparent"
       >
         <SecretsPage
           client={props.client}
           hostId={props.hostId}
-          emptyText={props.emptyText}
+          emptyText={teamDescription ?? secretsEmptyText(computers)}
           hostName={props.hostName}
           onHeaderActionChange={setHeaderAction}
         />
@@ -153,8 +161,7 @@ function HostSecretsSettingsPanel(): ReactNode {
       <SecretsListPanel
         client={scope.client}
         hostId={scope.hostId}
-        description={SECRETS.page.description}
-        emptyText={SECRETS_EMPTY_TEXT}
+        teamName={null}
         hostName={(hostId) =>
           scope.hosts.find((host) => host.hostId === hostId)?.name ??
           "a sandbox"
@@ -207,7 +214,7 @@ function HostSecretsBody(props: {
 }): ReactNode {
   const { scope, pick } = props;
   if (props.teamName !== null) {
-    return <TeamSecretsView teamName={props.teamName} />;
+    return <TeamSecretsView teamName={props.teamName} client={scope.client} />;
   }
   // An away computer's status can't be read, so its recorded methods can't
   // say whether this page reads Personal: the away notice comes before any
@@ -276,7 +283,10 @@ function SecretsNotOnHost(props: {
   );
 }
 
-function TeamSecretsView(props: { readonly teamName: string }): ReactNode {
+function TeamSecretsView(props: {
+  readonly teamName: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+}): ReactNode {
   return (
     <div className="flex flex-col gap-3" data-testid="secrets-team-view">
       <TeamOwnedLine teamName={props.teamName} />
@@ -284,8 +294,18 @@ function TeamSecretsView(props: { readonly teamName: string }): ReactNode {
         className="max-w-[72ch] text-ui-sm text-muted-foreground"
         data-testid="secrets-team-line"
       >
-        {TEAM_SECRETS_LINE}
+        {props.client === null ? (
+          TEAM_SECRETS_LINE
+        ) : (
+          <TeamSecretsLine client={props.client} />
+        )}
       </p>
     </div>
   );
+}
+
+function TeamSecretsLine(props: {
+  readonly client: HostClient<HostRpcRegistry>;
+}): ReactNode {
+  return teamSecretsLine(useSecretsReachComputers(props.client));
 }

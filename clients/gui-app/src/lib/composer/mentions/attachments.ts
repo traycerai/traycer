@@ -9,9 +9,17 @@ import type {
   WorktreeMentionAttachment,
 } from "@/lib/composer/types";
 import { artifactMentionContextType } from "@traycer/protocol/common/composer-mention-attrs";
+import { basenameOfPath } from "@/lib/path";
 import { createLegacyMentionAttachment, inferPathKind } from "./legacy";
 
 export { createLegacyMentionAttachment, inferPathKind };
+
+/** What a mention's chip reads: a file's or folder's own name, or the label. */
+export function mentionChipLabel(mention: MentionAttachment): string {
+  return mention.contextType === "file" || mention.contextType === "folder"
+    ? basenameOfPath(mention.path) || mention.path
+    : mention.label;
+}
 
 export function mentionAttachmentFromSuggestion(
   entry: MentionSuggestionEntry,

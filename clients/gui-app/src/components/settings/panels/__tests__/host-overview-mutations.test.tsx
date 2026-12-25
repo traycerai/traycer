@@ -107,7 +107,6 @@ import {
 import {
   ConfigurationSourceContext,
   type ConfigurationRole,
-  type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -2139,17 +2138,7 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
   });
 });
 
-describe("<HostSettingsPanel /> Personal read on a team's computer", () => {
-  const personalOnTeamComputer: ConfigurationSource = {
-    kind: "pool",
-    configuration: "personal",
-    environmentId: "env-personal",
-    roomId: "room-personal",
-    providerHandle: null,
-    effectiveRole: "owner",
-    transportReadOnly: true,
-  };
-
+describe("<HostSettingsPanel /> a team viewer's Restart and rename", () => {
   function mountOn(options: { readonly sandbox: boolean }): void {
     const fixture = buildOverviewHostFixture({
       hostId: "host-local",
@@ -2173,8 +2162,8 @@ describe("<HostSettingsPanel /> Personal read on a team's computer", () => {
               registryState: summary.state,
               frozen: false,
               summary,
-              ownerKind: "user",
-              teamOwned: false,
+              ownerKind: "team",
+              teamOwned: true,
             }
           : null,
       }),
@@ -2190,7 +2179,9 @@ describe("<HostSettingsPanel /> Personal read on a team's computer", () => {
         <RunnerHostProvider
           runnerHost={makeRunnerHostWithManagement(buildOverviewManagement({}))}
         >
-          <ConfigurationSourceContext.Provider value={personalOnTeamComputer}>
+          <ConfigurationSourceContext.Provider
+            value={teamConfigSource("viewer")}
+          >
             <HostSettingsPanel />
           </ConfigurationSourceContext.Provider>
         </RunnerHostProvider>
@@ -2198,35 +2189,31 @@ describe("<HostSettingsPanel /> Personal read on a team's computer", () => {
     );
   }
 
-  it("lets the person rename and restart their own sandbox", async () => {
-    mountOn({ sandbox: true });
+  async function renameLocked(): Promise<boolean> {
     await screen.findByText("Studio");
-    expect(
-      screen
-        .getByRole<HTMLButtonElement>("button", { name: "Edit name" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
+    return screen
+      .getByRole<HTMLButtonElement>("button", { name: "Edit name" })
+      .hasAttribute("disabled");
+  }
+
+  async function restartLocked(): Promise<boolean> {
     await openHostOverviewMenu();
-    expect(
+    return (
       (await screen.findByTestId("host-overview-restart")).getAttribute(
         "aria-disabled",
-      ),
-    ).not.toBe("true");
+      ) === "true"
+    );
+  }
+
+  it("lets a viewer rename and restart a team's sandbox", async () => {
+    mountOn({ sandbox: true });
+    expect(await renameLocked()).toBe(false);
+    expect(await restartLocked()).toBe(false);
   });
 
-  it("keeps a computer there locked", async () => {
+  it("keeps a team's computer locked for a viewer", async () => {
     mountOn({ sandbox: false });
-    await screen.findByText("Studio");
-    expect(
-      screen
-        .getByRole<HTMLButtonElement>("button", { name: "Edit name" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    await openHostOverviewMenu();
-    expect(
-      (await screen.findByTestId("host-overview-restart")).getAttribute(
-        "aria-disabled",
-      ),
-    ).toBe("true");
+    expect(await renameLocked()).toBe(true);
+    expect(await restartLocked()).toBe(true);
   });
 });
