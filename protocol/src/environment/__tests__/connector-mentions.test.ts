@@ -185,6 +185,13 @@ describe("connector mention choices", () => {
     ).toStrictEqual({ mentions: [] });
   });
 
+  it("keeps that a bot was removed when no account lists a choice", () => {
+    const listing = { mentions: [], removed: true };
+    expect(connectorMentionsResponseSchema.parse(listing)).toStrictEqual(
+      listing,
+    );
+  });
+
   it.each(["discord", "teams"])(
     "lets %s only turn a bot on or off everywhere",
     (provider) => {

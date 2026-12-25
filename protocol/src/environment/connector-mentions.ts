@@ -298,6 +298,9 @@ export const connectorMentionsResponseSchema = lazySchema(() =>
   z.object({
     mentions: z.array(connectorMentionChoiceSchema).max(4),
     scopeNames: z.array(scopeName).optional(),
+    /** The bot was taken off GitHub. Said whether or not an account works:
+     * with none working there are no choices to say it. */
+    removed: z.boolean().optional(),
     gitlabProjects: z.array(connectorMentionProjectSchema).max(128).optional(),
     chatMentions: z
       .array(chatMentionEntry)
