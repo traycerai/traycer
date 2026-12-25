@@ -4,15 +4,21 @@ import {
   answerSandboxRows,
   CODEX_READY,
   createChatCalls,
+  deliveryLines,
+  listAnswers,
   mocks,
   mount,
   PERSONAL_ENVIRONMENT_ID,
   SANDBOX_HOST,
   SANDBOX_ID,
+  sandboxListState,
+  seed,
+  SEEDED,
   SEND_ID,
 } from "./pending-sandbox-send-fixture";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
@@ -173,4 +179,67 @@ describe("the list reads a claimed message waits on", () => {
       expect(readsAt).toEqual([2_000, 4_000, 6_000]);
     },
   );
+});
+
+describe("a list read already out when the message is claimed", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: START });
+    sandboxListState.realRows = true;
+    answerHost(SANDBOX_HOST, CODEX_READY);
+  });
+
+  it("times the read that let the message go, on its delivery line", async () => {
+    const { lines } = deliveryLines();
+    mocks.listSandboxes.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return listAnswers([rowIn("awake")]);
+    });
+    seed(SEEDED);
+    await mountDriver();
+    await pass(5_000);
+
+    expect(lines()).toEqual([
+      expect.objectContaining({ outcome: "delivered" }),
+    ]);
+    const { listReadMs } = z
+      .object({ listReadMs: z.number() })
+      .parse(lines()[0]);
+    // The 700 ms the list took, and the few ms until the app has read it.
+    expect(listReadMs).toBeGreaterThanOrEqual(700);
+    expect(listReadMs).toBeLessThan(710);
+  });
+
+  it.each([
+    { name: "is replaced by a new one", answerMs: 200 },
+    {
+      name: "is replaced once: a slow new one is left to answer",
+      answerMs: 700,
+    },
+  ])("$name", async ({ answerMs }) => {
+    // The list answers once, the next read never does, and the ones after it
+    // take `answerMs`.
+    mocks.listSandboxes
+      .mockResolvedValueOnce(listAnswers([rowIn("awake")]))
+      .mockImplementationOnce(() => Promise.withResolvers<never>().promise)
+      .mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, answerMs));
+        return listAnswers([rowIn("awake")]);
+      });
+    // A message still waiting for its sandbox watches the list.
+    seed({ ...SEEDED, phase: "creating" });
+    await mountDriver();
+    // Its next poll sends the read that is still out at the claim.
+    await pass(3_000);
+    expect(mocks.listSandboxes).toHaveBeenCalledTimes(2);
+
+    // Claimed 1 ms ago, so the read sent now is after it.
+    act(() => claimedAgo(-2_999));
+    await pass(answerMs - 1);
+    expect(createChatCalls()).toEqual([]);
+    // The new read is the only one: the ticks since joined it.
+    expect(mocks.listSandboxes).toHaveBeenCalledTimes(3);
+
+    await pass(10);
+    expect(createChatCalls()).toHaveLength(1);
+  });
 });

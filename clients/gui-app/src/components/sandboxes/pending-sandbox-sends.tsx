@@ -3461,6 +3461,10 @@ function MarkedPendingDispatchDriver(props: {
     () => refetchSandboxList({ cancelRefetch: false }),
     [refetchSandboxList],
   );
+  const readRowsNow = useCallback(
+    () => refetchSandboxList({ cancelRefetch: true }),
+    [refetchSandboxList],
+  );
   // The wake this driver started for the person's Retry, as legacy's
   // lifecycle tracks its own: while it runs, a resting claim is not uncertain.
   const [waking, setWaking] = useState(false);
@@ -3503,18 +3507,14 @@ function MarkedPendingDispatchDriver(props: {
   // The list can show the queue and its cancellation before the call returns.
   if (waking && (environment.host === "awake" || dispatch.blocker === "wake"))
     setWaking(false);
-  // Polls while the kernel asks, as the legacy lifecycle does.
-  const polling = observed.effects.includes("poll");
-  useEffect(() => {
-    if (!polling) return;
-    return startVisibleInterval({
-      tick: () => {
-        void refetchRows();
-      },
-      intervalMs: READINESS_POLL_MS,
-      fireOnShow: true,
-    });
-  }, [polling, refetchRows]);
+  useClaimedSendPolling({
+    polling: observed.effects.includes("poll"),
+    send,
+    dispatch,
+    environment,
+    refetch: refetchRows,
+    readNow: readRowsNow,
+  });
   const recordDue = markedRecordDue(dispatch, observed, retryDue);
   // Read at the write; a render alone must not ask main again.
   const latestEnvironment = useRef(environment);
@@ -4012,6 +4012,60 @@ interface PendingDispatchPolicy {
   readonly settingsStopNow: () => string | null;
 }
 
+/**
+ * Reads the sandbox list for a claimed send while the kernel asks: at once and
+ * quickly while its message could go out, else at the ordinary pace.
+ */
+function useClaimedSendPolling(input: {
+  readonly polling: boolean;
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly environment: PendingSendFacts;
+  readonly refetch: () => Promise<unknown>;
+  readonly readNow: () => Promise<unknown>;
+}): void {
+  const { polling, send, dispatch, environment, refetch, readNow } = input;
+  // Not while its create runs, nor while the sandbox rests or wakes.
+  const delivering =
+    dispatch.status === "sending" &&
+    !environment.inFlight &&
+    (environment.host === "unknown" || environment.host === "awake");
+  const claimedAt = send.observationRequestedAt ?? null;
+  const readForClaim = useRef<number | null>(null);
+  useEffect(() => {
+    if (!polling) return;
+    const tick = (): void => {
+      void refetch();
+    };
+    const poll = (intervalMs: number): (() => void) =>
+      startVisibleInterval({ tick, intervalMs, fireOnShow: true });
+    const quickFor =
+      delivering && claimedAt !== null
+        ? claimedAt + DELIVERY_POLL_WINDOW_MS - Date.now()
+        : 0;
+    if (quickFor <= 0) return poll(READINESS_POLL_MS);
+    if (isDocumentVisible()) {
+      // A read already out was sent before the claim and cannot count. It is
+      // replaced once a claim, so a slow list still gets to answer.
+      if (readForClaim.current === claimedAt) tick();
+      else void readNow();
+      readForClaim.current = claimedAt;
+    }
+    let stop = poll(DELIVERY_POLL_MS);
+    const slowDown = window.setTimeout(
+      () => {
+        stop();
+        stop = poll(READINESS_POLL_MS);
+      },
+      Math.min(quickFor, DELIVERY_POLL_WINDOW_MS),
+    );
+    return () => {
+      window.clearTimeout(slowDown);
+      stop();
+    };
+  }, [polling, delivering, claimedAt, refetch, readNow]);
+}
+
 /** The same kernel controls replay, wake, terminal recovery, and blocked views. */
 function usePendingDispatchLifecycle(
   send: PendingSandboxSend,
@@ -4094,47 +4148,15 @@ function usePendingDispatchLifecycle(
     event,
     pendingSandboxSendFacts(send.id, environment),
   );
-  const polling = plan.effects.includes("poll");
-  // Not while its create runs, nor while the sandbox rests or wakes.
-  const delivering =
-    dispatch.status === "sending" &&
-    !environment.inFlight &&
-    (environment.host === "unknown" || environment.host === "awake");
-  const claimedAt = send.observationRequestedAt ?? null;
   const { refetch, readNow } = row;
-  const readForClaim = useRef<number | null>(null);
-  useEffect(() => {
-    if (!polling) return;
-    const tick = (): void => {
-      void refetch();
-    };
-    const poll = (intervalMs: number): (() => void) =>
-      startVisibleInterval({ tick, intervalMs, fireOnShow: true });
-    const quickFor =
-      delivering && claimedAt !== null
-        ? claimedAt + DELIVERY_POLL_WINDOW_MS - Date.now()
-        : 0;
-    if (quickFor <= 0) return poll(READINESS_POLL_MS);
-    if (isDocumentVisible()) {
-      // A read already out was sent before the claim and cannot count. It is
-      // replaced once a claim, so a slow list still gets to answer.
-      if (readForClaim.current === claimedAt) tick();
-      else void readNow();
-      readForClaim.current = claimedAt;
-    }
-    let stop = poll(DELIVERY_POLL_MS);
-    const slowDown = window.setTimeout(
-      () => {
-        stop();
-        stop = poll(READINESS_POLL_MS);
-      },
-      Math.min(quickFor, DELIVERY_POLL_WINDOW_MS),
-    );
-    return () => {
-      window.clearTimeout(slowDown);
-      stop();
-    };
-  }, [polling, delivering, claimedAt, refetch, readNow]);
+  useClaimedSendPolling({
+    polling: plan.effects.includes("poll"),
+    send,
+    dispatch,
+    environment,
+    refetch,
+    readNow,
+  });
   const listSentAt =
     environment.host !== "unknown" && environment.observation.kind === "list"
       ? environment.observation.sentAt
