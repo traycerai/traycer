@@ -1,18 +1,13 @@
 import "../../../../../__tests__/test-browser-apis";
 import { useContext } from "react";
-import {
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { press } from "./environment-connectors-plain-row-support";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import {
   declaredServer,
@@ -87,14 +82,6 @@ const METHODS = {
   "environment.configuration.items": { major: 1, minor: 0 },
 } as const;
 
-async function openServerCard(name: string): Promise<void> {
-  const row = (await screen.findAllByRole("listitem")).find(
-    (item) => within(item).queryByText(name) !== null,
-  );
-  if (row === undefined) throw new Error(`No row for ${name}.`);
-  await userEvent.click(within(row).getByRole("button", { expanded: false }));
-}
-
 describe("The MCP servers page, viewing another host", () => {
   it("sends the revision the first save stored when the next staged tool change is saved", async () => {
     negotiateMethods(METHODS);
@@ -154,7 +141,7 @@ describe("The MCP servers page, viewing another host", () => {
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
-    await openServerCard("github");
+    await press("github", "Tools");
     const search = await screen.findByRole("switch", { name: "github search" });
     expect(screen.getByRole("switch", { name: "github open" })).toBeTruthy();
     const listsBeforeSave = harness.paramsOf(

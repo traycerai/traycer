@@ -22,6 +22,10 @@ describe("connector guest callback policy", () => {
     "https://authn.dev.traycer.ai/api/connector-returns/%63allback/github",
     "https://authn.dev.traycer.ai/api/connector-returns/callback/other?code=fixture",
     "traycer://connector/return?code=fixture",
+    "traycer://connector/retry#fixture",
+    "traycer-staging://connector/retry#fixture",
+    "traycer://connector/%72etry/#fixture",
+    "https://traycer.ai/connect/launch#fixture",
   ])("denies a private connector return route: %s", (url) => {
     expect(connectorGuestAction(url, CONFIGURED_DEV)).toBe("deny");
     expect(guestVisibleUrl(url, CONFIGURED_DEV)).not.toContain("fixture");

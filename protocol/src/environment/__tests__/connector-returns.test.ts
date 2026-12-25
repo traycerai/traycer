@@ -6,8 +6,12 @@ import {
   connectorReturnEnvelopeReaderSchema,
   connectorReturnEnvelopeSchema,
   connectorReturnErrorReaderSchema,
+  connectorReturnOutcomeAnswerReaderSchema,
+  connectorReturnOutcomeAnswerSchema,
   connectorReturnPrepareBodySchema,
   connectorReturnRelaunchBodySchema,
+  connectorReturnReceiveAnswerReaderSchema,
+  connectorReturnReceiveAnswerSchema,
   connectorReturnRedeemBodySchema,
   connectorReturnSelectionSchema,
   connectorReturnStartBodySchema,
@@ -861,5 +865,133 @@ describe("connector return authorization destinations", () => {
         authorizationEndpoint: "https://linear.app/oauth/authorize",
       }),
     ).toBe(false);
+  });
+});
+
+describe("connector return admin approval link", () => {
+  const refusal = { kind: "refused", code: "service_permission", reason: null };
+
+  it("accepts only an https link, and the reader drops only a bad one", () => {
+    const linked = envelope({
+      ...refusal,
+      approvalUrl: "https://slack.com/admin/approve",
+    });
+    expect(connectorReturnEnvelopeSchema.parse(linked)).toEqual(linked);
+    expect(connectorReturnEnvelopeReaderSchema.parse(linked)).toEqual(linked);
+
+    const insecure = envelope({
+      ...refusal,
+      approvalUrl: "http://slack.com/admin/approve",
+    });
+    expect(connectorReturnEnvelopeSchema.safeParse(insecure).success).toBe(
+      false,
+    );
+    expect(connectorReturnEnvelopeReaderSchema.parse(insecure)).toEqual(
+      envelope(refusal),
+    );
+  });
+});
+
+describe("connector return browser answers", () => {
+  const names = {
+    workspaceLabel: "Acme Labs",
+    environmentName: "Personal",
+    connectorName: "Acme tools",
+    catalogueId: "slack",
+  };
+  const retry = { scheme: "traycer", attemptId: ATTEMPT_ID };
+  const refusedExtras = {
+    reason: "admin_approval",
+    cause: "service_permission",
+    reference: "7F3A-91C2",
+    approvalUrl: "https://slack.com/admin/approve",
+    retry,
+  };
+
+  it.each([
+    [
+      "a receipt",
+      {
+        kind: "return",
+        scheme: null,
+        attemptId: ATTEMPT_ID,
+        receipt: PROOF,
+        code: "01234567",
+        expiresAtMs: 1_800_000_000_000,
+        copied: false,
+      },
+      { ...names, retry },
+    ],
+    [
+      "a project choice",
+      {
+        kind: "choose-projects",
+        attemptId: ATTEMPT_ID,
+        projects: { items: [{ id: "1", name: "Web" }], more: false },
+        expiresAtMs: 1_800_000_000_000,
+      },
+      { ...names, retry },
+    ],
+    [
+      "a refusal",
+      { kind: "refused", code: "access_denied" },
+      { ...names, ...refusedExtras },
+    ],
+  ])("reads %s with or without the new fields", (_name, answer, extras) => {
+    for (const written of [answer, { ...answer, ...extras }]) {
+      expect(connectorReturnReceiveAnswerSchema.parse(written)).toEqual(
+        written,
+      );
+      expect(connectorReturnReceiveAnswerReaderSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+  });
+
+  it.each([
+    ["workspaceLabel", ""],
+    ["cause", "a_later_cause"],
+    ["reason", "Not A Key"],
+    ["reference", "7f3a-91c2"],
+    ["approvalUrl", "http://slack.com/admin/approve"],
+    ["retry", { scheme: null, attemptId: ATTEMPT_ID }],
+  ])("drops a bad %s and keeps the answer", (field, value) => {
+    const answer = { kind: "refused", code: "access_denied" };
+    const bad = { ...answer, [field]: value };
+    expect(connectorReturnReceiveAnswerSchema.safeParse(bad).success).toBe(
+      false,
+    );
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(bad)).toStrictEqual({
+      ...answer,
+      [field]: undefined,
+    });
+  });
+
+  it("reads how an attempt stands, and keeps it past a bad optional field", () => {
+    const connected = { kind: "connected", workspaceLabel: "Acme Labs" };
+    expect(connectorReturnOutcomeAnswerSchema.parse(connected)).toEqual(
+      connected,
+    );
+    const refused = { kind: "refused", code: "access_denied" };
+    const cancelled = { kind: "cancelled" };
+    for (const written of [
+      { kind: "unknown" },
+      cancelled,
+      { ...cancelled, retry },
+      refused,
+      { ...refused, ...refusedExtras },
+    ]) {
+      expect(connectorReturnOutcomeAnswerSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+    const bad = { ...refused, reference: "nope" };
+    expect(connectorReturnOutcomeAnswerSchema.safeParse(bad).success).toBe(
+      false,
+    );
+    expect(connectorReturnOutcomeAnswerReaderSchema.parse(bad)).toStrictEqual({
+      ...refused,
+      reference: undefined,
+    });
   });
 });

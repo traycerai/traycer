@@ -24,12 +24,21 @@ import {
   type SummaryVariant,
 } from "./environment-connectors-row-rules-sweep";
 import { screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { menus } from "./environment-connectors-flat-menus";
 
 // The full row-rules sweep: every accepted state of the services read over every
 // server-list state, each page holding one state for all services. Runs nightly
 // (`measurements.yml`). From `clients/gui-app`:
 //   bun run vitest run --config vitest.measurements.config.ts src/components/settings/environment/__tests__/environment-connectors-row-rules.measure.ts
+
+vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => {
+  const { withFlatMenus } = await import("./environment-connectors-flat-menus");
+  return withFlatMenus(await importOriginal());
+});
+beforeEach(() => {
+  menus.flat = true;
+});
 
 /** How many services the page has a row for, GitHub aside. */
 function servicesDrawn(server: ServerState, variant: SummaryVariant): number {
