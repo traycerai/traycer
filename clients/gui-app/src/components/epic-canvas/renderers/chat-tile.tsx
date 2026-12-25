@@ -17,8 +17,13 @@ import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
-import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  isPersonalSandboxHostDirectoryEntry,
+  isTeamSandboxHostDirectoryEntry,
+  readProcessHostRpcTierPlan,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   useChatOwnerPoolState,
   type ChatOwnerPoolState,
@@ -91,6 +96,7 @@ import { RestoredComposerContext } from "@/components/chat/composer/restored-cha
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
   boxSandboxOf,
+  UNREACHABLE_SANDBOX_COPY_NOTICE,
   footerReplacesBox,
   resolveChatSandbox,
   type ChatBoxSandbox,
@@ -558,6 +564,7 @@ import {
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRecoversMissingFolders } from "@/hooks/workspace/use-host-recovers-missing-folders";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -942,6 +949,15 @@ export function ChatTile(props: ChatTileProps) {
   );
 }
 
+/** Whose sandbox the chat's host is, or `null` for any other host. */
+function sandboxOwnerKind(
+  entry: HostDirectoryEntry | null,
+): "team" | "personal" | null {
+  if (entry === null) return null;
+  if (isTeamSandboxHostDirectoryEntry(entry)) return "team";
+  return isPersonalSandboxHostDirectoryEntry(entry) ? "personal" : null;
+}
+
 function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
   const { hostId } = servingKey;
   const ownerUserId = node.type === "chat" ? node.ownerUserId : undefined;
@@ -950,8 +966,9 @@ function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
   const admitted = useAdmittedChatOpenMember(servingKey, node.instanceId);
   const routingOwnerUserId = ownerUserId ?? admitted?.expected.ownerUserId;
   const ownerEntry = useHostDirectoryEntry(hostId);
-  const ownerIsTeamSandbox =
-    ownerEntry !== null && isTeamSandboxHostDirectoryEntry(ownerEntry);
+  const sandboxOwner = sandboxOwnerKind(ownerEntry);
+  const ownerIsTeamSandbox = sandboxOwner === "team";
+  const ownerIsPersonalSandbox = sandboxOwner === "personal";
   const ownerPoolState = useChatOwnerPoolState(
     routingOwnerUserId === undefined ? null : hostId,
   );
@@ -964,7 +981,10 @@ function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
   useTagRecordedChatTile(
     servingKey,
     node.instanceId,
-    node.type === "chat" && ownerUserId === undefined && ownerIsTeamSandbox,
+    node.type === "chat" &&
+      ownerUserId === undefined &&
+      (ownerIsTeamSandbox ||
+        (ownerIsPersonalSandbox && readProcessHostRpcTierPlan().pool !== null)),
   );
   useTagMatchedChatTile({
     servingKey,
@@ -978,15 +998,17 @@ function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
     ownerUserId,
     routingOwnerUserId,
     ownerIsTeamSandbox,
+    ownerIsPersonalSandbox,
     ownerPoolState,
     sessionOwnerUserId,
   };
 }
 
 /**
- * Tags a team sandbox's chat tile that was opened before its chat's owner was
- * known with the one the chat's record names. Untagged, it shares one session
- * address between its host and Traycer cloud and cannot hold both.
+ * Tags a sandbox's chat tile that was opened before its chat's owner was known,
+ * or before a person's own chat was published, with the owner the chat's record
+ * names. Untagged, it shares one session address between its host and Traycer
+ * cloud and cannot hold both.
  */
 function useTagRecordedChatTile(
   servingKey: ChatServingKey,
@@ -996,9 +1018,13 @@ function useTagRecordedChatTile(
   const { epicId, chatId, hostId } = servingKey;
   const record = useChatById(untagged ? chatId : null);
   const expected = useChatOpenExpectation(servingKey) !== null;
+  const recordedOwner =
+    record?.hostId === hostId ? (record.userId ?? null) : null;
+  const published =
+    useEpicChatRecordHead(epicId, recordedOwner, hostId, chatId) !== null;
   const ownerUserId =
-    record?.hostId === hostId && record.userId?.startsWith("env_") === true
-      ? record.userId
+    recordedOwner?.startsWith("env_") === true || published
+      ? recordedOwner
       : null;
   useEffect(() => {
     // An open by address tags the tiles it expects by its own proof.
@@ -1087,6 +1113,7 @@ function useChatTileTranscript(
     ownerUserId,
     routingOwnerUserId,
     ownerIsTeamSandbox,
+    ownerIsPersonalSandbox,
     ownerPoolState,
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
@@ -1157,6 +1184,7 @@ function useChatTileTranscript(
     offlineOwner:
       routingOwnerUserId !== undefined &&
       !ownerIsTeamSandbox &&
+      !ownerIsPersonalSandbox &&
       evictionHostId === POOL_HOST_ID,
     activeServingHostId: evictionHostId,
   });
@@ -2313,8 +2341,18 @@ function useChatTileSandboxPresentation(input: {
     readOnlyNotice:
       line !== null && closesToItsSandbox(line, ownerSessionReady)
         ? line.text
-        : poolReadOnlyNotice,
+        : besideSandboxLine(line, poolReadOnlyNotice),
   };
+}
+
+/** The copy's own notice, which must not call a running sandbox offline. */
+function besideSandboxLine(
+  line: ChatSandboxLine | null,
+  copyNotice: string | null,
+): string | null {
+  return copyNotice !== null && line?.state.kind === "unreachable"
+    ? UNREACHABLE_SANDBOX_COPY_NOTICE
+    : copyNotice;
 }
 
 /** Whether a tile leaves its sandbox alone while the chat has this line. */
@@ -6041,6 +6079,7 @@ function useChatTileSessionViewModel(
   });
   const { refusalNow: sandboxSendRefusalNow } = sandboxSend;
   const sendWait = useTileSendWait({
+    canAct,
     keptPicks,
     sandboxSend,
     agentInstall: useChatAgentInstall(
@@ -6798,6 +6837,8 @@ function useChatTileSessionViewModel(
     !inputClosed &&
     profile !== null &&
     (!isPoolAtRest ||
+      (props.restingSandbox?.configuration.kind === "personal" &&
+        handle.poolOwnerUserId === profile.userId) ||
       (props.restingSandbox?.configuration.kind === "team" &&
         handle.poolOwnerUserId !== undefined &&
         handle.poolOwnerUserId === state.chat?.userId &&
@@ -7016,14 +7057,14 @@ function useChatTileSessionViewModel(
     activeEditingQueueItemId,
     queueEditWorkspace,
   });
-  const canSendOnceReady =
-    canAct &&
+  const takesSends =
     !inputClosed &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
       state.pendingFileEditApprovals.length,
     );
+  const canSendOnceReady = canAct && takesSends;
   const canSendNextStep = canSendOnceReady && !sendWait.waits;
   // `canSendNextStep`, re-derived from LIVE store state for the consent
   // dialog's deferred dispatch. The render-scope boolean above is what the
@@ -7424,14 +7465,15 @@ function useChatTileSessionViewModel(
     state.snapshotLoaded &&
     profile !== null &&
     state.subscriberMayAct !== true;
+  const readsOnly =
+    (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage;
   const sandboxesReadOnly = servedByPool || ownerAnswer !== true;
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || isPoolAtRest,
-      isViewer:
-        (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage,
+      isViewer: readsOnly,
       sandboxesReadOnly,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
@@ -7446,10 +7488,8 @@ function useChatTileSessionViewModel(
     [
       isCopy,
       isPoolAtRest,
-      accessFlags.isViewer,
-      restingViewer,
+      readsOnly,
       sandboxesReadOnly,
-      canParkCreatorMessage,
       canAct,
       props.ownerHostId,
       sourceOwnerUserId,
@@ -7947,7 +7987,7 @@ function useChatTileSessionViewModel(
     restoreContext,
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
-    sendOffReason: canSendOnceReady ? sendWait.reason : null,
+    sendOffReason: takesSends && !readsOnly ? sendWait.reason : null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&
@@ -8368,9 +8408,11 @@ const AGENT_MODEL_LOADING =
  * Whether a message of the tile's own has to wait: for the chat's sandbox, the
  * model of a kept agent or the agent's install. `reason` is what a button says
  * meanwhile, `null` where there is nothing to say; `refusal` answers it as of
- * the call.
+ * the call. A sandbox on its way has no connection to act on, so its reason
+ * alone needs none.
  */
 function useTileSendWait(input: {
+  readonly canAct: boolean;
   readonly keptPicks: {
     readonly chat: KeptPicksChat;
     readonly agentModelUnresolved: boolean;
@@ -8402,7 +8444,7 @@ function useTileSendWait(input: {
     (agentModelUnresolved ? AGENT_MODEL_LOADING : agentInstall.reason);
   return {
     waits: reason !== null || agentInstall.installing,
-    reason,
+    reason: input.canAct ? reason : sandboxSend.refusal,
     refusal,
   };
 }

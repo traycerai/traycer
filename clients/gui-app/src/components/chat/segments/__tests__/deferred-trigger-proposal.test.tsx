@@ -115,7 +115,11 @@ function stamped(
 }
 
 const focusedShell: RenderProposalRequest = (request) => (
-  <ProposalRequestShell request={request} askedAt={1} />
+  <ProposalRequestShell
+    blockId="proposal-block"
+    request={request}
+    askedAt={1}
+  />
 );
 
 function Tile(props: {

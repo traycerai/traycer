@@ -202,6 +202,44 @@ export async function listSecrets(
   return accept(answer, sandboxSecretsAccessListSchema);
 }
 
+/**
+ * One live secret as a request for a name reads it: the variables it gives
+ * programs, the sandboxes that hold it and the sites it may go to. An older
+ * server leaves the variables or the access fields out.
+ */
+const secretHoldingSchema = lazySchema(() =>
+  z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    kind: z.string().min(1),
+    protocol: z.string().min(1),
+    hosts: z.array(z.string()),
+    variables: z.array(z.object({ name: z.string().min(1) })).default([]),
+    currentVersionId: z.string().min(1),
+    heldBy: z.array(z.object({ hostId: z.string().min(1) })),
+    accessMode: z.string().optional(),
+    destinationPatterns: z.array(z.string()).optional(),
+  }),
+);
+export type SecretHolding = z.infer<typeof secretHoldingSchema>;
+
+const secretHoldingsSchema = lazySchema(() =>
+  z.object({ secrets: z.array(secretHoldingSchema) }),
+);
+
+/** Every live secret with who holds it and where it may go. */
+export async function listSecretHoldings(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<readonly SecretHolding[]> {
+  const answer = await get(
+    cloud,
+    environmentId,
+    "?include=access&omit=removed",
+  );
+  return accept(answer, secretHoldingsSchema).secrets;
+}
+
 export async function createSecretValue(
   cloud: EnvironmentCloud,
   environmentId: string,
