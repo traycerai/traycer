@@ -135,7 +135,10 @@ function proposed(
   );
 }
 
-/** The accept or decline of what waited on `skillId`, as {@link decideInStore} records it. */
+/** What a worker did to end the wait of a change: `merged` made a change of its own. */
+type Decision = "accepted" | "declined" | "merged";
+
+/** The worker `chatId` ending the wait of a change to `skillId`, as {@link decideInStore} records it. */
 function decision(
   chatId: keyof typeof WORKERS,
   minute: number,
@@ -144,30 +147,33 @@ function decision(
   return { ...updated(chatId, minute, skillId), settles: true };
 }
 
-/** Records that the {@link decision} at `minute` ended the wait of the change of {@link proposed}. */
+/** Records what the {@link decision} at `minute` did to the change of {@link proposed}. */
 function decideInStore(
   shell: SkillStoreShell,
   minute: number,
   skillId: string,
-  decided: "accepted" | "declined",
+  as: Decision,
 ): void {
+  const request = `${skillId}-proposed`;
+  const settled = {
+    accepted: {
+      took: "request",
+      request,
+      by: NOBODY,
+      reason: "Fine as it is.",
+    },
+    declined: { took: "nothing" },
+    merged: null,
+  } as const;
   shell.histories.set(skillId, [
     historyVersion({
-      version: `${skillId}-proposed`,
+      version: request,
       shared: false,
-      decided,
+      decided: as === "merged" ? null : as,
     }),
     historyVersion({
       version: `${skillId}-at-${String(minute)}`,
-      settled:
-        decided === "accepted"
-          ? {
-              took: "request",
-              request: `${skillId}-proposed`,
-              by: NOBODY,
-              reason: "Fine as it is.",
-            }
-          : { took: "nothing" },
+      settled: settled[as],
     }),
   ]);
 }
@@ -429,11 +435,12 @@ describe("what a row of workers' skill changes says", () => {
   it.each([
     ["accepted", "Reword steps updated notes · "],
     ["declined", "Reword steps proposed a change to notes · declined"],
+    ["merged", "2 workers updated notes · "],
   ] as const)(
-    "names only the worker that proposed a change another worker %s",
-    async (decided, words) => {
+    "says who changed the skill when another worker %s what one proposed",
+    async (as, words) => {
       const shell = new SkillStoreShell();
-      decideInStore(shell, 2, "notes", decided);
+      decideInStore(shell, 2, "notes", as);
       const harness = await mountDetailed(
         shell,
         turnWith(
