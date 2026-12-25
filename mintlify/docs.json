@@ -143,9 +143,11 @@
                     "pages": ["settings/account"]
                   },
                   {
-                    "group": "Host",
+                    "group": "Environment",
                     "pages": [
                       "settings/host",
+                      "settings/host-diagnostics",
+                      "settings/worktrees",
                       {
                         "group": "Providers",
                         "pages": [
@@ -154,12 +156,10 @@
                           "settings/providers/skills"
                         ]
                       },
-                      "settings/worktrees",
                       "settings/permissions",
                       "settings/agents",
                       "settings/model-routing",
-                      "settings/shell",
-                      "settings/host-diagnostics"
+                      "settings/shell"
                     ]
                   }
                 ]

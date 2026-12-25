@@ -1,17 +1,25 @@
 ---
 title: "Permissions"
-description: "Choose the default permission mode, pick the judge that reviews commands in Auto mode, write Auto mode rules, and review recent decisions."
+description: "Choose the default permission mode, pick the judge that reviews commands in Auto mode, write Auto mode rules, and review what was decided and allowed."
 ---
 
-**Permissions** settings control how much an agent may do on its own, and who reviews the rest. The page has four tabs: **Modes**, **Judge**, **Rules**, and **Activity**.
+**Permissions** settings control how much an agent may do on its own, and who reviews the rest. The page has up to six tabs: **Modes**, **Judge**, **Rules**, **Activity**, **Allowed**, and **Browser**.
 
-Permissions is in the Host group of Settings. **Judge** and **Activity** apply to the host selected in the [host picker](/settings#host-picker). **Modes** is the exception: the host picker doesn't change anything on that tab.
+Permissions is in the **Environment** group of Settings. Which tabs you see depends on the [environment you pick](/settings#environments):
+
+| Environment | Tabs |
+| --- | --- |
+| **Personal** | **Modes** and **Browser**. The others appear when this computer is running Personal. |
+| **A team** | **Modes**, **Rules** and **Browser**. The others appear when this computer is running that team. |
+| **A local computer** | All six. |
+
+**Modes** is the same whichever environment you pick. **Judge**, **Activity** and **Allowed** are about one computer: this one, or the local computer you picked.
 
 For what each mode does in a conversation, see [Permissions](/panels/agents#permissions) on the Agents page.
 
 ## Modes
 
-**New conversations start in** sets the default mode for new conversations. It is marked **All machines** because it applies whichever host a conversation runs on. The default is **Full access**.
+**New conversations start in** sets the default mode for new conversations. It is marked **This app only**: it applies to conversations you start from this app, whichever host they run on. The default is **Full access**.
 
 A card for each mode lists what that mode runs without asking. Supervised and Auto-accept edits were removed; use **Auto** instead.
 
@@ -30,7 +38,7 @@ This default applies only to conversations you start in the app. Agents created 
 
 ## Judge
 
-The judge is the model that reviews commands when a conversation runs in Auto mode. This choice is stored on the host you are editing.
+The judge is the model that reviews commands when a conversation runs in Auto mode. This choice is stored on the computer the tab is about.
 
 | Option               | What reviews commands                                                                                                                                            |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -52,6 +60,8 @@ Choose **Traycer's judge** or the provider's classifier for each provider here, 
 ## Rules
 
 Rules tell the judge what to trust and what to bring to you. Your rules add to Traycer's built-in ones, which you can expand under **Built-in** to read. They are saved to your account and apply on every machine.
+
+With a team picked, this tab holds the team's **Approval policy** instead, which covers every member's agents on that team.
 
 | Section          | Use it for                                                                                                    |
 | ---------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -81,7 +91,7 @@ Repository rules can only add restrictions. Only their **Ask first** and **Never
 
 ## Activity
 
-**Recent decisions** lists what the judge decided on this host: when, in which conversation, which action, the outcome, and why. The host keeps the last 200 decisions. Filter by **All**, **Allowed**, **Asked you**, **Refused**, or **Couldn't decide**.
+**Recent decisions** lists what the judge decided on this computer: when, in which conversation, which action, the outcome, and why. The host keeps the last 200 decisions. Filter by **All**, **Allowed**, **Asked you**, **Refused**, or **Couldn't decide**.
 
 Commands the judge approves run without a card in the conversation, so this is where to check them. Decisions stay on the host and are not synced.
 
@@ -90,9 +100,13 @@ For a conversation reviewed by a provider's built-in classifier, Activity shows 
 <Note>
   If a host predates Auto mode, the Auto option says **Needs a newer
   Traycer on this machine**, and these tabs ask you to update the host. See
-  [Overview](/settings/host).
+  [Hosts](/settings/host).
 </Note>
+
+## Allowed
+
+**Allowed** lists what agents may do on this computer without asking you: each **Allow in this chat** that still applies, and the **Always allow** rules you saved there. Click **Remove** to take one back.
 
 ## Browser
 
-Control agent access to the in-app browser under **Settings → Browser → Agents**. See [Browser settings](/settings/browser#agents).
+**Browser** decides whether your agents can use the in-app browser. See [Browser settings](/settings/browser#agents).

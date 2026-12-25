@@ -3,11 +3,11 @@ title: "Troubleshooting"
 description: "What Traycer's status words, startup screens and messages mean, how to collect logs, and how to report an issue."
 ---
 
-Use this page to recognize what Traycer is telling you and what to do next. For how hosts work, see [Hosts](/concepts/hosts). Host controls are in [Settings › Host › Overview](/settings/host).
+Use this page to recognize what Traycer is telling you and what to do next. For how hosts work, see [Hosts](/concepts/hosts). Host controls are in [Settings › Hosts](/settings/host).
 
 ## Host Status
 
-Each host shows a status word in the host picker and in its Overview header.
+Each host shows a status word in the host picker and at the top of its page in [Hosts](/settings/host).
 
 | Status | Meaning |
 |---|---|
@@ -22,7 +22,7 @@ Each host shows a status word in the host picker and in its Overview header.
 | **Status unknown** | The host hasn't reported to your account yet, or its live status is unavailable right now. |
 | **You're offline** | This device has no connection, so it can't check the host. |
 
-If a host can't check for updates, its Overview's Updates tab shows **Update check failed** with the reason. Click **Check now**, next to **Pick a different version**, to try again.
+If a host can't check for updates, its **Updates** tab shows **Update check failed** with the reason. Click **Check now**, next to **Pick a different version**, to try again.
 
 ## Starting Traycer
 
@@ -33,7 +33,7 @@ If startup needs your attention, a card explains why:
 | Card | Meaning | What to do |
 |---|---|---|
 | **Setting up Traycer** | First launch on this machine. "This runs once, and the app opens as soon as it's done." | Wait. |
-| **Traycer Host didn't start** | The host on this computer failed to start. The card shows each attempt and the startup log. | **Retry**. If it keeps failing, **Open settings** (for example to change the shell in [Shell](/settings/shell)) or **Report issue**. |
+| **Traycer Host didn't start** | The host on this computer failed to start. The card shows each attempt and the startup log. | **Retry**. If it keeps failing, **Open settings** (for example to change the shell in [Variables & shells](/settings/shell)) or **Report issue**. |
 | **No host is available** | "Traycer can't reach any of this account's hosts right now. It will connect again on its own as soon as one comes back." | Wait, or check that a host machine is on and connected. |
 | **Update Traycer to continue** | The host needs a newer version of the app. | Update the app. See [Updates](/install#updates). |
 | Host update required | The host is too old for this app. | **Update host**. For a host on another machine, update Traycer on that machine. |
@@ -115,7 +115,7 @@ See [data folder commands](/cli/commands#data-folder). Do not delete or edit the
 
 ## Doctor
 
-Doctor checks a host's installation, service, port and credentials. Run it from **Settings › Host › Overview › ⋯ › Run doctor**, or with `traycer host doctor` on the host's machine. The fix buttons are described in [Overview](/settings/host#doctor).
+Doctor checks a host's installation, service, port and credentials. Run it from **Settings › Hosts**: select the host and choose **⋯ › Run doctor**. Or run `traycer host doctor` on the host's machine. The fix buttons are described in [Hosts](/settings/host#doctor).
 
 Common issues:
 
@@ -139,7 +139,7 @@ Common issues:
 Before you reproduce a problem, raise the log level to **Debug**, then set it back afterwards:
 
 - **App log level** in [Settings › Application › Diagnostics](/settings/diagnostics) covers the desktop app.
-- **CLI log level** and **Host log level** in [Settings › Host › Diagnostics](/settings/host-diagnostics) cover the command-line tools and the host. They apply to every Traycer host on that machine.
+- **CLI log level** and **Host log level**, on the host's [Diagnostics](/settings/host-diagnostics) tab in **Settings › Hosts**, cover the command-line tools and the host. They apply to every Traycer host on that machine.
 
 To open the logs:
 
@@ -234,7 +234,7 @@ If a workspace folder no longer exists or can't be reached, choose an available 
 
 ## Mobile Simulator Platform Still Unavailable
 
-If Traycer still reports a missing simulator platform after you install its tools, open [Settings › Host](/settings/host) for that machine, then **Mobile simulators**. Click **Check again** beside **Use mobile simulators** when simulators are off, or on the **Platforms** row when they are on.
+If Traycer still reports a missing simulator platform after you install its tools, open [Settings › Hosts](/settings/host), select that machine, and open its **Simulators** tab. Click **Check again** beside **Use mobile simulators** when simulators are off, or on the **Platforms** row when they are on.
 
 The button appears when a platform is unavailable. It asks that host to look again and is disabled while the check runs. An unavailable simulator tile also offers **Check again**.
 
@@ -247,7 +247,7 @@ The button appears when a platform is unavailable. It asks that host to look aga
 | **API key set** | A required key is configured. |
 | **Account status unavailable** | Traycer couldn't confirm the provider's status. |
 
-For Cursor, add the Cursor API key in [Settings › Providers](/settings/providers), or set `CURSOR_API_KEY` in the host's environment in [Shell](/settings/shell).
+For Cursor, add the Cursor API key in [Settings › Providers](/settings/providers), or set `CURSOR_API_KEY` in [Variables & shells](/settings/shell).
 
 ## Model Picker
 
@@ -269,8 +269,8 @@ If a provider's model list never loads or a model download fails, and a browser 
 To fix it:
 
 1. Export the security software's root certificate as a PEM file (`.pem` or `.crt`). Your antivirus or IT team can tell you where it is.
-2. In [Settings › Shell](/settings/shell#host-environment), under **Host environment**, click **Add environment variable**, enter `NODE_EXTRA_CA_CERTS` as the **Name**, choose **Set**, and enter the full path of the file on the machine the host runs on.
-3. Restart the host: **⋯ › Restart** in [Settings › Host](/settings/host). For a remote host this is the route to use, because **Help › Restart Host** and the tray menu's **Restart Host** restart only this computer's host. If the host is busy, a dialog names the running work and lets you defer the restart.
+2. On a computer that keeps its own settings, pick that computer in Settings, open [Variables & shells](/settings/shell#on-a-local-computer), and under **Variables · After restart** click **Add a variable**, enter `NODE_EXTRA_CA_CERTS` as the **Name**, choose **Set**, and enter the full path of the file on the machine the host runs on.
+3. Restart the host: **⋯ › Restart host** in [Settings › Host](/settings/host). For a remote host this is the route to use, because **Help › Restart Host** and the tray menu's **Restart Host** restart only this computer's host. If the host is busy, a dialog names the running work and lets you defer the restart.
 
 Traycer keeps trusting its normal certificates. Traycer, and the agents it runs, then also trust every site that certificate's authority vouches for.
 

@@ -168,9 +168,9 @@ Traycer installs stable releases. It offers a release candidate only when a host
 
 ### Hosts
 
-Each host updates separately from the app. Manage host updates in **Settings › Host › Overview › Updates**: install an update, turn **Auto-update** on or off, or pick a specific version. See [Overview](/settings/host#updates).
+Each host updates separately from the app. Manage host updates in **Settings › Hosts**, on each host's **Updates** tab: install an update, turn **Auto-update** on or off, or pick a specific version. See [Hosts](/settings/host#updates).
 
-Host updates wait for running work. With **Auto-update** on, an update is applied at the host's next check-in, within about 10 minutes, and only when no sessions are running. Until then the Overview shows the wait and offers to end the running work now.
+Host updates wait for running work. With **Auto-update** on, an update is applied at the host's next check-in, within about 10 minutes, and only when no sessions are running. Until then the host's page shows the wait and offers to end the running work now.
 
 ### The CLI
 
@@ -182,7 +182,7 @@ npm install -g @traycerai/cli@latest
 brew upgrade traycer
 ```
 
-Some host updates need a newer CLI first. The host's Overview then shows **Needs newer CLI tools** with the command to run. If your npm or Homebrew install of `traycer` is older than the one bundled with the app, **Overview › Installation › Command-line tools** shows the upgrade command.
+Some host updates need a newer CLI first. The host's **Updates** tab then shows **Needs newer CLI tools** with the command to run. If your npm or Homebrew install of `traycer` is older than the one bundled with the app, that tab shows the upgrade command.
 
 ## Uninstall
 
@@ -190,7 +190,7 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 
 <Steps>
   <Step title="Remove Traycer's background host">
-    In Traycer, open **Settings › Host › Overview** for this computer, go to **Installation**, and click **Remove Traycer** in the **Danger zone**. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
+    In Traycer, open **Settings › Hosts**, select this computer, and click **Remove Traycer** in the **Danger zone** at the end of its **Overview** tab. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
   </Step>
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
