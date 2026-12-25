@@ -217,12 +217,7 @@ function listed(parts: readonly string[]): string {
 export function changedSkillsInOrder(
   skills: readonly ChangedSkill[],
 ): readonly ChangedSkill[] {
-  const order: readonly string[] = [
-    "waiting",
-    ...DONE,
-    "proposed",
-    "declined",
-  ];
+  const order: readonly string[] = ["waiting", ...DONE, "proposed", "declined"];
   return skills.toSorted(
     (a, b) => order.indexOf(countedAs(a)) - order.indexOf(countedAs(b)),
   );

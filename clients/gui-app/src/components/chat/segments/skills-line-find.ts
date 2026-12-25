@@ -4,7 +4,10 @@ import {
   skillsSentence,
   type ChangedSkill,
 } from "./changed-skills";
-import { stampedStanding, type AgentSkillChange } from "./skill-change-standing";
+import {
+  stampedStanding,
+  type AgentSkillChange,
+} from "./skill-change-standing";
 
 /**
  * What each line drew last. A line's words follow the store, and find counts

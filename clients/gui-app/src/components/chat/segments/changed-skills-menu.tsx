@@ -88,8 +88,7 @@ function ChangedSkillItem(props: {
       <span
         className={cn(
           "shrink-0 text-ui-xs text-muted-foreground",
-          skill.done === "created" &&
-            "font-semibold text-success-foreground",
+          skill.done === "created" && "font-semibold text-success-foreground",
         )}
       >
         {changedSkillTag(skill, props.underWaiting)}
