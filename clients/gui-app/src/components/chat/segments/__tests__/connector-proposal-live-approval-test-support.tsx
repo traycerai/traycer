@@ -1,0 +1,160 @@
+import { vi, type Mock } from "vitest";
+import {
+  SENTRY_APPROVAL_ENDED,
+  type ConnectorApproval,
+  type EnvironmentConnectorSummary,
+  type SentryWaitingReason,
+} from "@traycer/protocol/environment/connector-installs";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import { sentryServiceRow } from "@/components/settings/environment/__tests__/environment-connectors-plain-row-support";
+import { EMPTY_ACTION_SNAPSHOT } from "@/components/settings/environment/__tests__/environment-connectors-support";
+import {
+  installOwnEnvironmentTransport,
+  jsonResponse,
+} from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import type { UnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
+import {
+  ENVIRONMENT_ID,
+  environmentAnswer,
+  harness,
+  renderLive,
+  servicesAnswer,
+  type LiveRender,
+} from "./connector-proposal-live-test-support";
+
+/** The environment's own name; Sentry's organization is called "Acme". */
+export const TEAM_LABEL = "Acme Team";
+export const APPROVAL_LINK = `https://platform.example.test/sentry/approve/${"a".repeat(43)}`;
+
+export type TeamRole = "editor" | "viewer";
+
+function teamDirectory(role: TeamRole): EnvironmentListResponseV11 {
+  return {
+    environments: [
+      {
+        environmentId: ENVIRONMENT_ID,
+        ownerKind: "organization",
+        ownerId: "team-1",
+        roomId: "room-team",
+        label: TEAM_LABEL,
+        effectiveRole: role,
+        kind: "team",
+        hostCount: 1,
+        providerHandle: "acme",
+      },
+    ],
+  };
+}
+
+export function approvalFor(
+  reason: SentryWaitingReason,
+  yours: boolean,
+): ConnectorApproval {
+  const offsetMs = reason === "sentry_admin_requested" ? 60_000 : -60_000;
+  return {
+    url: reason === "sentry_admin_requested" ? APPROVAL_LINK : null,
+    endsAt:
+      reason === "sentry_admin_approved"
+        ? null
+        : new Date(Date.now() + offsetMs).toISOString(),
+    yours,
+  };
+}
+
+/** Sentry's row while its admin has a say; `approval` goes to people who may change connectors. */
+export function sentryWaiting(
+  reason: SentryWaitingReason,
+  approval: ConnectorApproval | null,
+): EnvironmentConnectorSummary {
+  return sentryServiceRow({
+    status: "awaiting_approval",
+    statusReason: reason,
+    approval,
+    tools: null,
+  });
+}
+
+/** Sentry's row once connected, with only the approval that names its bots gone. */
+export const SENTRY_APPROVAL_GONE = sentryServiceRow({
+  status: "connected",
+  statusReason: SENTRY_APPROVAL_ENDED,
+  approval: null,
+  tools: null,
+});
+
+export const SENTRY_CONNECTED = sentryServiceRow({
+  status: "connected",
+  statusReason: null,
+  approval: null,
+  tools: null,
+});
+
+/** Sentry as a person finds it before anyone connected it. */
+export const SENTRY_UNCONNECTED: EnvironmentConnectorSummary = {
+  catalogueId: "sentry",
+  tools: null,
+  events: { status: "disconnected", installs: [] },
+  actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+};
+
+/** The read that answers with Sentry's row. */
+export function sentryRead(row: EnvironmentConnectorSummary): () => Response {
+  return () => jsonResponse(200, { connectors: [row] });
+}
+
+export interface TeamCardWorld {
+  readonly live: LiveRender;
+  readonly connect: Mock<UnifiedConnectorConnect>;
+  /** What the next read of the connectors answers. */
+  show(next: () => Response): void;
+  cancels(): number;
+}
+
+/**
+ * A chat card for `catalogueId` as `role` sees the environment, over a read
+ * that answers `first`. Cancelling the request answers `cancel`.
+ */
+export function mountTeamCard(input: {
+  readonly catalogueId: string;
+  readonly role: TeamRole;
+  readonly first: () => Response;
+  readonly cancel: () => Response | Promise<Response>;
+}): TeamCardWorld {
+  let read = input.first;
+  let cancels = 0;
+  const environmentPath = `/api/v3/environments/${ENVIRONMENT_ID}`;
+  harness.transport?.restore();
+  harness.transport = installOwnEnvironmentTransport((request) => {
+    const { pathname } = request.url;
+    if (
+      request.method === "POST" &&
+      pathname === `${environmentPath}/connector-installs/sentry/request/cancel`
+    ) {
+      cancels += 1;
+      return input.cancel();
+    }
+    if (request.method === "GET" && pathname === `${environmentPath}/members`) {
+      return jsonResponse(200, { viewer: { effectiveRole: input.role } });
+    }
+    if (request.method === "GET" && pathname === `${environmentPath}/hosts`) {
+      return jsonResponse(200, { hosts: [] });
+    }
+    return servicesAnswer(request);
+  }, teamDirectory(input.role));
+  harness.servicesRoute = () => read();
+  const connect = vi.fn<UnifiedConnectorConnect>();
+  const live = renderLive({
+    environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+    connect,
+    dismiss: vi.fn(),
+    catalogueId: input.catalogueId,
+  });
+  return {
+    live,
+    connect,
+    show: (next) => {
+      read = next;
+    },
+    cancels: () => cancels,
+  };
+}

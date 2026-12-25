@@ -390,6 +390,7 @@ function AccountActions(
     <>
       {message === null ? null : (
         <CopyMessageButton
+          look="row"
           message={message}
           shown={false}
           describedBy={nameId}

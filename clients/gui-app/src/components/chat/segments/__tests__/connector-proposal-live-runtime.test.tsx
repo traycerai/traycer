@@ -463,7 +463,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
         directory: proposalDirectory,
       });
       await pressUntilWaiting(card, "GitHub");
-      expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Having trouble?" }),
+      ).toBeTruthy();
 
       failing = true;
       await refreshServices(card);
@@ -475,7 +477,7 @@ describe("ConnectorProposalLive while the services read fails", () => {
       expect(
         screen.getByText(markedLine("Connect GitHub to Personal")),
       ).toBeTruthy();
-      for (const name of ["Copy link", "Enter return code", "Refresh"]) {
+      for (const name of ["Having trouble?", "Refresh"]) {
         expect(screen.queryByRole("button", { name })).toBeNull();
       }
       expect(screen.queryByRole("alert")).toBeNull();
@@ -487,7 +489,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
       await refreshServices(card);
 
       expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Having trouble?" }),
+      ).toBeTruthy();
       expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
     },
   );
