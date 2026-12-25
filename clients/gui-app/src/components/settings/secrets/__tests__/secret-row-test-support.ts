@@ -1,7 +1,12 @@
+import { notifyManager } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import { expect } from "vitest";
 import type { UserEvent } from "@testing-library/user-event";
-import type { EnvironmentSecretV12 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentSecretRemovalV12,
+  EnvironmentSecretV12,
+} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   RETIRED_PROVIDER_VARIABLES,
@@ -31,6 +36,31 @@ export function secretRowFixture(
     updatedAt: 1,
     variables: [],
     ...overrides,
+  };
+}
+
+/**
+ * A removal still being cleaned up on one host, which `failed` says could not
+ * delete its copy.
+ */
+export function removalFixture(
+  failed: boolean,
+  at: number,
+): EnvironmentSecretRemovalV12 {
+  return {
+    outcome: "revoked",
+    revokedAt: at,
+    destroyedAt: null,
+    targets: [
+      {
+        target: "host",
+        hostId: "host-a",
+        hostName: "dev-box",
+        state: "requested",
+        at,
+        failedAt: failed ? at : null,
+      },
+    ],
   };
 }
 
@@ -103,4 +133,47 @@ export function patternValues(panel: HTMLElement): string[] {
   return within(panel)
     .getAllByTestId("secret-access-pattern-input")
     .map((input) => asInput(input).value);
+}
+
+/** An MCP server declaration whose credential is the secret `secretId`. */
+export function mcpServer(
+  name: string,
+  secretId: string,
+): EnvironmentMcpServerDeclaration {
+  return {
+    serverId: `srv-${name}`,
+    name,
+    transport: "http",
+    url: `https://${name}.example.test`,
+    command: null,
+    args: [],
+    env: [],
+    credential: {
+      kind: "secret",
+      secretId,
+      secretName: "STRIPE_KEY",
+      owned: false,
+    },
+    item: null,
+  };
+}
+
+/**
+ * Runs `run` with TanStack's scheduled observer notifications held, so a press
+ * made inside it meets no pending state a notification would have drawn, then
+ * lets them go.
+ */
+export async function holdingNotifications(
+  run: () => Promise<void>,
+): Promise<void> {
+  const held: Array<() => void> = [];
+  notifyManager.setScheduler((callback) => {
+    held.push(callback);
+  });
+  try {
+    await run();
+  } finally {
+    notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+    for (const callback of held) callback();
+  }
 }

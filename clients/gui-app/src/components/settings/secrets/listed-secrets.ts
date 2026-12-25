@@ -1,11 +1,20 @@
 /**
- * Whether the Secrets page lists a secret. A model provider's key is set and
- * cleared on that provider's page, so it never appears here. The list read
- * itself still carries it: the team Providers rail reads its state word from
- * that list.
+ * Kinds that belong to a sign-in and are managed where it is: a model
+ * provider's key on that provider's page, a harness sign-in's credential on
+ * its connection, a connector's own credential on Connectors. A list of kinds
+ * to show instead would hide any newer kind it forgot.
+ */
+const SIGN_IN_KINDS: ReadonlySet<string> = new Set([
+  "provider",
+  "harness",
+  "mcp_credential",
+]);
+
+/**
+ * Whether the Secrets page lists a secret. The list read itself still
+ * carries every kind: the team Providers rail reads its state word from it,
+ * and a removal in progress keeps its line whatever its kind.
  */
 export function isListedSecret(secret: { readonly kind: string }): boolean {
-  // Hide only the one retired kind: a list of kinds to show would hide any
-  // newer kind it forgot.
-  return secret.kind !== "provider";
+  return !SIGN_IN_KINDS.has(secret.kind);
 }

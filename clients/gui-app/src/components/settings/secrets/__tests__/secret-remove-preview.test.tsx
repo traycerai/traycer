@@ -368,7 +368,7 @@ describe("Remove's preview names the MCP servers that use the secret", () => {
     });
   });
 
-  it("asks for no servers on a Local pick, and shows no line", async () => {
+  it("reads a Local pick's servers from the Personal Secrets resolved, and names them", async () => {
     reads.servers = [mcpServer("github", "sec-1", "secret")];
     setComputers({}, []);
     mountRow("host", {
@@ -377,10 +377,10 @@ describe("Remove's preview names the MCP servers that use the secret", () => {
       hostName: "Studio",
     });
 
-    await previewText();
-
-    expect(reads.listed).toEqual([]);
-    expect(screen.queryByTestId("secret-remove-used-by")).toBeNull();
+    expect(await usedByLine()).toBe(
+      `Used by github. Removing it leaves github ${TAIL_ONE}`,
+    );
+    expect(reads.listed).toEqual([{ environmentId: "env-personal" }]);
   });
 
   it("reads a team's servers by the team's id on its page", async () => {

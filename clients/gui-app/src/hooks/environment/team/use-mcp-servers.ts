@@ -39,7 +39,6 @@ import {
 } from "@/hooks/environment/use-connector-services";
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useAddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   onPressedSignIn,
   useCloudSavePress,
@@ -440,15 +439,19 @@ export function useConnectorAction() {
 
 /**
  * The names of the MCP servers whose credential is the secret `secretId`, in
- * the environment a Secrets page names: a team's or Personal's, never a
- * Local row's, which has no MCP servers page. Empty until known, and while
+ * the environment the Secrets page reads its keys from: a team's, Personal's,
+ * or for a Local pick this computer's Personal. Empty until known, and while
  * `enabled` is false.
  */
 export function useSecretMcpServerNames(
+  environment: {
+    readonly environmentId: string | null;
+    readonly resolved: boolean;
+  },
   secretId: string,
   enabled: boolean,
 ): readonly string[] {
-  const { environmentId, resolved } = useAddressedEnvironment();
+  const { environmentId, resolved } = environment;
   const servers = useEnvironmentCloudQuery({
     method: "environment.configuration.mcpServers.list",
     params: { environmentId: environmentId ?? "" },
