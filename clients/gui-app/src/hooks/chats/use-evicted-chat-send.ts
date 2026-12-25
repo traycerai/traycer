@@ -62,6 +62,8 @@ export interface EvictedChatSend {
   ) => boolean;
   /** Takes the oldest message only when no earlier send awaits `settle`. */
   readonly take: () => readonly ParkedEvictedSend[];
+  /** Whether a taken message is still this hook's to send, not handed back. */
+  readonly holds: (send: ParkedEvictedSend) => boolean;
   /** How a taken message went: one that was not accepted comes back. */
   readonly settle: (send: ParkedEvictedSend, accepted: boolean) => void;
   /** Returns all unsent messages, including one taken for folder consent. */
@@ -329,6 +331,11 @@ export function useEvictedChatSend(input: {
     return [send];
   }, [retireEndedOrigins]);
 
+  const holds = useCallback(
+    (send: ParkedEvictedSend): boolean => takenRef.current.has(send),
+    [],
+  );
+
   const settle = useCallback(
     (send: ParkedEvictedSend, accepted: boolean): void => {
       retireEndedOrigins();
@@ -381,10 +388,22 @@ export function useEvictedChatSend(input: {
       ready,
       park,
       take,
+      holds,
       settle,
       handBackParked,
       refuse,
     }),
-    [parks, served, parked, ready, park, take, settle, handBackParked, refuse],
+    [
+      parks,
+      served,
+      parked,
+      ready,
+      park,
+      take,
+      holds,
+      settle,
+      handBackParked,
+      refuse,
+    ],
   );
 }
