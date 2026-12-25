@@ -889,7 +889,7 @@ describe("useDragToDismissKeyboard", () => {
     expect(document.activeElement).toBe(input);
   });
 
-  it("has no text marked by the time a tap outside takes the focus", () => {
+  it("has no text marked once a tap outside ends, so the browser's own blur finds none", () => {
     setMobileApp(true);
     const input = focusInput();
     input.value = "Release plan";
@@ -903,12 +903,10 @@ describe("useDragToDismissKeyboard", () => {
     const outside = document.createElement("div");
     document.body.appendChild(outside);
 
-    dispatchTouch("touchstart", {
-      touches: [{ clientX: 100, clientY: 100 }],
-      target: outside,
-      timeStamp: 0,
-    });
-    dispatchTouchEnd("touchend", 10);
+    tap(outside);
+    // Android takes the focus itself at `mousedown`, ahead of the click and of
+    // the wait for it.
+    input.blur();
 
     expect(markedAtBlur).toHaveBeenCalledExactlyOnceWith("");
   });
