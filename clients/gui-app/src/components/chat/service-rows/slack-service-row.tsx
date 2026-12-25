@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import { ReturnCodeEntry } from "@/components/settings/environment/connector-attempt";
-import { CopyRequestButton } from "@/components/task-bots/bot-channels/copy-request-button";
-import { ServiceStatusLine } from "@/components/task-bots/bot-channels/service-row";
 import {
   needsConnection,
   needsPermissions,
@@ -14,7 +12,6 @@ import {
 } from "@/components/task-bots/bot-channels/slack-row";
 import { botDraftStamp } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import {
-  slackIn,
   useCodeEntry,
   useSlackRow,
   type SlackRow,
@@ -26,17 +23,11 @@ import {
   useBotChannelsQuery,
   useMayChangeBotChannels,
 } from "@/hooks/bot-connectors/use-bot-channels-query";
-import { useBotChatServicesQuery } from "@/hooks/bot-connectors/use-bot-chat-services";
 import {
   useBotSlackApp,
   useSlackAppArrivalRefresh,
 } from "@/hooks/bot-connectors/use-bot-slack-app";
-import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
-import type {
-  ServiceRequestReaderProps,
-  ServiceRowProps,
-  ServiceRowView,
-} from "./service-row-view";
+import type { ServiceRowProps, ServiceRowView } from "./service-row-view";
 import { StandingStatus } from "./standing-status";
 
 /** A bot's Slack row, the one of its Channels, in the bot's chat. */
@@ -92,35 +83,6 @@ export function SlackRowInChat(props: ServiceRowProps): ReactNode {
     add: null,
     leave: leaveOf(slack, state),
   });
-}
-
-/** Who can connect Slack, and the request to copy, for somebody who can't change the bot. */
-export function SlackRequestReader({
-  bot,
-  children,
-}: ServiceRequestReaderProps): ReactNode {
-  const phone = useBotEditorSheet();
-  const service = slackIn(useBotChatServicesQuery(bot, true).data);
-  const state = service === null ? null : connectedByOthers(service);
-  return children(
-    service === null || state === null ? null : (
-      <>
-        <ServiceStatusLine
-          id={undefined}
-          status={state.status}
-          className="flex-auto"
-        />
-        {state.buttons.map(({ press, next }) => (
-          <CopyRequestButton
-            key={press}
-            text={service.requestText ?? ""}
-            next={next}
-            size={phone ? "touch" : "sm"}
-          />
-        ))}
-      </>
-    ),
-  );
 }
 
 /** How the row stands where somebody else has to connect Slack. */
