@@ -325,7 +325,10 @@ const NO_GATE_TARGET = {
 
 function connectorGateRead(input: {
   readonly services: ConnectorServicesResult;
-  readonly serverList: Pick<UseQueryResult, "isSuccess" | "fetchStatus">;
+  readonly serverList: Pick<
+    UseQueryResult,
+    "isSuccess" | "fetchStatus" | "dataUpdatedAt"
+  >;
   readonly environmentId: string | null;
   readonly gateFailure: GateFailure | null;
   readonly failedRow: ReturnView | null;
@@ -348,7 +351,11 @@ function connectorGateRead(input: {
     serverList.isSuccess &&
     (gateFailure === null || serverList.fetchStatus === "idle");
   return {
-    settledSequence: rowsSettled ? services.answer?.sequence : undefined,
+    // Both answers count: a refusal can come with the later of the two.
+    settledRead:
+      rowsSettled && services.answer !== null
+        ? `${services.answer.sequence}:${serverList.dataUpdatedAt}`
+        : undefined,
     refusal:
       gateFailure &&
       gateFailure.environmentId === environmentId &&
@@ -1488,7 +1495,7 @@ function EnvironmentMcpServers({
     gateTarget.catalogueId,
     gateTarget.serverId,
   );
-  const { settledSequence, refusal } = connectorGateRead({
+  const { settledRead, refusal } = connectorGateRead({
     services,
     serverList: query,
     environmentId,
@@ -1496,10 +1503,10 @@ function EnvironmentMcpServers({
     failedRow,
     connectRefusal,
   });
-  const [seenRead, setSeenRead] = useState(settledSequence);
+  const [seenRead, setSeenRead] = useState(settledRead);
   // A later failed read must never revive a refusal cleared by a successful one.
-  if (settledSequence !== undefined && settledSequence !== seenRead) {
-    setSeenRead(settledSequence);
+  if (settledRead !== undefined && settledRead !== seenRead) {
+    setSeenRead(settledRead);
     if (gateFailure !== null) setGateFailure(null);
   }
   const startPress = () => {

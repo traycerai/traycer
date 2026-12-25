@@ -356,6 +356,28 @@ describe("the reread before a changed connector's line", () => {
     },
   );
 
+  it("doesn't bring Slack's cleared line back when a later read of the list fails", async () => {
+    const { harness, services, servers } = await refuseOnce("Slack", "slack");
+    services.release(null);
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
+    servers.release(null);
+    await within(requireSingleItem("Slack")).findByText(REFUSED_LINE);
+    await settled(harness);
+
+    answerWith(harness, SERVERS_READ, json(500, {}));
+    await act(() =>
+      harness.queryClient.refetchQueries({
+        predicate: ({ queryKey }) =>
+          queryKey.includes("environment.configuration.mcpServers.list"),
+      }),
+    );
+
+    expect(
+      await screen.findByText(/^Couldn't read .* MCP servers\.$/),
+    ).toBeTruthy();
+    expect(screen.queryByText(REFUSED_LINE)).toBeNull();
+  });
+
   it.each(rows)(
     "lets $row start again after the page closed during the reread",
     async ({ row, provider }) => {
