@@ -88,7 +88,7 @@ import {
   proposalDismissRequest,
   proposalSubjectOf,
   useProposalDismiss,
-} from "./use-connector-proposal-dismiss";
+} from "./use-proposal-dismiss";
 
 function environmentReadOf(
   enabled: boolean,

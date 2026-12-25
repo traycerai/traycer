@@ -32,6 +32,7 @@ import {
   isChecked,
   opsOf,
   type Server,
+  addTile,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
@@ -375,11 +376,12 @@ describe("a bot whose sandbox was removed", () => {
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
     if (slackApp.state === "connected") {
       await user.click(
-        await within(channels).findByRole("switch", { name: "Slack" }),
+        await within(channels).findByRole("button", { name: "More for Slack" }),
       );
       await user.click(
-        await screen.findByRole("button", { name: "Disconnect" }),
+        await screen.findByRole("menuitem", { name: "Remove from Slack" }),
       );
+      await user.click(await screen.findByRole("button", { name: "Remove" }));
     } else {
       await user.click(
         await within(channels).findByRole("button", { name: "Cancel" }),
@@ -489,9 +491,8 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(connectedServer(), OWNER_ID, false, "channels");
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    const connect = await within(channels).findByRole("button", {
-      name: "Connect Discord",
-    });
+    await within(channels).findByRole("button", { name: "Add" });
+    const connect = await addTile(userEvent.setup(), "Discord");
     expect(buttonOf(connect).disabled).toBe(false);
     const triggers = showTriggers();
     expect(buttonNames(triggers)).toContain("Add by hand");

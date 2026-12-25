@@ -34,12 +34,10 @@ import {
   opsOf,
   isChecked,
   type Server,
-  UNCONNECTED_GITHUB,
   telegramConnected,
   telegramRead,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
-  closeBotSettings,
   openBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -49,6 +47,10 @@ import {
   restorePhoneViewport,
 } from "@/components/settings/__tests__/phone-viewport";
 import { connectorVisit } from "./connector-settings-visit-mock";
+import {
+  resetSlackPage,
+  slackPage,
+} from "@/components/task-bots/bot-channels/__tests__/slack-page-mock";
 
 setupDialogChannelsHooks();
 
@@ -89,35 +91,10 @@ const MENTIONED_GITHUB = {
   installs: [GITHUB_DESCRIPTOR.installs[0]],
 };
 
-/** The cancel of each trip the Slack row asked for, counted as it is called. */
-const slackTrips = vi.hoisted(() => ({
-  cancels: [] as Array<() => void>,
-}));
-
-// The real row, with a count on the cancel it hands the dialog.
+// Slack's own page, which needs the host runtime this window does not mount.
 vi.mock(
-  "@/components/task-bots/bot-channels/slack-app-channel",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/task-bots/bot-channels/slack-app-channel")
-      >();
-    return {
-      ...actual,
-      SlackAppChannel: (
-        props: Parameters<typeof actual.SlackAppChannel>[0],
-      ) => (
-        <actual.SlackAppChannel
-          {...props}
-          onConnect={(provider, success, options) => {
-            const onCancel = vi.fn(options.onCancel);
-            slackTrips.cancels.push(onCancel);
-            props.onConnect(provider, success, { ...options, onCancel });
-          }}
-        />
-      ),
-    };
-  },
+  "@/hooks/bot-connectors/use-slack-page",
+  () => import("@/components/task-bots/bot-channels/__tests__/slack-page-mock"),
 );
 
 vi.mock(
@@ -182,7 +159,7 @@ describe("the bot settings dialog's Channels section", () => {
     });
     await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
     await user.click(
-      within(dialog).getByRole("button", { name: "Connect Slack" }),
+      await within(dialog).findByRole("button", { name: "Add to Slack" }),
     );
 
     await screen.findByTestId("connector-settings-visit");
@@ -1222,97 +1199,66 @@ describe("a Save that lost to another writer in another workspace", () => {
   });
 });
 
-describe("the Connectors visit a bot's Slack switch opens", () => {
-  /** A bot without an app, whose Connect has to pass Slack's page first. */
-  async function openVisit(
-    user: UserEvent,
-  ): Promise<{ readonly dialog: HTMLElement; readonly server: Server }> {
-    connectorVisit.calls.length = 0;
-    slackTrips.cancels.length = 0;
+describe("the bot settings dialog's Slack row", () => {
+  beforeEach(() => {
+    resetSlackPage();
+  });
+
+  it("sends Connect once more when Slack's page answers, and shows the app", async () => {
     const server = createServer({
-      channels: [
-        NOT_CONNECTED_SLACK,
-        { provider: "discord", state: "not_connected" },
-      ],
+      channels: [NOT_CONNECTED_SLACK],
       slackApp: { state: "sign_in" },
-      chatMentions: [],
-      descriptors: [UNCONNECTED_GITHUB],
+      onSlackAppConnect: () =>
+        slackPage.trips.length === 0
+          ? { state: "sign_in" }
+          : {
+              state: "connected",
+              installKey: "22222222-2222-4222-8222-222222222222",
+              name: "Triage Bot",
+              openUrl: "https://slack.com/app_redirect?app=A1",
+            },
     });
+    const user = userEvent.setup();
     openDialog(server, OWNER_ID, false);
     const dialog = await screen.findByRole("dialog");
     await user.click(
-      await within(dialog).findByRole("switch", { name: "Slack" }),
+      await within(dialog).findByRole("button", { name: "Add to Slack" }),
     );
-    await screen.findByTestId("connector-settings-visit");
-    expect(connectorVisit.calls.at(-1)).toMatchObject({
-      intent: { catalogueId: "slack" },
-      reconnect: true,
-    });
-    return { dialog, server };
-  }
+    await waitFor(() => expect(slackPage.trips).toHaveLength(1));
+    const [trip] = slackPage.trips;
 
-  it("sends one Connect for the same bot on the return, and the switch is on", async () => {
-    const user = userEvent.setup();
-    const { dialog, server } = await openVisit(user);
-    expect(opsOf(server, "slack-app.connect")).toEqual([]);
+    act(() => trip.onEnd("connected"));
 
-    await user.click(screen.getByRole("button", { name: "Finish connection" }));
-
-    await waitFor(() => {
-      expect(
-        isChecked(within(dialog).getByRole("switch", { name: "Slack" })),
-      ).toBe(true);
-      expect(dialogState.queryClient.isMutating()).toBe(0);
-    });
+    expect(
+      await within(dialog).findByRole("button", { name: "More for Slack" }),
+    ).not.toBeNull();
+    await writesSettled();
     expect(opsOf(server, "slack-app.connect")).toEqual([
       { op: "slack-app.connect", bot: KEY },
+      { op: "slack-app.connect", bot: KEY },
     ]);
-    expect(slackTrips.cancels[0]).not.toHaveBeenCalled();
   });
 
-  it("is canceled once when it is closed, and the switch opens it again", async () => {
-    const user = userEvent.setup();
-    const { dialog } = await openVisit(user);
-
-    await user.click(screen.getByRole("button", { name: "Back" }));
-
-    expect(screen.queryByTestId("connector-settings-visit")).toBeNull();
-    expect(slackTrips.cancels).toHaveLength(1);
-    expect(slackTrips.cancels[0]).toHaveBeenCalledOnce();
-    await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
-    expect(
-      await screen.findByTestId("connector-settings-visit"),
-    ).not.toBeNull();
-  });
-
-  it("is canceled once when the bot's settings close under it", async () => {
-    const user = userEvent.setup();
-    await openVisit(user);
-
-    act(() => closeBotSettings());
-
-    await waitFor(() => {
-      expect(screen.queryByTestId("connector-settings-visit")).toBeNull();
+  it("opens Profile with Name focused from Rename", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: { state: "none", refusal: "name_needs_latin" },
     });
-    expect(slackTrips.cancels[0]).toHaveBeenCalledOnce();
-  });
-
-  it("is canceled once when another Connect takes its place", async () => {
     const user = userEvent.setup();
-    const { dialog } = await openVisit(user);
+    openDialog(server, OWNER_ID, false);
+    const dialog = await screen.findByRole("dialog");
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Connect Discord" }),
+      await within(dialog).findByRole("button", { name: "Rename" }),
     );
 
-    await waitFor(() => {
-      expect(connectorVisit.calls.at(-1)).toMatchObject({
-        intent: { catalogueId: "discord" },
-        reconnect: false,
-      });
-    });
-    expect(slackTrips.cancels[0]).toHaveBeenCalledOnce();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(slackTrips.cancels[0]).toHaveBeenCalledOnce();
+    expect(
+      within(dialog)
+        .getByRole("tab", { name: "Profile" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("textbox", { name: "Name" }),
+    );
   });
 });

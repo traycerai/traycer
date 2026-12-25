@@ -6,6 +6,7 @@ import {
   PopoverAnchor,
   PopoverContent,
 } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 
 const GAP = 8;
 const GUTTER = 12;
@@ -46,6 +47,8 @@ export function ChannelSubmenu(props: {
   readonly footer: ReactNode;
   readonly onClose: () => void;
   readonly checkingName?: boolean;
+  /** Takes more of the window's height before it scrolls. */
+  readonly tall?: boolean;
 }): ReactNode {
   const { anchor, name, onClose } = props;
   const editor = anchor.closest<HTMLElement>('[data-slot="dialog-content"]');
@@ -72,7 +75,12 @@ export function ChannelSubmenu(props: {
         align="start"
         sticky="always"
         collisionPadding={GUTTER}
-        className="w-[clamp(20rem,calc(50dvw-18rem-20px),25rem)] max-h-[min(26rem,var(--radix-popover-content-available-height))] max-w-[calc(100dvw-1.5rem)]"
+        className={cn(
+          "w-[clamp(20rem,calc(50dvw-18rem-20px),25rem)] max-w-[calc(100dvw-1.5rem)]",
+          props.tall
+            ? "max-h-[min(30rem,var(--radix-popover-content-available-height))]"
+            : "max-h-[min(26rem,var(--radix-popover-content-available-height))]",
+        )}
         onInteractOutside={(event) => {
           // The dialog taking back a focus this menu lost: the person stayed.
           if (event.defaultPrevented) return;

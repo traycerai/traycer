@@ -236,6 +236,7 @@ describe("a connected bot's row", () => {
         username: null,
         answer: "yes",
         answeredAt: null,
+        version: "1",
       },
     ];
     await drawn(view);

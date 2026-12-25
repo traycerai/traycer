@@ -1,0 +1,695 @@
+import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type {
+  ChatRequestListening,
+  ConnectorPostStamp,
+  ExternalMessageNote,
+  ExternalMessagePlace,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { ChatMessages } from "@/components/chat/chat-messages";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
+import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { SLACK_SERVICE } from "@/components/epic-canvas/__tests__/chat-service-fixture";
+import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  openRequestSession,
+  OWNER_ACCESS,
+  permissionRequest,
+  type PermissionRequest,
+  REQUEST_IDS,
+  seatRequests,
+  settlement,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
+import type {
+  ChatMessage,
+  MessageSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import { setBotServiceNeeds } from "@/stores/task-bots/bot-service-needs-store";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  mountFixturePage,
+  openFixtureSessionAtHost,
+} from "./chat-tree-fixture-session";
+import { setInstanceLive } from "./chat-scroll-model-support";
+import { createPageQueryClient } from "./page-query-client";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * A BOT'S CONVERSATION WITH PEOPLE IN SLACK, in real Chrome: the real
+ * `ChatMessages` under the bubble view's skin. `?view=` picks what it shows:
+ * `rows`, `fold`, `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
+ * `cant`, `added`, `dismissed`), `lines`, `lines-permissions` and `raise`.
+ * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
+ */
+const { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID } = REQUEST_IDS;
+const HOST_ID = "host-a";
+const VIEW_TAB_ID = "bot-chat-outside-tab";
+const INSTANCE_ID = "bot-chat-outside-instance";
+const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
+const SLACK_PAGE = "https://slack.com/app_redirect?app=A1&team=T1";
+
+const PARAMS = new URLSearchParams(window.location.search);
+const VIEW = PARAMS.get("view") ?? "rows";
+const LONG = PARAMS.get("long") === "1";
+const CHANNEL = LONG
+  ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
+  : "#eng";
+const WRITER = LONG ? "Priyadarshini Venkataraghavan-Shah Iyer" : "Priya Shah";
+const START = new Date().setHours(10, 2, 0, 0);
+const MINUTE = 60_000;
+
+function toolSegment(id: string, toolName: string): ToolSegment {
+  return {
+    id,
+    kind: "tool",
+    toolName,
+    inputSummary: null,
+    inputDetail: null,
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend: null,
+    managedCommand: null,
+    agentMessageReceipt: null,
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    status: "completed",
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+    startedAt: START,
+    durationMs: null,
+    parentId: null,
+  };
+}
+
+function place(message: string): ExternalMessagePlace {
+  return {
+    id: "C-eng",
+    name: CHANNEL,
+    kind: "public",
+    shared: false,
+    thread: null,
+    threadTitle: null,
+    message,
+    asked: true,
+    url: null,
+    botsInARow: null,
+  };
+}
+
+interface Said {
+  readonly writer: string;
+  readonly text: string;
+  readonly note: ExternalMessageNote | null;
+  readonly ended: boolean;
+}
+
+/** A message somebody wrote in Slack, or what happened there, as a row. */
+function outside(index: number, said: Said): ChatMessage {
+  const row: ChatMessage = {
+    ...makeMessageAt(index, "user", START + index * MINUTE),
+    content: said.text,
+    senderLabel: said.writer,
+    senderUserId: `outside:${said.writer}`,
+    persistentMessageId: `message-${String(index)}`,
+    externalMessage: {
+      sender: { displayName: said.writer, provider: "slack" },
+      replyable: true,
+      late: false,
+      place: place(`vendor-${String(index)}`),
+      ...(said.note === null ? {} : { note: said.note }),
+      ...(said.ended ? { ended: true } : {}),
+    },
+  };
+  return row;
+}
+
+function turn(
+  index: number,
+  segments: ReadonlyArray<MessageSegment>,
+): ChatMessage {
+  const at = START + index * MINUTE;
+  return {
+    ...makeMessageAt(index, "assistant", at),
+    id: `assistant:turn-${String(index)}`,
+    completedAt: at + 10,
+    persistentMessageId: `record-${String(index)}`,
+    segments: [...segments],
+  };
+}
+
+function post(
+  id: string,
+  text: string,
+  outcome: Pick<ConnectorPostStamp, "status" | "cause" | "reason">,
+): ToolSegment {
+  return {
+    ...toolSegment(id, "traycer_slack_post"),
+    connectorPost: {
+      sendId: `send-${id}`,
+      provider: "slack",
+      place: { id: "C-eng", name: CHANNEL, kind: "public" },
+      thread: null,
+      text,
+      files: [],
+      url: outcome.status === "posted" ? SLACK_PAGE : null,
+      dismissed: false,
+      ...outcome,
+    },
+  };
+}
+
+const POSTED = { status: "posted", cause: null, reason: null } as const;
+
+function said(writer: string, text: string): Said {
+  return { writer, text, note: null, ended: false };
+}
+
+function rowsTranscript(): ChatMessage[] {
+  const notes: ReadonlyArray<readonly [string, ExternalMessageNote]> = [
+    ["Is the build green? (the release one)", { kind: "edited" }],
+    ["Reacted with 👍", { kind: "reaction", emoji: "👍", removed: false }],
+    ["Now hearing everything", { kind: "level", level: "everything" }],
+    [`Reviewer was told about a change in ${CHANNEL}.`, { kind: "told" }],
+  ];
+  return [
+    outside(0, said(WRITER, "Is the build green?")),
+    turn(1, [post("posted", "Yes, the last run on main passed.", POSTED)]),
+    outside(2, said("Omar Farouk", "Can you post the failing test names?")),
+    turn(3, [
+      post("failed", "Two tests failed: the login and the export one.", {
+        status: "failed",
+        cause: "no_answer",
+        reason: null,
+      }),
+    ]),
+    outside(4, said(WRITER, "And the changelog?")),
+    turn(5, [
+      post("checking", "The changelog is in the release notes.", {
+        status: "checking",
+        cause: null,
+        reason: null,
+      }),
+    ]),
+    ...notes.map(([text, note], offset) =>
+      outside(6 + offset, { writer: WRITER, text, note, ended: false }),
+    ),
+    turn(10, [
+      {
+        ...toolSegment("given", "traycer_listen"),
+        connectorLine: {
+          kind: "place",
+          provider: "slack",
+          place: { id: "C-alerts", name: "#sentry-alerts", kind: "public" },
+          thread: null,
+          threadTitle: null,
+          level: "everything",
+          receiver: { chatId: "chat-triage", name: "Sentry triage" },
+        },
+      },
+    ]),
+  ];
+}
+
+function foldTranscript(): ChatMessage[] {
+  return [
+    outside(0, {
+      writer: WRITER,
+      text: "Is the mango build green?",
+      note: null,
+      ended: true,
+    }),
+    turn(1, [post("fold-post", "The papaya run passed.", POSTED)]),
+    outside(2, {
+      writer: "Omar Farouk",
+      text: "Why did the nightly run stop?",
+      note: null,
+      ended: true,
+    }),
+    turn(3, [
+      {
+        id: "last-words",
+        kind: "text",
+        markdown: "The build box ran out of memory. I did not reply in Slack.",
+        isStreaming: false,
+        answersEvent: { messageId: "message-2" },
+      },
+    ]),
+  ];
+}
+
+const ASK_STATE = VIEW.startsWith("ask-") ? VIEW.slice("ask-".length) : null;
+
+function askTranscript(state: string): ChatMessage[] {
+  const channel: NonNullable<ConnectorProposalStamp["channel"]> =
+    state === "added"
+      ? { state: "added", name: "Reviewer", url: SLACK_PAGE }
+      : { state: "asked", name: null, url: null };
+  return [
+    {
+      ...makeMessageAt(0, "user", START),
+      content: "Can you answer the team in Slack?",
+    },
+    turn(1, [
+      {
+        ...toolSegment("ask", "traycer_propose_connector"),
+        connectorProposal: {
+          catalogueId: "slack",
+          reason: "Answer the team there.",
+          dismissed: state === "dismissed",
+          channel,
+        },
+      },
+    ]),
+  ];
+}
+
+function linesTranscript(): ChatMessage[] {
+  return [
+    { ...makeMessageAt(0, "user", START), content: "Are you there?" },
+    turn(1, [
+      {
+        id: "here",
+        kind: "text",
+        markdown: "Yes. Some things need you before I can answer in Slack.",
+        isStreaming: false,
+      },
+    ]),
+  ];
+}
+
+function listening(): ChatRequestListening {
+  return {
+    provider: "slack",
+    place: { id: "C-eng", name: CHANNEL, kind: "public" },
+    thread: null,
+    threadTitle: null,
+    level: "everything",
+    posts: { count: 240, more: false },
+    receiver: null,
+  };
+}
+
+/** The open request, asked when the conversation was. */
+function openRaise(): PermissionRequest {
+  const request = permissionRequest("raise-open", {});
+  const { approval } = request.payload;
+  if (approval.kind !== "tool") throw new Error("not a tool request");
+  return {
+    ...request,
+    payload: {
+      ...request.payload,
+      approval: {
+        ...approval,
+        card: { ...approval.card, requestedAt: START },
+      },
+      listening: listening(),
+    },
+  };
+}
+
+const OPEN_RAISE = openRaise();
+
+function raise(id: string, settled: boolean): ToolSegment {
+  return {
+    ...toolSegment(id, "traycer_listen"),
+    status: settled ? "completed" : "streaming",
+    request: {
+      ...stampOf(
+        id,
+        null,
+        settled ? settlement({ outcome: "allowedOnce", at: START }) : null,
+      ),
+      listening: listening(),
+    },
+  };
+}
+
+function raiseTranscript(): ChatMessage[] {
+  return [
+    { ...makeMessageAt(0, "user", START), content: "Follow that channel." },
+    turn(1, [raise("raise-answered", true)]),
+    { ...makeMessageAt(2, "user", START + 2 * MINUTE), content: "This too." },
+    turn(3, [raise(OPEN_RAISE.id, false)]),
+  ];
+}
+
+function transcript(): ChatMessage[] {
+  if (ASK_STATE !== null) return askTranscript(ASK_STATE);
+  if (VIEW === "fold") return foldTranscript();
+  if (VIEW === "raise") return raiseTranscript();
+  if (VIEW.startsWith("lines")) return linesTranscript();
+  return rowsTranscript();
+}
+
+function slackApp(): SlackAppState {
+  if (ASK_STATE === "approval") {
+    return { state: "waiting", installKey: INSTALL_KEY };
+  }
+  // A bot removed in Slack is not in it any more.
+  if (ASK_STATE !== null || VIEW === "lines") {
+    return { state: "none", refusal: null };
+  }
+  return {
+    state: "connected",
+    installKey: INSTALL_KEY,
+    name: "Reviewer",
+    openUrl: SLACK_PAGE,
+  };
+}
+
+function service(): ChatService {
+  const base: ChatService = { ...SLACK_SERVICE, channels: 0 };
+  if (ASK_STATE === "approval") {
+    return {
+      ...base,
+      waiting: { for: "bot", turnedDown: false, finishUrl: SLACK_PAGE },
+      requestText: "Please approve Reviewer.",
+    };
+  }
+  if (ASK_STATE === "cant") {
+    return {
+      ...base,
+      whoCanConnect: "Dana Reed",
+      requestText: "Please connect Slack.",
+    };
+  }
+  if (VIEW === "lines") return { ...base, removed: true };
+  if (VIEW === "lines-permissions") {
+    return { ...base, permissions: "needs_request" };
+  }
+  return base;
+}
+
+class FixtureConnectorClient implements BotConnectorSettingsClient {
+  signIn(): BotConnectorSignIn {
+    return { identity: OWNER_ID, session: 1, credential: 0 };
+  }
+
+  subscribe(): () => void {
+    return () => undefined;
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    // `ask-waiting`: Add to Slack is pressed and the server has not answered.
+    if (ASK_STATE === "waiting" && request.op === "slack-app.connect") {
+      return new Promise(() => undefined);
+    }
+    return Promise.resolve(answer(request));
+  }
+}
+
+function answer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "chat-services.list":
+      return {
+        kind: "ok",
+        answer: { op: request.op, services: [service()] },
+      };
+    case "channels.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          channels: [
+            {
+              provider: "slack",
+              state: "connected",
+              installKey: "T1",
+              enabled: false,
+              handle: null,
+              groupId: null,
+              refusal: null,
+            },
+          ],
+        },
+      };
+    case "slack-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, slackApp: slackApp() },
+      };
+    default:
+      return { kind: "unavailable" };
+  }
+}
+
+function makeMeta(): EarlyMetaEpic {
+  return {
+    epicLight: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+  };
+}
+
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: OWNER_ID,
+    userName: "Vera Viewer",
+    email: "viewer@example.com",
+  },
+  contextMetadata: { userId: OWNER_ID, username: "Vera Viewer" },
+  subscriptionStatus: "FREE",
+});
+recordNegotiatedHostMethods(HOST_ID, [
+  "chat.connectorPost",
+  "chat.connectorProposal",
+]);
+
+const SESSION = openFixtureSessionAtHost(
+  { epicId: EPIC_ID, userId: OWNER_ID, context: makeMeta() },
+  HOST_ID,
+);
+handleHostIds.set(SESSION, HOST_ID);
+SESSION.store.setState({
+  chats: {
+    allIds: [CHAT_ID],
+    byId: {
+      [CHAT_ID]: chatProjection(CHAT_ID, {
+        title: "Reviewer",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "bot",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    },
+  },
+});
+
+if (VIEW === "raise") {
+  const requestSession = openRequestSession(true);
+  getChatSessionRegistry().acquire(
+    {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+      scopeKey: "bot-chat-outside-fixture",
+    },
+    () => requestSession.handle,
+  );
+  seatRequests(requestSession, OWNER_ACCESS, [OPEN_RAISE]);
+}
+
+if (VIEW === "lines") {
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: {
+      entries: [
+        botServiceEntry({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          updatedAt: 10,
+          stop: { cause: "credits", account: null },
+        }),
+        botServiceEntry({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          updatedAt: 11,
+          stop: { cause: "sign_in", account: "Priya’s Account" },
+        }),
+      ],
+      nextCursor: null,
+    },
+    summary: { unreadCount: 2, attentionCount: 0 },
+  });
+}
+if (VIEW.startsWith("lines")) {
+  setBotServiceNeeds(EPIC_ID, [
+    {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      provider: "slack",
+      reason: VIEW === "lines" ? "removed" : "permissions",
+    },
+  ]);
+}
+
+const MESSAGES = transcript();
+const connectorClient = new FixtureConnectorClient();
+const queryClient = createPageQueryClient();
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "bot-chat-outside",
+  extra: {},
+});
+const SCOPE = {
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+  hostId: HOST_ID,
+  servingHostId: HOST_ID,
+  computerOutOfReach: false,
+  hostVersion: null,
+  client: null,
+};
+
+function Conversation(): ReactNode {
+  const subagentDrillIn = useSubagentDrillIn(true);
+  useLayoutEffect(() => {
+    setInstanceLive(INSTANCE_ID, true);
+  }, []);
+  const noop = useCallback(() => undefined, []);
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      data-chat-keyboard-scroll-scope=""
+      data-active="true"
+    >
+      <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+        <CourierConversationScope
+          taskId={EPIC_ID}
+          chatId={CHAT_ID}
+          sessionHostId={HOST_ID}
+          messageInput
+          loaded
+          messages={MESSAGES}
+          transcriptWindow={null}
+        >
+          <ChatMessages
+            taskTitle="Reviewer"
+            taskId={CHAT_ID}
+            epicId={EPIC_ID}
+            hostId={null}
+            payerHostId={null}
+            messages={MESSAGES}
+            transcriptWindow={null}
+            onVisibleOrdinalRangeChange={noop}
+            onFindReadOrdinalChange={noop}
+            baselineEpoch={0}
+            hydrationSequence={0}
+            coldRewrittenMessageIds={new Set()}
+            backgroundItems={undefined}
+            getMessageActions={() => null}
+            nextStepActions={null}
+            instanceId={INSTANCE_ID}
+            visible
+            systemOverlayActive={false}
+            scrollRequest={null}
+            onScrollRequestSettled={null}
+            onReaderMoved={null}
+            layoutHandleRef={null}
+            composerOverlayHeight={0}
+            subagentDrillIn={subagentDrillIn}
+          />
+        </CourierConversationScope>
+      </TileMinimapScope>
+    </div>
+  );
+}
+
+export function BotChatOutsideFixture(): ReactNode {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <BotConnectorSettingsClientContext value={connectorClient}>
+        <EpicSessionContext value={SESSION}>
+          <EpicViewTabContext value={VIEW_TAB_ID}>
+            <TabHostContext value={HOST_ID}>
+              <ChatTileSessionContext
+                value={{ epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID }}
+              >
+                <ChatAttachmentScopeContext.Provider value={SCOPE}>
+                  <ProposalEditContext value>
+                    <CourierSkinContext value>
+                      <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+                        <Conversation />
+                      </div>
+                    </CourierSkinContext>
+                  </ProposalEditContext>
+                </ChatAttachmentScopeContext.Provider>
+              </ChatTileSessionContext>
+            </TabHostContext>
+          </EpicViewTabContext>
+        </EpicSessionContext>
+      </BotConnectorSettingsClientContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(() => <BotChatOutsideFixture />);

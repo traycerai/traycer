@@ -71,7 +71,7 @@ describe("Channels section visibility", () => {
 
     const region = await sectionLoaded();
     expect(
-      within(region).getByRole("button", { name: "Connect Slack" }),
+      within(region).getByRole("button", { name: "Add to Slack" }),
     ).not.toBeNull();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
   });
@@ -82,9 +82,8 @@ describe("Channels section visibility", () => {
     mount(server, EDITABLE);
 
     const region = await sectionLoaded();
-    expect(within(region).getByText("Slack")).not.toBeNull();
     await user.click(
-      within(region).getByRole("button", { name: "Connect Slack" }),
+      within(region).getByRole("button", { name: "Add to Slack" }),
     );
 
     expect(connectRequests).toEqual(["slack"]);

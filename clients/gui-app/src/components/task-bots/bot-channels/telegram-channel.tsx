@@ -14,6 +14,8 @@ export interface TelegramChannel {
   readonly row: ReactNode;
   /** Null once it has, and for someone who can't add it. */
   readonly tile: AddableService | null;
+  /** The bot is there, also while it is switched off. */
+  readonly connected: boolean;
   readonly unread: BotTelegram["unread"];
 }
 
@@ -33,7 +35,8 @@ export function useTelegramChannel(args: {
   const telegram = useBotTelegram(args);
   const press = useTelegramCodePress(telegram);
   const { standing, unread } = telegram;
-  if (standing === null) return { row: null, tile: null, unread };
+  const connected = standing?.kind === "connected";
+  if (standing === null) return { row: null, tile: null, connected, unread };
   if (standing.kind === "none") {
     const adds = telegram.canEdit && !removalsOnly;
     return {
@@ -45,11 +48,12 @@ export function useTelegramChannel(args: {
             onPress: () => leave(() => press.press(false)),
           }
         : null,
+      connected,
       unread,
     };
   }
-  if (removalsOnly && standing.kind !== "connected")
-    return { row: null, tile: null, unread };
+  if (removalsOnly && !connected)
+    return { row: null, tile: null, connected, unread };
   return {
     row: (
       <TelegramRow
@@ -64,6 +68,7 @@ export function useTelegramChannel(args: {
       />
     ),
     tile: null,
+    connected,
     unread,
   };
 }

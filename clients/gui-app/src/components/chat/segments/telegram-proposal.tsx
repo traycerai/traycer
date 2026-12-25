@@ -19,7 +19,7 @@ import {
 import {
   proposalDismissRequest,
   useProposalDismiss,
-} from "./use-connector-proposal-dismiss";
+} from "./use-proposal-dismiss";
 
 const NAME = connectorProviderLabel("telegram");
 const noPress = (): void => undefined;

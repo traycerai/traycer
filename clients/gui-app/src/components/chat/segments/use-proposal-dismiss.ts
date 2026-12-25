@@ -40,12 +40,13 @@ export function proposalDismissRequest(
   };
 }
 
+/** Dismisses the proposal `blockId` holds, on the computer its chat is on. */
 export function useProposalDismiss(
   session: ChatTileSessionValue | null,
   blockId: string,
 ) {
   const binding = useHostBinding();
-  const subject = proposalSubjectOf(session);
+  const { taskId, chatId } = proposalSubjectOf(session);
   const sessionHostId = session === null ? null : session.hostId;
   const client = useMemo(
     () =>
@@ -66,8 +67,8 @@ export function useProposalDismiss(
     options: {
       mutationKey: connectorProposalMutationKeys.dismiss({
         hostId: sessionHostId ?? "",
-        epicId: subject.taskId,
-        chatId: subject.chatId,
+        epicId: taskId,
+        chatId,
         blockId,
       }),
     },
