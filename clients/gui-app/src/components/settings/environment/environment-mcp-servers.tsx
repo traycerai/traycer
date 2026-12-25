@@ -21,7 +21,6 @@ import { useConfigurationKey } from "@/components/settings/environment/use-confi
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -38,12 +37,11 @@ import {
 import {
   isManagedElsewhere,
   ownedCatalogueId,
-  reconnectConnectStep,
-  sameInstallSnapshot,
+  targetConnectStep,
   unifiedConnectStep,
 } from "./connector-selection";
+import { AddToTeamButton } from "./add-to-team-button";
 import { connectFromSettings } from "./unified-connector-connect";
-import type { ConnectorReconnect } from "./use-connector-reconnect";
 import { useConnectorReturn } from "./use-connector-return";
 import {
   ConnectorReturnCancel,
@@ -79,6 +77,11 @@ import {
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import {
+  linearDisconnectQuestion,
+  linearNeed,
+} from "@traycer/protocol/environment/linear-standing";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -101,8 +104,10 @@ import {
 } from "./configuration-source";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
+import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
 import {
+  botsStopping,
   attemptFailure,
   availableConnectorName,
   catalogueEntry,
@@ -155,12 +160,24 @@ import { DISCONNECT_FAILED } from "./use-server-writes";
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
-  readonly reconnect?: ConnectorReconnect;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
     github: GithubChoice | null,
   ) => void;
+}
+
+/** Whether a row waits for something done on the service's own page. */
+function goesOnElsewhere(
+  service: EnvironmentConnectorSummary,
+  readAt: number,
+): boolean {
+  if ("github" in service)
+    return service.github.accounts.some(
+      (account) => githubAccountStart(account)?.kind === "open",
+    );
+  const need = linearNeed(service, readAt);
+  return need !== null && need.kind !== "approval";
 }
 
 export function EnvironmentMcpServersPage(props: {
@@ -171,13 +188,14 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
   );
-  // An owner lifts a suspension on GitHub, so the row changes behind this page.
-  // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const suspended = services.data?.connectors
-    .flatMap((row) => ("github" in row ? row.github.accounts : []))
-    .some((account) => githubAccountStart(account)?.kind === "open");
+  // An owner lifts a suspension on GitHub, and an admin adds the app or its
+  // teams in Linear, so those rows change behind this page. A Connect view
+  // doesn't reread: its Connect is out of reach during a read.
+  const rereads = services.data?.connectors.some((row) =>
+    goesOnElsewhere(row, services.readAt),
+  );
   useRereadOnReturn(
-    props.visit === undefined && suspended === true,
+    props.visit === undefined && rereads === true,
     services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
@@ -523,6 +541,8 @@ interface ServiceDisconnect {
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
+  /** The bots it stops. Null where the read couldn't tell. */
+  readonly bots: readonly ConnectorUsageBot[] | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -716,25 +736,37 @@ function DisconnectServiceDialog(props: {
         server={disconnect.server}
         displayName={disconnect.name}
         disconnects
+        bots={disconnect.bots}
         pending={false}
         returnFocusTo={disconnect.opener}
         onOpenChange={props.onClose}
         onConfirm={confirm}
       />
     );
+  const { bots } = disconnect;
+  // Linear's question says its bots' names in its own line.
+  const linear =
+    disconnect.ends.catalogueId === "linear"
+      ? linearDisconnectQuestion(personal ? null : name, bots)
+      : null;
   return (
     <ConfirmDestructiveDialog
       open
       onOpenChange={props.onClose}
-      title={disconnectTitle(disconnect.name)}
-      description={disconnectReach(personal, name, disconnect.name)}
+      title={linear?.title ?? disconnectTitle(disconnect.name)}
+      description={
+        linear?.reach ??
+        disconnectReach(personal, name, disconnect.name, bots?.length ?? null)
+      }
       cascadeSummary={null}
       actionLabel="Disconnect"
       isPending={false}
       blockedReason={null}
       returnFocusTo={disconnect.opener}
       onConfirm={confirm}
-    />
+    >
+      {linear === null && bots?.length ? <StoppingBots bots={bots} /> : null}
+    </ConfirmDestructiveDialog>
   );
 }
 
@@ -910,6 +942,7 @@ function EnvironmentMcpServers({
     servers: genericServers,
     listed,
     rows,
+    readAt: services.readAt,
     environmentId,
     combinedUnavailable,
   });
@@ -1146,14 +1179,17 @@ function EnvironmentMcpServers({
           .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
           .finally(release);
       };
-      // No sign-in brings back a token someone pasted.
+      // No sign-in brings back a token someone pasted. Linear's question
+      // has its own words either way.
       const pasted =
+        catalogueId !== "linear" &&
         server !== undefined &&
         (server.authType !== "OAUTH" || server.ownCredential);
       setDisconnect({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
+        bots: botsStopping(service, usage),
         opener,
         send,
       });
@@ -1166,6 +1202,7 @@ function EnvironmentMcpServers({
       ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
+      bots: null,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1236,17 +1273,21 @@ function EnvironmentMcpServers({
   };
   const reconnectService = (
     service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
+    opener: HTMLElement | null,
   ): void => {
     if (environmentId === null || service.catalogueId === "github") return;
-    if (reconnectConnectStep(service).kind !== "start") return;
+    const kind = targetConnectStep(service, true)?.kind ?? "unavailable";
+    if (kind === "done" || kind === "unavailable") return;
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === service.catalogueId,
+    );
     begin(
       { kind: "service", row: service, reconnect: true },
       connectorCatalogueName(service.catalogueId) ??
         entry?.name ??
         service.catalogueId,
       entry,
-      null,
+      opener,
     );
   };
   const pressListedConnector = (
@@ -1295,6 +1336,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
+        bots: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");
@@ -1448,7 +1490,7 @@ function EnvironmentMcpServers({
           }}
           pageCurrent={pageCurrent}
           runService={runService}
-          reconnectService={reconnectService}
+          onAddToTeam={openedAddToTeam}
           pressListedConnector={pressListedConnector}
         />
         {writeDialogs}
@@ -1461,6 +1503,7 @@ function EnvironmentMcpServers({
     rows: combined,
     disconnectingKey,
     onPress: pressConnector,
+    onReconnect: reconnectService,
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
@@ -1608,10 +1651,7 @@ function VisitTarget(props: {
     entry: ConnectorCatalogueEntry | undefined,
     opener: HTMLElement | null,
   ) => void;
-  readonly reconnectService: (
-    service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
-  ) => void;
+  readonly onAddToTeam: () => void;
   readonly pressListedConnector: (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -1649,17 +1689,14 @@ function VisitTarget(props: {
       disabled={!props.canEdit || unavailable}
       pending={props.pending}
       onRetry={props.onRetry}
+      onAddToTeam={props.onAddToTeam}
       onPress={() => {
         if (
           service === undefined ||
           !props.pageCurrent() ||
-          (!visit.reconnect && unifiedConnectStep(service).kind === "done")
+          unifiedConnectStep(service).kind === "done"
         )
           return;
-        if (visit.reconnect) {
-          props.reconnectService(service, entry);
-          return;
-        }
         // A visit never disconnects, so its press has no button to return to.
         if (server === undefined) props.runService(service, entry, null);
         else {
@@ -1689,15 +1726,13 @@ function connectorVisitState(input: {
   readonly connection: ReturnView | null;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
-  readonly reconnected: boolean;
   readonly pending: boolean;
   readonly disabled: boolean;
 }) {
-  const { connection, service, ready, reconnected, pending, disabled } = input;
+  const { connection, service, ready, pending, disabled } = input;
   const complete =
     !connection &&
     ready &&
-    reconnected &&
     service !== undefined &&
     connectorServiceConnection(service) === "connected";
   return {
@@ -1707,55 +1742,6 @@ function connectorVisitState(input: {
     showRefresh: !ready || service === undefined,
     continueDisabled: !ready || disabled || pending || complete,
   };
-}
-
-/** Whether the install changed since a `reconnect` began; true without one. */
-function useReconnected(
-  visit: ConnectorVisit,
-  ready: boolean,
-  service: EnvironmentConnectorSummary | undefined,
-): boolean {
-  const { reconnect } = visit;
-  const unread = ready && reconnect?.before === "unread";
-  const keepInstall = useEffectEvent(() => {
-    reconnect?.update({
-      before:
-        service !== undefined &&
-        connectorServiceConnection(service) === "connected"
-          ? service.actionSnapshot.install
-          : "unconnected",
-    });
-  });
-  useLayoutEffect(() => {
-    if (unread) keepInstall();
-  }, [unread]);
-  if (reconnect === undefined || reconnect.before === "unconnected")
-    return true;
-  return (
-    reconnect.before !== "unread" &&
-    !sameInstallSnapshot(service?.actionSnapshot.install, reconnect.before)
-  );
-}
-
-/**
- * The press that asked for a `reconnect` opens the service's page itself, once;
- * the visit's own button is for opening it again.
- */
-function useOpenedByReconnect(
-  visit: ConnectorVisit,
-  state: { readonly active: boolean; readonly continueDisabled: boolean },
-  open: () => void,
-): void {
-  const { reconnect } = visit;
-  const mayOpen =
-    reconnect?.opened === false && !state.active && !state.continueDisabled;
-  const openPage = useEffectEvent(() => {
-    reconnect?.update({ opened: true });
-    open();
-  });
-  useEffect(() => {
-    if (mayOpen) openPage();
-  }, [mayOpen]);
 }
 
 /** A focused Connect visit must never run the row's Disconnect action. */
@@ -1768,9 +1754,9 @@ function ConnectorVisitStep(props: {
   readonly pending: boolean;
   readonly onPress: () => void;
   readonly onRetry: () => void;
+  readonly onAddToTeam: () => void;
 }): ReactNode {
   const { visit, ready, service, pending } = props;
-  const reconnected = useReconnected(visit, ready, service);
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -1780,7 +1766,6 @@ function ConnectorVisitStep(props: {
     connection,
     service,
     ready,
-    reconnected,
     pending,
     disabled: props.disabled,
   });
@@ -1817,10 +1802,14 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
-  useOpenedByReconnect(visit, state, () => {
-    held.current = true;
-    props.onPress();
-  });
+  // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
+  // team yet, and only Connect repairs that.
+  const addToTeam =
+    service !== undefined &&
+    "teamsAddUrl" in service &&
+    service.events?.status === "awaiting_approval"
+      ? service.teamsAddUrl
+      : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-ring/50 bg-foreground/5 p-3">
       <div className="flex items-center gap-3">
@@ -1855,9 +1844,20 @@ function ConnectorVisitStep(props: {
               Refresh
             </Button>
           ) : null}
+          {addToTeam === undefined ? null : (
+            <AddToTeamButton
+              url={addToTeam}
+              disabled={state.continueDisabled}
+              size="sm"
+              variant="default"
+              className={undefined}
+              onOpen={props.onAddToTeam}
+            />
+          )}
           <Button
             type="button"
             size="sm"
+            variant={addToTeam === undefined ? "default" : "outline"}
             ref={button}
             disabled={state.continueDisabled}
             onClick={() => {

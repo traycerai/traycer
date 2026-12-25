@@ -117,12 +117,20 @@ export function disconnectTitle(entry: string): string {
   return `Disconnect ${entry}?`;
 }
 
-/** What a Disconnect costs the place the service is connected in. */
+/**
+ * What a Disconnect costs the place the service is connected in, by the number
+ * of bots that stop. Null when none does: there is nothing to say. A number
+ * that couldn't be read (`bots` null) is never told as none.
+ */
 export function disconnectReach(
   personal: boolean,
   name: string,
   entry: string,
-): string {
+  bots: number | null,
+): string | null {
+  if (bots === 0) return null;
+  if (bots === 1) return `1 bot stops working with ${entry}.`;
+  if (bots !== null) return `${bots} bots stop working with ${entry}.`;
   return personal
     ? `Your bots stop working with ${entry}.`
     : `Bots in ${name} stop working with ${entry}.`;

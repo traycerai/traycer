@@ -1,4 +1,8 @@
 import {
+  connectorUnnamedBotSavedReaderSchema,
+  type ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseReaderSchema,
   connectorInstallStartBodySchema,
@@ -13,6 +17,8 @@ import {
   githubPersonLinkResponseReaderSchema,
   githubConnectorDisconnectBodySchema,
   githubConnectorDisconnectResponseReaderSchema,
+  linearAdminLinkEndResponseReaderSchema,
+  linearAdminLinkResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
@@ -270,6 +276,56 @@ export async function disconnectConfigurationConnectorService(
     connectorServiceDisconnectResponseReaderSchema,
   );
   return sentryUninstallUrl ?? null;
+}
+
+function linearPath(environmentId: string, part: string): string {
+  return `${environmentPath(environmentId)}/connectors/linear/${part}`;
+}
+
+/** A link for an admin of the Linear workspace. Links made before it stay good. */
+export async function createLinearAdminLink(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<string> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    linearPath(environmentId, "admin-link"),
+    { actionSnapshot },
+  );
+  return parseSettings(answer, linearAdminLinkResponseReaderSchema).url;
+}
+
+/** Ends the wait for a Linear admin, and every link that was made for it. */
+export async function endLinearAdminWait(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "DELETE",
+    linearPath(environmentId, "admin-link"),
+    { actionSnapshot },
+  );
+  parseSettings(answer, linearAdminLinkEndResponseReaderSchema);
+}
+
+/** Chooses the bot that gets a message in Linear that names none. */
+export async function saveLinearUnnamedBot(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  actionSnapshot: ConnectorServiceActionSnapshot,
+  { taskId, botOwnerKey, botChatId }: ConnectorBotKey,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "PUT",
+    linearPath(environmentId, "unnamed-bot"),
+    { bot: { taskId, botOwnerKey, botChatId }, actionSnapshot },
+  );
+  parseSettings(answer, connectorUnnamedBotSavedReaderSchema);
 }
 
 export async function disconnectConfigurationGithubAccount(

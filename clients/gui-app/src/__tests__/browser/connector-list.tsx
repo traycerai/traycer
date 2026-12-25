@@ -133,6 +133,11 @@ const SCENES: Readonly<Record<string, () => void>> = {
       githubAccount(5, "acme-infra", { repositorySelection: "all" }),
     ];
   },
+  manyBots: () => {
+    world.connect("slack", "Acme", 30);
+    world.firstBotName =
+      "acme_production_deployment_and_incident_response_bot_for_every_region";
+  },
   twoTrips: () => {
     world.oneTrip = false;
   },

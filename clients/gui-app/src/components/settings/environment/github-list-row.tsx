@@ -12,6 +12,7 @@ import {
   githubFinishMessage,
   githubOwnerMessage,
 } from "@traycer/protocol/environment/connector-list";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -23,9 +24,14 @@ import {
   ConnectorAttemptFailed,
   CopyMessageButton,
 } from "./connector-attempt";
-import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
+import {
+  ConnectorBotList,
+  ConnectorBotsButton,
+  StoppingBots,
+} from "./connector-bots";
 import { ConnectorCountButton } from "./connector-count-button";
 import {
+  botsStopping,
   canToggleConnector,
   connectorBots,
   connectorConfigured,
@@ -98,7 +104,13 @@ export function GithubListRow(
               removing={removing === account.linkId}
               onCancelRequest={() => disconnect(account)}
               onDisconnect={(button) => {
-                if (!connection.busy) setAsking({ account, button });
+                if (connection.busy) return;
+                // The read doesn't say which of several accounts a bot uses.
+                const bots =
+                  accounts.length === 1
+                    ? botsStopping(connection.row, page.usage)
+                    : null;
+                setAsking({ account, bots, button });
               }}
             />
           ))}
@@ -481,6 +493,7 @@ function HandAddedLine(props: {
               server={server}
               displayName={server.name}
               disconnects
+              bots={null}
               pending={removing}
               returnFocusTo={opener}
               onOpenChange={() => setOpener(null)}
@@ -575,6 +588,8 @@ function accountEntry(account: GithubConnectorAccount): string {
 /** The account as it stood at the press is the one a Disconnect sends. */
 interface DisconnectQuestion {
   readonly account: GithubConnectorAccount;
+  /** The bots it stops. Null where the read can't tell. */
+  readonly bots: readonly ConnectorUsageBot[] | null;
   readonly button: HTMLButtonElement;
 }
 
@@ -603,6 +618,7 @@ function DisconnectAccountQuestion(props: {
   const name = useConfigurationName();
   if (asking === null) return null;
   const entry = accountEntry(asking.account);
+  const { bots } = asking;
   return (
     <ConfirmDestructiveDialog
       open
@@ -611,7 +627,7 @@ function DisconnectAccountQuestion(props: {
       description={
         // Bots already don't work with an account that is off.
         asking.account.status === "connected"
-          ? disconnectReach(personal, name, entry)
+          ? disconnectReach(personal, name, entry, bots?.length ?? null)
           : null
       }
       cascadeSummary={null}
@@ -623,6 +639,8 @@ function DisconnectAccountQuestion(props: {
         props.onClose();
         props.onConfirm(asking.account);
       }}
-    />
+    >
+      {bots?.length ? <StoppingBots bots={bots} /> : null}
+    </ConfirmDestructiveDialog>
   );
 }
