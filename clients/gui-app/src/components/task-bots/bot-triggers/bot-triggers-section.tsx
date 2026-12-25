@@ -6,6 +6,7 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { StandingList } from "@/components/task-bots/bot-triggers/standing-list";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -133,6 +134,9 @@ export function BotTriggersSection(props: {
           Save
         </Button>
       ) : null}
+      {bot === null ? null : (
+        <StandingList bot={bot} disabled={!controller.canEdit} />
+      )}
     </section>
   );
 }

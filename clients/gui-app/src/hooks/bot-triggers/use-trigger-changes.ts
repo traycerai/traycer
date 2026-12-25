@@ -7,13 +7,12 @@ import {
 import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
-  ConnectorStandingAction,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
-  refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
+  type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   bindingWrite,
@@ -28,14 +27,11 @@ import {
   withAnswer,
   type BindingsWrite,
 } from "@/hooks/bot-triggers/bindings-cache";
-import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import { botBindingsQueryOptions } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
-import {
-  botConnectorMutationKeys,
-  botConnectorQueryKeys,
-} from "@/lib/query-keys";
+import { botConnectorMutationKeys } from "@/lib/query-keys";
 
-/** One press on what a bot listens to or may do, sent as it is made. */
+/** One press on what a bot listens to, sent as it is made. */
 export type TriggerChange =
   | {
       readonly op: "pause" | "resume" | "undo";
@@ -47,9 +43,7 @@ export type TriggerChange =
       readonly bindingId: string;
       /** The mentions the same binding answers, which stay. Null for none. */
       readonly keep: readonly TriggerDraft[] | null;
-    }
-  /** Ends what the bot may do in a service without asking. */
-  | { readonly op: "ask-again"; readonly action: ConnectorStandingAction };
+    };
 
 export interface TriggerChangeAnswer {
   /** Whether all of it was written. */
@@ -66,15 +60,10 @@ export interface TriggerChanges {
   readonly applyTriggerChange: (
     change: TriggerChange,
   ) => Promise<TriggerChangeAnswer | null>;
-  /** What waits for an answer: binding ids, and `standingId`s. */
+  /** The ids of the triggers that wait for an answer. */
   readonly pending: ReadonlySet<string>;
-  /** What presses here couldn't save, each until the next press on it. */
+  /** The ids a press here couldn't save, each until the next press on it. */
   readonly failed: ReadonlySet<string>;
-}
-
-/** How `pending` and `failed` name what a bot may do without asking. */
-export function standingId(action: ConnectorStandingAction): string {
-  return JSON.stringify([action.provider, action.action]);
 }
 
 /**
@@ -109,7 +98,7 @@ export function useTriggerChanges(bot: ConnectorBotKey): TriggerChanges {
               {
                 client,
                 origin,
-                scope: { client, signIn },
+                scope: viewer,
                 bot,
                 queryClient,
                 cacheBehind: { current: false },
@@ -136,16 +125,7 @@ function notIn(ids: readonly string[]): (id: string) => boolean {
 }
 
 function idsOf(change: TriggerChange): readonly string[] {
-  switch (change.op) {
-    case "ask-again":
-      return [standingId(change.action)];
-    case "remove":
-      return [change.bindingId];
-    case "pause":
-    case "resume":
-    case "undo":
-      return change.bindingIds;
-  }
+  return change.op === "remove" ? [change.bindingId] : change.bindingIds;
 }
 
 function changedIds(mutation: Mutation): readonly string[] {
@@ -165,9 +145,13 @@ function onItsWay(
     .some((mutation) => changedIds(mutation).some((id) => ids.includes(id)));
 }
 
+interface ChangeWrite extends BindingsWrite {
+  readonly scope: BotConnectorViewer;
+}
+
 /** Tries every part, so one refusal doesn't leave the others unsent. */
 async function sendChange(
-  io: BindingsWrite,
+  io: ChangeWrite,
   change: TriggerChange,
 ): Promise<SentChange> {
   const refused: string[] = [];
@@ -180,48 +164,53 @@ async function sendChange(
     }
   }
   // After a refusal, the list this was pressed on may be behind the server's.
-  if (refused.length > 0) void refreshBotReads(io);
-  else if (change.op !== "ask-again") void refreshBindings(io);
+  const reread = refused.length > 0 ? refreshBotReads(io) : refreshBindings(io);
+  // The list doesn't show an answer that came while it was being read. A press
+  // on the row it still shows would go out with the old stamp.
+  if (io.cacheBehind.current) await reread;
   return { refused, restorable };
 }
 
 /** Answers the trigger it removed, where the server can bring it back. */
 async function sendPart(
-  io: BindingsWrite,
+  io: ChangeWrite,
   change: TriggerChange,
   id: string,
 ): Promise<ConnectorBindingDetails | null> {
   switch (change.op) {
     case "pause":
-    case "resume":
-      await sendPause(
-        io,
-        id,
-        change.op === "pause",
-        listedBinding(io, id).updatedAt,
-      );
+    case "resume": {
+      const { updatedAt } = await listedBinding(io, id);
+      await sendPause(io, id, change.op === "pause", updatedAt);
       return null;
+    }
     case "undo":
       await sendUndo(io, id);
       return null;
     case "remove":
       return sendRemove(io, change);
-    case "ask-again":
-      await sendAskAgain(io, change.action);
-      return null;
   }
 }
 
-/** Throws for a trigger that was removed since, or a list not read yet. */
-function listedBinding(
-  io: BindingsWrite,
+/**
+ * The trigger as the list on the screen has it. Where no list is, one read
+ * earlier may be old, so it is read now. Throws for a trigger not in it.
+ */
+async function listedBinding(
+  io: ChangeWrite,
   bindingId: string,
-): ConnectorBindingDetails {
-  const row = io.queryClient
-    .getQueryData<BotBindingsList>(
-      botConnectorQueryKeys.bindings(io.scope, io.bot),
-    )
-    ?.bindings.find(({ id }) => id === bindingId);
+): Promise<ConnectorBindingDetails> {
+  const options = botBindingsQueryOptions(io.scope, io.bot, true);
+  const { queryClient } = io;
+  const shown = queryClient
+    .getQueryCache()
+    .find({ queryKey: options.queryKey, exact: true })
+    ?.isActive()
+    ? queryClient.getQueryData(options.queryKey)
+    : undefined;
+  const { bindings } =
+    shown ?? (await queryClient.fetchQuery({ ...options, staleTime: 0 }));
+  const row = bindings.find(({ id }) => id === bindingId);
   if (row === undefined) throw new Error("trigger not listed");
   return row;
 }
@@ -237,10 +226,10 @@ async function sendUndo(io: BindingsWrite, bindingId: string): Promise<void> {
 }
 
 async function sendRemove(
-  io: BindingsWrite,
+  io: ChangeWrite,
   { bindingId, keep }: Extract<TriggerChange, { readonly op: "remove" }>,
 ): Promise<ConnectorBindingDetails | null> {
-  const row = listedBinding(io, bindingId);
+  const row = await listedBinding(io, bindingId);
   const seen = bindingsSnapshot(io);
   if (keep !== null) {
     const write = bindingWrite(row, row.scopeKey, keep);
@@ -260,18 +249,4 @@ async function sendRemove(
   );
   holdBindings(io, seen, (rows) => rows.filter(({ id }) => id !== bindingId));
   return restorable === true ? row : null;
-}
-
-async function sendAskAgain(
-  io: BindingsWrite,
-  action: ConnectorStandingAction,
-): Promise<void> {
-  await sendBotConnectorCall(
-    io.client,
-    { op: "standing.remove", query: { ...io.bot, ...action } },
-    io.origin,
-  );
-  void refreshBotConnectorReads(io.queryClient, {
-    queryKey: botConnectorQueryKeys.standing(io.scope, io.bot),
-  });
 }
