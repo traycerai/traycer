@@ -4329,9 +4329,11 @@ function useRestoredComposerForTile(input: {
   const restoredDraft =
     restoredOwner?.pending === true ? restoredOwner.binding : null;
   // A chat its host dropped has no session there until a message brings it
-  // back, so its copy takes the draft.
+  // back, so its copy takes the draft, once it is known who may write.
   const draftHostId =
-    view.droppedChatBox === null ? view.handle.servingHostId : hostId;
+    view.droppedChatBox === null || view.droppedChatBox === "pending"
+      ? view.handle.servingHostId
+      : hostId;
   const composerRuntime = useMemo(
     () =>
       composerRuntimeForTile({
@@ -4385,12 +4387,10 @@ function useRestoredComposerForTile(input: {
  */
 function droppedChatBoxOf(input: {
   readonly parksSend: boolean;
-  readonly inputClosed: boolean;
   readonly readsOnly: boolean;
   readonly writersKnown: boolean;
 }): RestoredChatVerdict | null {
   if (!input.parksSend) return null;
-  if (input.inputClosed) return "refused";
   if (!input.readsOnly) return "writable";
   return input.writersKnown ? "refused" : "pending";
 }
@@ -8129,7 +8129,6 @@ function useChatTileSessionViewModel(
     drawsOpening,
     droppedChatBox: droppedChatBoxOf({
       parksSend: evictedSend?.parks === true,
-      inputClosed,
       readsOnly,
       writersKnown: teamsKnown,
     }),

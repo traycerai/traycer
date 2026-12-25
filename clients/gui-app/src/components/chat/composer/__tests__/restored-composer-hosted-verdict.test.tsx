@@ -200,6 +200,7 @@ function createHostedVerdictTree(isCopy: boolean) {
     dropped: {
       readonly box: RestoredChatVerdict;
       readonly draftHostId: string;
+      readonly inputClosed: boolean;
     } | null,
   ) => (
     <SelectedRestoredChatDraftContext value={binding}>
@@ -211,7 +212,7 @@ function createHostedVerdictTree(isCopy: boolean) {
           droppedChatBox: dropped === null ? null : dropped.box,
           isCopy,
           readOnlyReason: reason,
-          messageInput: reason === null,
+          messageInput: reason === null && dropped?.inputClosed !== true,
         }}
       >
         <StableTileSurfaceHost
@@ -433,7 +434,7 @@ it.each([
     const copy = { ...chat.handle, servingHostId: "provisional-cloud" };
     const tree = createHostedVerdictTree(false);
     try {
-      render(tree(copy, null, { box, draftHostId }));
+      render(tree(copy, null, { box, draftHostId, inputClosed: false }));
       const verdict = await screen.findByTestId("hosted-verdict");
       expect(confirmDraft).not.toHaveBeenCalled();
       expect(verdict.dataset.refused).toBe("false");
@@ -447,6 +448,51 @@ it.each([
       );
 
       expect(confirmDraft).toHaveBeenCalledTimes(confirmed);
+      expect(verdict.dataset.refused).toBe(String(refused));
+    } finally {
+      chat.handle.dispose();
+    }
+  },
+);
+
+it.each([
+  { ...TEMPORARY_SNAPSHOT_ACCESS.updating, says: "updating", refused: false },
+  {
+    ...TEMPORARY_SNAPSHOT_ACCESS["access-unconfirmed"],
+    says: "task-role-unconfirmed",
+    refused: false,
+  },
+  {
+    accessVerdict: { kind: "refused", code: "agent" },
+    reason: null,
+    says: "agent",
+    refused: true,
+  },
+] as const)(
+  "never takes the draft of a dropped chat whose box is closed with $says, refused: $refused",
+  async ({ accessVerdict, reason, refused }) => {
+    const chat = createLegacyChatSessionHarness(IDENTITY);
+    const copy = { ...chat.handle, servingHostId: "provisional-cloud" };
+    const tree = createHostedVerdictTree(false);
+    try {
+      render(
+        tree(copy, reason, {
+          box: "writable",
+          draftHostId: TEST_HOST_ID,
+          inputClosed: true,
+        }),
+      );
+      const verdict = await screen.findByTestId("hosted-verdict");
+
+      act(() =>
+        emitLegacySnapshot(chat.callbacks(), IDENTITY, {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+          accessVerdict,
+        }),
+      );
+
+      expect(confirmDraft).not.toHaveBeenCalled();
       expect(verdict.dataset.refused).toBe(String(refused));
     } finally {
       chat.handle.dispose();
