@@ -135,7 +135,7 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
     runTargetHostId === null
       ? null
       : autoModeOfferableHere(listHarnessesLine, chatLineCarriesAutoMode);
-  // Same two inputs as the desktop toolbar - see `ComposerToolbar`.
+  // Same inputs as the desktop toolbar - see `ComposerAccessLive`.
   const runHarnessId = useStore(store, (s) => s.selection.harnessId);
   const runModelSlug = useStore(store, (s) => s.selection.modelSlug);
   const runProfileId = useStore(store, (s) => s.selection.profileId);

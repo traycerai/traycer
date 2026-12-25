@@ -924,24 +924,57 @@ vi.mock(
   },
 );
 
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({
-    data:
-      taskSandboxTestState.personalEnvironmentId === null
-        ? undefined
-        : {
-            environments: [
-              {
-                environmentId: taskSandboxTestState.personalEnvironmentId,
-                ownerKind: "user",
-              },
-            ],
-          },
-    error: null,
-    isError: false,
-    refetch: () => Promise.resolve(),
-  }),
+// The teams in the viewer's list of environments, and whether a read of the
+// list is under way; `null` teams leaves the list unread unless the viewer's
+// own environment is named.
+const teamListTestState = vi.hoisted(() => ({
+  teamIds: null as ReadonlyArray<string> | null,
+  fetchStatus: "idle" as "idle" | "fetching",
+  revision: 0,
+  listeners: new Set<() => void>(),
 }));
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
+  const React = await import("react");
+  return {
+    useEnvironmentListQuery: () => {
+      React.useSyncExternalStore(
+        (listener) => {
+          teamListTestState.listeners.add(listener);
+          return () => teamListTestState.listeners.delete(listener);
+        },
+        () => teamListTestState.revision,
+        () => teamListTestState.revision,
+      );
+      const { personalEnvironmentId } = taskSandboxTestState;
+      const { teamIds, fetchStatus } = teamListTestState;
+      return {
+        data:
+          personalEnvironmentId === null && teamIds === null
+            ? undefined
+            : {
+                environments: [
+                  ...(personalEnvironmentId === null
+                    ? []
+                    : [
+                        {
+                          environmentId: personalEnvironmentId,
+                          ownerKind: "user",
+                        },
+                      ]),
+                  ...(teamIds ?? []).map((environmentId) => ({
+                    environmentId,
+                    ownerKind: "organization",
+                  })),
+                ],
+              },
+        fetchStatus,
+        error: null,
+        isError: false,
+        refetch: () => Promise.resolve(),
+      };
+    },
+  };
+});
 
 // Which environment each host stands in; `null` leaves the real reads, which no
 // host here answers.
@@ -1609,6 +1642,10 @@ import {
 } from "@/components/chat/composer/composer-composition";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -4517,6 +4554,15 @@ describe("<ChatTile />", () => {
     // The person made the fixture chat in this window, so it is open before
     // its host states a kind.
     noteChatCreatedHere(CHAT_ARTIFACT.id);
+    // These cases read the dock's rows, which Default folds into chips.
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      overrides: {
+        changedFiles: { size: "full" },
+        sandboxes: { size: "full" },
+        todo: { size: "full" },
+      },
+    });
     environmentHostReadTestState.override = null;
     poolChatRoutingTestState.authority = null;
     poolChatRoutingTestState.enabled = false;
@@ -5250,6 +5296,8 @@ describe("<ChatTile />", () => {
     taskSandboxTestState.task = null;
     taskSandboxTestState.sandboxes = null;
     taskSandboxTestState.personalEnvironmentId = null;
+    teamListTestState.teamIds = null;
+    teamListTestState.fetchStatus = "idle";
     hostBindingsTestState.byHostId = null;
     cloudChatListTestState.creatorUserId = null;
     cloudChatListTestState.ownerUserId = null;
@@ -7603,6 +7651,7 @@ describe("<ChatTile />", () => {
   }
 
   async function mountOwnTeamChatOverSandbox(row: SandboxSummary) {
+    teamListTestState.teamIds = ["env_team"];
     const mounted = await mountTeamChatOverSandbox(row, "owner-1");
     await waitFor(() => {
       const button = screen.getByRole("button", { name: "Send" });
@@ -7611,7 +7660,8 @@ describe("<ChatTile />", () => {
     return mounted;
   }
 
-  it("says nothing of typing under a teammate's chat over a sleeping team sandbox, which shows no message box", async () => {
+  it("says nothing of typing under a team chat whose team the viewer is not in, which shows no message box", async () => {
+    teamListTestState.teamIds = [];
     await mountTeamChatOverSandbox(
       sandboxSummaryFixture({
         hostId: HOST_ID,
@@ -24265,11 +24315,12 @@ describe("<ChatTile />", () => {
       // jsdom draws no transcript row without a height.
       setLegendListScrollContainerScrollHeightOverride(700);
       const tabId = "team-chat-kept-auto";
-      // The viewer started this team chat, so the cloud's copy takes their
+      // The viewer is in this chat's team, so the cloud's copy takes their
       // messages and shows its box.
       cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
       cloudChatListTestState.creatorUserId = "owner-1";
       cloudChatListTestState.ownerUserId = "env_team";
+      teamListTestState.teamIds = ["env_team"];
       taskSandboxTestState.sandboxes = [
         sandboxSummaryFixture({
           hostId: HOST_ID,
@@ -24966,6 +25017,7 @@ describe("<ChatTile />", () => {
         cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
         cloudChatListTestState.creatorUserId = creator;
         cloudChatListTestState.ownerUserId = "env_team";
+        teamListTestState.teamIds = ["env_team"];
         const mounted = mountedPoolWire(node, true, tabId, null);
         const sessionOf = (hostId: string): FakeStreamSession => {
           const open = mounted.opened.findLast((o) => o.hostId === hostId);
@@ -25458,10 +25510,9 @@ describe("<ChatTile />", () => {
         expect(screen.queryByText(partial)).toBeNull();
       });
 
-      it("tells a member who may not write that it is connecting, where a box would be", async () => {
+      it("says it is connecting, where a box would be, while the viewer's teams are not read", async () => {
         const chat = await mountTeamSandboxChat(teamRow("suspended"));
-        cloudChatListTestState.creatorUserId = "someone-else";
-        cloudReadOfWriters("idle");
+        readTeams(null);
         await chat.cloudCopy();
         expect(screen.queryByTestId("composer-editor")).toBeNull();
 
@@ -25652,18 +25703,169 @@ describe("<ChatTile />", () => {
         expect(screen.getByLabelText("Attached file report.pdf")).toBe(file);
       });
 
-      function cloudReadOfWriters(fetchStatus: "idle" | "fetching"): void {
+      /** What the viewer's list of environments says, and its read. */
+      function readTeams(teamIds: ReadonlyArray<string> | null): void {
         act(() => {
-          cloudChatListTestState.fetchStatus = fetchStatus;
-          cloudChatListTestState.revision += 1;
-          for (const listener of cloudChatListTestState.listeners) listener();
+          teamListTestState.teamIds = teamIds;
+          teamListTestState.revision += 1;
+          for (const listener of teamListTestState.listeners) listener();
         });
       }
 
-      it("keeps the host's copy and the creator's box while who may write is still being read", async () => {
+      function teamsBeingRead(fetchStatus: "idle" | "fetching"): void {
+        act(() => {
+          teamListTestState.fetchStatus = fetchStatus;
+          teamListTestState.revision += 1;
+          for (const listener of teamListTestState.listeners) listener();
+        });
+      }
+
+      it.each([
+        { member: "who started the chat", creator: "owner-1" },
+        { member: "who did not start the chat", creator: "someone-else" },
+      ])(
+        "holds the message of a team member $member over the sleeping sandbox, once",
+        async ({ creator }) => {
+          signInWithStartsHeldOpen();
+          const chat = await mountTeamSandboxChat(teamRow("suspended"));
+          cloudChatListTestState.creatorUserId = creator;
+          // Written before the sandbox slept: typing here would start it, and
+          // hold Send off until it is up.
+          act(() => {
+            useComposerDraftStore
+              .getState()
+              .replaceDraft(CHAT_ADDRESS, PENDING_DRAFT_CONTENT, null);
+          });
+          await chat.cloudCopy();
+          const held = () =>
+            Object.values(usePendingSandboxSendStore.getState().sends);
+
+          fireEvent.click(sendButton());
+          await advanceLegendListTime(0);
+
+          expect(held()).toMatchObject([
+            {
+              text: "pending message",
+              request: {
+                kind: "message",
+                chatId: CHAT_ARTIFACT.id,
+                hostId: HOST_ID,
+              },
+            },
+          ]);
+          expect(chatDraftPlainText()).toBe("");
+
+          await chat.rows(teamRow("awake"));
+          await chat.host("running");
+          await chat.hostCopy();
+
+          // The window's driver sends what is held; the tile adds no second.
+          expect(held()).toHaveLength(1);
+        },
+      );
+
+      it.each([
+        {
+          who: "a person outside the team",
+          ownerUserId: "env_team",
+          teamIds: ["env_other"],
+        },
+        {
+          who: "a viewer of another person's own chat",
+          ownerUserId: "another-person",
+          teamIds: ["env_team"],
+        },
+      ])(
+        "has no box over the sleeping sandbox for $who",
+        async ({ ownerUserId, teamIds }) => {
+          const chat = await mountTeamSandboxTile(
+            teamRow("suspended"),
+            { ...CHAT_ARTIFACT, ownerUserId },
+            null,
+            "somebody-else",
+          );
+          cloudChatListTestState.ownerUserId = ownerUserId;
+          readTeams(teamIds);
+          const frame = chat.cloudFrame();
+          await chat.emit(POOL_HOST_ID, {
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              chat: { ...frame.snapshot.chat, userId: ownerUserId },
+              access: { role: "viewer", ownerUserId, canAct: false },
+            },
+          });
+
+          expect(screen.getByText("Cloud copy")).toBeTruthy();
+          expect(screen.queryByTestId("composer-editor")).toBeNull();
+          expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+        },
+      );
+
+      it("has no box over the sleeping sandbox for a team member on an agent's chat", async () => {
+        const chat = await mountTeamSandboxTile(
+          teamRow("suspended"),
+          { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
+          null,
+          "somebody-else",
+        );
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .replaceDraft(CHAT_ADDRESS, PENDING_DRAFT_CONTENT, null);
+        });
+        // A resume an earlier case's held message staged outlives the store's
+        // own reset, so only what this chat adds counts.
+        const staged = useStagedSandboxStore.getState().bySurface;
+        const frame = chat.cloudFrame();
+        await chat.emit(POOL_HOST_ID, {
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            chatRole: { kind: "agent" },
+            accessVerdict: { kind: "refused", code: "not-owner" },
+          },
+        });
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        expect(useStagedSandboxStore.getState().bySurface).toEqual(staged);
+        expect(chatDraftPlainText()).toBe("pending message");
+      });
+
+      it("gives the box over the sleeping sandbox when the list of teams answers, without a new open", async () => {
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        readTeams(null);
+        await chat.cloudCopy();
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        const opens = chat.opened.length;
+
+        readTeams(["env_team"]);
+        await advanceLegendListTime(0);
+
+        expect(box()).toBeTruthy();
+        expect(chat.opened).toHaveLength(opens);
+      });
+
+      it("keeps the box through the sandbox's arrival while the list of teams is read again", async () => {
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        await chat.cloudCopy();
+        const editor = box();
+
+        teamsBeingRead("fetching");
+        await chat.rows(teamRow("awake"));
+        await chat.host("running");
+        await chat.hostCopy();
+
+        expect(box()).toBe(editor);
+      });
+
+      it("keeps the host's copy and the member's box while who may write is still being read", async () => {
         const chat = await mountAwakeChat();
         const editor = box();
-        cloudReadOfWriters("fetching");
+        teamsBeingRead("fetching");
 
         await sandboxGoesToSleep(chat);
         await chat.cloudCopy();
@@ -25671,7 +25873,7 @@ describe("<ChatTile />", () => {
         expect(screen.getByText("Host copy")).toBeTruthy();
         expect(box()).toBe(editor);
 
-        cloudReadOfWriters("idle");
+        teamsBeingRead("idle");
         await advanceLegendListTime(0);
 
         expect(screen.getByText("Cloud copy")).toBeTruthy();
@@ -25778,6 +25980,7 @@ describe("<ChatTile />", () => {
             null,
             "somebody-else",
           );
+          readTeams(["env_other"]);
           const frame = poolWindowedSnapshot({
             ownerUserId: "env_team",
             messageText: "Cloud copy",

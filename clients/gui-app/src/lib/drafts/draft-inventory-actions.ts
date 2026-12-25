@@ -85,6 +85,7 @@ import {
   findNewChatByDraftId,
   newChatDocumentWorkspace,
   recordNewChatAuthoredEdit,
+  restoreNewChatFolders,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -930,11 +931,7 @@ export function deleteNewChatDraftRow(
 /**
  * Put a deleted new-agent draft back. `setContent` mints a fresh identity (the
  * old entry is gone, receipts and all), and the remaining setters compare
- * before writing, so each one either restores its field or is a no-op. The
- * workspace goes back through `addResolvedFolders` with NO folders: merging
- * nothing onto the snapshot yields the snapshot, and the entry's own workspace
- * is null at that point, so the seed is written through verbatim - primary
- * folder included.
+ * before writing, so each one either restores its field or is a no-op.
  *
  * As for a chat row, a restore with no modal mounted is routed nowhere - the
  * collector skips an epic absent from `newChatBoundHostId` - so the write goes
@@ -951,11 +948,7 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
-  const workspace = patch.workspace ?? patch.keptWorkspace ?? null;
-  if (workspace !== null) {
-    store.addResolvedFolders(epicId, workspace, []);
-    if (patch.workspace === null) store.keepWorkspaceAside(epicId);
-  }
+  restoreNewChatFolders(epicId, patch);
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);
   store.setPlacedHost(epicId, patch.placedHost ?? null);

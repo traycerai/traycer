@@ -186,8 +186,9 @@ export interface NewConversationModalDraftPatch {
 }
 
 /**
- * A give-back must preserve text and any intervening settings or workspace choice.
- * A remembered caret alone can come from autofocus and does not occupy the draft.
+ * Whether another draft has the box, so that a message can't go back into it.
+ * Only text, an attachment or a card makes a draft: settings and folders are
+ * kept beside a returned message, and a caret can come from autofocus.
  */
 export function isNewConversationDraftOccupied(
   draft: NewConversationModalDraftPatch | undefined,
@@ -196,10 +197,21 @@ export function isNewConversationDraftOccupied(
   return (
     draft !== undefined &&
     ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
-      draft.settings !== null ||
+      annotationsFor(draft, userId).length > 0)
+  );
+}
+
+/** Whether the person put anything in the draft, so that it keeps its host. */
+export function isNewConversationDraftBegun(
+  draft: NewConversationModalDraftPatch | undefined,
+  userId: string | null,
+): boolean {
+  return (
+    draft !== undefined &&
+    (draft.settings !== null ||
       draft.workspace !== null ||
       (draft.keptWorkspace ?? null) !== null ||
-      annotationsFor(draft, userId).length > 0)
+      isNewConversationDraftOccupied(draft, userId))
   );
 }
 
@@ -286,7 +298,7 @@ interface NewConversationModalStore {
     epicId: string,
     host: NewBotDraftHost | null,
   ) => void;
-  /** Sets a computer's folders aside while the draft is on a sandbox. */
+  /** Sets a computer's folders aside while the draft is on a sandbox, also when it has none. */
   readonly keepWorkspaceAside: (epicId: string) => void;
   /** Puts the folders {@link keepWorkspaceAside} set aside back. */
   readonly restoreKeptWorkspace: (epicId: string) => void;
@@ -623,7 +635,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       },
       keepWorkspaceAside: (epicId) => {
         const draft = get().draftPatchesByEpicId[epicId];
-        if (!draft?.workspace) return;
+        if (draft === undefined || draft.keptWorkspace !== undefined) return;
         moveNewChatFolders(epicId, {
           ...draft,
           workspace: null,
@@ -746,6 +758,17 @@ export function useNewConversationAnnotations(epicId: string) {
   );
 }
 
+/** Folders set aside are the draft's too, so the two go together. */
+function pickedFolders(
+  picked: NewConversationModalDraftPatch | undefined,
+): Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace"> {
+  if (picked === undefined) return { workspace: null };
+  const { workspace, keptWorkspace } = picked;
+  return keptWorkspace === undefined
+    ? { workspace }
+    : { workspace, keptWorkspace };
+}
+
 /** Keep the prompt, captures and settings in one journal operation. A
  * restart must never mistake a partially restored message for a new draft. */
 export function restorePhoneNewChat(
@@ -754,26 +777,39 @@ export function restorePhoneNewChat(
     readonly draftId: string;
     readonly content: JsonContent;
     readonly settings: ChatRunSettings;
+    /** What the person picked in the box since the Send: it stays. */
+    readonly picked: NewConversationModalDraftPatch | undefined;
     readonly captures: NewConversationModalDraftPatch["captures"];
     readonly destination: ReturnedSandbox | null;
   },
 ): void {
-  const { content, settings, captures, destination } = message;
+  const { content, picked, captures, destination } = message;
+  const pickedSettings = picked?.settings ?? null;
   const draftId = applyNewChatLocalPatch(
     epicId,
     {
       draftId: message.draftId,
       content,
-      settings,
+      settings: pickedSettings ?? message.settings,
+      ...(pickedSettings !== null && picked?.accountFollowsDefault === true
+        ? { accountFollowsDefault: true }
+        : {}),
+      ...pickedFolders(picked),
       captures,
       selection: null,
       ...(destination === null
-        ? {}
+        ? picked?.placedHost && { placedHost: picked.placedHost }
         : { returnedSandbox: storeReturnedSandbox(destination) }),
     },
     true,
   );
+  if (destination !== null) markDraftOnSandbox(epicId, null);
   notifyDraftLocalEdit(draftId);
+  const pickedId = picked?.draftId ?? null;
+  if (pickedId === null || pickedId === draftId) return;
+  // The message has another id than the pick, which would stay on its computer.
+  retireNewChatDraftId(pickedId);
+  notifyDraftLocalDelete({ draftId: pickedId, epicId }, null);
 }
 
 export function setNewConversationAnnotations(
@@ -1124,6 +1160,25 @@ function moveNewChatFolders(
   }));
 }
 
+/** Undo: a deleted draft's folders as it had them, in use and set aside. */
+export function restoreNewChatFolders(
+  epicId: string,
+  deleted: Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace">,
+): void {
+  const { workspace, keptWorkspace } = deleted;
+  if (workspace === null && keptWorkspace === undefined) return;
+  notifyDraftLocalEdit(
+    applyNewChatLocalPatch(
+      epicId,
+      {
+        workspace,
+        ...(keptWorkspace === undefined ? {} : { keptWorkspace }),
+      },
+      false,
+    ),
+  );
+}
+
 /** Where a host document's folders go: aside while the draft's own are. */
 function foldersFromNewChatDocument(
   draft: NewConversationModalDraftPatch,
@@ -1311,6 +1366,21 @@ function isOlderNewChatHostRevision(
   );
 }
 
+/**
+ * Another draft of the task that holds no text, such as a model picked in the
+ * box while its message was away: it never takes the place of a message.
+ */
+function isEmptyBesideText(
+  current: NewConversationModalDraftPatch,
+  document: NewChatHostDocument,
+): boolean {
+  return (
+    current.draftId !== document.draftId &&
+    isEmptyLandingDraftContent(document.portable.content) &&
+    isNewConversationDraftOccupied(current, signedInUserId())
+  );
+}
+
 function canAcceptNewChatHostDocument(
   document: DraftDocument,
   sessionOwner: string | null | undefined,
@@ -1365,15 +1435,12 @@ function applyNewChatHostDocumentChecked(
   )
     return false;
   if (isOlderNewChatHostRevision(current, document)) return false;
+  if (isEmptyBesideText(current, document)) return false;
   // A dirty row keeps its text, so the incoming document's image hashes
   // stay unrooted. Report that only its identity was applied.
   const contentLands = current.generation <= current.syncedGeneration;
   const identity = newChatHostIdentity(current, document);
-  const sameIdentity =
-    current.draftId === identity.draftId &&
-    current.hostRevision === identity.hostRevision &&
-    current.numberedBy === identity.numberedBy &&
-    current.ownerHostId === identity.ownerHostId;
+  const sameIdentity = sameNewChatHostIdentity(current, identity);
   if (!contentLands) {
     if (!sameIdentity) {
       useNewConversationModalStore.setState((state) => ({
@@ -1429,6 +1496,18 @@ type NewChatHostIdentity = Pick<
   NewConversationModalDraftPatch,
   "draftId" | "hostRevision" | "numberedBy" | "ownerHostId"
 >;
+
+function sameNewChatHostIdentity(
+  current: NewConversationModalDraftPatch,
+  identity: NewChatHostIdentity,
+): boolean {
+  return (
+    current.draftId === identity.draftId &&
+    current.hostRevision === identity.hostRevision &&
+    current.numberedBy === identity.numberedBy &&
+    current.ownerHostId === identity.ownerHostId
+  );
+}
 
 /** A cloud head has no revision, so it cannot erase a known host frontier. */
 function newChatHostIdentity(
