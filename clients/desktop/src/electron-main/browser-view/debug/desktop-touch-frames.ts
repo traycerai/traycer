@@ -112,6 +112,8 @@ export interface DesktopTouchPlan {
    * when `recipient.kind === "oopif"`, or `null` when targeting `top`.
    */
   readonly localPoints: readonly DesktopTouchPoint[] | null;
+  /** What a gesture's first finger landed on, in the page of `sessionId`. */
+  readonly under: NodeUnderFinger | null;
   /** The outermost frame of `sessionId`. Null for the tab's own page. */
   readonly rootFrameId: string | null;
   /**
@@ -167,7 +169,7 @@ interface ResolvedRecipient {
   readonly localMapper: ((pt: TouchCoord) => TouchCoord) | null;
   /** The tab's own page's scale, when only the embedded page's place told it. */
   readonly pageScale: number | null;
-  /** In an embedded page of another process. */
+  /** In the recipient's page. */
   readonly under: NodeUnderFinger | null;
 }
 
@@ -1175,6 +1177,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
       pageScale,
       viewport: rootMetrics,
       localPoints,
+      under,
       rootFrameId: hops.at(-1)?.frameId ?? null,
       outerFrames: outerFramesOf(hops),
       previousContactCount: previous.size,
@@ -1372,7 +1375,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
     }
 
     if (deepest === null) {
-      return TOP_RECIPIENT;
+      return { ...TOP_RECIPIENT, under };
     }
     return {
       recipient: { kind: "oopif", session: deepest },

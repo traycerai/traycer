@@ -813,7 +813,7 @@ export class BrowserDebugSession {
     }
     this.touchZoom.resetAttachment();
     this.touchGestures.resetAttachment();
-    this.zoomedDrag.reset();
+    this.zoomedDrag.resetAttachment();
     const renew = (): void => {
       if (this.renewalWait !== wait) return;
       this.renewalWait = null;
@@ -2926,6 +2926,7 @@ export class BrowserDebugSession {
     this.touchFrames.reset();
     this.touchZoom.resetAttachment();
     this.touchGestures.resetAttachment();
+    this.zoomedDrag.resetAttachment();
     // The attachment took every child session with it.
     this.claimedSessionIds.clear();
     // Only once the debugger has left, or is back.

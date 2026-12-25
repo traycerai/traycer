@@ -24,6 +24,7 @@ import {
   FakeWebContents,
   type RecordedCommand,
 } from "./browser-debug-session-test-support";
+import { PAGE_ROOT_NODE_ID, plainJudgement } from "./zoomed-drag-answers";
 
 const ROOT_TARGET: BrowserCdpTarget = { kind: "root" };
 
@@ -576,31 +577,32 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
   );
   await harness.ready();
   const { session, webContents } = harness;
+  const wheeled = Promise.withResolvers<void>();
+  const cancelAnswers: Array<Promise<unknown>> = [];
   const answer = webContents.debugger.sendCommand;
   webContents.debugger.sendCommand = async (method, params, sessionId) => {
     // The root element of that session's page, the last the walk lists.
-    if (method === "DOM.describeNode" && params["objectId"] !== undefined)
+    if (
+      method === "DOM.describeNode" &&
+      (params["objectId"] !== undefined ||
+        params["backendNodeId"] === PAGE_ROOT_NODE_ID)
+    )
       return {
         node: {
           frameId: harness.frameIdBySessionId.get(String(sessionId)),
         },
       };
-    const sent = await answer(method, params, sessionId);
+    const answered = answer(method, params, sessionId);
+    if (method === "Input.dispatchMouseEvent") wheeled.resolve();
+    if (params["type"] === "touchCancel") cancelAnswers.push(answered);
+    const sent = await answered;
     const expression = String(params["expression"]);
     if (method === "Page.createIsolatedWorld") return { executionContextId: 3 };
     if (method === "DOM.resolveNode")
       return { object: { objectId: String(params["backendNodeId"]) } };
     if (method === "Runtime.callFunctionOn")
       return String(params["functionDeclaration"]).includes("fingerX")
-        ? {
-            result: {
-              value: {
-                verdict: verdicts.get(Number(params["objectId"])) ?? "top",
-                isOnSlider: false,
-                locked: null,
-              },
-            },
-          }
+        ? plainJudgement(verdicts.get(Number(params["objectId"])) ?? "top")
         : { result: { objectId: "hosts" } };
     if (method === "Runtime.getProperties")
       return { result: [{ name: "0", value: { objectId: "root" } }] };
@@ -640,7 +642,13 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
         type: params["type"],
         touchPoints: params["touchPoints"],
       }));
-  return { harness, send, touches };
+  return {
+    harness,
+    send,
+    touches,
+    wheeled: wheeled.promise,
+    cancelAnswers,
+  };
 }
 
 type TouchCommand = Extract<
@@ -2670,6 +2678,8 @@ describe("a zoomed tab's drag over a page embedded from another site", () => {
     await tab.send("touchMove", [{ ...onA, y: 270 }]);
 
     expect(tab.touches().at(-1)).toMatchObject({ type: "touchCancel" });
+    // A wheel goes out once the page has answered the cancel.
+    await tab.wheeled;
     expect(wheels(tab.harness)).not.toEqual([]);
   });
 
@@ -2693,6 +2703,9 @@ describe("a zoomed tab's drag over a page embedded from another site", () => {
       sessionId: tab.harness.sessionByFrameId.get("oopif-b"),
       type: "touchMove",
     });
+    // A taken drag would turn its wheel only after the cancel's answer.
+    await tab.send("touchEnd", []);
+    await Promise.all(tab.cancelAnswers);
     expect(wheels(tab.harness)).toEqual([]);
   });
 });
@@ -6807,7 +6820,11 @@ describe("the start of a scroll in a page embedded from another site", () => {
     const answer = webContents.debugger.sendCommand;
     webContents.debugger.sendCommand = async (method, params, sessionId) => {
       // The root element of that session's page, the last the walk lists.
-      if (method === "DOM.describeNode" && params["objectId"] !== undefined)
+      if (
+        method === "DOM.describeNode" &&
+        (params["objectId"] !== undefined ||
+          params["backendNodeId"] === PAGE_ROOT_NODE_ID)
+      )
         return {
           node: {
             frameId: tab.harness.frameIdBySessionId.get(String(sessionId)),
@@ -6819,15 +6836,7 @@ describe("the start of a scroll in a page embedded from another site", () => {
       if (method === "Runtime.getProperties")
         return { result: [{ name: "0", value: { objectId: "root" } }] };
       if (String(params["functionDeclaration"]).includes("fingerX"))
-        return {
-          result: {
-            value: {
-              verdict: sessionId === undefined ? "top" : "outer",
-              isOnSlider: false,
-              locked: null,
-            },
-          },
-        };
+        return plainJudgement(sessionId === undefined ? "top" : "outer");
       return String(params["expression"]).includes("moveHeard.then")
         ? { result: { value: true } }
         : sent;
