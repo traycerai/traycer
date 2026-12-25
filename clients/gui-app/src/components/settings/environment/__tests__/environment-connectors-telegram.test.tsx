@@ -25,7 +25,12 @@ import {
   telegramConnected,
   telegramRead,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  closeBotSettings,
+  openBotSettings,
+  setBotSettingsAside,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 import { requestBotChoice } from "@/stores/settings/connectors-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -99,6 +104,7 @@ const SCAN = "Scan to create your Telegram bot";
 const INITIAL_WIDTH = window.innerWidth;
 
 afterEach(() => {
+  closeBotSettings();
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
     writable: true,
@@ -649,10 +655,14 @@ describe("Telegram in the list of connectors", () => {
     ).toBe("Add yourself to Telegram");
   });
 
-  it("opens the choice of a bot by itself where a link asks for it", async () => {
+  it("opens the choice of a bot by itself where a link asks for it, also while a bot's window is aside", async () => {
     await openPage(telegramServer(), "editor");
 
     act(() => {
+      openBotSettings(RELEASE.taskId, RELEASE.botChatId, null, null);
+      const { target } = useBotSettingsDialogStore.getState();
+      if (target === null) throw new Error("No bot's window is open");
+      setBotSettingsAside(target.opening, true);
       requestBotChoice({
         environmentId: "env-a",
         catalogueId: "telegram",

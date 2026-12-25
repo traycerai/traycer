@@ -1353,6 +1353,13 @@ function answerChatServices(
   };
 }
 
+/** What this server has no route for. */
+const UNSERVED: ReadonlySet<BotConnectorSettingsRequest["op"]> = new Set([
+  "usage.list",
+  "standing.list",
+  "bots.telegram",
+]);
+
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
@@ -1378,8 +1385,7 @@ function answerSettings(
   ) {
     return answerChatServices(state, request);
   }
-  if (request.op === "usage.list" || request.op === "standing.list")
-    return { kind: "not_found" };
+  if (UNSERVED.has(request.op)) return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
   if (isWhoCanMessageRequest(request))

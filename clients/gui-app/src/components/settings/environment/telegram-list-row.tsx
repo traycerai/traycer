@@ -13,7 +13,10 @@ import type { TelegramBotsResponse } from "@traycer/protocol/environment/connect
 import { ServiceRowButton } from "@/components/task-bots/bot-channels/service-row";
 import { TelegramSetupActions } from "@/components/task-bots/bot-channels/telegram-setup-actions";
 import { telegramSetupStatus } from "@/components/task-bots/bot-channels/telegram-setup-status";
-import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  botWindowUp,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import {
   AgentSpinningDots,
   MutedAgentSpinner,
@@ -224,7 +227,7 @@ function TelegramBotPicker(
     // The choice would lie over an open bot, or over the New bot window.
     if (
       !held &&
-      useBotSettingsDialogStore.getState().target === null &&
+      botWindowUp(useBotSettingsDialogStore.getState().target) === null &&
       newBot?.opened !== true
     )
       setAsked(true);
