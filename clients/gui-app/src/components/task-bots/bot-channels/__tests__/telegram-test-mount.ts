@@ -1,9 +1,14 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
-import { createElement } from "react";
+import { render, type RenderResult } from "@testing-library/react";
+import { createElement, type ReactElement } from "react";
 import { vi } from "vitest";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import type { Server } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  BOT,
+  type Server,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { TelegramTree } from "@/components/task-bots/bot-channels/__tests__/telegram-test-harness";
 import { createAppQueryClient } from "@/lib/query-client";
 
@@ -23,6 +28,40 @@ export const DESKTOP_EDITOR: TelegramOptions = {
 export interface TelegramMounted {
   readonly queryClient: QueryClient;
   readonly runnerHost: MockRunnerHost;
+  /** The same editor, showing another bot. */
+  readonly show: (bot: ConnectorBotKey) => void;
+}
+
+// The phone app's tests reach Testing Library through here: that project does
+// not depend on it.
+export { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+
+/** The row for `bot` on a runner host of the caller's. */
+function telegramTree(
+  server: Server,
+  runnerHost: IRunnerHost,
+  queryClient: QueryClient,
+  options: TelegramOptions,
+): (bot: ConnectorBotKey) => ReactElement {
+  return (bot) =>
+    createElement(TelegramTree, {
+      queryClient,
+      server,
+      runnerHost,
+      bot,
+      canEdit: options.canEdit,
+      removalsOnly: options.removalsOnly,
+    });
+}
+
+/** Mounts the row on the phone's or another real runner host. */
+export function renderTelegramOn(
+  server: Server,
+  runnerHost: IRunnerHost,
+): { readonly queryClient: QueryClient; readonly view: RenderResult } {
+  const queryClient = createAppQueryClient();
+  const tree = telegramTree(server, runnerHost, queryClient, DESKTOP_EDITOR);
+  return { queryClient, view: render(tree(BOT)) };
 }
 
 export function mountTelegram(
@@ -44,14 +83,7 @@ export function mountTelegram(
     if (installed === "unknown") return new Promise(() => undefined);
     return Promise.resolve(installed ? ["tg"] : []);
   });
-  render(
-    createElement(TelegramTree, {
-      queryClient,
-      server,
-      runnerHost,
-      canEdit: options.canEdit,
-      removalsOnly: options.removalsOnly,
-    }),
-  );
-  return { queryClient, runnerHost };
+  const tree = telegramTree(server, runnerHost, queryClient, options);
+  const view = render(tree(BOT));
+  return { queryClient, runnerHost, show: (bot) => view.rerender(tree(bot)) };
 }

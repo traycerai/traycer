@@ -5729,6 +5729,28 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     "url"
                                                   ],
                                                   "additionalProperties": false
+                                                },
+                                                "place": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "name": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 512
+                                                    },
+                                                    "state": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "asked",
+                                                        "added"
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "name",
+                                                    "state"
+                                                  ],
+                                                  "additionalProperties": false
                                                 }
                                               },
                                               "required": [

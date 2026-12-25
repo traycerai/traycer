@@ -9,6 +9,8 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
 import {
+  BOT,
+  TELEGRAM_CONNECTION_ID,
   TELEGRAM_INSTALL_KEY,
   TELEGRAM_OPEN_LINK,
   createServer,
@@ -29,15 +31,18 @@ import {
 const cloud = vi.hoisted(() => ({
   requests: [] as EnvironmentTransportRequest[],
   answer: { status: 200, text: "" } as EnvironmentTransportAnswer,
+  /** Holds each person-link answer until it settles. */
+  gate: null as Promise<void> | null,
 }));
 
 vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
   const source = (): EnvironmentCloud => ({
     authnBaseUrl: "https://authn.example.test",
     bearer: { kind: "cloud", getBearerToken: () => "token" },
-    transport: (request) => {
+    transport: async (request) => {
       cloud.requests.push(request);
-      return Promise.resolve(cloud.answer);
+      if (cloud.gate !== null) await cloud.gate;
+      return cloud.answer;
     },
     onOriginSignIn: () => true,
   });
@@ -63,6 +68,7 @@ function setWidth(width: number): void {
 
 beforeEach(() => {
   cloud.requests.length = 0;
+  cloud.gate = null;
   cloud.answer = { status: 200, text: JSON.stringify({ url: PERSON_LINK }) };
   signIn("user-1");
 });
@@ -298,6 +304,49 @@ describe("getting into Telegram", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  async function askForHeldLink(view: Connected): Promise<() => Promise<void>> {
+    const gate = Promise.withResolvers<void>();
+    cloud.gate = gate.promise;
+    await drawn(view);
+    await view.user.click(
+      screen.getByRole("button", { name: "Open in Telegram" }),
+    );
+    await screen.findByRole("dialog");
+    return async () => {
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    };
+  }
+
+  it("leaves the panel closed when it was closed while the link was made", async () => {
+    const view = mountConnected(CONNECTED, {});
+    const answer = await askForHeldLink(view);
+    await view.user.click(
+      screen.getByRole("button", { name: "Close Telegram" }),
+    );
+
+    await answer();
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps a group's code opened while the link was made", async () => {
+    const view = mountConnected(CONNECTED, {});
+    const answer = await askForHeldLink(view);
+    await openMore(view.user);
+    await view.user.click(
+      screen.getByRole("menuitem", { name: "Add to a group" }),
+    );
+    const group = (await screen.findByRole("img", { name: SCAN })).outerHTML;
+
+    await answer();
+
+    expect(screen.getByRole("img", { name: SCAN }).outerHTML).toBe(group);
+  });
+
   it("copies the handle and the bot's link without asking for a person link", async () => {
     const view = mountConnected(CONNECTED, {});
     await drawn(view);
@@ -437,5 +486,189 @@ describe("removing", () => {
       gate.resolve();
       await gate.promise;
     });
+  });
+});
+
+function telegramSwitch(): HTMLElement {
+  return screen.getByRole("switch", { name: "Telegram" });
+}
+
+async function release(gate: PromiseWithResolvers<void>): Promise<void> {
+  await act(async () => {
+    gate.resolve();
+    await gate.promise;
+  });
+}
+
+describe("a switch that fails after the server moved", () => {
+  it.each([
+    ["turned it off", OFF],
+    ["removed it", telegramRead({ kind: "none" })],
+  ])(
+    "ends with the server's state when someone else %s",
+    async (_name, moved) => {
+      const gate = Promise.withResolvers<void>();
+      const view = mountConnected(CONNECTED, {});
+      view.server.state.channelUpdateGate = gate.promise;
+      view.server.state.channelUpdateFailure = { kind: "unavailable" };
+      await drawn(view);
+      await view.user.click(telegramSwitch());
+
+      view.server.state.telegram = moved;
+      await release(gate);
+      await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+      await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+      if (moved.state.kind === "connected")
+        expect(telegramSwitch().getAttribute("aria-checked")).toBe("false");
+      else expect(screen.queryByRole("status")).toBeNull();
+    },
+  );
+});
+
+describe("Remove while the switch is still out", () => {
+  async function confirmRemoveDuringSwitch(
+    failure: Server["state"]["channelUpdateFailure"],
+  ) {
+    const gate = Promise.withResolvers<void>();
+    const view = mountConnected(CONNECTED, {});
+    view.server.state.channelUpdateGate = gate.promise;
+    view.server.state.channelUpdateFailure = failure;
+    await drawn(view);
+    await view.user.click(telegramSwitch());
+    await openMore(view.user);
+    await view.user.click(screen.getByRole("menuitem", { name: "Remove" }));
+    await view.user.click(screen.getByRole("button", { name: "Remove" }));
+    expect(opsOf(view.server, "telegram.remove")).toEqual([]);
+    return { view, gate };
+  }
+
+  it.each([
+    ["answered", null],
+    ["failed", { kind: "unavailable" } as const],
+  ])("is sent once the switch has %s", async (_name, failure) => {
+    const { view, gate } = await confirmRemoveDuringSwitch(failure);
+
+    await release(gate);
+
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(opsOf(view.server, "telegram.remove")).toHaveLength(1);
+  });
+
+  it("names the connection the person saw, and leaves the one that replaced it", async () => {
+    const { view, gate } = await confirmRemoveDuringSwitch(null);
+    view.server.state.telegram = telegramRead(
+      telegramConnected({
+        connectionId: "66666666-6666-4666-8666-666666666666",
+        username: "other_bot",
+      }),
+    );
+    // A read of the replacement reaches the window before the switch answers.
+    await act(async () => {
+      await view.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "telegram"],
+      });
+    });
+    await screen.findByText("@other_bot");
+
+    await release(gate);
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    expect(opsOf(view.server, "telegram.remove").map((r) => r.write)).toEqual([
+      { ...BOT, connectionId: TELEGRAM_CONNECTION_ID },
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("@other_bot");
+  });
+
+  it("is sent even when the editor closed right after the confirm", async () => {
+    const { view, gate } = await confirmRemoveDuringSwitch(null);
+
+    cleanup();
+    await release(gate);
+
+    await waitFor(() =>
+      expect(opsOf(view.server, "telegram.remove")).toHaveLength(1),
+    );
+  });
+});
+
+describe("the controls while a write is out", () => {
+  /** Holds every read of Telegram from here on. */
+  function holdReads(server: Server): void {
+    server.state.telegramReadGate = new Promise<void>(() => undefined);
+  }
+
+  /** A read that answers while the write is still out. */
+  function readAgain(view: Connected): void {
+    act(() => {
+      void view.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "telegram"],
+      });
+    });
+  }
+
+  it("holds the switch until it has answered, whatever is read after", async () => {
+    const gate = Promise.withResolvers<void>();
+    const view = mountConnected(CONNECTED, {});
+    view.server.state.channelUpdateGate = gate.promise;
+    await drawn(view);
+
+    await view.user.click(telegramSwitch());
+    expect(telegramSwitch().hasAttribute("disabled")).toBe(true);
+    holdReads(view.server);
+    await release(gate);
+
+    await waitFor(() =>
+      expect(telegramSwitch().hasAttribute("disabled")).toBe(false),
+    );
+    expect(view.queryClient.isFetching()).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["Turn on", CANNOT_READ],
+    ["Dismiss", telegramRead({ kind: "ran_out", setupId: "setup-1" })],
+  ])(
+    "holds %s until the write has answered, whatever is read after",
+    async (name, telegram) => {
+      const gate = Promise.withResolvers<void>();
+      const view = mountConnected(telegram, {});
+      view.server.state.telegramWriteGate = gate.promise;
+      view.server.state.telegramWriteFailure = { kind: "unavailable" };
+      const press = () =>
+        screen.getByRole<HTMLButtonElement>("button", { name });
+      await view.user.click(await screen.findByRole("button", { name }));
+
+      readAgain(view);
+      await waitFor(() => expect(press().disabled).toBe(true));
+      holdReads(view.server);
+      await release(gate);
+
+      await waitFor(() => expect(press().disabled).toBe(false));
+      expect(view.queryClient.isFetching()).toBeGreaterThan(0);
+    },
+  );
+
+  it("holds the tile until the Dismiss has answered, whatever is read after", async () => {
+    const gate = Promise.withResolvers<void>();
+    const view = mountConnected(
+      telegramRead({ kind: "ran_out", setupId: "setup-1" }),
+      {},
+    );
+    view.server.state.telegramWriteGate = gate.promise;
+    await view.user.click(
+      await screen.findByRole("button", { name: "Dismiss" }),
+    );
+    const tile = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Telegram",
+    });
+
+    expect(tile.disabled).toBe(true);
+    holdReads(view.server);
+    await release(gate);
+
+    await waitFor(() => expect(tile.disabled).toBe(false));
   });
 });

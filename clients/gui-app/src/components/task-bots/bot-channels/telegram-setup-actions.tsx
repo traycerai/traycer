@@ -41,7 +41,11 @@ export function TelegramSetupActions(props: {
     return (
       <>
         <HelpingAction telegram={telegram} standing={standing} press={press} />
-        <ServiceRowButton quiet onClick={telegram.dismiss}>
+        <ServiceRowButton
+          quiet
+          disabled={telegram.busy}
+          onClick={telegram.dismiss}
+        >
           {standing.kind === "no_app" ? "Cancel" : "Dismiss"}
         </ServiceRowButton>
       </>

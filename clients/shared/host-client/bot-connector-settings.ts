@@ -91,6 +91,7 @@ import {
   telegramDismissRequestSchema,
   telegramGroupsAnswerReaderSchema,
   telegramInstallRequestSchema,
+  telegramRemoveRequestSchema,
   telegramSetupRequestSchema,
   telegramStateAnswerReaderSchema,
   telegramTicketParamsSchema,
@@ -229,7 +230,7 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("telegram.remove"),
-    write: telegramInstallRequestSchema,
+    write: telegramRemoveRequestSchema,
   }),
   z.strictObject({
     op: z.literal("telegram.enable-groups"),
@@ -514,7 +515,9 @@ export type BotConnectorSettingsAnswer =
  *  - `forbidden`        — signed in, but without write access where the bot lives (403).
  *  - `not_found`        — the bot is not visible or editable to this person, or
  *                         the server serves no such route (404).
- *  - `stale`            — a versioned write lost to a newer one; read again (409).
+ *  - `stale`            — a versioned write lost to a newer one, or a Telegram
+ *                         Remove named a connection another has replaced; read
+ *                         again (409).
  *  - `channel_refused`  — Slack refused the handle for a known reason (409 on
  *                         a Slack channel write).
  *  - `place_refused`    — a place's level cannot be set; `message` is the
@@ -1231,7 +1234,11 @@ function conflictOf(
     telegramConnectedBodySchema.safeParse(body).success
   )
     return { kind: "telegram_connected" };
-  if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
+  if (
+    request.op === "telegram.remove" ||
+    staleBodySchema.safeParse(body).success
+  )
+    return { kind: "stale" };
   if (request.op === "places.update") {
     const refused = connectorPlaceRefusalBodySchema.safeParse(body);
     if (refused.success)

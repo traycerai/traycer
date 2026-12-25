@@ -1,18 +1,20 @@
 import type { ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { useBotTelegram } from "@/hooks/bot-connectors/use-bot-telegram";
+import {
+  useBotTelegram,
+  type BotTelegram,
+} from "@/hooks/bot-connectors/use-bot-telegram";
 import { useTelegramCodePress } from "@/hooks/bot-connectors/use-telegram-code-press";
-import { ServiceRow } from "./service-row";
-import { TelegramConnectedRow } from "./telegram-connected-row";
-import { TelegramSetupActions } from "./telegram-setup-actions";
-import { telegramSetupStatus } from "./telegram-setup-status";
+import type { AddableService } from "./add-services";
+import { TelegramRow } from "./telegram-row";
 
-/** Telegram in a bot's Channels: its row, or the press that adds it. */
+/** Telegram in a bot's Channels: its row, or the tile that adds it. */
 export interface TelegramChannel {
   /** Null while the bot has nothing in Telegram. */
   readonly row: ReactNode;
   /** Null once it has, and for someone who can't add it. */
-  readonly add: (() => void) | null;
+  readonly tile: AddableService | null;
+  readonly unread: BotTelegram["unread"];
 }
 
 export function useTelegramChannel(args: {
@@ -27,42 +29,41 @@ export function useTelegramChannel(args: {
   /** Runs `then` once the panel that is open lets go. */
   readonly leave: (then: () => void) => void;
 }): TelegramChannel {
-  const { leave, removalsOnly } = args;
+  const { leave, locked, removalsOnly } = args;
   const telegram = useBotTelegram(args);
   const press = useTelegramCodePress(telegram);
-  const { standing } = telegram;
-  if (standing === null) return { row: null, add: null };
-  if (standing.kind === "connected")
-    return {
-      row: (
-        <TelegramConnectedRow
-          bot={args.bot}
-          botName={args.botName}
-          telegram={telegram}
-          connected={standing}
-          locked={args.locked}
-          removalsOnly={removalsOnly}
-          leave={leave}
-        />
-      ),
-      add: null,
-    };
-  if (removalsOnly) return { row: null, add: null };
-  if (standing.kind === "none")
+  const { standing, unread } = telegram;
+  if (standing === null) return { row: null, tile: null, unread };
+  if (standing.kind === "none") {
+    const adds = telegram.canEdit && !removalsOnly;
     return {
       row: null,
-      add: telegram.canEdit ? () => leave(() => press.press(false)) : null,
+      tile: adds
+        ? {
+            provider: "telegram",
+            disabled: locked || telegram.busy,
+            onPress: () => leave(() => press.press(false)),
+          }
+        : null,
+      unread,
     };
+  }
+  if (removalsOnly && standing.kind !== "connected")
+    return { row: null, tile: null, unread };
   return {
     row: (
-      <ServiceRow
-        provider="telegram"
-        status={telegramSetupStatus(standing)}
-        menu={null}
-      >
-        <TelegramSetupActions telegram={telegram} press={press} />
-      </ServiceRow>
+      <TelegramRow
+        bot={args.bot}
+        botName={args.botName}
+        telegram={telegram}
+        standing={standing}
+        press={press}
+        locked={locked}
+        removalsOnly={removalsOnly}
+        leave={leave}
+      />
     ),
-    add: null,
+    tile: null,
+    unread,
   };
 }

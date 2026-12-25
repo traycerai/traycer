@@ -9,6 +9,7 @@ import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-c
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   BOT,
+  TELEGRAM_CONNECTION_ID,
   TELEGRAM_INSTALL_KEY,
   TELEGRAM_SETUP_ID,
   createServer,
@@ -552,7 +553,10 @@ const WRITES: readonly WriteRow[] = [
     name: "Remove",
     before: CONNECTED,
     press: (telegram) => telegram.remove(),
-    request: { op: "telegram.remove", write: INSTALL },
+    request: {
+      op: "telegram.remove",
+      write: { ...BOT, connectionId: TELEGRAM_CONNECTION_ID },
+    },
     shows: standsAs("none"),
     failed: "Couldn’t remove Telegram. Try again.",
   },
@@ -587,6 +591,46 @@ describe("writes", () => {
       expect(result.current.finishing).toBe(false);
     },
   );
+
+  it("reads Telegram again after a Finish that was refused", async () => {
+    const server = createServer({
+      telegram: UNFINISHED,
+      telegramWriteFailure: { kind: "unavailable" },
+    });
+    const { result } = await mountRead(server, EDITOR);
+    await idle();
+    server.state.telegram = telegramRead({ kind: "none" });
+
+    act(() => result.current.finish());
+
+    await waitFor(() =>
+      expect(result.current.standing).toEqual({ kind: "none" }),
+    );
+  });
+
+  it("leaves a connection that replaced the one Remove named, with no toast", async () => {
+    const server = createServer({ telegram: CONNECTED });
+    const error = vi.spyOn(toast, "error");
+    const { result } = await mountRead(server, EDITOR);
+    await idle();
+    const replaced = telegramRead(
+      telegramConnected({
+        connectionId: "66666666-6666-4666-8666-666666666666",
+        username: "other_bot",
+      }),
+    );
+    server.state.telegram = replaced;
+
+    act(() => result.current.remove());
+    await waitFor(() =>
+      expect(result.current.standing).toEqual(replaced.state),
+    );
+    await idle();
+
+    expect(opsOf(server, "telegram.remove")).toHaveLength(1);
+    expect(error).not.toHaveBeenCalled();
+    expect(server.state.telegram).toEqual(replaced);
+  });
 
   it.each([
     ["no_app", { kind: "unavailable" }],

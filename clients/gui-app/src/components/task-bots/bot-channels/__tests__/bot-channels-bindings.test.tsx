@@ -32,15 +32,11 @@ import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
 
-async function createTelegramBot(user: UserEvent): Promise<void> {
-  await closeSlackService(user);
-  const region = await sectionLoaded();
-  await user.click(
-    within(region).getByRole("button", { name: "Connect Telegram" }),
-  );
-  await user.click(
-    await screen.findByRole("button", { name: "Close Telegram" }),
-  );
+/** The person comes back to the window, which reads the channel list again. */
+function returnToWindow(): void {
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
 }
 
 async function openSlackService(user: UserEvent): Promise<HTMLElement> {
@@ -283,10 +279,12 @@ describe("a connected bot's channels", () => {
     mount(server, EDITABLE);
 
     const general = await openSlackRule(user, "general");
-    const mention = within(general).getByRole("checkbox", { name: "Mention" });
-    await user.click(mention);
+    const every = within(general).getByRole("checkbox", {
+      name: "Every message",
+    });
+    await user.click(every);
     expect(pendingFields()).toBe("Channels");
-    await user.click(mention);
+    await user.click(every);
 
     expect(pendingFields()).toBe("");
     await closeSlackService(user);
@@ -355,35 +353,38 @@ describe("a connected bot's channels", () => {
     });
   });
 
-  it("blocks Save while a reaction has no usable name, or a binding no trigger", async () => {
+  it("holds no rule while a reaction has no usable name, or a binding no trigger", async () => {
     const server = createServer(enabled);
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
     const general = await openSlackRule(user, "general");
-    expect(buttonNamed("Save").disabled).toBe(false);
     await user.click(within(general).getByRole("checkbox", { name: "Emoji" }));
-    expect(buttonNamed("Save").disabled).toBe(true);
+    expect(pendingFields()).toBe("");
     const name = within(general).getByRole("textbox", { name: "Emoji" });
-    await user.type(name, "two words");
-    expect(buttonNamed("Save").disabled).toBe(true);
+    await user.type(name, "two words{Enter}");
+    expect(pendingFields()).toBe("");
     expect(name.getAttribute("aria-invalid")).toBe("true");
     await user.clear(name);
     await user.type(name, ":eyes:");
-    expect(buttonNamed("Save").disabled).toBe(false);
+    // Typed text is not held until it is entered.
+    expect(pendingFields()).toBe("");
+    await user.keyboard("{Enter}");
+    expect(pendingFields()).toBe("Channels");
 
     await user.click(within(general).getByRole("checkbox", { name: "Emoji" }));
+    expect(pendingFields()).toBe("");
     await user.click(
       within(general).getByRole("checkbox", { name: "Mention" }),
     );
-    expect(buttonNamed("Save").disabled).toBe(true);
+    expect(pendingFields()).toBe("");
     await user.click(
       within(general).getByRole("checkbox", { name: "Every message" }),
     );
-    expect(buttonNamed("Save").disabled).toBe(false);
+    expect(pendingFields()).toBe("Channels");
   });
 
-  it("renames the handle on Save, and blocks Save for a handle Slack cannot take", async () => {
+  it("holds a renamed handle once it is entered, and none Slack cannot take", async () => {
     const server = createServer(enabled);
     const user = userEvent.setup();
     mount(server, EDITABLE);
@@ -393,8 +394,7 @@ describe("a connected bot's channels", () => {
       within(service).getByRole("button", { name: "Edit handle" }),
     );
     await user.clear(handleInput());
-    await user.type(handleInput(), "has space");
-    expect(buttonNamed("Save").disabled).toBe(true);
+    await user.type(handleInput(), "has space{Enter}");
     expect(pendingFields()).toBe("");
     await screen.findByText(
       "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.",
@@ -403,6 +403,8 @@ describe("a connected bot's channels", () => {
     expect(handleInput().getAttribute("aria-describedby")).not.toBeNull();
     await user.clear(handleInput());
     await user.type(handleInput(), "@night-watch");
+    expect(pendingFields()).toBe("");
+    await user.keyboard("{Enter}");
     expect(pendingFields()).toBe("Handle");
     await closeSlackService(user);
     await user.click(buttonNamed("Save"));
@@ -433,7 +435,7 @@ describe("a connected bot's channels", () => {
       "Ask a Slack admin to allow managing user groups.",
     ],
   ] as const)(
-    "keeps enabled Slack rename refusal %s through Telegram refresh and clears it on edit or install change",
+    "keeps enabled Slack rename refusal %s through a reread on window focus and clears it on edit or install change",
     async (code, guidance) => {
       for (const clearBy of ["edit", "install change"] as const) {
         const server = createServer({
@@ -471,12 +473,12 @@ describe("a connected bot's channels", () => {
         ]);
         expect(handleInput().getAttribute("aria-invalid")).toBe("false");
 
-        const readsBeforeTelegram = opsOf(server, "channels.list").length;
-        await createTelegramBot(user);
+        const readsBeforeFocus = opsOf(server, "channels.list").length;
+        returnToWindow();
         await openSlackService(user);
         await waitFor(() =>
           expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-            readsBeforeTelegram,
+            readsBeforeFocus,
           ),
         );
         expect(screen.getByText(guidance)).not.toBeNull();
@@ -490,7 +492,7 @@ describe("a connected bot's channels", () => {
               }),
             );
           }
-          await user.type(handleInput(), "2");
+          await user.type(handleInput(), "2{Enter}");
           await waitFor(() => expect(screen.queryByText(guidance)).toBeNull());
           expect(handleInput().getAttribute("aria-invalid")).toBe("false");
         } else {
@@ -505,7 +507,7 @@ describe("a connected bot's channels", () => {
           });
           await waitFor(() =>
             expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-              readsBeforeTelegram + 1,
+              readsBeforeFocus + 1,
             ),
           );
           expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();

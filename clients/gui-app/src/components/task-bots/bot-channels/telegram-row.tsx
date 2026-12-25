@@ -1,4 +1,9 @@
-import { useState, type ReactNode } from "react";
+import {
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 import {
   ArrowUpRight,
   Copy,
@@ -16,6 +21,7 @@ import type {
   BotTelegram,
   TelegramStanding,
 } from "@/hooks/bot-connectors/use-bot-telegram";
+import type { TelegramCodePress } from "@/hooks/bot-connectors/use-telegram-code-press";
 import { useTelegramInstalledQuery } from "@/hooks/bot-connectors/use-telegram-installed-query";
 import { useTelegramPersonLinkMutation } from "@/hooks/bot-connectors/use-telegram-person-link-mutation";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
@@ -34,6 +40,8 @@ import {
   type ServiceRowStatus,
 } from "./service-row";
 import { TelegramPanel, TelegramScan } from "./telegram-code-panel";
+import { TelegramSetupActions } from "./telegram-setup-actions";
+import { telegramSetupStatus } from "./telegram-setup-status";
 
 type Connected = Extract<TelegramStanding, { readonly kind: "connected" }>;
 
@@ -41,6 +49,12 @@ type OpenPanel =
   | { readonly kind: "listening" }
   /** A link for the phone, null while it is made. */
   | { readonly kind: "scan"; readonly url: string | null };
+
+type SetPanel = Dispatch<SetStateAction<OpenPanel | null>>;
+
+function awaitsLink(panel: OpenPanel | null): boolean {
+  return panel?.kind === "scan" && panel.url === null;
+}
 
 interface InTelegram {
   /** The person's own chat with the bot, which learns there who they are. */
@@ -50,35 +64,37 @@ interface InTelegram {
 }
 
 /** Opens Telegram, or shows a code for the phone where it isn't installed. */
-function useInTelegram(
-  connected: Connected,
-  show: (panel: OpenPanel | null) => void,
-): InTelegram {
+function useInTelegram(connected: Connected, setPanel: SetPanel): InTelegram {
   const openLink = useOpenLink();
   const installed = useTelegramInstalledQuery();
   const link = useTelegramPersonLinkMutation();
   const slot = useWriteSlot<"open">();
   const here = isMobileApp() || installed.data === true;
-  const go = (url: string): void => {
-    if (here) void openLink(url, "auth", null);
-    else show({ kind: "scan", url });
-  };
   return {
     opening: slot.holder !== null,
     open: () => {
       const release = slot.take("open");
       if (release === null) return;
-      if (!here) show({ kind: "scan", url: null });
+      if (!here) setPanel({ kind: "scan", url: null });
       link.mutate(connected.installKey, {
-        onSuccess: go,
+        onSuccess: (url) => {
+          if (here) void openLink(url, "auth", null);
+          // A panel closed meanwhile stays closed.
+          else
+            setPanel((now) => (awaitsLink(now) ? { kind: "scan", url } : now));
+        },
         onError: () => {
-          show(null);
+          setPanel((now) => (awaitsLink(now) ? null : now));
           toast.error("Couldn’t open Telegram. Try again.");
         },
         onSettled: release,
       });
     },
-    addToGroup: () => go(`https://t.me/${connected.username}?startgroup=true`),
+    addToGroup: () => {
+      const url = `https://t.me/${connected.username}?startgroup=true`;
+      if (here) void openLink(url, "auth", null);
+      else setPanel({ kind: "scan", url });
+    },
   };
 }
 
@@ -115,38 +131,52 @@ function removalText({ username, groups }: Connected): string {
   return `@${username} stops answering${left === null ? "" : ` and leaves ${left}`}. It stays in your Telegram until you delete it there.`;
 }
 
-interface ConnectedProps {
+interface RowProps {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
   readonly telegram: BotTelegram;
-  readonly connected: Connected;
   readonly locked: boolean;
   readonly removalsOnly: boolean;
   readonly leave: (then: () => void) => void;
 }
 
-/** A bot that is in Telegram: its name there, its switch, and what it can do. */
-export function TelegramConnectedRow(props: ConnectedProps): ReactNode {
-  const { connected, locked, removalsOnly, telegram } = props;
-  const { canEdit } = telegram;
-  const phone = useBotEditorSheet();
+/**
+ * Telegram's row, from the first press until it is removed. It is one row
+ * throughout, so that its status line is heard as it changes.
+ */
+export function TelegramRow(
+  props: RowProps & {
+    readonly standing: Exclude<TelegramStanding, { readonly kind: "none" }>;
+    readonly press: TelegramCodePress;
+  },
+): ReactNode {
+  const { locked, standing, telegram } = props;
   const [panel, setPanel] = useState<OpenPanel | null>(null);
   const [nameButton, setNameButton] = useState<HTMLButtonElement | null>(null);
-  const [mainButton, setMainButton] = useState<HTMLButtonElement | null>(null);
-  const inTelegram = useInTelegram(connected, setPanel);
+  if (standing.kind !== "connected") {
+    // What was open doesn't come back with the next bot.
+    if (panel !== null) setPanel(null);
+    return (
+      <ServiceRow
+        provider="telegram"
+        status={telegramSetupStatus(standing)}
+        menu={null}
+      >
+        <TelegramSetupActions telegram={telegram} press={props.press} />
+      </ServiceRow>
+    );
+  }
+  const handle = `@${standing.username}`;
   // It answers there: neither switched off nor left without its computer.
-  const live = connected.enabled && !removalsOnly;
+  const live = standing.enabled && !props.removalsOnly;
   const notice = live ? noticeFor(telegram) : null;
-  const opens = canEdit && live && notice === null;
+  const opens = telegram.canEdit && live && notice === null;
   const listening = opens && panel?.kind === "listening";
-  const openInMenu = phone && canEdit;
   return (
     <ServiceRow
       provider="telegram"
       status={
-        notice === null
-          ? { text: `@${connected.username}`, tone: "plain" }
-          : noticeStatus(notice)
+        notice === null ? { text: handle, tone: "plain" } : noticeStatus(notice)
       }
       menu={
         opens
@@ -162,11 +192,53 @@ export function TelegramConnectedRow(props: ConnectedProps): ReactNode {
           : null
       }
     >
+      <ConnectedControls
+        {...props}
+        connected={standing}
+        live={live}
+        notice={notice}
+        panel={panel}
+        setPanel={setPanel}
+      />
+      {listening ? (
+        <ListeningPanel
+          bot={props.bot}
+          botName={props.botName}
+          handle={handle}
+          anchor={nameButton}
+          onClose={() => setPanel(null)}
+        />
+      ) : null}
+    </ServiceRow>
+  );
+}
+
+interface ConnectedProps extends RowProps {
+  readonly connected: Connected;
+  readonly live: boolean;
+}
+
+/** What a bot that is in Telegram can do: its way in, its switch and "⋯". */
+function ConnectedControls(
+  props: ConnectedProps & {
+    readonly notice: TelegramNotice | null;
+    readonly panel: OpenPanel | null;
+    readonly setPanel: SetPanel;
+  },
+): ReactNode {
+  const { connected, live, notice, panel, setPanel, telegram } = props;
+  const { canEdit } = telegram;
+  const phone = useBotEditorSheet();
+  const [mainButton, setMainButton] = useState<HTMLButtonElement | null>(null);
+  const inTelegram = useInTelegram(connected, setPanel);
+  const openInMenu = phone && canEdit;
+  return (
+    <>
       {live ? (
         <MainButton
           notice={notice}
           hidden={openInMenu}
-          locked={locked}
+          locked={props.locked}
           telegram={telegram}
           inTelegram={inTelegram}
           setButton={setMainButton}
@@ -176,17 +248,7 @@ export function TelegramConnectedRow(props: ConnectedProps): ReactNode {
         <EditorControls
           {...props}
           inTelegram={inTelegram}
-          live={live}
           switched={notice === null}
-        />
-      ) : null}
-      {listening ? (
-        <ListeningPanel
-          bot={props.bot}
-          botName={props.botName}
-          handle={`@${connected.username}`}
-          anchor={nameButton}
-          onClose={() => setPanel(null)}
         />
       ) : null}
       {panel?.kind === "scan" ? (
@@ -200,7 +262,7 @@ export function TelegramConnectedRow(props: ConnectedProps): ReactNode {
           </TelegramScan>
         </TelegramPanel>
       ) : null}
-    </ServiceRow>
+    </>
   );
 }
 
@@ -251,7 +313,6 @@ function rowAction(
 function EditorControls(
   props: ConnectedProps & {
     readonly inTelegram: InTelegram;
-    readonly live: boolean;
     /** The row has room for its switch: no notice asks for something. */
     readonly switched: boolean;
   },
@@ -274,7 +335,7 @@ function EditorControls(
         <ChannelSwitch
           provider="telegram"
           checked={connected.enabled}
-          disabled={locked}
+          disabled={locked || telegram.busy}
           onChange={telegram.setEnabled}
         />
       ) : null}
@@ -331,7 +392,7 @@ function MainButton(props: {
       <ServiceRowButton
         quiet={false}
         ref={setButton}
-        disabled={props.locked}
+        disabled={props.locked || props.telegram.busy}
         onClick={props.telegram.enableGroups}
       >
         Turn on

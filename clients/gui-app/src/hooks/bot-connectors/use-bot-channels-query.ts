@@ -13,6 +13,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
@@ -28,8 +29,8 @@ function botChannelsQueryOptions(
         .channels,
     enabled: viewer.ready,
     retry: retryBotConnectorRead,
-    staleTime: 60 * 1_000,
-    refetchOnWindowFocus: false,
+    // Someone else may connect or remove a service meanwhile.
+    staleTime: 0,
   });
 }
 
@@ -41,5 +42,8 @@ function botChannelsQueryOptions(
 export function useBotChannelsQuery(
   bot: ConnectorBotKey,
 ): UseQueryResult<ReadonlyArray<BotChannel>> {
-  return useQuery(botChannelsQueryOptions(useBotConnectorViewer(), bot));
+  const viewer = useBotConnectorViewer();
+  const query = useQuery(botChannelsQueryOptions(viewer, bot));
+  useReadOnReturn(query.refetch, viewer.ready);
+  return query;
 }
