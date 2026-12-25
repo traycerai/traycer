@@ -314,7 +314,7 @@ describe("a Connect that Slack refuses", () => {
       const server = refusingServer(refusal, {
         onSlackAppConnect: () => {
           // One of the bot's other reads stays out, which keeps the press open.
-          server.state.audienceGates.push(held.promise);
+          server.state.descriptorsGate = held.promise;
           readsAtAnswer = reads(server);
           return connectAnswer({ state: "none", refusal });
         },
