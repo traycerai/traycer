@@ -5,6 +5,7 @@ import {
   type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
 } from "@traycer/protocol/host/notifications/contracts";
+import { botAccountStoppedText } from "@traycer/protocol/host/notifications/presentation";
 import {
   useRegisteredEpicLiveAgents,
   useRegisteredEpicTitles,
@@ -73,7 +74,7 @@ function askOf(
   reason: FiledNeedsYouReason,
 ): string {
   return reason === "sign_in"
-    ? signInRanOut(row.botService?.account ?? null)
+    ? botAccountStoppedText(row.botService?.account ?? null)
     : ASK_BY_REASON[reason];
 }
 

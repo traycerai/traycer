@@ -945,7 +945,7 @@ describe("listening in Teams", () => {
       name: "Listening in Teams",
     });
 
-    await within(panel).findByRole("radiogroup", { name: "Who can message" });
+    await within(panel).findByRole("combobox", { name: "Who can message" });
     const list = await within(panel).findByRole("list", {
       name: "What it hears",
     });
@@ -977,7 +977,7 @@ describe("listening in Teams", () => {
     });
 
     expect(
-      await within(panel).findByRole("radiogroup", { name: "Who can message" }),
+      await within(panel).findByRole("combobox", { name: "Who can message" }),
     ).not.toBeNull();
   });
 

@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, within, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -31,6 +31,7 @@ import {
   stamp,
   state,
   writes,
+  findButton,
 } from "./webhook-card-live-test-support";
 
 /** The same add, under the id that replaces an ended one. */
@@ -69,7 +70,7 @@ describe("WebhookCardLive, asking", () => {
     server.holds["webhooks.create"] = gate.held;
     mount({});
 
-    const allow = button("Allow");
+    const allow = await findButton("Allow");
     act(() => {
       allow.click();
       allow.click();
@@ -90,7 +91,7 @@ describe("WebhookCardLive, asking", () => {
     const user = userEvent.setup();
     mount({});
 
-    await user.click(button("Always allow"));
+    await user.click(await findButton("Always allow"));
 
     await card("Webhook added", "Alerts");
     expect(writes()[0]).toEqual({
@@ -103,7 +104,7 @@ describe("WebhookCardLive, asking", () => {
     const user = userEvent.setup();
     mount({ stamp: stamp({ receiverChatId: WORKER_ID }) });
 
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
 
     await card("Webhook added", "Alerts");
     expect(writes()[0]).toEqual({
@@ -117,10 +118,10 @@ describe("WebhookCardLive, asking", () => {
     server.failures["webhooks.create"] = { kind: "not_found" };
     mount({});
 
-    await user.click(button("Always allow"));
+    await user.click(await findButton("Always allow"));
     await screen.findByRole("status");
     delete server.failures["webhooks.create"];
-    await user.click(button("Try again"));
+    await user.click(await findButton("Try again"));
 
     await card("Webhook added", "Alerts");
     const create = {
@@ -137,7 +138,7 @@ describe("WebhookCardLive, asking", () => {
     server.failures["webhooks.create"] = { kind: "not_found" };
     mount({});
 
-    const alwaysAllow = button("Always allow");
+    const alwaysAllow = await findButton("Always allow");
     const allow = button("Allow");
     act(() => {
       alwaysAllow.click();
@@ -148,7 +149,7 @@ describe("WebhookCardLive, asking", () => {
 
     delete server.holds["webhooks.create"];
     delete server.failures["webhooks.create"];
-    await user.click(button("Try again"));
+    await user.click(await findButton("Try again"));
 
     await card("Webhook added", "Alerts");
     const create = {
@@ -168,7 +169,7 @@ describe("WebhookCardLive, asking", () => {
     mount({ stamp: stamp({ kind: "no-key" }) });
 
     expect(maybeButton("Always allow")).toBeNull();
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
 
     await card("Webhook added", "Alerts");
     expect(writes()[0]).toEqual({
@@ -190,12 +191,12 @@ describe("WebhookCardLive, asking", () => {
       server.failures["webhooks.create"] = failure;
       mount({});
 
-      await user.click(button("Allow"));
+      await user.click(await findButton("Allow"));
       expect((await screen.findByRole("status")).textContent).toBe(said);
       expect(writes()).toHaveLength(1);
 
       delete server.failures["webhooks.create"];
-      await user.click(button("Try again"));
+      await user.click(await findButton("Try again"));
 
       await card("Webhook added", "Alerts");
       const create = {
@@ -230,7 +231,7 @@ describe("WebhookCardLive, asking", () => {
       server.ended = [ALERTS_ID];
       mount({ stamp: stamp({ kind, receiverChatId: WORKER_ID }) });
 
-      await user.click(button(press));
+      await user.click(await findButton(press));
 
       await card("Webhook added", "Alerts");
       expect(
@@ -255,7 +256,7 @@ describe("WebhookCardLive, asking", () => {
     server.ended = [ALERTS_ID];
     server.holds["webhooks.create"] = own.held;
     mount({});
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
 
     server.holds["webhooks.create"] = second.held;
     await own.release();
@@ -274,7 +275,7 @@ describe("WebhookCardLive, asking", () => {
     server.ended = [ALERTS_ID, secondWebhookBindingId(ALERTS_ID)];
     mount({});
 
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
 
     expect((await screen.findByRole("status")).textContent).toBe(
       "Couldn’t add the webhook",
@@ -294,7 +295,7 @@ describe("WebhookCardLive, asking", () => {
     // A list that had been read would show the webhook, with nothing to retry.
     server.holds["webhooks.list"] = hold().held;
     mount({});
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
     expect((await screen.findByRole("status")).textContent).toBe(
       "Couldn’t add the webhook · no connection",
     );
@@ -312,7 +313,7 @@ describe("WebhookCardLive, asking", () => {
     server.failures["webhooks.create"] = { kind: "not_found" };
     server.holds["webhooks.list"] = hold().held;
     const view = mount({});
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
     expect(await screen.findByText("Couldn’t add the webhook")).toBeTruthy();
 
     view.redraw([{ stamp: ADDED }]);
@@ -328,7 +329,7 @@ describe("WebhookCardLive, asking", () => {
     mount({});
     state.computer = () => Promise.reject(new Error("older computer"));
 
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
 
     await card("Webhook added", "Alerts");
     expect(screen.queryByText(/Couldn’t/)).toBeNull();
@@ -338,18 +339,18 @@ describe("WebhookCardLive, asking", () => {
     const user = userEvent.setup();
     mount({});
 
-    await user.click(button("Not now"));
+    await user.click(await findButton("Not now"));
 
     expect(await screen.findByText("Dismissed")).toBeTruthy();
     expect(maybeButton("Allow")).toBeNull();
     expect(writes()).toEqual([{ ...TOLD, action: "dismiss" }]);
   });
 
-  it("offers no Not now where the computer cannot take it", () => {
+  it("offers no Not now where the computer cannot take it", async () => {
     state.settles = false;
     mount({});
 
-    expect(button("Allow")).toBeTruthy();
+    expect(await findButton("Allow")).toBeTruthy();
     expect(maybeButton("Not now")).toBeNull();
   });
 
@@ -358,7 +359,7 @@ describe("WebhookCardLive, asking", () => {
     state.settles = false;
     mount({});
 
-    await user.click(button("Allow"));
+    await user.click(await findButton("Allow"));
 
     expect(
       await screen.findByRole("button", { name: "More for Alerts" }),
@@ -373,7 +374,7 @@ describe("WebhookCardLive, asking", () => {
     mount({});
     state.computer = () => Promise.reject(new Error("unreachable"));
 
-    await user.click(button("Not now"));
+    await user.click(await findButton("Not now"));
 
     expect(await screen.findByText("Couldn’t dismiss")).toBeTruthy();
     expect(button("Allow")).toBeTruthy();
@@ -422,12 +423,12 @@ describe("WebhookCardLive, resuming", () => {
     server.holds["webhooks.list"] = gate.held;
     mount({ stamp: RESUME, webhooks: [PAUSED] });
 
-    expect(button("Resume").hasAttribute("disabled")).toBe(true);
+    expect((await findButton("Resume")).hasAttribute("disabled")).toBe(true);
     await gate.release();
     await vi.waitFor(() =>
       expect(button("Resume").hasAttribute("disabled")).toBe(false),
     );
-    await user.click(button("Resume"));
+    await user.click(await findButton("Resume"));
 
     expect(await screen.findByText("Resumed")).toBeTruthy();
     expect(writes()).toEqual([
@@ -452,7 +453,7 @@ describe("WebhookCardLive, resuming", () => {
     await vi.waitFor(() =>
       expect(button("Resume").hasAttribute("disabled")).toBe(false),
     );
-    await user.click(button("Resume"));
+    await user.click(await findButton("Resume"));
 
     expect(await screen.findByText("Resumed")).toBeTruthy();
     expect(writes()).toEqual([
@@ -476,7 +477,7 @@ describe("WebhookCardLive, resuming", () => {
     await vi.waitFor(() =>
       expect(button("Resume").hasAttribute("disabled")).toBe(false),
     );
-    await user.click(button("Resume"));
+    await user.click(await findButton("Resume"));
 
     expect(
       await screen.findByText("Couldn’t resume · no connection"),
@@ -565,5 +566,46 @@ describe("WebhookCardLive, resuming", () => {
 
     await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(listReads()).toHaveLength(2);
+  });
+});
+
+describe("a webhook's card for someone without the connector right", () => {
+  it.each([
+    { state: "asks", shown: stamp({}), webhooks: [] },
+    { state: "asks to resume", shown: RESUME, webhooks: [PAUSED] },
+    { state: "failed", shown: stamp({ state: "failed" }), webhooks: [] },
+  ])("adds nothing and says who can, while it $state", async (scene) => {
+    mount({ stamp: scene.shown, webhooks: scene.webhooks, right: "may_not" });
+
+    await screen.findByText("Ask a team admin to change the triggers.");
+
+    for (const name of ["Allow", "Always allow", "Resume", "Try again"])
+      expect(maybeButton(name)).toBeNull();
+  });
+
+  it.each([
+    { state: "asks", shown: stamp({}), name: "Allow" },
+    { state: "failed", shown: stamp({ state: "failed" }), name: "Try again" },
+  ])(
+    "still offers $name, while it $state, when the right could not be read",
+    async (scene) => {
+      mount({ stamp: scene.shown, right: "failed" });
+
+      expect(
+        await screen.findByRole("button", { name: scene.name }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("offers no answer until the right is read", async () => {
+    mount({ right: "unread" });
+    await waitFor(() =>
+      expect(calls.some((c) => "op" in c && c.op === "mentions.list")).toBe(
+        true,
+      ),
+    );
+
+    expect(maybeButton("Allow")).toBeNull();
+    expect(maybeButton("Not now")).toBeNull();
   });
 });

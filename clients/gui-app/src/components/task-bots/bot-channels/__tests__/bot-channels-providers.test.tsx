@@ -47,6 +47,7 @@ describe("Channels section visibility", () => {
       "channels.list",
       "slack-app.get",
       "teams-app.get",
+      "mentions.list",
     ]);
   });
 

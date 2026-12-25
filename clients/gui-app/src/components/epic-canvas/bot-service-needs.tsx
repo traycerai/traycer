@@ -67,6 +67,8 @@ function needsOf(
 
 function needOf(service: ChatService): BotServiceNeed["reason"] | null {
   if (service.removed) return "removed";
+  // Nobody is asked for what the server would refuse them.
+  if (service.canEdit === false) return null;
   if (
     service.permissions === "refused" ||
     service.permissions === "needs_request"

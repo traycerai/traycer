@@ -9,6 +9,7 @@ import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
 import { beginTeamsAdding } from "@/stores/task-bots/teams-adding-store";
 import { AddToBotPicker } from "./add-to-bot-picker";
 import { newBotMessage } from "./connector-list-model";
+import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { useNewBotWindow } from "./new-bot-context";
 import { usePickableBots } from "./use-pickable-bots";
 import { useUsageBotLinks } from "./use-usage-bot-links";
@@ -76,7 +77,7 @@ export function AddToBotButton(props: {
         aria-disabled={editing || undefined}
         className="aria-disabled:opacity-50"
       >
-        Add to a bot
+        {ADD_TO_A_BOT}
         {pickedFrom !== null && opened?.opener === pickedFrom ? (
           <AgentSpinningDots
             className={undefined}
