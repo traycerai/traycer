@@ -44,6 +44,7 @@ import {
   type ChatFindIndexHit,
   type ChatFindSearch,
 } from "@/components/chat/chat-find-index";
+import { useCourierNames } from "@/components/courier/use-courier-names";
 import { CHAT_SEARCH_QUERY_OPTIONS } from "@/hooks/chats/use-chat-search-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -139,12 +140,20 @@ export function useChatFindIndexHits(args: {
   const served = useHostMethodSupport(hostId, "chat.find") === true;
   const { canExecute } = useReactiveHostReadiness(client);
   const search = demand === null ? null : demand.search;
+  const readNames = useCourierNames();
   const base = useMemo<ChatFindBaseRequest | null>(
     () =>
       search === null || !served || !canExecute || !askable(search)
         ? null
-        : { epicId, chatId, corpus, ...search },
-    [canExecute, chatId, corpus, epicId, search, served],
+        : {
+            epicId,
+            chatId,
+            corpus,
+            ...search,
+            // The full transcript draws no name where it has only an id.
+            ids: corpus === "conversation" ? readNames().idsNamed(search) : [],
+          },
+    [canExecute, chatId, corpus, epicId, readNames, search, served],
   );
 
   // The host is part of the walk's identity: a cursor is the answering host's.

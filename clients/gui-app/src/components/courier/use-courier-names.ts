@@ -1,4 +1,7 @@
 import { useCallback } from "react";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
+import { CHAT_FIND_MAX_IDS } from "@traycer/protocol/host/chat-find/schemas";
+import type { ChatFindSearch } from "@/components/chat/chat-find-index";
 import {
   useCourierChatScope,
   type CourierChatScope,
@@ -10,11 +13,13 @@ import {
 import { courierPeerNameIn } from "@/components/courier/courier-peer-name";
 import { threadChipWords } from "@/components/courier/courier-thread-chip-words";
 import { courierDocumentTitleIn } from "@/components/courier/use-courier-document-display";
+import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import { mentionNamesFromOpenTasks } from "@/hooks/composer/use-mention-names-in-text";
 import {
   threadPreviewLine,
   viewerThreadsAt,
 } from "@/lib/bots-in-tasks/start-thread";
+import { searchableLine } from "@/lib/find-engine/searchable-text";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { readCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -33,7 +38,15 @@ export interface CourierNames {
   readonly ofDocument: (document: CourierDocumentChange) => string;
   /** The person's threads started from a message, as their chips show them. */
   readonly threadsFrom: (anchorId: string) => ReadonlyArray<CourierThreadWords>;
+  /**
+   * What an older message's record holds where a name `search` finds is drawn:
+   * the id of the chat a line names, its own id over the chip of a thread.
+   */
+  readonly idsNamed: (search: ChatFindSearch) => string[];
 }
+
+/** A letter or two would be in most names. */
+const NAME_SEARCH_MIN_CHARS = 3;
 
 /**
  * Reads them from what the window holds at the call: the caller does not draw
@@ -43,22 +56,44 @@ export function useCourierNames(): () => CourierNames {
   const openTask = useMaybeOpenEpicHandle();
   const indexSession = useArtifactIndexSession();
   const scope = useCourierChatScope();
+  const peers = useCourierExchangePeers();
   return useCallback(() => {
     const task = openTask === null ? null : openTask.store.getState();
+    const ofChat = (chatId: string): string => courierPeerNameIn(task, chatId);
+    const threadsFrom: CourierNames["threadsFrom"] = (anchorId) =>
+      task === null || scope === null
+        ? []
+        : threadWordsAt(task, scope, anchorId);
     return {
-      ofChat: (chatId) => courierPeerNameIn(task, chatId),
+      ofChat,
+      threadsFrom,
       ofDocument: (document) =>
         courierDocumentTitleIn(
           task,
           indexSession,
           courierDocumentDisplayInput(document),
         ),
-      threadsFrom: (anchorId) =>
-        task === null || scope === null
-          ? []
-          : threadWordsAt(task, scope, anchorId),
+      idsNamed: ({ query, matchCase }) => {
+        if (query.trim().length < NAME_SEARCH_MIN_CHARS) return [];
+        const isFound = (name: string): boolean =>
+          findTextMatches(searchableLine(name), query, matchCase).length > 0;
+        const newestFirst = Object.values(task?.chats.byId ?? {}).toSorted(
+          (left, right) => right.updatedAt - left.updatedAt,
+        );
+        const ids = newestFirst.flatMap(({ id, anchorMessageId = "" }) => {
+          const named = peers.get(id);
+          const chips = threadsFrom(anchorMessageId);
+          return [
+            named !== undefined && isFound(ofChat(named)) ? id : "",
+            chips.some(({ title }) => isFound(title)) ? anchorMessageId : "",
+          ];
+        });
+        return [...new Set(ids)]
+          .filter((id) => id !== "")
+          .slice(0, CHAT_FIND_MAX_IDS);
+      },
     };
-  }, [indexSession, openTask, scope]);
+  }, [indexSession, openTask, peers, scope]);
 }
 
 function threadWordsAt(
