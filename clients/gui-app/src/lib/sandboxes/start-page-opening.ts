@@ -49,7 +49,10 @@ import {
  * stage took the message, the Start page draws the chat from here on.
  */
 export function openStartPageChat(
-  sent: Pick<StartPageOpening, "draftId" | "content" | "settings">,
+  sent: Pick<
+    StartPageOpening,
+    "draftId" | "content" | "settings" | "accountFollowsDefault"
+  >,
 ): void {
   if (stageTaking(sent.draftId) === null) return;
   recordStartPageOpening({ ...sent, createdAt: Date.now() });

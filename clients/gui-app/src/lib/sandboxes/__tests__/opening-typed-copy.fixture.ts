@@ -21,6 +21,7 @@ import { followTypedCopies } from "@/lib/sandboxes/opening-typed-copy";
 import {
   deliverStartPageOpening,
   followStartPageOpenings,
+  openStartPageChat,
 } from "@/lib/sandboxes/start-page-opening";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -42,6 +43,7 @@ import {
   readOpeningSend,
   readStartPageOpening,
   recordOpeningSend,
+  type OpeningSend,
   type StartPageTask,
 } from "@/stores/sandboxes/opening-send-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -82,6 +84,8 @@ export interface OpeningKind {
   readonly unsavedId: string;
   /** Send was pressed, and the message waits for its computer. */
   readonly send: () => void;
+  /** {@link send}, with no account chosen. */
+  readonly sendOnDefaultAccount: () => void;
   readonly type: (content: JsonContent) => void;
   readonly isOpen: () => boolean;
   /** The task has its chat, which takes what was typed. */
@@ -89,24 +93,38 @@ export interface OpeningKind {
   readonly chatDraft: () => JsonContent;
 }
 
+function pressSendInTask(
+  mark: Pick<OpeningSend, "accountFollowsDefault">,
+): void {
+  recordOpeningSend({
+    ...mark,
+    sendId: SEND_ID,
+    epicId: "epic-1",
+    instanceId: "opening-tile",
+    content: MESSAGE,
+    settings: PICKED_SETTINGS,
+    createdAt: 1_000,
+    typed: null,
+    selection: null,
+  });
+  usePendingSandboxSendStore.setState({
+    sends: { [SEND_ID]: pendingSend({}) },
+  });
+}
+
+/** A Start page draft with the message in it, whose stage takes its Send. */
+function stagedStartPageDraft(): void {
+  const store = useLandingDraftStore.getState();
+  store.createDraftWithId(START_DRAFT_ID, null);
+  store.setDraftContent(START_DRAFT_ID, MESSAGE, null);
+  stageTakesStartPage(START_DRAFT_ID, SURFACE, "creating");
+}
+
 export const SEND_IN_TASK: OpeningKind = {
   name: "a send in a task",
   unsavedId: "epic-1",
-  send: () => {
-    recordOpeningSend({
-      sendId: SEND_ID,
-      epicId: "epic-1",
-      instanceId: "opening-tile",
-      content: MESSAGE,
-      settings: PICKED_SETTINGS,
-      createdAt: 1_000,
-      typed: null,
-      selection: null,
-    });
-    usePendingSandboxSendStore.setState({
-      sends: { [SEND_ID]: pendingSend({}) },
-    });
-  },
+  send: () => pressSendInTask({}),
+  sendOnDefaultAccount: () => pressSendInTask({ accountFollowsDefault: true }),
   type: (content) => holdOpeningText(SEND_CHAT_ID, content),
   isOpen: () => readOpeningSend(SEND_CHAT_ID) !== null,
   deliver: () =>
@@ -131,11 +149,17 @@ export const START_PAGE: OpeningKind = {
   name: "a Start page's first message",
   unsavedId: START_DRAFT_ID,
   send: () => {
-    const store = useLandingDraftStore.getState();
-    store.createDraftWithId(START_DRAFT_ID, null);
-    store.setDraftContent(START_DRAFT_ID, MESSAGE, null);
-    stageTakesStartPage(START_DRAFT_ID, SURFACE, "creating");
+    stagedStartPageDraft();
     sendStartPage(START_DRAFT_ID, MESSAGE);
+  },
+  sendOnDefaultAccount: () => {
+    stagedStartPageDraft();
+    openStartPageChat({
+      draftId: START_DRAFT_ID,
+      content: MESSAGE,
+      settings: PICKED_SETTINGS,
+      accountFollowsDefault: true,
+    });
   },
   type: (content) => holdStartPageText(START_DRAFT_ID, { typed: content }),
   isOpen: () => readStartPageOpening(START_DRAFT_ID) !== null,

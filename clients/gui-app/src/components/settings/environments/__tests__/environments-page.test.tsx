@@ -1109,6 +1109,40 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it.each(["secrets", "sandboxes", "storage"] as const)(
+    "opens the Host page when a Local computer is picked with %s open",
+    async (activeSection) => {
+      harnessState.pickerModel = {
+        ...harnessState.pickerModel,
+        picker: {
+          defaultPick: PERSONAL_PICK,
+          localRows: [
+            makeLocalRow({
+              hostId: "desk-alpha",
+              name: "Studio",
+              verb: "move_to_personal",
+              defaultsToLocal: true,
+            }),
+          ],
+        },
+      };
+      const onSelect = vi.fn();
+      renderWithProviders(
+        <EnvironmentSidebarGroupTop
+          label="Environment"
+          globalScope={harnessState.hostScope}
+          mode={{ kind: "modal", activeSection, onSelect }}
+          variant="rail"
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Switch environment" }),
+      );
+      fireEvent.click(await screen.findByRole("option", { name: /Studio/ }));
+      expect(onSelect.mock.calls).toEqual([["host"]]);
+    },
+  );
+
   it("switches environment on explicit Open click, maps returnSection, and restores This Mac via sidebar button", () => {
     const localMacRow = makeLocalRow({
       hostId: "host-mac",

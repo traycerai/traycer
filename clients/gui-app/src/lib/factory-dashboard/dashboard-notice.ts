@@ -15,7 +15,8 @@ type NoticeAction = NoticeItem["action"];
 /**
  * The one notice a tab shows: the newest the person has not dismissed that
  * is about it. A set that took a tab away shows on whatever tab is open, and
- * so does one about a tab that is gone.
+ * so does one about a tab that is gone. A removed tab that is back is no
+ * longer news, so its part of the set is left out.
  */
 export function noticeForTab(input: {
   /** Newest first. */
@@ -24,7 +25,10 @@ export function noticeForTab(input: {
   readonly tabIds: readonly string[];
   readonly openTabId: string;
 }): FactoryDashboardNotice | null {
-  const { dismissed, notices, openTabId, tabIds } = input;
+  const { dismissed, openTabId, tabIds } = input;
+  const notices = input.notices.flatMap((notice) =>
+    withoutTabsThatAreBack(notice, tabIds),
+  );
   return (
     notices.find(
       (notice) =>
@@ -35,6 +39,19 @@ export function noticeForTab(input: {
           notice.items.every((item) => !tabIds.includes(item.tabId))),
     ) ?? null
   );
+}
+
+/** Empty when nothing else is left to say. A copied layout names no tab. */
+function withoutTabsThatAreBack(
+  notice: FactoryDashboardNotice,
+  tabIds: readonly string[],
+): readonly FactoryDashboardNotice[] {
+  if (isCopiedLayout(notice)) return [notice];
+  const items = notice.items.filter(
+    (item) => !removesTab(item) || !tabIds.includes(item.tabId),
+  );
+  if (items.length === notice.items.length) return [notice];
+  return items.length === 0 ? [] : [{ ...notice, items }];
 }
 
 /** The only change by a person that gets a notice: it was made elsewhere. */
@@ -73,26 +90,22 @@ export function noticeSentence(
   return rest === null ? said : `${said} ${rest}`;
 }
 
-const TAB_VERBS: Readonly<Record<NoticeAction, string>> = {
+const VERBS: Readonly<Record<NoticeAction, string>> = {
   added: "added",
   changed: "changed",
   hidden: "hid",
-  renamed: "renamed a tab to",
+  renamed: "renamed",
   moved: "moved",
   removed: "removed",
   restored: "brought back",
 };
 
-const CHART_VERBS: Readonly<Record<NoticeAction, string>> = {
-  ...TAB_VERBS,
-  renamed: "renamed",
-};
-
 function tabPart(items: readonly NoticeItem[]): string {
   const [{ action }] = items;
   const names = listed(items.map((item) => item.tabTitle));
-  if (action === "renamed") return `${TAB_VERBS.renamed} ${names}`;
-  return `${TAB_VERBS[action]} the ${names} tab${items.length === 1 ? "" : "s"}`;
+  if (action === "renamed")
+    return `${VERBS.renamed} ${items.length === 1 ? "a tab" : "tabs"} to ${names}`;
+  return `${VERBS[action]} the ${names} tab${items.length === 1 ? "" : "s"}`;
 }
 
 function chartPart(items: readonly NoticeItem[]): string {
@@ -100,7 +113,7 @@ function chartPart(items: readonly NoticeItem[]): string {
   const names = listed(
     items.map((item) => quoted(item.widgetTitle ?? "Untitled")),
   );
-  return `${CHART_VERBS[action]} the chart${items.length === 1 ? "" : "s"} ${names}`;
+  return `${VERBS[action]} the chart${items.length === 1 ? "" : "s"} ${names}`;
 }
 
 function place(item: NoticeItem, openTabId: string): string {

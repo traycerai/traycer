@@ -69,6 +69,29 @@ describe.each(KINDS)("text typed for $name", (kind) => {
     expect(otherDrafts()).toEqual([]);
   });
 
+  it.each([
+    {
+      account: "no chosen account",
+      press: () => kind.sendOnDefaultAccount(),
+      followsDefault: true,
+    },
+    {
+      account: "a chosen account",
+      press: () => kind.send(),
+      followsDefault: false,
+    },
+  ])(
+    "has a draft that follows the default account only if sent with no chosen one: $account",
+    async ({ press, followsDefault }) => {
+      press();
+      kind.type(TYPED);
+
+      await copyWaitOver();
+
+      expect(onlyCopy().accountFollowsDefault).toBe(followsDefault);
+    },
+  );
+
   it.each<{ way: string; go: () => void | Promise<void> }>([
     { way: "the wait is over", go: copyWaitOver },
     {

@@ -1,4 +1,9 @@
-import { CANVAS_STYLE_PROPERTIES } from "./canvas-bridge";
+import {
+  CANVAS_LIST_SELECTOR_MAX_CHARS,
+  CANVAS_SCROLLED_LISTS_MAX,
+  CANVAS_SCROLLED_LISTS_MAX_BYTES,
+  CANVAS_STYLE_PROPERTIES,
+} from "./canvas-bridge";
 import type {
   CanvasBox,
   CanvasElement,
@@ -10,6 +15,9 @@ import type {
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
   readonly styleProperties: readonly string[];
+  readonly scrolledListsMax: number;
+  readonly scrolledListsMaxBytes: number;
+  readonly listSelectorMaxChars: number;
   readonly canvasLinks?: "native";
 }
 /** Serialized into canvas documents only. Keep every runtime helper inside. */
@@ -46,10 +54,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   });
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
-  const selectorOf = (element: Element): string => {
+  const pathOf = (element: Element, maxDepth: number): string => {
     const parts: string[] = [];
     let node: Element | null = element;
-    for (let depth = 0; node !== null && depth < 8; depth += 1) {
+    for (let depth = 0; node !== null && depth < maxDepth; depth += 1) {
       if (node.id) {
         const selector = `#${CSS.escape(node.id)}`;
         if (document.querySelectorAll(selector).length === 1) {
@@ -69,8 +77,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (parent === document.documentElement) break;
       node = parent;
     }
-    return parts.join(" > ").slice(0, 1000);
+    return parts.join(" > ");
   };
+  const selectorOf = (element: Element): string =>
+    pathOf(element, 8).slice(0, 1000);
   const roleOf = (element: Element): string | null => {
     const explicit = element.getAttribute("role");
     if (explicit !== null) return explicit.slice(0, 64);
@@ -380,6 +390,61 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element?.scrollIntoView({ block: "center", inline: "nearest" });
     return { revealed: element !== null };
   };
+  // Where what scrolls the element starts: a panel around it, or the page.
+  const scrollportTop = (element: Element): number => {
+    let around = element.parentElement;
+    while (around !== null) {
+      if (
+        around.scrollHeight > around.clientHeight &&
+        getComputedStyle(around).overflowY !== "visible"
+      )
+        return Math.max(around.getBoundingClientRect().top, 0);
+      around = around.parentElement;
+    }
+    return 0;
+  };
+  // The height of a bar kept over the top of what scrolls the element, such as
+  // a sticky header. Asked a little below the edge, where a bar set off from it
+  // is and a reading-progress line is not.
+  const pinnedBarHeight = (element: Element): number => {
+    const { left, width } = element.getBoundingClientRect();
+    const middle = Math.min(
+      Math.max(left + width / 2, 0),
+      window.innerWidth - 1,
+    );
+    const top = scrollportTop(element);
+    let over = document.elementFromPoint(middle, top + 12);
+    while (over !== null && !over.contains(element)) {
+      const { position } = getComputedStyle(over);
+      if (position === "sticky" || position === "fixed")
+        return over.getBoundingClientRect().bottom - top;
+      over = over.parentElement;
+    }
+    return 0;
+  };
+  // Moves the page only for an element that is out of view, or partly so: one
+  // the reader can see stays where they pressed it.
+  const scrollIntoClearView = (element: HTMLElement | SVGElement) => {
+    const { scrollMarginTop, scrollMarginBottom } = element.style;
+    element.style.scrollMarginTop = `${String(pinnedBarHeight(element) + 12)}px`;
+    element.style.scrollMarginBottom = "12px";
+    element.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    element.style.scrollMarginTop = scrollMarginTop;
+    element.style.scrollMarginBottom = scrollMarginBottom;
+  };
+  const keepElementInView = (params: Record<string, unknown>) => {
+    const element = locate(params);
+    if (!(element instanceof HTMLElement || element instanceof SVGElement))
+      return {};
+    scrollIntoClearView(element);
+    // That scroll can itself bring a sticky bar to the top.
+    scrollIntoClearView(element);
+    return {};
+  };
   // Adopts a source-side tid insertion into the live document, so a first
   // comment resolves its pin here without reloading the board.
   const validStampParams = (
@@ -483,6 +548,61 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     return {};
   };
 
+  // The lists inside the board that were scrolled. The page's own scroll has
+  // the document as its target, and is not one of them.
+  const scrolledLists = new Set<Element>();
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (page || !(event.target instanceof Element)) return;
+      if (scrolledLists.size >= config.scrolledListsMax)
+        for (const list of scrolledLists)
+          if (!list.isConnected) scrolledLists.delete(list);
+      if (scrolledLists.size < config.scrolledListsMax)
+        scrolledLists.add(event.target);
+    },
+    { capture: true, passive: true },
+  );
+  const scrollPosition = () => {
+    let bytes = 0;
+    const lists = Array.from(scrolledLists)
+      .filter(
+        (list) =>
+          list.isConnected && (list.scrollLeft !== 0 || list.scrollTop !== 0),
+      )
+      .map((list) => ({
+        selector: pathOf(list, 200),
+        x: list.scrollLeft,
+        y: list.scrollTop,
+      }))
+      .filter((list) => {
+        if (list.selector.length > config.listSelectorMaxChars) return false;
+        bytes += new TextEncoder().encode(JSON.stringify(list)).length;
+        return bytes <= config.scrolledListsMaxBytes;
+      });
+    return { x: window.scrollX, y: window.scrollY, lists };
+  };
+  const scrollList = (scrolled: unknown): void => {
+    if (
+      !record(scrolled) ||
+      typeof scrolled.selector !== "string" ||
+      typeof scrolled.x !== "number" ||
+      typeof scrolled.y !== "number"
+    )
+      return;
+    let found: NodeListOf<Element>;
+    try {
+      found = document.querySelectorAll(scrolled.selector);
+    } catch {
+      return;
+    }
+    // The file changed, so the selector can fit another list as well.
+    if (found.length !== 1) return;
+    const list = found.item(0);
+    list.scrollTo({ left: scrolled.x, top: scrolled.y, behavior: "instant" });
+    // Its scroll event can come after the next question.
+    scrolledLists.add(list);
+  };
   const handlers: Record<
     string,
     (params: Record<string, unknown>) => Record<string, unknown> | null
@@ -508,6 +628,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       };
     },
     "traycer/canvas/reveal-element": revealElement,
+    "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
     "traycer/canvas/unstamp-tid": unstampTid,
     "traycer/canvas/set-text": setText,
@@ -524,13 +645,11 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       covered = params.covered;
       return {};
     },
-    "traycer/canvas/scroll-position": () => ({
-      x: window.scrollX,
-      y: window.scrollY,
-    }),
-    "traycer/canvas/scroll-to": ({ x, y }) => {
+    "traycer/canvas/scroll-position": scrollPosition,
+    "traycer/canvas/scroll-to": ({ x, y, lists }) => {
       if (typeof x !== "number" || typeof y !== "number") return null;
       window.scrollTo({ left: x, top: y, behavior: "instant" });
+      if (Array.isArray(lists)) lists.forEach(scrollList);
       return {};
     },
   };
@@ -1107,10 +1226,17 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   );
 }
 
+const PRELUDE_LIMITS = {
+  scrolledListsMax: CANVAS_SCROLLED_LISTS_MAX,
+  scrolledListsMaxBytes: CANVAS_SCROLLED_LISTS_MAX_BYTES,
+  listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
+} as const;
+
 /** Only the artifact composer imports this; the ordinary loader stays small. */
 export function buildCanvasPrelude(nonce: string): string {
   return renderCanvasPrelude({
     nonce,
+    ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
@@ -1118,6 +1244,7 @@ export function buildCanvasPrelude(nonce: string): string {
 export function buildHtmlSelectionPrelude(nonce: string): string {
   return renderCanvasPrelude({
     nonce,
+    ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",
   });

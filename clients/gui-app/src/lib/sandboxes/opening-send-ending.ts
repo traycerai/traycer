@@ -210,6 +210,7 @@ async function messagePlace(
     userId,
     epicId,
     settings,
+    accountFollowsDefault: send.accountFollowsDefault,
     createdAt,
     ...newBotPlace(send),
   };

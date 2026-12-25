@@ -66,6 +66,8 @@ import {
   AnchoredDraftSendToChatSlot,
   type AnchoredDraftSendToChatSurface,
 } from "./anchored-draft-send-to-chat";
+import { DraftTargetLine } from "./draft-target-line";
+import { useNewCommentBoxPlace } from "./new-comment-box-place";
 
 export interface AnchoredDraftTidInsertion {
   readonly boardPath: string;
@@ -167,6 +169,8 @@ export function AnchoredDraftPopover(
     readonly onCreated: (threadId: string) => void;
     readonly onClosed: () => void;
     readonly anchorElement?: HTMLElement;
+    /** Brings what the draft is on into view, where no `anchorElement` can. */
+    readonly keepInView?: (draft: AnchoredCommentDraft) => void;
     readonly captureFrameDocument?: (path: string) => () => boolean;
     /** Lets the surface adopt a first comment's tid without reloading the board. */
     readonly onTidInserted?: (
@@ -289,6 +293,21 @@ export function AnchoredDraftPopover(
     event.stopImmediatePropagation();
   });
   const hasDraft = draft !== null;
+  const box = useNewCommentBoxPlace({
+    draft,
+    floating: {
+      container: commentContainer ?? paneContainer ?? document.body,
+      className:
+        "fixed z-50 m-0 w-[min(90vw,24rem)] max-w-safe-dvw rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
+    },
+    bringIntoView: () => {
+      if (props.anchorElement !== undefined)
+        props.anchorElement.scrollIntoView({ block: "nearest" });
+      else if (draft !== null) props.keepInView?.(draft);
+    },
+    onBack: () => void dismiss(),
+    onCreated,
+  });
   useOpenDraftBox(epicId, draft, {
     dismiss,
     focus: () => composer.current?.focus(),
@@ -317,7 +336,7 @@ export function AnchoredDraftPopover(
   }, [hasDraft, focused, signOutQuestionOpen]);
   useLayoutEffect(() => {
     const floating = floatingRef.current;
-    if (floating === null || draft === null) return;
+    if (floating === null || draft === null || box.docked) return;
     const reference = props.anchorElement ?? {
       getBoundingClientRect: () =>
         new DOMRect(
@@ -361,7 +380,7 @@ export function AnchoredDraftPopover(
       active = false;
       stop();
     };
-  }, [draft, paneContainer, insets, props.anchorElement]);
+  }, [draft, box.docked, paneContainer, insets, props.anchorElement]);
   const refuseEdit = (
     target: AnchoredCommentDraft,
     { reason, detail }: { readonly reason: string; readonly detail: string },
@@ -471,7 +490,7 @@ export function AnchoredDraftPopover(
       return true;
     }
     clearDraft(epicId, target.draftId);
-    onCreated(saved.threadId);
+    box.onPosted(saved.threadId);
     onClosed();
     return true;
   };
@@ -549,7 +568,7 @@ export function AnchoredDraftPopover(
           },
         });
         useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
-        onCreated(result.threadId);
+        box.onPosted(result.threadId);
         onClosed();
       })
       .catch((error: unknown) => {
@@ -587,17 +606,14 @@ export function AnchoredDraftPopover(
       open
       aria-label="New comment"
       data-slot="anchored-draft-popover"
-      className={cn(
-        "fixed z-50 m-0 w-[min(90vw,24rem)] max-w-safe-dvw rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
-        capturing && "invisible",
-      )}
+      className={cn(box.className, capturing && "invisible")}
       // A press on a part of the box that is no control, such as its title,
       // focuses the box itself, where typing goes nowhere.
       onFocus={(event) => {
         if (event.target === event.currentTarget) composer.current?.focus();
       }}
     >
-      <p className="mb-2 truncate text-ui-xs text-muted-foreground">{label}</p>
+      <DraftTargetLine label={label} />
       {draft.generatedText ? (
         <p className="mb-2 text-ui-xs text-muted-foreground">
           This text was built by a script; commenting on its container.
@@ -668,6 +684,6 @@ export function AnchoredDraftPopover(
         className={undefined}
       />
     </dialog>,
-    commentContainer ?? paneContainer ?? document.body,
+    box.container,
   );
 }

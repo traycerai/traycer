@@ -26,7 +26,11 @@ import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protoco
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
+import { noteItemSaved } from "@/lib/environment/revision-reads";
 import {
   environmentCloudQuery,
   useEnvironmentCloudMutation,
@@ -421,9 +425,13 @@ export function TeamPackItem(props: {
           return { ...current, value, revision: writtenRevision, updates };
         });
       }
-      invalidateConfigurationReads(queries, request.environmentId, [
-        "environment.configuration.items",
-      ]);
+      noteItemSaved(queries, request, result.movedTo);
+      void refreshReadsAfterItemWrite(
+        queries,
+        request.environmentId,
+        result.outcome === "saved",
+        ITEM_READS,
+      );
     },
   });
   const pending = slot.holder !== null;

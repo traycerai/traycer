@@ -45,6 +45,8 @@ export interface TypedOpening {
   /** Names the opening for good: the send's id, or the draft's with its time. */
   readonly copyKey: string;
   readonly settings: ChatRunSettings;
+  /** As `PendingSandboxSend.accountFollowsDefault`. */
+  readonly accountFollowsDefault?: true;
   readonly typed: JsonContent | null;
   readonly copy: TypedCopy | null;
   readonly drafts: DraftOwnerLifetime | null;
@@ -69,6 +71,8 @@ export interface OpeningSend {
   /** The first message, as it was sent. */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
+  /** As `PendingSandboxSend.accountFollowsDefault`. */
+  readonly accountFollowsDefault?: true;
   readonly createdAt: number;
   /** What the box holds for the next message, and its caret. */
   readonly typed: JsonContent | null;
@@ -124,6 +128,8 @@ export interface StartPageOpening {
   /** The first message, as it was sent. */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
+  /** As `PendingSandboxSend.accountFollowsDefault`. */
+  readonly accountFollowsDefault?: true;
   readonly createdAt: number;
   /** What the box holds for the next message, and its caret. */
   readonly typed: JsonContent | null;
@@ -412,7 +418,7 @@ export function startPageTextWaits(draftId: string): boolean {
 export function recordStartPageOpening(
   opening: Pick<
     StartPageOpening,
-    "draftId" | "content" | "settings" | "createdAt"
+    "draftId" | "content" | "settings" | "accountFollowsDefault" | "createdAt"
   >,
 ): void {
   keepStartPageOpening({

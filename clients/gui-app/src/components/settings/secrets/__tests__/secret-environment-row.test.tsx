@@ -27,7 +27,11 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type Query,
+} from "@tanstack/react-query";
 import {
   afterEach,
   beforeEach,
@@ -64,6 +68,9 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { SecretEnvironmentRow } from "@/components/settings/secrets/secret-environment-row";
 import { SecretInlineDeletePanel } from "@/components/settings/secrets/secret-inline-delete-panel";
@@ -119,6 +126,13 @@ interface HarnessState {
   versionsRemoval: EnvironmentSecretRemovalV12 | null;
   /** Versions reads the host has answered. */
   versionsAnswered: number;
+  /** Optional custom handler for `environment.secrets.versions`. */
+  versionsRead:
+    | (() => Promise<{
+        readonly versions: SecretVersion[];
+        readonly removal: EnvironmentSecretRemovalV12 | null;
+      }>)
+    | null;
   /** A replace waits for this after the host has received it. */
   replaceGate: Promise<void> | null;
   /** A destroy waits for this after the host has received it. */
@@ -313,6 +327,7 @@ function mountSeededRow(
     destroyGate: null,
     versionsRemoval: null,
     versionsAnswered: 0,
+    versionsRead: null,
   };
   seed(state);
   const harness = mountTeamPage(personalPoolSource(), {
@@ -343,7 +358,12 @@ function mountSeededRow(
         },
       ],
     }),
-    "environment.secrets.versions": () => {
+    "environment.secrets.versions": async () => {
+      if (state.versionsRead !== null) {
+        const answer = await state.versionsRead();
+        state.versionsAnswered += 1;
+        return answer;
+      }
       state.versionsAnswered += 1;
       return { versions: [...state.versions], removal: state.versionsRemoval };
     },
@@ -544,6 +564,216 @@ describe("SecretEnvironmentRow", () => {
     );
     expect(destroyRequests(mounted)).toEqual([destroyOf(VERSION_1_ID)]);
     expect(screen.queryByTestId("secret-inline-delete-panel")).not.toBeNull();
+  });
+
+  it("enables Remove when a revision refresh cancels and invalidates secret reads mid-flight", async () => {
+    const user = userEvent.setup();
+    const mounted = mountRow(environmentView({}));
+    const reached = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    mounted.state.versionsRead = async () => {
+      reached.resolve();
+      await gate.promise;
+      return { versions: [version(VERSION_1_ID, 1, true)], removal: null };
+    };
+
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
+    await reached.promise;
+    const confirm = await screen.findByTestId("secret-remove-confirm");
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Checking the current version.")).toBeTruthy();
+
+    // Same cancel + invalidate sequence `useRereadOnRevision` runs when a host
+    // reports a new revision right after an add.
+    const filters = {
+      predicate: (query: Query) =>
+        SECRET_READS.some((method) =>
+          hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method),
+        ),
+    };
+    await act(async () => {
+      await mounted.harness.queryClient
+        .cancelQueries(filters)
+        .then(() => mounted.harness.queryClient.invalidateQueries(filters));
+    });
+
+    gate.resolve();
+    await waitFor(() => {
+      expect(confirm.hasAttribute("disabled")).toBe(false);
+    });
+    expect(
+      screen.queryByText("There is no current version to remove."),
+    ).toBeNull();
+
+    await user.click(confirm);
+    await waitFor(() => {
+      expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
+    });
+    expect(destroyRequests(mounted)).toEqual([destroyOf(VERSION_1_ID)]);
+    expect(mounted.state.versionsAnswered).toBe(1);
+  });
+
+  it("ignores fresh cached versions data and pins the fresh answer when Remove opens", async () => {
+    const user = userEvent.setup();
+    const mounted = mountRow(environmentView({}));
+    const cachedKey = environmentCloudQuery(
+      "environment.secrets.versions",
+      { secretId: SECRET_ID, environmentId: ENV },
+      "user-me",
+      [],
+    ).queryKey;
+    mounted.harness.queryClient.setQueryDefaults(cachedKey, {
+      staleTime: 60_000,
+    });
+    mounted.harness.queryClient.setQueryData(cachedKey, {
+      versions: [version(VERSION_1_ID, 1, true)],
+      removal: null,
+    });
+    const reached = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    mounted.state.versionsRead = async () => {
+      reached.resolve();
+      await gate.promise;
+      return {
+        versions: [
+          version(VERSION_2_ID, 2, true),
+          version(VERSION_1_ID, 1, false),
+        ],
+        removal: null,
+      };
+    };
+
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
+    await reached.promise;
+    const confirm = await screen.findByTestId("secret-remove-confirm");
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Checking the current version.")).toBeTruthy();
+
+    gate.resolve();
+    await waitFor(() => {
+      expect(confirm.hasAttribute("disabled")).toBe(false);
+    });
+    await user.click(confirm);
+    await waitFor(() => {
+      expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
+    });
+    expect(destroyRequests(mounted)).toEqual([destroyOf(VERSION_2_ID)]);
+  });
+
+  it("keeps Remove disabled with the no-current-version line when versions returns none", async () => {
+    const user = userEvent.setup();
+    const mounted = mountRow(environmentView({}));
+    mounted.state.versions = [version(VERSION_1_ID, 1, false)];
+
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
+    const confirm = await screen.findByTestId("secret-remove-confirm");
+    await waitFor(() => {
+      expect(
+        screen.getByText("There is no current version to remove."),
+      ).toBeTruthy();
+    });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    expect(destroyRequests(mounted)).toEqual([]);
+  });
+
+  it("shows the versions read error, keeps Remove disabled, and succeeds after closing and reopening", async () => {
+    const user = userEvent.setup();
+    const mounted = mountRow(environmentView({}));
+    mounted.state.versionsRead = () =>
+      Promise.reject(new Error("Service unavailable"));
+
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
+    const confirm = await screen.findByTestId("secret-remove-confirm");
+    await waitFor(() => {
+      expect(screen.getByText("Couldn't check. Try again.")).toBeTruthy();
+    });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+
+    await user.click(screen.getByTestId("secret-remove-cancel"));
+    mounted.state.versionsRead = null;
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
+    const reopened = await screen.findByTestId("secret-remove-confirm");
+    await waitFor(() => {
+      expect(reopened.hasAttribute("disabled")).toBe(false);
+    });
+    await user.click(reopened);
+    await waitFor(() => {
+      expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
+    });
+    expect(destroyRequests(mounted)).toEqual([destroyOf(VERSION_1_ID)]);
+  });
+
+  it("ignores a late answer or error from an earlier Remove open after closing and reopening", async () => {
+    const user = userEvent.setup();
+    const mounted = mountRow(environmentView({}));
+    const firstReached = Promise.withResolvers<void>();
+    const firstGate = Promise.withResolvers<void>();
+    const secondReached = Promise.withResolvers<void>();
+    const secondGate = Promise.withResolvers<void>();
+    const thirdReached = Promise.withResolvers<void>();
+    const thirdGate = Promise.withResolvers<void>();
+    let calls = 0;
+    let settledStaleCalls = 0;
+    mounted.state.versionsRead = async () => {
+      calls += 1;
+      if (calls === 1) {
+        firstReached.resolve();
+        await firstGate.promise;
+        settledStaleCalls += 1;
+        return { versions: [version(VERSION_1_ID, 1, true)], removal: null };
+      }
+      if (calls === 2) {
+        secondReached.resolve();
+        await secondGate.promise;
+        settledStaleCalls += 1;
+        throw new Error("Stale open failed");
+      }
+      if (calls === 3) {
+        thirdReached.resolve();
+        await thirdGate.promise;
+        return {
+          versions: [
+            version(VERSION_2_ID, 2, true),
+            version(VERSION_1_ID, 1, false),
+          ],
+          removal: null,
+        };
+      }
+      throw new Error("Unexpected versions call");
+    };
+
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
+    await firstReached.promise;
+    await user.click(screen.getByTestId("secret-remove-cancel"));
+
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
+    await secondReached.promise;
+    await user.click(screen.getByTestId("secret-remove-cancel"));
+
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
+    await thirdReached.promise;
+    const confirm = await screen.findByTestId("secret-remove-confirm");
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+
+    // Earlier opens settle (one answer, one error) while the third open is still checking.
+    firstGate.resolve();
+    secondGate.resolve();
+    await waitFor(() => {
+      expect(settledStaleCalls).toBe(2);
+    });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Checking the current version.")).toBeTruthy();
+    expect(screen.queryByText("Couldn't check. Try again.")).toBeNull();
+
+    thirdGate.resolve();
+    await waitFor(() => {
+      expect(confirm.hasAttribute("disabled")).toBe(false);
+    });
+    await user.click(confirm);
+    await waitFor(() => {
+      expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
+    });
+    expect(destroyRequests(mounted)).toEqual([destroyOf(VERSION_2_ID)]);
   });
 
   it("drops the unsaved draft on a stale save and saves the next edit against the newer revision", async () => {

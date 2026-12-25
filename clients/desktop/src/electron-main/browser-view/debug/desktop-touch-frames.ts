@@ -223,6 +223,16 @@ export class DesktopTouchFrames {
     this.fingers.noteScroll();
   }
 
+  /** As `noteScroll`, but only where no style refuses it. */
+  noteScrollStep(): void {
+    this.fingers.noteStep();
+  }
+
+  /** Whether the fingers' page refuses, by its style, the scroll they began. */
+  isScrollRefused(): boolean {
+    return this.fingers.isRefused() || this.embedScroll.hasRefused();
+  }
+
   /** A script in the embedded page of `sessionId` reports. */
   noteBindingCalled(sessionId: string, params: Record<string, unknown>): void {
     this.embedScroll.bindingCalled(sessionId, params);
@@ -413,6 +423,10 @@ export class DesktopTouchFrames {
   /** Whether the embedded page under both fingers leaves a pinch to the tab. */
   isEmbedPinchFree(): boolean {
     return this.embedScroll.hasTakenPair();
+  }
+
+  hasEmbedKept(): boolean {
+    return this.embedScroll.hasKept();
   }
 
   /** What to send, in order, for a step whose `points` are the page's own. */

@@ -433,9 +433,9 @@ export const ROOT_MENTION_STEP: MentionFlowStep = { kind: "root" };
 export abstract class ComposerMentionProvider {
   abstract readonly id: MentionProviderId;
   /**
-   * The category's place in the root list, lowest first. Bots, team members and artifacts
-   * lead: they are what a message in a task most often points at, and the
-   * last categories in the list sit below the menu's fold.
+   * The category's place in the root list, lowest first. Bots, team members,
+   * artifacts and tasks lead: they are what a message in a task most often
+   * points at, and the last categories in the list sit below the menu's fold.
    */
   abstract readonly rootOrder: number;
   protected abstract readonly label: string;
@@ -837,7 +837,7 @@ class GitMentionProvider extends ComposerMentionProvider {
 
 class EpicMentionProvider extends ComposerMentionProvider {
   readonly id = "epic" as const;
-  readonly rootOrder = 40;
+  readonly rootOrder = 3;
   protected readonly label = "Task";
   protected readonly description = "Accessible tasks";
 
@@ -1319,8 +1319,7 @@ class GithubMentionProvider extends ComposerMentionProvider {
     this.section = section;
     const isPullRequests = section === "pull-requests";
     this.id = isPullRequests ? "pull-requests" : "issues";
-    // After Git's 30 (repo-flavoured context belongs beside it), before the
-    // Task category at 40.
+    // After Git's 30: repo-flavoured context belongs beside it.
     this.rootOrder = isPullRequests ? 32 : 34;
     this.label = isPullRequests ? "Pull requests" : "Issues";
     this.description = isPullRequests

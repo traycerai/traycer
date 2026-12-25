@@ -116,7 +116,7 @@ export function saveTypedCopy(opening: TypedOpening): boolean {
 function writeCopy(
   id: string,
   typed: JsonContent,
-  { settings }: TypedOpening,
+  { settings, accountFollowsDefault }: TypedOpening,
 ): void {
   const store = useLandingDraftStore.getState();
   if (store.drafts.some((draft) => draft.id === id)) {
@@ -129,6 +129,7 @@ function writeCopy(
     selection: null,
     lastTouchedAt: Date.now(),
     settings,
+    accountFollowsDefault,
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
     returnedSandbox: null,
