@@ -69,6 +69,7 @@ function ConnectorBots(props: {
         usedBy={usedBy}
         catalogueId={catalogueId}
         canEdit={false}
+        adding={null}
         expanded={open}
         onToggle={() => setOpen(!open)}
       />
@@ -77,6 +78,7 @@ function ConnectorBots(props: {
           usedBy={usedBy}
           catalogueId={catalogueId}
           canEdit={false}
+          adding={null}
         />
       ) : null}
     </>

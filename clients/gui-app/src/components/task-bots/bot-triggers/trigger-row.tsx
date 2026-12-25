@@ -4,6 +4,7 @@ import type {
 } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
+import { PagerDutyTriggerLines } from "@/components/task-bots/bot-triggers/pagerduty-trigger-lines";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -127,6 +128,9 @@ function TriggerSummary({
       <span className="truncate text-ui-sm font-medium">{label}</span>
       {!webhook ? (
         <span className="text-ui-xs wrap-anywhere">{events.join(", ")}</span>
+      ) : null}
+      {binding.provider === "pagerduty" ? (
+        <PagerDutyTriggerLines binding={binding} />
       ) : null}
       <span className="text-ui-xs text-muted-foreground">
         {author === null ? origin : `${origin} · ${author}`}

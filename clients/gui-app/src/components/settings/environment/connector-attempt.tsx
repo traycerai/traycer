@@ -314,6 +314,7 @@ function useAttemptBots({ bots, catalogueId }: AttemptProps): {
         usedBy={bots}
         catalogueId={catalogueId}
         canEdit={false}
+        adding={null}
         expanded={open === "bots"}
         onToggle={() => setOpen(open === "bots" ? null : "bots")}
       />
@@ -325,6 +326,7 @@ function useAttemptBots({ bots, catalogueId }: AttemptProps): {
             usedBy={listed}
             catalogueId={catalogueId}
             canEdit={false}
+            adding={null}
           />
         </ConnectorRowPanel>
       ),

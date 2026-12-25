@@ -83,6 +83,7 @@ function SettingsPage(props: Page): ReactNode {
                 }}
                 catalogueId="sentry"
                 canEdit={false}
+                adding={null}
               />
             </ConnectorRow>
           </ul>

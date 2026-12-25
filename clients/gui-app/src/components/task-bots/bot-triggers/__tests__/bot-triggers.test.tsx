@@ -1370,6 +1370,54 @@ describe("Triggers parameter labels", () => {
     expect(screen.getByRole("textbox", { name: "Emoji" })).toBeTruthy();
   });
 
+  it.each([
+    {
+      provider: "pagerduty" as const,
+      says: ["Answers: a note on the incident", "Sam's Mac is off since"],
+    },
+    { provider: "sentry" as const, says: [] },
+  ])(
+    "says where a $provider trigger's answers go and why none come only for PagerDuty",
+    async ({ provider, says }) => {
+      const binding = {
+        ...stored({
+          id: "p1",
+          provider,
+          installKey: "P1",
+          scopeKey: "repo:1",
+          triggers: [{ kind: "push", parameters: { branch: "main" } }],
+        }),
+        answers: "a note on the incident",
+      };
+      const server = createServer({
+        intercept: (request) =>
+          request.op === "bindings.list"
+            ? Promise.resolve({
+                kind: "ok",
+                answer: {
+                  op: "bindings.list",
+                  bindings: [binding],
+                  supportsPause: true,
+                  computer: { name: "Sam's Mac", offSince: STAMP },
+                },
+              })
+            : null,
+      });
+      mount(server, {
+        ...BASE,
+        services: [{ ...LINEAR, provider, installKey: "P1" }],
+      });
+
+      await screen.findByTestId("bot-trigger-remove-p1");
+
+      expect(
+        screen
+          .queryAllByText(/^Answers:| is off since /u)
+          .map((line) => line.textContent.replace(/ since .*$/u, " since")),
+      ).toEqual(says);
+    },
+  );
+
   it("formats unknown parameter keys into words without uppercasing substrings of words", async () => {
     const server = createServer({});
     const user = userEvent.setup();

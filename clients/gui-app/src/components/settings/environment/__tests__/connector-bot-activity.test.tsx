@@ -227,6 +227,7 @@ function Row(props: RowProps): ReactNode {
         usedBy={props.usedBy}
         catalogueId={catalogueId}
         canEdit={canEdit}
+        adding={null}
         expanded={open}
         onToggle={() => setOpen(!open)}
       />
@@ -235,6 +236,7 @@ function Row(props: RowProps): ReactNode {
           usedBy={listed}
           catalogueId={catalogueId}
           canEdit={canEdit}
+          adding={null}
         />
       )}
     </section>

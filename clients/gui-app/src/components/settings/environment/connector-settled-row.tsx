@@ -4,6 +4,7 @@ import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/
 import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
+  connectorComputersOff,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
@@ -19,6 +20,7 @@ import {
   connectorWebhookStopped,
   type ConnectorApprovalWait,
 } from "./connector-approval";
+import { useAddedBot } from "./connector-added-bot";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
   botsStopping,
@@ -28,6 +30,7 @@ import {
   listedBots,
   serverActionOffered,
   takesBots,
+  type ConnectorBots,
   type ConnectorListing,
   type RenderedConnectorRows,
 } from "./connector-list-model";
@@ -103,18 +106,38 @@ function stoppedLine(listing: ConnectorListing): string {
     : COPY.webhookOff(name);
 }
 
+interface ConnectorStanding {
+  readonly tone: ConnectorTone;
+  readonly line: string;
+}
+
+/** Names the account, or the computers whose bots can't answer now. */
+function connectedStanding(
+  listing: ConnectorListing,
+  usedBy: ConnectorBots,
+  address: string | null,
+): ConnectorStanding {
+  const off =
+    listing.catalogueId === "pagerduty"
+      ? connectorComputersOff(listedBots(usedBy)?.bots ?? [])
+      : null;
+  if (off !== null) return { tone: "waiting", line: COPY.connected(off) };
+  return {
+    tone: "done",
+    line: COPY.connected(connectorShownAccount(listing.service) ?? address),
+  };
+}
+
 function standingLine(
   listing: ConnectorListing,
-): { readonly tone: ConnectorTone; readonly line: string } | null {
+  usedBy: ConnectorBots,
+): ConnectorStanding | null {
   const { server, managed } = listing;
   const address =
     server === undefined || managed ? null : connectorAddress(server);
   switch (listing.standing) {
     case "connected":
-      return {
-        tone: "done",
-        line: COPY.connected(connectorShownAccount(listing.service) ?? address),
-      };
+      return connectedStanding(listing, usedBy, address);
     case "unfinished":
       return { tone: "waiting", line: COPY.unfinished };
     case "lost":
@@ -374,6 +397,7 @@ function SettledRow(
   const { service, catalogueId, name } = listing;
   const usedBy = connectorBots(service, page.usage);
   const [open, setOpen] = useRowPanel(usedBy);
+  const adding = useAddedBot(usedBy, () => setOpen("bots"));
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
@@ -386,12 +410,15 @@ function SettledRow(
     onIssue: page.onIssue,
   });
   return (
-    <>
+    // The same short tint as a connector that was just connected.
+    <div
+      className={adding.added === null ? undefined : "connector-row-connected"}
+    >
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
         wraps={difference !== undefined || addToTeam !== undefined}
-        status={<Standing listing={listing} />}
+        status={<Standing listing={listing} usedBy={usedBy} />}
         actions={
           <>
             {difference === undefined ? null : (
@@ -412,6 +439,7 @@ function SettledRow(
               usedBy={usedBy}
               catalogueId={catalogueId}
               canEdit={givesBots}
+              adding={adding}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -471,6 +499,7 @@ function SettledRow(
             usedBy={listed}
             catalogueId={catalogueId}
             canEdit={givesBots}
+            adding={adding}
           />
         )}
         {open === "tools" && hasTools ? (
@@ -486,14 +515,17 @@ function SettledRow(
           />
         ) : null}
       </ConnectorRowPanel>
-    </>
+    </div>
   );
 }
 
-function Standing(props: { readonly listing: ConnectorListing }): ReactNode {
+function Standing(props: {
+  readonly listing: ConnectorListing;
+  readonly usedBy: ConnectorBots;
+}): ReactNode {
   const { listing } = props;
   const { name, catalogueId } = listing;
-  const standing = standingLine(listing);
+  const standing = standingLine(listing, props.usedBy);
   return standing === null ? null : (
     <>
       <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
