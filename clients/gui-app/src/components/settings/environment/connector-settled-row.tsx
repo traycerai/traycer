@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { ArrowUpRight } from "lucide-react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -7,9 +8,11 @@ import {
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { CopyRequestButton } from "@/components/task-bots/bot-channels/copy-request-button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
@@ -27,8 +30,10 @@ import {
   listedBots,
   serverActionOffered,
   takesBots,
+  slackStanding,
   type ConnectorListing,
   type RenderedConnectorRows,
+  type SlackStanding,
 } from "./connector-list-model";
 import {
   ConnectorLine,
@@ -67,6 +72,7 @@ export interface ConnectorRowPage {
 export interface ConnectorListPage extends ConnectorRowPage {
   readonly environmentId: string | null;
   readonly rows: RenderedConnectorRows;
+  readonly slack: SlackServiceResponse | null;
   /** The connector whose disconnect is on its way. */
   readonly disconnectingKey: string | null;
   /** Connects or reconnects it, or disconnects one that is connected. */
@@ -75,7 +81,7 @@ export interface ConnectorListPage extends ConnectorRowPage {
     service: EnvironmentConnectorSummary,
     opener: HTMLElement,
   ) => void;
-  /** Signs in again to one that still works. It keeps working meanwhile. */
+  /** Signs in again to one that is connected. It keeps working meanwhile. */
   readonly onReconnect: (service: EnvironmentConnectorSummary) => void;
   /** Withdraws the request to a service's own admin. */
   readonly onCancelApproval: (
@@ -94,12 +100,22 @@ interface SettledRowProps {
   readonly page: ConnectorListPage;
 }
 
+/** The address of somebody's own server; the catalogue's services show none. */
+function shownAddress({ server, managed }: ConnectorListing): string | null {
+  return server === undefined || managed ? null : connectorAddress(server);
+}
+
 function standingLine(
   listing: ConnectorListing,
+  slack: SlackStanding,
 ): { readonly tone: ConnectorTone; readonly line: string } | null {
-  const { server, managed } = listing;
-  const address =
-    server === undefined || managed ? null : connectorAddress(server);
+  if (slack.request !== null)
+    return { tone: "asked", line: "Waiting for approval" };
+  if (slack.connectAgain) {
+    const account = connectorShownAccount(listing.service);
+    return account === null ? null : { tone: "plain", line: account };
+  }
+  const address = shownAddress(listing);
   switch (listing.standing) {
     case "connected":
       return {
@@ -145,7 +161,7 @@ function SettledService(props: SettledRowProps): ReactNode {
       turnOn={null}
       pending={page.disconnectingKey === listing.key}
       items={
-        page.canEdit && service !== undefined
+        page.canEdit && service !== undefined && listing.standing !== "absent"
           ? [
               {
                 label: COPY.disconnect,
@@ -359,7 +375,7 @@ function SettledRow(
         name={name}
         catalogueId={catalogueId}
         wraps={difference !== undefined || addToTeam !== undefined}
-        status={<Standing listing={listing} />}
+        status={<Standing listing={listing} page={page} />}
         actions={
           <>
             {difference === undefined ? null : (
@@ -447,20 +463,28 @@ function SettledRow(
   );
 }
 
-function Standing(props: { readonly listing: ConnectorListing }): ReactNode {
-  const { listing } = props;
+function Standing(props: SettledRowProps): ReactNode {
+  const { listing, page } = props;
   const { name, catalogueId } = listing;
-  const standing = standingLine(listing);
-  return standing === null ? null : (
+  const slack = slackStanding(listing, page.slack);
+  const standing = standingLine(listing, slack);
+  return (
     <>
-      <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
-        {null}
-      </ConnectorStatus>
-      {connectorApprovalEnded(listing.service) ? (
+      {standing === null ? null : (
+        <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
+          {null}
+        </ConnectorStatus>
+      )}
+      {standing !== null && connectorApprovalEnded(listing.service) ? (
         <ConnectorLine tone="waiting">
           {COPY.approvalEnded(connectorShortName(catalogueId, name))}
         </ConnectorLine>
       ) : null}
+      {slack.leftBehind.length === 0 ? null : (
+        <ConnectorLine tone="plain">
+          {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove them in Slack.`}
+        </ConnectorLine>
+      )}
     </>
   );
 }
@@ -522,26 +546,59 @@ function TurnOnButton(props: {
   );
 }
 
+/** Whether a press can connect it, or sign in to it. */
+function offersConnect(listing: ConnectorListing): boolean {
+  const { standing } = listing;
+  return (
+    standing === "absent" ||
+    (standing === "signed-out" && serverActionOffered(listing))
+  );
+}
+
 /** Finishes or repairs a connection, or signs in to somebody's own connector. */
 function ConnectButton(
   props: SettledRowProps & { readonly variant: "default" | "outline" },
 ): ReactNode {
   const { listing, page } = props;
-  const { standing, service } = listing;
+  const { service, standing } = listing;
+  if (!page.canEdit || page.environmentId === null) return null;
+  const disabled = page.held || listing.blocked;
+  const slack = slackStanding(listing, page.slack);
+  if (slack.connectAgain && service !== undefined)
+    return (
+      <Button
+        type="button"
+        disabled={disabled}
+        onClick={() => page.onReconnect(service)}
+      >
+        Connect Slack again
+        <ArrowUpRight aria-hidden />
+      </Button>
+    );
+  if (slack.request !== null)
+    return (
+      <>
+        <CopyRequestButton text={slack.request} next size="default" />
+        <Button
+          type="button"
+          variant="outline"
+          disabled={disabled}
+          onClick={(event) => page.onPress(listing, event.currentTarget)}
+        >
+          Finish in Slack
+          <ArrowUpRight aria-hidden />
+        </Button>
+      </>
+    );
   const live = service !== undefined && connectorApprovalEnded(service);
   const reconnects = standing === "unfinished" || standing === "lost" || live;
-  if (
-    !page.canEdit ||
-    page.environmentId === null ||
-    standing === "unsure" ||
-    !(reconnects || (standing === "signed-out" && serverActionOffered(listing)))
-  )
+  if (standing === "unsure" || !(reconnects || offersConnect(listing)))
     return null;
   return (
     <Button
       type="button"
       variant={props.variant}
-      disabled={page.held || listing.blocked}
+      disabled={disabled}
       onClick={(event) => {
         if (live) page.onReconnect(service);
         else page.onPress(listing, event.currentTarget);
