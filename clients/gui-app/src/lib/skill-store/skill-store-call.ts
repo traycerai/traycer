@@ -22,6 +22,7 @@ import {
   skillNameTakenSchema,
   skillStaleSchema,
   skillWrittenSchema,
+  workerSkillChangesSchema,
   type NewSkillsIn,
   type NewSkillsMode,
   type NewSkillsSetting,
@@ -31,6 +32,7 @@ import {
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
   type SkillWritten,
+  type WorkerSkillChange,
 } from "./skill-store-answers";
 import { DECIDE_FIRST } from "./skill-store-words";
 import {
@@ -209,6 +211,7 @@ export async function readSkillStore<T>(
     | "write"
     | "traycer-skill"
     | "places"
+    | "worker-changes"
     | "seen"
     | "new-skills"
     | "switch"
@@ -253,6 +256,24 @@ export async function readSkillPlaces(
     cursor,
   });
   return answerAs(answer, skillPlacesAnswerSchema);
+}
+
+/**
+ * What the workers of the bot or thread `chatId` changed, oldest first. It goes
+ * by who can read that chat and its workers', so it names no environment as its
+ * caller.
+ */
+export async function readWorkerSkillChanges(
+  auth: SkillStoreAuth,
+  userId: string,
+  taskId: string,
+  chatId: string,
+): Promise<readonly WorkerSkillChange[]> {
+  const answer = await callSkillStore(auth, userId, "worker-changes", {
+    taskId,
+    chatId,
+  });
+  return answerAs(answer, workerSkillChangesSchema).changes;
 }
 
 /**

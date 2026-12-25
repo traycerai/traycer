@@ -10,6 +10,7 @@ import {
   useAdmittedChatOpenMember,
 } from "@/lib/chats/chat-open-expectations";
 import { useEpicParked } from "@/lib/epics/epic-parking";
+import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useChatPrewarmSessionHandle } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -161,6 +162,8 @@ function ChatStreamPrewarmLease(props: {
   const member = useAdmittedChatOpenMember(props, props.instanceId);
   // A chat set aside reads nothing, prewarm included.
   const setAside = useSetAsideChat(props.chatId, props.hostId);
+  // Nor is a host asked that is away: its tile reads the cloud's copy.
+  const hostAway = useChatOwnerPoolState(props.hostId) === "offline";
   // The real tile selects the owner-qualified pool binding from placement on,
   // confirmed or not. The speculative shared lease has no owner and must not
   // open first, hydrate or fill its resume cache.
@@ -171,6 +174,7 @@ function ChatStreamPrewarmLease(props: {
     startedBeforeSnapshot &&
       !handedOff &&
       !setAside &&
+      !hostAway &&
       member === null &&
       !isOwnerlessReferenceTile(props.instanceId),
   );

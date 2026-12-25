@@ -8,6 +8,7 @@ import {
   useCustomConnectorSave,
   type CustomConnectorSubmission,
 } from "@/hooks/environment/team/use-custom-connector";
+import { useCloudSavePress } from "@/hooks/environment/use-environment-cloud";
 import { useEnvironmentUndoMutation } from "@/hooks/environment/use-environment-undo-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -206,14 +207,19 @@ describe("direct saves hand over", () => {
   it("MCP save waits for authn and not for the host", async () => {
     const { answerWrite, hostSent, request } = holdAnswers();
     const { result } = renderHook(
-      () =>
-        useCustomConnectorSave(
+      () => ({
+        save: useCustomConnectorSave(
           () => connector,
           () => true,
         ),
+        press: useCloudSavePress(),
+      }),
       { wrapper },
     );
-    const mutation = result.current.mutateAsync(newConnector);
+    const mutation = result.current.save.mutateAsync({
+      ...newConnector,
+      pressed: result.current.press(null),
+    });
     await waitFor(() =>
       expect(
         transport.requests.some(
@@ -289,6 +295,7 @@ describe("direct saves hand over", () => {
             () => connector,
             () => true,
           ),
+          press: useCloudSavePress(),
         }),
         { wrapper },
       );
@@ -296,7 +303,10 @@ describe("direct saves hand over", () => {
       const run = () => {
         if (kind === "undo")
           return result.current.undo.mutateAsync({ noticeId });
-        return result.current.mcp.mutateAsync(newConnector);
+        return result.current.mcp.mutateAsync({
+          ...newConnector,
+          pressed: result.current.press(null),
+        });
       };
       await expect(run()).rejects.toBeDefined();
       expect(request).not.toHaveBeenCalled();
