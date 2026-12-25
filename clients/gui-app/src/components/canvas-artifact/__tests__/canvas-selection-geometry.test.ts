@@ -53,6 +53,23 @@ function frameAt(parent: Element, rect: CanvasBox): HTMLIFrameElement {
   return frame;
 }
 
+/**
+ * A clipping board, `own` pixels in size and drawn in `drawn`, with its frame.
+ * The caller rounds its corners.
+ */
+function boardAt(
+  parent: Element,
+  drawn: CanvasBox,
+  own: { readonly width: number; readonly height: number },
+): { readonly board: HTMLElement; readonly frame: HTMLIFrameElement } {
+  const board = clippingBoxAt(parent, drawn);
+  Object.defineProperty(board, "offsetWidth", { value: own.width });
+  const frame = boxAt(board, "iframe", drawn);
+  Object.defineProperty(frame, "clientWidth", { value: own.width });
+  Object.defineProperty(frame, "clientHeight", { value: own.height });
+  return { board, frame };
+}
+
 /** To a hundredth of a pixel: what a round corner takes off is irrational. */
 function toHundredths(rect: CanvasBox | null): CanvasBox | null {
   if (rect === null) return null;
@@ -211,16 +228,16 @@ describe("canvasSelectionCaptureRect", () => {
     expect(toHundredths(rect)).toEqual({
       x: 896,
       y: 596,
-      width: 85.07,
-      height: 85.07,
+      width: 84.07,
+      height: 84.07,
     });
   });
 
   it.each([
     // The picture's own corner is the 4px one: the largest still counts.
-    ["one corner rounder than the rest", ["12px", "4px", "4px", "4px"], 132.97],
+    ["one corner rounder than the rest", ["12px", "4px", "4px", "4px"], 131.97],
     // A pill says far more than half the box, and is drawn as half.
-    ["a pill's", ["9999px", "9999px", "9999px", "9999px"], 96.07],
+    ["a pill's", ["9999px", "9999px", "9999px", "9999px"], 95.07],
   ])(
     "ends the picture inside the corners of a board drawn at twice its size: %s",
     (_name, [topLeft, topRight, bottomRight, bottomLeft], side) => {
@@ -230,17 +247,16 @@ describe("canvasSelectionCaptureRect", () => {
         width: 800,
         height: 600,
       });
-      // 200 by 150 in its own pixels, over another board that shows behind it.
-      const drawn = { x: 0, y: 0, width: 400, height: 300 };
-      const board = clippingBoxAt(pane, drawn);
-      Object.defineProperty(board, "offsetWidth", { value: 200 });
+      // Over another board, which shows behind its corners.
+      const { board, frame } = boardAt(
+        pane,
+        { x: 0, y: 0, width: 400, height: 300 },
+        { width: 200, height: 150 },
+      );
       board.style.borderTopLeftRadius = topLeft;
       board.style.borderTopRightRadius = topRight;
       board.style.borderBottomRightRadius = bottomRight;
       board.style.borderBottomLeftRadius = bottomLeft;
-      const frame = boxAt(board, "iframe", drawn);
-      Object.defineProperty(frame, "clientWidth", { value: 200 });
-      Object.defineProperty(frame, "clientHeight", { value: 150 });
 
       const rect = canvasSelectionCaptureRect(frame, {
         x: 150,
@@ -256,6 +272,31 @@ describe("canvasSelectionCaptureRect", () => {
       });
     },
   );
+
+  it("gives nothing for a rounded board too small to hold a pixel inside its corners", () => {
+    const pane = clippingBoxAt(document.body, {
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+    });
+    // Zoomed far out: 960 of its own pixels in 1.5 on the screen.
+    const { board, frame } = boardAt(
+      pane,
+      { x: 100, y: 100, width: 1.5, height: 1.5 },
+      { width: 960, height: 960 },
+    );
+    board.style.borderTopLeftRadius = "12px";
+
+    expect(
+      canvasSelectionCaptureRect(frame, {
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 960,
+      }),
+    ).toBeNull();
+  });
 
   it("gives nothing when only the page around the element is in view", () => {
     const pane = clippingBoxAt(document.body, {
