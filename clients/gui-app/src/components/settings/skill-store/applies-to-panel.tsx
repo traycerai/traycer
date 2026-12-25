@@ -149,7 +149,6 @@ export function AppliesToPopover({
             environment={props.environment}
             start={props.appliesTo}
             appliesNow={props.appliesNow}
-            disabled={off}
             onCancel={() => props.onOpenChange(false)}
             onApply={props.onApply}
           />
@@ -194,13 +193,14 @@ export function NewSkillAppliesTo(props: {
  * the skill applies, with nothing searched, and reads nothing while closed.
  * Those tasks and bots stand on top until it closes, since the list may load
  * them only pages later. One this person cannot open keeps the skill whatever
- * is applied, so its box is off.
+ * is applied, so its box is off. Apply is not turned off while the choice is
+ * written: the panel is closing then, and Apply still holds the focus the
+ * button is to get back.
  */
 function AppliesToPanel(props: {
   readonly environment: SkillsPickEnvironment;
   readonly start: AppliesTo;
   readonly appliesNow: AppliesTo | null;
-  readonly disabled: boolean;
   readonly onCancel: () => void;
   readonly onApply: (appliesTo: AppliesTo) => void;
 }): ReactNode {
@@ -277,7 +277,7 @@ function AppliesToPanel(props: {
         <Button
           type="button"
           size="sm"
-          disabled={selection === null || props.disabled}
+          disabled={selection === null}
           onClick={() => {
             if (selection !== null) props.onApply(selection);
           }}
