@@ -1772,6 +1772,54 @@ describe("the line a drag began along", () => {
     expect(turned(page)).toEqual(expected);
   });
 
+  it.each([
+    {
+      name: "keeps to the way the first one went",
+      steps: [
+        { x: 0, y: -9 },
+        { x: 20, y: -40 },
+      ],
+      expected: { x: 0, y: 13 },
+    },
+    {
+      name: "leaves the line where the finger does",
+      steps: [
+        { x: 11, y: 6 },
+        { x: 16, y: 20 },
+        { x: 24, y: 34 },
+        { x: 32, y: 50 },
+      ],
+      expected: { x: -11, y: -15 },
+    },
+    {
+      name: "counts each step once on the way off the line",
+      steps: [
+        { x: 0, y: -9 },
+        { x: 15, y: -19 },
+        { x: 18, y: -60 },
+      ],
+      expected: { x: 0, y: 24 },
+    },
+  ])(
+    "$name, whether the steps come one by one or before any is answered",
+    async ({ steps, expected }) => {
+      const places = steps.map(({ x, y }) => ({ x: 100 + x, y: 300 + y }));
+      const slow = new DragPage();
+      await slow.start(300);
+      for (const place of places) await slow.step("touchMove", [place]);
+      const busy = new DragPage();
+      await busy.start(300);
+
+      const sent = places.map((place) => busy.dispatch("touchMove", [place]));
+      await vi.advanceTimersByTimeAsync(0);
+      for (const step of sent) await (await step).answered();
+
+      expect(turned(slow)).toEqual(expected);
+      expect(turned(busy)).toEqual(expected);
+      expect(busy.touches).toEqual(slow.touches);
+    },
+  );
+
   it("glides along it only", async () => {
     const page = new DragPage();
     await follow(page, [{ count: 10, ...SLANTED_UP }]);
