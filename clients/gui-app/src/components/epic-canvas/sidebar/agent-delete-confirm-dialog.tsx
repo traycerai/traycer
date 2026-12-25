@@ -2,6 +2,8 @@ import { useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { outsideBotOf } from "@/components/chat/outside-bot";
+import { givenBackText } from "@/components/task-bots/given-place-text";
 import { SidebarDialogMount } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
 import {
   ConfirmDestructiveDialog,
@@ -19,6 +21,7 @@ import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutati
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useGivenPlaces } from "@/stores/task-bots/listening-agents-store";
 
 interface AgentDeleteConfirmDialogProps extends ConfirmDestructiveDialogProps {
   readonly nodeId: string;
@@ -63,6 +66,14 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       };
     }),
   );
+  const given = useGivenPlaces(includeNestedAgents ? ids : [props.nodeId]);
+  const goesBack = useEpicStore((state) => {
+    if (given.length === 0) return null;
+    const bot = outsideBotOf(state, handle.epicId, props.nodeId);
+    return given
+      .map(({ place }) => givenBackText(bot?.name ?? "The bot", place))
+      .join(" ");
+  });
   const pending = props.isPending || deletion.mutation.isPending;
   if (props.open !== wasOpen) {
     setWasOpen(props.open);
@@ -83,7 +94,15 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         if (!open) deletion.mutation.reset();
         props.onOpenChange(open);
       }}
-      description={description}
+      description={
+        goesBack === null ? (
+          description
+        ) : (
+          <>
+            {goesBack} {description}
+          </>
+        )
+      }
       actionLabel={
         includeNestedAgents ? `Delete ${ids.length} agents` : props.actionLabel
       }

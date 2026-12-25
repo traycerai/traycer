@@ -1176,7 +1176,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
     const region = screen.getByRole("region", { name: "Channels" });
     expect(within(region).getByText("@traycerai Alpha Reviewer")).toBeTruthy();
     expect(within(region).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect Slack" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
     const github = await openService("GitHub");
     expect(within(github).getByText("All repositories")).toBeTruthy();
 
@@ -1185,7 +1185,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
     await user.click(within(region).getByRole("button", { name: "Retry" }));
     await sectionLoaded();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Connect Slack" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add to Slack" })).toBeTruthy();
   });
 
   it("keeps the mention part and Discard changes when a refetch fails over cached channels", async () => {

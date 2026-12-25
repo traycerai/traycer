@@ -5,7 +5,7 @@ import {
   needsYouItemChatId,
   needsYouItemEpicId,
   type NeedsYouItem,
-  type NeedsYouReason,
+  type FiledNeedsYouReason,
 } from "@/stores/notifications/needs-you-items";
 import { tabRefKey } from "@/stores/tabs/layout";
 import type { HeaderTab } from "@/stores/tabs/types";
@@ -33,11 +33,13 @@ const STRIP_SECTIONS: ReadonlyArray<StripSection> = [
   "idle",
 ];
 
-/** The one word a request asks of the person. */
-export const NEEDS_YOU_VERB: Readonly<Record<NeedsYouReason, string>> = {
+/** What a prompt asks of the person, in a word or two. */
+export const NEEDS_YOU_VERB: Readonly<Record<FiledNeedsYouReason, string>> = {
   approval: "Approve",
   reply: "Reply",
   secret: "Approve",
+  credits: "Add credits",
+  sign_in: "Sign in",
 };
 
 /** How an unread task finished. */
@@ -50,7 +52,7 @@ export type ReviewOutcome = "done" | "failed";
  */
 export interface NeedsYouRow {
   readonly section: "needs-you";
-  readonly reason: NeedsYouReason;
+  readonly reason: FiledNeedsYouReason;
   readonly agentTitle: string | null;
   /** The kind the oldest prompt's chat is named by when it has no title. */
   readonly agentTitleKind: ChatTitleKind;
@@ -107,7 +109,7 @@ export function needsYouItemTitleKind(item: NeedsYouItem): ChatTitleKind {
 
 export function needsYouRowOf(
   items: ReadonlyArray<NeedsYouItem>,
-  fallback: NeedsYouReason,
+  fallback: FiledNeedsYouReason,
 ): NeedsYouRow {
   const oldest = oldestNeedsYouItem(items);
   return {

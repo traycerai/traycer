@@ -36,6 +36,7 @@ import {
   sendBotConnectorCall,
   sendBotConnectorRead,
   useBotConnectorViewer,
+  useReadOnFocus,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
@@ -114,18 +115,10 @@ function useBotSlackAppQuery(
   const query = useQuery(
     botSlackAppQueryOptions({ viewer, bot, enabled, holder }),
   );
-  const watchFocus =
-    viewer.ready && enabled && holder === null && awaitsSlackApp(query.data);
-  const fetching = useLiveFlag(query.isFetching);
-  const { refetch } = query;
-  useEffect(() => {
-    if (!watchFocus) return;
-    const onFocus = (): void => {
-      if (!fetching()) void refetch({ cancelRefetch: false });
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [watchFocus, fetching, refetch]);
+  useReadOnFocus(
+    query,
+    viewer.ready && enabled && holder === null && awaitsSlackApp(query.data),
+  );
   return query;
 }
 
@@ -170,12 +163,15 @@ interface WriteHold {
 
 /**
  * One Slack app write at a time for a bot and viewer; only a Cancel may take
- * the place of the Connect it ends. Another bot starts free, and the earlier
- * bot's settling cannot release a write begun on it.
+ * the place of the Connect, or of the trip to Slack's page, that it ends.
+ * Another bot starts free, and the earlier bot's settling cannot release a
+ * write begun on it.
  */
 function useSlackAppSlot(scope: string): {
   readonly holder: SlackAppHold | null;
   readonly take: (kind: SlackAppHold) => WriteHold | null;
+  /** Lets go of a trip to Slack's page. Its return adds no bot any more. */
+  readonly endTrip: () => void;
 } {
   const held = useRef<HeldWrite | null>(null);
   const liveScope = useRef(scope);
@@ -189,7 +185,7 @@ function useSlackAppSlot(scope: string): {
   const take = (kind: SlackAppHold): WriteHold | null => {
     const before = held.current;
     if (before !== null) {
-      if (before.kind !== "connect" || kind !== "disconnect") return null;
+      if (before.kind === "disconnect" || kind !== "disconnect") return null;
       before.superseded = true;
     }
     const entry: HeldWrite = {
@@ -208,7 +204,14 @@ function useSlackAppSlot(scope: string): {
       },
     };
   };
-  return { holder: drawn?.scope === scope ? drawn.kind : null, take };
+  const endTrip = (): void => {
+    const trip = held.current;
+    if (trip?.kind !== "sign_in") return;
+    trip.superseded = true;
+    held.current = null;
+    setDrawn(null);
+  };
+  return { holder: drawn?.scope === scope ? drawn.kind : null, take, endTrip };
 }
 
 interface PressedSlackAppWrite {
@@ -424,13 +427,24 @@ function selectRefusedConnect(mutation: Mutation): RefusedConnect | null {
 function useConnectRefusal(
   bot: ConnectorBotKey,
   botName: string,
-): SlackAppRefusal | null {
+): {
+  readonly refusal: SlackAppRefusal | null;
+  readonly forget: () => void;
+} {
   const viewer = useBotConnectorViewer();
+  const cache = useQueryClient().getMutationCache();
+  const mutationKey = botConnectorMutationKeys.writeSlackApp(viewer, bot);
   const lastPress = useMutationStateOf(
-    { mutationKey: botConnectorMutationKeys.writeSlackApp(viewer, bot) },
+    { mutationKey },
     selectRefusedConnect,
   ).at(-1);
-  return lastPress?.botName === botName ? lastPress.refusal : null;
+  return {
+    refusal: lastPress?.botName === botName ? lastPress.refusal : null,
+    forget: () => {
+      for (const press of cache.findAll({ mutationKey, status: "success" }))
+        cache.remove(press);
+    },
+  };
 }
 
 /** A Connect answered, with no app and nothing that says why. */
@@ -442,8 +456,8 @@ function endedWithoutReason(slackApp: SlackAppState): boolean {
 }
 
 export interface SlackAppConnectPress {
-  /** Opens Slack's own page, then calls back on the return or a cancel. */
-  readonly signIn: (onSignedIn: () => void, onCancelled: () => void) => void;
+  /** Opens Slack's own page, then calls back on the return or any other end. */
+  readonly signIn: (onSignedIn: () => void, onEnded: () => void) => void;
   /** The bot turned out to answer with its handle here. */
   readonly onHandle: () => void;
 }
@@ -461,8 +475,14 @@ export interface BotSlackApp {
   /** The last press that failed, until the next one or until the app changes. */
   readonly failed: SlackAppWrite["op"] | null;
   readonly connect: (press: SlackAppConnectPress) => void;
-  /** Disconnect, and Cancel while a Connect waits. Settles either way. */
-  readonly disconnect: (installKey: string) => Promise<void>;
+  /** Opens Slack's page first, where the server already awaits its answer. */
+  readonly finish: (press: SlackAppConnectPress) => void;
+  /** Lets go of a trip to Slack's page. Its return adds no bot any more. */
+  readonly endTrip: () => void;
+  /** Clears what the last press left on the row. */
+  readonly dismiss: () => void;
+  /** Disconnect, and Cancel while a Connect waits. Tells whether the app is gone. */
+  readonly disconnect: (installKey: string) => Promise<boolean>;
 }
 
 export function useBotSlackApp(args: {
@@ -487,21 +507,22 @@ export function useBotSlackApp(args: {
   );
   const mayWrite = useLiveFlag(canEdit && offered);
   const { mutateAsync } = useBotSlackAppMutation(bot, mayWrite);
-  const connectRefusal = useConnectRefusal(bot, botName);
+  const { refusal: connectRefusal, forget } = useConnectRefusal(bot, botName);
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   const [failed, setFailed] = useState<FailedSlackAppWrite | null>(null);
 
   /** A request can fail here and still have landed: the read decides. */
-  const fail = (op: SlackAppWrite["op"]): void => {
+  const fail = (op: SlackAppWrite["op"]): boolean => {
     const left = queryClient.getQueryData<SlackAppState>(
       botConnectorQueryKeys.slackApp(viewer, bot),
     );
-    if (left === undefined) return;
+    if (left === undefined) return true;
     const landed =
       op === "connect" ? left.state === "connected" : !("installKey" in left);
-    if (landed) return;
+    if (landed) return false;
     setFailed({ op, left });
+    return true;
   };
   const send = async (
     press: SlackAppConnectPress,
@@ -535,8 +556,9 @@ export function useBotSlackApp(args: {
     if (hold === null) return;
     setFailed(null);
     press.signIn(() => {
+      const stands = hold.stands();
       hold.release();
-      void send(press, true);
+      if (stands) void send(press, true);
     }, hold.release);
   };
   const state = query.data?.state;
@@ -550,13 +572,19 @@ export function useBotSlackApp(args: {
         : null,
     failed: failed !== null && failed.left === query.data ? failed.op : null,
     connect: (press) => {
-      if (state === "sign_in") openSignIn(press);
-      else if (state === "none") void send(press, false);
+      if (state === "sign_in" || state === "none" || state === "waiting")
+        void send(press, false);
+    },
+    finish: openSignIn,
+    endTrip: slot.endTrip,
+    dismiss: () => {
+      setFailed(null);
+      forget();
     },
     disconnect: async (installKey) => {
-      if (!mayWrite()) return;
+      if (!mayWrite()) return false;
       const hold = slot.take("disconnect");
-      if (hold === null) return;
+      if (hold === null) return false;
       setFailed(null);
       const answer = await mutateAsync({
         op: "disconnect",
@@ -565,7 +593,9 @@ export function useBotSlackApp(args: {
       }).catch(() => null);
       const holds = hold.holds();
       hold.release();
-      if (answer === null && holds) fail("disconnect");
+      if (answer !== null) return true;
+      if (!holds) return false;
+      return !fail("disconnect");
     },
   };
 }
