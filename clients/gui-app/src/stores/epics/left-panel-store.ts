@@ -167,11 +167,10 @@ interface LeftPanelStore {
   readonly mainCollapsedByTabId: Readonly<Record<string, boolean>>;
   readonly sidebarWidthPx: number;
   /**
-   * Per-section collapse, for Bots and for a panel that is one of a STACKED
-   * PAIR (L-166). A stacked section hands its space to its partner; Bots alone
-   * leaves the body empty under its header, whose chevron opens it again. Any
-   * other panel standing alone is never collapsible and draws no chevron;
-   * "collapse the sidebar" has one owner in
+   * Per-section collapse, obeyed wherever the desktop column draws the panel,
+   * alone or stacked. A collapsed section hands its space to the open ones;
+   * with none open the body is empty under the headers, whose chevrons open
+   * them again. Collapsing the whole sidebar is separate:
    * {@link LeftPanelStore.mainCollapsedByTabId}.
    */
   readonly panelSectionCollapsedByPanelId: PanelSectionCollapsedByPanelId;
@@ -1096,10 +1095,9 @@ export function useActiveLeftPanelId(tabId: string): RailPanelId {
  * moment the rule can be stated as a fact about the result: a new stack opens
  * with both sections showing.
  *
- * It matters because the flag outlives the pair. While two panels are apart
- * neither draws a chevron, so a collapse recorded inside an old pair has no
- * control that could clear it and would otherwise come back, persisted, on a
- * rejoin the user made days later.
+ * It matters because the flag is per panel and outlives the pair: a collapse
+ * made inside an old pair would otherwise come back, persisted, on a rejoin
+ * the user made days later.
  */
 export function expandJoinedPanelSections(
   first: LeftPanelId,

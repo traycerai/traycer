@@ -1763,18 +1763,7 @@ describe("<EpicLeftPanelRail />", () => {
   });
 });
 
-/**
- * The sidebar body draws the one panel the rail says is active, and unless it
- * is Bots it draws it WHOLE (L-157).
- *
- * Per-panel section collapse belongs to Bots and to a stacked member (L-166),
- * and the case that forced that is an upgrade rather than a gesture: a user who collapsed Artifacts while it was
- * stacked under Chats had `{artifacts: true}` written to localStorage, which
- * was harmless while a sibling took the space. With one panel in the body a
- * honoured flag is a title row over an empty column, and the rail cannot clear
- * it - clicking the lit icon collapses the whole main panel instead.
- */
-describe("a displayed panel other than Bots is never collapsed (L-157)", () => {
+describe("a lone panel other than Bots folds and keeps its fold", () => {
   beforeEach(() => {
     resetLeftPanelStore();
     resetDndStore();
@@ -1799,11 +1788,7 @@ describe("a displayed panel other than Bots is never collapsed (L-157)", () => {
     );
   }
 
-  it("draws the body for a lone Git Diff panel a persisted collapse flag names", async () => {
-    // Collapse belongs to Bots and to a stacked pair alone (L-157, L-166): on
-    // any other panel, a flag left in a record by a pair the user has since taken apart must be
-    // inert rather than obeyed, or the whole column is empty with no way back
-    // to it from the rail.
+  it("honours a persisted fold on a lone Git Diff panel and opens it from its header", async () => {
     window.localStorage.setItem(
       persistKey(STORE_KEYS.leftPanel),
       JSON.stringify({
@@ -1817,20 +1802,40 @@ describe("a displayed panel other than Bots is never collapsed (L-157)", () => {
     await useLeftPanelStore.persist.rehydrate();
     renderHost();
 
-    // The body itself, not just its title row: a collapsed section rendered
-    // the header alone, with nothing under it.
-    expect(screen.getByTestId("epic-test-git-diff-body")).toBeTruthy();
+    expect(screen.queryByTestId("epic-test-git-diff-body")).toBeNull();
     expect(
-      screen.getByTestId("epic-left-panel-section-git-diff").children.length,
-    ).toBeGreaterThan(1);
+      screen.getByRole("button", { name: "Expand Git Diff" }),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Git Diff" }));
+    expect(screen.getByTestId("epic-test-git-diff-body")).toBeTruthy();
+  });
+
+  it("persists folding the lone panel across store reset and rehydration", async () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+    renderHost();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Git Diff" }));
+    expect(screen.queryByTestId("epic-test-git-diff-body")).toBeNull();
+
+    const key = persistKey(STORE_KEYS.leftPanel);
+    const savedRecord = window.localStorage.getItem(key);
+    if (savedRecord === null) throw new Error("left panel state was not saved");
+    cleanup();
+    resetLeftPanelStore();
+    window.localStorage.setItem(key, savedRecord);
+    await useLeftPanelStore.persist.rehydrate();
+    renderHost();
+
+    expect(screen.queryByTestId("epic-test-git-diff-body")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Expand Git Diff" }),
+    ).not.toBeNull();
   });
 });
 
 /**
  * A stacked pair shares the body as two sections with a resize handle
- * between them; a lone panel is the one section above (L-166). This describes
- * the split the stacked shape draws, and that the same rail with its link
- * removed collapses back to the lone, uncollapsible shape.
+ * between them; a lone panel is one section without a split handle. Every
+ * section keeps its fold control in either shape.
  *
  * Terminals with Browsers rather than the shipped Bots-with-Artifacts pair,
  * because those two panels' bodies render without an epic session - the same
@@ -1839,7 +1844,7 @@ describe("a displayed panel other than Bots is never collapsed (L-157)", () => {
  * the source, so Terminals stays above Browsers and nothing is reordered
  * (L-170).
  */
-describe("a stacked pair vs a lone panel in the body (L-166)", () => {
+describe("a stacked pair vs a lone panel in the body", () => {
   beforeEach(() => {
     resetLeftPanelStore();
     resetDndStore();
@@ -1881,7 +1886,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
     ).map((section) => section.getAttribute("data-left-panel-section-id"));
   }
 
-  it("draws two sections with a handle for a stack and one uncollapsible section otherwise", () => {
+  it("draws fold controls for two stacked sections and for a lone section", () => {
     useLeftPanelStore.getState().setActivePanelId(TAB_ID, "terminals");
     act(() => {
       applyRail(
@@ -1897,8 +1902,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
 
     expect(sectionIds()).toEqual(["terminals", "browsers"]);
     expect(screen.getByTestId("split-resize-handle")).not.toBeNull();
-    // Each half of the pair gets its own collapse control, because each has a
-    // partner to hand its space to.
+    // Each section keeps its own fold control.
     expect(
       screen.getByRole("button", { name: "Collapse Terminals" }),
     ).not.toBeNull();
@@ -1907,8 +1911,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
     ).not.toBeNull();
 
     cleanup();
-    // The link taken out: the same active panel now stands alone, with no
-    // partner to share the handle - or the collapse - with (L-157).
+    // With the stack removed, the section still has its own fold control.
     act(() => {
       applyRail(
         unstackRail(
@@ -1921,11 +1924,12 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
 
     expect(sectionIds()).toEqual(["terminals"]);
     expect(screen.queryByTestId("split-resize-handle")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Collapse /u })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Expand /u })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Collapse Terminals" }),
+    ).not.toBeNull();
   });
 
-  it("offers no collapse to the last expanded member of a pair without Bots (L-170)", () => {
+  it("folds the last expanded member of a pair and can open either section again", () => {
     useLeftPanelStore.getState().setActivePanelId(TAB_ID, "terminals");
     act(() => {
       applyRail(
@@ -1941,17 +1945,24 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Browsers" }));
 
-    // Collapsing the other one too would leave two title rows over an empty
-    // column, which is the promise "a collapsed section hands its space to
-    // its partner" could not keep. The control is not offered rather than
-    // offered and refused.
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Terminals" }));
+    expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+    expect(screen.queryByTestId("epic-test-terminals-body")).toBeNull();
+    expect(screen.queryByTestId("epic-test-browsers-body")).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Collapse Terminals" }),
-    ).toBeNull();
-    // The collapsed one keeps its control, because that control is its Expand.
+      screen.getByRole("button", { name: "Expand Terminals" }),
+    ).not.toBeNull();
     expect(
       screen.getByRole("button", { name: "Expand Browsers" }),
     ).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Terminals" }));
+    expect(screen.getByTestId("epic-test-terminals-body")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Browsers" }));
+    expect(
+      screen
+        .getByRole("button", { name: "Collapse Browsers" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
   });
 
   it("hands a collapsed section's space to its partner", () => {
@@ -1970,8 +1981,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Browsers" }));
 
-    // Both sections are still drawn - the collapsed one as its header alone,
-    // and the partner still with its body - so the column is never empty.
+    // Both sections remain; the folded one draws only its header.
     expect(sectionIds()).toEqual(["terminals", "browsers"]);
     expect(
       screen.getByTestId("epic-left-panel-section-browsers").className,
@@ -2078,7 +2088,28 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
       expect(screen.getByTestId("epic-test-git-diff-body")).not.toBeNull();
     });
 
-    it("opens a member of the pair left behind when the only expanded one leaves the stack", () => {
+    it("keeps the third panel foldable after two folds and opens it again", () => {
+      stackThree();
+      collapse("terminals", "browsers");
+      renderHost();
+
+      expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+      expect(screen.queryByTestId("epic-test-terminals-body")).toBeNull();
+      expect(screen.queryByTestId("epic-test-browsers-body")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Collapse Git Diff" }),
+      ).not.toBeNull();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Collapse Git Diff" }),
+      );
+      expect(screen.queryByTestId("epic-test-git-diff-body")).toBeNull();
+      expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Git Diff" }));
+      expect(screen.getByTestId("epic-test-git-diff-body")).toBeTruthy();
+    });
+
+    it("keeps the saved folds when a panel leaves the stack", () => {
       stackThree();
       collapse("terminals", "browsers");
       act(() => {
@@ -2087,13 +2118,20 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
       renderHost();
 
       expect(sectionIds()).toEqual(["terminals", "browsers"]);
-      // Two bare headers over an empty column is the state this must not draw.
+      // Both saved folds remain effective after the open member leaves.
       const flexNone = ["terminals", "browsers"].filter((panelId) =>
         screen
           .getByTestId(`epic-left-panel-section-${panelId}`)
           .className.includes("flex-none"),
       );
-      expect(flexNone).toHaveLength(1);
+      expect(flexNone).toHaveLength(2);
+      expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Expand Terminals" }),
+      ).not.toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Expand Browsers" }),
+      ).not.toBeNull();
     });
   });
 

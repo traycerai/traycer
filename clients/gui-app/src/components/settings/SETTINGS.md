@@ -3205,11 +3205,12 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       A HIDDEN panel drops out of its stack for display only - the rest stand
       as a smaller stack, or alone, on the rail and in the body, and showing the
       panel again puts it back.
-      A member joining a stack opens with its section showing: the collapse
-      flag outlives the stack, and a panel standing alone draws no chevron that
-      could clear it (L-170).
-      The last expanded member can never be collapsed, because a collapse hands
-      its space to the members still open.
+      A member joining a stack opens with its section showing, whatever its
+      collapse flag said before the join (L-170).
+      Every section can be collapsed, the last open one and a panel standing
+      alone too. A collapse hands its space to the members still open; with
+      none open the column is headers over empty space, and each header's
+      chevron opens its section again.
       `railDisplayEntries` (`lib/layout/rail.ts`) is what every rail SURFACE
       walks - the icon column, the sample scene's copy and the preset card's
       miniature - so the capsule rule and the hidden-member rule are written
