@@ -8,6 +8,12 @@ import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useCloudReadAllowed } from "@/hooks/environment/use-gitlab-projects";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 
+// Under the connector list's key, so whatever reads that list again reads this
+// too.
+export function slackServiceKey(environmentId: string, viewerId: string) {
+  return [...connectorServicesScopeKey(environmentId, viewerId), "slack"];
+}
+
 /** What Slack's row says beyond the connectors list. Null while that is nothing. */
 export function useSlackServiceQuery(
   environmentId: string | null,
@@ -19,12 +25,7 @@ export function useSlackServiceQuery(
     // `source` is the sign-in of the viewer the key already names.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions({
-      // Under the connector list's key, so whatever reads that list again reads
-      // this too.
-      queryKey: [
-        ...connectorServicesScopeKey(environmentId ?? "", viewerId),
-        "slack",
-      ],
+      queryKey: slackServiceKey(environmentId ?? "", viewerId),
       meta: signInReadMeta(viewerId, null),
       retry: false,
       enabled: source !== null && allowed && environmentId !== null,

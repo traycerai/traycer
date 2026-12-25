@@ -138,17 +138,16 @@ export interface ConnectorPress {
         reconnect?: boolean;
         /** Only says who the person is in the workspace that is connected. */
         person?: boolean;
-        /** The bot whose wait ends if the person cancels on Slack's page. */
-        waitingBot?: string;
       }
     | { kind: "custom"; serverId: string; updatedAt: string };
   /** The bot it was pressed for, which the server can put on by itself. */
   readonly bot?: ConnectorBotKey;
   /**
    * Told once: while the page that pressed is still there, or whatever became
-   * of the page where the press names its bot.
+   * of the page where the press names its bot. `cancelledHere`: in the app, and
+   * not on the service's own page.
    */
-  readonly ended?: (end: ReturnEnd) => void;
+  readonly ended?: (end: ReturnEnd, cancelledHere: boolean) => void;
 }
 
 /** What a connection was started for, so it can start again from a fresh read. */
@@ -654,12 +653,7 @@ async function selectStart(
   const selection: ConnectorReturnSelection =
     target.person === true
       ? { ...selectedPart(row, false), part: "person" }
-      : {
-          ...selectedPart(row, tools),
-          ...(target.waitingBot === undefined
-            ? {}
-            : { botChatId: target.waitingBot }),
-        };
+      : selectedPart(row, tools);
   return admission.continuesToEvents
     ? continuingToEvents(row, selection)
     : selection;
@@ -1201,7 +1195,8 @@ class Connection {
     const told = this.cancelling ? "cancelled" : how;
     this.remove();
     for (const press of [this.press, ...this.followers])
-      if (press.bot !== undefined || press.lifetime()) press.ended?.(told);
+      if (press.bot !== undefined || press.lifetime())
+        press.ended?.(told, this.cancelling);
   }
   /** Tells every press whose page is still there why the attempt failed. */
   private tellRefused(code: string, serverId: string | null): void {
@@ -1349,12 +1344,7 @@ class Connection {
     const challenge = await deriveCodeChallenge(verifier);
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     // Older apps refuse their whole saved list over a field they don't know.
-    const {
-      continueTo,
-      githubLinkId: _bound,
-      botChatId: _waiting,
-      ...saved
-    } = selection;
+    const { continueTo, githubLinkId: _bound, ...saved } = selection;
     this.askedForEvents =
       continueTo !== undefined || selection.part === "events";
     const attempt: Attempt = {

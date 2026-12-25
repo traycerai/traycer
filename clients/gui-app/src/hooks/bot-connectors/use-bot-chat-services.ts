@@ -29,7 +29,7 @@ import {
 
 const STALE_MS = 60_000;
 /** Slack says once a minute that it holds messages back. */
-const PAUSED_POLL_MS = 60_000;
+export const PAUSED_POLL_MS = 60_000;
 const ADMIN_POLL_MS = 15 * 60_000;
 
 type ChatServices = readonly ChatService[] | null;
@@ -77,7 +77,7 @@ export function useBotChatServicesQuery(
   return query;
 }
 
-type ChatServicePress = Pick<ChatServiceWrite, "provider" | "action">;
+export type ChatServicePress = Pick<ChatServiceWrite, "provider" | "action">;
 
 interface PressedChatService {
   readonly queryClient: QueryClient;
@@ -85,7 +85,7 @@ interface PressedChatService {
   readonly bot: ConnectorBotKey;
 }
 
-async function writeChatService(
+export async function writeChatService(
   press: ChatServicePress,
   { queryClient, viewer, bot }: PressedChatService,
 ): Promise<string | null> {

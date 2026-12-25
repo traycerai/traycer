@@ -309,7 +309,11 @@ function AttemptRow(props: {
       text={status.line}
       actions={
         code.view === null ? (
-          <AttemptWaysOn view={view} onEnterCode={code.open} />
+          <AttemptWaysOn
+            view={view}
+            onEnterCode={code.open}
+            onCancel={returnActions(view).cancel}
+          />
         ) : null
       }
       end={

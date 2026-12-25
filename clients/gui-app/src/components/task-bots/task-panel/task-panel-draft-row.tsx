@@ -68,6 +68,7 @@ export function DraftBotRow(props: {
           <BotStateMarks
             state={sent ? WORKING : RESTING}
             activity={{ word: sent ? "Working" : "Draft", detail: null }}
+            pausedService={null}
             className="pointer-events-none"
           />
         </div>

@@ -82,7 +82,7 @@ describe("a connector right after its Disconnect", () => {
     },
     {
       name: "Slack",
-      disconnect: "Disconnect",
+      disconnect: "Disconnect for Acme",
       mount: () => mountBrowserSignIn("slack", Promise.resolve()),
     },
     {

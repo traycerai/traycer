@@ -40,11 +40,8 @@ import {
   offeredBy,
   waitForOffer,
 } from "./connector-list-test-support";
+import { disconnectEntry } from "./environment-connectors-plain-row-fixtures";
 
-/** GitLab's Disconnect also says which environment it is for. */
-function disconnectLabel(catalogueId: string): string {
-  return catalogueId === "gitlab" ? "Disconnect for Acme" : "Disconnect";
-}
 const TOOLS_STAMP = {
   serverId: SELECTED_TOOLS_SERVER_ID,
   updatedAt: "2026-12-12T08:30:00.000Z",
@@ -203,7 +200,7 @@ async function mountService(state: ServiceState): Promise<MountedService> {
   // A sign-in never finished, beside bots not yet approved, is part of the
   // service's own row, which has no server to list tools of.
   const folded = state.server === "signed_out" && state.events === WAITING;
-  const disconnect = disconnectLabel(state.catalogueId);
+  const disconnect = disconnectEntry(entry.name);
   // With a server of its own, the row's "⋯" also holds its tools.
   const offered =
     state.server === "absent" || folded
