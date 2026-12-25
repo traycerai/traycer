@@ -1503,9 +1503,8 @@ variable". The one exception is the auto-mode policy file's own
 through the window's own host, and every `environment.secrets.*` call names its
 environment (`hooks/environment/use-addressed-environment.ts`): a team's id on
 its pages, Personal's own id on the Personal pick (from `environment.list`,
-`ownerKind: "user"`, the resolver Details shares), and the host's own only on a
-Local pick, so a host that has not moved its settings still reads Personal's. A
-read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
+`ownerKind: "user"`, the resolver Details shares). A Local pick has none, so the
+page is the move's offer there (`environment/local-move-page.tsx`). A read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
 by you 24 Oct" ("replaced by you" after a replacement, from the current version)
 with **Replace**, **Remove** and **Details**; Details holds **Verify**
 (`environment.secrets.verify` by id), the rotation, **Versions** (Undo, Restore
@@ -1552,9 +1551,7 @@ a query or mutation, so it reaches no cache, and closing the dialog drops it. A
 refusal shows the host's words (`Connect to manage secrets.` when nothing was
 sent, with no session on this computer) or the `secretChangeRefusalLine` for a create refusal's code;
 `destination_unresolvable` reads "Couldn't reach <address>. Check the server
-address, then save again." On a team's host the page is the team line, no list;
-on a host whose version predates the page, "Update this host to use your secrets
-here." **Replace** (`environment.secrets.replaceValue`, compare-and-set on the
+address, then save again." **Replace** (`environment.secrets.replaceValue`, compare-and-set on the
 version the list showed; a stale answer asks to look again) carries the same
 custody sentence, and the row then reads the rotation
 (`environment.secrets.rotation`, polled every 3 s only while it moves): "New
@@ -2876,7 +2873,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`).
     `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this."; its stored value is kept.
     A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
-    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
+    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Composer opens with **`Toolbar style`** (`model.toolbarStyle`, Flat or Bordered, drawn as the real buttons): it styles every toolbar button, so it is an area row rather than a detail of the Model region it is stored on (C3).
     Usage and resources opens with **`Status bar on small screens`** where the phone layout is drawn (see Responsive Behavior).
@@ -5162,7 +5159,13 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       even if the independent `autoJudge.set` line cannot save an effort and
       hides the footer. Below the `get` effort line it makes no effort claim.
       The rail commits only a provider that can run here. One that cannot
-      shows its sign-in or install steps and saves nothing.
+      shows its sign-in or install steps and saves nothing. A provider the
+      host never judges on (`canJudge: false` on its `agent.gui.listHarnesses`
+      row) is not listed at all: no rail entry, no models in a search
+      (`listsHarness` on the picker's `embedding`, `harnessCanJudge`). A judge
+      already stored on it keeps its face and gets the amber
+      `unsupported-harness` line, and as a last pick it reads "Can't judge
+      here" and opens the picker.
       - **Its effort footer is the judge's Effort control** (`withReasoning`
         on while the host's negotiated `autoJudge.set` is `1.3` or later,
         `autoJudgeSetStoresReasoningEffort`, AND the seed is the pick on
@@ -5277,10 +5280,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       none. `last` can run when `judgeWarningCause` over it, with
       `blocked: null`, finds nothing. Two findings that check cannot make
       before a save, and the save's echo corrects both in one round trip with
-      its amber line: the host's own `unsupported-harness` verdict, which the
-      host computes only for the stored selection; and a model the machine
-      no longer offers, known only once that provider's models load, which
-      the card does not wait on before it can be clicked.
+      its amber line: the `unsupported-harness` verdict of a host too old to
+      send `canJudge`, computed only for the stored selection; and a model the
+      machine no longer offers, known only once that provider's models load,
+      which the card does not wait on before it can be clicked.
       - A host that cannot store a selection (`autoJudge.set` unsupported,
         said in one line) shows its row's face at full opacity, inert, with
         the picker disabled.
@@ -5775,8 +5778,8 @@ min`): "The judge didn't finish in time, so it's asking you instead."
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
-  Local row, as for MCP servers, Skills and Sandboxes, the page stays in the
-  rail and shows the move's offer instead (`environment/local-move-page.tsx`):
+  Local row, as for Sandboxes and Secrets, the page shows the move's offer
+  instead (`environment/local-move-page.tsx`):
   one line on what the page gives, one on what moving adds, and Move to
   Personal, which opens the move sheet. Later storage rows go here too.
   - **The storage policy** (`panels/storage-policy-section.tsx`,

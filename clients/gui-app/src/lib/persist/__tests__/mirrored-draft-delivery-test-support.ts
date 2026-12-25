@@ -23,6 +23,7 @@ import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 export const identity = {
   epicId: "task",
@@ -170,7 +171,7 @@ export function createMirroredDraftDeliveryHarness() {
 
 export function dispatchCaptured(first: Renderer) {
   const dispatched = first.session.handle.store.getState().sendMessage({
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: target.accountId },
     settings: PICKED_SETTINGS,
     attachments: [],

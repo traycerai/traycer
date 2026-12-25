@@ -156,9 +156,6 @@ export function wheelScaleOf(guestScale: number): number {
     : 1;
 }
 
-/** Chromium's highest finger number, more than a hand's fingers ever get. */
-export const UNUSED_TOUCH_ID = 31;
-
 /**
  * How long after the page answered a lift its tap can still follow: Chromium
  * waits 300 ms for a second tap where one would zoom.
@@ -223,9 +220,20 @@ export class DesktopTouchFrames {
     this.fingers.noteScroll();
   }
 
+  /** As `noteScroll`, but only where no style refuses it. */
+  noteScrollStep(): void {
+    this.fingers.noteStep();
+  }
+
+  /** Whether the fingers' page refuses, by its style, the scroll they began. */
+  isScrollRefused(): boolean {
+    return this.fingers.isRefused() || this.embedScroll.hasRefused();
+  }
+
   /** A script in the embedded page of `sessionId` reports. */
   noteBindingCalled(sessionId: string, params: Record<string, unknown>): void {
     this.embedScroll.bindingCalled(sessionId, params);
+    if (this.embedScroll.hasTaken()) this.fingers.noteTaken();
   }
 
   pinnedRecipient(): DesktopTouchRecipient | null {
@@ -374,19 +382,14 @@ export class DesktopTouchFrames {
     type: "touchCancel" | "touchEnd",
     timestamp: number | null,
   ): Promise<void> {
-    await Promise.all(
-      this.fingers
-        .take(type, [])
-        .map((step) =>
-          this.port
-            .send(
-              "Input.dispatchTouchEvent",
-              timestamp === null ? { ...step } : { ...step, timestamp },
-              sessionId,
-            )
-            .catch(() => undefined),
-        ),
-    );
+    const step = this.fingers.take(type, []);
+    await this.port
+      .send(
+        "Input.dispatchTouchEvent",
+        timestamp === null ? { ...step } : { ...step, timestamp },
+        sessionId,
+      )
+      .catch(() => undefined);
   }
 
   /**
@@ -415,6 +418,10 @@ export class DesktopTouchFrames {
     return this.embedScroll.hasTakenPair();
   }
 
+  hasEmbedKept(): boolean {
+    return this.embedScroll.hasKept();
+  }
+
   /** What to send, in order, for a step whose `points` are the page's own. */
   takeStep(
     type: DesktopTouchEventType,
@@ -436,10 +443,14 @@ export class DesktopTouchFrames {
     if (isAnew) this.embedScroll.landAnew();
     const told = this.embedScroll.tell(type, numbered, seconds, density);
     this.fingers.drawnAt(drawnAt);
+    const before =
+      type === "touchEnd"
+        ? this.fingers.beforeLift(told.points, this.embedScroll.mayScroll())
+        : null;
     const steps = isAnew
       ? this.fingers.landAnew(told.points)
-      : this.fingers.take(type, told.points);
-    return steps.map((step) =>
+      : [this.fingers.take(type, told.points)];
+    return [...(before === null ? [] : [before]), ...steps].map((step) =>
       told.seconds === null ? step : { ...step, timestamp: told.seconds },
     );
   }
@@ -570,7 +581,7 @@ export class DesktopTouchFrames {
         id,
         numbers.size === 0
           ? this.fingers.first(hops.at(-1)?.frameId)
-          : freeNumber(new Set(numbers.values()), recipient.kind === "top"),
+          : this.fingers.another(new Set(numbers.values())),
       );
     }
     const next = fingersAfter(numbers, input);
@@ -1054,17 +1065,6 @@ function fingersAfter(
   if (type === "touchCancel" || touchPoints.length === 0) return new Map();
   const lifted = new Set(touchPoints.map(({ id }) => id));
   return new Map([...fingers].filter(([id]) => !lifted.has(id)));
-}
-
-/**
- * Above those `taken` where the others are told by the lowest number that
- * changes, or a landing would misplace them. Chromium has none above 31.
- */
-function freeNumber(taken: ReadonlySet<number>, isAbove: boolean): number {
-  const above = Math.max(...taken) + 1;
-  let number = isAbove && above < UNUSED_TOUCH_ID ? above : 0;
-  while (taken.has(number)) number += 1;
-  return number;
 }
 
 function finiteOr(value: unknown, fallback: number): number {

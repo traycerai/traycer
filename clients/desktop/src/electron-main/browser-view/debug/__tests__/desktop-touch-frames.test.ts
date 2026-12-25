@@ -15,9 +15,8 @@ import {
   DesktopTouchFrames,
   mapTouchPointsForDispatch,
   type DesktopTouchEmbed,
-  UNUSED_TOUCH_ID,
 } from "../desktop-touch-frames";
-import { TouchFingers } from "../touch-fingers";
+import { TouchFingers, UNUSED_TOUCH_ID } from "../touch-fingers";
 import {
   FakeWebContents,
   type RecordedCommand,
@@ -584,17 +583,17 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
   const send = async (
     type: TouchCommand["type"],
     points: TouchCommand["touchPoints"],
-  ): Promise<void> => {
-    await expect(
-      session.dispatchAround(
-        ROOT_TARGET,
-        touchCommand(type, points),
-        session.inputResetCount(),
-        // The window draws the page at half size.
-        (dispatch) => dispatch(0.5),
-        () => null,
-      ),
-    ).resolves.toMatchObject({ ok: true });
+  ) => {
+    const outcome = await session.dispatchAround(
+      ROOT_TARGET,
+      touchCommand(type, points),
+      session.inputResetCount(),
+      // The window draws the page at half size.
+      (dispatch) => dispatch(0.5),
+      () => null,
+    );
+    expect(outcome).toMatchObject({ ok: true });
+    return outcome;
   };
   /** Without the lifts that only set Chromium's finger count right. */
   const touches = () =>
@@ -2094,6 +2093,128 @@ describe("a second finger after a drag was taken from a page embedded from anoth
   });
 });
 
+describe("a pinch on an embedded page that is busy", () => {
+  const left = { id: 1, x: 80, y: 300 };
+  const right = { id: 2, x: 120, y: 300 };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Two fingers on the embedded page, spread, and the move answered. */
+  async function spreadOnBusyEmbed() {
+    const { harness, send } = await zoomedEmbedTab(new Map());
+    const { session, webContents } = harness;
+    const scales: Array<readonly [number, boolean]> = [];
+    session.subscribeTouchZoom({
+      pageScale: (scale, ended) => scales.push([scale, ended]),
+      tapSettled: () => undefined,
+    });
+    // Only an advance of the clock ends the wait for the page's word.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const report = (payloads: readonly string[]): void => {
+      for (const payload of payloads)
+        webContents.debugger.emitMessage(
+          "Runtime.bindingCalled",
+          { name: "traycerEmbedScrollReport", payload },
+          harness.sessionByFrameId.get("oopif-a"),
+        );
+    };
+    await send("touchStart", [left, right]);
+    report(["landed", "joined"]);
+    await send("touchMove", [
+      { ...left, x: 60 },
+      { ...right, x: 140 },
+    ]);
+    const zooms = () =>
+      webContents.debugger.commands.filter(
+        ({ method }) => method === "Emulation.setPageScaleFactor",
+      );
+    const done: string[] = [];
+    const lift = async (finger: typeof left, name: string) => {
+      const outcome = await send("touchEnd", [finger]);
+      done.push(name);
+      return outcome;
+    };
+    const move = (points: Array<typeof left>) => send("touchMove", points);
+    return { harness, report, zooms, lift, move, done, scales };
+  }
+
+  /** Runs all that is due without a timer. */
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  it("zooms before anything of the lift that waits for the page's word, and answers it with the new scale", async () => {
+    const tab = await spreadOnBusyEmbed();
+    const { webContents } = tab.harness;
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const answer = webContents.debugger.sendCommand;
+    webContents.debugger.sendCommand = async (method, params, sessionId) => {
+      const sent = await answer(method, params, sessionId);
+      if (method === "Emulation.setPageScaleFactor") {
+        reached.resolve();
+        await released.promise;
+      }
+      return sent;
+    };
+    const types = () =>
+      tab.harness.touchCommands().map(({ params }) => params["type"]);
+    const before = types();
+    const lifted = tab.lift(right, "first");
+    await flush();
+    expect(tab.zooms()).toEqual([]);
+    expect(types()).toEqual(before);
+
+    tab.report(["taken", "taken"]);
+    await reached.promise;
+    await flush();
+
+    expect(tab.done).toEqual([]);
+    expect(tab.scales).toEqual([]);
+    // The zoom's cancel.
+    const cancelled = [...before, "touchCancel"];
+    expect(types()).toEqual(cancelled);
+    released.resolve();
+    await expect(lifted).resolves.toMatchObject({
+      ok: true,
+      pageScaleFactor: 4,
+    });
+    expect(tab.zooms().map(({ params }) => params["pageScaleFactor"])).toEqual([
+      4,
+    ]);
+    expect(tab.scales[0]).toEqual([4, false]);
+    // A pinch took the fingers, so their lifts are not the embedded page's.
+    await tab.lift(left, "second");
+    expect(types()).toEqual(cancelled);
+  });
+
+  it("doesn't zoom for two fingers that scroll and come one after the other, the page's word between them", async () => {
+    const tab = await spreadOnBusyEmbed();
+    tab.report(["taken", "taken"]);
+
+    await tab.move([
+      { ...left, x: 60 },
+      { ...right, x: 100 },
+    ]);
+    await tab.lift(right, "first");
+
+    expect(tab.zooms()).toEqual([]);
+  });
+
+  it("lets a lift go as soon as the page keeps the fingers", async () => {
+    const tab = await spreadOnBusyEmbed();
+    const lifted = tab.lift(right, "first");
+    await flush();
+    expect(tab.done).toEqual([]);
+
+    tab.report(["kept"]);
+    await lifted;
+
+    expect(tab.done).toEqual(["first"]);
+    expect(tab.zooms()).toEqual([]);
+  });
+});
+
 describe("the finger count after the debugger puts fingers down", () => {
   const first = { id: 1, x: 40, y: 50 };
   const second = { id: 2, x: 60, y: 50 };
@@ -2188,7 +2309,6 @@ describe("the finger count after the debugger puts fingers down", () => {
 
     expect(touches().slice(down)).toEqual([
       sent("touchMove", [0, 1], undefined),
-      sent("touchMove", [0, 1], undefined),
       sent("touchEnd", [0], undefined),
       sent("touchEnd", [], undefined),
     ]);
@@ -2200,6 +2320,7 @@ describe("the finger count after the debugger puts fingers down", () => {
       place: (finger: typeof first) => finger,
       sessionId: undefined,
       joined: 2,
+      nudges: [],
     },
     {
       where: "an embedded page",
@@ -2209,11 +2330,12 @@ describe("the finger count after the debugger puts fingers down", () => {
         y: 260,
       }),
       sessionId: expect.any(String),
-      joined: 0,
+      joined: 2,
+      nudges: ["touchMove"],
     },
   ])(
     "takes the finger a touchEnd names for the one lifted, on $where, and lifts one unused finger for the next to join",
-    async ({ place, sessionId, joined }) => {
+    async ({ place, sessionId, joined, nudges }) => {
       const { dispatch, touches } = await readyTouches();
 
       await dispatch(touchCommand("touchStart", [place(first), place(second)]));
@@ -2223,7 +2345,7 @@ describe("the finger count after the debugger puts fingers down", () => {
       expect(touches()).toEqual([
         sent("touchStart", [0, 1], sessionId),
         evening(sessionId),
-        sent("touchMove", [0, 1], sessionId),
+        ...nudges.map((type) => sent(type, [0, 1], sessionId)),
         sent("touchEnd", [0], sessionId),
         sent("touchStart", [1, joined], sessionId),
         evening(sessionId),
@@ -2244,9 +2366,7 @@ describe("the finger count after the debugger puts fingers down", () => {
       sent("touchStart", [0, 1, 2], undefined),
       evening(undefined),
       evening(undefined),
-      sent("touchMove", [0, 1, 2], undefined),
       sent("touchEnd", [0], undefined),
-      sent("touchMove", [1, 2], undefined),
       sent("touchEnd", [1], undefined),
       sent("touchStart", [2, 3], undefined),
       evening(undefined),
@@ -2320,7 +2440,7 @@ describe("the number Chromium is told a finger by", () => {
           ? []
           : [{ type: command.params["type"], fingers }];
       });
-    /** A gesture that scrolls: `fingers` land in turn and lift as `lifts`. */
+    /** A gesture that scrolls: `fingers` land in turn, move and lift as `lifts`. */
     const scroll = async (
       fingers: readonly Finger[],
       lifts: readonly Finger[],
@@ -2328,6 +2448,10 @@ describe("the number Chromium is told a finger by", () => {
       for (let count = 1; count <= fingers.length; count += 1)
         await step("touchStart", fingers.slice(0, count));
       harness.session.notifyTouchScrollStarted();
+      await step(
+        "touchMove",
+        fingers.map((finger) => ({ ...finger, x: finger.x + 4 })),
+      );
       for (const finger of lifts.slice(0, -1)) await step("touchEnd", [finger]);
       await step("touchEnd", []);
     };
@@ -2345,17 +2469,62 @@ describe("the number Chromium is told a finger by", () => {
   const left = onPage(1, 40);
   const right = onPage(2, 60);
 
-  it.each([
-    { liftedFirst: "the left", lifts: [left, right], number: 1 },
-    { liftedFirst: "the right", lifts: [right, left], number: 0 },
+  const both = [onPage(1, 44), onPage(2, 64)];
+
+  it.each<{
+    readonly end: string;
+    readonly steps: ReadonlyArray<
+      readonly [TouchCommand["type"], readonly Finger[]]
+    >;
+    readonly number: number;
+  }>([
+    {
+      end: "the first lifts first",
+      steps: [
+        ["touchEnd", [left]],
+        ["touchEnd", []],
+      ],
+      number: 1,
+    },
+    {
+      end: "the second lifts first and the first stays still",
+      steps: [
+        ["touchEnd", [right]],
+        ["touchEnd", []],
+      ],
+      number: 1,
+    },
+    {
+      end: "the second lifts first and the first moves on alone",
+      steps: [
+        ["touchEnd", [right]],
+        ["touchMove", [onPage(1, 48)]],
+        ["touchEnd", []],
+      ],
+      number: 0,
+    },
+    {
+      end: "both are cancelled",
+      steps: [["touchCancel", []]],
+      number: 1,
+    },
   ])(
-    "gives the finger after a scroll the number of the one that lifted last, $liftedFirst of two having lifted first",
-    async ({ lifts, number }) => {
-      const { scroll, numberOf } = await readyFingers();
-      await scroll([onPage(5, 40)], [onPage(5, 40)]);
+    "gives the finger after a scroll the number of the one that moved last, when both moved and then $end",
+    async ({ steps, number }) => {
+      const { harness, step, sent, numberOf } = await readyFingers();
+      await step("touchStart", [left]);
+      await step("touchStart", [left, right]);
+      harness.session.notifyTouchScrollStarted();
+      await step("touchMove", both);
+      const moved = sent().length;
 
-      await scroll([left, right], lifts);
+      for (const [type, points] of steps) await step(type, points);
 
+      expect(
+        sent()
+          .slice(moved)
+          .map(({ type }) => type),
+      ).toEqual(steps.map(([type]) => type));
       expect(await numberOf(onPage(6, 40))).toBe(number);
     },
   );
@@ -2384,7 +2553,307 @@ describe("the number Chromium is told a finger by", () => {
     expect(await numberOf(onEmbed(7))).toBe(2);
   });
 
-  it("moves a staying finger a little before each lift that leaves fingers down, and then sends its true place", async () => {
+  it.each<{
+    readonly when: string;
+    readonly isStepped: boolean;
+    readonly end: readonly [TouchCommand["type"], readonly Finger[]];
+    readonly sends: ReadonlyArray<{
+      readonly type: TouchCommand["type"];
+      readonly fingers: readonly Finger[];
+    }>;
+    readonly number: number;
+  }>([
+    {
+      when: "the second, which moved last, lifts",
+      isStepped: true,
+      end: ["touchEnd", [onPage(2, 64)]],
+      sends: [
+        { type: "touchMove", fingers: [at(0, 44.5), at(1, 64)] },
+        { type: "touchEnd", fingers: [at(1, 64)] },
+      ],
+      number: 0,
+    },
+    {
+      when: "the first lifts and the one that moved last stays",
+      isStepped: true,
+      end: ["touchEnd", [onPage(1, 44)]],
+      sends: [{ type: "touchEnd", fingers: [at(0, 44)] }],
+      number: 1,
+    },
+    {
+      when: "the second lifts and the scroll made no step",
+      isStepped: false,
+      end: ["touchEnd", [onPage(2, 64)]],
+      sends: [{ type: "touchEnd", fingers: [at(1, 64)] }],
+      number: 1,
+    },
+    {
+      when: "both lift in one step",
+      isStepped: true,
+      end: ["touchEnd", both],
+      sends: [{ type: "touchEnd", fingers: [at(0, 44), at(1, 64)] }],
+      number: 1,
+    },
+    {
+      when: "both are cancelled",
+      isStepped: true,
+      end: ["touchCancel", []],
+      sends: [{ type: "touchCancel", fingers: [] }],
+      number: 1,
+    },
+  ])(
+    "keeps number $number for the next gesture when $when",
+    async ({ isStepped, end, sends, number }) => {
+      const { harness, step, sent, numberOf } = await readyFingers();
+      await step("touchStart", [left]);
+      await step("touchStart", [left, right]);
+      harness.session.notifyTouchScrollStarted();
+      await step("touchMove", both);
+      if (isStepped) harness.session.notifyTouchScrollStepped();
+      const moved = sent().length;
+
+      await step(...end);
+
+      expect(sent().slice(moved)).toEqual(sends);
+      // Whatever is still down.
+      await step("touchEnd", []);
+      expect(await numberOf(onPage(6, 40))).toBe(number);
+    },
+  );
+
+  describe("on an embedded page", () => {
+    const embedded = (id: number, x: number): Finger => ({ id, x, y: 260 });
+    /** As it is sent: the page starts at (30, 210). */
+    const inEmbed = (number: number, x: number): Finger => ({
+      id: number,
+      x,
+      y: 50,
+    });
+    const first = embedded(1, 100);
+    const second = embedded(2, 160);
+    const moved = [embedded(1, 104), embedded(2, 164)];
+
+    async function embeddedFingers() {
+      const fingers = await readyFingers();
+      const report = (words: readonly string[]): void => {
+        for (const payload of words)
+          fingers.harness.webContents.debugger.emitMessage(
+            "Runtime.bindingCalled",
+            { name: "traycerEmbedScrollReport", payload },
+            fingers.harness.sessionByFrameId.get("oopif-a"),
+          );
+      };
+      /** Two fingers land, and then both move. */
+      const twoMoved = async (): Promise<void> => {
+        await fingers.step("touchStart", [first]);
+        await fingers.step("touchStart", [first, second]);
+        await fingers.step("touchMove", moved);
+      };
+      return { ...fingers, report, twoMoved };
+    }
+
+    const firstLifts = {
+      end: ["touchEnd", [embedded(1, 104)]] as const,
+      lift: { type: "touchEnd", fingers: [inEmbed(0, 74)] },
+      nudge: {
+        type: "touchMove",
+        fingers: [inEmbed(0, 74), inEmbed(1, 134.5)],
+      },
+    };
+    const secondLifts = {
+      end: ["touchEnd", [embedded(2, 164)]] as const,
+      lift: { type: "touchEnd", fingers: [inEmbed(1, 134)] },
+      nudge: {
+        type: "touchMove",
+        fingers: [inEmbed(0, 74.5), inEmbed(1, 134)],
+      },
+    };
+
+    it.each([
+      {
+        when: "the first lifts and the page has told nothing",
+        words: [],
+        ...firstLifts,
+        isNudged: true,
+      },
+      {
+        when: "the second, which moved last, lifts and the page has told nothing",
+        words: [],
+        ...secondLifts,
+        isNudged: true,
+      },
+      {
+        when: "the page keeps the pinch",
+        words: ["landed", "joined", "kept"],
+        ...firstLifts,
+        isNudged: false,
+      },
+      {
+        when: "the page refused the pinch",
+        words: ["landed", "joined", "refused"],
+        ...firstLifts,
+        isNudged: false,
+      },
+      {
+        when: "Chromium took the fingers after the page kept the pinch",
+        words: ["landed", "joined", "kept", "taken"],
+        ...firstLifts,
+        isNudged: true,
+      },
+    ])(
+      "sends a small move before a lift: $isNudged, when $when",
+      async ({ words, end, lift, nudge, isNudged }) => {
+        const { step, sent, report, twoMoved } = await embeddedFingers();
+        await twoMoved();
+        report(words);
+        const before = sent().length;
+
+        await step(...end);
+
+        expect(sent().slice(before)).toEqual(isNudged ? [nudge, lift] : [lift]);
+      },
+    );
+
+    it.each([
+      { end: "touchCancel" as const, fingers: 2 },
+      { end: "touchEnd" as const, fingers: 2 },
+      { end: "touchEnd" as const, fingers: 1 },
+    ])(
+      "sends nothing before a $end that names none of $fingers fingers",
+      async ({ end, fingers }) => {
+        const { step, sent } = await embeddedFingers();
+        await step("touchStart", [first]);
+        if (fingers === 2) await step("touchStart", [first, second]);
+        const before = sent().length;
+
+        await step(end, []);
+
+        expect(sent().slice(before)).toEqual([{ type: end, fingers: [] }]);
+      },
+    );
+
+    it.each([
+      {
+        when: "Chromium took the fingers",
+        before: ["landed", "joined", "taken"],
+        after: [],
+        number: 1,
+      },
+      {
+        when: "the page tells that only after the last lift",
+        before: ["landed", "joined"],
+        after: ["taken"],
+        number: 1,
+      },
+      {
+        when: "Chromium did not take them",
+        before: ["landed", "joined"],
+        after: [],
+        number: 0,
+      },
+    ])(
+      "gives the next gesture number $number when $when",
+      async ({ before, after, number }) => {
+        const { step, sent, report, twoMoved } = await embeddedFingers();
+        await twoMoved();
+        report(before);
+        await step("touchEnd", []);
+        report(after);
+        const down = sent().length;
+
+        await step("touchStart", [first]);
+
+        expect(sent().slice(down)).toEqual([
+          { type: "touchStart", fingers: [inEmbed(number, 70)] },
+        ]);
+      },
+    );
+
+    it.each([
+      {
+        when: "it lifted before anything scrolled",
+        isScrolled: false,
+        words: [],
+        numbers: [2, 1, 3],
+      },
+      {
+        when: "the gesture had scrolled before it lifted",
+        isScrolled: true,
+        words: [],
+        numbers: [2, 3, 4],
+      },
+      {
+        when: "Chromium had taken the fingers",
+        isScrolled: false,
+        words: ["landed", "joined", "taken"],
+        numbers: [2, 3, 4],
+      },
+    ])(
+      "numbers the next three fingers $numbers after the finger with the kept number lifted first, when $when",
+      async ({ isScrolled, words, numbers }) => {
+        const { harness, step, sent, report, twoMoved } =
+          await embeddedFingers();
+        const latest = () =>
+          sent()
+            .at(-1)
+            ?.fingers.map(({ id }) => id);
+        // Keeps number 1 for the page.
+        await twoMoved();
+        report(["landed", "joined", "taken"]);
+        await step("touchEnd", []);
+        await step("touchStart", [first]);
+        await step("touchStart", [first, second]);
+        if (isScrolled) harness.session.notifyTouchScrollStarted();
+        report(words);
+        await step("touchEnd", [first]);
+        harness.session.notifyTouchScrollStarted();
+        await step("touchMove", [embedded(2, 164)]);
+        await step("touchEnd", []);
+
+        await step("touchStart", [first]);
+        await step("touchStart", [first, second]);
+        await step("touchStart", [first, second, embedded(3, 220)]);
+
+        expect(latest()).toEqual(numbers);
+        // Once that number has landed again, it is no longer asked for.
+        await step("touchEnd", []);
+        await step("touchStart", [first]);
+        await step("touchStart", [first, second]);
+        expect(latest()).toEqual([2, 3]);
+      },
+    );
+
+    it("sends a small move before the first of two lifts, and none before the last", async () => {
+      const { step, sent, twoMoved } = await embeddedFingers();
+      await twoMoved();
+      const before = sent().length;
+
+      await step(...firstLifts.end);
+      await step("touchEnd", []);
+
+      expect(sent().slice(before)).toEqual([
+        firstLifts.nudge,
+        firstLifts.lift,
+        { type: "touchEnd", fingers: [] },
+      ]);
+    });
+
+    it("numbers a finger that joins above those down", async () => {
+      const { step, sent } = await embeddedFingers();
+      await step("touchStart", [first]);
+      await step("touchStart", [first, second]);
+      await step("touchEnd", [first]);
+      const before = sent().length;
+
+      await step("touchStart", [second, embedded(3, 220)]);
+
+      expect(sent().slice(before)).toEqual([
+        { type: "touchStart", fingers: [inEmbed(1, 130), inEmbed(2, 190)] },
+      ]);
+    });
+  });
+
+  it("sends each lift of three fingers alone, and the staying finger's move at its true place", async () => {
     const { step, sent } = await readyFingers();
     const third = onPage(3, 80);
     await step("touchStart", [left]);
@@ -2398,16 +2867,14 @@ describe("the number Chromium is told a finger by", () => {
     await step("touchEnd", []);
 
     expect(sent().slice(down)).toEqual([
-      { type: "touchMove", fingers: [at(0, 40), at(1, 60.5), at(2, 80)] },
       { type: "touchEnd", fingers: [at(0, 40)] },
-      { type: "touchMove", fingers: [at(1, 60), at(2, 80.5)] },
       { type: "touchEnd", fingers: [at(1, 60)] },
       { type: "touchMove", fingers: [at(2, 80)] },
       { type: "touchEnd", fingers: [] },
     ]);
   });
 
-  it("moves the first of two fingers before their cancel, and keeps its number after a scroll", async () => {
+  it("sends a cancel of two fingers alone, and after a scroll keeps the number of the one that moved", async () => {
     const { harness, step, sent, numberOf } = await readyFingers();
     // The left lifts and another lands, so the first down is not number 0.
     await step("touchStart", [left]);
@@ -2415,21 +2882,22 @@ describe("the number Chromium is told a finger by", () => {
     await step("touchEnd", [left]);
     await step("touchStart", [right, onPage(3, 80)]);
     harness.session.notifyTouchScrollStarted();
+    await step("touchMove", [onPage(2, 64), onPage(3, 80)]);
     const down = sent().length;
 
     await step("touchCancel", []);
 
-    expect(sent().slice(down)).toEqual([
-      { type: "touchMove", fingers: [at(1, 60.5), at(2, 80)] },
-      { type: "touchCancel", fingers: [] },
-    ]);
+    expect(sent().slice(down)).toEqual([{ type: "touchCancel", fingers: [] }]);
     expect(await numberOf(onPage(4, 40))).toBe(1);
   });
 
-  it("sends the move and the lift again, under the same numbers, for a partial lift Chromium refused", async () => {
+  it("sends the move and the lift again, no farther on, for a partial lift Chromium refused", async () => {
     const { harness, step, sent } = await readyFingers();
     await step("touchStart", [left]);
     await step("touchStart", [left, right]);
+    harness.session.notifyTouchScrollStarted();
+    await step("touchMove", both);
+    harness.session.notifyTouchScrollStepped();
     const down = sent().length;
     const fake = harness.webContents.debugger;
     const answer = fake.sendCommand;
@@ -2444,15 +2912,45 @@ describe("the number Chromium is told a finger by", () => {
     };
 
     await expect(
-      harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", [left])),
+      harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchEnd", [onPage(2, 64)]),
+      ),
     ).resolves.toMatchObject({ ok: false, error: { message: "Refused." } });
-    await step("touchEnd", [left]);
+    await step("touchEnd", [onPage(2, 64)]);
 
     const lift = [
-      { type: "touchMove", fingers: [at(0, 40), at(1, 60.5)] },
-      { type: "touchEnd", fingers: [at(0, 40)] },
+      { type: "touchMove", fingers: [at(0, 44.5), at(1, 64)] },
+      { type: "touchEnd", fingers: [at(1, 64)] },
     ];
     expect(sent().slice(down)).toEqual([...lift, ...lift]);
+  });
+
+  it("reuses the kept number lifted after a scroll only began, and not once it stepped", async () => {
+    const numbersAfter = async (
+      isStepped: boolean,
+    ): Promise<readonly number[]> => {
+      const { harness, step, sent, scroll } = await readyFingers();
+      await scroll([left, right], [left, right]);
+      await step("touchStart", [left]);
+      await step("touchStart", [left, right]);
+      harness.session.notifyTouchScrollStarted();
+      if (isStepped) harness.session.notifyTouchScrollStepped();
+      await step("touchEnd", [left]);
+      await step("touchMove", [onPage(2, 64)]);
+      await step("touchEnd", []);
+
+      await step("touchStart", [left]);
+      await step("touchStart", [left, right]);
+      return (
+        sent()
+          .at(-1)
+          ?.fingers.map(({ id }) => id) ?? []
+      );
+    };
+
+    expect(await numbersAfter(false)).toEqual([2, 1]);
+    expect(await numbersAfter(true)).toEqual([2, 3]);
   });
 
   describe("on a tab the window draws smaller", () => {
@@ -2526,9 +3024,45 @@ describe("the number Chromium is told a finger by", () => {
       await step("touchEnd", []);
 
       expect(sent().slice(down)).toEqual([
-        { type: "touchMove", fingers: [at(0, 40.0625), at(1, 50.5)] },
         { type: "touchEnd", fingers: [at(0, 40)] },
         { type: "touchEnd", fingers: [at(1, 60)] },
+      ]);
+    });
+
+    it("gives the finger after a scroll the number of the second, the only one the last step moved", async () => {
+      const { harness, step, sent } = await drawnFingers(0.5);
+      await step("touchStart", [left]);
+      await step("touchStart", [left, right]);
+      harness.session.notifyTouchScrollStarted();
+      await step("touchMove", move(44, 70));
+      await step("touchMove", move(44, 80));
+      await step("touchEnd", [right]);
+      await step("touchEnd", []);
+      const down = sent().length;
+
+      await step("touchStart", [onPage(6, 40)]);
+
+      expect(sent().slice(down)).toEqual([
+        { type: "touchStart", fingers: [at(1, 40)] },
+      ]);
+    });
+
+    it("moves a staying finger from its true place and leaves the lifted one where Chromium was told", async () => {
+      const { harness, step, sent } = await drawnFingers(0.5);
+      await step("touchStart", [left]);
+      await step("touchStart", [left, right]);
+      harness.session.notifyTouchScrollStarted();
+      await step("touchMove", move(44, 70));
+      // The lowest stays put, so it is told 1/16 px beside its place.
+      await step("touchMove", move(44, 80));
+      harness.session.notifyTouchScrollStepped();
+      const moved = sent().length;
+
+      await step("touchEnd", [onPage(2, 80)]);
+
+      expect(sent().slice(moved)).toEqual([
+        { type: "touchMove", fingers: [at(0, 44.5), at(1, 62)] },
+        { type: "touchEnd", fingers: [at(1, 80)] },
       ]);
     });
 
@@ -2578,6 +3112,7 @@ describe("the number Chromium is told a finger by", () => {
         await step("touchStart", [left]);
         await step("touchStart", [left, right]);
         harness.session.notifyTouchScrollStarted();
+        harness.session.notifyTouchScrollStepped();
         await step("touchMove", move(44, 70));
         await step("touchEnd", [left]);
         await step("touchEnd", []);
@@ -2644,6 +3179,288 @@ describe("the number Chromium is told a finger by", () => {
     expect(await numberOf(onPage(3, 40))).toBe(1);
     await happen(harness);
     expect(await numberOf(onPage(4, 40))).toBe(1);
+  });
+
+  describe("the key that ends a glide the page refused", () => {
+    const BACKSPACE = { type: "char", keyCode: "Backspace" };
+    type Signals = "a scroll that is refused" | "a scroll that steps" | "none";
+    type KeyType = "rawKeyDown" | "char" | "keyUp";
+
+    async function refusingPage() {
+      const { harness, step } = await readyFingers();
+      const signal = (signals: Signals): void => {
+        if (signals === "none") return;
+        harness.session.notifyTouchScrollStarted();
+        if (signals === "a scroll that steps")
+          harness.session.notifyTouchScrollStepped();
+      };
+      /** What was sent to the tab's own page past the debugger. */
+      const toPage = (): readonly unknown[] =>
+        harness.webContents.sentMouseEvents;
+      const toFrames = () =>
+        harness.webContents.debugger.commands.filter(
+          ({ method }) => method === "Input.dispatchKeyEvent",
+        );
+      const land = async (
+        fingers: readonly Finger[],
+        signals: Signals,
+        reported: readonly string[],
+      ): Promise<void> => {
+        for (let count = 1; count <= fingers.length; count += 1)
+          await step("touchStart", fingers.slice(0, count));
+        for (const payload of reported)
+          harness.webContents.debugger.emitMessage(
+            "Runtime.bindingCalled",
+            { name: "traycerEmbedScrollReport", payload },
+            harness.sessionByFrameId.get("oopif-a"),
+          );
+        signal(signals);
+      };
+      const key = async (type: KeyType): Promise<void> => {
+        await expect(
+          harness.session.dispatch(ROOT_TARGET, {
+            kind: "cdpDispatchKeyEvent",
+            type,
+            key: "a",
+            code: "KeyA",
+            text: null,
+            modifiers: 0,
+            unmodifiedText: null,
+            windowsVirtualKeyCode: 65,
+            location: 0,
+            isKeypad: false,
+            autoRepeat: false,
+            commands: [],
+          }),
+        ).resolves.toMatchObject({ ok: true });
+      };
+      const lift = () =>
+        harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+      const holdLift = () =>
+        harness.holdAnswer(({ params }) => params["type"] === "touchEnd");
+      return { harness, step, toPage, toFrames, land, key, lift, holdLift };
+    }
+
+    it.each([
+      { fingers: [left], which: "one finger" },
+      { fingers: [left, right], which: "the last of two fingers" },
+    ])(
+      "goes to the tab's page once it has answered the lift of $which",
+      async ({ fingers }) => {
+        const { step, toPage, toFrames, land, lift, holdLift } =
+          await refusingPage();
+        await land(fingers, "a scroll that is refused", []);
+        for (const finger of fingers.slice(0, -1))
+          await step("touchEnd", [finger]);
+        expect(toPage()).toEqual([]);
+        const held = holdLift();
+        const lifted = lift();
+        await held.reached;
+        expect(toPage()).toEqual([]);
+
+        held.release();
+
+        await expect(lifted).resolves.toMatchObject({ ok: true });
+        expect(toPage()).toEqual([BACKSPACE]);
+        expect(toFrames()).toEqual([]);
+      },
+    );
+
+    it("goes to the embedded page whose style refuses a pinch, through the debugger", async () => {
+      const { harness, toPage, toFrames, land, lift } = await refusingPage();
+      await land([onEmbed(3), onEmbed(4)], "a scroll that is refused", [
+        "landed",
+        "joined",
+        "refused",
+      ]);
+
+      await expect(lift()).resolves.toMatchObject({ ok: true });
+
+      expect(toFrames()).toEqual([
+        {
+          method: "Input.dispatchKeyEvent",
+          params: { type: "char", windowsVirtualKeyCode: 8 },
+          sessionId: harness.sessionByFrameId.get("oopif-a"),
+        },
+      ]);
+      expect(toPage()).toEqual([]);
+    });
+
+    it.each([
+      {
+        what: "the tab's page scrolls",
+        fingers: [left, right],
+        signals: "a scroll that steps" as const,
+        reported: [],
+      },
+      {
+        what: "no scroll began",
+        fingers: [left, right],
+        signals: "none" as const,
+        reported: [],
+      },
+      {
+        what: "a script of the embedded page keeps the pinch",
+        fingers: [onEmbed(3), onEmbed(4)],
+        signals: "a scroll that is refused" as const,
+        reported: ["landed", "joined", "kept"],
+      },
+      {
+        what: "Chromium takes a finger of the embedded page",
+        fingers: [onEmbed(3), onEmbed(4)],
+        signals: "a scroll that is refused" as const,
+        reported: ["landed", "joined", "refused", "taken"],
+      },
+    ])("is not sent when $what", async ({ fingers, signals, reported }) => {
+      const { toPage, toFrames, land, lift } = await refusingPage();
+      await land(fingers, signals, reported);
+
+      await expect(lift()).resolves.toMatchObject({ ok: true });
+
+      expect(toPage()).toEqual([]);
+      expect(toFrames()).toEqual([]);
+    });
+
+    it("is sent in a refused gesture after one that scrolled", async () => {
+      const { toPage, land, lift } = await refusingPage();
+      await land([left], "a scroll that steps", []);
+      await lift();
+
+      await land([left], "a scroll that is refused", []);
+      await lift();
+
+      expect(toPage()).toEqual([BACKSPACE]);
+    });
+
+    it.each([
+      { keys: ["rawKeyDown"] as const, sent: [] },
+      { keys: ["rawKeyDown", "char"] as const, sent: [BACKSPACE] },
+      { keys: ["rawKeyDown", "keyUp"] as const, sent: [BACKSPACE] },
+    ])("is sent as $sent after the keys $keys", async ({ keys, sent }) => {
+      const { toPage, land, key, lift } = await refusingPage();
+      for (const type of keys) await key(type);
+      await land([left], "a scroll that is refused", []);
+
+      await expect(lift()).resolves.toMatchObject({ ok: true });
+
+      expect(toPage()).toEqual(sent);
+    });
+
+    it.each([
+      {
+        change: "the attachment is renewed",
+        happen: async (harness: TouchSceneHarness): Promise<void> => {
+          harness.session.renewAttachment();
+          await harness.ready();
+        },
+      },
+      {
+        change: "the debugger attaches again",
+        happen: async (harness: TouchSceneHarness): Promise<void> => {
+          harness.webContents.debugger.emitDetach("target closed");
+          await harness.ready();
+        },
+      },
+    ])(
+      "is sent when $change between a key going down and its letter",
+      async ({ happen }) => {
+        const { harness, toPage, toFrames, land, key, lift } =
+          await refusingPage();
+        await key("rawKeyDown");
+        await happen(harness);
+
+        await land([left, right], "a scroll that is refused", []);
+        await expect(lift()).resolves.toMatchObject({ ok: true });
+
+        expect(toPage()).toEqual([BACKSPACE]);
+        // The letter, late: it still goes out.
+        await key("char");
+        expect(toFrames().map(({ params }) => params["type"])).toEqual([
+          "rawKeyDown",
+          "char",
+        ]);
+      },
+    );
+
+    it("is not sent for a lift Chromium refused", async () => {
+      const { harness, toPage, land, lift } = await refusingPage();
+      await land([left], "a scroll that is refused", []);
+      const fake = harness.webContents.debugger;
+      const answer = fake.sendCommand;
+      fake.sendCommand = async (method, params, sessionId) => {
+        const answered = await answer(method, params, sessionId);
+        if (params["type"] === "touchEnd") throw new Error("Refused.");
+        return answered;
+      };
+
+      await expect(lift()).resolves.toMatchObject({
+        ok: false,
+        error: { message: "Refused." },
+      });
+
+      expect(toPage()).toEqual([]);
+    });
+
+    it("is not sent when the document goes before the lift is answered", async () => {
+      const { harness, toPage, land, lift, holdLift } = await refusingPage();
+      await land([left], "a scroll that is refused", []);
+      const held = holdLift();
+      const lifted = lift();
+      await held.reached;
+
+      harness.session.notifyTouchNavigationStarted();
+      harness.session.notifyDocumentCommitted();
+
+      await expect(lifted).resolves.toMatchObject({ ok: true });
+      expect(toPage()).toEqual([]);
+    });
+
+    it("is not sent to a tab destroyed before the lift is answered", async () => {
+      const { harness, toPage, land, lift, holdLift } = await refusingPage();
+      await land([left], "a scroll that is refused", []);
+      const held = holdLift();
+      const lifted = lift();
+      await held.reached;
+
+      harness.webContents.destroyed = true;
+      held.release();
+
+      await expect(lifted).resolves.toMatchObject({ ok: true });
+      expect(toPage()).toEqual([]);
+    });
+
+    it("leaves the times and places of the touches as they came", async () => {
+      const { harness, toPage } = await refusingPage();
+      const send = async (
+        type: TouchCommand["type"],
+        points: readonly Finger[],
+        timestamp: number,
+      ): Promise<void> => {
+        await expect(
+          harness.session.dispatch(ROOT_TARGET, {
+            ...touchCommand(type, points),
+            timestamp,
+          }),
+        ).resolves.toMatchObject({ ok: true });
+      };
+      await send("touchStart", [left], 10);
+      harness.session.notifyTouchScrollStarted();
+      await send("touchMove", [onPage(1, 50)], 10.01);
+      await send("touchEnd", [], 10.02);
+
+      expect(
+        harness.touchCommands().map(({ params }) => ({
+          type: params["type"],
+          points: params["touchPoints"],
+          timestamp: params["timestamp"],
+        })),
+      ).toEqual([
+        { type: "touchStart", points: [at(0, 40)], timestamp: 10 },
+        { type: "touchMove", points: [at(0, 50)], timestamp: 10.01 },
+        { type: "touchEnd", points: [], timestamp: 10.02 },
+      ]);
+      expect(toPage()).toEqual([BACKSPACE]);
+    });
   });
 });
 

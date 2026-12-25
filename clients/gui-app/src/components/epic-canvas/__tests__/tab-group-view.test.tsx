@@ -229,6 +229,7 @@ import {
   useChatTileSurfaceRevision,
 } from "@/lib/chats/chat-tile-surface-owner";
 import { epicTerminalUiIdentityKey } from "@/lib/terminals/pending-create-identity";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
   useEpicTerminalAuthority: () => ({
@@ -659,17 +660,11 @@ vi.mock(
 
 const taskSelection = vi.hoisted(() => ({ enabled: false }));
 
-vi.mock(
-  "@traycer-clients/shared/host-transport/served-stream-majors",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
-    >()),
-    get TASK_STATE_SELECTION_SUPPORTED() {
-      return taskSelection.enabled;
-    },
-  }),
-);
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  get TASK_STATE_SELECTION_SUPPORTED() {
+    return taskSelection.enabled;
+  },
+}));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
@@ -746,7 +741,7 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
     useChatTileSessionBinding: () => ({
       binding: null,
       retryOwnerProbe: null,
-      reopenRefusedHost: null,
+      hostRefuses: false,
     }),
     // What the tile's own binding recorded (the registry's suite proves the
     // binding records it) stands in for the record where a test names one;
@@ -5976,7 +5971,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
       };
       act(() => {
         owner.handle.store.getState().sendMessage({
-          content,
+          content: sendable(content),
           sender: { type: "user", userId: "clicked-owner" },
           settings: {
             ultracode: false,
@@ -6560,6 +6555,74 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
     });
     await waitFor(() => expect(shown(CHAT.id)).toBe(true));
     expect(shown(copyId)).toBe(false);
+  });
+
+  it("keeps the live tile while its running host cannot open the chat and the cloud refuses the copy, and shows the refused copy once the host is away", async () => {
+    const taggedChat: EpicCanvasTileRef = {
+      ...CHAT,
+      ownerUserId: "clicked-owner",
+    };
+    const copyId = "published-chat:epic-1:clicked-owner:chat-1";
+    signInAsClickedOwner();
+    testState.projectedOwnerUserId = "clicked-owner";
+    testState.useActualChatSessionRegistry = true;
+    testState.ownerPoolState = "ready";
+    const owner = createChatHandle({
+      instanceId: null,
+      servingHostId: CHAT.hostId,
+      scopeKey: "clicked-owner:owner-chat",
+      expectedOwnerUserId: null,
+    });
+    const failOnHost = () =>
+      owner.callbacks.onConnectionStatus(
+        "reconnecting",
+        null,
+        {
+          ...closedWith("CHAT_OPEN_FAILED", null),
+          retryable: true,
+        },
+        null,
+      );
+    failOnHost();
+    const pool = createIndexUnavailableChatHandle(
+      taggedChat.instanceId,
+      "clicked-owner",
+    );
+    seedCanvas([taggedChat], taggedChat.instanceId);
+    const view = () => (
+      <ChatServingWitnessContext.Provider value={witness}>
+        {groupView([taggedChat], taggedChat.instanceId, true)}
+      </ChatServingWitnessContext.Provider>
+    );
+    const { container, rerender } = render(view());
+    const shown = (id: string) =>
+      container.querySelector(`[data-testid="tile-${id}"]`) !== null;
+    await waitFor(() => expect(shown(CHAT.id)).toBe(true));
+
+    act(() => {
+      pool.callbacks.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: closedWith("CHAT_INDEX_UNAVAILABLE", null),
+        },
+        null,
+        null,
+      );
+    });
+    expect(pool.handle.store.getState().poolCopyRefusal).not.toBeNull();
+    expect(shown(CHAT.id)).toBe(true);
+    expect(shown(copyId)).toBe(false);
+
+    act(failOnHost);
+    expect(shown(CHAT.id)).toBe(true);
+    expect(shown(copyId)).toBe(false);
+
+    testState.ownerPoolState = "offline";
+    rerender(view());
+    await waitFor(() => expect(shown(copyId)).toBe(true));
+    expect(shown(CHAT.id)).toBe(false);
   });
 
   it("uses the selected environment owner for a pool refusal while the sandbox is away", async () => {

@@ -81,6 +81,46 @@ describe("taking a returned message into its task's New bot draft", () => {
     );
   });
 
+  it("keeps the settings picked in the empty New bot box, and takes the message's sandbox", async () => {
+    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+    const modal = await import("@/stores/epics/new-conversation-modal-store");
+    const picked = { ...PICKED_SETTINGS, model: "gpt-6.1-mini" };
+    modal.useNewConversationModalStore.getState().setSettings(EPIC, picked);
+    await m.main.flush();
+    fakeTimers();
+
+    await expect(during(m, w.takeReturnedDraft(MESSAGE))).resolves.toBe(
+      "moved",
+    );
+
+    expect(w.newBot()).toMatchObject({
+      content: composerDoc(FIRST),
+      settings: picked,
+      returnedSandbox: { target: TARGET, userId: USER },
+    });
+  });
+
+  it("keeps the sandbox or computer picked in the box since the Send, and takes the message's settings", async () => {
+    const { m, w } = await returned(nodeDesktopStateFs, composerDoc(FIRST));
+    const { supersedeReturnedSandbox } =
+      await import("@/lib/sandboxes/returned-sandbox");
+    const { newConversationSurfaceKey } =
+      await import("@/stores/host/surface-host-selection-store");
+    // What a pick in the box records. It is later than the message's Send.
+    supersedeReturnedSandbox(newConversationSurfaceKey(EPIC));
+    fakeTimers();
+
+    await expect(during(m, w.takeReturnedDraft(MESSAGE))).resolves.toBe(
+      "moved",
+    );
+
+    expect(w.newBot()).toMatchObject({
+      content: composerDoc(FIRST),
+      settings: PICKED_SETTINGS,
+    });
+    expect(w.newBot()?.returnedSandbox ?? null).toBeNull();
+  });
+
   it("keeps the message's picture through later collections", async () => {
     const m = await startMain(nodeDesktopStateFs);
     const w = await openWindow(m, "w1");
