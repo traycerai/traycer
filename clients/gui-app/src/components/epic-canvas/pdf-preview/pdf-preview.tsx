@@ -99,7 +99,8 @@ type ViewerBinding = {
 
 /** Has pdf.js's find controller answer the tile's find bar as a served page does. */
 function searchablePdf(eventBus: EventBus): SearchablePage {
-  let search = { requestId: 0, query: "", matchCase: false };
+  const noSearch = { requestId: 0, query: "", matchCase: false };
+  let search = noSearch;
   const dispatchFind = (type: "" | "again", findPrevious: boolean): void => {
     eventBus.dispatch("find", {
       source: null,
@@ -114,14 +115,14 @@ function searchablePdf(eventBus: EventBus): SearchablePage {
   };
   return {
     find: (command) => {
-      if (command.kind === "clear") {
-        eventBus.dispatch("findbarclose", { source: null });
-      } else if (command.kind === "step") {
+      if (command.kind === "step") {
         dispatchFind("again", command.direction === -1);
-      } else {
-        search = command;
-        dispatchFind("", false);
+        return;
       }
+      // Even an empty search has pdf.js read the text of every page.
+      if (command.kind === "clear" && search === noSearch) return;
+      search = command.kind === "clear" ? noSearch : command;
+      dispatchFind("", false);
     },
     onFindReport: (listener) => {
       const report = (evt: {
