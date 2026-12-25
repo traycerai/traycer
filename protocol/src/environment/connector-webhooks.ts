@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { connectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
 
 /**
@@ -19,7 +18,7 @@ const bindingId = lazySchema(() => z.string().uuid());
 const requestId = lazySchema(() =>
   z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "not a request id"),
 );
-const instant = lazySchema(() => connectorBindingSchema.shape.createdAt);
+const instant = lazySchema(() => z.string().datetime({ offset: true }));
 const count = lazySchema(() => z.number().int().nonnegative());
 
 export const connectorWebhookNameSchema = lazySchema(() =>
