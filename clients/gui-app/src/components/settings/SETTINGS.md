@@ -1343,6 +1343,8 @@ need the person come first (`connector-list-model.ts`). Pressing a tile connects
 the service becomes a row, and focus goes with it (`use-connector-focus.ts`) and
 back when it is cancelled or dismissed. A connector that is disconnected or
 removed leaves focus on the open tab, or on its tile where it was the last.
+Moving focus never scrolls by itself: only what a press of the person's (Done,
+Cancel, Dismiss, a tile) moved focus to is brought into view.
 A row being connected (`connector-attempt.tsx`) says so under the name, beside
 **Having trouble?** (Open again, Copy link, Enter return code) and Cancel. Open
 again and Copy link give a new link for the same attempt. The row follows the

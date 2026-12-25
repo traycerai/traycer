@@ -25,8 +25,8 @@ export interface OpenPart {
   /** Attempts that were ending when the person last pressed the switch. */
   readonly passedBy: ReadonlySet<string>;
   /**
-   * A connector whose attempt ended before it began to wait. It may be
-   * connected already, which only its next read can tell.
+   * A connector whose attempt ended before it began to wait, or once it was
+   * added. It may have its row already, which only its next read can tell.
    */
   readonly unsettled: string | null;
 }
@@ -63,6 +63,24 @@ function sameContents(first: ListContents, second: ListContents): boolean {
   );
 }
 
+/** Where an attempt that left `key` with no row puts the person. */
+function afterGivingUp(
+  key: string,
+  before: ListContents,
+  rows: ReadonlySet<string>,
+  part: ListPart,
+): Pick<OpenPart, "part" | "unsettled"> {
+  const at = before.attempts.get(key);
+  // Between two reads a service added without a sign-in has its row under its
+  // server's key, before it has one under its own.
+  const told =
+    at === "adding" && [...rows].some((row) => !before.rows.has(row));
+  return {
+    part: told ? part : "add",
+    unsettled: at === "opening" || at === "adding" ? key : null,
+  };
+}
+
 /**
  * The part to show once the list holds `contents`: the open one, unless a
  * connector the person is busy with is in the other.
@@ -96,11 +114,7 @@ export function followContents(
     (key) => GIVEN_UP.has(before.attempts.get(key)) && !open.passedBy.has(key),
   );
   if (givenUp !== undefined)
-    return {
-      ...next,
-      part: "add",
-      unsettled: before.attempts.get(givenUp) === "opening" ? givenUp : null,
-    };
+    return { ...next, ...afterGivingUp(givenUp, before, rows, part) };
   // An attempt that went through is read as a row only after it has ended.
   const lastRemoved =
     before.rows.size > 0 && rows.size === 0 && ended.length === 0;

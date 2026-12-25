@@ -116,13 +116,22 @@ describe("an attempt that ends", () => {
     },
   );
 
-  it("goes back to the row of a connector that was already connected", () => {
-    const ended = listed(
-      attempting(["sentry"], { sentry: "opening" }),
-      holding([]),
+  it.each(["opening", "adding"] as const)(
+    "goes back to the row of a connector read after it was %s",
+    (at) => {
+      const ended = listed(attempting(["sentry"], { sentry: at }), holding([]));
+
+      expect(follow(ended, holding(["sentry"])).part).toBe("yours");
+    },
+  );
+
+  it("stays when a service just added is first told by its server", () => {
+    const added = listed(
+      attempting(["hugging-face"], { "hugging-face": "adding" }),
+      holding(["server:1"]),
     );
 
-    expect(follow(ended, holding(["sentry"])).part).toBe("yours");
+    expect(added.part).toBe("yours");
   });
 
   it("stays on those to add when a failed one's connector appears later", () => {

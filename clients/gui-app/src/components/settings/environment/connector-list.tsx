@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -116,6 +115,14 @@ function ConnectorAnnouncements(props: {
 export function ConnectorList(props: {
   /** False while a write or a list read is still on its way. */
   readonly settled: boolean;
+  /**
+   * What the page's forms last saved: its row, once there, takes focus. Null
+   * where nothing can be saved.
+   */
+  readonly saved: {
+    readonly count: number;
+    readonly connector: string | null;
+  } | null;
   readonly children: ReactNode;
 }): ReactNode {
   const section = useRef<HTMLElement>(null);
@@ -127,6 +134,8 @@ export function ConnectorList(props: {
         tabIndex={-1}
         aria-label={COPY.title}
         data-settled={props.settled || undefined}
+        data-saved={props.saved?.count}
+        data-saved-connector={props.saved?.connector ?? undefined}
         className="@container flex min-w-0 flex-col gap-6 outline-none"
       >
         {props.children}
@@ -176,19 +185,17 @@ export function ConnectorParts(props: {
 }): ReactNode {
   const { open, onOpen } = props;
   const root = useRef<HTMLDivElement>(null);
-  const previous = useRef<ListPart | null>(open);
-  useLayoutEffect(() => {
-    if (previous.current !== null && open !== null && previous.current !== open)
-      rewindPaneTo(root.current);
-    previous.current = open;
-  }, [open]);
   // An empty box would still take a gap in the page's column.
   if (props.yours === null && props.toAdd === null) return null;
   return (
     <Tabs
       ref={root}
       value={open ?? ""}
-      onValueChange={(value) => onOpen(value === "add" ? "add" : "yours")}
+      onValueChange={(value) => {
+        // A press on the switch: the part it opens starts at its top.
+        rewindPaneTo(root.current);
+        onOpen(value === "add" ? "add" : "yours");
+      }}
       className={cn("min-w-0", open === null ? "gap-6" : "-mt-2 gap-0")}
     >
       {open === null ? null : (
@@ -239,7 +246,11 @@ function ListHeading(props: {
   readonly count: number;
 }): ReactNode {
   return (
-    <h2 className="text-ui-sm font-semibold">
+    // Focus goes here where the connector it was on is gone with the switch.
+    <h2
+      tabIndex={-1}
+      className="rounded-sm text-ui-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
       {props.title}{" "}
       <span className="font-normal text-muted-foreground">{props.count}</span>
     </h2>

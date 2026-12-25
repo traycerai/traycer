@@ -258,12 +258,13 @@ function useListParts(
   });
   if (open !== followed) {
     setFollowed(open);
-    // The tile that opened the part must be in sight in it.
+    // The tile a Connect ended into must be in sight. One that was removed
+    // leaves the chosen category alone.
     const hidesTile = entries.some(
       (entry) =>
         entry.row === null &&
         entry.category !== category &&
-        followed.contents.rows.has(entry.key),
+        followed.contents.attempts.has(entry.key),
     );
     if (followed.part === "yours" && open.part === "add" && hidesTile)
       setCategory(null);

@@ -4,7 +4,9 @@ import { cssEscape } from "@/lib/dom/css-escape";
 const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu]";
 const CONTROL = "button:not(:disabled), input:not(:disabled)";
 const OPEN_TAB = "[role=tab][aria-selected=true]";
-/** Where there is no switch: the first control of the list that is left. */
+/** Where there is no switch: the heading of the part that is left. */
+const HEADING = "[data-slot=tabs-content]:not([hidden]) h2";
+/** Where it has none either: the first control of the list. */
 const FIRST_IN_LIST = `[data-slot=tabs-content]:not([hidden]) :is(${CONTROL})`;
 
 /** The control last used in the list, and the rows around it, nearest first. */
@@ -16,6 +18,13 @@ interface HeldFocus {
 /** In the part of the list that is not open. */
 function outOfSight(element: Element): boolean {
   return element.closest("[hidden]") !== null;
+}
+
+/** A dialog holds the page, so focus is its to place. */
+function underDialog(root: HTMLElement): boolean {
+  return [
+    ...document.querySelectorAll("[role=dialog], [role=alertdialog]"),
+  ].some((dialog) => !dialog.contains(root));
 }
 
 /**
@@ -45,6 +54,16 @@ function nextInSight(
   return null;
 }
 
+/** Where focus waits once its connector is gone from sight. */
+function restingPlace(root: HTMLElement): HTMLElement {
+  return (
+    root.querySelector<HTMLElement>(OPEN_TAB) ??
+    root.querySelector<HTMLElement>(HEADING) ??
+    root.querySelector<HTMLElement>(FIRST_IN_LIST) ??
+    root
+  );
+}
+
 function heldFocus(element: HTMLElement): HeldFocus | null {
   const connectors: string[] = [];
   let row = element.closest<HTMLElement>("[data-connector]");
@@ -55,14 +74,43 @@ function heldFocus(element: HTMLElement): HeldFocus | null {
   return connectors.length === 0 ? null : { element, connectors };
 }
 
+/** Listens to what tells a press of the person's from their moving on. */
+function listenForPresses(mark: (pressed: boolean) => void): () => void {
+  const press = (): void => mark(true);
+  const moveOn = (): void => mark(false);
+  // Escape presses a dialog's Cancel. Any other key may scroll the page.
+  const key = (event: KeyboardEvent): void => mark(event.key === "Escape");
+  const options = { capture: true, passive: true };
+  document.addEventListener("click", press, options);
+  document.addEventListener("keydown", key, options);
+  document.addEventListener("pointerdown", moveOn, options);
+  document.addEventListener("wheel", moveOn, options);
+  document.addEventListener("touchmove", moveOn, options);
+  return () => {
+    document.removeEventListener("click", press, options);
+    document.removeEventListener("keydown", key, options);
+    document.removeEventListener("pointerdown", moveOn, options);
+    document.removeEventListener("wheel", moveOn, options);
+    document.removeEventListener("touchmove", moveOn, options);
+  };
+}
+
 /**
  * Keeps focus with the connector it was on while the connector moves between
  * its tile and its row and its buttons change. A control that is only disabled
  * gets its focus back once it can take it. Where the connector is gone from
  * sight once the list's reads have settled, focus goes to the open part's tab,
- * or with no switch to the first control left in the list, and returns to the
+ * or with no switch to the heading of the part left, and returns to the
  * connector if it comes into sight. The person ends this by pressing or
  * focusing anything else.
+ *
+ * A connector one of the page's forms saved (`data-saved`,
+ * `data-saved-connector`) takes focus as soon as its row is there and the
+ * form's dialog has closed, unless the person has pressed something else
+ * since.
+ *
+ * Moving focus never scrolls by itself. What the list next focuses after a
+ * press of the person's is brought into view, once.
  */
 export function useConnectorFocus(
   section: RefObject<HTMLElement | null>,
@@ -73,7 +121,34 @@ export function useConnectorFocus(
     let held: HeldFocus | null = null;
     /** Where focus waits, in case its connector comes back into sight. */
     let resting: Element | null = null;
+    /** A press whose focus has not yet been brought into view. */
+    let pressed = false;
+    const stopListening = listenForPresses((next) => {
+      pressed = next;
+    });
+    /** The last save seen, and whether its row has yet to be focused. */
+    let seen = root.dataset.saved;
+    let awaited = false;
+    const focusSaved = (): void => {
+      const { saved, savedConnector } = root.dataset;
+      if (saved !== seen) {
+        seen = saved;
+        awaited = true;
+      }
+      if (!awaited || savedConnector === undefined || underDialog(root)) return;
+      // A tile takes no focus of its own, so this is its row or nothing.
+      const row = root.querySelector<HTMLElement>(
+        `li[data-connector="${cssEscape(savedConnector)}"][tabindex]`,
+      );
+      if (row === null || outOfSight(row)) return;
+      awaited = false;
+      if (!row.contains(document.activeElement))
+        (row.querySelector<HTMLElement>(CONTROL) ?? row).focus({
+          preventScroll: true,
+        });
+    };
     const recover = (): void => {
+      focusSaved();
       if (held === null) return;
       const active = document.activeElement;
       // A row holds focus itself only while it has no control that could.
@@ -84,20 +159,18 @@ export function useConnectorFocus(
         !outOfSight(element);
       if (!parked && !focusLost(root, active)) return;
       if (!parked && element.isConnected && !outOfSight(element)) {
-        if (!element.matches(":disabled")) element.focus();
+        if (!element.matches(":disabled"))
+          element.focus({ preventScroll: true });
         return;
       }
       const next = nextInSight(root, connectors);
       if (next !== null) {
-        if (next !== active) next.focus();
+        if (next !== active) next.focus({ preventScroll: true });
         return;
       }
       if (!root.hasAttribute("data-settled")) return;
-      const rest =
-        root.querySelector<HTMLElement>(OPEN_TAB) ??
-        root.querySelector<HTMLElement>(FIRST_IN_LIST) ??
-        root;
-      rest.focus();
+      const rest = restingPlace(root);
+      rest.focus({ preventScroll: true });
       // A row can be read after the list looks settled.
       resting = rest;
       held = { element: rest, connectors };
@@ -106,11 +179,19 @@ export function useConnectorFocus(
       const { target } = event;
       if (!(target instanceof Element) || target.closest(OVERLAY) !== null)
         return;
+      // The person moved on from what they saved.
+      if (event.type === "pointerdown") awaited = false;
       // No change to the list follows a dialog closing, so look now, once
       // the dialog is done placing focus.
-      if (target === root && event.type === "focusin") {
+      if (event.type === "focusin" && (awaited || target === root))
         queueMicrotask(recover);
-        return;
+      if (event.type === "focusin" && target === root) return;
+      if (event.type === "focusin" && pressed && root.contains(target)) {
+        pressed = false;
+        // The whole of the row it is on, not the one control.
+        (target.closest("[data-connector]") ?? target).scrollIntoView({
+          block: "nearest",
+        });
       }
       const control = target.closest<HTMLElement>(
         "button, input, [data-connector]",
@@ -118,19 +199,33 @@ export function useConnectorFocus(
       held =
         control !== null && root.contains(control) ? heldFocus(control) : null;
     };
+    const leave = (event: KeyboardEvent): void => {
+      const { target } = event;
+      if (target instanceof Element && target.closest(OVERLAY) === null)
+        awaited = false;
+    };
     const changes = new MutationObserver(recover);
     changes.observe(root, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["disabled", "hidden", "data-settled"],
+      attributeFilter: [
+        "disabled",
+        "hidden",
+        "data-settled",
+        "data-saved",
+        "data-saved-connector",
+      ],
     });
     document.addEventListener("focusin", follow);
+    document.addEventListener("keydown", leave);
     // WebKit doesn't focus a button that is pressed.
     document.addEventListener("pointerdown", follow);
     return () => {
       changes.disconnect();
+      stopListening();
       document.removeEventListener("focusin", follow);
+      document.removeEventListener("keydown", leave);
       document.removeEventListener("pointerdown", follow);
     };
   }, [section]);

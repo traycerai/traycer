@@ -214,7 +214,35 @@ export class ConnectorListWorld {
     };
   }
 
+  /** Makes every `method /route` like this from now wait for `release`. */
+  hold(request: string): void {
+    this.holding = request;
+  }
+
+  release(): void {
+    this.holding = null;
+    for (const answer of this.held.splice(0)) answer();
+  }
+
+  private holding: string | null = null;
+  private readonly held: Array<() => void> = [];
+
   respond(
+    request: EnvironmentTransportRequest,
+  ): EnvironmentTransportAnswer | null | Promise<EnvironmentTransportAnswer> {
+    const { pathname } = new URL(request.url);
+    const asked = `${request.method} ${pathname.slice(ENVIRONMENT_PATH.length)}`;
+    if (asked !== this.holding) return this.answerNow(request);
+    return new Promise((resolve) => {
+      this.held.push(() => {
+        void Promise.resolve(this.answerNow(request)).then((answer) => {
+          if (answer !== null) resolve(answer);
+        });
+      });
+    });
+  }
+
+  private answerNow(
     request: EnvironmentTransportRequest,
   ): EnvironmentTransportAnswer | null | Promise<EnvironmentTransportAnswer> {
     const { pathname } = new URL(request.url);
@@ -226,8 +254,12 @@ export class ConnectorListWorld {
     this.requests.push(`${request.method} ${route}`);
     if (route === "mcp-servers") return this.saveServer(request.body);
     if (route === "mcp-servers/check") return this.check(request.body);
+    if (route === "connector-services/gitlab/projects")
+      return jsonEnvironmentAnswer({ all: false, count: 2 });
     const removal = this.remove(request.method, route);
     if (removal !== null) return removal;
+    const edited = this.edit(request.method, route, request.body);
+    if (edited !== null) return edited;
     if (route === "items/mcp_server")
       return jsonEnvironmentAnswer({
         item: null,
@@ -287,6 +319,30 @@ export class ConnectorListWorld {
     this.customs.push(server);
     return jsonEnvironmentAnswer({
       server: this.customServer(server, this.customs.length - 1),
+    });
+  }
+
+  /** A custom server's Save, of its name or where it is. */
+  private edit(
+    method: string,
+    route: string,
+    body: unknown,
+  ): EnvironmentTransportAnswer | null {
+    const [kind, subject] = route.split("/");
+    if (method !== "PATCH" || kind !== "mcp-servers") return null;
+    const at = this.customs.findIndex(
+      (_, each) => numbered("44444444", each + 1) === subject,
+    );
+    if (at === -1) return null;
+    const sent = newServerSchema.parse(body);
+    const custom = this.customs[at];
+    this.customs[at] = {
+      ...custom,
+      name: sent.name ?? custom.name,
+      url: sent.url ?? custom.url,
+    };
+    return jsonEnvironmentAnswer({
+      server: this.customServer(this.customs[at], at),
     });
   }
 
@@ -364,6 +420,17 @@ export class ConnectorListWorld {
         });
       case "connector-services/gitlab/projects":
         return jsonEnvironmentAnswer({ all: false, count: 3 });
+      case "connector-services/gitlab/projects/choices":
+        return jsonEnvironmentAnswer({
+          handle: "h".repeat(43),
+          all: false,
+          more: false,
+          projects: ["acme/app", "acme/web", "acme/docs"].map((name, at) => ({
+            id: String(at + 1),
+            name,
+            selected: true,
+          })),
+        });
       case "mcp-servers":
         return jsonEnvironmentAnswer({
           servers: [

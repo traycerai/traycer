@@ -47,6 +47,8 @@ interface ConnectorListProbe {
   readonly attempts: () => readonly string[];
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
   readonly rereadPage: () => Promise<void>;
+  readonly hold: (request: string) => void;
+  readonly release: () => void;
 }
 
 declare global {
@@ -360,6 +362,8 @@ window.__connectorList = {
     for (const handler of deliveries) handler(delivery);
   },
   rereadPage: () => queryClient.invalidateQueries(),
+  hold: (request) => world.hold(request),
+  release: () => world.release(),
 };
 
 const root = document.getElementById("root");

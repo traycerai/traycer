@@ -15,6 +15,8 @@ declare global {
       readonly connect: (id: string) => void;
       readonly attempts: () => readonly string[];
       readonly rereadPage: () => Promise<void>;
+      readonly hold: (request: string) => void;
+      readonly release: () => void;
     };
   }
 }
@@ -355,6 +357,176 @@ test("closing a dialog gives focus back to what opened it", async ({
   await expect(add).toBeFocused();
 });
 
+for (const name of ["Edit", "Disconnect", "Remove"] as const) {
+  test(`closing ${name} brings the row it came from back into sight`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 400 });
+    await open(page, "twelve");
+    // Found by its markup: behind a dialog the row has no role to find it by.
+    const more = connector(page, `${CUSTOM}1`).locator("[data-connector-menu]");
+    await more.press("Enter");
+    await item(page, name).press("Enter");
+    const dialog = page.locator("[role=dialog], [role=alertdialog]");
+    await expect(dialog).toBeVisible();
+    // Behind the dialog, the row ends up out of sight.
+    await more.evaluate((button) => {
+      const main = button.closest("main");
+      if (main === null) return;
+      const high = button.getBoundingClientRect().top < main.clientHeight / 2;
+      main.scrollTop = high ? main.scrollHeight : 0;
+    });
+    await expect(more).not.toBeInViewport();
+
+    if (name === "Edit") await page.keyboard.press("Escape");
+    else
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    await expect(more).toBeFocused();
+    await expect(more).toBeInViewport({ ratio: 1 });
+  });
+}
+
+test("a Connect that ends after the person scrolled away scrolls nothing", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 400 });
+  await open(page, "twelve");
+  await addTab(page).click();
+  await connectByKeyboard(page, "gitlab", "GitLab");
+  const pane = page.locator("main");
+  await pane.hover();
+  await page.mouse.wheel(0, 2000);
+  await expect(connector(page, "gitlab")).not.toBeInViewport();
+
+  await page.evaluate(() => {
+    window.__connectorList?.finish("gitlab", "Acme", 1);
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await expect(connector(page, "gitlab")).toContainText("Connected");
+  // Focus stayed with the connector, and the page did not go after it.
+  await expect(connector(page, "gitlab").locator("button:focus")).toHaveCount(
+    1,
+  );
+  await expect(connector(page, "gitlab")).not.toBeInViewport();
+});
+
+const hold = (page: Page, request: string): Promise<void> =>
+  page.evaluate((held) => window.__connectorList?.hold(held), request);
+const release = (page: Page): Promise<void> =>
+  page.evaluate(() => window.__connectorList?.release());
+
+for (const answered of ["at once", "late"]) {
+  test(`a service that takes no sign-in, answered ${answered}, opens your connectors on its row`, async ({
+    page,
+  }) => {
+    await open(page, "one");
+    await addTab(page).click();
+    if (answered === "late") await hold(page, "POST mcp-servers");
+
+    await buttonIn(page, "hugging-face", "Connect Hugging Face").press("Enter");
+
+    await expectOpen(page, "yours");
+    if (answered === "late") await release(page);
+    await expect(rows(page).and(connector(page, "hugging-face"))).toBeVisible();
+    await expect(connector(page, "hugging-face").locator(":focus")).toHaveCount(
+      1,
+    );
+  });
+}
+
+test("disconnecting the last service keeps the chosen category", async ({
+  page,
+}) => {
+  await open(page, "slackOnly");
+  await addTab(page).click();
+  const data = region(page).getByRole("button", { name: "Data", exact: true });
+  await data.click();
+  await yoursTab(page).click();
+
+  await end(page, "slack", "Slack", "Disconnect");
+
+  await expect(heading(page, /^Add a connector/)).toBeFocused();
+  await expect(data).toHaveAttribute("aria-pressed", "true");
+});
+
+test("pressing the switch before a saved key's row is read leaves everything", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await open(page, "one");
+  await addTab(page).click();
+  await buttonIn(page, "square", "Connect Square").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "API key" }).fill("a-square-key");
+  await hold(page, "GET mcp-servers");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await finishDialog(page, /^Square connected/);
+  await yoursTab(page).click();
+  await addTab(page).click();
+  const pane = page.locator("main");
+  await pane.hover();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => pane.evaluate((main) => main.scrollTop)).toBe(300);
+
+  await release(page);
+
+  await expect(yoursTab(page)).toHaveAccessibleName("Your connectors 2");
+  await expectOpen(page, "add");
+  await expect(addTab(page)).toBeFocused();
+  expect(await pane.evaluate((main) => main.scrollTop)).toBe(300);
+});
+
+for (const { from, query, kept } of [
+  { from: "Add custom", query: "foo", kept: "" },
+  { from: "Add custom", query: "mcp.example", kept: "mcp.example" },
+  { from: "as custom", query: "https://mcp.example.test/tools", kept: "" },
+]) {
+  test(`adding from ${from} while searching "${query}" focuses the new row`, async ({
+    page,
+  }) => {
+    await open(page, "twelve");
+    await search(page).fill(query);
+    await page.getByRole("button", { name: new RegExp(from) }).click();
+    const dialog = page.getByRole("dialog");
+    const address = dialog.getByRole("textbox", { name: "Address or command" });
+    await address.fill("https://mcp.example.test/tools");
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+
+    await finishDialog(page, /connected/);
+
+    await expect(search(page)).toHaveValue(kept);
+    const added = connector(page, `${CUSTOM}4`);
+    await expect(added.locator(":focus")).toHaveCount(1);
+    await expect(added).toBeInViewport({ ratio: 1 });
+  });
+}
+
+for (const { query, kept } of [
+  { query: "Acme files", kept: "" },
+  { query: "Acme", kept: "Acme" },
+]) {
+  test(`renaming while searching "${query}" focuses the renamed row`, async ({
+    page,
+  }) => {
+    await open(page, "twelve");
+    await search(page).fill(query);
+    await buttonIn(page, `${CUSTOM}3`, "More for Acme files").press("Enter");
+    await item(page, "Edit").press("Enter");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: "Name" }).fill("Zed reports");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+
+    await finishDialog(page, /./);
+
+    await expect(search(page)).toHaveValue(kept);
+    await expect(connector(page, `${CUSTOM}3`).locator(":focus")).toHaveCount(
+      1,
+    );
+  });
+}
+
 /** The count the switch, or a lone heading, gives a part. */
 async function expectCounts(page: Page, yours: number): Promise<void> {
   await expect(rows(page)).toHaveCount(yours);
@@ -532,9 +704,9 @@ test("saving a key opens your connectors", async ({ page }) => {
   await finishDialog(page, /^Square connected/);
   await expectOpen(page, "yours");
   await expect(rows(page).and(connector(page, "square"))).toBeVisible();
-  await expect(connector(page, "square").locator("button:focus")).toHaveCount(
-    1,
-  );
+  await expect(
+    connector(page, "square").locator("button:focus"),
+  ).toBeInViewport({ ratio: 1 });
 });
 
 test("cancelling a key returns to a tile the press did not focus", async ({
