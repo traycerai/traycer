@@ -4,12 +4,14 @@
  */
 import { fireEvent, screen, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DISABLED_SLACK,
+  ENABLED_TELEGRAM,
   createServer,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { resetPersonLinkCloud } from "@/components/task-bots/bot-channels/__tests__/person-link-cloud-mock";
 import {
   placeRow,
   placesPage,
@@ -37,14 +39,28 @@ vi.mock(
   }),
 );
 
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloud: (
+      await import("@/components/task-bots/bot-channels/__tests__/person-link-cloud-mock")
+    ).useEnvironmentCloud,
+  }),
+);
+
 setupDialogChannelsHooks();
+
+beforeEach(resetPersonLinkCloud);
 
 const PANEL = "Listening in Slack";
 const QUESTION = "Save changes to Triage Bot?";
 
 function listeningServer(): Server {
   return createServer({
-    channels: [DISABLED_SLACK],
+    channels: [DISABLED_SLACK, ENABLED_TELEGRAM],
     slackApp: {
       state: "connected",
       installKey: "22222222-2222-4222-8222-222222222222",
@@ -71,24 +87,49 @@ function showTab(name: string): void {
 }
 
 describe("opening a bot's listening", () => {
-  it("opens Channels with the panel, once", async () => {
+  it.each([
+    ["Slack", "slack"],
+    ["Telegram", "telegram"],
+  ] as const)(
+    "opens Channels with %s's panel, once",
+    async (name, provider) => {
+      const panel = `Listening in ${name}`;
+      const user = userEvent.setup();
+      openWindowWith(listeningServer(), "user-1", () => {
+        openBotListening(EPIC_ID, BOT_ID, provider, document.body);
+      });
+      await screen.findByRole("dialog", { name: panel });
+      expect(
+        screen
+          .getByRole("tab", { name: "Channels", hidden: true })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+
+      await user.click(screen.getByRole("button", { name: `Close ${panel}` }));
+      showTab("Profile");
+      showTab("Channels");
+
+      await screen.findByRole("button", { name: `${name} settings` });
+      expect(screen.queryByRole("dialog", { name: panel })).toBeNull();
+    },
+  );
+
+  it("gives way to Telegram's code to scan, and that to it", async () => {
+    const scan = { name: "Scan to open it on your phone" };
+    const panel = { name: "Listening in Telegram" };
     const user = userEvent.setup();
     openWindowWith(listeningServer(), "user-1", () => {
-      openBotListening(EPIC_ID, BOT_ID, "slack", document.body);
+      openBotListening(EPIC_ID, BOT_ID, "telegram", document.body);
     });
-    await screen.findByRole("dialog", { name: PANEL });
-    expect(
-      screen
-        .getByRole("tab", { name: "Channels", hidden: true })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
+    await screen.findByRole("dialog", panel);
 
-    await user.click(screen.getByRole("button", { name: `Close ${PANEL}` }));
-    showTab("Profile");
-    showTab("Channels");
+    await user.click(screen.getByRole("button", { name: "Open in Telegram" }));
+    await screen.findByRole("img", scan);
+    expect(screen.queryByRole("dialog", panel)).toBeNull();
 
-    await screen.findByRole("button", { name: "Slack settings" });
-    expect(screen.queryByRole("dialog", { name: PANEL })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Telegram settings" }));
+    await screen.findByRole("dialog", panel);
+    expect(screen.queryByRole("img", scan)).toBeNull();
   });
 
   it("does nothing while the bot's settings are already open", () => {

@@ -32,6 +32,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
 import { ChannelSwitch, ChannelTitle } from "./channel-row";
 import { BotListeningPanel } from "./listening/bot-listening-panel";
+import { useBotListening } from "./listening/use-bot-listening";
 import {
   ServiceRow,
   ServiceRowActions,
@@ -45,15 +46,16 @@ import { telegramSetupStatus } from "./telegram-setup-status";
 
 type Connected = Extract<TelegramStanding, { readonly kind: "connected" }>;
 
-type OpenPanel =
-  | { readonly kind: "listening" }
-  /** A link for the phone, null while it is made. */
-  | { readonly kind: "scan"; readonly url: string | null };
+/** A link for the phone to scan, null while it is made. */
+interface Scan {
+  readonly url: string | null;
+}
 
-type SetPanel = Dispatch<SetStateAction<OpenPanel | null>>;
-
-function awaitsLink(panel: OpenPanel | null): boolean {
-  return panel?.kind === "scan" && panel.url === null;
+interface ScanPanel {
+  readonly scan: Scan | null;
+  readonly setScan: Dispatch<SetStateAction<Scan | null>>;
+  /** Closes the row's other panel. */
+  readonly closeListening: () => void;
 }
 
 interface InTelegram {
@@ -64,29 +66,35 @@ interface InTelegram {
 }
 
 /** Opens Telegram, or shows a code for the phone where it isn't installed. */
-function useInTelegram(connected: Connected, setPanel: SetPanel): InTelegram {
+function useInTelegram(
+  connected: Connected,
+  { setScan, closeListening }: ScanPanel,
+): InTelegram {
   const openLink = useOpenLink();
   const alive = useLiveFlag(true);
   const installed = useTelegramInstalledQuery();
   const link = useTelegramPersonLinkMutation();
   const slot = useWriteSlot<"open">();
   const here = isMobileApp() || installed.data === true;
+  const show = (url: string | null): void => {
+    closeListening();
+    setScan({ url });
+  };
   return {
     opening: slot.holder !== null,
     open: () => {
       const release = slot.take("open");
       if (release === null) return;
-      if (!here) setPanel({ kind: "scan", url: null });
+      if (!here) show(null);
       link.mutate(connected.installKey, {
         onSuccess: (url) => {
           if (!alive()) return;
           if (here) void openLink(url, "auth", null);
           // A panel closed meanwhile stays closed.
-          else
-            setPanel((now) => (awaitsLink(now) ? { kind: "scan", url } : now));
+          else setScan((now) => (now?.url === null ? { url } : now));
         },
         onError: () => {
-          setPanel((now) => (awaitsLink(now) ? null : now));
+          setScan((now) => (now?.url === null ? null : now));
           toast.error("Couldn’t open Telegram. Try again.");
         },
         onSettled: release,
@@ -95,7 +103,7 @@ function useInTelegram(connected: Connected, setPanel: SetPanel): InTelegram {
     addToGroup: () => {
       const url = `https://t.me/${connected.username}?startgroup=true`;
       if (here) void openLink(url, "auth", null);
-      else setPanel({ kind: "scan", url });
+      else show(url);
     },
   };
 }
@@ -153,11 +161,26 @@ export function TelegramRow(
   },
 ): ReactNode {
   const { locked, standing, telegram } = props;
-  const [panel, setPanel] = useState<OpenPanel | null>(null);
-  const [nameButton, setNameButton] = useState<HTMLButtonElement | null>(null);
+  const [scan, setScan] = useState<Scan | null>(null);
+  // It answers there: neither switched off nor left without its computer.
+  const live =
+    standing.kind === "connected" && standing.enabled && !props.removalsOnly;
+  const notice = live ? noticeFor(telegram) : null;
+  const listening = useBotListening({
+    bot: props.bot,
+    provider: "telegram",
+    connected: telegram.canEdit && live && notice === null,
+    disabled: locked,
+    locked,
+    leaveOthers: (then) =>
+      props.leave(() => {
+        setScan(null);
+        then();
+      }),
+  });
   if (standing.kind !== "connected") {
     // What was open doesn't come back with the next bot.
-    if (panel !== null) setPanel(null);
+    if (scan !== null) setScan(null);
     return (
       <ServiceRow
         provider="telegram"
@@ -172,49 +195,30 @@ export function TelegramRow(
       </ServiceRow>
     );
   }
-  const handle = `@${standing.username}`;
-  // It answers there: neither switched off nor left without its computer.
-  const live = standing.enabled && !props.removalsOnly;
-  const notice = live ? noticeFor(telegram) : null;
-  const opens = telegram.canEdit && live && notice === null;
-  const listening = opens && panel?.kind === "listening";
   return (
     <ServiceRow
       provider="telegram"
       status={
-        notice === null ? { text: handle, tone: "plain" } : noticeStatus(notice)
+        notice === null
+          ? { text: `@${standing.username}`, tone: "plain" }
+          : noticeStatus(notice)
       }
-      menu={
-        opens
-          ? {
-              expanded: listening,
-              disabled: locked,
-              setAnchor: setNameButton,
-              onPress: () =>
-                props.leave(() =>
-                  setPanel(listening ? null : { kind: "listening" }),
-                ),
-            }
-          : null
-      }
+      menu={listening.menu}
     >
       <ConnectedControls
         {...props}
         connected={standing}
         live={live}
         notice={notice}
-        panel={panel}
-        setPanel={setPanel}
+        panel={{
+          scan,
+          setScan,
+          closeListening: () => listening.panel?.onClose(),
+        }}
       />
-      {listening ? (
-        <BotListeningPanel
-          bot={props.bot}
-          provider="telegram"
-          anchor={nameButton}
-          locked={locked}
-          onClose={() => setPanel(null)}
-        />
-      ) : null}
+      {listening.panel === null ? null : (
+        <BotListeningPanel {...listening.panel} />
+      )}
     </ServiceRow>
   );
 }
@@ -228,15 +232,14 @@ interface ConnectedProps extends RowProps {
 function ConnectedControls(
   props: ConnectedProps & {
     readonly notice: TelegramNotice | null;
-    readonly panel: OpenPanel | null;
-    readonly setPanel: SetPanel;
+    readonly panel: ScanPanel;
   },
 ): ReactNode {
-  const { connected, live, notice, panel, setPanel, telegram } = props;
+  const { connected, live, notice, panel, telegram } = props;
   const { canEdit } = telegram;
   const phone = useBotEditorSheet();
   const [mainButton, setMainButton] = useState<HTMLButtonElement | null>(null);
-  const inTelegram = useInTelegram(connected, setPanel);
+  const inTelegram = useInTelegram(connected, panel);
   const openInMenu = phone && canEdit;
   return (
     <>
@@ -257,17 +260,20 @@ function ConnectedControls(
           switched={notice === null}
         />
       ) : null}
-      {panel?.kind === "scan" ? (
+      {panel.scan === null ? null : (
         <TelegramPanel
           anchor={mainButton}
           title={<ChannelTitle provider="telegram" />}
-          onClose={() => setPanel(null)}
+          onClose={() => panel.setScan(null)}
         >
-          <TelegramScan text="Scan to open it on your phone" url={panel.url}>
+          <TelegramScan
+            text="Scan to open it on your phone"
+            url={panel.scan.url}
+          >
             {null}
           </TelegramScan>
         </TelegramPanel>
-      ) : null}
+      )}
     </>
   );
 }
@@ -298,7 +304,10 @@ function EditorControls(
   const { connected, inTelegram, live, locked, telegram } = props;
   const phone = useBotEditorSheet();
   const [moreButton, setMoreButton] = useState<HTMLButtonElement | null>(null);
-  const [removing, setRemoving] = useState(false);
+  /** Closed again, a Remove that waits for another write still runs. */
+  const [question, setQuestion] = useState<"closed" | "asked" | "confirmed">(
+    "closed",
+  );
   const clipboard = useClipboardCopy({
     resetMs: 0,
     onSuccess: () => toast.success("Copied"),
@@ -328,7 +337,7 @@ function EditorControls(
           ),
           ...(live ? [{ ...add, external: true }] : []),
           {
-            ...rowAction(Trash2, "Remove", () => setRemoving(true)),
+            ...rowAction(Trash2, "Remove", () => setQuestion("asked")),
             destructive: true,
             disabled: locked || telegram.removing,
           },
@@ -336,8 +345,8 @@ function EditorControls(
         setButton={setMoreButton}
       />
       <ConfirmDestructiveDialog
-        open={removing || telegram.removing}
-        onOpenChange={setRemoving}
+        open={question === "asked" || telegram.removing}
+        onOpenChange={(open) => setQuestion(open ? "asked" : "closed")}
         title={`Remove Telegram from ${props.botName}?`}
         description={removalText(connected)}
         cascadeSummary={null}
@@ -346,7 +355,7 @@ function EditorControls(
         blockedReason={null}
         returnFocusTo={moreButton}
         onConfirm={() => {
-          setRemoving(false);
+          setQuestion("closed");
           telegram.remove();
         }}
       />
