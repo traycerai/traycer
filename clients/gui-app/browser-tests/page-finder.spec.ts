@@ -336,6 +336,19 @@ test("a fixed drawer parked off screen is not a hit, a fixed bar on screen is on
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
+test("the finder's own block mark in a query finds nothing and breaks nothing", async ({
+  page,
+}) => {
+  // The object replacement character stands between blocks in the page's text,
+  // and words copied from an app with an inline image carry one.
+  await openPage(page, `<p id="word">apple</p><p>ap<br>ple</p>`);
+
+  for (const query of ["\uFFFC", "ap\uFFFCple"])
+    expect(await search(page, query, false)).toMatchObject({ total: 0 });
+  await search(page, "apple", false);
+  expect(await paintedPlaces(page)).toEqual(["word"]);
+});
+
 test("match case holds the search to the capitals typed", async ({ page }) => {
   await openPage(page, `<p id="capital">Apple</p><p id="small">apple</p>`);
 

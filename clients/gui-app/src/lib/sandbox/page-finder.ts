@@ -44,7 +44,7 @@ export interface PageFinder {
 export function createPageFinder(
   onRecount: (position: PageFindPosition) => void,
 ): PageFinder {
-  // Stands between two blocks in the page's text. No query holds it, so no
+  // Stands between two blocks in the page's text. No query matches it, so no
   // match runs from one paragraph into the next.
   const BLOCK_BREAK = "\uFFFC";
   // Form fields, and a drawing's own description: not text of the page.
@@ -256,7 +256,9 @@ export function createPageFinder(
       clear();
       const words = straightenQuotes(query)
         .replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")
-        .replace(/\s+/g, "\\s+");
+        .replace(/\s+/g, "\\s+")
+        // Text copied from an app with an inline picture can hold this character.
+        .replaceAll(BLOCK_BREAK, "(?!)");
       pattern = new RegExp(words, matchCase ? "gu" : "giu");
       hits = findHits();
       currentIndex = Math.max(0, Math.min(resumeAt ?? 1, hits.length) - 1);
