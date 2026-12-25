@@ -225,6 +225,7 @@ import {
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
+import { usePanelHeaderSearchQuery } from "@/stores/epics/panel-header-search-store";
 import {
   usePanelHeaderMenuOpen,
   usePanelHeaderMenuStore,
@@ -2441,6 +2442,17 @@ function useHeaderMenu(
   return { open, handleOpenChange, openPanelSearch };
 }
 
+/**
+ * Whether a search or a type filter shows its results where the tree was, so
+ * the actions on the tree's rows would reach rows nobody can see. The filter is
+ * the task's, so another tab can set it while rows are being selected here.
+ */
+function useArtifactTreeHidden(epicId: string, tabId: string): boolean {
+  const typeFiltered = useArtifactTypeFilter(epicId).length > 0;
+  const query = usePanelHeaderSearchQuery(tabId, "artifacts");
+  return typeFiltered || query.trim().length > 0;
+}
+
 function ArtifactHeaderMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -2450,7 +2462,7 @@ function ArtifactHeaderMoreMenu(props: {
   readonly enterSelection: () => void;
 }) {
   const searchAvailable = useArtifactSearchAvailable();
-  const filtered = useArtifactTypeFilter(props.epicId).length > 0;
+  const treeHidden = useArtifactTreeHidden(props.epicId, props.tabId);
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const placement = useHeaderMenuPlacement();
   // Collapse all and Select act on the tree's rows, which a folded section
@@ -2484,14 +2496,14 @@ function ArtifactHeaderMoreMenu(props: {
         ) : null}
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
         <DropdownMenuItem
-          disabled={filtered || folded}
+          disabled={treeHidden || folded}
           onSelect={props.onCollapseAll}
         >
           <CopyMinus className="size-4" />
           Collapse all
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={filtered || folded || !props.canSelect}
+          disabled={treeHidden || folded || !props.canSelect}
           onSelect={props.enterSelection}
         >
           <ListChecks className="size-4" />
@@ -2543,7 +2555,10 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
 function LegacyArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
   const collapseAll = useCollapseAllPanelAction(props.tabId, "artifacts");
-  if (selection.selectionMode) return <SidebarBulkSelectionActions />;
+  if (selection.selectionMode)
+    return (
+      <SidebarBulkSelectionActions epicId={props.epicId} tabId={props.tabId} />
+    );
   return (
     <ArtifactHeaderActions
       {...props}
@@ -2560,7 +2575,10 @@ function IndexedArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
   if (index === null || active !== index.session) return null;
-  if (index.state.active) return <SidebarBulkSelectionActions />;
+  if (index.state.active)
+    return (
+      <SidebarBulkSelectionActions epicId={props.epicId} tabId={props.tabId} />
+    );
   return (
     <ArtifactHeaderActions
       {...props}
@@ -2652,13 +2670,13 @@ function useBulkDeleteUnavailable(
   return { unavailable, readUnavailable };
 }
 
-function SidebarBulkSelectionActions() {
+function SidebarBulkSelectionActions(props: LeftPanelSlotProps) {
   const lane = useArtifactIndexSelection();
-  if (lane !== null) return <IndexedBulkSelectionActions />;
-  return <LegacyBulkSelectionActions />;
+  if (lane !== null) return <IndexedBulkSelectionActions {...props} />;
+  return <LegacyBulkSelectionActions {...props} />;
 }
 
-function IndexedBulkSelectionActions() {
+function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
   const requestDelete = use(IndexedBulkDeleteRequestContext);
   const selection = useArtifactIndexSelection();
   const index = useSidebarArtifactIndexTree();
@@ -2669,6 +2687,8 @@ function IndexedBulkSelectionActions() {
   return (
     <div className="flex items-center gap-0.5">
       <BulkSelectionHeaderControls
+        epicId={props.epicId}
+        tabId={props.tabId}
         selectedCount={selection.selectedCount}
         allSelected={index.allSelected}
         canSelect={canMutate}
@@ -2702,7 +2722,7 @@ function IndexedBulkSelectionActions() {
   );
 }
 
-function LegacyBulkSelectionActions() {
+function LegacyBulkSelectionActions(props: LeftPanelSlotProps) {
   const placement = useColumnOverlayPlacement("row") ?? {
     side: undefined,
     align: "end" as const,
@@ -2742,6 +2762,8 @@ function LegacyBulkSelectionActions() {
   return (
     <div className="flex items-center gap-0.5">
       <BulkSelectionHeaderControls
+        epicId={props.epicId}
+        tabId={props.tabId}
         selectedCount={selection.selectedCount}
         allSelected={selection.allVisibleSelected}
         canSelect={selection.canSelect}
@@ -2805,6 +2827,8 @@ function LegacyBulkSelectionActions() {
 }
 
 function BulkSelectionHeaderControls(props: {
+  readonly epicId: string;
+  readonly tabId: string;
   readonly selectedCount: number;
   readonly allSelected: boolean;
   readonly canSelect: boolean;
@@ -2812,6 +2836,7 @@ function BulkSelectionHeaderControls(props: {
   readonly cancelDisabled: boolean;
   readonly cancelSelection: () => void;
 }) {
+  const treeHidden = useArtifactTreeHidden(props.epicId, props.tabId);
   return (
     <>
       <span
@@ -2825,7 +2850,7 @@ function BulkSelectionHeaderControls(props: {
         type="button"
         variant="ghost"
         size="xs"
-        disabled={!props.canSelect}
+        disabled={!props.canSelect || treeHidden}
         onClick={props.onToggleAll}
       >
         {props.allSelected ? "Deselect all" : "Select all"}
