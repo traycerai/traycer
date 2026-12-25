@@ -5173,3 +5173,21 @@ export const browserScreencastV212 = defineStreamRpcContract({
   serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,
 });
+
+/**
+ * From 2.13 a viewer's live connection takes the servers of a re-offer
+ * (`sdpOffer.iceServers`), so the host can renew the relay's credentials on it.
+ * A 2.12 viewer keeps the servers of its first offer and needs a new round.
+ * The frames are 2.12's.
+ */
+export const BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR = 13;
+export const browserScreencastV213 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameSchema,
+});
