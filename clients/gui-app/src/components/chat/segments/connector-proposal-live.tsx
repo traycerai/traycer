@@ -9,6 +9,7 @@ import {
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
 import {
+  useCanDismissConnect,
   useCanEditProposals,
   useCanWriteBesideProposals,
 } from "./trigger-proposal-context";
@@ -206,6 +207,15 @@ function useTranscriptPlacement(
     live && !dismissed && catalogueKnown && hostId !== null && client !== null;
   const placement = useHostOwnEnvironment(client, hostId, asked);
   return proposalPlacementRead(asked, placement);
+}
+
+/** Beside somebody else's request, a "Not now" that can't be sent is left out. */
+function offersDismiss(
+  reader: ProposalReader,
+  mayDismiss: boolean,
+  canSend: boolean,
+): boolean {
+  return mayDismiss && (reader === "answer" || canSend);
 }
 
 /** `hostCanDismiss`: the session's host is reachable and has the method. */
@@ -599,7 +609,7 @@ function listDenied(error: unknown): boolean {
 }
 
 function proposalActions(input: {
-  readonly reader: ProposalReader;
+  readonly mayDismiss: boolean;
   readonly locked: boolean;
   readonly dismissPending: boolean;
   readonly connecting: boolean;
@@ -615,7 +625,7 @@ function proposalActions(input: {
   const busy = input.locked || input.dismissPending || input.connecting;
   return {
     dismissDisabled:
-      input.reader !== "answer" ||
+      !input.mayDismiss ||
       proposalDismissDisabled(
         busy,
         input.session,
@@ -659,6 +669,7 @@ function LiveCard(
 ) {
   const session = useChatTileSession();
   const reader = useProposalReader(session);
+  const mayDismiss = useCanDismissConnect();
   const binding = useHostBinding();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -772,7 +783,7 @@ function LiveCard(
     locked,
   });
   const { dismissDisabled, connectDisabled } = proposalActions({
-    reader,
+    mayDismiss,
     locked,
     dismissPending: dismissMutation.isPending,
     connecting,
@@ -906,7 +917,11 @@ function LiveCard(
       connected={presentation.connected}
       dismissed={false}
       connectOffer={connectOffer(view, environment, services)}
-      showDismiss={reader === "answer"}
+      showDismiss={offersDismiss(
+        reader,
+        mayDismiss,
+        props.dismiss !== undefined || hostCanDismiss,
+      )}
       reconnect={view.kind === "connect" ? view.reconnect : false}
       connectDisabled={connectDisabled}
       dismissDisabled={dismissDisabled}

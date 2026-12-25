@@ -55,10 +55,19 @@ export const ProposalWriteContext = createContext(false);
 
 /**
  * Whether the person may write in the chat. In a team bot's chat every member
- * of its environment may; its cards are answered by the chat's owner alone.
+ * of its environment may, whose other cards may still be somebody else's.
  */
 export function useCanWriteBesideProposals(): boolean {
   const writable = useContext(ProposalWriteContext);
   const viewer = useContext(ChatViewerContext);
   return writable && !viewer;
+}
+
+/** Whether "Not now" on a Connect card is this person's to press. */
+export const ProposalDismissConnectContext = createContext(false);
+
+export function useCanDismissConnect(): boolean {
+  const dismisses = useContext(ProposalDismissConnectContext);
+  const viewer = useContext(ChatViewerContext);
+  return dismisses && !viewer;
 }

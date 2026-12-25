@@ -15,6 +15,7 @@ import { ConnectorProposalLive } from "@/components/chat/segments/connector-prop
 import type { ProposalEnvironmentResolver } from "@/components/chat/segments/connector-proposal-policy";
 import {
   ProposalEditContext,
+  ProposalDismissConnectContext,
   ProposalWriteContext,
 } from "@/components/chat/segments/trigger-proposal-context";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
@@ -347,27 +348,29 @@ export function ConnectorProposalFixture(): ReactNode {
         >
           <TooltipProvider>
             <ProposalWriteContext value>
-              <ProposalEditContext value={state.role !== "viewer"}>
-                <ChatTileSessionContext value={SESSION}>
-                  <UnifiedConnectorConnectMount />
-                  <main className="min-h-screen bg-background px-3.5 py-5 text-foreground sm:px-14 sm:py-6">
-                    <div
-                      data-testid="proposal-column"
-                      className="mx-auto flex w-full max-w-3xl flex-col gap-3"
-                    >
-                      <ConnectorProposalLive
-                        key={`${state.catalogueId}-${String(state.revision)}`}
-                        blockId={`proposal-${String(state.revision)}`}
-                        catalogueId={state.catalogueId}
-                        dismissed={false}
-                        environmentResolver={RESOLVER}
-                        connect={undefined}
-                        dismiss={() => undefined}
-                      />
-                    </div>
-                  </main>
-                </ChatTileSessionContext>
-              </ProposalEditContext>
+              <ProposalDismissConnectContext value={state.role !== "viewer"}>
+                <ProposalEditContext value={state.role !== "viewer"}>
+                  <ChatTileSessionContext value={SESSION}>
+                    <UnifiedConnectorConnectMount />
+                    <main className="min-h-screen bg-background px-3.5 py-5 text-foreground sm:px-14 sm:py-6">
+                      <div
+                        data-testid="proposal-column"
+                        className="mx-auto flex w-full max-w-3xl flex-col gap-3"
+                      >
+                        <ConnectorProposalLive
+                          key={`${state.catalogueId}-${String(state.revision)}`}
+                          blockId={`proposal-${String(state.revision)}`}
+                          catalogueId={state.catalogueId}
+                          dismissed={false}
+                          environmentResolver={RESOLVER}
+                          connect={undefined}
+                          dismiss={() => undefined}
+                        />
+                      </div>
+                    </main>
+                  </ChatTileSessionContext>
+                </ProposalEditContext>
+              </ProposalDismissConnectContext>
             </ProposalWriteContext>
           </TooltipProvider>
         </HostRuntimeProvider>

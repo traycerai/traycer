@@ -312,6 +312,8 @@ export function renderLive(props: {
   readonly canEdit?: boolean;
   /** Whether the chat takes messages; what the person may edit unless given. */
   readonly canWrite?: boolean;
+  /** Whether "Not now" is theirs; what the person may edit unless given. */
+  readonly canDismissConnect?: boolean;
   readonly viewer?: boolean;
   readonly hasSession?: boolean;
   readonly focusedSegment?: ToolSegment;
@@ -403,6 +405,7 @@ export function renderLive(props: {
             hostId={HOST_ID}
             canEdit={shown.canEdit}
             canWrite={props.canWrite ?? shown.canEdit}
+            canDismissConnect={props.canDismissConnect ?? shown.canEdit}
           >
             <ChatViewerContext value={shown.viewer}>
               <ChatTileSessionContext value={chatSession}>
