@@ -25,6 +25,13 @@ export const connectorBotKeySchema = lazySchema(() =>
   }),
 );
 export type ConnectorBotKey = z.infer<typeof connectorBotKeySchema>;
+/**
+ * The one id authn knows a bot by. A client has it only from the server, and
+ * authn asks whose it is before it keeps it.
+ */
+export const connectorBotAddressSchema = lazySchema(() =>
+  z.string().min(1).max(36),
+);
 
 const proposalRef = lazySchema(() => z.string().trim().min(1).max(64));
 

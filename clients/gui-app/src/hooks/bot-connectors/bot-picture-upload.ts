@@ -1,5 +1,3 @@
-import type { QueryClient } from "@tanstack/react-query";
-import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -12,7 +10,6 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   chatMascot,
@@ -31,7 +28,6 @@ export interface SavedBotLook {
 }
 
 interface BotPictureSend {
-  readonly queryClient: QueryClient;
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
   readonly saved: SavedBotLook;
@@ -91,41 +87,9 @@ function isStale(error: unknown): boolean {
 }
 
 /**
- * The audience shares the settings version a naming moves, so the audience
- * shown at the version before it gives way to what `next` makes of it.
- */
-function replaceShownAudience(
-  args: BotPictureSend,
-  before: ConnectorBotPictureResponse,
-  next: (shown: ConnectorBotAudienceResponse) => ConnectorBotAudienceResponse,
-): void {
-  const { queryClient } = args;
-  const key = botConnectorQueryKeys.audience(args.viewer, args.bot);
-  const shown = queryClient.getQueryData<ConnectorBotAudienceResponse>(key);
-  if (shown === undefined || shown.updatedAt !== before.updatedAt) return;
-  queryClient.setQueryData<ConnectorBotAudienceResponse>(key, next(shown));
-}
-
-/** A naming whose answer was lost may have moved the version all the same. */
-async function readShownAudience(
-  args: BotPictureSend,
-  before: ConnectorBotPictureResponse,
-): Promise<void> {
-  try {
-    const { audience } = await sendBotConnectorRead(args.viewer, {
-      op: "audience.get",
-      bot: args.bot,
-    });
-    replaceShownAudience(args, before, () => audience);
-  } catch {
-    // The audience shown stays; a Save of it is refused if the version moved.
-  }
-}
-
-/**
  * Uploads the saved look's picture against the settings version `read` names,
- * then names it under that same version, so a picture or an audience saved
- * since is never replaced. Answers false when it is no longer wanted, and
+ * then names it under that same version, so a picture saved since is never
+ * replaced. Answers false when it is no longer wanted, and
  * throws when either is refused.
  */
 async function nameSavedLook(
@@ -153,7 +117,7 @@ async function nameSavedLook(
   const naming = versionKey(bot, read);
   mayStillLand.add(naming);
   try {
-    const { picture } = await sendBotConnectorCall(
+    await sendBotConnectorCall(
       viewer.client,
       {
         op: "picture.update",
@@ -166,14 +130,9 @@ async function nameSavedLook(
       origin,
     );
     mayStillLand.delete(naming);
-    replaceShownAudience(args, read, (shown) => ({
-      ...shown,
-      updatedAt: picture.updatedAt,
-    }));
     return true;
   } catch (error: unknown) {
     if (isStale(error)) mayStillLand.delete(naming);
-    else await readShownAudience(args, read);
     throw error;
   }
 }
