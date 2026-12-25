@@ -138,8 +138,13 @@ export function unifiedConnectStep(
 export function reconnectConnectStep(
   service: EnvironmentConnectorSummary,
 ): UnifiedConnectStep {
-  if (service.catalogueId === "slack" && hasDirectEvents(service)) {
-    return { kind: "start", provider: "slack" };
+  const { catalogueId } = service;
+  // PagerDuty connected for reading is connected again for notes.
+  if (
+    (catalogueId === "slack" || catalogueId === "pagerduty") &&
+    hasDirectEvents(service)
+  ) {
+    return { kind: "start", provider: catalogueId };
   }
   if (connectorApprovalEnded(service)) {
     return { kind: "start", provider: "sentry" };

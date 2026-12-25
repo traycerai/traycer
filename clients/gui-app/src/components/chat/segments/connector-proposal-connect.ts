@@ -20,6 +20,8 @@ export interface UnifiedConnectorConnectInput {
   readonly captured: ConnectorServicesFencedRead;
   /** The combined-list row on screen. Create is fenced to this snapshot. */
   readonly row: EnvironmentConnectorSummary;
+  /** Connects a connected service again, for more than it may do now. */
+  readonly again?: boolean | undefined;
   readonly githubConnected?: (choice: GithubChoice) => void;
   /** Why the press did not connect. `failed` is the attempt's own view, when it left one. */
   readonly refused: (code: string, failed: ReturnView | null) => void;

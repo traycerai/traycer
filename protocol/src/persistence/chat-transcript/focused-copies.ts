@@ -620,6 +620,7 @@ function connectorProposalCopy(
     catalogueId: stamp.catalogueId,
     dismissed: stamp.dismissed,
     reason: NEUTRAL_ID,
+    purpose: stamp.purpose,
     channel:
       stamp.channel === undefined ? undefined : channelCopy(stamp.channel),
     place: stamp.place === undefined ? undefined : placeCopy(stamp.place),

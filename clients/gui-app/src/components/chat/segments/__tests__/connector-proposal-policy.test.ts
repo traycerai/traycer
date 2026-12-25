@@ -129,6 +129,7 @@ function success(
 
 function view(input: {
   readonly catalogueId?: string;
+  readonly purpose?: "notes";
   readonly dismissed?: boolean;
   readonly environment?: ProposalEnvironmentRead;
   readonly services?: ProposalServicesRead;
@@ -136,6 +137,7 @@ function view(input: {
 }): ProposalCardView {
   return proposalCardView({
     catalogueId: input.catalogueId ?? "slack",
+    purpose: input.purpose,
     dismissed: input.dismissed ?? false,
     environment: input.environment ?? ENVIRONMENT,
     services: input.services ?? success([]),
@@ -250,6 +252,7 @@ describe("proposalCardView", () => {
           name: "Slack",
           connectEnabled: connectReady,
           reconnect: false,
+          forNotes: false,
           approval: null,
         });
       }
@@ -281,6 +284,7 @@ describe("proposalCardView", () => {
           kind: "connect",
           connectEnabled: connectReady,
           reconnect: true,
+          forNotes: false,
         });
       }
     },
@@ -362,6 +366,7 @@ describe("proposalCardView", () => {
             name: "GitHub",
             connectEnabled: connectReady,
             reconnect: false,
+            forNotes: false,
             approval: null,
           });
         }
@@ -389,6 +394,7 @@ describe("proposalCardView", () => {
             kind: "connect",
             name: "Sentry",
             reconnect: false,
+            forNotes: false,
             approval: { phase, place: "Acme" },
           });
         }
@@ -407,8 +413,68 @@ describe("proposalCardView", () => {
         kind: "connect",
         name: "Sentry",
         reconnect: true,
+        forNotes: false,
         approval: null,
       });
+    });
+  });
+
+  describe("a proposal to add notes", () => {
+    /** A connected PagerDuty whose connection says `addsNotes`, or nothing. */
+    function pagerDuty(
+      addsNotes: boolean | undefined,
+    ): EnvironmentConnectorSummary {
+      const entry = row("pagerduty", null, "connected");
+      return environmentConnectorSummarySchema.parse({
+        ...entry,
+        events: {
+          status: "connected",
+          installs: entry.events?.installs.map((install) => ({
+            ...install,
+            ...(addsNotes === undefined ? {} : { addsNotes }),
+          })),
+        },
+      });
+    }
+
+    it.each([false, undefined])(
+      "offers to connect a connected service again while addsNotes is %s",
+      (addsNotes) => {
+        expect(
+          view({
+            catalogueId: "pagerduty",
+            purpose: "notes",
+            services: success([pagerDuty(addsNotes)]),
+          }),
+        ).toEqual({
+          kind: "connect",
+          name: "PagerDuty",
+          connectEnabled: true,
+          reconnect: false,
+          forNotes: true,
+          approval: null,
+        });
+      },
+    );
+
+    it("is connected once the connection may add notes", () => {
+      expect(
+        view({
+          catalogueId: "pagerduty",
+          purpose: "notes",
+          services: success([pagerDuty(true)]),
+        }),
+      ).toEqual({ kind: "connected", name: "PagerDuty" });
+    });
+
+    it("is an ordinary Connect while nothing is connected", () => {
+      expect(
+        view({
+          catalogueId: "pagerduty",
+          purpose: "notes",
+          services: success([row("pagerduty", null, "disconnected")]),
+        }),
+      ).toMatchObject({ kind: "connect", forNotes: false });
     });
   });
 });

@@ -5714,6 +5714,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "dismissed": {
                                                   "type": "boolean"
                                                 },
+                                                "purpose": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "notes"
+                                                  ]
+                                                },
                                                 "channel": {
                                                   "type": "object",
                                                   "properties": {

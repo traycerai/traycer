@@ -13,6 +13,11 @@ export const connectorProposalStampSchema = lazySchema(() =>
     reason: z.string().min(1).max(300),
     dismissed: z.boolean(),
     /**
+     * The service is connected, and the proposal is to connect it again for
+     * more than its connection may do: `notes`, to add notes in PagerDuty.
+     */
+    purpose: z.enum(["notes"]).optional().catch(undefined),
+    /**
      * The proposal is to add this bot itself to the service, so the card is the
      * bot's row there. `asked` until the bot is in it; `added` keeps the name
      * people see there and the link that opens it, for the closed card. Absent:

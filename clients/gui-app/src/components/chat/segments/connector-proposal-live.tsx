@@ -43,6 +43,7 @@ import type {
   EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -82,7 +83,13 @@ import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
 import { ConnectorProposalCard } from "./connector-proposal-card";
+import {
+  ConnectorProposalFailure,
+  ConnectorProposalTeammate,
+} from "./connector-proposal-ask";
 import { ConnectorProposalViewer } from "./connector-proposal-viewer";
+import { failsAsInList, failureHasActions } from "./connector-proposal-words";
+import { useConnectedBy } from "./use-connected-by";
 import {
   useUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -254,6 +261,8 @@ interface CapturedConnectPress {
   readonly continuation: ConnectorServicesRenderedContinuation;
   /** The row this press was made on, from the render that drew it. */
   readonly row: EnvironmentConnectorSummary;
+  /** It is connected already, and may not do all the proposal is for. */
+  readonly again: boolean;
   readonly connect: UnifiedConnectorConnect;
   /** The press may still go on: its access holds and the proposal is unchanged. */
   readonly current: () => boolean;
@@ -281,6 +290,7 @@ async function runConnectPress(
         lifetime: captured.lifetime,
         captured: captured.continuation,
         row,
+        again: captured.again,
         refused: captured.refused,
         ...("github" in row
           ? { githubConnected: captured.githubConnected }
@@ -302,6 +312,23 @@ function proposalService(
   catalogueId: string,
 ): EnvironmentConnectorSummary | undefined {
   return data?.connectors.find((row) => row.catalogueId === catalogueId);
+}
+
+/** The connection whose card may say who made it. */
+function namedConnection(
+  service: EnvironmentConnectorSummary | undefined,
+  environmentId: string | null,
+  connected: boolean,
+  access: ProposalWait["access"],
+) {
+  const installKey = service?.actionSnapshot.install?.installKey;
+  return connected &&
+    access !== "read-only" &&
+    service?.catalogueId === "pagerduty" &&
+    environmentId !== null &&
+    installKey !== undefined
+    ? { environmentId, installKey }
+    : null;
 }
 
 function proposalWorkspace(
@@ -418,6 +445,8 @@ function proposalReturnPresentation(input: {
 }
 
 interface ProposalReturn {
+  readonly catalogueId: string;
+  readonly environmentId: string | null;
   readonly controls: ReturnView | null;
   readonly connection: ReturnView | null;
   readonly line: string | null;
@@ -427,6 +456,19 @@ interface ProposalReturn {
 
 function proposalReturnControls(input: ProposalReturn): ReactNode {
   const { controls, connection, line, environmentLabel, services } = input;
+  const { catalogueId, environmentId } = input;
+  if (
+    controls &&
+    environmentId !== null &&
+    failsAsInList(controls, catalogueId)
+  )
+    return (
+      <ConnectorProposalFailure
+        view={controls}
+        catalogueId={catalogueId}
+        environmentId={environmentId}
+      />
+    );
   if (controls) return <ConnectorReturnControls view={controls} />;
   const { error } = services;
   if (
@@ -460,6 +502,8 @@ interface ProposalWait {
   readonly access: ProposalAccess;
   readonly view: ProposalCardView;
   readonly active: boolean;
+  /** The last attempt failed, and its own buttons say what comes next. */
+  readonly refused: boolean;
   readonly environmentId: string | null;
   readonly environmentLabel: string | undefined;
 }
@@ -474,7 +518,7 @@ function proposalWaitsFor(input: ProposalWait): "admin" | "teammate" | null {
 
 /** The card waits, so its own Connect and "Not now" are away. */
 function proposalWaiting(input: ProposalWait): boolean {
-  return input.active || proposalWaitsFor(input) !== null;
+  return input.active || input.refused || proposalWaitsFor(input) !== null;
 }
 
 /** What stands under the card's title. */
@@ -510,7 +554,14 @@ function ProposalStanding(
     );
   }
   if (waitsFor === "teammate" && environmentLabel) {
-    return (
+    return environmentId !== null && props.catalogueId === "pagerduty" ? (
+      <ConnectorProposalTeammate
+        name={view.name}
+        environmentId={environmentId}
+        environmentLabel={environmentLabel}
+        forNotes={view.forNotes}
+      />
+    ) : (
       <ConnectorProposalViewer
         name={view.name}
         environmentLabel={environmentLabel}
@@ -585,6 +636,7 @@ interface ProposalProps {
   readonly renderRequest?: RenderProposalRequest | undefined;
   readonly blockId: string;
   readonly catalogueId: string;
+  readonly purpose?: ConnectorProposalStamp["purpose"];
   readonly dismissed: boolean;
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
   readonly connect: UnifiedConnectorConnect | null | undefined;
@@ -683,6 +735,7 @@ function LiveCard(
   const services = proposalServicesOf(environmentId, connectorServices);
   const view = proposalCardView({
     catalogueId: props.catalogueId,
+    purpose: props.purpose,
     dismissed: props.dismissed,
     environment,
     services,
@@ -761,6 +814,9 @@ function LiveCard(
     services,
     locked,
   });
+  const connectedBy = useConnectedBy(
+    namedConnection(service, environmentId, presentation.connected, access),
+  );
   const { dismissDisabled, connectDisabled } = proposalActions({
     locked,
     dismissPending: dismissMutation.isPending,
@@ -824,6 +880,7 @@ function LiveCard(
     return {
       continuation: renderedRead,
       row,
+      again: view.kind === "connect" && view.forNotes,
       githubConnected: setGithub,
       connect,
       current: () => renderedRead.accessCurrent() && lifetime(),
@@ -862,6 +919,7 @@ function LiveCard(
     access,
     view,
     active: presentation.active,
+    refused: failureHasActions(presentation.controls, catalogueId),
     environmentId,
     environmentLabel,
   };
@@ -889,6 +947,8 @@ function LiveCard(
         />
       }
       workspace={proposalWorkspace(service, github)}
+      connectedBy={connectedBy}
+      forNotes={props.purpose === "notes"}
       waiting={proposalWaiting(wait)}
       connected={presentation.connected}
       dismissed={false}

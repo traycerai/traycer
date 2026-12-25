@@ -340,6 +340,7 @@ export function ToolSegment(props: ToolSegmentProps) {
       <ConnectorProposalLive
         blockId={props.id}
         catalogueId={props.connectorProposal.catalogueId}
+        purpose={props.connectorProposal.purpose}
         dismissed={props.connectorProposal.dismissed}
         environmentResolver={undefined}
         connect={undefined}
