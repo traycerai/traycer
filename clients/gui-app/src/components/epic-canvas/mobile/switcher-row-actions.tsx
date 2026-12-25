@@ -37,6 +37,7 @@ import {
   type ArtifactDescendantCounts,
 } from "@/lib/epic-tree-cascade";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
@@ -464,6 +465,12 @@ function SwitcherRowActionsBody(
   const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
     (s) => s.prepareCloseCanvasTabFocusTarget,
   );
+  const markArtifactSelfDeleted = useEpicCanvasStore(
+    (s) => s.markArtifactSelfDeleted,
+  );
+  const unmarkArtifactSelfDeleted = useEpicCanvasStore(
+    (s) => s.unmarkArtifactSelfDeleted,
+  );
 
   // Deleting/closing an item that is open must also close its canvas tile, or
   // the single mobile tile view would keep rendering a now-dead tile.
@@ -512,7 +519,14 @@ function SwitcherRowActionsBody(
       return;
     if (kind === "chat")
       deleteChat.mutate({ epicId, chatId: nodeId, hostId: mutationHostId });
-    else if (kind === "artifact")
+    else if (kind === "artifact") {
+      const selfDeletedIds = artifactSubtreeIds(
+        confirmedArtifacts ?? epicHandle.store.getState().artifacts,
+        nodeId,
+      );
+      selfDeletedIds.forEach((id) => {
+        markArtifactSelfDeleted(id);
+      });
       deleteArtifact.mutate(
         {
           epicId,
@@ -523,8 +537,16 @@ function SwitcherRowActionsBody(
             artifacts: confirmedArtifacts,
           }),
         },
-        { onSuccess: closeOpenTile },
+        {
+          onSuccess: closeOpenTile,
+          onError: () => {
+            selfDeletedIds.forEach((id) => {
+              unmarkArtifactSelfDeleted(id);
+            });
+          },
+        },
       );
+    }
     setConfirmOpen(false);
   }, [
     closeOpenTile,
@@ -535,8 +557,10 @@ function SwitcherRowActionsBody(
     epicId,
     kind,
     laneDeleteSession,
+    markArtifactSelfDeleted,
     nodeId,
     mutationHostId,
+    unmarkArtifactSelfDeleted,
   ]);
 
   // Terminal "Close" terminates the PTY immediately (no confirm - desktop

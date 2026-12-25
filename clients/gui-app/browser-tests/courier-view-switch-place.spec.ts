@@ -72,24 +72,35 @@ async function expectInView(page: Page, messageId: string): Promise<void> {
 }
 
 /**
- * The first message that starts in the view, which is the place the app keeps.
- * A sliver of the one above it can be left behind by what only the other view
- * draws between the two.
+ * The first message that `starts` in the view, which is the place the app
+ * keeps, or the first that `shows` at all, which is where find begins. They
+ * differ while a message above is cut by the top of the view. A sliver of one
+ * can be left behind by what only the other view draws between the two.
  */
-async function topMessageId(page: Page): Promise<string> {
-  const id = await page.evaluate((scroll) => {
-    const node = document.querySelector(scroll);
-    if (node === null) return null;
-    const top = node.getBoundingClientRect().top;
-    const rows = Array.from(
-      node.querySelectorAll<HTMLElement>("[data-message-id]"),
-    )
-      .filter((row) => row.getBoundingClientRect().top >= top)
-      .sort(
-        (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
-      );
-    return rows.at(0)?.dataset.messageId ?? null;
-  }, SCROLL);
+async function topMessageId(
+  page: Page,
+  by: "starts" | "shows",
+): Promise<string> {
+  const id = await page.evaluate(
+    ({ scroll, by }) => {
+      const node = document.querySelector(scroll);
+      if (node === null) return null;
+      const top = node.getBoundingClientRect().top;
+      const rows = Array.from(
+        node.querySelectorAll<HTMLElement>("[data-message-id]"),
+      )
+        .filter((row) => {
+          const box = row.getBoundingClientRect();
+          return by === "starts" ? box.top >= top : box.bottom >= top + 1;
+        })
+        .sort(
+          (a, b) =>
+            a.getBoundingClientRect().top - b.getBoundingClientRect().top,
+        );
+      return rows.at(0)?.dataset.messageId ?? null;
+    },
+    { scroll: SCROLL, by },
+  );
   if (id === null) throw new Error("no message in view");
   return id;
 }
@@ -116,7 +127,7 @@ test("a reader scrolled up stays at the same message through both switches", asy
   await openAtRest(page, "&turns=160&botSends=12&botSendLines=3&view=bots");
   await pointAtTranscript(page);
   await wheelTranscript(page, -3_000);
-  const messageId = await topMessageId(page);
+  const messageId = await topMessageId(page, "starts");
   const before = await placeOf(page, messageId);
 
   for (const view of ["detailed", "bots"] as const) {
@@ -292,6 +303,8 @@ async function readIntoUnloadedMessages(
     Array.from({ length: 12 }, () => -1_500),
     1,
   );
+  // The list still draws and places rows for some frames after the last turn.
+  await settle(page, 12);
   const reading = await page.evaluate(() =>
     window.__chatScrollProbe.readingRow(),
   );
@@ -306,13 +319,13 @@ async function switchWhileUnloaded(page: Page): Promise<void> {
   await restHydrated(page);
 }
 
-interface RowStart {
+interface RowPlace {
   readonly ordinal: number;
   readonly top: number;
 }
 
-/** The rows that start in the view, loaded or not, from the top down. */
-async function rowStarts(page: Page): Promise<RowStart[]> {
+/** The rows that show in the view, loaded or not, from the top down. */
+async function rowsInView(page: Page): Promise<RowPlace[]> {
   return page.evaluate((scroll) => {
     const node = document.querySelector(scroll);
     if (node === null) return [];
@@ -326,10 +339,12 @@ async function rowStarts(page: Page): Promise<RowStart[]> {
           id === undefined
             ? Number(row.dataset.ordinal)
             : window.__chatScrollProbe.ordinalOf(id);
-        const top = row.getBoundingClientRect().top - view.top;
-        return ordinal === null || top < 0 || top > view.height
+        const box = row.getBoundingClientRect();
+        return ordinal === null ||
+          box.bottom < view.top + 1 ||
+          box.top > view.bottom
           ? []
-          : [{ ordinal, top }];
+          : [{ ordinal, top: box.top - view.top }];
       })
       .sort((a, b) => a.top - b.top);
   }, SCROLL);
@@ -339,21 +354,28 @@ test("a reader in messages not loaded yet lands there in the other view", async 
   page,
 }) => {
   await readIntoUnloadedMessages(page, "");
-  const before = await rowStarts(page);
+  // Down to a message of the person's, which both views draw, just across the
+  // top. The odd ordinals between are the bot's replies, which Focused omits.
+  const nextOfPerson = async () =>
+    (await rowsInView(page)).find(
+      ({ ordinal, top }) => ordinal % 2 === 0 && top >= 0,
+    );
+  await expect.poll(nextOfPerson).toBeDefined();
+  const next = await nextOfPerson();
+  if (next === undefined) throw new Error("no message of the person's in view");
+  await wheel(page, [Math.round(next.top) + 10], 3);
+  await settle(page, 12);
+  const before = (await rowsInView(page)).at(0);
+  expect(before?.ordinal).toBe(next.ordinal);
 
   await switchWhileUnloaded(page);
 
-  const after = await rowStarts(page);
-  // Focused leaves some turns out, so the first message both views draw.
-  const shared = before
-    .flatMap((was) =>
-      after
-        .filter((is) => is.ordinal === was.ordinal)
-        .map((is) => ({ was, is })),
-    )
-    .at(0);
-  if (shared === undefined) throw new Error("no message in view in both");
-  expect(Math.abs(shared.is.top - shared.was.top)).toBeLessThanOrEqual(40);
+  const after = (await rowsInView(page)).find(
+    ({ ordinal }) => ordinal === next.ordinal,
+  );
+  if (before === undefined || after === undefined)
+    throw new Error("the message is not in view in both");
+  expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(40);
   expect((await readView(page)).mode).toBe("free-scrolling");
 });
 
@@ -444,12 +466,14 @@ test("the view switch with find open keeps the place and selects nothing until E
   const input = page.locator('input[aria-label="Find in tile"]');
   const bar = page.getByTestId("tile-find-bar");
   await input.fill("step");
-  await expect(bar).toContainText("of 16");
+  // Its landing is over once the match is lit; until then it takes the page
+  // back from a wheel.
+  await expect.poll(() => litMatches(page)).toBe(1);
   await pointAtTranscript(page);
   // Short of the top, where the folded old conversation's line stands.
   await wheel(page, [-200], 3);
   await nextFrames(page, 30);
-  const messageId = await topMessageId(page);
+  const messageId = await topMessageId(page, "starts");
 
   await eye.click();
 
@@ -458,7 +482,7 @@ test("the view switch with find open keeps the place and selects nothing until E
   await nextFrames(page, 30);
   await expectInView(page, messageId);
   expect(await litMatches(page)).toBe(0);
-  const topmost = await topMessageId(page);
+  const topmost = await topMessageId(page, "shows");
 
   await input.press("Enter");
 

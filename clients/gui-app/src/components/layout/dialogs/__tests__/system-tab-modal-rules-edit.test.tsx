@@ -368,6 +368,12 @@ async function openThemeEditorThenCancel(): Promise<void> {
   await user.click(
     within(settingsDialog()).getByRole("button", { name: "Create theme" }),
   );
+  // ThemeEditorHost loads the panel's module when a draft opens, and renders
+  // nothing until then. Loading it cold can outlast findBy's default wait, so
+  // await that load itself and look for the dialog afterwards.
+  await act(async () => {
+    await import("@/components/settings/themes/theme-editor-panel");
+  });
   const editor = await screen.findByRole("dialog", { name: "Theme editor" });
   await user.click(
     within(editor).getByRole("button", { name: "Cancel theme editing" }),

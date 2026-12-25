@@ -39,6 +39,10 @@ import {
   createAccountHost,
   type AccountHost,
 } from "@/lib/host/__tests__/account-host-fixtures";
+import {
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import * as preferenceStorage from "@/lib/persist/preference-storage";
 import {
@@ -188,6 +192,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetDraftComputers();
   act(() => {
     toast.dismiss();
   });
@@ -426,6 +431,8 @@ describe("the deleted draft's Undo across an account change", () => {
     });
     signIn = await createRealSignInBinding();
     host.signIn("user-a");
+    // The computer is this account's own, so it is sent drafts at once.
+    registerPersonalDraftComputers("user-a", [host.hostId]);
     surface.binding = { ...signIn.binding, hostClient: host.spine };
     surface.client = host.client;
     recordNegotiatedHostManifest(host.hostId, {

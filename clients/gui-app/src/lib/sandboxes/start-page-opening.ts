@@ -10,6 +10,10 @@ import {
   subscribeDraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import {
+  dropTypedCopy,
+  saveTypedCopy,
+} from "@/lib/sandboxes/opening-typed-copy";
+import {
   returnedSandboxMessageLine,
   stoppedSandboxLine,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -34,6 +38,7 @@ import {
   keepStartPageOpening,
   readStartPageOpening,
   recordStartPageOpening,
+  typedInStartPage,
   useOpeningSendStore,
   type StartPageOpening,
   type StartPageTask,
@@ -44,7 +49,10 @@ import {
  * stage took the message, the Start page draws the chat from here on.
  */
 export function openStartPageChat(
-  sent: Pick<StartPageOpening, "draftId" | "content" | "settings">,
+  sent: Pick<
+    StartPageOpening,
+    "draftId" | "content" | "settings" | "accountFollowsDefault"
+  >,
 ): void {
   if (stageTaking(sent.draftId) === null) return;
   recordStartPageOpening({ ...sent, createdAt: Date.now() });
@@ -71,8 +79,9 @@ export function deliverStartPageOpening(
   readChatTileWord(draftId);
   const opening = readStartPageOpening(draftId);
   if (opening === null) return;
-  if (opening.typed !== null)
-    addTypedToChatDraft(task, opening.typed, opening.selection);
+  const dropCopy = (): void => dropTypedCopy(opening);
+  if (opening.typed === null) dropCopy();
+  else addTypedToChatDraft(task, opening.typed, opening.selection, dropCopy);
   handOverComposerFocus(draftId, task.chatId);
   dropStartPageOpening(draftId);
 }
@@ -104,9 +113,10 @@ export function endStartPageOpeningBeforeCopy(draftId: string): boolean {
 }
 
 /**
- * The draft goes on under the id `fork` gives it, and what was typed goes with
- * it: once the create is out, its answer finds nothing here to add a second
- * time. A start that ended goes along for its line above the composer.
+ * The draft goes on under the id `fork` gives it. Once the create is out, what
+ * was typed waits for its answer: it is the chat's if the task exists, and the
+ * new draft's if not. A start that ended goes along for its line above the
+ * composer.
  */
 export function forkWithStartPageOpening(
   draftId: string,
@@ -119,10 +129,8 @@ export function forkWithStartPageOpening(
     keepStartPageOpening({ ...opening, draftId: nextId ?? draftId });
     return;
   }
-  const held = free ? null : readStartPageOpening(draftId);
-  if (held === null || nextId === null) return;
-  dropStartPageOpening(draftId);
-  addTypedToDraft({ ...held, draftId: nextId });
+  if (!free && nextId !== null)
+    changeStartPageOpening(draftId, { forkedTo: nextId });
 }
 
 /** Follows each Start page's first message from its stage to its task or back. */
@@ -177,8 +185,7 @@ function settleSent(): void {
     const { task } = phase;
     if (answerOwed(draftId, task))
       changeStartPageOpening(draftId, { phase: { kind: "unanswered", task } });
-    // The failure says its own reason.
-    else endStartPageOpening(draftId, null);
+    else settleAnswered(draftId, task);
   }
 }
 
@@ -187,15 +194,19 @@ function settleUnanswered(): void {
   for (const { draftId, phase } of openings()) {
     if (phase.kind !== "unanswered") continue;
     const { task } = phase;
-    if (answerOwed(draftId, task)) continue;
-    const row = selectInitialChatHandoff(
-      useInitialChatHandoffStore.getState(),
-      task,
-    );
-    if (row?.opening?.committed === true)
-      deliverStartPageOpening(draftId, task);
-    else endStartPageOpening(draftId, null);
+    if (!answerOwed(draftId, task)) settleAnswered(draftId, task);
   }
+}
+
+/** The task can exist although this window did not place it. */
+function settleAnswered(draftId: string, task: StartPageTask): void {
+  const row = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    task,
+  );
+  if (row?.opening?.committed === true) deliverStartPageOpening(draftId, task);
+  // The failure says its own reason.
+  else endStartPageOpening(draftId, null);
 }
 
 function answerOwed(draftId: string, { userId }: StartPageTask): boolean {
@@ -229,6 +240,7 @@ function endStartPageOpening(draftId: string, line: string | null): void {
       changeStartPageOpening(draftId, {
         typed: null,
         selection: null,
+        copy: null,
         phase: { kind: "ended", line },
       });
     addTypedToDraft(opening);
@@ -254,12 +266,28 @@ function dropCleared(): void {
     if (!draftOwnerLifetimeCurrent(drafts)) dropStartPageOpening(draftId);
 }
 
-/** Through the draft's runtime, which a mounted composer follows. */
-function addTypedToDraft({ draftId, typed, drafts }: StartPageOpening): void {
-  if (typed === null || !contentHasInput(typed)) return;
+/**
+ * Through the draft's runtime, which a mounted composer follows. A
+ * draft that is gone or takes no edit leaves the text in its own copy.
+ */
+function addTypedToDraft(opening: StartPageOpening): void {
+  const { draftId, forkedTo, typed, drafts } = opening;
   if (!draftOwnerLifetimeCurrent(drafts)) return;
-  const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
-  runtime?.recoverContent(
-    appendBlocks(runtime.store.getState().content, typed.content ?? []),
-  );
+  if (typed === null || !contentHasInput(typed)) {
+    dropTypedCopy(opening);
+    return;
+  }
+  const runtime = draftRuntimeRegistry.getOrHydrate(forkedTo ?? draftId);
+  if (runtime !== null) {
+    const joined = appendBlocks(
+      runtime.store.getState().content,
+      typed.content ?? [],
+    );
+    runtime.recoverContent(joined);
+    if (runtime.store.getState().content === joined) {
+      dropTypedCopy(opening);
+      return;
+    }
+  }
+  saveTypedCopy(typedInStartPage(opening));
 }

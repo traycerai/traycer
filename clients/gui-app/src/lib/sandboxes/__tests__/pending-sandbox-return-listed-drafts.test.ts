@@ -147,6 +147,20 @@ it.each([
     },
     destination: null,
     placedHost: { hostId: HOST_ID, chosenBy: "person" },
+    returnedSandbox: undefined,
+    folders: undefined,
+    mark: undefined,
+  },
+  {
+    since: "a computer picked elsewhere, and not the message's sandbox",
+    arrange: () => {
+      const drafts = useNewConversationModalStore.getState();
+      drafts.setSettings("epic-1", PICKED_SETTINGS);
+      drafts.setPlacedHost("epic-1", { hostId: HOST_ID, chosenBy: "person" });
+    },
+    destination: DESTINATION,
+    placedHost: { hostId: HOST_ID, chosenBy: "person" },
+    returnedSandbox: undefined,
     folders: undefined,
     mark: undefined,
   },
@@ -155,6 +169,7 @@ it.each([
     arrange: setFoldersAside,
     destination: null,
     placedHost: undefined,
+    returnedSandbox: undefined,
     folders: ["/set/aside"],
     mark: undefined,
   },
@@ -163,6 +178,7 @@ it.each([
     arrange: hold,
     destination: null,
     placedHost: HELD,
+    returnedSandbox: undefined,
     folders: undefined,
     mark: HELD_SANDBOX,
   },
@@ -171,12 +187,20 @@ it.each([
     arrange: hold,
     destination: DESTINATION,
     placedHost: undefined,
+    returnedSandbox: { ...DESTINATION, userId: "user-1" },
     folders: undefined,
     mark: undefined,
   },
 ])(
   "in a browser, a returned message keeps $since",
-  async ({ arrange, destination, placedHost, folders, mark }) => {
+  async ({
+    arrange,
+    destination,
+    placedHost,
+    returnedSandbox,
+    folders,
+    mark,
+  }) => {
     const locks = installFakeWebLocks();
     onTestFinished(() => locks.restore());
     // Only a sandbox the directory lists is marked as in use.
@@ -211,9 +235,7 @@ it.each([
     const box = boxNow();
     expect(box?.content).toEqual(MESSAGE_CONTENT);
     expect(box?.placedHost).toEqual(placedHost);
-    expect(box?.returnedSandbox).toEqual(
-      destination === null ? undefined : { ...destination, userId: "user-1" },
-    );
+    expect(box?.returnedSandbox).toEqual(returnedSandbox);
     expect(box?.workspace).toBeNull();
     expect(box?.keptWorkspace?.folders).toEqual(folders);
     expect(marks()).toBe(mark);
@@ -234,7 +256,7 @@ it.each([
     content: EMPTY_DOCUMENT,
   },
   {
-    listed: "another draft with text fills it",
+    listed: "another draft with text leaves its own text",
     sameDraft: false,
     content: OTHER_TEXT,
   },
@@ -251,7 +273,6 @@ it.each([
   if (own === null || own === undefined) throw new Error("expected a draft");
   first.release();
   const draftId = sameDraft ? own : "other-draft";
-  if (!sameDraft) computer.rows.delete(own);
   putNewChatDraft(computer, {
     draftId,
     epicId: "epic-1",
@@ -261,6 +282,6 @@ it.each([
 
   await mirrorComputer(mirror, computer).listed;
 
-  expect(box()?.draftId).toBe(draftId);
-  expect(box()?.content).toEqual(content);
+  expect(box()?.draftId).toBe(own);
+  expect(box()?.content).toEqual(sameDraft ? content : MESSAGE_CONTENT);
 });

@@ -132,8 +132,11 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
       // harness glyph sits in the same box attach and the access shield do.
       // It is a different axis from `reasoningIndicator`: "this tile is
       // narrow" versus "the user asked for bars", and both survive.
+      // The marks and the arrow never shrink. Where they do not fit, as on a
+      // sideways phone's one row, the chip cuts them off at its own edge
+      // rather than draw them over the control beside it.
       className={cn(
-        "max-w-[min(50cqw,18rem)] min-w-0 justify-start",
+        "max-w-[min(50cqw,18rem)] min-w-0 justify-start overflow-hidden",
         collapseWhenNarrow &&
           ultracode === null &&
           "@max-xs:size-7 @max-xs:justify-center @max-xs:px-0",

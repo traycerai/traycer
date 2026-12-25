@@ -12,6 +12,7 @@ const APP_FILES = globSync(["**/*.ts", "**/*.tsx"], {
 }).map((file) => join(SRC, file));
 const ROUTED_STREAM_PROVIDERS = new Map([
   ["chat.serving.subscribe", "providers/chat-serving-witness-provider.tsx"],
+  ["drafts.subscribeChanges", "providers/cloud-draft-changes-mount.tsx"],
   ["environment.chats.subscribe", "providers/environment-arm-scope-mount.tsx"],
   [
     "environment.plainTerminals.subscribe",
@@ -22,11 +23,6 @@ const ROUTED_STREAM_PROVIDERS = new Map([
     "providers/environment-arm-scope-mount.tsx",
   ],
 ]);
-/**
- * Pool-only streams no part of the app opens yet. One leaves this set, and
- * gets its provider above, with the first app source that names it.
- */
-const UNOPENED_STREAMS = new Set(["drafts.subscribeChanges"]);
 
 function stripComments(source: string): string {
   const withoutBlocks = source.replace(/\/\*[\s\S]*?\*\//g, (block) =>
@@ -72,14 +68,18 @@ describe("pool-only stream subscriptions use the routed client", () => {
         routedProviders.set(method, path);
       }
     }
-    expect([...routedProviders.keys()].sort()).toEqual(
-      poolOnlyMethods.filter((method) => !UNOPENED_STREAMS.has(method)),
-    );
+    expect([...routedProviders.keys()].sort()).toEqual(poolOnlyMethods);
     expect(violations).toEqual([]);
 
     const chatProvider = stripComments(
       readFileSync(
         join(SRC, "providers/chat-serving-witness-provider.tsx"),
+        "utf8",
+      ),
+    );
+    const cloudDraftChangesProvider = stripComments(
+      readFileSync(
+        join(SRC, "providers/cloud-draft-changes-mount.tsx"),
         "utf8",
       ),
     );
@@ -98,20 +98,12 @@ describe("pool-only stream subscriptions use the routed client", () => {
     expect(chatProvider).toContain(
       "witness.setStreamClient(poolStreamClient, userId)",
     );
+    expect(cloudDraftChangesProvider).toContain(
+      "cloudDraftChanges.setStreamClient(client, userId)",
+    );
     expect(environmentProvider).toContain("publishEnvironmentArmScope(scope,");
     expect(environmentProvider).toContain("client,");
     expect(environmentWorkers).toContain("useEnvironmentArmScope(");
-  });
-
-  it("names no stream in app source that is listed as not opened yet", () => {
-    const naming = APP_FILES.flatMap((file) => {
-      const source = stripComments(readFileSync(file, "utf8"));
-      return [...UNOPENED_STREAMS]
-        .filter((method) => source.includes(method))
-        .map((method) => `${relative(SRC, file)} names ${method}`);
-    });
-
-    expect(naming).toEqual([]);
   });
 
   it("confines direct subscriptions to workers fed by those routed providers", () => {
@@ -119,6 +111,10 @@ describe("pool-only stream subscriptions use the routed client", () => {
       [
         "lib/chats/pool-chat-serving-witness.ts",
         new Set(["chat.serving.subscribe"]),
+      ],
+      [
+        "lib/drafts/cloud-draft-changes.ts",
+        new Set(["drafts.subscribeChanges"]),
       ],
       [
         "hooks/environment/use-environment-arms.ts",

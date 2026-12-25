@@ -884,6 +884,22 @@ export function useEpicLocalHomeReading(epicId: string): EpicLocalHomeReading {
   );
 }
 
+/** Whether edits kept on the device still wait to be put back in this document. */
+export function useHasWaitingHeldEdits(
+  epicId: string,
+  artifactId: string,
+): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) => registry.subscribe(listener),
+    [],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => registry.hasWaitingHeldEdits(epicId, artifactId),
+    () => false,
+  );
+}
+
 /**
  * True when the Epic session for `epicId` currently has unsynced edits
  * that the host has not yet proven coverage for.

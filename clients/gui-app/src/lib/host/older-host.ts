@@ -51,6 +51,16 @@ export function hostRunsOlderTraycer(hostId: string): boolean {
 }
 
 /**
+ * {@link hostRunsOlderTraycer} where `hostId` has answered with a complete
+ * handshake in this app run, `null` where it has not and so says nothing.
+ */
+export function hostHandshakeSaysOlder(hostId: string): boolean | null {
+  if (getNegotiatedHostMethods(hostId)?.has(FULL_HANDSHAKE_METHOD) !== true)
+    return null;
+  return hostRunsOlderTraycer(hostId);
+}
+
+/**
  * Whether nothing can be started on `hostId` from here until its Traycer is
  * updated: {@link hostRunsOlderTraycer}, or {@link hostIsTooOldToConnect}. A
  * sandbox that is not awake never needs it, whatever its last handshake
