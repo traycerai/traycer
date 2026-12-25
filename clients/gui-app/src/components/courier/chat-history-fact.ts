@@ -55,7 +55,11 @@ export interface PublishedCloudChatHistoryInfo {
   readonly restartRead?: (() => void) | undefined;
 }
 
-/** Cloud copy metadata provided by `ChatTileSessionView` for published copies. */
+/**
+ * What the cloud states of the chat `ChatTileSessionView` draws, for a
+ * published copy and for another person's live chat: neither has a record in
+ * the task.
+ */
 export const PublishedCloudChatHistoryContext =
   createContext<PublishedCloudChatHistoryInfo | null>(null);
 
