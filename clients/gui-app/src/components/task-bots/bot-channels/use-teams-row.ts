@@ -1,0 +1,426 @@
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { toast } from "sonner";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { TeamsAppChoices } from "@traycer/protocol/environment/connector-teams-app";
+import { attemptPhase } from "@/components/settings/environment/connector-attempt-status";
+import {
+  dismissFailedReturn,
+  type ReturnView,
+} from "@/components/settings/environment/connector-return-broker";
+import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
+import { teamsRequestText } from "@/components/settings/environment/teams-request";
+import { useTeamsConnect } from "@/components/settings/environment/use-teams-connect";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  useBotTeamsChoicesQuery,
+  type BotTeamsApp,
+  type TeamsAppWrite,
+} from "@/hooks/bot-connectors/use-bot-teams-app";
+import {
+  useTeamsConnectionChange,
+  useTeamsConnectionQuery,
+} from "@/hooks/environment/use-teams-connection";
+import { useOpenLink } from "@/lib/links/open-link";
+import {
+  beginTeamsAdding,
+  endTeamsAdding,
+  useTeamsAdding,
+} from "@/stores/task-bots/teams-adding-store";
+import {
+  fitsTeams,
+  teamsRow,
+  type ConnectedTeamsApp,
+  type OwnTeamsAppState,
+  type TeamsRow,
+  type TeamsRowInput,
+  type TeamsRowStep,
+} from "./teams-row";
+import { TEAMS_ROW_COPY as COPY } from "./teams-row-copy";
+
+/** The list of teams: to add the bot with, or to change where it is. */
+export type TeamsPanelKind = "add" | "change";
+
+export interface TeamsRowControl {
+  /** Null while Teams is one of the services the bot can be added to. */
+  readonly row: TeamsRow | null;
+  /** The connected app itself, even while all of its teams are still adding. */
+  readonly connectedApp: ConnectedTeamsApp | null;
+  /** The browser trip that connects Teams, while this bot waits for it. */
+  readonly trip: ReturnView | null;
+  readonly copyTripRequest: (() => void) | null;
+  /** Dismisses a trip that failed. */
+  readonly dismissTrip: () => void;
+  /** The first read failed, so nothing is known of the bot in Teams. */
+  readonly unread: { readonly retry: () => void } | null;
+  /** Adds the bot to Teams. Null where a press could do nothing. */
+  readonly add: (() => void) | null;
+  readonly run: (step: TeamsRowStep) => void;
+  /** Something the row asked for hasn't answered. */
+  readonly busy: boolean;
+  /** Writes under way, oldest first. */
+  readonly pending: BotTeamsApp["pending"];
+  readonly panel: TeamsPanelKind | null;
+  readonly openPanel: (kind: TeamsPanelKind) => void;
+  readonly closePanel: () => void;
+  readonly choices: UseQueryResult<TeamsAppChoices>;
+  /**
+   * Traycer can't take the bot out of Teams: its app stays there, and its
+   * teams can't be changed from here.
+   */
+  readonly appStays: boolean;
+}
+
+type TeamsRowControlArgs = {
+  readonly teamsApp: BotTeamsApp;
+  readonly bot: ConnectorBotKey;
+  /** The bot as saved. */
+  readonly named: TeamsRowInput["bot"];
+  readonly canEdit: boolean;
+  readonly removalsOnly: boolean;
+  /** Channels where the bot hears everything, for the connected status line. */
+  readonly everythingIn: readonly string[];
+  readonly onOpenPanel: () => void;
+  readonly onRename: () => void;
+};
+
+/** Whether Teams has a row here, instead of being a service to add. */
+export function teamsRowShown(teams: TeamsRowControl): boolean {
+  return teams.row !== null || teams.trip !== null || teams.unread !== null;
+}
+
+function ownState(teamsApp: BotTeamsApp): OwnTeamsAppState | null {
+  const app = teamsApp.query.data?.teamsApp;
+  return app === undefined || app.state === "unavailable" ? null : app;
+}
+
+function hasApp(app: OwnTeamsAppState | null): boolean {
+  return app !== null && "installKey" in app;
+}
+
+/** Connected with full access, and the row isn't about anything else. */
+function picksTeams(row: TeamsRow | null): boolean {
+  return row?.action?.step.kind === "pick" && row.end?.step.kind === "leave";
+}
+
+/** Connected with less access, the bot goes to the administrator by itself. */
+function goesInByItself(
+  app: OwnTeamsAppState | null,
+  { bot, failed, refusalSeen }: TeamsRowAbout,
+): boolean {
+  return (
+    app?.state === "none" &&
+    app.access === "each" &&
+    (app.refusal === null || refusalSeen) &&
+    failed === null &&
+    fitsTeams(bot.name)
+  );
+}
+
+/** The environment Teams is connected for, and whether this bot is being added there. */
+function useBotEnvironment(args: TeamsRowControlArgs) {
+  const { bot } = args;
+  // The answer carries it, so the row still shows when the computer is gone.
+  const environmentId = args.teamsApp.query.data?.environmentId ?? null;
+  const environment = usePickedTeamLabel(environmentId ?? "");
+  const adding = useTeamsAdding(environmentId, bot);
+  return {
+    environmentId,
+    environment,
+    adding,
+    begin:
+      environmentId === null
+        ? null
+        : () => beginTeamsAdding(environmentId, bot),
+    leave: () => {
+      if (environmentId !== null) endTeamsAdding(environmentId, bot);
+    },
+  };
+}
+
+/** Whether removing the bot leaves its app in Teams. */
+function useAppStays(
+  app: OwnTeamsAppState | null,
+  environmentId: string | null,
+): boolean {
+  const access = app?.state === "connected" ? app.access : null;
+  const { data } = useTeamsConnectionQuery(
+    access === "full" ? environmentId : null,
+  );
+  if (access === "full")
+    return data?.state === "connected" && data.signIn !== null;
+  return access === "each";
+}
+
+type TeamsRowAbout = Omit<TeamsRowInput, "app" | "noTeams">;
+
+/** The row, and the teams to choose from while it asks for them. */
+function useRowWithTeams(args: {
+  readonly app: OwnTeamsAppState | null;
+  readonly about: TeamsRowAbout;
+  readonly bot: ConnectorBotKey;
+  readonly trip: ReturnView | null;
+  readonly opened: TeamsPanelKind | null;
+}) {
+  const { app, about } = args;
+  const rowWith = (noTeams: TeamsRowInput["noTeams"]) =>
+    app === null ? null : teamsRow({ ...about, app, noTeams });
+  const picks = args.trip === null && picksTeams(rowWith(null));
+  const choices = useBotTeamsChoicesQuery(
+    args.bot,
+    picks || args.opened !== null,
+  );
+  const noTeams =
+    choices.data?.choices.length === 0 ? { ofName: choices.data.ofName } : null;
+  return { row: rowWith(noTeams), choices, adds: picks && noTeams === null };
+}
+
+function connectedAppOf(
+  app: OwnTeamsAppState | null,
+): ConnectedTeamsApp | null {
+  return app?.state === "connected" ? app : null;
+}
+
+function unreadOf(
+  app: OwnTeamsAppState | null,
+  query: BotTeamsApp["query"],
+): TeamsRowControl["unread"] {
+  if (app !== null || !query.isError || !isBotConnectorOutage(query.error))
+    return null;
+  return { retry: () => void query.refetch() };
+}
+
+/** What happens to a bot that is being added without another press. */
+function useAddingGoesOn(args: {
+  readonly app: OwnTeamsAppState | null;
+  /** When `app` was read. */
+  readonly readAt: number;
+  /** No newer read is on its way, and the last one didn't fail. */
+  readonly settled: boolean;
+  readonly about: TeamsRowAbout;
+  readonly adding: boolean;
+  readonly mayAdd: boolean;
+  readonly trip: ReturnView | null;
+  readonly submit: () => void;
+  readonly leave: () => void;
+}): { readonly again: () => void } {
+  const { app, readAt, about, adding, trip } = args;
+  const onTrip = trip !== null;
+  const sendsIn =
+    adding &&
+    args.mayAdd &&
+    !onTrip &&
+    about.pending.length === 0 &&
+    goesInByItself(app, about);
+  const sentIn = useRef(false);
+  const submit = useEffectEvent(() => {
+    if (sentIn.current) return;
+    sentIn.current = true;
+    args.submit();
+  });
+  useEffect(() => {
+    if (sendsIn) submit();
+  }, [sendsIn]);
+
+  const added = adding && hasApp(app);
+  const nothingAsked =
+    adding &&
+    !onTrip &&
+    args.settled &&
+    app?.state === "not_connected" &&
+    app.askName === null;
+  // A trip can end as a request to an administrator, and only a read after its
+  // end says so.
+  const readOnTrip = useRef<number | null>(null);
+  useEffect(() => {
+    if (onTrip) readOnTrip.current = readAt;
+  }, [onTrip, readAt]);
+  const leave = useEffectEvent(args.leave);
+  useEffect(() => {
+    if (added || (nothingAsked && readAt !== readOnTrip.current)) leave();
+  }, [added, nothingAsked, readAt]);
+
+  // A trip that was cancelled ends here, unless there is a request to go back to.
+  const phase = trip === null ? null : attemptPhase(trip);
+  const lastPhase = useRef(phase);
+  const cancelled = useEffectEvent(() => {
+    if (app?.state === "not_connected") args.leave();
+  });
+  useEffect(() => {
+    if (phase === null && lastPhase.current === "cancelling") cancelled();
+    lastPhase.current = phase;
+  }, [phase]);
+
+  return {
+    again: () => {
+      sentIn.current = false;
+    },
+  };
+}
+
+/** Dispatches one press on a Teams row to its handler. */
+function runTeamsStep(
+  step: TeamsRowStep,
+  actions: {
+    readonly startTrip: (
+      approval: Extract<TeamsRowStep, { readonly kind: "trip" }>["approval"],
+    ) => void;
+    readonly pick: () => void;
+    readonly rename: () => void;
+    readonly open: (url: string) => void;
+    readonly write: (write: TeamsAppWrite) => void;
+    readonly leave: () => void;
+    readonly cancelConnection: () => void;
+  },
+): void {
+  switch (step.kind) {
+    case "trip":
+      actions.startTrip(step.approval);
+      return;
+    case "pick":
+      actions.pick();
+      return;
+    case "rename":
+      actions.rename();
+      return;
+    case "open":
+      actions.open(step.url);
+      return;
+    case "write":
+      actions.write(step.write);
+      return;
+    case "leave":
+      actions.leave();
+      return;
+    case "cancel-connection":
+      actions.cancelConnection();
+  }
+}
+
+/** What a bot's Teams row shows, and what each press on it does. */
+export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
+  const { teamsApp, bot, named, canEdit, removalsOnly } = args;
+  const { pending, failed, query } = teamsApp;
+  const app = ownState(teamsApp);
+  const { environmentId, environment, adding, begin, leave } =
+    useBotEnvironment(args);
+  const mayAdd = canEdit && !removalsOnly;
+  const connect = useTeamsConnect({
+    environmentId,
+    canEdit: mayAdd,
+    botAddress: query.data?.botAddress ?? null,
+    requestText: (request) =>
+      teamsRequestText(request, {
+        bot: named,
+        approved: false,
+        cannotAdd: null,
+      }),
+  });
+  const change = useTeamsConnectionChange(useLiveFlag(canEdit));
+  const appStays = useAppStays(app, environmentId);
+  const openLink = useOpenLink();
+  const [refusalSeen, setRefusalSeen] = useState(false);
+  const [opened, setOpened] = useState<TeamsPanelKind | null>(null);
+
+  const trip = adding && mayAdd ? connect.view : null;
+  const about: TeamsRowAbout = {
+    bot: named,
+    environment,
+    canEdit,
+    removalsOnly,
+    adding,
+    pending,
+    failed,
+    refusalSeen,
+    everythingIn: args.everythingIn,
+  };
+  const { row, choices, adds } = useRowWithTeams({
+    app,
+    about,
+    bot,
+    trip,
+    opened,
+  });
+
+  const write = (wanted: TeamsAppWrite) => {
+    setRefusalSeen(false);
+    // The list of teams to add closes with Add; the one to change stays open.
+    setOpened((kind) =>
+      kind === "add" || wanted.op === "disconnect" ? null : kind,
+    );
+    if (wanted.op === "disconnect") leave();
+    void teamsApp.send(wanted).then((sent) => {
+      // Without an app the row itself says that adding the bot failed.
+      if (!sent && hasApp(app)) toast.error(COPY.changeFailed);
+    });
+  };
+  const { again } = useAddingGoesOn({
+    app,
+    readAt: query.dataUpdatedAt,
+    settled: query.fetchStatus === "idle" && !query.isError,
+    about,
+    adding,
+    mayAdd,
+    trip,
+    submit: () => write({ op: "submit" }),
+    leave,
+  });
+  const leaveUnconnected = () => {
+    if (app?.state === "not_connected") leave();
+  };
+  const openPanel = (kind: TeamsPanelKind) => {
+    args.onOpenPanel();
+    setOpened(kind);
+  };
+  const add = () => {
+    args.onOpenPanel();
+    begin?.();
+    teamsApp.forgetFailed();
+    setRefusalSeen(true);
+    again();
+    if (app?.state === "not_connected" && app.askName === null)
+      connect.start("full");
+  };
+  const run = (step: TeamsRowStep) =>
+    runTeamsStep(step, {
+      startTrip: (approval) => connect.start(approval),
+      pick: () => openPanel("add"),
+      rename: args.onRename,
+      open: (url) => void openLink(url, "app", null),
+      write,
+      leave,
+      cancelConnection: () => {
+        if (environmentId !== null)
+          change.mutate(
+            { environmentId, change: { action: "cancel" } },
+            { onError: () => toast.error(COPY.changeFailed) },
+          );
+      },
+    });
+
+  return {
+    row,
+    connectedApp: connectedAppOf(app),
+    trip,
+    copyTripRequest: connect.copyRequest,
+    dismissTrip: () => {
+      if (trip === null) return;
+      dismissFailedReturn(trip);
+      leaveUnconnected();
+    },
+    unread: unreadOf(app, query),
+    add: mayAdd && begin !== null && app !== null ? add : null,
+    run,
+    pending,
+    busy: pending.length > 0 || change.isPending,
+    panel: adds ? "add" : opened,
+    openPanel,
+    closePanel: () => {
+      setOpened(null);
+      if (adds) leave();
+    },
+    choices,
+    appStays,
+  };
+}

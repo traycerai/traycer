@@ -29,6 +29,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { clearTeamsAdding } from "@/stores/task-bots/teams-adding-store";
 
 const TEAMS_CHANGE_FAILED = "Couldn't change Teams. Try again.";
 /** How often a page that shows somebody else's open answer asks for it. */
@@ -58,8 +59,8 @@ function awaitsAnswer(connection: TeamsConnection | undefined): boolean {
 }
 
 /**
- * An environment's connection for bots' own Teams apps. `unavailable`: its
- * bots answer through the shared app.
+ * An environment's connection for bots' own Teams apps. `unavailable`:
+ * Traycer's Teams app maker is not set up on this server.
  */
 export function useTeamsConnectionQuery(
   environmentId: string | null,
@@ -126,7 +127,8 @@ export function useTeamsConnectionChange(
           return changeTeamsConnection(cloud, environmentId, change);
         },
       ),
-    onSuccess: async (connection, { environmentId }) => {
+    onSuccess: async (connection, { environmentId, change }) => {
+      if (change.action === "cancel") clearTeamsAdding(environmentId);
       const key = teamsConnectionKey(environmentId, viewerId);
       // A read sent before the change would put the old answer back.
       await queries.cancelQueries({ queryKey: key });

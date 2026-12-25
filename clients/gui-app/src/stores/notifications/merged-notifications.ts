@@ -121,6 +121,7 @@ import {
   formatKnownHostNotificationPresentation,
   type HostNotificationsSummaryV110,
   type HostNotificationAgentRequestPayload,
+  type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
   type HostOperationCommonPayload,
   type HostNotificationChatStoppedPayload,
@@ -164,6 +165,9 @@ export interface MergedNotificationRow {
   readonly requestKind?:
     | HostNotificationAgentRequestPayload["requestKind"]
     | null;
+  /** What keeps a bot from answering in a chat service, from a `bot.service`
+   * row's typed payload. Absent or `null` on every other row. */
+  readonly botService?: HostNotificationBotServicePayload | null;
   /** A team's review queue and how many messages wait in it, from an
    * `a2a.review.pending` row's typed payload, so the row can name the team.
    * Absent or `null` on every other row. */
@@ -2996,6 +3000,7 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
           : navigationPayloadFromKnown(known, entry.readAt, entry.epicId),
       agentSurface: agentSurfaceOfKnown(known),
       requestKind: requestKindOfKnown(known),
+      botService: botServiceOfKnown(known),
       chatSender,
       filedChatTitle: promptChatTitleOfKnown(known),
       hostKind: entry.kind,
@@ -3074,6 +3079,7 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
         : navigationPayloadFromKnown(known, row.entry.readAt, row.entry.epicId),
     agentSurface: agentSurfaceOfKnown(known),
     requestKind: requestKindOfKnown(known),
+    botService: botServiceOfKnown(known),
     reviewQueue: reviewQueueOfKnown(known),
     chatSender,
     filedChatTitle:
@@ -3237,6 +3243,12 @@ function requestKindOfKnown(
   return known?.kind === "agent_request" ? known.requestKind : null;
 }
 
+function botServiceOfKnown(
+  known: HostNotificationKnownPayload | null,
+): HostNotificationBotServicePayload | null {
+  return known?.kind === "bot_service" ? known : null;
+}
+
 /** A team's waiting count, as a row names it. */
 export interface ReviewQueueDetail {
   readonly environmentId: string;
@@ -3285,7 +3297,8 @@ function agentSurfaceOfKnown(
 /**
  * Payload kinds whose row is complete on itself: a rotation, the team rows
  * and the environment rows name secrets, hosts and people, never a chat to
- * open. A bot's rows name a conversation nothing in the app opens.
+ * open. A bot's rows name a conversation nothing in the app opens. An approved
+ * connection names an environment and a service.
  */
 const ROW_COMPLETE_PAYLOAD_KINDS = [
   "secret_rotated",
@@ -3305,6 +3318,7 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "sandbox_notice",
   "bot_thread_verdict",
   "bot_conversation",
+  "connector_approved",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 /** Never shown: readers drop these rows. */
@@ -3366,6 +3380,13 @@ function navigationPayloadFromKnown(
         chatId: known.chatId,
         requestId: known.requestId,
         requestBlockId: known.blockId,
+      };
+    case "bot_told":
+      return {
+        kind: "chat",
+        epicId: known.epicId,
+        chatId: known.chatId,
+        messageId: known.messageId,
       };
     case "epic":
       // Old terminal-agent-stopped rows use the persisted `epic` payload

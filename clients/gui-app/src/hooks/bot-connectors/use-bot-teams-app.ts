@@ -33,6 +33,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   botConnectorMutationKeys,
@@ -45,10 +46,14 @@ const WORKING_POLL_MS = 3_000;
 /** While an administrator, a teammate or Teams has the next step. */
 const WAITING_POLL_MS = 60_000;
 
-function pollOf(app: TeamsAppState | undefined): number | false {
+function pollOf(
+  app: TeamsAppState | undefined,
+  botName: string,
+): number | false {
   switch (app?.state) {
     case "creating":
       return WORKING_POLL_MS;
+    case "not_connected":
     case "asked":
     case "sign_in":
     case "submitted":
@@ -56,12 +61,14 @@ function pollOf(app: TeamsAppState | undefined): number | false {
     case "connected":
       if (app.teams.some((team) => team.state === "adding"))
         return WORKING_POLL_MS;
-      return app.teams.length === 0 || !app.reached || app.change !== null
+      return app.teams.length === 0 ||
+        !app.reached ||
+        app.change !== null ||
+        app.name !== botName
         ? WAITING_POLL_MS
         : false;
     case undefined:
     case "unavailable":
-    case "not_connected":
     case "none":
       return false;
   }
@@ -237,8 +244,7 @@ interface FailedTeamsWrite {
 
 export interface BotTeamsApp {
   /**
-   * False once the bot is known to answer through the shared app. Until the
-   * first read answers, the row is the app's and shows that it loads.
+   * False once the server is known to have no apps for single bots.
    */
   readonly own: boolean;
   readonly query: UseQueryResult<TeamsAppResponse>;
@@ -246,6 +252,9 @@ export interface BotTeamsApp {
   readonly pending: readonly TeamsAppWrite[];
   /** The last write that failed, until the next one or until the app changes. */
   readonly failed: TeamsAppWrite | null;
+  readonly forgetFailed: () => void;
+  /** Reads the app again after Profile saved a name, picture or description. */
+  readonly refresh: () => Promise<void>;
   /** Writes go out one after another. Answers whether this one went through. */
   readonly send: (write: TeamsAppWrite) => Promise<boolean>;
 }
@@ -253,11 +262,13 @@ export interface BotTeamsApp {
 /** `GET` and `POST /api/connector-bindings/channels/teams-app`. */
 export function useBotTeamsApp(args: {
   readonly bot: ConnectorBotKey;
+  /** The bot's name as saved, to poll while Teams still shows an older one. */
+  readonly botName: string;
   readonly canEdit: boolean;
   /** Stores the bot's picture, which a new app starts with. Never fails. */
   readonly connectPicture: () => Promise<void>;
 }): BotTeamsApp {
-  const { bot, canEdit, connectPicture } = args;
+  const { bot, botName, canEdit, connectPicture } = args;
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   const queryKey = botConnectorQueryKeys.teamsApp(viewer, bot);
@@ -269,11 +280,16 @@ export function useBotTeamsApp(args: {
         kept(await sendBotConnectorRead(viewer, { op: "teams-app.get", bot })),
       enabled: viewer.ready,
       retry: retryBotConnectorRead,
-      refetchInterval: (read) => pollOf(read.state.data?.teamsApp),
+      refetchInterval: (read) => pollOf(read.state.data?.teamsApp, botName),
       refetchOnWindowFocus: (read) =>
-        pollOf(read.state.data?.teamsApp) === false ? false : "always",
+        pollOf(read.state.data?.teamsApp, botName) === false ? false : "always",
     }),
   );
+  // An administrator answers in a browser that can stand beside this window.
+  useRefetchOnWindowFocus(async () => {
+    if (pollOf(query.data?.teamsApp, botName) !== false)
+      await query.refetch({ cancelRefetch: false });
+  });
   const mutationKey = botConnectorMutationKeys.writeTeamsApp(viewer, bot);
   const { mutateAsync } = usePressCapturedMutation<
     void,
@@ -296,6 +312,12 @@ export function useBotTeamsApp(args: {
     query,
     pending,
     failed: failed !== null && failed.left === query.data ? failed.write : null,
+    forgetFailed: () => setFailed(null),
+    refresh: async () => {
+      const current = queryClient.getQueryData<TeamsAppResponse>(queryKey);
+      if (current === undefined || "installKey" in current.teamsApp)
+        await refreshBotConnectorReads(queryClient, { queryKey, exact: true });
+    },
     send: async (write) => {
       if (!canEdit) return false;
       setFailed(null);
@@ -327,7 +349,7 @@ export function useBotTeamsChoicesQuery(
           .choices,
       enabled: viewer.ready && enabled,
       retry: retryBotConnectorRead,
-      gcTime: 0,
+      staleTime: 0,
     }),
   );
 }

@@ -277,11 +277,37 @@ describe("cloud notification indicator derivation", () => {
   }
 
   it.each([
-    { state: "an open", resolvedAt: null, lit: true },
-    { state: "a resolved", resolvedAt: 2, lit: false },
+    {
+      state: "an open credits",
+      cause: "credits" as const,
+      resolvedAt: null,
+      approval: true,
+      failure: false,
+    },
+    {
+      state: "a resolved credits",
+      cause: "credits" as const,
+      resolvedAt: 2,
+      approval: false,
+      failure: false,
+    },
+    {
+      state: "an open, read failed-post",
+      cause: "post_failed" as const,
+      resolvedAt: null,
+      approval: false,
+      failure: true,
+    },
+    {
+      state: "a resolved failed-post",
+      cause: "post_failed" as const,
+      resolvedAt: 2,
+      approval: false,
+      failure: false,
+    },
   ])(
-    "sets pendingApproval for $state bot.service row: $lit",
-    ({ resolvedAt, lit }) => {
+    "lights pendingApproval ($approval) and unreadFailure ($failure) for $state bot.service row",
+    ({ cause, resolvedAt, approval, failure }) => {
       const row: HostNotificationsCloudFeedRowV115 = {
         entryId: "bot-service-1",
         originHostId: "host-b",
@@ -304,7 +330,7 @@ describe("cloud notification indicator derivation", () => {
             chatTitle: "Chat",
             taskTitle: "Epic",
             service: "slack",
-            cause: "credits",
+            cause,
             account: null,
           },
         },
@@ -317,12 +343,14 @@ describe("cloud notification indicator derivation", () => {
         ["chat-1"],
       );
 
-      expect(
-        Object.values(result.epics).some((state) => state.pendingApproval),
-      ).toBe(lit);
-      expect(
-        Object.values(result.chats).some((state) => state.pendingApproval),
-      ).toBe(lit);
+      for (const states of [result.epics, result.chats]) {
+        expect(
+          Object.values(states).some((state) => state.pendingApproval),
+        ).toBe(approval);
+        expect(Object.values(states).some((state) => state.unreadFailure)).toBe(
+          failure,
+        );
+      }
     },
   );
 

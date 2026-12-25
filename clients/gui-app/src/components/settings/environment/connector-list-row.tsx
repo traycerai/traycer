@@ -112,13 +112,13 @@ export function ConnectorRowPanel(props: {
   );
 }
 
+/** `waiting` is for the person here, `asked` for somebody else. */
 export type ConnectorTone =
   | "plain"
   | "done"
   | "busy"
-  /** Somebody outside Traycer was asked, and nothing is wrong. */
-  | "asked"
   | "waiting"
+  | "asked"
   | "attention"
   | "failed";
 

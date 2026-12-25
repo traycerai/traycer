@@ -1,3 +1,4 @@
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   ALL_METHODS,
   handlers,
@@ -21,7 +22,6 @@ import {
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
 } from "@traycer/protocol/environment/connector-catalogue";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { useConnectorReconnect } from "@/components/settings/environment/use-connector-reconnect";
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorKey,
@@ -60,9 +60,7 @@ import {
   connectorReturnSteps,
   mountConnectorReturns,
   wireEnvelope,
-  wireRefusal,
   type ConnectorReturnWire,
-  type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
 import {
   choose,
@@ -915,25 +913,7 @@ describe("GitHub servers beside the generic sign-in", () => {
   });
 });
 
-describe("a Connect visit that reconnects Slack", () => {
-  /** Holds the visit as Settings does, over a page that can come down. */
-  function SlackVisit(props: {
-    readonly reconnect: boolean;
-    readonly onReturn: (connected: boolean) => void;
-  }) {
-    const reconnect = useConnectorReconnect(props.reconnect);
-    return (
-      <EnvironmentMcpServersPage
-        visit={{
-          environmentId: "env-a",
-          catalogueId: "slack",
-          ...(reconnect === undefined ? {} : { reconnect }),
-          onReturn: props.onReturn,
-        }}
-      />
-    );
-  }
-
+describe("a Connect visit over the return runtime", () => {
   /** The connectors page comes down on a failed read, and back on Retry. */
   async function failThenRetry(
     harness: TeamPageHarness,
@@ -982,11 +962,7 @@ describe("a Connect visit that reconnects Slack", () => {
    * A Slack visit over the real return runtime. `slack.authorized` gives the
    * install its next credential, which the attempt's status then answers.
    */
-  async function mountSlackVisit(options: {
-    readonly connected: boolean;
-    readonly reconnect: boolean;
-    readonly prepare: ConnectorReturnWireOptions["prepare"];
-  }) {
+  async function mountSlackVisit(options: { readonly connected: boolean }) {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -997,14 +973,14 @@ describe("a Connect visit that reconnects Slack", () => {
       status: 200,
       text: JSON.stringify({
         connectors: [
-          options.connected
+          options.connected || slack.authorized
             ? slackAt(slack.authorized ? 2 : 1)
             : slackConnectorService(false),
         ],
       }),
     }));
     const { wire, runtime } = await mountConnectorReturns(harness, {
-      prepare: options.prepare,
+      prepare: null,
       attempt: (call, operation) =>
         operation === "status" && slack.authorized
           ? wireEnvelope(
@@ -1019,18 +995,13 @@ describe("a Connect visit that reconnects Slack", () => {
           : null,
     });
     const onReturn = vi.fn<(connected: boolean) => void>();
-    const page = () => (
-      <SlackVisit reconnect={options.reconnect} onReturn={onReturn} />
+    render(
+      <EnvironmentMcpServersPage
+        visit={{ environmentId: "env-a", catalogueId: "slack", onReturn }}
+      />,
+      { wrapper: harness.Wrapper },
     );
-    const view = render(page(), { wrapper: harness.Wrapper });
-    return {
-      harness,
-      wire,
-      runtime,
-      slack,
-      onReturn,
-      renderAgain: () => view.rerender(page()),
-    };
+    return { harness, wire, runtime, slack, onReturn };
   }
 
   async function continueButton(): Promise<HTMLElement> {
@@ -1041,43 +1012,8 @@ describe("a Connect visit that reconnects Slack", () => {
     return button;
   }
 
-  it("opens Slack's page by itself once, and returns only once the install has changed", async () => {
-    const visit = await mountSlackVisit({
-      connected: true,
-      reconnect: true,
-      prepare: null,
-    });
-
-    await waitFor(() =>
-      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
-    );
-    visit.renderAgain();
-    await act(async () => {
-      await visit.harness.queryClient.invalidateQueries({
-        queryKey: ["environment", "connector-services"],
-      });
-    });
-    expect(visit.wire.prepares().map((call) => call.provider)).toEqual([
-      "slack",
-    ]);
-    expect(visit.onReturn).not.toHaveBeenCalled();
-
-    visit.slack.authorized = true;
-    act(() => {
-      refreshConnectorReturns();
-    });
-    await waitFor(() =>
-      expect(visit.onReturn).toHaveBeenCalledExactlyOnceWith(true),
-    );
-    expect(visit.runtime.opened).toHaveLength(1);
-  });
-
-  it("returns at once without `reconnect`, starting nothing", async () => {
-    const visit = await mountSlackVisit({
-      connected: true,
-      reconnect: false,
-      prepare: null,
-    });
+  it("returns at once when Slack is already connected, starting nothing", async () => {
+    const visit = await mountSlackVisit({ connected: true });
 
     await waitFor(() =>
       expect(visit.onReturn).toHaveBeenCalledExactlyOnceWith(true),
@@ -1086,102 +1022,29 @@ describe("a Connect visit that reconnects Slack", () => {
     expect(visit.wire.prepares()).toEqual([]);
   });
 
-  it("waits for Continue in browser without `reconnect`", async () => {
-    const visit = await mountSlackVisit({
-      connected: false,
-      reconnect: false,
-      prepare: null,
-    });
+  it("opens Slack's page from Continue in browser, and again after a Cancel", async () => {
+    const visit = await mountSlackVisit({ connected: false });
     const button = await continueButton();
     expect(returnView(connectorKey("env-a", "slack", null))).toBeNull();
 
     await userEvent.click(button);
-
-    await waitFor(() =>
-      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
-    );
-  });
-
-  it("does not start again by itself after a failed start, and Continue in browser still does", async () => {
-    let prepares = 0;
-    const visit = await mountSlackVisit({
-      connected: true,
-      reconnect: true,
-      prepare: () => {
-        prepares += 1;
-        return prepares === 1 ? wireRefusal(409, "name_taken", null) : null;
-      },
-    });
-    await waitFor(() =>
-      expect(returnView(connectorKey("env-a", "slack", null))?.state.kind).toBe(
-        "failed",
-      ),
-    );
-    const button = await continueButton();
-    visit.renderAgain();
-    expect(visit.wire.prepares()).toHaveLength(1);
-    expect(visit.onReturn).not.toHaveBeenCalled();
-
-    await userEvent.click(button);
-
-    await waitFor(() =>
-      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
-    );
-    expect(visit.wire.prepares()).toHaveLength(2);
-  });
-
-  it("does not start again by itself after a cancelled attempt, and Continue in browser still does", async () => {
-    const visit = await mountSlackVisit({
-      connected: true,
-      reconnect: true,
-      prepare: null,
-    });
     await waitFor(() =>
       expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
     );
     const cancel = await screen.findByRole("button", { name: "Cancel" });
     await waitFor(() => expect(cancel.hasAttribute("disabled")).toBe(false));
-
     await userEvent.click(cancel);
 
-    const button = await continueButton();
+    const again = await continueButton();
     expect(returnView(connectorKey("env-a", "slack", null))).toBeNull();
-    expect(visit.wire.prepares()).toHaveLength(1);
     expect(visit.onReturn).not.toHaveBeenCalled();
-
-    await userEvent.click(button);
-
+    await userEvent.click(again);
     await waitFor(() => expect(visit.runtime.opened).toHaveLength(2));
-    expect(visit.wire.prepares()).toHaveLength(2);
-  });
-
-  it("does not start again by itself when a failed read is retried after a cancel", async () => {
-    const visit = await mountSlackVisit({
-      connected: true,
-      reconnect: true,
-      prepare: null,
-    });
-    await waitFor(() =>
-      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
-    );
-    const cancel = await screen.findByRole("button", { name: "Cancel" });
-    await waitFor(() => expect(cancel.hasAttribute("disabled")).toBe(false));
-    await userEvent.click(cancel);
-    await continueButton();
-
-    await failThenRetry(visit.harness, () => Promise.resolve());
-
-    await continueButton();
-    expect(visit.wire.prepares()).toHaveLength(1);
-    expect(visit.onReturn).not.toHaveBeenCalled();
   });
 
   it("returns after a failed read when Slack was authorized while the page was down", async () => {
-    const visit = await mountSlackVisit({
-      connected: true,
-      reconnect: true,
-      prepare: null,
-    });
+    const visit = await mountSlackVisit({ connected: false });
+    await userEvent.click(await continueButton());
     await waitFor(() =>
       expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
     );
@@ -1200,5 +1063,111 @@ describe("a Connect visit that reconnects Slack", () => {
       expect(visit.onReturn).toHaveBeenCalledExactlyOnceWith(true),
     );
     expect(visit.runtime.opened).toHaveLength(1);
+  });
+});
+
+const TEAMS_ADD_URL =
+  "https://teams.microsoft.com/l/app/7c9e6679-7425-40de-944b-e07fc1f90ae7?tenantId=tenant-1";
+
+/** Teams' row, signed in to Microsoft, with a team or still waiting for one. */
+function teamsConnectorService(
+  status: "connected" | "awaiting_approval",
+  teamsAddUrl: string | null,
+) {
+  return {
+    catalogueId: "teams",
+    tools: null,
+    events: {
+      status,
+      installs: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          environmentId: "env-a",
+          provider: "teams",
+          vendorAccountId: "tenant-1",
+          vendorAccountLabel: null,
+          botAddress: null,
+          status,
+          statusReason: null,
+        },
+      ],
+    },
+    actionSnapshot: {
+      tools: null,
+      install: {
+        installKey: "11111111-1111-4111-8111-111111111111",
+        ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        credentialRevision: 1,
+      },
+    },
+    ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
+  };
+}
+
+describe("a Connect visit for Teams", () => {
+  function mountTeamsVisit(
+    role: "editor" | "viewer",
+    service: () => EnvironmentConnectorSummary,
+  ) {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource(role),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({ connectors: [service()] }),
+    }));
+    const onReturn = vi.fn<(connected: boolean) => void>();
+    render(
+      <EnvironmentMcpServersPage
+        visit={{ environmentId: "env-a", catalogueId: "teams", onReturn }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    return { harness, onReturn };
+  }
+
+  it("offers Add to a team beside Connect, and returns once a team has it", async () => {
+    let status: "connected" | "awaiting_approval" = "awaiting_approval";
+    const { harness, onReturn } = mountTeamsVisit("editor", () =>
+      teamsConnectorService(status, TEAMS_ADD_URL),
+    );
+    const add = await screen.findByRole("button", { name: "Add to a team" });
+    await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false));
+    expect(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    ).toBeTruthy();
+    const fetchStart = harness.cloudRequests.length;
+
+    await userEvent.click(add);
+    status = "connected";
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    await waitFor(() => expect(onReturn).toHaveBeenCalledExactlyOnceWith(true));
+    expect(authnWritesSince(harness, fetchStart)).toEqual([]);
+  });
+
+  it("offers only Connect over a waiting row with no link", async () => {
+    mountTeamsVisit("editor", () =>
+      teamsConnectorService("awaiting_approval", null),
+    );
+    await screen.findByRole("button", { name: "Continue in browser" });
+
+    expect(screen.queryByRole("button", { name: "Add to a team" })).toBeNull();
+  });
+
+  it("leaves both off for someone who cannot change the environment", async () => {
+    mountTeamsVisit("viewer", () =>
+      teamsConnectorService("awaiting_approval", TEAMS_ADD_URL),
+    );
+
+    const add = await screen.findByRole("button", { name: "Add to a team" });
+    expect(add).toHaveProperty("disabled", true);
+    expect(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    ).toHaveProperty("disabled", true);
   });
 });

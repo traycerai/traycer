@@ -15,6 +15,7 @@ import {
   type HostNotificationRotationProducer,
   type HostNotificationStoppedReason,
 } from "@traycer/protocol/host/notifications/payloads";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { withIndefiniteArticle } from "@traycer/protocol/host/notifications/indefinite-article";
 import {
   sandboxSettingsFailureLine,
@@ -357,6 +358,17 @@ export function formatKnownHostNotificationPresentation(
     }
     case "setup.proposal.sent":
       return setupProposalSentPresentation(known);
+    case "bot.told":
+      return known?.kind === "bot_told"
+        ? { title: known.title, body: known.message }
+        : { title: "Your bot has an answer", body: "Open the chat to read it" };
+    case "connector.approved":
+      return known?.kind === "connector_approved"
+        ? { title: known.title, body: known.message }
+        : {
+            title: "A connector was approved",
+            body: "Connect it under Connectors in Settings",
+          };
   }
 }
 
@@ -1021,6 +1033,8 @@ export function hostOperationKnownCopy(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1102,6 +1116,8 @@ function botServiceStatus(
   resolvedAt: number | null,
   known: HostNotificationKnownPayload | null,
 ): string {
+  if (known?.kind === "bot_service" && known.cause === "post_failed")
+    return `A message to ${connectorProviderLabel(known.service)} failed`;
   if (resolvedAt !== null) return "Answering again";
   if (known?.kind !== "bot_service") return "Needs you";
   if (known.cause === "credits") return "Out of credits";
@@ -1190,6 +1206,8 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1244,6 +1262,8 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1298,6 +1318,8 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1357,6 +1379,8 @@ function knownStoppedReason(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1415,6 +1439,8 @@ function knownProviderId(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return null;
   }
 }
@@ -1492,6 +1518,8 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return false;
   }
 }
@@ -1552,6 +1580,8 @@ function knownAgentStoppedPending(
     case "task_move_ended":
     case "setup_image_failed":
     case "setup_proposal_sent":
+    case "bot_told":
+    case "connector_approved":
       return "none";
   }
 }

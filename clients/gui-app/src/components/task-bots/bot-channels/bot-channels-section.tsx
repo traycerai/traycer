@@ -3,6 +3,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -28,9 +29,12 @@ import {
   slackHandleFieldHints,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
-import type {
-  BotChannelsForm,
-  SlackChannelRow,
+import { BotListeningPanel } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
+import { useBotListening } from "@/components/task-bots/bot-channels/listening/use-bot-listening";
+import {
+  inChatService,
+  type BotChannelsForm,
+  type SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -45,6 +49,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { BotEditorOverlay } from "../bot-editor-overlay";
+import { useSlackAppArrivalRefresh } from "@/hooks/bot-connectors/use-bot-slack-app";
 import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
@@ -65,12 +70,15 @@ import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
 import type { MentionProvider, MentionService } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
-import {
-  SlackAppChannel,
-  type BotChannelConnectOptions,
-} from "./slack-app-channel";
+import { AddServices, type AddableService } from "./add-services";
+import { ServiceRow } from "./service-row";
+import { SlackServiceRow } from "./slack-row";
+import { TeamsAppChannel } from "./teams-app-channel";
+import { addedTeams, teamsAppInTeams } from "./teams-row";
 import { TelegramChannel } from "./telegram-channel";
-import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
+import { useKeyboardStays } from "./use-keyboard-stays";
+import type { SlackRow } from "./use-slack-row";
+import { teamsRowShown, useTeamsRow } from "./use-teams-row";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
 
@@ -478,17 +486,18 @@ function ChannelSheet(props: {
 }
 
 interface ChannelSectionProps {
-  /** The bot's own computer. */
-  readonly hostId: string;
+  /** The bot's own app in Slack. */
+  readonly slack: SlackRow;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
   readonly sandboxRemoved?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
+  /** Opens the bot's name, for a service that can't take the one it has. */
+  readonly onRename: () => void;
   readonly onConnect: (
     provider: BotChannelProvider | MentionProvider,
     success: () => void,
-    options: BotChannelConnectOptions | undefined,
   ) => void;
 }
 
@@ -513,8 +522,9 @@ function ChannelsReadStatus(props: {
   ) : null;
 }
 
-function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
-  return !slackApp.own && channels.data?.length === 0;
+function offersNothing(form: BotChannelsForm): boolean {
+  const { channels, slackApp, teamsApp } = form;
+  return !slackApp.own && !teamsApp.own && channels.data?.length === 0;
 }
 
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
@@ -548,19 +558,36 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   );
 }
 
+/**
+ * Whether the mentions read is turned down because it only answers for a bot
+ * with a computer, and to somebody who may change it. The channels read says
+ * whether this person may, so not found is no failure until it has.
+ */
+function mentionsRefused(
+  form: BotChannelsForm,
+  mentions: BotMentionsForm,
+  sandboxRemoved: boolean,
+): boolean {
+  if (mentions.refusal !== "not_found") return mentions.refusal !== null;
+  return sandboxRemoved || !form.canEdit || form.channels.isPending;
+}
+
 function MentionStatus({
   mentions,
+  refused,
   locked,
   sandboxRemoved,
 }: {
   mentions: BotMentionsForm;
+  /** The read's own answer for this person or bot, which no retry changes. */
+  refused: boolean;
   locked: boolean;
   sandboxRemoved: boolean;
 }) {
   return (
     <>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {mentions.failed && !(sandboxRemoved && mentions.notFound) ? (
+      {mentions.failed && !refused ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
       {mentions.pending && mentions.services.length === 0 ? (
@@ -606,13 +633,71 @@ function ownSlackShown(
   return data === undefined || "installKey" in data;
 }
 
-/** Tall enough for a finger without making the row taller. */
-const CONNECT_CLASS = "pointer-coarse:-my-2 pointer-coarse:min-h-11";
-
-interface ServiceRow {
+interface ListedService {
   readonly provider: BotChannelProvider | MentionProvider;
-  readonly connected: boolean;
   readonly row: ReactNode;
+}
+
+function beforeMenuPress(
+  menu: ChannelRowMenu | null,
+  before: () => void,
+): ChannelRowMenu | null {
+  return menu === null
+    ? null
+    : {
+        ...menu,
+        onPress: () => {
+          before();
+          menu.onPress();
+        },
+      };
+}
+
+function useChatListening(args: {
+  readonly form: BotChannelsForm;
+  readonly mentions: BotMentionsForm;
+  readonly disabled: boolean;
+  readonly locked: boolean;
+}) {
+  const { form, mentions, disabled, locked } = args;
+  const slackState = form.slackApp.query.data?.state;
+  const slack = useBotListening({
+    bot: form.bot,
+    provider: "slack",
+    connected: slackState === undefined ? null : slackState === "connected",
+    teams: null,
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
+  const teamsApp = form.teamsApp.query.data?.teamsApp;
+  const teams = useBotListening({
+    bot: form.bot,
+    provider: "teams",
+    connected: teamsAppInTeams(teamsApp, form.teamsApp.pending),
+    teams: teamsApp?.state === "connected" ? addedTeams(teamsApp).length : null,
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        slack.close();
+        then();
+      }),
+  });
+  return {
+    slack,
+    teams,
+    close: () => {
+      slack.close();
+      teams.close();
+    },
+    panels: [slack.panel, teams.panel].filter((panel) => panel !== null),
+  };
 }
 
 function ChannelList(
@@ -622,9 +707,12 @@ function ChannelList(
     readonly chatsRead: boolean;
   },
 ): ReactNode {
-  const { form, channels, mentions, chatsRead } = props;
+  const { form, slack, channels, mentions, chatsRead } = props;
   const { panel } = form;
+  useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const section = useRef<HTMLElement>(null);
+  const keyboard = useKeyboardStays(section);
   const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
@@ -634,8 +722,33 @@ function ChannelList(
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
+  const chatListening = useChatListening({
+    form,
+    mentions,
+    disabled: props.disabled,
+    locked,
+  });
+  const teams = useTeamsRow({
+    teamsApp: form.teamsApp,
+    bot: form.bot,
+    named: form.named,
+    canEdit: form.canEdit,
+    removalsOnly: sandboxRemoved,
+    everythingIn: chatListening.teams.everythingIn,
+    onOpenPanel: () =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        chatListening.close();
+      }),
+    onRename: props.onRename,
+  });
   function setPanel(next: BotChannelProvider | null) {
-    mentions.leave(() => form.setPanel(next));
+    mentions.leave(() => {
+      chatListening.close();
+      // A panel that only closes leaves the list of teams as it is.
+      if (next !== null) teams.closePanel();
+      form.setPanel(next);
+    });
   }
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
@@ -646,52 +759,14 @@ function ChannelList(
       onPress: () => setPanel(expanded ? null : provider),
     };
   }
-  function connectRow(
-    provider: ServiceRow["provider"],
+  function addable(
+    provider: AddableService["provider"],
     disabled: boolean,
     onPress: () => void,
-  ): ServiceRow | null {
-    if (sandboxRemoved) return null;
-    const expanded = panel === provider;
-    const connect = (
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        className={CONNECT_CLASS}
-        aria-label={`Connect ${connectorProviderLabel(provider)}`}
-        aria-expanded={provider === "telegram" ? expanded : undefined}
-        ref={expanded ? setAnchor : undefined}
-        disabled={disabled}
-        onClick={onPress}
-      >
-        {BOT_CHANNELS_COPY.connect}
-      </Button>
-    );
-    return {
-      provider,
-      connected: false,
-      row: (
-        <ChannelRow provider={provider} menu={null}>
-          <div className="ml-auto flex items-center gap-2">
-            {provider === "teams" && form.canEdit ? (
-              <BotAddToTeam
-                hostId={props.hostId}
-                disabled={disabled}
-                buttonClassName={CONNECT_CLASS}
-                onAdded={mentions.retry}
-              >
-                {connect}
-              </BotAddToTeam>
-            ) : (
-              connect
-            )}
-          </div>
-        </ChannelRow>
-      ),
-    };
+  ): AddableService | null {
+    return sandboxRemoved ? null : { provider, disabled, onPress };
   }
-  function chatRow(entry: BotChannel): ServiceRow | null {
+  function chatRow(entry: BotChannel): ListedService | AddableService | null {
     const { provider } = entry;
     // Until the two reads agree, the mentions' row is the only one.
     if (mentions.services.some((service) => service.provider === provider))
@@ -701,7 +776,6 @@ function ChannelList(
     if (entry.state === "connected" && provider === "telegram")
       return {
         provider,
-        connected: true,
         row: (
           <ChannelRow provider={provider} menu={chatMenu(provider)}>
             <ChannelRowDetails>
@@ -711,13 +785,25 @@ function ChannelList(
         ),
       };
     if (provider === "telegram") {
-      const { disabled, onPress } = chatMenu(provider);
-      return connectRow(provider, locked || disabled, onPress);
+      const menu = chatMenu(provider);
+      return menu.expanded && !sandboxRemoved
+        ? {
+            provider,
+            row: (
+              <ServiceRow
+                provider={provider}
+                status={{ text: "Not in Telegram yet", tone: "plain" }}
+                menu={menu}
+              >
+                {null}
+              </ServiceRow>
+            ),
+          }
+        : addable(provider, locked || menu.disabled, menu.onPress);
     }
     if (entry.state === "connected" && provider === "slack")
       return {
         provider,
-        connected: true,
         row: (
           <ChannelRow provider={provider} menu={chatMenu(provider)}>
             <SlackRowControls
@@ -735,22 +821,27 @@ function ChannelList(
       (provider !== "slack" && !mentions.answersChats)
     )
       return null;
-    return connectRow(provider, locked, () =>
-      props.onConnect(provider, mentions.retry, undefined),
+    return addable(provider, locked, () =>
+      props.onConnect(provider, mentions.retry),
     );
   }
-  function mentionRow(service: MentionService): ServiceRow | null {
+  function mentionRow(
+    service: MentionService,
+  ): ListedService | AddableService | null {
     const { provider, choice } = service;
+    // A bot that answers through the app all bots share keeps this row. The
+    // shared app isn't offered to any other bot.
+    if (provider === "teams" && form.teamsApp.own && !service.answers)
+      return null;
     if (choice === null)
-      return connectRow(provider, mentionRowLocked, () =>
-        props.onConnect(provider, mentions.retry, undefined),
+      return addable(provider, mentionRowLocked, () =>
+        props.onConnect(provider, mentions.retry),
       );
     if (sandboxRemoved && !service.answers) return null;
     const on = choice.state !== "removed";
     const expanded = mentions.active === service;
     return {
       provider,
-      connected: true,
       row: (
         <ChannelRow
           provider={provider}
@@ -763,6 +854,8 @@ function ChannelList(
                   onPress: () =>
                     mentions.leave(() => {
                       form.setPanel(null);
+                      chatListening.close();
+                      teams.closePanel();
                       if (!expanded) mentions.show(service);
                     }),
                 }
@@ -786,36 +879,64 @@ function ChannelList(
       ),
     };
   }
-  function ownSlackRow(): ServiceRow {
+  function ownSlack(): ListedService | AddableService | null {
+    if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
+    if (slack.state === null)
+      return addable("slack", locked || slack.busy, () => slack.press("add"));
     return {
       provider: "slack",
-      connected: true,
       row: (
-        <ChannelRow provider="slack" menu={null}>
-          <SlackAppChannel
-            slackApp={form.slackApp}
-            locked={removeLocked}
-            onConnect={props.onConnect}
-            onHandle={() => form.setPanel("slack")}
-          />
-        </ChannelRow>
+        <SlackServiceRow
+          slack={slack}
+          state={slack.state}
+          locked={locked}
+          removeLocked={removeLocked}
+          menu={beforeMenuPress(chatListening.slack.menu, () => {
+            chatListening.teams.close();
+            teams.closePanel();
+          })}
+        />
       ),
     };
   }
+  function ownTeams(): ListedService | AddableService | null {
+    if (!form.teamsApp.own) return null;
+    if (!teamsRowShown(teams))
+      return teams.add === null ? null : addable("teams", locked, teams.add);
+    return {
+      provider: "teams",
+      row: (
+        <TeamsAppChannel
+          teams={teams}
+          botName={form.named.name}
+          menu={beforeMenuPress(chatListening.teams.menu, teams.closePanel)}
+          canEdit={form.canEdit}
+          removalsOnly={sandboxRemoved}
+          disabled={props.disabled}
+        />
+      ),
+    };
+  }
+  const ownApps = [ownSlack(), ownTeams()].filter((app) => app !== null);
+  const others = [
+    ...channels
+      .filter(({ provider }) => provider !== "teams" || !form.teamsApp.own)
+      .map(chatRow),
+    ...mentions.services.map(mentionRow),
+  ].filter((service) => service !== null);
+  const services = [...ownApps, ...others];
+  // A bot can have its own app in a service beside the one all bots share.
   const rows = [
-    ...(chatsRead && ownSlackShown(form, sandboxRemoved)
-      ? [ownSlackRow()]
-      : []),
-    ...channels.flatMap((entry) => chatRow(entry) ?? []),
-    ...mentions.services.flatMap((service) => mentionRow(service) ?? []),
-  ].sort(
-    (left, right) =>
-      Number(right.connected) - Number(left.connected) ||
-      placeOf(left.provider) - placeOf(right.provider),
-  );
+    ...ownApps.map((app) => ({ ...app, key: `${app.provider}-app` })),
+    ...others.map((service) => ({ ...service, key: service.provider })),
+  ]
+    .filter((service) => "row" in service)
+    .sort((left, right) => placeOf(left.provider) - placeOf(right.provider));
   const active = channels.find((entry) => entry.provider === panel);
   return (
     <section
+      ref={section}
+      {...keyboard}
       aria-label={BOT_CHANNELS_COPY.section}
       className="flex min-w-0 flex-col gap-3"
     >
@@ -823,16 +944,21 @@ function ChannelList(
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
       <MentionStatus
         mentions={mentions}
+        refused={mentionsRefused(form, mentions, sandboxRemoved)}
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
-      {rows.length === 0 ? null : (
-        <div className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60">
-          {rows.map(({ provider, row }) => (
-            <Fragment key={provider}>{row}</Fragment>
-          ))}
-        </div>
-      )}
+      <AddServices
+        services={services.filter((service) => "onPress" in service)}
+        inChatService={
+          ownApps.some((app) => "row" in app) ||
+          inChatService(channels, mentions)
+        }
+      >
+        {rows.map(({ key, row }) => (
+          <Fragment key={key}>{row}</Fragment>
+        ))}
+      </AddServices>
       {mentions.active ? (
         <MentionPanel
           {...mentionProps}
@@ -845,6 +971,9 @@ function ChannelList(
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
+      {chatListening.panels.map((listeningPanel) => (
+        <BotListeningPanel key={listeningPanel.provider} {...listeningPanel} />
+      ))}
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}
@@ -861,7 +990,7 @@ function ChannelList(
 }
 
 /** Chat services first, then code and issues. */
-const SERVICE_ORDER: readonly ServiceRow["provider"][] = [
+const SERVICE_ORDER: readonly ListedService["provider"][] = [
   "slack",
   "discord",
   "teams",
@@ -871,7 +1000,7 @@ const SERVICE_ORDER: readonly ServiceRow["provider"][] = [
   "linear",
   "jira",
 ];
-function placeOf(provider: ServiceRow["provider"]): number {
+function placeOf(provider: ListedService["provider"]): number {
   return SERVICE_ORDER.indexOf(provider);
 }
 

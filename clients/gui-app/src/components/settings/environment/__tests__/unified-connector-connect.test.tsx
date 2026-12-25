@@ -777,7 +777,7 @@ afterEach(() => {
 });
 
 describe("unified connector return broker", () => {
-  it("prepares and saves the app attempt before starting, then only reads status on focus", async () => {
+  it("prepares and saves the app attempt before starting, then reads status on focus", async () => {
     const test = harness({});
     await beginConnector(test.press, test.runtime);
 
@@ -819,6 +819,40 @@ describe("unified connector return broker", () => {
     expect(
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
+  });
+
+  it("notices by itself that the browser ended an open attempt", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, wire, view } = await startedSlack({
+      statusResult: { kind: "waiting" },
+    });
+    await advance(10_000);
+    expect(statusSeconds(test)).toEqual([5, 10]);
+    expect(view().state.kind).toBe("waiting");
+
+    wire.statusResult = DENIED;
+    await advance(5_000);
+
+    expect(view().state.kind).toBe("failed");
+    await advance(60_000);
+    expect(statusSeconds(test)).toEqual([5, 10, 15]);
+  });
+
+  it("keeps what an open attempt says over its own reads, lost ones too", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, view } = await startedSlack({
+      statusResult: { kind: "waiting" },
+      statusFailures: ["lost"],
+    });
+    returnActions(view()).submit({ kind: "copy" });
+    await advance(0);
+    const said = view();
+    expect(said.state).toEqual({ kind: "waiting", copied: true });
+
+    await advance(10_000);
+
+    expect(statusSeconds(test)).toEqual([5, 10]);
+    expect(view()).toBe(said);
   });
 
   it("restores one exact sign-in scoped attempt and never starts it again", async () => {
@@ -2248,7 +2282,7 @@ describe("unified connector return broker", () => {
       await advance(60_000);
 
       // The read at 6 s finds the second approval waiting again after its claim.
-      expect(statusSeconds(test)).toEqual([0, 3, 6]);
+      expect(statusSeconds(test).slice(0, 4)).toEqual([0, 3, 6, 11]);
       expect(redemptions(test).map(({ id }) => id)).toEqual([firstId, NEXT_ID]);
       expect(redemptions(test)[1].body).toMatchObject({
         proof: { kind: "receipt", receipt: RECEIPT_PROOF },
@@ -2639,6 +2673,23 @@ describe("unified connector return broker", () => {
     expect(
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
+  });
+
+  it("resolves cancelAndWait false when Cancel fails, and true once the attempt is cancelled", async () => {
+    const options = { cancelFails: true };
+    const test = harness(options);
+    await beginConnector(test.press, test.runtime);
+    const first = returnView(key);
+    if (first === null) throw new Error("attempt was not started");
+
+    expect(await returnActions(first).cancelAndWait()).toBe(false);
+    expect(returnView(key)?.state).toEqual({ kind: "cancel-retry" });
+
+    options.cancelFails = false;
+    const retry = returnView(key);
+    if (retry === null) throw new Error("attempt disappeared");
+    expect(await returnActions(retry).cancelAndWait()).toBe(true);
+    expect(returnView(key)).toBeNull();
   });
 });
 
@@ -4006,6 +4057,27 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   return { test, wire, attemptId, view, startedOnce };
 }
 
+describe("a trip that a waiting bot started", () => {
+  it("names the bot to the server and leaves it out of the saved attempt", async () => {
+    const test = harness({});
+    await beginConnector(
+      {
+        ...test.press,
+        target: { kind: "service", row, waitingBot: "bot-chat" },
+      },
+      test.runtime,
+    );
+
+    expect(sentTo(test, "/prepare")[0].body).toHaveProperty(
+      "selection.botChatId",
+      "bot-chat",
+    );
+    // An older app must still read its saved list after a rollback.
+    const [saved] = test.store.records.values();
+    expect(saved.selection).not.toHaveProperty("botChatId");
+  });
+});
+
 describe("Not an admin? and Start again", () => {
   it("cancels this attempt and starts exactly one new one", async () => {
     const { test, view, startedOnce } = await startedSlack({});
@@ -4214,5 +4286,92 @@ describe("Try again after the app restarted", () => {
     expect(sentTo(test, "/prepare")).toEqual([]);
     expect(sentTo(test, "/start")).toEqual([]);
     expect(returnView(key)).toBeNull();
+  });
+});
+
+describe("a trip for bots' own Teams apps", () => {
+  const TEAMS_KEY = connectorKey(ENVIRONMENT_ID, "teams", null);
+  const TEAMS_ROW: EnvironmentConnectorSummary = {
+    catalogueId: "teams",
+    tools: null,
+    events: { status: "disconnected", installs: [] },
+    actionSnapshot: { tools: null, install: null },
+  };
+  const BOT_ADDRESS = "bot-address-1";
+
+  function teamsTrip(
+    teamsOwnApps: boolean,
+    statusResult: { readonly kind: string } | undefined,
+  ) {
+    const test = harness({
+      row: TEAMS_ROW,
+      capabilities: {
+        version: 1,
+        providers: ["teams"],
+        fixedMcpCatalogueIds: [],
+        teamsOwnApps,
+      },
+      statusResult,
+    });
+    const press: ConnectorPress = {
+      ...test.press,
+      name: "Teams",
+      target: { kind: "teams", approval: "full", botAddress: BOT_ADDRESS },
+    };
+    return { test, press };
+  }
+
+  it("names the approval and the bot's address to the server, and saves neither", async () => {
+    const { test, press } = teamsTrip(true, undefined);
+
+    await beginConnector(press, test.runtime);
+
+    expect(sentTo(test, "/prepare")[0]?.body).toMatchObject({
+      selection: { teamsApproval: "full", botAddress: BOT_ADDRESS },
+    });
+    const selection = [...test.store.records.values()].at(0)?.selection;
+    expect(selection).toBeDefined();
+    expect(selection).not.toHaveProperty("teamsApproval");
+    expect(selection).not.toHaveProperty("botAddress");
+  });
+
+  it("starts nothing on a server without bots' own apps", async () => {
+    const { test, press } = teamsTrip(false, undefined);
+
+    await beginConnector(press, test.runtime);
+
+    expect(returnView(TEAMS_KEY)?.line).toBe(
+      "Connecting is temporarily unavailable. Try again in a few minutes.",
+    );
+    expect(sentTo(test, "/prepare")).toEqual([]);
+  });
+
+  it.each([
+    {
+      end: "is connected without an install",
+      result: {
+        kind: "connected",
+        actionSnapshot: { tools: null, install: null },
+        githubLink: null,
+      },
+      left: null,
+    },
+    {
+      end: "waits for an approval",
+      result: { kind: "awaiting_approval" },
+      left: null,
+    },
+    { end: "fails", result: DENIED, left: "failed" },
+    { end: "is cancelled", result: { kind: "cancelled" }, left: null },
+  ])("has the bots read again when it $end", async ({ result, left }) => {
+    const { test, press } = teamsTrip(true, result);
+    await beginConnector(press, test.runtime);
+    expect(test.writes).not.toContain("refresh:true");
+
+    refreshConnectorReturns();
+
+    await vi.waitFor(() => expect(test.writes).toContain("refresh:true"));
+    await settled(test);
+    expect(returnView(TEAMS_KEY)?.state.kind ?? null).toBe(left);
   });
 });

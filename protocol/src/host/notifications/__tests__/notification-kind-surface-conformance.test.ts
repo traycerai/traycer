@@ -567,6 +567,34 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       repositories: ["web"],
     },
   },
+  "bot.told": {
+    ...ENTRY_BASE,
+    kind: "bot.told",
+    severity: "done",
+    outcome: "completed",
+    payload: {
+      kind: "bot_told",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      messageId: "message-1",
+      title: "Incident triage found a cause",
+      message: "Carts with a removed coupon reach the summary page.",
+    },
+  },
+  "connector.approved": {
+    ...ENTRY_BASE,
+    kind: "connector.approved",
+    chatId: null,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "connector_approved",
+      environmentId: "environment-1",
+      catalogueId: "sentry",
+      title: "A Sentry admin approved Acme",
+      message: "Sentry",
+    },
+  },
 };
 
 // ---- per-method wire embedding ------------------------------------------ //

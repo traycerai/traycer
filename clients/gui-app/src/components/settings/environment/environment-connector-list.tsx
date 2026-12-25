@@ -16,7 +16,9 @@ import {
   connectorConfigured,
   connectorSwitchedOff,
   matchesSearch,
+  slackStanding,
   type ConnectorListing,
+  type SlackStanding,
 } from "./connector-list-model";
 import {
   ConnectorRow,
@@ -302,8 +304,10 @@ function listingEntry(
       : own.connection.state === "connected";
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
-  // A failed attempt took nothing from a connector that is still connected.
-  const shown = failed && nothingToConnect(listing, page, own) ? null : attempt;
+  const slack = slackStanding(listing, page.slack);
+  const settled = nothingToConnect(listing, page, own);
+  const shown =
+    failed && standsWithoutAttempt(attempt, settled, slack) ? null : attempt;
   const entry = {
     key,
     name,
@@ -359,17 +363,41 @@ function listingEntry(
         content: <TeamsConnectionRow listing={listing} page={page} {...own} />,
       },
     };
-  if (standing === "absent") return { ...entry, row: null };
+  return { ...entry, row: settledRow(listing, page, slack) };
+}
+
+/** Null where nothing is connected or asked for: the connector is a tile. */
+function settledRow(
+  listing: ConnectorListing,
+  page: ConnectorListPage,
+  slack: SlackStanding,
+): EntryRowState | null {
+  const { standing } = listing;
+  const asked = slack.request !== null;
+  if (standing === "absent" && !asked && slack.leftBehind.length === 0)
+    return null;
   return {
-    ...entry,
-    row: {
-      rank: standingRank(standing),
-      connecting: false,
-      connected,
-      attempted: false,
-      content: <SettledConnector listing={listing} page={page} />,
-    },
+    rank: asked ? NEEDS_THE_PERSON : standingRank(standing),
+    connecting: false,
+    connected: standing === "connected",
+    attempted: false,
+    content: <SettledConnector listing={listing} page={page} />,
   };
+}
+
+/** Whether a failed attempt has nothing to add to how its connector stands. */
+function standsWithoutAttempt(
+  attempt: ReturnView,
+  settled: boolean,
+  slack: SlackStanding,
+): boolean {
+  // It took nothing from a connector that is still connected.
+  if (settled) return !slack.connectAgain;
+  // Slack's request page never sends the person back, so their trip runs out.
+  return (
+    attempt.failure?.code === "connector_state_expired" &&
+    slack.request !== null
+  );
 }
 
 function standingRank(standing: ConnectorListing["standing"]): number {

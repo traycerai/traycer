@@ -32,6 +32,8 @@ import type { ChannelRowMenu, ChannelService } from "./channel-row";
 /** The line under a service's name: the bot's name there, or how it stands. */
 export interface ServiceRowStatus {
   readonly text: string;
+  /** Said on the same line after the name in `text`, which is cut first. */
+  readonly detail?: string;
   /**
    * `waiting` for the service itself, `asked` where a person has to act next.
    * `attention`: the bot works there, but something about it needs a look.
@@ -70,13 +72,17 @@ export function ServiceRow(props: {
   /** Null while there is nothing to open. */
   readonly menu: ChannelRowMenu | null;
   readonly children: ReactNode;
+  /** Under the line: a form, or buttons that a phone has no room for beside it. */
+  readonly below?: ReactNode;
 }): ReactNode {
   const { menu, provider, status } = props;
   const statusId = useId();
   const name = connectorProviderLabel(provider);
-  const StatusIcon = STATUS_ICONS[status.tone];
   return (
-    <div className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3">
+    <div
+      data-service={provider}
+      className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3"
+    >
       <span
         aria-hidden
         className="row-span-2 flex size-8 items-center justify-center rounded-lg bg-foreground/6 text-ui-sm font-semibold text-muted-foreground sm:size-9"
@@ -110,30 +116,64 @@ export function ServiceRow(props: {
           />
         </button>
       )}
-      <span
+      <ServiceStatusLine
         id={statusId}
-        role="status"
-        className={cn(
-          "col-start-2 flex min-w-0 items-center gap-1 text-ui-xs sm:gap-1.5 sm:text-ui-sm",
-          STATUS_COLORS[status.tone],
-        )}
-      >
-        {status.tone === "waiting" ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-        {StatusIcon === undefined ? null : (
-          <StatusIcon aria-hidden className="size-3.5 shrink-0" />
-        )}
-        <span className="min-w-0 wrap-anywhere">{status.text}</span>
-      </span>
-      <div className="relative col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3">
+        status={status}
+        className="col-start-2"
+      />
+      {/* Only the controls are above the row's button, not the gaps between. */}
+      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
         {props.children}
       </div>
+      <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
+        {props.below}
+      </div>
     </div>
+  );
+}
+
+/** How a service stands with the bot, in one line. */
+export function ServiceStatusLine(props: {
+  readonly id: string | undefined;
+  readonly status: ServiceRowStatus;
+  readonly className: string;
+}): ReactNode {
+  const { status } = props;
+  const StatusIcon = STATUS_ICONS[status.tone];
+  return (
+    <span
+      id={props.id}
+      role="status"
+      className={cn(
+        "flex min-w-0 items-center gap-1 text-ui-xs sm:gap-1.5 sm:text-ui-sm",
+        STATUS_COLORS[status.tone],
+        props.className,
+      )}
+    >
+      {status.tone === "waiting" ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {StatusIcon === undefined ? null : (
+        <StatusIcon aria-hidden className="size-3.5 shrink-0" />
+      )}
+      {status.detail === undefined ? (
+        <span className="min-w-0 wrap-anywhere">{status.text}</span>
+      ) : (
+        <span className="flex min-w-0 flex-1">
+          {/* The name gives way before the detail does. */}
+          <span className="min-w-10 max-w-max flex-1 truncate text-foreground">
+            {status.text}
+          </span>
+          <span className="min-w-0 truncate whitespace-pre">
+            {status.detail}
+          </span>
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -161,7 +201,7 @@ export function ServiceRowButton({
 }
 
 export interface ServiceRowAction {
-  readonly icon: LucideIcon;
+  readonly icon: LucideIcon | null;
   readonly label: string;
   /** Opens another app or the browser. */
   readonly external: boolean;
@@ -199,7 +239,19 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
           <MoreHorizontal aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-auto">
+      <DropdownMenuContent
+        align="end"
+        className="w-auto"
+        onCloseAutoFocus={(event) => {
+          // An action that opened a panel beside the row leaves the focus there.
+          const panel = document.querySelector<HTMLElement>(
+            "[data-channel-submenu]",
+          );
+          if (panel === null) return;
+          event.preventDefault();
+          if (!panel.contains(document.activeElement)) panel.focus();
+        }}
+      >
         {props.actions.map(({ icon: Icon, ...action }, index) => (
           <Fragment key={action.label}>
             {action.destructive && index > 0 ? <DropdownMenuSeparator /> : null}
@@ -208,7 +260,7 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
               disabled={action.disabled}
               onSelect={action.onSelect}
             >
-              <Icon aria-hidden />
+              {Icon === null ? null : <Icon aria-hidden />}
               {action.label}
               {action.external ? <ArrowUpRight aria-hidden /> : null}
             </DropdownMenuItem>
@@ -270,7 +322,7 @@ function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
                   action.onSelect();
                 }}
               >
-                <Icon aria-hidden />
+                {Icon === null ? null : <Icon aria-hidden />}
                 {action.label}
               </Button>
             ))}
