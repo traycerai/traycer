@@ -40,6 +40,7 @@ const taskChatServicesPrefix = [
   "bot-connector-settings",
   "task-chat-services",
 ] as const;
+const telegramBotsPrefix = ["bot-connector-settings", "telegram-bots"] as const;
 
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
@@ -59,6 +60,15 @@ export const botConnectorQueryKeys = {
   ): readonly unknown[] => [
     "bot-connector-settings",
     "editable-bots",
+    ...scopeParts(scope),
+    environmentId,
+  ],
+  /** Which bots of an environment are in Telegram, or on their way there. */
+  telegramBots: (
+    scope: BotConnectorReadScope,
+    environmentId: string | null,
+  ): readonly unknown[] => [
+    ...telegramBotsPrefix,
     ...scopeParts(scope),
     environmentId,
   ],
@@ -271,7 +281,9 @@ function readOwner(
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
 ): readonly unknown[] {
-  if (kind === usagePrefix[1]) return scopeParts(scope);
+  if (kind === usagePrefix[1] || kind === telegramBotsPrefix[1]) {
+    return scopeParts(scope);
+  }
   if (kind === taskChatServicesPrefix[1]) {
     return [...scopeParts(scope), bot.taskId];
   }

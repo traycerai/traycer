@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Check,
   CircleAlert,
@@ -263,35 +263,56 @@ export function ConnectorTile(props: {
   readonly held: boolean;
 }): ReactNode {
   const { name, onPress, held } = props;
-  const parts = connectorNameParts(name);
   return (
     <li data-connector={props.connector} className="min-w-0">
-      <button
-        type="button"
-        className="group/tile flex size-full min-h-14 min-w-0 items-center gap-3 rounded-lg border border-border/60 px-2.5 py-2 text-left outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:border-muted-foreground enabled:hover:bg-foreground/5 enabled:active:press-scrim disabled:border-transparent disabled:pl-0 disabled:text-muted-foreground @max-[560px]:gap-2 @max-[560px]:px-2"
+      <ConnectorTileButton
+        connector={props.connector}
+        name={name}
         disabled={onPress === null}
         aria-disabled={held || undefined}
         aria-label={onPress === null ? name : `${COPY.connect} ${name}`}
         onClick={(event) => {
           if (!held) onPress?.(event.currentTarget);
         }}
-      >
-        <ConnectorListMark name={name} catalogueId={props.connector} />
-        <span className="min-w-0 flex-1 text-ui-sm leading-tight font-medium wrap-break-word">
-          {parts.name}
-          {parts.detail === null ? null : (
-            <span className="block text-ui-xs font-normal text-muted-foreground">
-              {parts.detail}
-            </span>
-          )}
-        </span>
-        {onPress === null ? null : (
-          <Plus
-            aria-hidden
-            className="size-4 shrink-0 text-muted-foreground group-hover/tile:text-foreground @max-[420px]:hidden"
-          />
-        )}
-      </button>
+      />
     </li>
+  );
+}
+
+/** The tile itself, for a press or for the menu it opens. */
+export function ConnectorTileButton({
+  connector,
+  name,
+  ...button
+}: {
+  readonly connector: string;
+  readonly name: string;
+} & Omit<
+  ComponentProps<"button">,
+  "name" | "type" | "className" | "children"
+>): ReactNode {
+  const parts = connectorNameParts(name);
+  return (
+    <button
+      {...button}
+      type="button"
+      className="group/tile flex size-full min-h-14 min-w-0 items-center gap-3 rounded-lg border border-border/60 px-2.5 py-2 text-left outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:border-muted-foreground enabled:hover:bg-foreground/5 enabled:active:press-scrim disabled:border-transparent disabled:pl-0 disabled:text-muted-foreground @max-[560px]:gap-2 @max-[560px]:px-2"
+    >
+      <ConnectorListMark name={name} catalogueId={connector} />
+      <span className="min-w-0 flex-1 text-ui-sm leading-tight font-medium wrap-break-word">
+        {parts.name}
+        {parts.detail === null ? null : (
+          <span className="block text-ui-xs font-normal text-muted-foreground">
+            {parts.detail}
+          </span>
+        )}
+      </span>
+      {button.disabled === true ? null : (
+        <Plus
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground group-hover/tile:text-foreground @max-[420px]:hidden"
+        />
+      )}
+    </button>
   );
 }
