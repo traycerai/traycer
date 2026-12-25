@@ -1,9 +1,10 @@
-import { useState, type ReactNode, type Ref } from "react";
+import { use, useState, type ReactNode, type Ref } from "react";
 import { ChatSendButton } from "@/components/chat/chat-send-button";
 import {
   REQUEST_END_TARGET,
   REQUEST_PRIMARY_TARGET,
 } from "@/components/chat/segments/request-look";
+import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
 import { cn } from "@/lib/utils";
 import { SandboxSetupOnSave } from "./sandbox-setup-on-save";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
@@ -64,6 +65,7 @@ export function SandboxSetupCardFooter(
 ) {
   const { onSave, form } = props;
   const { primary, secondary, openChat, discard } = props.actions;
+  const endInset = use(TranscriptEndInsetContext);
   const { footer, footerRef, covered, coveredRef, pinned } = usePinnedFooter();
   const [block, blockRef] = useState<HTMLElement | null>(null);
   const hidden = useCoveredByFooter(pinned ? block : null, footer, covered);
@@ -87,12 +89,12 @@ export function SandboxSetupCardFooter(
         className={cn(
           // As wide as the rows, which it covers while pinned.
           "-mx-1 flex flex-col gap-2 bg-background px-1 pt-1",
-          pinned &&
-            "sticky bottom-[var(--transcript-end-inset,0px)] z-20 border-t border-border/40 py-2",
+          pinned && "sticky z-20 border-t border-border/40 py-2",
         )}
+        style={pinned ? { bottom: endInset } : undefined}
       >
         <div aria-hidden className="-mb-2 h-0 overflow-hidden">
-          <div ref={coveredRef} className="h-(--transcript-end-inset)" />
+          <div ref={coveredRef} style={{ height: endInset }} />
         </div>
         {props.message}
         {/* The cost is Save's, which an open form takes the place of. */}

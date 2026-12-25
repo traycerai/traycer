@@ -9,7 +9,13 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { StepUpRequiredError } from "@/lib/auth/step-up-flow";
 import { useHostBinding } from "@/lib/host";
 import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
+import { stopSignedInSandboxes } from "@/lib/sandboxes/stop-session-sandboxes";
 import { useAuthStore } from "@/stores/auth/auth-store";
+
+export interface RevokedAllSessions extends RevokeAllSessionsResponse {
+  /** The names of those whose stop is not known to have worked; null when none could be listed. */
+  readonly sandboxesStillRunning: readonly string[] | null;
+}
 
 interface RevokeAllSessionsMutationContext {
   readonly auth: AuthService | null;
@@ -31,8 +37,9 @@ function unwrapRevokeAllSessionsResult(
   throw new Error("Couldn't reach Traycer to sign out everywhere.");
 }
 
+/** Stops the account's sandboxes, then signs every session out. */
 export function useAuthRevokeAllSessions(): UseMutationResult<
-  RevokeAllSessionsResponse,
+  RevokedAllSessions,
   Error,
   () => boolean,
   RevokeAllSessionsMutationContext
@@ -46,12 +53,21 @@ export function useAuthRevokeAllSessions(): UseMutationResult<
       auth: binding === null ? null : binding.auth,
       userId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
-    mutationFn: async (isCurrent): Promise<RevokeAllSessionsResponse> => {
+    mutationFn: async (isCurrent): Promise<RevokedAllSessions> => {
       if (binding === null || !isCurrent()) {
         throw new Error("Sign in to manage sessions.");
       }
-      const result = await binding.auth.revokeAllSessions();
-      return unwrapRevokeAllSessionsResult(result);
+      const { auth } = binding;
+      const chosen = auth.chosenSignIn();
+      const sandboxesStillRunning = await stopSignedInSandboxes(auth);
+      if (!auth.signInCurrent(chosen)) {
+        throw new Error("Sign in to manage sessions.");
+      }
+      const result = await auth.revokeAllSessions();
+      return {
+        ...unwrapRevokeAllSessionsResult(result),
+        sandboxesStillRunning,
+      };
     },
     onSuccess: (_data, _variables, context) => {
       if (context.auth === null || context.userId === null) {

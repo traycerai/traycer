@@ -285,7 +285,8 @@ function RestoreDefaultsButton(props: {
         reset.mutate({
           epicId: props.config.epicId,
           operationId: crypto.randomUUID(),
-          expectedVersion: props.config.version,
+          versions: { layout: null, tabs: { work: props.config.version } },
+          tabId: "work",
           widgetIds: null,
         })
       }

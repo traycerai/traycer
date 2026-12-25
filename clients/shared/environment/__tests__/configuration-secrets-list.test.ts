@@ -76,7 +76,7 @@ describe("the app's secrets reads", () => {
     await listSecretAccess(cloud, "team-a");
 
     expect(urls).toEqual([
-      "https://authn.example.test/api/v3/environments/team-a/secrets?include=access,cleanup_failure,version_dates&omit=holders,removal_targets",
+      "https://authn.example.test/api/v3/environments/team-a/secrets?include=access,cleanup_failure,computers,version_dates&omit=holders,removal_targets",
       "https://authn.example.test/api/v3/environments/team-a/secrets?include=access&omit=holders,removed",
     ]);
   });
@@ -99,6 +99,36 @@ describe("the app's secrets reads", () => {
     expect(list.secrets.map((secret) => secret.access)).toEqual([
       undefined,
       { ...access, accessMode: "fixed" },
+    ]);
+  });
+
+  it("carries what computers get of each secret, and keeps the list when it can't read which received one", async () => {
+    const receivedByComputers = [
+      { hostId: "host-1", name: "studio", current: true },
+    ];
+    answerWith({
+      secrets: [
+        { ...ROW, computerRelease: "released", receivedByComputers },
+        { ...ROW, computerRelease: "a_later_reason", receivedByComputers: 1 },
+        ROW,
+      ],
+      removed: [],
+    });
+
+    const list = await listSecrets(
+      createEnvironmentCloud("test-bearer"),
+      "team-a",
+    );
+
+    expect(
+      list.secrets.map((secret) => [
+        secret.computerRelease,
+        secret.receivedByComputers,
+      ]),
+    ).toEqual([
+      ["released", receivedByComputers],
+      ["withheld", undefined],
+      [undefined, undefined],
     ]);
   });
 

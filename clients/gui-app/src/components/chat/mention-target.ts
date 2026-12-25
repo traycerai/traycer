@@ -1,5 +1,8 @@
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
-import type { MentionAttachment } from "@traycer/protocol/common/composer-mention-attrs";
+import type {
+  EntityMentionAttachment,
+  MentionAttachment,
+} from "@traycer/protocol/common/composer-mention-attrs";
 
 /** What an @-mention in a sent message names. */
 export type MentionTarget =
@@ -29,7 +32,8 @@ export type MentionTarget =
 
 /**
  * What an @-mention in a sent message opens, or `null` for one that names
- * nothing the app can open: a folder, a git ref, a worktree, a computer.
+ * nothing the app can open: a folder, a git ref, a worktree, a computer, a
+ * dashboard request (its state shows on the dashboard).
  */
 export function mentionTarget(
   mention: MentionAttachment,
@@ -50,6 +54,7 @@ export function mentionTarget(
     case "git":
     case "worktree":
     case "host":
+    case "dashboard-request":
       return null;
     default:
       return entityTarget(mention);
@@ -57,8 +62,7 @@ export function mentionTarget(
 }
 
 /** A task, or a chat, an artifact or a terminal of a task. */
-function entityTarget(mention: MentionAttachment): MentionTarget | null {
-  if (!("epicId" in mention)) return null;
+function entityTarget(mention: EntityMentionAttachment): MentionTarget {
   const taskId = mention.epicId;
   // A chat, a bot or a terminal the mention does not record opens its task.
   const inTask = (chatId: string | null): MentionTarget =>

@@ -66,6 +66,12 @@ export enum ContextType {
    * list bots.
    */
   Bot = "bot",
+  /**
+   * A person's request to change the task's dashboard. The LLM form carries
+   * the request id, which the agent names when it answers with a preview or a
+   * refusal, and what the request is about.
+   */
+  DashboardRequest = "dashboard-request",
   Host = "host",
   Execution = "execution",
   User = "user",
@@ -818,6 +824,8 @@ export interface MentionAttrs {
   reviewCommentId?: string;
   terminalId?: string;
   tabId?: string;
+  widgetId?: string;
+  copyOf?: string;
   botId?: string;
   botTrunkChatId?: string;
   commandName?: string;
@@ -921,6 +929,10 @@ export function formatMentionForDisplayQuery(attrs: MentionAttrs): string {
     case ContextType.Bot: {
       const title = attrs.label || attrs.botId || attrs.epicId || "";
       return `bot:${title}`;
+    }
+    case ContextType.DashboardRequest: {
+      const title = attrs.label || attrs.id || "";
+      return `dashboard-request:${title}`;
     }
     case ContextType.Execution: {
       const title = attrs.label || attrs.id || "";
@@ -1100,6 +1112,19 @@ function formatMentionForLLMQuery(
       return trunkChatId.length === 0
         ? `@bot:${title} (bot ${botId})`
         : `@bot:${title} (bot ${botId}, trunk agent ${trunkChatId})`;
+    }
+    case ContextType.DashboardRequest: {
+      const title = attrs.label || "untitled";
+      if (!attrs.id) {
+        return `@dashboard-request:${title} [requestId is unavailable]`;
+      }
+      const about = [
+        `requestId=${attrs.id}`,
+        ...(attrs.tabId ? [`tabId=${attrs.tabId}`] : []),
+        ...(attrs.widgetId ? [`widgetId=${attrs.widgetId}`] : []),
+        ...(attrs.copyOf ? [`copyOf=${attrs.copyOf}`] : []),
+      ];
+      return `@dashboard-request:${title} [${about.join(" ")}]`;
     }
     case ContextType.Execution: {
       const epicPart = attrs.epicId ? `${attrs.epicId}/` : "";

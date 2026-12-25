@@ -10,6 +10,7 @@ import type {
   PastedComposerImage,
   PastedComposerImageOutcome,
 } from "@/components/chat/composer/editor/extensions/chat-paste-handler";
+import { FileUploadResumeContext } from "@/components/chat/composer/file-upload-resume-context";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
@@ -208,31 +209,33 @@ export function ComposerBody({
         expansion={expansion}
         attachmentsStrip={attachmentsStrip}
         editor={
-          <ComposerBodyEditor
-            ref={editorRef}
-            pickerStore={pickerStore}
-            initialContent={initialContent}
-            initialSelection={initialSelection}
-            slashProviderId={harnessId}
-            hasPastedImageBytes={hasPastedImageBytes}
-            ingestPastedComposerImages={ingestPastedComposerImages}
-            isActive={chatEditorIsActive}
-            disabled={isSubmitting || editorReadOnly}
-            placeholders={placeholder ?? COMPOSER_PLACEHOLDERS}
-            editorClassName={editorClassName}
-            stabilizeImageAttachmentCaret
-            onDocumentChange={onDocumentChange}
-            onAuthoredDocumentChange={onAuthoredDocumentChange}
-            onSelectionChange={onSelectionChange}
-            onSubmit={onSubmit}
-            onPaste={paste.onPaste}
-            onDragOver={paste.onDragOver}
-            onDrop={paste.onDrop}
-            onKeyDown={undefined}
-            onFocus={NOOP}
-            onBlur={NOOP}
-            onEditorReady={onEditorReady}
-          />
+          <FileUploadResumeContext value={paste.resumeFileUpload}>
+            <ComposerBodyEditor
+              ref={editorRef}
+              pickerStore={pickerStore}
+              initialContent={initialContent}
+              initialSelection={initialSelection}
+              slashProviderId={harnessId}
+              hasPastedImageBytes={hasPastedImageBytes}
+              ingestPastedComposerImages={ingestPastedComposerImages}
+              isActive={chatEditorIsActive}
+              disabled={isSubmitting || editorReadOnly}
+              placeholders={placeholder ?? COMPOSER_PLACEHOLDERS}
+              editorClassName={editorClassName}
+              stabilizeImageAttachmentCaret
+              onDocumentChange={onDocumentChange}
+              onAuthoredDocumentChange={onAuthoredDocumentChange}
+              onSelectionChange={onSelectionChange}
+              onSubmit={onSubmit}
+              onPaste={paste.onPaste}
+              onDragOver={paste.onDragOver}
+              onDrop={paste.onDrop}
+              onKeyDown={undefined}
+              onFocus={NOOP}
+              onBlur={NOOP}
+              onEditorReady={onEditorReady}
+            />
+          </FileUploadResumeContext>
         }
         toolbar={
           <ComposerTileIdProvider tileId="landing">
