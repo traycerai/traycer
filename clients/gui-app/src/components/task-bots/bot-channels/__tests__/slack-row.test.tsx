@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   SlackAppRefusal,
   SlackAppState,
@@ -15,6 +15,8 @@ import type {
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import * as returnBroker from "@/components/settings/environment/connector-return-broker";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import {
   BOT,
@@ -34,6 +36,7 @@ import {
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 import { slackPage } from "./slack-page-mock";
 
@@ -636,6 +639,153 @@ describe("a Connect that needs Slack's own page", () => {
     });
     expect(await screen.findByText(CONNECT_FAILED)).not.toBeNull();
     expect(slackPage.trips).toHaveLength(1);
+  });
+
+  const WORKSPACE_WAIT = slackService({
+    waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+    requestText: "Please approve",
+  });
+
+  it.each<[string, (runnerHost: MockRunnerHost) => void]>([
+    [
+      "the window takes focus",
+      () => {
+        fireEvent.focus(window);
+      },
+    ],
+    [
+      "a woken computer is unlocked",
+      (runnerHost) => {
+        runnerHost.emitSystemResumed({
+          backgroundedForMs: null,
+          screenLocked: false,
+        });
+      },
+    ],
+  ])(
+    "says Waiting for approval once %s, and still goes on when the trip works",
+    async (_title, comeBack) => {
+      let answers = 0;
+      const server = createServer({
+        channels: [NOT_CONNECTED_SLACK],
+        slackApp: SIGN_IN,
+        onSlackAppConnect: () => {
+          answers += 1;
+          if (answers > 1) return CONNECTED;
+          server.state.chatServices = [WORKSPACE_WAIT];
+          return SIGN_IN;
+        },
+      });
+      const view = await addUntilTheTrip(server);
+      slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+      view.rerender(EDITABLE, server);
+
+      expect(screen.getByText("Waiting for Slack")).not.toBeNull();
+      expect(buttonNamed("Having trouble?")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+
+      act(() => comeBack(view.runnerHost));
+
+      expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+      expect(buttonNamed("Copy request")).not.toBeNull();
+      expect(buttonNamed("Finish in Slack")).not.toBeNull();
+      expect(buttonNamed("Having trouble?")).not.toBeNull();
+      expect(more()).not.toBeNull();
+      expect(buttonNamed("Cancel")).not.toBeNull();
+
+      slackPage.attempt = null;
+      server.state.chatServices = [slackService({})];
+      endTrip(0, "connected");
+
+      await inSlack();
+      expect(opsOf(server, "slack-app.connect")).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    ["opens the same trip's page again", false, "openAgain"],
+    ["restarts the trip once its link can't be reused", true, "restart"],
+  ] as const)("Finish in Slack %s", async (_title, copyLimit, way) => {
+    const ways = { openAgain: vi.fn(), restart: vi.fn() };
+    const actions = returnBroker.returnActions;
+    const spy = vi
+      .spyOn(returnBroker, "returnActions")
+      .mockImplementation((view) => ({ ...actions(view), ...ways }));
+    onTestFinished(() => spy.mockRestore());
+    slackPage.attempt = {
+      ...attemptView({ kind: "waiting", copied: false }, null),
+      copyLimit,
+    };
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      slackApp: SIGN_IN,
+      chatServices: [WORKSPACE_WAIT],
+      onSlackAppConnect: () => SIGN_IN,
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Finish in Slack" }),
+    );
+
+    expect(await screen.findByText("Waiting for Slack")).not.toBeNull();
+    expect(slackPage.trips).toHaveLength(1);
+    expect(ways[way]).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a bot renamed while it is in Slack", () => {
+  const renamedOptions = { ...EDITABLE, botName: "Release Bot" };
+
+  beforeEach(() => {
+    useBotRenameStore.setState({ renames: new Map() });
+    vi.useFakeTimers();
+  });
+
+  /** The row under the old name, then the rename noted. */
+  async function renameInSlack(): Promise<Server> {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+    });
+    mount(server, renamedOptions);
+    await advance(100);
+    expect(screen.getByText("@Triage Bot")).not.toBeNull();
+    act(() => {
+      useBotRenameStore
+        .getState()
+        .note(BOT.taskId, BOT.botChatId, renamedOptions.botName);
+    });
+    return server;
+  }
+
+  it("shows the new name at once and reads until Slack has it", async () => {
+    const server = await renameInSlack();
+    expect(screen.getByText("@Release Bot")).not.toBeNull();
+    const before = reads(server);
+    await advance(6_100);
+    expect(reads(server)).toBe(before + 2);
+
+    server.state.slackApp = { ...CONNECTED, name: renamedOptions.botName };
+    await advance(3_000);
+    const settled = reads(server);
+    expect(settled).toBe(before + 3);
+    await advance(20_000);
+    expect(reads(server)).toBe(settled);
+    expect(screen.getByText("@Release Bot")).not.toBeNull();
+  });
+
+  it("after 15 seconds shows the name Slack has, and stops reading", async () => {
+    const server = await renameInSlack();
+    await advance(14_000);
+    expect(screen.getByText("@Release Bot")).not.toBeNull();
+
+    await advance(1_100);
+    expect(screen.getByText("@Triage Bot")).not.toBeNull();
+    const stopped = reads(server);
+    await advance(20_000);
+    expect(reads(server)).toBe(stopped);
   });
 });
 

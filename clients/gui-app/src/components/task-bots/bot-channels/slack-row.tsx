@@ -36,6 +36,8 @@ export function SlackServiceRow(
 ): ReactNode {
   const { state } = props;
   const phone = useBotEditorSheet();
+  // An open trip's "Having trouble?" leaves the line no room beside them all.
+  const under = phone || (state.attempt !== null && state.buttons.length > 0);
   const code = useCodeEntry(state.attempt);
   const buttons = <SlackRowButtons {...props} onEnterCode={code.open} />;
   const entry =
@@ -49,13 +51,15 @@ export function SlackServiceRow(
       menu={props.menu}
       below={
         entry ??
-        (phone ? (
-          <div className="flex flex-wrap gap-2 empty:hidden">{buttons}</div>
+        (under ? (
+          <div className="flex flex-wrap items-center gap-2 empty:hidden">
+            {buttons}
+          </div>
         ) : null)
       }
     >
       <div className="flex items-center gap-1.5 empty:hidden">
-        {phone || entry !== null ? null : buttons}
+        {under || entry !== null ? null : buttons}
         <SlackRowEnd {...props} locked={props.removeLocked} />
       </div>
     </ServiceRow>
@@ -69,31 +73,34 @@ export function SlackRowButtons(
   const { slack, state } = props;
   const phone = useBotEditorSheet();
   const disabled = props.locked || slack.busy;
-  if (state.attempt !== null)
-    return (
-      <AttemptWaysOn view={state.attempt} onEnterCode={props.onEnterCode} />
-    );
-  return state.buttons.map(({ press, label, next, external }) =>
-    press === "copy_request" ? (
-      <CopyRequestButton
-        key={press}
-        text={slack.service?.requestText ?? ""}
-        next={next}
-        size={phone ? "touch" : "sm"}
-      />
-    ) : (
-      <Button
-        key={press}
-        type="button"
-        variant={next ? "default" : "outline"}
-        size={phone ? "touch" : "sm"}
-        disabled={press !== "open" && disabled}
-        onClick={() => slack.press(press)}
-      >
-        {label}
-        {external ? <ArrowUpRight aria-hidden /> : null}
-      </Button>
-    ),
+  return (
+    <>
+      {state.buttons.map(({ press, label, next, external }) =>
+        press === "copy_request" ? (
+          <CopyRequestButton
+            key={press}
+            text={slack.service?.requestText ?? ""}
+            next={next}
+            size={phone ? "touch" : "sm"}
+          />
+        ) : (
+          <Button
+            key={press}
+            type="button"
+            variant={next ? "default" : "outline"}
+            size={phone ? "touch" : "sm"}
+            disabled={press !== "open" && disabled}
+            onClick={() => slack.press(press)}
+          >
+            {label}
+            {external ? <ArrowUpRight aria-hidden /> : null}
+          </Button>
+        ),
+      )}
+      {state.attempt === null ? null : (
+        <AttemptWaysOn view={state.attempt} onEnterCode={props.onEnterCode} />
+      )}
+    </>
   );
 }
 

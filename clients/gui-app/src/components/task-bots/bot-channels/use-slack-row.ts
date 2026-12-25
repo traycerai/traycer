@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
@@ -18,6 +19,7 @@ import {
   type SlackPageTrip,
 } from "@/hooks/bot-connectors/use-slack-page";
 import { useOpenLink } from "@/lib/links/open-link";
+import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   needsConnection,
   slackRowState,
@@ -88,6 +90,34 @@ function canLeaveRow(
   );
 }
 
+/**
+ * Whether the person is on Slack's page, from `leave` until they are back in
+ * the app and the server has said again how the bot stands. A trip that worked
+ * has mostly answered by then.
+ */
+function useAway({ refetch }: Pick<UseQueryResult, "refetch">): {
+  readonly away: boolean;
+  readonly leave: () => void;
+} {
+  const [away, setAway] = useState(false);
+  const runnerHost = useRunnerHost();
+  useEffect(() => {
+    if (!away) return;
+    const back = (): void => {
+      void refetch({ cancelRefetch: false }).then(() => setAway(false));
+    };
+    window.addEventListener("focus", back);
+    const resumed = runnerHost.onSystemResumed((event) => {
+      if (!event.screenLocked) back();
+    });
+    return () => {
+      window.removeEventListener("focus", back);
+      resumed.dispose();
+    };
+  }, [away, refetch, runnerHost]);
+  return { away, leave: () => setAway(true) };
+}
+
 /** One bot in Slack, wherever its row is drawn: Edit bot, or a bubble in chat. */
 export function useSlackRow(args: {
   readonly bot: ConnectorBotKey;
@@ -110,17 +140,20 @@ export function useSlackRow(args: {
   const [trip, setTrip] = useState(false);
   const [noPage, setNoPage] = useState(false);
   const adding = useRef(0);
+  const { away, leave: goAway } = useAway(services);
   const service =
     services.data?.find(({ provider }) => provider === "slack") ?? null;
   const attempt =
     trip || service?.waiting?.for === "workspace" ? page.attempt : null;
-  const app = slackApp.query.data;
+  const { app } = slackApp;
   const asks = asked && needsConnection(service) !== null;
   const reading =
     app !== undefined && app.state !== "connected" && services.isLoading;
-  const latest = useRef({ app, refusal: slackApp.refusal, service });
+  const joins =
+    page.attempt !== null && attemptPhase(page.attempt) !== "failed";
+  const latest = useRef({ app, joins, refusal: slackApp.refusal, service });
   useLayoutEffect(() => {
-    latest.current = { app, refusal: slackApp.refusal, service };
+    latest.current = { app, joins, refusal: slackApp.refusal, service };
   });
 
   /** Ends the wait on the server too, where it holds one. */
@@ -163,6 +196,7 @@ export function useSlackRow(args: {
     onEnded: () => void,
   ): void => {
     setTrip(true);
+    if (!latest.current.joins) goAway();
     page.open({
       ...trip,
       onEnd: (end) => {
@@ -190,6 +224,12 @@ export function useSlackRow(args: {
         void services.refetch();
       },
     });
+    // The press only joined the trip that this row already had open.
+    if (attempt === null || attemptPhase(attempt) !== "waiting") return;
+    goAway();
+    const { openAgain, restart } = returnActions(attempt);
+    if (attempt.copyLimit) restart();
+    else openAgain();
   };
   /** Slack's page for an Add, whose wait the server has just begun. */
   const openPageForAdd = async (
@@ -286,6 +326,7 @@ export function useSlackRow(args: {
           failed: slackApp.failed,
           holder: slackApp.holder,
           attempt,
+          away,
           asked: asks,
           noPage,
           pressFailed: chat.isError,

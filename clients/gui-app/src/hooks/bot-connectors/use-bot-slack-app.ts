@@ -53,6 +53,7 @@ import {
   isBotConnectorRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
+import { useRecentBotRename } from "@/stores/task-bots/bot-rename-store";
 
 const SLACK_APP_CREATING_POLL_MS = 3_000;
 const SLACK_APP_WAITING_POLL_MS = 15 * 60 * 1_000;
@@ -66,15 +67,29 @@ function awaitsSlackApp(state: SlackAppState | undefined): boolean {
   );
 }
 
+/** In Slack under another name than `name`, which Slack may only not have yet. */
+function namedOtherwise(
+  state: SlackAppState | undefined,
+  name: string,
+): boolean {
+  return state?.state === "connected" && state.name !== name;
+}
+
 type SlackAppHold = "connect" | "disconnect" | "sign_in";
 
-function botSlackAppQueryOptions(args: {
-  readonly viewer: BotConnectorViewer;
+interface SlackAppRead {
   readonly bot: ConnectorBotKey;
+  readonly botName: string;
+  /** The name of a rename that Slack may not have yet. */
+  readonly renamed: string | null;
   readonly enabled: boolean;
   readonly holder: SlackAppHold | null;
-}) {
-  const { viewer, bot, enabled, holder } = args;
+}
+
+function botSlackAppQueryOptions(
+  args: SlackAppRead & { readonly viewer: BotConnectorViewer },
+) {
+  const { viewer, bot, botName, renamed, enabled, holder } = args;
   return queryOptions<SlackAppState>({
     queryKey: botConnectorQueryKeys.slackApp(viewer, bot),
     meta: signInReadMeta(viewer.userId, null),
@@ -84,7 +99,8 @@ function botSlackAppQueryOptions(args: {
     enabled: viewer.ready && enabled,
     retry: retryBotConnectorRead,
     staleTime: (query) =>
-      awaitsSlackApp(query.state.data)
+      awaitsSlackApp(query.state.data) ||
+      namedOtherwise(query.state.data, botName)
         ? SLACK_APP_CREATING_POLL_MS
         : SLACK_APP_STALE_MS,
     refetchOnWindowFocus: (query) =>
@@ -97,7 +113,9 @@ function botSlackAppQueryOptions(args: {
       const state = query.state.data?.state;
       if (state === "creating") return SLACK_APP_CREATING_POLL_MS;
       if (state === "waiting") return SLACK_APP_WAITING_POLL_MS;
-      return false;
+      return renamed !== null && namedOtherwise(query.state.data, renamed)
+        ? SLACK_APP_CREATING_POLL_MS
+        : false;
     },
   });
 }
@@ -107,14 +125,11 @@ function botSlackAppQueryOptions(args: {
  * A 404 from an older server answers `unavailable`, keeping today's handle row.
  */
 function useBotSlackAppQuery(
-  bot: ConnectorBotKey,
-  enabled: boolean,
-  holder: SlackAppHold | null,
+  read: SlackAppRead,
 ): UseQueryResult<SlackAppState> {
+  const { enabled, holder } = read;
   const viewer = useBotConnectorViewer();
-  const query = useQuery(
-    botSlackAppQueryOptions({ viewer, bot, enabled, holder }),
-  );
+  const query = useQuery(botSlackAppQueryOptions({ ...read, viewer }));
   useReadOnFocus(
     query,
     viewer.ready && enabled && holder === null && awaitsSlackApp(query.data),
@@ -469,6 +484,8 @@ export interface BotSlackApp {
    */
   readonly own: boolean;
   readonly query: UseQueryResult<SlackAppState>;
+  /** What the read says, already under the name of a rename just saved. */
+  readonly app: SlackAppState | undefined;
   readonly holder: SlackAppHold | null;
   /** Why the bot has no app, where the server said so. */
   readonly refusal: SlackAppRefusal | null;
@@ -500,11 +517,14 @@ export function useBotSlackApp(args: {
     channels?.some((entry) => entry.provider === "slack"),
   );
   const slot = useSlackAppSlot(stamp);
-  const query = useBotSlackAppQuery(
+  const renamed = useRecentBotRename(bot.taskId, bot.botChatId)?.title ?? null;
+  const query = useBotSlackAppQuery({
     bot,
-    channels === undefined || offered,
-    slot.holder,
-  );
+    botName,
+    renamed,
+    enabled: channels === undefined || offered,
+    holder: slot.holder,
+  });
   const mayWrite = useLiveFlag(canEdit && offered);
   const { mutateAsync } = useBotSlackAppMutation(bot, mayWrite);
   const { refusal: connectRefusal, forget } = useConnectRefusal(bot, botName);
@@ -565,6 +585,10 @@ export function useBotSlackApp(args: {
   return {
     own: offered && state !== "unavailable",
     query,
+    app:
+      query.data?.state === "connected" && renamed !== null
+        ? { ...query.data, name: renamed }
+        : query.data,
     holder: slot.holder,
     refusal:
       query.data?.state === "none"

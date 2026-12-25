@@ -359,7 +359,7 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
-  it("names who can connect Slack after a press by somebody who can't", async () => {
+  it("says at once who can connect Slack, and ✕ only dismisses the request", async () => {
     const server = new SlackChatServer(NONE);
     server.service = {
       ...server.service,
@@ -367,13 +367,17 @@ describe("a request to add the bot to Slack", () => {
       requestText: "Please connect Slack.",
     };
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
-    await waitFor(() => expect(button("Add to Slack").disabled).toBe(false));
-
-    fireEvent.click(button("Add to Slack"));
 
     await screen.findByText("Dana Reed can connect Slack");
     expect(button("Copy request").disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
     expect(writes(server)).toEqual([]);
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([]);
   });
 
   it("ends the wait in Slack and dismisses the request on ✕", async () => {
@@ -447,13 +451,13 @@ describe("a request to add the bot to Slack", () => {
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
     await screen.findByText("A Slack admin turned this down.");
 
-    fireEvent.click(button("Dismiss"));
+    fireEvent.click(button("Cancel"));
 
     await screen.findByText("Couldn't update Slack. Try again.");
     expect(dismissals).toEqual([]);
 
     server.onUpdate = null;
-    fireEvent.click(button("Dismiss"));
+    fireEvent.click(button("Cancel"));
 
     await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
     expect(
@@ -495,7 +499,7 @@ describe("a request to add the bot to Slack", () => {
       return false;
     };
     mount(server, proposal("slack", ASKED, false), CONVERSATION);
-    await screen.findByText("Waiting for Slack");
+    await screen.findByText("Waiting for approval");
 
     fireEvent.click(button("Cancel"));
     await act(() => Promise.resolve());

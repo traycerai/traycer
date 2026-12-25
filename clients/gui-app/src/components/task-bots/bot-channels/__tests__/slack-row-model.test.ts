@@ -62,6 +62,7 @@ const FACTS: SlackRowFacts = {
   failed: null,
   holder: null,
   attempt: null,
+  away: false,
   asked: false,
   noPage: false,
   pressFailed: false,
@@ -268,6 +269,26 @@ describe("slackRowState", () => {
       "Waiting for approval | Copy request, Finish in Slack | Cancel | turned_down",
     ],
     [
+      "an open trip while the person is on Slack's page",
+      {
+        away: true,
+        attempt: ATTEMPT,
+        service: service({
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+        }),
+      },
+      "Waiting for Slack |  | Cancel | ",
+    ],
+    [
+      "an open trip with its link copied, once the person is back",
+      {
+        attempt: { ...ATTEMPT, state: { kind: "waiting", copied: true } },
+        service: waitingFor("workspace", {}),
+      },
+      "Waiting for approval · Link copied | Finish in Slack | Cancel | turned_down",
+    ],
+    [
       "waiting on the first bot",
       { service: waitingFor("first_bot", {}) },
       "Waiting for approval of @Reviewer |  | Cancel | ",
@@ -380,6 +401,36 @@ describe("slackRowState", () => {
     ],
   ])("draws %s", (_name, facts, row) => {
     expect(drawn(facts)).toBe(row);
+  });
+
+  it("keeps the open trip's ways on once the person is back without an answer", () => {
+    const facts: SlackRowFacts = {
+      ...FACTS,
+      attempt: ATTEMPT,
+      service: service({
+        requestText: "Please approve",
+        waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+      }),
+    };
+
+    expect(drawn(facts)).toBe(
+      "Waiting for approval | Copy request, Finish in Slack | Cancel | turned_down",
+    );
+    expect(slackRowState(facts)?.attempt).toBe(ATTEMPT);
+  });
+
+  it("shows the wait, not the trip, when the trip ran out while its press still holds", () => {
+    const facts: SlackRowFacts = {
+      ...FACTS,
+      holder: "sign_in",
+      attempt: failedAttempt("connector_state_expired"),
+      service: waitingFor("workspace", {}),
+    };
+
+    expect(drawn(facts)).toBe(
+      "Waiting for approval | Finish in Slack | Cancel | turned_down",
+    );
+    expect(slackRowState(facts)?.attempt).toBeNull();
   });
 });
 

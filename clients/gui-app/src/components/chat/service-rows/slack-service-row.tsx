@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import { ReturnCodeEntry } from "@/components/settings/environment/connector-attempt";
 import { ServiceStatusLine } from "@/components/task-bots/bot-channels/service-row";
-import type { SlackRowState } from "@/components/task-bots/bot-channels/slack-row-model";
+import {
+  needsConnection,
+  type SlackRowState,
+} from "@/components/task-bots/bot-channels/slack-row-model";
 import { SlackRowButtons } from "@/components/task-bots/bot-channels/slack-row";
 import { botDraftStamp } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import {
@@ -52,8 +55,8 @@ export function SlackRowInChat({
     onRename: () => openBotTab(key.taskId, key.botChatId, "profile"),
     onHandle: openChannels,
   });
-  const { state } = slack;
-  const app = slackApp.query.data;
+  const state = stateInChat(slack, look);
+  const { app } = slackApp;
   const added =
     app?.state === "connected" ? { name: app.name, url: app.openUrl } : null;
   if (channels.isPending || (state !== null && isReading(state)))
@@ -86,6 +89,17 @@ export function SlackRowInChat({
             run: slack.leaveAll,
           },
   });
+}
+
+/** A card needs no press to say that somebody else has to connect Slack. */
+function stateInChat(
+  { service, state }: SlackRow,
+  look: ServiceRowProps["look"],
+): SlackRowState | null {
+  if (state !== null || look === "line") return state;
+  return service === null || service.whoCanConnect === null
+    ? null
+    : needsConnection(service);
 }
 
 /** Nothing is under way: the row only waits for its first answer. */

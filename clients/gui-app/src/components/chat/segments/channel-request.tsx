@@ -222,7 +222,7 @@ function ChannelActions(props: {
           variant="muted"
           size="icon-sm"
           className="ml-auto @max-md:size-11"
-          aria-label={leave === null ? "Dismiss" : leave.label}
+          aria-label={leave === null ? "Dismiss" : "Cancel"}
           disabled={leaveDisabled}
           onClick={() => onClose(true)}
         >

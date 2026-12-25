@@ -4,7 +4,10 @@ import type {
   SlackAppRefusal,
   SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
-import { connectorFailureLine } from "@traycer/protocol/environment/connector-list";
+import {
+  CONNECTOR_LIST_COPY,
+  connectorFailureLine,
+} from "@traycer/protocol/environment/connector-list";
 import {
   attemptPhase,
   attemptStatus,
@@ -57,6 +60,8 @@ export interface SlackRowFacts {
   readonly holder: BotSlackApp["holder"];
   /** An attempt that belongs to this bot. */
   readonly attempt: ReturnView | null;
+  /** The person is still on Slack's page, which the last press opened. */
+  readonly away: boolean;
   /** The person pressed Slack, and somebody has to connect it first. */
   readonly asked: boolean;
   /** Slack's page could not be opened for the last press. */
@@ -208,21 +213,35 @@ function inSlack(
   return state(inSlackStatus(name, permissions, service), buttons);
 }
 
+/**
+ * The trip is open, and the person is back without an answer from it. Slack's
+ * page never says that it sent the admins a request instead.
+ */
+function unanswered({ attempt, away, service }: SlackRowFacts): boolean {
+  return (
+    !away &&
+    service?.waiting?.for === "workspace" &&
+    attempt !== null &&
+    attemptPhase(attempt) === "waiting"
+  );
+}
+
 /** Slack's admins decide, about Traycer or about this bot's own app. */
-function awaitingAdmins(
-  botName: string,
-  service: ChatService | null,
-): SlackRowState {
+function awaitingAdmins(facts: SlackRowFacts): SlackRowState {
+  const { attempt, botName, service } = facts;
   const wait = service?.waiting ?? null;
   if (wait?.turnedDown === true) return turnedDown(service);
   const ownPage = wait?.for === "workspace";
+  const trip = unanswered(facts) ? attempt : null;
+  const copied = trip?.state.kind === "waiting" && trip.state.copied;
+  const line =
+    wait?.for === "first_bot"
+      ? `Waiting for approval of @${botName}`
+      : "Waiting for approval";
   return {
     ...row(
       {
-        text:
-          wait?.for === "first_bot"
-            ? `Waiting for approval of @${botName}`
-            : "Waiting for approval",
+        text: copied ? `${line} · ${CONNECTOR_LIST_COPY.linkCopied}` : line,
         tone: "asked",
       },
       [
@@ -233,6 +252,7 @@ function awaitingAdmins(
       ],
       "Cancel",
     ),
+    attempt: trip,
     menu: ownPage ? "turned_down" : null,
   };
 }
@@ -270,11 +290,12 @@ function browserTrip(
 /** What Slack still has to settle before the bot can be added. */
 function stillOpen(
   app: Exclude<SlackAppState, { readonly state: "connected" }>,
-  { botName, service }: SlackRowFacts,
+  facts: SlackRowFacts,
 ): SlackRowState | null {
+  const { service } = facts;
   if (service?.organisationWide === true) return ORGANISATION_WIDE;
   if (app.state === "waiting" || (service?.waiting ?? null) !== null)
-    return awaitingAdmins(botName, service);
+    return awaitingAdmins(facts);
   if (app.state === "install")
     return row(
       plain("Not in Slack yet"),
@@ -327,11 +348,11 @@ export function slackRowState(facts: SlackRowFacts): SlackRowState | null {
 /** A press or an add under way, and a Cancel of it that did not go through. */
 function underWay(
   app: SlackAppState,
-  { botName, holder, failed: write }: SlackRowFacts,
+  { attempt, botName, holder, failed: write }: SlackRowFacts,
 ): SlackRowState | null {
   const adding = row(waiting(`Adding @${botName}`), [], "Cancel");
   if (holder === "connect") return adding;
-  if (holder === "sign_in")
+  if (holder === "sign_in" && attempt === null)
     return row(waiting("Waiting for Slack"), [], "Cancel");
   if (write === "disconnect")
     return row(failed("Couldn't cancel. Try again."), [], "Cancel");
@@ -359,8 +380,9 @@ function outsideSlack(
 ): SlackRowState | null {
   const { attempt, service } = facts;
   const busy =
-    (attempt === null ? null : browserTrip(attempt, service)) ??
-    underWay(app, facts);
+    (attempt === null || unanswered(facts)
+      ? null
+      : browserTrip(attempt, service)) ?? underWay(app, facts);
   if (busy !== null) return busy;
   const settled = settledOutsideSlack(app, facts);
   const noPage = attempt === null && facts.noPage;
