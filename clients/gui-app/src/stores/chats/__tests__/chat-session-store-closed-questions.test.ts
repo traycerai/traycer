@@ -20,6 +20,7 @@ import {
   useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
 import {
+  answerRange,
   CHAT_ID,
   createServedHarness,
   emitSnapshot,
@@ -140,6 +141,48 @@ describe("the questions a chat's stream closes", () => {
 
     expect(draftIdOf("block-1")).toBe(held);
     expect(deletedIds()).toEqual([]);
+  });
+
+  it("drops none for a refused snapshot that came while an accepted one waited for its rows", () => {
+    open(HOST_ID, []);
+    const waiting = {
+      rowCount: 1,
+      tail: { fromOrdinal: 1, messages: [], events: [] },
+    };
+    emitWindowedSnapshot(harness, {
+      ...waiting,
+      indexRevision: 2,
+      pendingInterviews: [{ blockId: "block-1", requestedAt: 2 }],
+    });
+    const held = halfAnswer("block-1");
+    emitWindowedSnapshot(harness, {
+      ...waiting,
+      indexRevision: 1,
+      pendingInterviews: [],
+    });
+
+    answerRange(harness);
+
+    expect(harness.handle.store.getState().messages).toHaveLength(1);
+    expect(draftIdOf("block-1")).toBe(held);
+    expect(deletedIds()).toEqual([]);
+  });
+
+  it("drops the ones an accepted snapshot closes once its rows are in", async () => {
+    open(HOST_ID, ["block-1"]);
+    const closed = halfAnswer("block-1");
+    emitWindowedSnapshot(harness, {
+      rowCount: 1,
+      tail: { fromOrdinal: 1, messages: [], events: [] },
+      pendingInterviews: [],
+    });
+    expect(draftIdOf("block-1")).toBe(closed);
+
+    answerRange(harness);
+
+    expect(draftIdOf("block-1")).toBeNull();
+    await deleteAsked;
+    expect(deletedIds()).toEqual([closed]);
   });
 
   it.each(["interviewAnswered", "interviewErrored"] as const)(

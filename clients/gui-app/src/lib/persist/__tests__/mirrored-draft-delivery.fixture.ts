@@ -1258,12 +1258,17 @@ function registerResumedOpenings(
               next.mirror.releaseDraftMirrorSession(target.hostId),
             );
             await vi.waitFor(() => {
-              expect(upsert).toHaveBeenCalledTimes(1);
-              expect(upsert.mock.calls[0]?.[0].draft).toMatchObject({
-                draftId: recoveryId,
-                kind: "landing",
-                portable: { content: recovered.content },
-              });
+              // The sibling's unsaved dialog goes out too, though it is not open.
+              expect(
+                upsert.mock.calls.map(([{ draft }]) => draft),
+              ).toMatchObject([
+                {
+                  draftId: recoveryId,
+                  kind: "landing",
+                  portable: { content: recovered.content },
+                },
+                { draftId: modalDraft?.draftId, kind: "new-chat" },
+              ]);
             });
             return;
           }

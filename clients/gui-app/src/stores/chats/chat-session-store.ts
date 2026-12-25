@@ -7488,12 +7488,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       authFailureTurnKey: string | null,
       evidence: {
         readonly proof: SnapshotProof | null;
+        /** Its own transcript was taken: the open questions it lists are current. */
+        readonly accepted: boolean;
         /** See `ReconcileSnapshotInput.tailMessageIds`. */
         readonly tailMessageIds: ReadonlySet<string> | null;
         readonly flushPendingDeltas: "before" | "after";
       },
     ): void => {
-      const { proof, tailMessageIds, flushPendingDeltas } = evidence;
+      const { proof, accepted, tailMessageIds, flushPendingDeltas } = evidence;
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
@@ -8086,7 +8088,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // wants one.
       flushUnacknowledgedDeliveryRestore(set, get);
       // One whose transcript was refused is older than what is held here.
-      if (proof !== null) pruneClosedQuestionDrafts(frame);
+      if (accepted) pruneClosedQuestionDrafts(frame);
     };
 
     let provenOwnerUserId: string | null = null;
@@ -8144,6 +8146,8 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     let deferredWindowedSnapshot: ChatWindowedSnapshotFrame | null = null;
     let deferredWindowedSnapshotProof: SnapshotProof | null = null;
+    /** False for a straggler, which only borrows the proof held before it. */
+    let deferredWindowedSnapshotAccepted = false;
 
     /**
      * The held snapshot's AUX state, advanced by every frame that arrives while
@@ -8187,6 +8191,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const forgetDeferredWindowedSnapshot = (): void => {
       deferredWindowedSnapshot = null;
       deferredWindowedSnapshotProof = null;
+      deferredWindowedSnapshotAccepted = false;
       deferredWindowedSnapshotAux = null;
     };
 
@@ -12436,6 +12441,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           deferredWindowedSnapshot = frame;
           deferredWindowedSnapshotProof =
             proof ?? deferredWindowedSnapshotProof;
+          deferredWindowedSnapshotAccepted = proof !== null;
           deferredWindowedSnapshotAux = seatedAux;
         }
         return;
@@ -12443,6 +12449,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       const superseded =
         frame === deferredWindowedSnapshot ? deferredWindowedSnapshotAux : null;
       const baselineProof = proof ?? deferredWindowedSnapshotProof;
+      const accepted =
+        frame === deferredWindowedSnapshot
+          ? deferredWindowedSnapshotAccepted
+          : proof !== null;
       forgetDeferredWindowedSnapshot();
       // The adapted snapshot's records ARE `hydratedRecords(window)`, so its
       // context has to ride the same apply. Left out, a snapshot would seat
@@ -12464,6 +12474,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         frame.snapshot.derived.latestAssistantAuthFailureTurnKey,
         {
           proof: baselineProof,
+          accepted,
           // The records are the hydrated subset; the tail is the stretch that
           // reaches the newest row.
           tailMessageIds: new Set(
@@ -12724,7 +12735,12 @@ export function createChatSessionStoreWithNotificationDependencies(
             codexGoal: frame.snapshot.codexGoal ?? null,
           },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-          { proof, tailMessageIds: null, flushPendingDeltas: "before" },
+          {
+            proof,
+            accepted: proof !== null,
+            tailMessageIds: null,
+            flushPendingDeltas: "before",
+          },
         );
         commitLegacyTranscriptBudget();
         return;
@@ -12799,7 +12815,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-        { proof, tailMessageIds: null, flushPendingDeltas: "before" },
+        {
+          proof,
+          accepted: proof !== null,
+          tailMessageIds: null,
+          flushPendingDeltas: "before",
+        },
       );
       commitLegacyTranscriptBudget();
     };

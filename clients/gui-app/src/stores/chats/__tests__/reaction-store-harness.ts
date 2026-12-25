@@ -60,6 +60,8 @@ export const REACTION_CONTENT = personReactionContent({
 export interface Harness {
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatSubscribeClientFrame[];
+  /** The ids of the transcript ranges the store asked for. */
+  readonly rangeRequestIds: string[];
   callbacks(): ChatStreamCallbacks;
 }
 
@@ -70,6 +72,7 @@ export function createHarness(): Harness {
 /** The store of that chat, its stream served by `servingHostId`. */
 export function createServedHarness(servingHostId: string): Harness {
   const sent: ChatSubscribeClientFrame[] = [];
+  const rangeRequestIds: string[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -90,7 +93,9 @@ export function createServedHarness(servingHostId: string): Harness {
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
-        requestTranscriptRange: () => undefined,
+        requestTranscriptRange: (request) => {
+          rangeRequestIds.push(request.requestId);
+        },
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
         close: () => undefined,
@@ -100,6 +105,7 @@ export function createServedHarness(servingHostId: string): Harness {
   return {
     handle,
     sent,
+    rangeRequestIds,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
@@ -191,6 +197,29 @@ export function emitWindowedSnapshot(
         setupCardWindows: [],
       },
       ...patch,
+    },
+  });
+}
+
+/** The seeded message as the one row the store last asked for. */
+export function answerRange(harness: Harness): void {
+  const requestId = harness.rangeRequestIds.at(-1);
+  if (requestId === undefined) throw new Error("the store asked for no range");
+  harness.callbacks().onRange({
+    kind: "range",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    range: {
+      requestId,
+      epoch: 1,
+      fromOrdinal: 0,
+      rowIds: ["row-0"],
+      messages: [SEEDED_MESSAGE],
+      events: [],
+      rowContext: {},
+      reachedStart: true,
+      reachedEnd: true,
     },
   });
 }
