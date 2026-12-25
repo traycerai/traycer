@@ -113,10 +113,7 @@ import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
 import { isEditableRole } from "@/lib/epic-permissions";
-import {
-  useEpicPermissionRole,
-  useEpicShown,
-} from "@/lib/epic-selectors";
+import { useEpicPermissionRole, useEpicShown } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
