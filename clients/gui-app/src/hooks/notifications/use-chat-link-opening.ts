@@ -9,6 +9,7 @@ import { useHostBinding } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
 import { isChatGone } from "@/lib/notifications/is-chat-gone";
 import { useAppLinkReady } from "@/hooks/notifications/use-app-link-ready";
+import { markChatLinkRequest } from "@/lib/chat-link-requests";
 import { chatLinkRefusedToast } from "@/lib/toast/channels";
 import {
   useNotificationEventsStore,
@@ -70,6 +71,7 @@ export function useChatLinkOpening(
         );
         return;
       }
+      markChatLinkRequest({ epicId, chatId, focusedAt: event.receivedAt });
       activate({
         payload: { kind: "chat", epicId, chatId },
         receivedAt: event.receivedAt,

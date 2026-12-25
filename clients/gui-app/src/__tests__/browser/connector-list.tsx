@@ -185,9 +185,12 @@ const SCENES: Readonly<Record<string, () => void>> = {
       deliveryId: "delivery-1",
     }),
   manyBots: () => {
-    world.connect("slack", "Acme", 30);
+    world.connect("linear", "Acme", 30);
     world.firstBotName =
       "acme_production_deployment_and_incident_response_bot_for_every_region";
+  },
+  webhooks: () => {
+    world.setBots("webhook", 1);
   },
   twoTrips: () => {
     world.oneTrip = false;

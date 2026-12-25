@@ -67,8 +67,22 @@ function authorMark(
   return other ? "person" : undefined;
 }
 
-/** The 24px face column beside a group chat's bot and other people's rows. */
-const FACE_COLUMN = "w-6 shrink-0";
+/**
+ * Whether a row stands beside the face column: in a group chat, the bot's and
+ * other people's rows do, and so does a webhook's request, which is no one's,
+ * for its box to line up with their bubbles.
+ */
+function besideFaces(
+  group: boolean,
+  message: ChatMessage,
+  mark: "bot" | "person" | undefined,
+): boolean {
+  if (mark !== undefined) return true;
+  return group && message.externalMessage?.webhook !== undefined;
+}
+
+/** The 24px face column. */
+export const FACE_COLUMN = "w-6 shrink-0";
 
 /** The column a row's content stands in. */
 const CONTENT_COLUMN = "flex min-w-0 flex-1 flex-col";
@@ -95,6 +109,7 @@ export function CourierRowAuthor(props: {
   const bot = marks.group && message.role === "assistant";
   const author = useRowAuthor(message.id);
   const other = marks.group && marks.otherPersonRows.has(rowKey);
+  const mark = authorMark(bot, other);
   const opensRun = marks.authorStart.has(rowKey);
   const memberId = marks.otherPersonRows.get(rowKey) ?? null;
   // The card of a message from Slack or another service names its author itself.
@@ -104,11 +119,13 @@ export function CourierRowAuthor(props: {
     message.slackMessage === undefined &&
     message.externalMessage === undefined;
   return (
-    <div
-      className="flex w-full min-w-0 gap-2"
-      data-courier-author={authorMark(bot, other)}
-    >
-      <div className={cn(FACE_COLUMN, !bot && !other && "hidden")}>
+    <div className="flex w-full min-w-0 gap-2" data-courier-author={mark}>
+      <div
+        className={cn(
+          FACE_COLUMN,
+          !besideFaces(marks.group, message, mark) && "hidden",
+        )}
+      >
         {bot && opensRun ? <CourierRowBotFace author={author} /> : null}
         {other && opensRun ? (
           <CourierPersonAvatar
@@ -136,7 +153,7 @@ export function CourierRowAuthor(props: {
  * line when there is one. Their name says who it is, so it is hidden from a
  * screen reader.
  */
-function CourierPersonAvatar(props: {
+export function CourierPersonAvatar(props: {
   readonly message: ChatMessage;
   readonly memberId: string | null;
   readonly named: boolean;

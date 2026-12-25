@@ -74,7 +74,7 @@ function mountAnswered(followsEnd: boolean): Chat {
         part: null,
       }));
       return useFoldedOutsideRows({
-        folds: true,
+        folds: "exchanges",
         rows,
         turnEvents: outsideTurnEvents(messages),
         waitingEvents,

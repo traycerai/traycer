@@ -165,6 +165,8 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importOriginal) => ({
 // here, and a factory that omits one throws on access.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
+  const { NO_CONNECTOR_ACCOUNT } =
+    await import("@/components/epic-canvas/__tests__/chat-tile-queue-edit-captures");
   return {
     ...actual,
     useAuthService: () => ({
@@ -174,6 +176,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
     useHostBinding: () => ({
       hostClient: activeHostClient,
       directory: hostDirectory,
+      auth: NO_CONNECTOR_ACCOUNT,
     }),
     useHostClient: () => activeHostClient,
     useHostDirectory: () => hostDirectory,
@@ -182,6 +185,8 @@ vi.mock("@/lib/host", async (importOriginal) => {
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  const { NO_CONNECTOR_ACCOUNT } =
+    await import("@/components/epic-canvas/__tests__/chat-tile-queue-edit-captures");
   return {
     ...actual,
     useAuthService: () => ({
@@ -191,6 +196,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     useHostBinding: () => ({
       hostClient: activeHostClient,
       directory: hostDirectory,
+      auth: NO_CONNECTOR_ACCOUNT,
     }),
     useHostClient: () => activeHostClient,
     // A separate export from `useHostClient`; the real one needs a provider.

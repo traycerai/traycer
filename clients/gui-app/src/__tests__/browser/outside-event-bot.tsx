@@ -189,6 +189,7 @@ export function OutsideEventBot(props: {
     bot: BOT,
     hostId: HOST_ID,
     canEdit: true,
+    publishedCopy: false,
     connecting: false,
     connect: () => undefined,
     confirmation: () => null,

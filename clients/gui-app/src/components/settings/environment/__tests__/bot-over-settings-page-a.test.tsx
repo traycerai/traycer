@@ -12,10 +12,10 @@ import {
 import { connectorNamed } from "./connector-list-test-support";
 import {
   DEFAULT_PAGE_STATE,
-  editSlackBot,
+  editSentryBot,
   expectFocusOnRow,
   mountBotPage,
-  slackRow,
+  sentryRow,
   typeName,
 } from "./bot-over-settings-page-test-support";
 
@@ -25,7 +25,7 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
   it("keeps the window and what was typed through a renewed sign-in, then returns focus to the connector", async () => {
     const user = userEvent.setup();
     const { harness, runtime } = await mountBotPage(DEFAULT_PAGE_STATE);
-    const { dialog } = await editSlackBot(user);
+    const { dialog } = await editSentryBot(user);
     const name = await typeName(user, dialog);
     const reread = holdNext(harness, SERVICES_READ);
 
@@ -33,12 +33,12 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     await reread.asked();
 
     expect(await screen.findByText("Loading connectors…")).toBeDefined();
-    expect(slackRow()).toBeNull();
+    expect(sentryRow()).toBeNull();
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(name).toHaveProperty("value", "Triage Bot two");
 
     reread.release(null);
-    await waitFor(() => expect(slackRow()).not.toBeNull());
+    await waitFor(() => expect(sentryRow()).not.toBeNull());
 
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(name).toHaveProperty("value", "Triage Bot two");
@@ -47,13 +47,13 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
     await user.click(await screen.findByRole("button", { name: "Discard" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await waitFor(() => expectFocusOnRow(connectorNamed("Slack")));
+    await waitFor(() => expectFocusOnRow(connectorNamed("Sentry")));
   });
 
   it("draws no second window under a page the bot's window opens, and stays when that page closes", async () => {
     const user = userEvent.setup();
     const { visit } = await mountBotPage(DEFAULT_PAGE_STATE);
-    await editSlackBot(user);
+    await editSentryBot(user);
 
     visit({ onReturn: () => undefined });
     expect(
@@ -82,8 +82,8 @@ describe("a bot opened over the Connectors page, while the page is redrawn", () 
   it("gives focus to the connector's row when the pressed button is gone and the row was not redrawn", async () => {
     const user = userEvent.setup();
     const { harness, client } = await mountBotPage(DEFAULT_PAGE_STATE);
-    const { edit } = await editSlackBot(user);
-    const row = slackRow();
+    const { edit } = await editSentryBot(user);
+    const row = sentryRow();
     client.listed = false;
     await act(() => invalidateBotConnectorSettings(harness.queryClient));
     await waitFor(() => expect(edit.isConnected).toBe(false));

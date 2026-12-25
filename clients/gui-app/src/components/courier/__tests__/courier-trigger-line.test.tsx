@@ -21,6 +21,7 @@ const SESSION: TriggerProposalSession = {
   },
   hostId: "host-1",
   canEdit: true,
+  publishedCopy: false,
   connecting: false,
   connect: () => undefined,
   confirmation: () => null,

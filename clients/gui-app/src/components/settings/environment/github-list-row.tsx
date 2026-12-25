@@ -210,8 +210,7 @@ function GithubSettledHead(
           <>
             <ConnectorBotsButton
               usedBy={usedBy}
-              catalogueId="github"
-              canEdit={page.canEdit}
+              whenNone={null}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
