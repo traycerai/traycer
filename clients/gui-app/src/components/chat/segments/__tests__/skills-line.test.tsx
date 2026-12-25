@@ -12,6 +12,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { buildChatFindRows } from "@/components/chat/chat-find";
@@ -822,10 +823,7 @@ describe("find on a skills line", () => {
     );
 
     const { units } = buildChatFindRows(turn, "tile", new Set(), {
-      hideReasoning: false,
-      queuePauseReasonProtocolSupported: null,
-      splitLongTurns: true,
-      drawnReplyQuote: null,
+      ...PLAIN_FIND_RENDERING,
       isBotConversationRow: () => true,
     })[0];
     expect(units).toHaveLength(1);
