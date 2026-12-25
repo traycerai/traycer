@@ -1,5 +1,7 @@
 import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { drawnPlaceLine } from "@/components/courier/courier-places";
 import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
@@ -14,6 +16,11 @@ import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
+import { ConnectorPlaceLine } from "./segments/connector-place-line";
+import {
+  ConnectorPostFiles,
+  ConnectorPostMark,
+} from "./segments/connector-post-mark";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
 import { DashboardPreviewRequest } from "./segments/dashboard-preview-card";
@@ -303,6 +310,8 @@ interface RecoveryProps {
   readonly settledNotice: RoutingSettledNotice | null;
   readonly settledNoticeFindUnitId: string | null;
 }
+
+const NO_FILES: ReadonlyArray<string> = [];
 
 const NO_RECOVERY: RecoveryProps = {
   turnId: null,
@@ -974,19 +983,7 @@ function CourierBubbleWithNextSteps(props: {
   );
 }
 
-/**
- * A text block in a bot's conversation: the bot's bubble with its time in
- * its corner and its actions, the thread opened from it, and the pull
- * requests opened just before it.
- */
-function CourierTextItem({
-  id,
-  messageId,
-  segment,
-  nextStepActions,
-  sentAt,
-  turnDetails,
-}: {
+interface CourierTextItemProps {
   readonly id: string;
   readonly messageId: string;
   readonly segment: Extract<MessageSegment, { kind: "text" }>;
@@ -995,7 +992,38 @@ function CourierTextItem({
   readonly sentAt: number;
   /** The turn's details card, as the Detailed view's turn footer draws it. */
   readonly turnDetails: ReactNode;
-}) {
+}
+
+/**
+ * A text block in a bot's conversation: its bubble, or only the line of a post
+ * that carried neither text nor files, such as one of the service's own blocks.
+ */
+function CourierTextItem(props: CourierTextItemProps) {
+  const { id, segment } = props;
+  const post = segment.connectorPost;
+  return post === undefined ||
+    segment.markdown.length > 0 ||
+    post.files.length > 0 ? (
+    <CourierTextBubble {...props} />
+  ) : (
+    <ChatBlockNavigationAnchor blockId={id} className="w-fit max-w-full">
+      <ConnectorPostMark blockId={segment.id} post={post} />
+    </ChatBlockNavigationAnchor>
+  );
+}
+
+/**
+ * The bot's bubble with its time in its corner and its actions, the thread
+ * opened from it, and the pull requests opened just before it.
+ */
+function CourierTextBubble({
+  id,
+  messageId,
+  segment,
+  nextStepActions,
+  sentAt,
+  turnDetails,
+}: CourierTextItemProps) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
   const scrollToBlock = useScrollToChatBlock();
@@ -1089,6 +1117,9 @@ function CourierTextItem({
                     nextStepActions={nextStepActions}
                     imageContext={segment.assistantImageContext}
                   />
+                  <ConnectorPostFiles
+                    files={segment.connectorPost?.files ?? NO_FILES}
+                  />
                 </CourierStampedBubble>
               </CourierBotBubble>
             </ChatBlockNavigationAnchor>
@@ -1104,6 +1135,12 @@ function CourierTextItem({
           <div className="self-start">
             <ExternalReplyStatus status={segment.externalReply.status} />
           </div>
+        )}
+        {segment.connectorPost === undefined ? null : (
+          <ConnectorPostMark
+            blockId={segment.id}
+            post={segment.connectorPost}
+          />
         )}
         <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
@@ -2096,6 +2133,28 @@ function PromotedSubagentItem(props: {
   );
 }
 
+/** A message the bot posted into a service, as the Detailed view draws it: its text, then what became of it. */
+function PostedMessage(props: {
+  readonly blockId: string;
+  readonly post: ConnectorPostStamp;
+  readonly findUnitId: string;
+}): ReactNode {
+  const { post } = props;
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <TextSegment
+        findUnitId={props.findUnitId}
+        markdown={post.text ?? ""}
+        isStreaming={false}
+        nextStepActions={null}
+        imageContext={undefined}
+      />
+      <ConnectorPostFiles files={post.files} />
+      <ConnectorPostMark blockId={props.blockId} post={post} />
+    </div>
+  );
+}
+
 // Renders one of many assistant segment kinds; the branch count is the segment
 // taxonomy (one arm per kind), not reducible nesting. Exported because a
 // subagent card draws its own conversation through this same renderer
@@ -2174,6 +2233,17 @@ export function AssistantSegment({
             askedAt={segment.startedAt}
           />
         );
+      if (segment.request?.listening !== undefined)
+        return (
+          <RequestPermissionCard
+            subject={{
+              kind: "listening",
+              listening: segment.request.listening,
+            }}
+            stamp={segment.request}
+            forChild={null}
+          />
+        );
       if (segment.request !== undefined)
         return (
           <RequestQuestionCard
@@ -2181,6 +2251,16 @@ export function AssistantSegment({
             askedAt={segment.startedAt}
           />
         );
+      if (segment.connectorPost !== undefined)
+        return (
+          <PostedMessage
+            blockId={segment.id}
+            post={segment.connectorPost}
+            findUnitId={findUnitId}
+          />
+        );
+      const place = drawnPlaceLine(segment.connectorLine);
+      if (place !== null) return <ConnectorPlaceLine line={place} />;
       // The bot's reaction to the person's message: a plain line, never a card.
       const reaction = personReactionOf(segment);
       if (reaction !== null)

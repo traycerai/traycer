@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
+import { postsIn24h } from "@/components/chat/external-sender-label";
 import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
 import {
@@ -18,9 +19,7 @@ function besideReceiver(row: ConnectorPlaceRow): string | null {
   const { posts } = row;
   const inPlace = threadPlace(row);
   if (inPlace !== null) return `in ${inPlace}`;
-  if (posts === null) return null;
-  if (posts.count === 1 && !posts.more) return "1 post in 24 h";
-  return `${posts.count.toLocaleString()}${posts.more ? "+" : ""} posts in 24 h`;
+  return posts === null ? null : postsIn24h(posts);
 }
 
 /** Who gets the messages, by the name the task's own chat list has. */

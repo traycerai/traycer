@@ -244,7 +244,9 @@ function useQuestionOutcome(
   }
   return {
     look:
-      settlement.by === "owner" && session.isOwner
+      settlement.by === "owner" &&
+      session.isOwner &&
+      settlement.byName === undefined
         ? look
         : { ...look, verdict: "Answered" },
     delivery: null,
@@ -302,11 +304,17 @@ function SettledQuestionCard(props: {
         head: {
           ...look,
           subject: (
-            <QuestionSummary
-              input={input}
-              settlement={settlement}
-              answerOnly={delivery !== null}
-            />
+            <>
+              <QuestionSummary
+                input={input}
+                settlement={settlement}
+                answerOnly={delivery !== null}
+              />
+              {settlement.byName === undefined ||
+              settlement.outcome !== "answered"
+                ? null
+                : ` · answered by ${settlement.byName}`}
+            </>
           ),
           mono: false,
           at: settlement.at,
@@ -453,12 +461,13 @@ export function SettledFacts(props: {
   const { settlement, session } = props;
   const decidedAt = useMessageTime(settlement.at);
   const toldAt = useMessageTime(session.toldAt ?? settlement.at);
-  const who = {
+  const role = {
     owner: session.isOwner ? "You" : (session.ownerName ?? "The chat owner"),
     member: "A teammate",
     agent: "The agent",
     host: "Traycer",
   }[settlement.by];
+  const who = settlement.byName ?? role;
   // A question answered in a message was settled by the agent reading it; the
   // person wrote the answer, so the line's verdict says it all.
   const decided =

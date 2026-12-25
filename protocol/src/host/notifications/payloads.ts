@@ -443,6 +443,10 @@ export type HostNotificationAgentRequestPayload = z.infer<
  * `bot.service` payload: the bot's own chat, the service it can't answer in,
  * and why. For `sign_in`, `account` is the signed-out account's name as the
  * person knows it, and `providerId` with `profileId` say which sign-in to open.
+ *
+ * `post_failed` asks nothing of the person: a message of the bot, or of a
+ * thread or worker of it, did not reach the service, and nobody has sent it
+ * again or closed it. Such a row is born read, and shows the bot as failed.
  */
 export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
   z
@@ -454,7 +458,7 @@ export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
       taskTitle: z.string(),
       /** The connector's provider id, such as `slack`. */
       service: idSchema,
-      cause: z.enum(["credits", "sign_in"]),
+      cause: z.enum(["credits", "sign_in", "post_failed"]),
       account: z.string().nullable(),
       providerId: z.string().optional(),
       profileId: z.string().optional(),

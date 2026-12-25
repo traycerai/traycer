@@ -58,6 +58,10 @@ const NEEDS_YOU_ASK = {
   approval: "approve an action",
   reply: "a question",
   secret: "approve a secret",
+  credits: "add credits",
+  sign_in: "sign in again",
+  permissions: "allow new permissions",
+  removed: "add it again",
   request: "a request",
 } as const;
 

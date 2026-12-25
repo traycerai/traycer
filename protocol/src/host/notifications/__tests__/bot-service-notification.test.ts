@@ -61,6 +61,15 @@ describe("bot.service presentation", () => {
     );
   });
 
+  it.each([null, 20])(
+    "names the service of a message that failed, open or settled (%s)",
+    (resolvedAt) => {
+      expect(
+        presentationOf({ ...PAYLOAD, cause: "post_failed" }, resolvedAt).body,
+      ).toBe("Triage bot • A message to Slack failed");
+    },
+  );
+
   it("says only that the bot needs you for a cause it does not know", () => {
     expect(presentationOf({ ...PAYLOAD, cause: "billing" }, null).body).toMatch(
       / • Needs you$/,

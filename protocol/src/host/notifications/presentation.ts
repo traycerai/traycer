@@ -15,6 +15,7 @@ import {
   type HostNotificationRotationProducer,
   type HostNotificationStoppedReason,
 } from "@traycer/protocol/host/notifications/payloads";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { withIndefiniteArticle } from "@traycer/protocol/host/notifications/indefinite-article";
 import {
   sandboxSettingsFailureLine,
@@ -1102,6 +1103,8 @@ function botServiceStatus(
   resolvedAt: number | null,
   known: HostNotificationKnownPayload | null,
 ): string {
+  if (known?.kind === "bot_service" && known.cause === "post_failed")
+    return `A message to ${connectorProviderLabel(known.service)} failed`;
   if (resolvedAt !== null) return "Answering again";
   if (known?.kind !== "bot_service") return "Needs you";
   if (known.cause === "credits") return "Out of credits";
