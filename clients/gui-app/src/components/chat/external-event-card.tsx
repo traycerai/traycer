@@ -10,6 +10,7 @@ import {
   externalSenderName,
   type ExternalEvent,
 } from "@/components/chat/external-sender-label";
+import { ExternalEventTriggers } from "@/components/chat/external-event-triggers";
 import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -69,6 +70,7 @@ export function ExternalEventCard(props: {
           </Button>
         )}
       </div>
+      <ExternalEventTriggers triggers={event.triggers} />
     </div>
   );
 }

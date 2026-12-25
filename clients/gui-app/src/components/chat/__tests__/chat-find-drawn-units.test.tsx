@@ -25,6 +25,7 @@ import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-b
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
 import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -272,15 +273,25 @@ describe("the words around a message, counted and drawn", () => {
           url: null,
           reference: null,
           facts,
-          triggers: [],
+          triggers: [
+            { bindingId: "trigger-1", line: "All checkouts · Issue created" },
+          ],
           batch: null,
         },
       },
     });
-    drawUser(message);
+    draw(
+      <ChatTitleKindContext value="bot">
+        <UserMessageBody actions={null} message={message} />
+      </ChatTitleKindContext>,
+    );
 
     const unitId = chatFindMessageContentUnitId(message.id);
     expect([...countedUnits(message).keys()]).toEqual([unitId]);
+    screen.getByText("Trigger · All checkouts · Issue created");
+    expect(
+      drawnTextMatches(document.body, "All checkouts", false),
+    ).toHaveLength(0);
     expectUnit(message, unitId, words);
     expect(
       drawnTextMatches(document.body, "why is it red?", false),

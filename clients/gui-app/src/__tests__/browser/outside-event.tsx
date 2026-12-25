@@ -2,17 +2,20 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import type { ExternalUserMessage } from "@traycer/protocol/persistence/epic/messages";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { mountFixturePage } from "./chat-tree-fixture-session";
+import { OutsideEventBot } from "./outside-event-bot";
 import { SavedConversation } from "./saved-conversation";
 import { savedToolCall, savedTurn } from "./saved-conversation-messages";
 
 /**
  * What a trigger brings into a chat, and what the bot says about it:
  * `?scene=worker` is a worker's chat, `?scene=incident` the bot's own,
- * `?scene=missed` several events in one message.
+ * `?scene=paused` that one with its trigger paused, `?scene=missed` several
+ * events in one message.
  */
 
 const BOT_NAME = "Incident triage";
 const EVENT_ID = "event-1";
+const TRIGGER_ID = "trigger-1";
 const EVENT_TEXT =
   "Sentry issue CHECKOUT-42 was created in checkout-web. Read it before you answer.";
 
@@ -34,7 +37,7 @@ const EVENT: ExternalUserMessage = {
     facts: ["Issue created", "Error", "checkout-web"],
     triggers: [
       {
-        bindingId: "trigger-1",
+        bindingId: TRIGGER_ID,
         line: "All projects · Issue created · All levels",
       },
     ],
@@ -114,9 +117,11 @@ const messages =
         ),
       ];
 mountFixturePage(() => (
-  <SavedConversation
-    botName={worker ? "Sentry triage" : BOT_NAME}
-    kind={worker ? "agent" : "bot"}
-    messages={messages}
-  />
+  <OutsideEventBot bindingId={TRIGGER_ID} paused={scene === "paused"}>
+    <SavedConversation
+      botName={worker ? "Sentry triage" : BOT_NAME}
+      kind={worker ? "agent" : "bot"}
+      messages={messages}
+    />
+  </OutsideEventBot>
 ));
