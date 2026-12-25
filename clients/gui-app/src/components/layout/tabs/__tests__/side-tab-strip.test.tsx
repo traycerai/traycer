@@ -3541,7 +3541,6 @@ describe("<SideTabStrip />", () => {
             "2 need you",
           );
           expect(screen.getByRole("button", { name: /2 need you/ })).toBe(row);
-          expect(row.querySelector("[data-status-glyph]")).toBeNull();
         } finally {
           disposeAllChatSessions();
           coolAllEpics();

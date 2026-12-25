@@ -78,7 +78,7 @@ test.describe("the installed phone drawer at 320px", () => {
   }
 
   async function assertPingsAndTitle(row: Locator): Promise<void> {
-    const title = row.locator(":scope > span").nth(1);
+    const title = row.getByTestId("mobile-nav-task-name");
     const titleWidth = await title.evaluate(
       (node) => node.getBoundingClientRect().width,
     );
@@ -141,7 +141,11 @@ test.describe("the installed phone drawer at 320px", () => {
     await expect(provenance).not.toContainText("…");
     const boxes = await row.evaluate((node) => {
       const rowBox = node.getBoundingClientRect();
-      const children = Array.from(node.children, (child) => {
+      // The leading slot takes no box while it holds no pin and no badge.
+      const drawn = Array.from(node.children).filter(
+        (child) => child.getClientRects().length > 0,
+      );
+      const children = drawn.map((child) => {
         const box = child.getBoundingClientRect();
         return {
           left: box.left,
@@ -160,6 +164,8 @@ test.describe("the installed phone drawer at 320px", () => {
         children,
       };
     });
+    // At least the name, the pings and the time's group.
+    expect(boxes.children.length).toBeGreaterThanOrEqual(3);
     for (const child of boxes.children) {
       expect(child.left).toBeGreaterThanOrEqual(boxes.row.left - 0.5);
       expect(child.right).toBeLessThanOrEqual(boxes.row.right + 0.5);

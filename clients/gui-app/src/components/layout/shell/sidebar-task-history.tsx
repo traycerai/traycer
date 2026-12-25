@@ -21,8 +21,11 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { EpicsFilterSections } from "@/components/epics/epics-filter-popover";
 import { EpicsSortMenu } from "@/components/epics/epics-sort-menu";
 import { HistorySearchInput } from "@/components/epics/history-search-input";
-import { HistoryRowStatusIcon } from "@/components/epics/epics-list-shared";
+import { SideTabMeter } from "@/components/layout/tabs/side-strip/agent-meter";
 import { TaskCountPings } from "@/components/layout/tabs/side-strip/count-ping";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { useSideTabLiveAgents } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
+import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
 import { StripAgentGroup } from "@/components/layout/tabs/side-strip/strip-agent-group";
 import { LiveAgentsListedContext } from "@/components/layout/tabs/side-strip/strip-agents-mode";
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
@@ -686,15 +689,11 @@ function TaskHistoryRow(props: {
         }}
       >
         {/* No default glyph on ordinary rows: every row in this list is a
-                task, so a repeated glyph carried no information and cost the
-                title ~28px. What does take the leading slot is information:
-                the pin on pinned rows (mirrors the list panel's pinned style,
-                primary + filled), the task's STATUS - an agent working, or a
-                result waiting to be read - through the same indicator the
-                desktop list and the history page render, and the coloured
-                factory tile on factories. An idle unpinned ordinary row gives
-                its title the full width; when several apply, order is pin,
-                status, then factory tile before the title. */}
+            task. The leading slot holds the pin on pinned rows and the
+            coloured factory tile on factories. A task's state is said as the
+            desktop task row says it: an unread result by its name in bold,
+            working agents by the meter, and what waits or failed by the
+            pings. */}
         <span className="inline-flex shrink-0 items-center gap-1.5 empty:hidden">
           {item.isPinned ? (
             <Pin
@@ -703,14 +702,6 @@ function TaskHistoryRow(props: {
               className="size-3.5 shrink-0 fill-current text-primary"
             />
           ) : null}
-          <HistoryRowStatusIcon
-            item={item}
-            testIdPrefix="mobile-nav-task"
-            className="text-muted-foreground"
-            defaultIcon={null}
-            withPills={item.taskType === "epic"}
-            presentation="glyph"
-          />
           {item.taskType === "epic" && item.kind === "factory" ? (
             <FactoryBadge
               color={item.badgeColor ?? null}
@@ -718,15 +709,12 @@ function TaskHistoryRow(props: {
             />
           ) : null}
         </span>
-        {/* The title's basis is its floor. Short of room the time and
-                the provenance words give way first (they shrink a thousand
-                times faster, dropping out whole), the pills never, and only
-                then the title. */}
-        <span className="min-w-0 grow basis-[min(6rem,40%)] truncate text-left font-normal">
-          {drawerItemDisplayTitle(item)}
-        </span>
+        <TaskRowName item={item} />
         {item.taskType === "epic" ? (
-          <DrawerTaskPings epicId={item.epicId} />
+          <>
+            <TaskRowMeter epicId={item.epicId} />
+            <DrawerTaskPings epicId={item.epicId} />
+          </>
         ) : null}
         {/* The time, then the provenance words: each shows whole or not
                 at all. Short of room they wrap onto a clipped second line,
@@ -761,6 +749,40 @@ function TaskHistoryRow(props: {
       )}
     </div>
   );
+}
+
+/**
+ * A task's name, bold while a result in it is unread. The title's basis is its
+ * floor: short of room the time and the provenance words give way first, the
+ * marks never, and only then the title.
+ */
+function TaskRowName(props: { readonly item: HistoryItem }): ReactNode {
+  const { item } = props;
+  const indicator = useSurfaceNotificationIndicatorState(
+    { epicId: item.epicId },
+    null,
+  );
+  const unread = item.taskType === "epic" && indicator.unreadDone;
+  return (
+    <span
+      data-testid="mobile-nav-task-name"
+      data-unread={unread ? "" : undefined}
+      className={cn(
+        "min-w-0 grow basis-[min(6rem,40%)] truncate text-left",
+        unread ? UNREAD_NAME_CLASS : "font-normal",
+      )}
+    >
+      {drawerItemDisplayTitle(item)}
+      {unread ? <UnreadWord /> : null}
+    </span>
+  );
+}
+
+/** A task's working agents as the desktop row's meter; nothing while none works. */
+function TaskRowMeter(props: { readonly epicId: string }): ReactNode {
+  const agents = useSideTabLiveAgents(props.epicId);
+  if (agents.turn + agents.background === 0) return null;
+  return <SideTabMeter agents={agents} attention={null} size="row" />;
 }
 
 function ignoreKey(): void {}

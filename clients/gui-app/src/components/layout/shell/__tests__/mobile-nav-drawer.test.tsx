@@ -3,7 +3,6 @@ import { useRef, useSyncExternalStore } from "react";
 
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import type { HistorySearchState } from "@/lib/history-search";
-import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
@@ -32,8 +31,6 @@ const testState: {
   cloudPagePending: boolean;
   hostRequiresCloudToList: boolean;
   hasNextPage: boolean;
-  /** Live agent activity per epic id; anything unlisted is idle. */
-  activity: Readonly<Record<string, EpicActivityStatus>>;
   /**
    * What the notifications source answers for the drawer's epics, keyed by
    * epic id; anything unlisted has no indicator state.
@@ -70,7 +67,6 @@ const testState: {
   cloudPagePending: false,
   hostRequiresCloudToList: false,
   hasNextPage: false,
-  activity: {},
   indicators: {},
   chatIndicators: {},
   indicatorEpicIdCalls: [],
@@ -96,12 +92,11 @@ const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
   unreadCount: 1,
 };
 
-// The two status sources behind the shared row indicator. Live activity is
-// asked per row, about ITS epic id (`null` for a phase, which has none). The
-// notifications source is asked ONCE for the ids on screen and reaches the
-// rows through the drawer's own provider - the real context path, so a drawer
-// mounted without that provider would fail these tests rather than pass them
-// on a mocked hook.
+// A row's status sources. Live activity is the real agent-activity store,
+// which a case fills with `workAgents`. The notifications source is asked ONCE
+// for the ids on screen and reaches the rows through the drawer's own provider -
+// the real context path, so a drawer mounted without that provider would fail
+// these tests rather than pass them on a mocked hook.
 
 vi.mock(
   "@/components/layout/tabs/side-strip/task-needs-you-reading",
@@ -144,11 +139,6 @@ vi.mock(
     };
   },
 );
-
-vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
-  useEpicActivityStatus: (epicId: string | null): EpicActivityStatus =>
-    epicId === null ? "idle" : (testState.activity[epicId] ?? "idle"),
-}));
 
 vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
   useNotificationIndicators: (args: {
@@ -418,6 +408,10 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import {
   DEFAULT_HISTORY_SEARCH,
@@ -571,13 +565,70 @@ function drawerWithVisibleTileReporter(props: {
   );
 }
 
+/** Puts agents to work in the activity plane the rows' meters read. */
+function workAgents(
+  byEpic: Readonly<
+    Record<
+      string,
+      {
+        readonly turn: ReadonlyArray<string>;
+        readonly background: ReadonlyArray<string>;
+      }
+    >
+  >,
+): void {
+  __setAgentActivityStateForTests(
+    Object.fromEntries(
+      Object.entries(byEpic).map(([epicId, agents]) => [
+        epicId,
+        {
+          working: [...agents.turn, ...agents.background],
+          turn: [...agents.turn],
+        },
+      ]),
+    ),
+    "local",
+    "connected",
+  );
+}
+
+function rowTitled(
+  rows: ReadonlyArray<HTMLElement>,
+  title: string,
+): HTMLElement {
+  const row = rows.find((candidate) => candidate.textContent.includes(title));
+  if (row === undefined) throw new Error(`expected drawer row ${title}`);
+  return row;
+}
+
+function expectFollows(first: Node, second: Node): void {
+  expect(
+    first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+}
+
+/** An unread result: the name in bold, and ", unread" for a screen reader. */
+function expectUnreadName(row: HTMLElement, title: string): void {
+  const name = within(row).getByTestId("mobile-nav-task-name");
+  expect(name.textContent).toBe(`${title}, unread`);
+  expect(name.hasAttribute("data-unread")).toBe(true);
+  expect(name.classList.contains("font-bold")).toBe(true);
+}
+
+function expectReadName(row: HTMLElement, title: string): void {
+  const name = within(row).getByTestId("mobile-nav-task-name");
+  expect(name.textContent).toBe(title);
+  expect(name.hasAttribute("data-unread")).toBe(false);
+  expect(name.classList.contains("font-bold")).toBe(false);
+}
+
 describe("MobileNavDrawer", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(NOW_MS);
     testState.items = [];
     useCloudNotificationsStore.getState().reset();
-    testState.activity = {};
+    __resetAgentActivityStoreForTests();
     useFirstTaskGuideStore.getState().prepare();
     testState.indicators = {};
     testState.chatIndicators = {};
@@ -1678,7 +1729,6 @@ describe("MobileNavDrawer", () => {
           }),
         ],
       ]);
-      testState.activity = { z: "turn" };
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
@@ -1704,7 +1754,6 @@ describe("MobileNavDrawer", () => {
         }),
       ];
       testState.workingEpicIds = new Set(["c"]);
-      testState.activity = { c: "turn" };
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
@@ -1754,7 +1803,10 @@ describe("MobileNavDrawer", () => {
           updatedAtMs: NOW_MS - 5,
         }),
       ];
-      testState.activity = { "task-4": "turn" };
+      workAgents({
+        "task-4": { turn: ["agent-a"], background: [] },
+        "task-6": { turn: ["agent-b"], background: [] },
+      });
       testState.indicators = {
         "task-7": {
           unreadFailure: false,
@@ -1845,20 +1897,21 @@ describe("MobileNavDrawer", () => {
       ).toBeTruthy();
       expectPing("Three approvals", "needs-you", "3", "3 need you");
       expect(
-        within(row("Working task")).getByTestId(
-          "mobile-nav-task-activity-task-4",
-        ),
+        within(row("Working task")).getByRole("img", { name: "1 running" }),
       ).toBeTruthy();
       expectPing("Failed task", "failed", "1", "Failed");
       expectPing("Both states", "needs-you", "2", "2 need you");
       expectPing("Both states", "failed", "1", "Failed");
-      expect(
-        within(row("Unread done task")).getByTestId(
-          "mobile-nav-task-done-task-7",
+      expectFollows(
+        within(row("Both states")).getByTestId("side-tab-meter"),
+        within(row("Both states")).getByTestId(
+          "mobile-nav-task-needs-you-ping",
         ),
-      ).toBeTruthy();
+      );
+      expectUnreadName(row("Unread done task"), "Unread done task");
       for (const id of ["Pinned task", "Three approvals", "Failed task"]) {
-        expect(within(row(id)).queryByRole("status")).toBeNull();
+        expect(within(row(id)).queryByTestId("side-tab-meter")).toBeNull();
+        expectReadName(row(id), id);
       }
     });
 
@@ -2479,7 +2532,7 @@ describe("MobileNavDrawer", () => {
       expect(useFirstTaskGuideStore.getState().status).toBe("inactive");
     });
 
-    it("renders no leading glyph on an idle task row", async () => {
+    it("renders no leading glyph, meter or bold name on an idle task row", async () => {
       // Every row is a task, so a default glyph would carry nothing and cost
       // the title width; an idle row with nothing unread shows none.
       testState.items = [
@@ -2489,32 +2542,36 @@ describe("MobileNavDrawer", () => {
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
       expect(rows[0]?.querySelector("svg")).toBeNull();
-      expect(rows[0]?.querySelector('[role="status"]')).toBeNull();
+      expect(within(rows[0]).queryByTestId("side-tab-meter")).toBeNull();
+      expectReadName(rows[0], "hello");
     });
 
-    it("shows the running indicator on a task an agent is working on", async () => {
-      // The same indicator the desktop list and the history page render: an
-      // in-progress task is information the row must carry, unlike a glyph
-      // repeated on every row.
+    it("shows a meter of the working agents on a task with agents at work", async () => {
       testState.items = [
         historyItem({ id: "a", title: "busy", updatedAtMs: NOW_MS - DAY_MS }),
         historyItem({ id: "b", title: "quiet", updatedAtMs: NOW_MS - DAY_MS }),
       ];
-      testState.activity = { a: "turn" };
+      workAgents({ a: { turn: ["agent-a"], background: ["agent-b"] } });
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
-      const busyRow = rows.find((row) => row.textContent.includes("busy"));
-      const quietRow = rows.find((row) => row.textContent.includes("quiet"));
-      const status = busyRow?.querySelector('[role="status"]');
-      expect(status?.getAttribute("aria-label")).toBe(
-        "Task activity in progress",
-      );
-      expect(screen.getByTestId("mobile-nav-task-activity-a")).toBeTruthy();
-      expect(quietRow?.querySelector('[role="status"]')).toBeNull();
+      const busyRow = rowTitled(rows, "busy");
+      const meter = within(busyRow).getByRole("img", {
+        name: "1 running, 1 background",
+      });
+      expect(
+        Array.from(meter.querySelectorAll("[data-pip]"), (pip) =>
+          pip.getAttribute("data-pip"),
+        ),
+      ).toEqual(["turn", "background"]);
+      // Working is not unread: the name stays as it was.
+      expectReadName(busyRow, "busy");
+      expect(
+        within(rowTitled(rows, "quiet")).queryByTestId("side-tab-meter"),
+      ).toBeNull();
     });
 
-    it("shows the pin and then the running indicator on a pinned running task", async () => {
+    it("shows the pin before the name and the meter after it on a pinned running task", async () => {
       testState.items = [
         {
           ...historyItem({
@@ -2525,18 +2582,15 @@ describe("MobileNavDrawer", () => {
           isPinned: true,
         },
       ];
-      testState.activity = { a: "turn" };
+      workAgents({ a: { turn: ["agent-a"], background: [] } });
       renderDrawer();
-      const rows = await screen.findAllByTestId("mobile-nav-task-row");
+      const row = await screen.findByTestId("mobile-nav-task-row");
 
-      const pin = screen.getByTestId("mobile-nav-task-pin");
-      const activity = screen.getByTestId("mobile-nav-task-activity-a");
-      expect(rows[0]?.contains(pin)).toBe(true);
-      expect(rows[0]?.contains(activity)).toBe(true);
-      expect(
-        pin.compareDocumentPosition(activity) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      const pin = within(row).getByTestId("mobile-nav-task-pin");
+      const name = within(row).getByTestId("mobile-nav-task-name");
+      const meter = within(row).getByRole("img", { name: "1 running" });
+      expectFollows(pin, name);
+      expectFollows(name, meter);
     });
 
     it("shows the coloured factory badge before the title on idle factories while keeping ordinary tasks and phases icon-free", async () => {
@@ -2595,7 +2649,7 @@ describe("MobileNavDrawer", () => {
       const greenTitle = within(greenRow).getByText("Release Bot");
       expect(greenBadge.fill).toBe("#3fa66a");
       expect(greenRow.querySelector("svg.lucide-layers")).toBeNull();
-      expect(greenRow.querySelector('[role="status"]')).toBeNull();
+      expect(within(greenRow).queryByTestId("side-tab-meter")).toBeNull();
       expect(
         greenBadge.svg.compareDocumentPosition(greenTitle) &
           Node.DOCUMENT_POSITION_FOLLOWING,
@@ -2614,7 +2668,7 @@ describe("MobileNavDrawer", () => {
       expect(findFactoryBadge(phaseRow)).toBeNull();
     });
 
-    it("renders Pin, status indicator, and coloured FactoryBadge in order before the title on a pinned active factory", async () => {
+    it("renders Pin then coloured FactoryBadge before the name on pinned factories, with running as a meter and unread as a bold name", async () => {
       testState.items = [
         {
           ...historyItem({
@@ -2637,83 +2691,38 @@ describe("MobileNavDrawer", () => {
           badgeColor: "amber",
         },
       ];
-      testState.activity = { "f-running": "turn" };
+      workAgents({ "f-running": { turn: ["agent-a"], background: [] } });
       testState.indicators = { "f-done": UNREAD_DONE };
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
-      const rowByTitle = (title: string): HTMLElement => {
-        const row = rows.find((el) => el.textContent.includes(title));
-        if (row === undefined) throw new Error(`expected drawer row ${title}`);
-        return row;
-      };
 
-      const runningRow = rowByTitle("Pinned running factory");
+      const runningRow = rowTitled(rows, "Pinned running factory");
       const runningPin = within(runningRow).getByTestId("mobile-nav-task-pin");
-      const runningStatus = within(runningRow).getByTestId(
-        "mobile-nav-task-activity-f-running",
-      );
       const runningBadge = requireFactoryBadge(runningRow);
-      const runningTitle = within(runningRow).getByText(
-        "Pinned running factory",
+      const runningName = within(runningRow).getByTestId(
+        "mobile-nav-task-name",
       );
+      const runningMeter = within(runningRow).getByRole("img", {
+        name: "1 running",
+      });
       expect(runningBadge.fill).toBe("#3fa66a");
-      expect(
-        runningPin.compareDocumentPosition(runningStatus) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        runningStatus.compareDocumentPosition(runningBadge.svg) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        runningBadge.svg.compareDocumentPosition(runningTitle) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      expectFollows(runningPin, runningBadge.svg);
+      expectFollows(runningBadge.svg, runningName);
+      expectFollows(runningName, runningMeter);
+      expectReadName(runningRow, "Pinned running factory");
 
-      const doneRow = rowByTitle("Pinned unread factory");
+      const doneRow = rowTitled(rows, "Pinned unread factory");
       const donePin = within(doneRow).getByTestId("mobile-nav-task-pin");
-      const doneStatus = within(doneRow).getByTestId(
-        "mobile-nav-task-done-f-done",
-      );
       const doneBadge = requireFactoryBadge(doneRow);
-      const doneTitle = within(doneRow).getByText("Pinned unread factory");
+      const doneName = within(doneRow).getByTestId("mobile-nav-task-name");
       expect(doneBadge.fill).toBe("#e0873f");
-      expect(
-        donePin.compareDocumentPosition(doneStatus) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        doneStatus.compareDocumentPosition(doneBadge.svg) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        doneBadge.svg.compareDocumentPosition(doneTitle) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      expectFollows(donePin, doneBadge.svg);
+      expectFollows(doneBadge.svg, doneName);
+      expectUnreadName(doneRow, "Pinned unread factory");
+      expect(within(doneRow).queryByTestId("side-tab-meter")).toBeNull();
     });
 
-    it("shows the local-only provenance status for a local-home row", async () => {
-      testState.items = [
-        {
-          ...historyItem({
-            id: "a",
-            title: "local only",
-            updatedAtMs: NOW_MS - DAY_MS,
-          }),
-          isLocalHome: true,
-        },
-      ];
-      renderDrawer();
-      const rows = await screen.findAllByTestId("mobile-nav-task-row");
-
-      const status = rows[0]?.querySelector(
-        '[data-testid="mobile-nav-task-provenance-local-only-a"]',
-      );
-      expect(status).not.toBeNull();
-      expect(status?.getAttribute("role")).toBe("status");
-    });
-
-    it("shows the local-only provenance text label for a local-home row", async () => {
+    it("says a local-home row is not synced in words, with no leading glyph", async () => {
       testState.items = [
         {
           ...historyItem({
@@ -2731,6 +2740,8 @@ describe("MobileNavDrawer", () => {
         '[data-testid="mobile-nav-task-provenance-label-local-only"]',
       );
       expect(label?.textContent).toBe("Not synced");
+      expect(rows[0]?.querySelector("svg")).toBeNull();
+      expect(rows[0]?.querySelector('[role="status"]')).toBeNull();
     });
 
     it("shows the preserved-orphan provenance text label for a deleted-with-edits-kept row", async () => {
@@ -2776,7 +2787,7 @@ describe("MobileNavDrawer", () => {
       ).toBeNull();
     });
 
-    it("shows the indicator for a task with an unread result, through its own provider", async () => {
+    it("draws the name of a task with an unread result in bold and says unread, through its own provider", async () => {
       // No live activity, only notification state: this is the case that
       // needs the drawer to supply indicators itself, since the shell mounts
       // it outside the providers the tab strip and the list panel put around
@@ -2793,21 +2804,14 @@ describe("MobileNavDrawer", () => {
       expect(testState.indicatorEpicIdCalls.at(-1)).toEqual(
         expect.arrayContaining(["a", "b"]),
       );
-      const doneRow = rows.find((row) => row.textContent.includes("done"));
-      const quietRow = rows.find((row) => row.textContent.includes("quiet"));
-      const status = doneRow?.querySelector('[role="status"]');
-      expect(status).not.toBeNull();
-      expect(
-        status?.querySelector('[data-testid^="mobile-nav-task-"]'),
-      ).not.toBeNull();
-      expect(quietRow?.querySelector('[role="status"]')).toBeNull();
+      expectUnreadName(rowTitled(rows, "done"), "done");
+      expectReadName(rowTitled(rows, "quiet"), "quiet");
     });
 
     it("never looks a phase up for live activity or notifications", async () => {
-      // A phase is not an epic: its `epicId` is a phase id. The activity
-      // source is asked with `null` for it, so even an id that happens to be
-      // marked busy renders no status, and the notification query is asked
-      // about the epics beside it only.
+      // A phase is not an epic: its `epicId` is a phase id. Its row draws no
+      // meter even when that id has agents at work, and the notification query
+      // is asked about the epics beside it only.
       testState.items = [
         {
           ...historyItem({
@@ -2819,11 +2823,13 @@ describe("MobileNavDrawer", () => {
         },
         historyItem({ id: "a", title: "epic", updatedAtMs: NOW_MS - DAY_MS }),
       ];
-      testState.activity = { p: "turn" };
+      workAgents({ p: { turn: ["agent-a"], background: [] } });
       renderDrawer();
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
-      expect(rows[0]?.querySelector('[role="status"]')).toBeNull();
+      expect(
+        within(rowTitled(rows, "Legacy phase")).queryByTestId("side-tab-meter"),
+      ).toBeNull();
       expect(testState.indicatorEpicIdCalls.at(-1)).toEqual(["a"]);
     });
 
