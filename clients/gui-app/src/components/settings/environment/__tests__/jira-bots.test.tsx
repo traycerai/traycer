@@ -1,7 +1,9 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -13,6 +15,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -62,6 +65,9 @@ class JiraClient implements BotConnectorSettingsClient {
   /** Fails each read of the environment's bots. */
   botsFail = false;
 
+  /** Those on the shared connection's triggers; null fails that read. */
+  onShared: readonly ConnectorUsageBot[] | null = null;
+
   constructor(readonly world: JiraAppWorld) {}
 
   subscribe(): () => void {
@@ -82,8 +88,36 @@ class JiraClient implements BotConnectorSettingsClient {
     this.requests.push(request);
     if (this.botsFail && request.op === "jira-apps.list")
       return Promise.resolve({ kind: "unavailable" });
+    if (this.onShared !== null && request.op === "usage.list")
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: sharedUsage(request.environmentId, this.onShared),
+        },
+      });
     return this.world.answer(request) ?? Promise.resolve({ kind: "not_found" });
   }
+}
+
+/** What the usage read says of the shared Jira connection. */
+function sharedUsage(
+  environmentId: string,
+  bots: readonly ConnectorUsageBot[],
+): ConnectorUsageResponse {
+  return {
+    environmentId,
+    installs: [
+      {
+        provider: "jira",
+        installKey: SLACK_INSTALL_KEY,
+        ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+        complete: true,
+        bots: [...bots],
+        total: bots.length,
+      },
+    ],
+  };
 }
 
 type Tools = "none" | "disconnected";
@@ -595,9 +629,7 @@ describe("Atlassian with bots in Jira", () => {
       role: "editor",
     });
 
-    expect(standingOf(connectorNamed(ROW))).toBe(
-      "Jira connected · acme · 2 bots",
-    );
+    expect(standingOf(connectorNamed(ROW))).toBe("Jira connected · acme");
     await waitFor(() => {
       expect(menuOf(connectorNamed(ROW))).toContain("Open Jira's apps");
     });
@@ -607,6 +639,75 @@ describe("Atlassian with bots in Jira", () => {
       "Connect tools",
       expect.stringMatching(/^Disconnect for /u),
     ]);
+  });
+
+  it("counts the bots with their own name on the row's button", async () => {
+    await mountAtlassian({
+      row: {
+        jiraBots: { count: 2, siteUrls: [SITE] },
+        tools: "none",
+        shared: "none",
+      },
+      world: worldWithBots([SITE, SITE]),
+      role: "editor",
+    });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "2 bots" }));
+
+    expect(screen.getByRole("button", { name: "Edit Triage" })).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Edit Reviewer" }));
+    // Its app is set up on Channels, not on Triggers.
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      initialTab: "channels",
+    });
+  });
+
+  it("counts a bot once that is in Jira both ways, beside those in it one way", async () => {
+    const world = worldWithBots([SITE, SITE]);
+    const page = await mountAtlassian({
+      row: {
+        jiraBots: { count: 2, siteUrls: [SITE] },
+        tools: "none",
+        shared: "working",
+      },
+      world,
+      role: "editor",
+    });
+    const { taskId, botOwnerKey, botChatId, title } = world.bots[0];
+    page.client.onShared = [
+      { taskId, botOwnerKey, botChatId, title },
+      {
+        taskId: "task-1",
+        botOwnerKey: "owner-9",
+        botChatId: "chat-9",
+        title: "On call",
+      },
+    ];
+
+    await act(() => page.harness.queryClient.invalidateQueries());
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "3 bots" }),
+    );
+    expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(3);
+  });
+
+  it("says the number is unknown while the shared connection's can't be read", async () => {
+    await mountAtlassian({
+      row: {
+        jiraBots: { count: 2, siteUrls: [SITE] },
+        tools: "none",
+        shared: "working",
+      },
+      world: worldWithBots([SITE, SITE]),
+      role: "editor",
+    });
+
+    await waitFor(() =>
+      expect(within(connectorNamed(ROW)).getByText("Unknown")).not.toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: /\d bots?$/ })).toBeNull();
   });
 
   it("names each site where there are two", async () => {
@@ -669,9 +770,7 @@ describe("Atlassian with bots in Jira", () => {
         role: "editor",
       });
 
-      expect(standingOf(connectorNamed(ROW))).toBe(
-        "Jira connected · acme · 2 bots",
-      );
+      expect(standingOf(connectorNamed(ROW))).toBe("Jira connected · acme");
     },
   );
 

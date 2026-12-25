@@ -30,7 +30,6 @@ import {
 import {
   botsStopping,
   canToggleConnector,
-  connectorBots,
   disconnectRemovesServer,
   listedBots,
   serverActionOffered,
@@ -62,6 +61,7 @@ import { GitlabProjects } from "./gitlab-projects";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
+import { useRowBots } from "./use-row-bots";
 import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
 import { useRowPanel } from "./use-row-panel";
 import { useSlackRowBots, type SlackRowBots } from "./use-slack-row-bots";
@@ -124,7 +124,7 @@ function connectedLine(
 ): string {
   const jiraBots = jiraBotsOf(service);
   if (jiraBots !== undefined && jiraBots.count > 0)
-    return COPY.jiraConnected(jiraBots.siteUrls, jiraBots.count);
+    return COPY.jiraConnected(jiraBots.siteUrls);
   return COPY.connected(connectorShownAccount(service) ?? address);
 }
 
@@ -442,7 +442,7 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer, slackBots } = props;
   const { service, catalogueId, name } = listing;
-  const usedBy = connectorBots(service, page.usage);
+  const usedBy = useRowBots(service, page);
   const [open, setOpen] = useRowPanel(usedBy);
   const { difference, addToTeam } = rowExtras(listing, page);
   const givesBots = page.canEdit && takesBots(service);

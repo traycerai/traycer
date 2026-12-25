@@ -182,6 +182,10 @@ function BotsByTrigger(props: BotListProps): ReactNode {
             bot={bot}
             catalogueId={catalogueId}
             installKey={usedBy.installKey}
+            onChannels={
+              usesChannels(catalogueId) ||
+              usedBy.inChannels?.has(usageBotKey(bot)) === true
+            }
           />
         ))}
       </ul>
@@ -212,6 +216,8 @@ function UsingBot(props: {
   readonly bot: ConnectorUsageBot;
   readonly catalogueId: string | null;
   readonly installKey: string | null;
+  /** Whether its Edit opens Channels, not Triggers. */
+  readonly onChannels: boolean;
 }): ReactNode {
   const { bot, catalogueId } = props;
   const { editing, opened, edit } = useUsageBotLinks();
@@ -247,7 +253,7 @@ function UsingBot(props: {
           onClick={(event) =>
             edit(
               bot,
-              usesChannels(catalogueId) ? "channels" : "triggers",
+              props.onChannels ? "channels" : "triggers",
               event.currentTarget,
               null,
             )

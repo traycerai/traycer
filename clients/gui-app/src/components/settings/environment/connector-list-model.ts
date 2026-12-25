@@ -16,6 +16,7 @@ import {
 } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorUsageBots,
+  usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
@@ -28,6 +29,7 @@ import {
 } from "@traycer/protocol/environment/connector-list";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
+import type { JiraAppBot } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import type {
@@ -760,6 +762,8 @@ export interface ConnectorUse {
   /** The account ID of who connected it, where that is known. */
   readonly connectedBy: string | null;
   readonly bots: readonly ConnectorUsageBot[];
+  /** Those set up on Channels whatever the service, by `usageBotKey`. */
+  readonly inChannels?: ReadonlySet<string>;
 }
 
 /** "unread" when the bots couldn't be read. Null where there is none to say. */
@@ -819,6 +823,33 @@ function connectorUse(
     installKey: only?.installKey ?? null,
     connectedBy: only?.connectedBy ?? null,
     bots,
+  };
+}
+
+/**
+ * A row's bots together with those in Jira under their own names, each once.
+ * `shared` is what the shared connection's read says, null where it says none.
+ */
+export function withJiraBots(
+  shared: ConnectorUse | null,
+  environmentId: string,
+  apps: readonly JiraAppBot[],
+): ConnectorUse | null {
+  const bots = new Map(shared?.bots.map((bot) => [usageBotKey(bot), bot]));
+  const inChannels = new Set<string>();
+  for (const { jiraApp, ...bot } of apps) {
+    const key = usageBotKey(bot);
+    if (jiraApp.state !== "connected" || bots.has(key)) continue;
+    bots.set(key, bot);
+    inChannels.add(key);
+  }
+  if (inChannels.size === 0) return shared;
+  return {
+    environmentId,
+    installKey: shared?.installKey ?? null,
+    connectedBy: shared?.connectedBy ?? null,
+    bots: [...bots.values()],
+    inChannels,
   };
 }
 
