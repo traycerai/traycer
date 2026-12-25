@@ -6,6 +6,7 @@ import { focusedSandboxCard } from "@traycer/protocol/persistence/chat-transcrip
 import {
   isSendToPerson,
   personMessageOf,
+  type PersonMessage,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
@@ -137,7 +138,8 @@ export interface CourierTranscriptInput {
  *   as that line (a copy of its segment marked with it:
  *   `courierConnectorLineOf`), one each; a change that asked first draws its
  *   line in the question's card, and the last two stand under the message that
- *   tells of them ({@link triggerLinesUnderMessages});
+ *   tells of them ({@link triggerLinesUnderMessages}), or that was saved with
+ *   one ({@link lineOnMessage});
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -1070,19 +1072,20 @@ function projectSegment(
 /**
  * A line about what the bot listens to stands under the message that tells of
  * it, the next one the turn sends the person: the bot sets a trigger first and
- * writes after it. With no such message it stays where its call is.
+ * writes after it. With no such message it stays where its call is. A line
+ * saved on a message is under it already.
  */
 function triggerLinesUnderMessages(
   segments: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<MessageSegment> {
   const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
-  if (!segments.slice(0, Math.max(lastMessage, 0)).some(isTriggerLine)) {
+  if (!segments.slice(0, Math.max(lastMessage, 0)).some(waitsForMessage)) {
     return segments;
   }
   const placed: MessageSegment[] = [];
   let waiting: MessageSegment[] = [];
   segments.forEach((segment, index) => {
-    if (index < lastMessage && isTriggerLine(segment)) {
+    if (index < lastMessage && waitsForMessage(segment)) {
       waiting.push(segment);
       return;
     }
@@ -1095,7 +1098,9 @@ function triggerLinesUnderMessages(
   return placed;
 }
 
-function isTriggerLine(segment: MessageSegment): boolean {
+/** A line about a trigger that is not saved on a message. */
+function waitsForMessage(segment: MessageSegment): boolean {
+  if (linesOnMessages.has(segment)) return false;
   const kind = courierConnectorLineOf(segment)?.kind;
   return kind === "watching" || kind === "receiver";
 }
@@ -1175,35 +1180,45 @@ function projectToolSegment(
       : [];
   }
   const message = personMessageOf(segment);
-  if (message !== null) {
-    if (!message.reached) return [];
-    const sent = answering(
-      quoting(
-        timed(
-          {
-            id: segment.id,
-            kind: "text",
-            markdown: message.text,
-            isStreaming: false,
-            ...(message.externalReply === undefined
-              ? {}
-              : { externalReply: message.externalReply }),
-            ...(message.nextSteps === undefined
-              ? {}
-              : { nextSteps: message.nextSteps }),
-          },
-          segment.startedAt,
-        ),
-        message.quote,
-      ),
-      segment,
-    );
-    personSends.add(sent);
-    return [sent];
-  }
+  if (message !== null) return projectPersonSend(segment, message);
   const line = stampedLine(segment);
   if (line !== null) return [line];
   return outsideCall(segment) ?? projectToolCard(segment, false);
+}
+
+/**
+ * A message to the person that reached them, as its bubble, with the line the
+ * call carries itself under it.
+ */
+function projectPersonSend(
+  segment: ToolSegment,
+  message: PersonMessage,
+): ReadonlyArray<MessageSegment> {
+  if (!message.reached) return [];
+  const sent = answering(
+    quoting(
+      timed(
+        {
+          id: segment.id,
+          kind: "text",
+          markdown: message.text,
+          isStreaming: false,
+          ...(message.externalReply === undefined
+            ? {}
+            : { externalReply: message.externalReply }),
+          ...(message.nextSteps === undefined
+            ? {}
+            : { nextSteps: message.nextSteps }),
+        },
+        segment.startedAt,
+      ),
+      message.quote,
+    ),
+    segment,
+  );
+  personSends.add(sent);
+  const line = drawnConnectorLine(segment.connectorLine);
+  return line === null ? [sent] : [sent, lineOnMessage(segment, line)];
 }
 
 /** What a call that posted into a service, or gave a place there away, draws; `null` for any other. */
@@ -1296,6 +1311,31 @@ function connectorLine(
     markCourierConnectorLine({ ...segment }, line),
     segment.startedAt,
   );
+}
+
+/** The lines a message to the person carries itself. */
+const linesOnMessages = new WeakSet<MessageSegment>();
+
+/**
+ * The line saved on a message to the person, as a segment of its own under
+ * that message. What the message shows or answers is the message's alone.
+ */
+function lineOnMessage(
+  segment: ToolSegment,
+  line: DrawnConnectorLine,
+): ToolSegment {
+  const onMessage = connectorLine(
+    {
+      ...segment,
+      id: `${segment.id}:line`,
+      agentMessageSend: null,
+      externalReply: undefined,
+      answersEvent: undefined,
+    },
+    line,
+  );
+  linesOnMessages.add(onMessage);
+  return onMessage;
 }
 
 /**

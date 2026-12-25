@@ -34,7 +34,7 @@ function call(
 ): ToolSegment {
   return {
     ...personSend(id, "", startedAt),
-    toolName: "mcp__traycer_a2a__traycer_propose_setup",
+    toolName: "traycer_propose_trigger",
     agentMessageSend: null,
     connectorLine,
   };

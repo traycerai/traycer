@@ -6261,10 +6261,11 @@ const BLOCK_HANDLERS: {
   tool_call: (block) =>
     (block.skillChange === undefined &&
       isSkillChangeToolName(block.toolName)) ||
-    // The host stamps a separate card. Never render the agent's arguments
-    // as a second proposal alongside it.
+    // The host stamps a separate card, or the quiet line of a trigger it set.
+    // Never render the agent's arguments as a second proposal alongside it.
     (block.triggerProposal === undefined &&
       block.deferredTriggerProposal === undefined &&
+      block.connectorLine === undefined &&
       traycerToolName(block.toolName) === "traycer_propose_trigger")
       ? null
       : toolCallSegment(block),
