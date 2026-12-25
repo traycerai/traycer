@@ -16,6 +16,7 @@ export class ProvidersChangedStreamClient {
   constructor(options: {
     readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
     readonly onChanged: (providerId: ProviderId) => void;
+    readonly onEnvironmentStatusChanged: () => void;
     readonly onConnectionStatus: (
       status: StreamConnectionStatus,
       reason: StreamCloseReason | null,
@@ -26,8 +27,11 @@ export class ProvidersChangedStreamClient {
       (envelope: StreamFrameEnvelope, binaryPayload: Uint8Array | null) => {
         if (binaryPayload !== null) return;
         const parsed = providersChangedServerFrameSchema.safeParse(envelope);
-        if (!parsed.success || parsed.data.kind !== "changed") return;
-        options.onChanged(parsed.data.providerId);
+        if (!parsed.success) return;
+        const frame = parsed.data;
+        if (frame.kind === "changed") options.onChanged(frame.providerId);
+        else if (frame.kind === "environmentStatusChanged")
+          options.onEnvironmentStatusChanged();
       },
     );
     this.session.onStatusChange(options.onConnectionStatus);

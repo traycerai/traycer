@@ -22,3 +22,31 @@ export async function rereadMountedQueries(
   });
   await queryClient.invalidateQueries({ queryKey });
 }
+
+/**
+ * {@link rereadMountedQueries} for changes that arrive in bursts. It cancels
+ * nothing, so a burst cannot hold an answer back: a change that finds a read
+ * under way, whoever began it, waits for that read and sends one more, and the
+ * changes after it join that one.
+ */
+export function queryRereader(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+): () => void {
+  const joins = { cancelRefetch: false };
+  let rereadWaits = false;
+  return () => {
+    if (rereadWaits) return;
+    if (queryClient.isFetching({ queryKey }) === 0) {
+      void queryClient.invalidateQueries({ queryKey }, joins);
+      return;
+    }
+    rereadWaits = true;
+    void queryClient
+      .refetchQueries({ queryKey, fetchStatus: "fetching" }, joins)
+      .then(() => {
+        rereadWaits = false;
+        return queryClient.invalidateQueries({ queryKey }, joins);
+      });
+  };
+}
