@@ -3245,6 +3245,26 @@ describe("a wait nothing tells the app about", () => {
       false,
     );
   });
+
+  it("goes on checking when the read a pressed Refresh asked for is lost", async () => {
+    const statusFailures: Array<"lost" | "unavailable"> = ["lost"];
+    const test = harness({ statusFailures, expiresAtMs: 2_000 });
+    await waitingRow(test);
+    await advance(4_000);
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+
+    statusFailures.push("lost");
+    fireEvent.click(refresh);
+    await advance(0);
+
+    expect(statusSeconds(test)).toEqual([3, 4]);
+    expect(screen.getByRole("status").textContent).toContain("Checking Slack");
+    expect(refresh).toHaveProperty("disabled", false);
+
+    await advance(15_000);
+
+    expect(statusSeconds(test)).toEqual([3, 4, 19]);
+  });
 });
 
 describe("GitHub through the unified return broker", () => {

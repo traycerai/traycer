@@ -469,7 +469,7 @@ for (const form of FORMS) {
         await settings.getByRole("tab", { name: "Triggers" }).click();
         await settings.getByRole("button", { name: "Add by hand" }).click();
         await settings.getByRole("button", { name: "GitLab" }).click();
-        await settings.getByRole("combobox", { name: "Scope" }).click();
+        await settings.getByTestId("bot-trigger-scope-gitlab").click();
         await page.getByRole("option", { name: "acme/web" }).click();
         const failed = settings.getByRole("checkbox", {
           name: "Failed pipelines",

@@ -24,7 +24,9 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import { GITLAB_CONNECTION } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
@@ -186,6 +188,8 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
 
   /** How many bots are on GitLab; null answers no usage read. */
   bots: number | null;
+  /** What the server also says of each bot. */
+  details: Partial<ConnectorUsageBot> = {};
   readonly sent: BotConnectorSettingsRequest[] = [];
   /** Answers what is asked about a bot's picture; null: a server without it. */
   pictures:
@@ -195,6 +199,8 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
   connection: GitlabBotResponse["connection"] = GITLAB_CONNECTED;
   /** The picked bot, once it is on GitLab. */
   bot: GitlabBotResponse["bot"] = null;
+  /** What starts a bot on GitLab without its name. */
+  triggers: ConnectorBindingDetails[] = [];
   /** Answers `bots.list`. */
   list: () => Promise<BotConnectorSettingsResult> = () =>
     Promise.resolve({ kind: "not_found" });
@@ -235,6 +241,26 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
           gitlab: { connection: this.connection, bot: this.bot },
         },
       });
+    if (request.op === "gitlab.remove") {
+      this.bot = null;
+      this.bots = (this.bots ?? 1) - 1;
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: request.op,
+          gitlab: { connection: this.connection, bot: null },
+        },
+      });
+    }
+    if (request.op === "bindings.list")
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: request.op,
+          supportsPause: true,
+          bindings: this.triggers,
+        },
+      });
     if (request.op.startsWith("picture.") && this.pictures !== null)
       return Promise.resolve(this.pictures(request));
     if (request.op !== "usage.list")
@@ -249,6 +275,7 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
       botOwnerKey: "owner",
       botChatId: `chat-${index}`,
       title: `Bot ${index}`,
+      ...this.details,
     }));
     const usage: ConnectorUsageResponse = {
       environmentId: "env-a",

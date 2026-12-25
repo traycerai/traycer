@@ -135,3 +135,37 @@ test("on a phone an ended connection's Reconnect stays in the row", async ({
   expect(across(outer, { ...outer, x: 0, width: PHONE.width })).toBe(true);
   await expect(reconnect).toBeInViewport({ ratio: 1 });
 });
+
+for (const { name, size } of [
+  { name: "wide", size: { width: 1440, height: 900 } },
+  { name: "phone", size: PHONE },
+]) {
+  test(`${name}: the bots button opens each bot's standing, Edit and more, inside the row`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize(size);
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await open(page, "gitlabBots");
+    await button(row(page), "3 bots").click();
+
+    await expect(row(page).getByText("@release-acme")).toBeVisible();
+    await expect(
+      row(page).getByText("@triage-acme · not in acme/docs"),
+    ).toBeVisible();
+    await expect(row(page).getByText("Adding to GitLab")).toBeVisible();
+    const outer = await boxOf(row(page));
+    for (const bot of ["Release bot", "Triage bot", "Support bot"]) {
+      const edit = await boxOf(button(row(page), `Edit ${bot}`));
+      const more = await boxOf(button(row(page), `More for ${bot}`));
+      expect(across(more, outer)).toBe(true);
+      expect(more.x).toBeGreaterThanOrEqual(edit.x + edit.width);
+    }
+    await row(page).screenshot({ path: testInfo.outputPath("bots.png") });
+
+    await button(row(page), "More for Release bot").click();
+    await expect(
+      page.getByRole("menuitem", { name: "Remove from GitLab" }),
+    ).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("menu.png") });
+  });
+}

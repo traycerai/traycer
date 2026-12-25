@@ -22,6 +22,7 @@ import {
 } from "./connector-list-test-support";
 import {
   CONNECTED,
+  GITLAB_CONNECTED,
   LINK_PATH,
   gitlabDeclaration,
   GitlabBotsClient,
@@ -30,6 +31,8 @@ import {
   projectsAnswer,
   type GitlabShape,
 } from "./environment-connectors-gitlab-projects-support";
+import { gitlabBot } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { gitlabTrigger } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 
 const ENDED: GitlabShape = { tools: true, events: true, ended: true };
@@ -55,23 +58,19 @@ const row = () => connectorNamed("GitLab");
 
 describe("GitLab's row", () => {
   it.each([
-    { bots: null, line: "Connected · sam-acme" },
-    { bots: 0, line: "Connected · sam-acme" },
-    { bots: 1, line: "Connected · sam-acme · 1 bot" },
-    { bots: 3, line: "Connected · sam-acme · 3 bots" },
+    { bots: 1, words: "1 bot" },
+    { bots: 3, words: "3 bots" },
   ])(
-    "reads '$line' with $bots bots, and has no button listing them",
-    async ({ bots, line }) => {
+    "counts $bots bots on a button, not in its line",
+    async ({ bots, words }) => {
       await renderRow(
         mountGitlab(CONNECTED, projectsAnswer({})),
         "editor",
         bots,
       );
 
-      expect(standingOf(row())).toBe(line);
-      expect(
-        within(row()).queryByRole("button", { name: /\d+ bots?$/u }),
-      ).toBeNull();
+      expect(standingOf(row())).toBe("Connected · sam-acme");
+      expect(within(row()).getByRole("button", { name: words })).toBeTruthy();
     },
   );
 
@@ -128,7 +127,7 @@ describe("GitLab's row", () => {
     linkAnswers(harness, "sam-gl");
     await renderRow(harness, "viewer", 3);
 
-    expect(standingOf(row())).toBe("Connected · sam-acme · 3 bots");
+    expect(standingOf(row())).toBe("Connected · sam-acme");
     expect(
       offeredBy(row()).filter((item) => /Unlink|Disconnect/u.test(item)),
     ).toEqual([]);
@@ -142,6 +141,7 @@ describe("GitLab's row", () => {
 
     expect(standingOf(row())).toBe("GitLab ended the access · sam-acme");
     expect(offeredBy(row())).toContain("Reconnect");
+    expect(within(row()).getByRole("button", { name: "3 bots" })).toBeTruthy();
     expect(
       within(row()).queryByRole("button", { name: "Change: GitLab projects" }),
     ).toBeNull();
@@ -161,6 +161,137 @@ describe("GitLab's row", () => {
         { selection: { catalogueId: "gitlab", part: "events" } },
       ]),
     );
+  });
+});
+
+/** Opens the list of the one bot that `client` has on GitLab. */
+async function openBots(
+  shape: GitlabShape,
+  client: GitlabBotsClient,
+): Promise<HTMLElement> {
+  const harness = mountGitlab(shape, projectsAnswer({}));
+  openPageWithBots(harness, "editor", client);
+  await screen.findByText("Projects");
+  await settled(harness);
+  fireEvent.click(within(row()).getByRole("button", { name: "1 bot" }));
+  await settled(harness);
+  const item = within(row()).getByText("Bot 0").closest("li");
+  if (item === null) throw new Error("The bot has no row.");
+  return item;
+}
+
+/** One bot on GitLab as `differs` has it. */
+function oneBot(differs: Parameters<typeof gitlabBot>[0]): GitlabBotsClient {
+  const client = new GitlabBotsClient(1);
+  client.bot = gitlabBot(differs);
+  return client;
+}
+
+describe("the bots GitLab's row opens", () => {
+  it.each([
+    { is: "on", differs: {}, line: "@reviewer-acme" },
+    {
+      is: "missing from a project",
+      differs: {
+        missing: [
+          { projectId: "43", label: "acme/infra", reason: "role" as const },
+        ],
+      },
+      line: "@reviewer-acme · not in acme/infra",
+    },
+    {
+      is: "being added",
+      differs: { state: "adding" as const, names: [], version: null },
+      line: "Adding to GitLab",
+    },
+    {
+      is: "refused",
+      differs: {
+        state: "failed" as const,
+        names: [],
+        version: null,
+        failure: {
+          reason: "limit" as const,
+          groupLabel: "acme",
+          url: "https://gitlab.com/acme",
+        },
+      },
+      line: "acme has no room for another bot name",
+    },
+  ])("says how a bot that is $is stands", async ({ differs, line }) => {
+    const bot = await openBots(CONNECTED, oneBot(differs));
+
+    expect(within(bot).getByText(line)).toBeTruthy();
+    expect(
+      within(bot).getByRole("button", { name: "Edit Bot 0" }),
+    ).toBeTruthy();
+  });
+
+  it("leaves an ended access to the row, and still names the bot", async () => {
+    const client = oneBot({});
+    client.connection = { ...GITLAB_CONNECTED, state: "ended" };
+
+    const bot = await openBots(ENDED, client);
+
+    expect(within(bot).getByText("@reviewer-acme")).toBeTruthy();
+  });
+
+  it("removes a bot once the question is answered", async () => {
+    const client = oneBot({});
+    client.triggers = [
+      {
+        ...gitlabTrigger("t-1", "project:42", "pipeline.failed", false),
+        origin: "manual",
+      },
+    ];
+    const bot = await openBots(CONNECTED, client);
+
+    fireEvent.keyDown(
+      within(bot).getByRole("button", { name: "More for Bot 0" }),
+      { key: "Enter" },
+    );
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Copy @reviewer-acme", "Remove from GitLab"]);
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Remove from GitLab" }),
+    );
+    const question = await screen.findByRole("dialog", {
+      name: "Remove Bot 0 from GitLab?",
+    });
+    expect(question.textContent).toContain(
+      "Its trigger stops. @reviewer-acme stays in acme on GitLab",
+    );
+    expect(client.sent.map(({ op }) => op)).not.toContain("gitlab.remove");
+
+    fireEvent.click(within(question).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(within(row()).queryByRole("button", { name: "1 bot" })).toBeNull(),
+    );
+    expect(client.sent).toContainEqual({
+      op: "gitlab.remove",
+      bot: { taskId: "task-0", botOwnerKey: "owner", botChatId: "chat-0" },
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("offers no Edit and no Remove for a bot the person may not change", async () => {
+    const client = oneBot({});
+    client.details = { canEdit: false };
+
+    const bot = await openBots(CONNECTED, client);
+
+    expect(
+      within(bot).queryByRole("button", { name: "Edit Bot 0" }),
+    ).toBeNull();
+    fireEvent.keyDown(
+      within(bot).getByRole("button", { name: "More for Bot 0" }),
+      { key: "Enter" },
+    );
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Copy @reviewer-acme"]);
   });
 });
 
@@ -257,6 +388,20 @@ describe("GitLab's Disconnect question", () => {
     expect(
       await within(await screen.findByRole("dialog")).findByText(text),
     ).toBeTruthy();
+  });
+
+  it("says nothing of bots where GitLab has none", async () => {
+    await renderRow(
+      mountGitlab(CONNECTED, projectsAnswer({ accountsIn: ["acme"] })),
+      "editor",
+      0,
+    );
+
+    choose(row(), "Disconnect for Acme");
+
+    expect((await screen.findByRole("dialog")).textContent).toBe(
+      "Disconnect GitLab?CancelDisconnect",
+    );
   });
 
   it("says what stays there also where the tools hold a pasted credential", async () => {

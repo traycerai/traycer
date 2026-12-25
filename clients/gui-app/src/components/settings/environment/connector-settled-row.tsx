@@ -4,7 +4,6 @@ import type { ConfigurationConnectorServer } from "@traycer-clients/shared/envir
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_LIST_COPY as COPY,
-  connectedWithBots,
   connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
@@ -435,8 +434,8 @@ function SettledRow(props: RowParts): ReactNode {
 }
 
 /**
- * GitLab's row. Its line counts the bots, its projects stand under it, and the
- * person's own link to GitLab ends in its menu.
+ * GitLab's row. Its projects stand under it, and the person's own link to
+ * GitLab ends in its menu.
  */
 function GitlabRow(
   props: RowParts & {
@@ -449,7 +448,6 @@ function GitlabRow(
   const place = useConfigurationName();
   const link = useGitlabLinkQuery(environmentId).data ?? null;
   const [unlinkFrom, setUnlinkFrom] = useState<HTMLElement | null>(null);
-  const bots = botsStopping(service, page.usage)?.length ?? 0;
   // The bots hear the projects also while GitLab's tools are off.
   const covers = service.events?.status === "connected";
   const changeable = page.canEdit && standing !== "ended";
@@ -460,7 +458,7 @@ function GitlabRow(
     <>
       <RowFrame
         {...props}
-        usedBy={null}
+        usedBy={connectorBots(service, page.usage)}
         addBot={
           <GitlabAddBot
             listing={listing}
@@ -472,17 +470,7 @@ function GitlabRow(
         status={
           <Standing
             name={listing.name}
-            standing={
-              standing === "connected"
-                ? {
-                    tone: "done",
-                    line: connectedWithBots(
-                      connectorShownAccount(service),
-                      bots,
-                    ),
-                  }
-                : standingLine(listing, slackStanding(listing, page.slack))
-            }
+            standing={standingLine(listing, slackStanding(listing, page.slack))}
           />
         }
         details={

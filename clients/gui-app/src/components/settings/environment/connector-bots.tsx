@@ -19,6 +19,7 @@ import {
   type ConnectorBots,
   type ConnectorUse,
 } from "./connector-list-model";
+import { GitlabUsingBotLine, GitlabUsingBotMenu } from "./gitlab-using-bot";
 import { UsageBotMascot } from "./usage-bot-mascot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
@@ -146,11 +147,13 @@ function UsingBot(props: {
 }): ReactNode {
   const { bot, catalogueId } = props;
   const { editing, opened, edit } = useUsageBotLinks();
+  const gitlab = catalogueId === "gitlab";
   return (
     <li className="flex min-w-0 items-center gap-2 py-2">
       <UsageBotMascot bot={bot} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{bot.title}</span>
+        {gitlab ? <GitlabUsingBotLine bot={bot} /> : null}
         {bot.triggers?.map(({ bindingId, line }) => (
           <span
             key={bindingId}
@@ -191,6 +194,7 @@ function UsingBot(props: {
           ) : null}
         </Button>
       )}
+      {gitlab ? <GitlabUsingBotMenu bot={bot} /> : null}
     </li>
   );
 }

@@ -10,6 +10,7 @@ import {
   type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import type {
   EnvironmentTransportAnswer,
@@ -135,6 +136,8 @@ export class ConnectorListWorld {
   firstBotName: string | null = null;
   /** What the server also says of each bot, where a scene has it say more. */
   botDetails: Partial<ConnectorUsageBot> = {};
+  /** How each bot stands on GitLab, in their order. */
+  gitlabBots: readonly GitlabBotResponse["bot"][] = [];
   /** The name of who connected every service, where a scene gives one. */
   connectedBy: string | null = null;
   /** The bots this person may change, by the names of the bot and its task. */
@@ -292,6 +295,19 @@ export class ConnectorListWorld {
               paused: false,
               origin: "manual",
             })),
+          },
+        };
+      case "gitlab.get":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            gitlab: {
+              connection: null,
+              bot:
+                this.gitlabBots[Number(request.bot.taskId.split("-")[1])] ??
+                null,
+            },
           },
         };
       case "counts.list":

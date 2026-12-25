@@ -1,4 +1,30 @@
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import type { ConnectorListWorld } from "./connector-list-world";
+
+type GitlabBot = NonNullable<GitlabBotResponse["bot"]>;
+
+/** A bot on GitLab under one name, hearing every project. */
+function onGitlab(name: string, differs: Partial<GitlabBot>): GitlabBot {
+  return {
+    state: "on",
+    base: name,
+    ending: "-acme",
+    version: "00000000-0000-4000-8000-000000000072",
+    names: [
+      {
+        username: `${name}-acme`,
+        scope: "group",
+        scopeId: "7",
+        scopeLabel: "acme",
+        url: "https://gitlab.com/acme",
+      },
+    ],
+    mentions: "all",
+    missing: [],
+    failure: null,
+    ...differs,
+  };
+}
 
 const ACCOUNT = "sam-acme";
 const MANY = 1_240;
@@ -17,6 +43,16 @@ export function gitlabScenes(
     gitlab.pick(...names.map((name) => `acme/${name}`));
   return {
     gitlab: connected(3, () => undefined),
+    gitlabBots: connected(3, () => {
+      world.connectedBy = "Sam Rivera";
+      world.gitlabBots = [
+        onGitlab("release", {}),
+        onGitlab("triage", {
+          missing: [{ projectId: "4", label: "acme/docs", reason: "role" }],
+        }),
+        onGitlab("support", { state: "adding", names: [], version: null }),
+      ];
+    }),
     gitlabFirst: connected(0, () => undefined),
     gitlabTwo: connected(3, () => picked("web", "api")),
     gitlabThree: connected(3, () => picked("web", "api", "docs")),

@@ -34,7 +34,7 @@ async function openTriggers(
     .getByTestId(`epic-sidebar-more-${BOT_ID}`)
     .click();
   await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-  const dialog = page.getByRole("dialog", { name: "Chat settings" });
+  const dialog = page.getByRole("dialog", { name: "Release helper settings" });
   await dialog.getByRole("tab", { name: "Triggers" }).click();
   await expect(
     dialog.getByRole("button", { name: "Add by hand" }),
@@ -662,7 +662,9 @@ test.describe("trigger form, by keyboard", () => {
     page,
   }) => {
     const form = await openNewForm(page, WIDE, "normal");
-    const dialog = page.getByRole("dialog", { name: "Chat settings" });
+    const dialog = page.getByRole("dialog", {
+      name: "Release helper settings",
+    });
     for (const [control, list] of [
       [placeControl(form), placeList(page)],
       [filter(form, "Level"), page.getByRole("menu")],
