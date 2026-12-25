@@ -79,6 +79,7 @@ function room() {
       encode: vi.fn(() => new Uint8Array()),
       drop: vi.fn(),
       has: vi.fn(() => true),
+      awareness: vi.fn(() => null),
       applyRemote: vi.fn(),
       applyRemoteAwareness: vi.fn(),
       settleCutBasis: vi.fn(),
