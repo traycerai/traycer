@@ -158,14 +158,15 @@ describe("picking the chat's other view", () => {
 
     // A windowed transcript with no computer bound keeps its places under none.
     const handed = peekSavedChatTabState(sceneIdentity(null));
-    // The reader is in one of the other agent's messages.
-    expect(handed?.anchorRowKey).toBe("row-6");
+    // The reader is in one of the other agent's messages: the one that stood
+    // there at the estimated heights, which measuring the rows above keeps.
+    expect(handed?.anchorRowKey).toBe("row-7");
     // The rows above, the ones never loaded among them, stand in for it.
     expect(handed?.standIns?.slice(0, 4)).toEqual([
+      "row-6",
       "row-5",
       "row-4",
       "row-3",
-      "row-2",
     ]);
   });
 
