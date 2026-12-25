@@ -80,6 +80,8 @@ export interface DraftDirtyWrite {
   readonly generation: number;
   /** The cloud's revision of `write.supersedes` that was copied, if known. */
   readonly supersedesRevision?: number | undefined;
+  /** The draft's chat or dialog is not open on this device. */
+  readonly notOpenHere?: boolean;
 }
 
 /** A draft held here for one computer, as a change of its place sees it. */
@@ -1767,12 +1769,27 @@ export class DraftMirrorSession {
           this.invalidGenerations.get(entry.write.draftId) === entry.generation
         )
           continue;
+        if (
+          this.waitsForOpening(entry, this.revisionOfHeld(entry.write.draftId))
+        )
+          continue;
         if (!this.isCurrentWrite(signal)) return;
         await this.sendUpsert({ ...entry, changed: view.changed }, signal);
       }
     } finally {
       view.close();
     }
+  }
+
+  /**
+   * An edit older than what another device saved. It replaces that text only
+   * once its chat or dialog is open here, and stays unsaved until then.
+   */
+  private waitsForOpening(
+    { write, notOpenHere }: DraftDirtyWrite,
+    savedRevision: number,
+  ): boolean {
+    return notOpenHere === true && savedRevision > write.revision;
   }
 
   /**
@@ -1948,12 +1965,17 @@ export class DraftMirrorSession {
   }
 
   private acceptCloudRefusal(
-    { write: { draftId }, generation }: CollectedWrite,
+    entry: CollectedWrite,
     refusal: CloudSaveRefusal,
   ): void {
+    const { draftId } = entry.write;
     if (this.writeIsRetired(draftId) || !this.sink.isDirty(draftId)) return;
     switch (refusal.kind) {
       case "conflict":
+        if (this.waitsForOpening(entry, refusal.storedRevision)) {
+          this.clearTimer(draftId);
+          return;
+        }
         this.countFrom(draftId, refusal.storedRevision);
         break;
       case "spent": {
@@ -1964,7 +1986,7 @@ export class DraftMirrorSession {
       }
       case "invalid":
         this.clearTimer(draftId);
-        this.invalidGenerations.set(draftId, generation);
+        this.invalidGenerations.set(draftId, entry.generation);
         return;
       case "image-missing":
         // It was there once. The next save uploads it again.

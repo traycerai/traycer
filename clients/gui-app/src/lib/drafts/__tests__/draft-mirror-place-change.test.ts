@@ -14,12 +14,15 @@ import {
   draftMirrorSessionCountForTests,
   releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
+  unbindComposerDraftHost,
+  unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
   draftKindRigs,
   RIG_ADDRESS,
+  type DraftKindRig,
 } from "@/lib/drafts/__tests__/draft-kind-rigs";
 import {
   forgetDraftComputers,
@@ -377,4 +380,75 @@ describe("a change of the place a computer's drafts are kept", () => {
     releaseDraftMirrorSession(COMPUTER);
     expect(draftMirrorSessionCountForTests()).toBe(0);
   });
+});
+
+describe("an unsaved edit of a draft that is not open here", () => {
+  /** Types into the draft and closes its chat or dialog before it is saved. */
+  function typeAndClose(rig: DraftKindRig): void {
+    rig.type(COMPUTER, "older, typed here");
+    unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+    unbindNewChatDraftHost(RIG_ADDRESS.epicId, COMPUTER);
+  }
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves the newer text the cloud lists, until it is open: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      const session = await openInCloud();
+      typeAndClose(rig);
+      cloud.put(rig.document("draft-old", 4, "newer"));
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(cloud.saves).toEqual([]);
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+
+      rig.type(COMPUTER, "typed once open");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(rig.held()).toMatchObject({
+        text: "typed once open",
+        hostRevision: 5,
+        unsaved: false,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves the newer text a refused save finds in the cloud: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      await openInCloud();
+      typeAndClose(rig);
+      cloud.put(rig.document("draft-old", 4, "newer"));
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(cloud.saves.map((save) => save.draft.revision)).toEqual([1]);
+      expect(cloud.document("draft-old")).toMatchObject({ revision: 4 });
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves the newer text on a person's own computer: $name",
+    async (rig) => {
+      computer.rows = [rig.document("draft-old", 1, "first")];
+      const session = await openOnComputer();
+      typeAndClose(rig);
+      computer.rows = [rig.document("draft-old", 4, "newer")];
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(computer.upserts).toEqual([]);
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
 });

@@ -2133,6 +2133,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     out.push({
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
+      notOpenHere: boundTo === undefined,
       write: composerDraftWrite({
         draftId: draft.draftId,
         kind: "chat-composer",
@@ -2190,6 +2191,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     out.push({
       generation: patch.generation,
       supersedesRevision: patch.supersedesRevision,
+      notOpenHere: boundTo === undefined,
       write: composerDraftWrite({
         draftId: patch.draftId,
         kind: "new-chat",
