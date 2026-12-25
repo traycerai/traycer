@@ -216,6 +216,11 @@ export const connectorLineSchema = lazySchema(() =>
       provider: outsideIdSchema,
       bindingId: outsideIdSchema,
       line: outsideTextSchema,
+      /**
+       * The binding's `originRef` when it was set. A replacement keeps the
+       * binding's id and changes this. Absent from an older host.
+       */
+      originRef: outsideIdSchema.optional(),
     }),
     /** All triggers of a service got another receiver. */
     z.object({

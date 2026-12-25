@@ -57,6 +57,7 @@ function WatchingCard(props: {
     <TriggerWatchCard
       provider={provider}
       bindingId={line.bindingId}
+      originRef={line.originRef}
       line={line.line}
       found={null}
       findUnitId={chatFindConnectorLineUnitId(segmentId)}

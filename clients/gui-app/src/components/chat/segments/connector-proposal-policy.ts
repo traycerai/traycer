@@ -71,16 +71,20 @@ export function connectorCatalogueName(catalogueId: string): string | null {
   return service?.connectScope === "bot" ? null : catalogueName(catalogueId);
 }
 
-/** Whether a connected service still may not do what the proposal is for. */
+/**
+ * Whether a connected service still may not do what the proposal is for. A
+ * server that doesn't say so asks nobody to connect again.
+ */
 function lacksNotes(
   entry: EnvironmentConnectorSummary,
   purpose: ConnectorProposalStamp["purpose"],
 ): boolean {
   return (
     purpose === "notes" &&
-    !entry.events?.installs.some(
-      (install) => install.status === "connected" && install.addsNotes === true,
-    )
+    entry.events?.installs.some(
+      (install) =>
+        install.status === "connected" && install.addsNotes === false,
+    ) === true
   );
 }
 

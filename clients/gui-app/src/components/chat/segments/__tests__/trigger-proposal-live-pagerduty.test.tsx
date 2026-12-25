@@ -7,7 +7,9 @@ import {
   CONNECTOR_SET_UP_ACTION,
   type ConnectorBindingDetails,
   type ConnectorProposalDecision,
+  type ConnectorStandingRow,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { eventsAfterReplacing } from "@traycer/protocol/environment/connector-trigger-replacement";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
@@ -84,7 +86,8 @@ const PROPOSAL: TriggerProposalStamp = {
 
 interface Setup {
   readonly decision: ConnectorProposalDecision;
-  readonly standingReadable: boolean;
+  /** What the bot may do without asking; `null` where that can't be read. */
+  readonly standing: readonly ConnectorStandingRow[] | null;
   /** Last week by urgency; "never" leaves the read unanswered. */
   readonly byLevel: Readonly<Record<string, number>> | null | "never";
   readonly bindings: ConnectorBindingDetails[];
@@ -92,10 +95,20 @@ interface Setup {
 
 const UNSEEN: Setup = {
   decision: { state: "unseen" },
-  standingReadable: true,
+  standing: [],
   byLevel: null,
   bindings: [],
 };
+
+function allowedToSetUp(installKey: string | undefined): ConnectorStandingRow {
+  return {
+    provider: "pagerduty",
+    action: CONNECTOR_SET_UP_ACTION,
+    installKey,
+    label: "Set up in PagerDuty",
+    allowedBy: "user-1",
+  };
+}
 
 /** The triggers server, which also answers what a proposal's card asks. */
 function pagerdutyServer(setup: Setup): Server {
@@ -119,18 +132,28 @@ function pagerdutyServer(setup: Setup): Server {
             proposalDecision: decision,
           });
         case "bindings.allow": {
+          const { write } = request;
+          const old = server.state.bindings.find(
+            ({ id }) => id === write.replaces?.bindingId,
+          );
+          if (old?.updatedAt !== write.replaces?.updatedAt)
+            return Promise.resolve({ kind: "stale" });
+          const triggers = [
+            { kind: write.eventKind, parameters: write.filters },
+          ];
           const binding = {
             ...stored({
-              id: "pd-1",
+              id: old?.id ?? "pd-1",
               provider: "pagerduty",
-              installKey: request.write.installKey,
-              scopeKey: request.write.scopeKey,
-              triggers: [
-                {
-                  kind: request.write.eventKind,
-                  parameters: request.write.filters,
-                },
-              ],
+              installKey: write.installKey,
+              scopeKey: write.scopeKey,
+              triggers:
+                old === undefined
+                  ? triggers
+                  : eventsAfterReplacing(old, {
+                      provider: "pagerduty",
+                      triggers,
+                    }),
             }),
             origin: "chat" as const,
             originRef: BLOCK_ID,
@@ -144,9 +167,9 @@ function pagerdutyServer(setup: Setup): Server {
           return ok({ op: "bindings.allow", binding, alreadyAdded: false });
         }
         case "standing.list":
-          return setup.standingReadable
-            ? ok({ op: "standing.list", standing: [] })
-            : null;
+          return setup.standing === null
+            ? null
+            : ok({ op: "standing.list", standing: setup.standing });
         case "counts.list":
           if (setup.byLevel === "never") return new Promise(() => undefined);
           return ok({
@@ -161,12 +184,7 @@ function pagerdutyServer(setup: Setup): Server {
         case "standing.allow":
           return ok({
             op: "standing.allow",
-            row: {
-              provider: request.write.provider,
-              action: CONNECTOR_SET_UP_ACTION,
-              label: "Set up triggers",
-              allowedBy: "user-1",
-            },
+            row: allowedToSetUp(request.write.installKey),
           });
         default:
           return null;
@@ -270,18 +288,6 @@ describe("a proposed PagerDuty trigger", () => {
 
     await screen.findByRole("button", { name: "Pause" });
     await waitFor(() => expect(only(server, "standing.allow")).toHaveLength(1));
-  });
-
-  it("names the trigger it takes the place of when it is allowed", async () => {
-    const server = pagerdutyServer(UNSEEN);
-    mount(server, { ...PROPOSAL, replaces: "binding-old" }, true);
-
-    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
-
-    await screen.findByRole("button", { name: "Pause" });
-    expect(single(only(server, "bindings.allow")).write.replaces).toBe(
-      "binding-old",
-    );
   });
 
   it("is the running trigger with its present words once a person edited it", async () => {
@@ -416,11 +422,42 @@ describe("a proposed PagerDuty trigger", () => {
       ...BOT,
       provider: "pagerduty",
       action: CONNECTOR_SET_UP_ACTION,
+      installKey: "PD1",
     });
   });
 
+  it.each([
+    { account: "this account", installKey: "PD1", offered: [] },
+    {
+      account: "the account before it",
+      installKey: "PD0",
+      offered: ["Always allow"],
+    },
+  ])(
+    "offers $offered where Always allow was given for $account",
+    async ({ installKey, offered }) => {
+      const server = pagerdutyServer({
+        ...UNSEEN,
+        standing: [allowedToSetUp(installKey)],
+      });
+      const queryClient = mount(
+        server,
+        { ...PROPOSAL, heldBecause: "allow" },
+        true,
+      );
+
+      await screen.findByRole("button", { name: "Allow" });
+      await waitFor(() => {
+        expect(only(server, "standing.list")).toHaveLength(1);
+        expect(queryClient.isFetching()).toBe(0);
+      });
+
+      expect(buttons()).toEqual(["Not now", "Edit", ...offered, "Allow"]);
+    },
+  );
+
   it("offers no Always allow where what the bot may do can't be read", async () => {
-    const server = pagerdutyServer({ ...UNSEEN, standingReadable: false });
+    const server = pagerdutyServer({ ...UNSEEN, standing: null });
     mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
 
     await screen.findByRole("button", { name: "Allow" });
@@ -479,6 +516,166 @@ describe("a proposed PagerDuty trigger", () => {
 
     screen.getByText("PagerDuty");
     screen.getByText(WORDS);
+    expect(buttons()).toEqual([]);
+  });
+});
+
+const LOW = { urgencies: ["low"] };
+const OLD_WORDS =
+  "Checkout · Incident triggered, Incident resolved · Low urgency";
+
+function old(kinds: readonly string[]): ConnectorBindingDetails {
+  return stored({
+    id: "pd-old",
+    provider: "pagerduty",
+    installKey: "PD1",
+    scopeKey: "service:P1",
+    triggers: kinds.map((kind) => ({ kind, parameters: LOW })),
+  });
+}
+
+const OLD = old(["incident.triggered", "incident.resolved"]);
+const REPLACING: TriggerProposalStamp = {
+  ...PROPOSAL,
+  replaces: OLD.id,
+  replaced: { scopeKey: OLD.scopeKey, triggers: OLD.triggers },
+};
+const REPLACING_WORDS =
+  "All services · Incident triggered, Incident resolved · High and low urgency";
+
+describe("a proposed PagerDuty trigger that takes another one's place", () => {
+  it.each([
+    {
+      case: "keeps the old one's other event, under the new filters",
+      kinds: ["incident.triggered", "incident.resolved"],
+      words: REPLACING_WORDS,
+      replaces: OLD_WORDS,
+    },
+    {
+      case: "drops the events of one that has not the asked event",
+      kinds: ["incident.escalated"],
+      words: WORDS,
+      replaces: "Checkout · Incident escalated · Low urgency",
+    },
+  ])("says so where it $case", async ({ kinds, words, replaces }) => {
+    mount(
+      pagerdutyServer({ ...UNSEEN, bindings: [old(kinds)] }),
+      REPLACING,
+      true,
+    );
+
+    await screen.findByRole("button", { name: "Allow" });
+
+    screen.getByText(words);
+    await screen.findByText(`Replaces: ${replaces}`);
+  });
+
+  it("allows that very trigger, and reads the same once it runs", async () => {
+    const server = pagerdutyServer({ ...UNSEEN, bindings: [OLD] });
+    mount(server, REPLACING, true);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+
+    await screen.findByRole("button", { name: "Pause" });
+    expect(single(only(server, "bindings.allow")).write.replaces).toEqual({
+      bindingId: OLD.id,
+      updatedAt: OLD.updatedAt,
+    });
+    screen.getByText(REPLACING_WORDS);
+    expect(screen.queryByText(/^Replaces/)).toBeNull();
+  });
+
+  it("is refused when the old one changed meanwhile, and shows what Allow does now", async () => {
+    const server = pagerdutyServer({ ...UNSEEN, bindings: [OLD] });
+    mount(server, REPLACING, true);
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    const changed = {
+      ...old(["incident.triggered", "incident.escalated"]),
+      updatedAt: "2026-07-30T12:00:00.000Z",
+    };
+    server.state.bindings = [changed];
+
+    fireEvent.click(allow);
+
+    await screen.findByText("Couldn’t add trigger");
+    screen.getByText(
+      "All services · Incident triggered, Incident escalated · High and low urgency",
+    );
+    await screen.findByText(
+      "Replaces: Checkout · Incident triggered, Incident escalated · Low urgency",
+    );
+    expect(server.state.bindings).toEqual([changed]);
+
+    fireEvent.click(button("Allow"));
+
+    await screen.findByRole("button", { name: "Pause" });
+    expect(
+      only(server, "bindings.allow").map(({ write }) => write.replaces),
+    ).toEqual([
+      { bindingId: OLD.id, updatedAt: OLD.updatedAt },
+      { bindingId: OLD.id, updatedAt: changed.updatedAt },
+    ]);
+  });
+
+  it("adds a trigger of its own once the old one is gone", async () => {
+    const server = pagerdutyServer(UNSEEN);
+    mount(server, REPLACING, true);
+
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    screen.getByText(WORDS);
+    expect(screen.queryByText(/^Replaces/)).toBeNull();
+    fireEvent.click(allow);
+
+    await screen.findByRole("button", { name: "Pause" });
+    expect(
+      single(only(server, "bindings.allow")).write.replaces,
+    ).toBeUndefined();
+  });
+
+  it("opens the form on every event, and on the old one as the card showed it", async () => {
+    mount(pagerdutyServer({ ...UNSEEN, bindings: [OLD] }), REPLACING, true);
+    await screen.findByRole("button", { name: "Allow" });
+
+    fireEvent.click(button("Edit"));
+
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      triggersOn: {
+        start: {
+          scopeKey: "all",
+          triggers: [
+            { kind: "incident.triggered", parameters: {} },
+            { kind: "incident.resolved", parameters: {} },
+          ],
+          proposal: {
+            replaces: { bindingId: OLD.id, updatedAt: OLD.updatedAt },
+          },
+        },
+      },
+    });
+  });
+
+  it.each([
+    { reader: "someone who can't edit the bot", canEdit: false, now: [OLD] },
+    {
+      reader: "its editor once a later one replaced it",
+      canEdit: true,
+      now: [],
+    },
+  ])("keeps both lines as asked for $reader", async ({ canEdit, now }) => {
+    mount(
+      pagerdutyServer({
+        ...UNSEEN,
+        decision: { state: "removed", replaced: true },
+        bindings: now,
+      }),
+      REPLACING,
+      canEdit,
+    );
+
+    await read();
+
+    screen.getByText(REPLACING_WORDS);
+    await screen.findByText(`Replaces: ${OLD_WORDS}`);
     expect(buttons()).toEqual([]);
   });
 });

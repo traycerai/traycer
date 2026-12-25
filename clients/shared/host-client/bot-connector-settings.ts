@@ -718,7 +718,12 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         root: "connector-bindings",
         method: "DELETE",
         path: "standing",
-        query: request.query,
+        // It ends whatever connection the yes was for.
+        query: {
+          ...botQuery(request.query),
+          provider: request.query.provider,
+          action: request.query.action,
+        },
         body: null,
       };
     case "channels.list":
@@ -1071,7 +1076,8 @@ function answerOf(
       const parsed = connectorStandingAnswerReaderSchema.safeParse(body);
       return parsed.success &&
         parsed.data.row.provider === request.write.provider &&
-        parsed.data.row.action === request.write.action
+        parsed.data.row.action === request.write.action &&
+        parsed.data.row.installKey === request.write.installKey
         ? { op: request.op, row: parsed.data.row }
         : null;
     }

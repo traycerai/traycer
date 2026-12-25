@@ -418,6 +418,7 @@ function connectorLineCopy(line: ConnectorLine): ConnectorLine {
         provider: line.provider,
         bindingId: line.bindingId,
         line: line.line,
+        originRef: line.originRef,
       };
       return copy;
     }
@@ -695,6 +696,13 @@ function triggerProposalCopy(
         : (receiverCopy(stamp.to) ?? undefined),
     heldBecause: stamp.heldBecause,
     replaces: stamp.replaces,
+    replaced: stamp.replaced && {
+      scopeKey: stamp.replaced.scopeKey,
+      triggers: stamp.replaced.triggers.map(({ kind, parameters }) => ({
+        kind,
+        parameters: structuredClone(parameters),
+      })),
+    },
   };
 }
 

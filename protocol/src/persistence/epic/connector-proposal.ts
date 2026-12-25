@@ -1,4 +1,5 @@
 import {
+  connectorBindingSchema,
   triggerProposalInputSchema,
   triggerProposalRuleSchema,
 } from "@traycer/protocol/environment/connector-bindings";
@@ -72,6 +73,14 @@ export const triggerProposalStampSchema = lazySchema(() =>
       .catch(undefined),
     /** The bot's own trigger that this one takes the place of. */
     replaces: z.string().min(1).max(255).optional().catch(undefined),
+    /** That trigger's place and events when the bot asked. */
+    replaced: z
+      .object({
+        scopeKey: connectorBindingSchema.shape.scopeKey,
+        triggers: connectorBindingSchema.shape.triggers,
+      })
+      .optional()
+      .catch(undefined),
   }),
 );
 export type TriggerProposalStamp = z.infer<typeof triggerProposalStampSchema>;

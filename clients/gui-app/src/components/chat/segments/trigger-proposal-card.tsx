@@ -16,7 +16,7 @@ import {
 import { REQUEST_END_TARGET } from "./request-look";
 import { resumesTrigger } from "./trigger-proposal-policy";
 import { TriggerRow } from "./trigger-row";
-import { proposedRowLine, type TriggerRowWords } from "./trigger-row-words";
+import { proposedRowWords, type ProposedRowWords } from "./trigger-row-words";
 
 function renderTriggerStatus(status: string | null, name: string) {
   if (status === null) return null;
@@ -109,19 +109,12 @@ function TriggerDetails(props: {
   );
 }
 
-function wordsWithoutReads(
-  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
-): TriggerRowWords | null {
-  const line = proposedRowLine(proposal);
-  return line === null ? null : { line, week: null };
-}
-
 function ProposedTrigger(props: {
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
   readonly eventLabel: string;
   readonly disconnected: boolean;
   /** `null` for a service whose triggers read as an event with its filters. */
-  readonly words: TriggerRowWords | null;
+  readonly words: ProposedRowWords | null;
   readonly findUnitId: string;
   readonly focused: boolean;
 }): ReactNode {
@@ -149,6 +142,7 @@ function ProposedTrigger(props: {
       heading={resumesTrigger(proposal) ? `Resume ${name}` : name}
       name={name}
       words={words}
+      replaces={words.replaces}
       findUnitId={findUnitId}
       paused={false}
       end={disconnected ? <NotConnected /> : null}
@@ -184,7 +178,7 @@ export interface TriggerProposalCardProps {
   readonly status: string | null;
   readonly actions: ReactNode;
   /** The names and the number a read has for a service that reads as one row. */
-  readonly words?: TriggerRowWords | null;
+  readonly words?: ProposedRowWords | null;
 }
 
 export function TriggerProposalCard(props: TriggerProposalCardProps) {
@@ -193,7 +187,7 @@ export function TriggerProposalCard(props: TriggerProposalCardProps) {
   if (dismissed && props.renderRequest === undefined) return null;
   const { name, scope } = triggerProposalText(proposal);
   const resumes = resumesTrigger(proposal);
-  const words = props.words ?? wordsWithoutReads(proposal);
+  const words = props.words ?? proposedRowWords(proposal);
   const details = (
     <ProposedTrigger
       proposal={proposal}

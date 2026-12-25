@@ -33,12 +33,27 @@ const PROPOSAL: ProposedStart["proposal"] = {
   to: { chatId: "worker-1" },
 };
 const HIGH = { urgencies: ["high"] };
+const LOW = { urgencies: ["low"] };
 
-function start(kind: string, replaces: string | undefined): ProposedStart {
+/** What the card passes on: every event there will be, and what it replaces. */
+function start(
+  kinds: readonly string[],
+  replaced: ConnectorBindingDetails | null,
+): ProposedStart {
   return {
     scopeKey: "all",
-    triggers: [{ kind, parameters: HIGH }],
-    proposal: { ...PROPOSAL, replaces },
+    triggers: kinds.map((kind) => ({ kind, parameters: HIGH })),
+    proposal: {
+      ...PROPOSAL,
+      ...(replaced === null
+        ? {}
+        : {
+            replaces: {
+              bindingId: replaced.id,
+              updatedAt: replaced.updatedAt,
+            },
+          }),
+    },
   };
 }
 
@@ -61,6 +76,9 @@ function trigger(
     origin: "chat",
   };
 }
+
+const OLD = trigger("pd-old", ["incident.triggered", "incident.resolved"], LOW);
+const REPLACING = start(["incident.triggered", "incident.resolved"], OLD);
 
 interface Opening {
   readonly start: ProposedStart;
@@ -99,6 +117,9 @@ async function openProposed(opening: Opening) {
     }
     const { write } = request;
     const had = server.state.bindings.at(0);
+    const { replaces } = write;
+    if (replaces !== undefined && replaces.updatedAt !== had?.updatedAt)
+      return Promise.resolve({ kind: "stale" });
     const binding =
       had === undefined
         ? {
@@ -109,7 +130,7 @@ async function openProposed(opening: Opening) {
         : {
             ...trigger(had.id, [], {}),
             triggers:
-              write.replaces === had.id
+              replaces !== undefined
                 ? had.triggers.map(({ kind }) => ({
                     kind,
                     parameters: write.filters,
@@ -122,7 +143,7 @@ async function openProposed(opening: Opening) {
       answer: {
         op: "bindings.allow",
         binding,
-        alreadyAdded: had !== undefined && write.replaces !== had.id,
+        alreadyAdded: had !== undefined && replaces === undefined,
       },
     });
   });
@@ -141,7 +162,7 @@ async function openProposed(opening: Opening) {
 }
 
 const NEW: Opening = {
-  start: start("incident.resolved", undefined),
+  start: start(["incident.resolved"], null),
   stored: [],
   failedUpdates: 0,
 };
@@ -193,23 +214,12 @@ describe("the form a proposed trigger's Edit opens", () => {
 
   it("sends the one Allow when saved unchanged, and closes", async () => {
     const user = userEvent.setup();
-    const { writes } = await openProposed({
-      ...NEW,
-      start: start("incident.resolved", "binding-old"),
-    });
+    const { writes } = await openProposed(NEW);
 
     await save(user);
 
     await closed();
-    expect(writes).toEqual([
-      {
-        ...allowWrite(HIGH, "incident.resolved"),
-        write: {
-          ...allowWrite(HIGH, "incident.resolved").write,
-          replaces: "binding-old",
-        },
-      },
-    ]);
+    expect(writes).toEqual([allowWrite(HIGH, "incident.resolved")]);
   });
 
   it("allows with a changed urgency, then adds a further event to that trigger", async () => {
@@ -267,12 +277,8 @@ describe("the form a proposed trigger's Edit opens", () => {
     const user = userEvent.setup();
     const { writes, form } = await openProposed({
       ...NEW,
-      start: start("incident.triggered", "pd-old"),
-      stored: [
-        trigger("pd-old", ["incident.triggered", "incident.resolved"], {
-          urgencies: ["low"],
-        }),
-      ],
+      start: REPLACING,
+      stored: [OLD],
     });
 
     expect(ticked(form)).toEqual([
@@ -284,16 +290,86 @@ describe("the form a proposed trigger's Edit opens", () => {
     await save(user);
 
     expect(writes).toMatchObject([
-      { op: "bindings.allow", write: { replaces: "pd-old", filters: HIGH } },
+      {
+        op: "bindings.allow",
+        write: {
+          eventKind: "incident.triggered",
+          replaces: { bindingId: OLD.id, updatedAt: OLD.updatedAt },
+          filters: HIGH,
+        },
+      },
     ]);
     expect(writes).toHaveLength(1);
+  });
+
+  it("saves nothing when that trigger changed meanwhile, and then shows what it got", async () => {
+    const user = userEvent.setup();
+    const { server, writes, form } = await openProposed({
+      ...NEW,
+      start: REPLACING,
+      stored: [OLD],
+    });
+    const changed = {
+      ...trigger(
+        OLD.id,
+        ["incident.triggered", "incident.resolved", "incident.escalated"],
+        LOW,
+      ),
+      updatedAt: "2026-07-30T12:00:00.000Z",
+    };
+    server.state.bindings = [changed];
+
+    await save(user);
+
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Couldn't save",
+    );
+    expect(server.state.bindings).toEqual([changed]);
+    expect(ticked(form)).toEqual([
+      "Incident triggered",
+      "Incident escalated",
+      "Incident resolved",
+      "High",
+    ]);
+
+    await save(user);
+
+    await closed();
+    expect(writes).toMatchObject([
+      { write: { replaces: { updatedAt: OLD.updatedAt } } },
+      { write: { replaces: { updatedAt: changed.updatedAt } } },
+    ]);
+    expect(writes).toHaveLength(2);
+  });
+
+  it("makes a trigger of its own when that one was removed meanwhile", async () => {
+    const user = userEvent.setup();
+    const { server, writes } = await openProposed({
+      ...NEW,
+      start: REPLACING,
+      stored: [OLD],
+    });
+    server.state.bindings = [];
+
+    await save(user);
+    await screen.findByRole("alert");
+    await save(user);
+
+    await closed();
+    expect(writes.map(({ op }) => op)).toEqual([
+      "bindings.allow",
+      "bindings.allow",
+      "bindings.update",
+    ]);
+    expect(writes[1]).toEqual(allowWrite(HIGH, "incident.triggered"));
   });
 
   it("takes no event off a trigger the bot had already", async () => {
     const user = userEvent.setup();
     const { server, writes } = await openProposed({
       ...NEW,
-      start: start("incident.triggered", undefined),
+      start: start(["incident.triggered"], null),
       stored: [
         trigger("pd-had", ["incident.triggered", "incident.resolved"], HIGH),
       ],

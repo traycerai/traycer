@@ -64,6 +64,7 @@ export type TriggersOpening =
 /** A trigger a bot proposed, which its first save allows. */
 export interface ProposedStart {
   readonly scopeKey: string;
+  /** The event the bot asked for, then those the trigger it replaces keeps. */
   readonly triggers: readonly ConnectorBindingRead["triggers"][number][];
   readonly proposal: Pick<
     ConnectorBindingAllowRequest,

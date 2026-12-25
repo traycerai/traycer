@@ -13,13 +13,15 @@ export function TriggerRow(props: {
   readonly heading: string;
   readonly name: string;
   readonly words: TriggerRowWords;
+  /** The words of the trigger this one takes the place of, if any. */
+  readonly replaces: string | null;
   readonly findUnitId: string;
   /** The trigger is paused: the row says so under its words. */
   readonly paused: boolean;
   /** At the row's end; under it where there is no room. */
   readonly end: ReactNode;
 }): ReactNode {
-  const { words } = props;
+  const { words, replaces } = props;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2.5">
       <ConnectorMark name={props.name} catalogueId={props.catalogueId} />
@@ -33,6 +35,11 @@ export function TriggerRow(props: {
         {words.week === null ? null : (
           <div data-find-skip="" className="text-ui-xs text-muted-foreground">
             {words.week}
+          </div>
+        )}
+        {replaces === null ? null : (
+          <div data-find-skip="" className="text-ui-xs text-muted-foreground">
+            Replaces: {replaces}
           </div>
         )}
         {props.paused ? (

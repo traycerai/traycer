@@ -437,32 +437,32 @@ describe("proposalCardView", () => {
       });
     }
 
-    it.each([false, undefined])(
-      "offers to connect a connected service again while addsNotes is %s",
-      (addsNotes) => {
-        expect(
-          view({
-            catalogueId: "pagerduty",
-            purpose: "notes",
-            services: success([pagerDuty(addsNotes)]),
-          }),
-        ).toEqual({
-          kind: "connect",
-          name: "PagerDuty",
-          connectEnabled: true,
-          reconnect: false,
-          forNotes: true,
-          approval: null,
-        });
-      },
-    );
-
-    it("is connected once the connection may add notes", () => {
+    it("offers to connect a connected service again that may not add them", () => {
       expect(
         view({
           catalogueId: "pagerduty",
           purpose: "notes",
-          services: success([pagerDuty(true)]),
+          services: success([pagerDuty(false)]),
+        }),
+      ).toEqual({
+        kind: "connect",
+        name: "PagerDuty",
+        connectEnabled: true,
+        reconnect: false,
+        forNotes: true,
+        approval: null,
+      });
+    });
+
+    it.each([
+      ["may add notes", true],
+      ["doesn't say whether it may, as from an older server", undefined],
+    ])("is connected once the connection %s", (_label, addsNotes) => {
+      expect(
+        view({
+          catalogueId: "pagerduty",
+          purpose: "notes",
+          services: success([pagerDuty(addsNotes)]),
         }),
       ).toEqual({ kind: "connected", name: "PagerDuty" });
     });
