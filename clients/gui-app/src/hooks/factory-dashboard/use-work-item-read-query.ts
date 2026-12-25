@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostWorkItemsReadResponse } from "@traycer/protocol/host/factory-dashboard";
+import type { HostWorkItemsReadResponseV11 } from "@traycer/protocol/host/factory-dashboard";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   useHostQuery,
@@ -17,7 +17,7 @@ export function useWorkItemReadQuery(input: {
   readonly epicId: string;
   readonly itemId: string;
   readonly enabled: boolean;
-}): SingleHostQueryResult<HostWorkItemsReadResponse> {
+}): SingleHostQueryResult<HostWorkItemsReadResponseV11> {
   const viewerId = useCloudChatViewerId();
   const { epicId, itemId } = input;
   const params = useMemo(() => ({ epicId, itemId }), [epicId, itemId]);

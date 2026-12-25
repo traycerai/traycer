@@ -1,5 +1,8 @@
 import { expect, it } from "vitest";
-import { readConfigurationMembers } from "../configuration-members";
+import {
+  readConfigurationMembers,
+  readConfigurationRemovalPreview,
+} from "../configuration-members";
 import type { EnvironmentCloud } from "../environment-cloud";
 
 it("maps a member's identity and redacts a blank email", async () => {
@@ -48,3 +51,104 @@ it("maps a member's identity and redacts a blank email", async () => {
     },
   ]);
 });
+
+function previewCloud(preview: object): {
+  readonly cloud: EnvironmentCloud;
+  readonly asked: { readonly path: string; readonly body: unknown }[];
+} {
+  const asked: { path: string; body: unknown }[] = [];
+  const member = {
+    id: "seat-priya",
+    email: "priya@acme.test",
+    user: { id: "user-priya", name: "Priya", avatarUrl: null },
+    effectiveRole: "editor",
+    linkedPlan: false,
+    inviteState: "accepted",
+    invitedAddress: null,
+  };
+  return {
+    asked,
+    cloud: {
+      authnBaseUrl: "https://authn.example/",
+      bearer: { kind: "cloud", getBearerToken: () => "test-token" },
+      onOriginSignIn: () => true,
+      transport: (request) => {
+        const url = new URL(request.url);
+        if (!url.pathname.endsWith("/removal-preview")) {
+          return Promise.resolve({
+            status: 200,
+            text: JSON.stringify({
+              members: [member],
+              viewer: {
+                effectiveRole: "admin",
+                legacyRoleNoticeSeenAt: null,
+                legacyMembers: [],
+              },
+            }),
+          });
+        }
+        asked.push({
+          path: `${url.pathname}${url.search}`,
+          body: request.body,
+        });
+        return Promise.resolve({ status: 200, text: JSON.stringify(preview) });
+      },
+    },
+  };
+}
+
+const studio = { hostId: "host-studio", name: "Studio" };
+const laptop = { hostId: "host-laptop", name: null };
+
+it("asks for a removal's computers in the query alone and keeps the member's own", async () => {
+  const { cloud, asked } = previewCloud({
+    sandboxesToRekey: 2,
+    computers: {
+      given: [
+        { memberId: "seat-other", computers: [laptop], secretNames: ["OTHER"] },
+        {
+          memberId: "seat-priya",
+          computers: [studio],
+          secretNames: ["DATABASE_URL"],
+        },
+      ],
+      giverUnknown: [laptop],
+    },
+  });
+  expect(
+    await readConfigurationRemovalPreview(cloud, "team-a", "user-priya"),
+  ).toEqual({
+    sandboxesToRekey: 2,
+    computers: {
+      given: [studio],
+      secretNames: ["DATABASE_URL"],
+      giverUnknown: [laptop],
+    },
+  });
+  // An older authn refuses a body key it doesn't know.
+  expect(asked).toEqual([
+    {
+      path: "/api/v3/environments/team-a/members/removal-preview?include=computers",
+      body: { memberIds: ["seat-priya"] },
+    },
+  ]);
+});
+
+it.each([
+  { from: "an older authn", preview: { sandboxesToRekey: 0 } },
+  {
+    from: "authn for someone who never joined",
+    preview: {
+      sandboxesToRekey: 0,
+      computers: { given: [], giverUnknown: [laptop] },
+    },
+  },
+])(
+  "has no computers in a removal's preview from $from",
+  async ({ preview }) => {
+    const { cloud } = previewCloud(preview);
+    expect(
+      await readConfigurationRemovalPreview(cloud, "team-a", "user-priya"),
+    ).toEqual({ sandboxesToRekey: 0, computers: null });
+  },
+);

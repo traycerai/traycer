@@ -305,7 +305,11 @@ describe("<EpicRootDragOverlayContent />", () => {
         hostId: "host-1",
       }),
       "comm-graph": makeCommGraphTileRef("epic-1"),
-      dashboard: makeDashboardTileRef("epic-1", "host-1"),
+      dashboard: makeDashboardTileRef({
+        epicId: "epic-1",
+        hostId: "host-1",
+        dashboardTabId: null,
+      }),
       "deleted-artifacts": makeDeletedArtifactsTileRef("epic-1", "host-1"),
       "published-chat": publishedChat,
       "agent-conversation": makeAgentConversationTileRef({
