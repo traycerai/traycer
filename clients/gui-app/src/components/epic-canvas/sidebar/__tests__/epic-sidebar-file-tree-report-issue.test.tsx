@@ -249,6 +249,11 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   }),
 }));
 
+// An embedded page's frame follows the real canvas store, which stands in here.
+vi.mock("@/components/sandbox/sandbox-frame", () => ({
+  SandboxFrame: () => null,
+}));
+
 vi.mock("@/stores/epics/canvas/store", () => ({
   findOpenArtifactInTab: () => null,
   useActiveEpicArtifactId: () => null,
