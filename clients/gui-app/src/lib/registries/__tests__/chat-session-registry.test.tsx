@@ -96,7 +96,10 @@ import {
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
+import type {
+  ChatSessionState,
+  ChatStreamClientHandle,
+} from "@/stores/chats/chat-session-store";
 
 // `useChatSessionHandle`'s own module state (the process-wide registry) is
 // exercised for real below - only its collaborators are mocked, so the
