@@ -692,6 +692,7 @@ function triggerProposalCopy(
         ? stamp.to
         : (receiverCopy(stamp.to) ?? undefined),
     heldBecause: stamp.heldBecause,
+    replaces: stamp.replaces,
   };
 }
 

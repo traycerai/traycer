@@ -69,8 +69,9 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
  * message it answers (`answersEvent`), which the bot's own text and a question
  * carry too. A permission request carries the change it is for (`change`,
  * `listening`), and a proposal card whether it adds the bot itself (`channel`)
- * or adds it to one place (`place`), who gets the events (`to`) and why it is
- * asked for (`heldBecause`). An approval carries a quiet line too, and
+ * or adds it to one place (`place`), who gets the events (`to`), why it is
+ * asked for (`heldBecause`) and which trigger it takes the place of
+ * (`replaces`). An approval carries a quiet line too, and
  * `connector_line.stamped` writes one after its request settled. Below it the
  * host deletes the three keys on blocks and drops that event; an older reader
  * drops the others itself.

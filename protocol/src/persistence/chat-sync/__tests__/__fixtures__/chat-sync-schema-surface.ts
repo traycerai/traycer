@@ -5970,6 +5970,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     "turned_down",
                                                     "allow"
                                                   ]
+                                                },
+                                                "replaces": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255
                                                 }
                                               },
                                               "required": [

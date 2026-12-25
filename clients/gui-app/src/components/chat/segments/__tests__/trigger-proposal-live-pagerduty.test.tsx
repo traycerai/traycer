@@ -1,0 +1,484 @@
+import "../../../../../__tests__/test-browser-apis";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import {
+  CONNECTOR_SET_UP_ACTION,
+  type ConnectorBindingDetails,
+  type ConnectorProposalDecision,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
+import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import {
+  closeBotSettings,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  BOT,
+  createServer,
+  endTriggersTest,
+  only,
+  single,
+  startTriggersTest,
+  STAMP,
+  stored,
+  type Server,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { PAGERDUTY_DESCRIPTOR } from "@/components/task-bots/bot-triggers/__tests__/pagerduty-proposal-fixtures";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { computer } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+
+const host = vi.hoisted(() => ({ client: { clientId: "host-client" } }));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => host.client,
+}));
+vi.mock("@/hooks/environment/use-host-own-environment", () => ({
+  useHostOwnEnvironment: () => ({
+    environmentId: "environment-1",
+    resolved: true,
+    failed: false,
+    local: false,
+    retry: () => undefined,
+  }),
+}));
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloud: () => null,
+  }),
+);
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => true,
+}));
+vi.mock("@/hooks/host/use-host-query", () => ({
+  useHostMutation: () => ({
+    isError: false,
+    data: undefined,
+    mutateAsync: () => Promise.resolve(),
+  }),
+}));
+
+const BLOCK_ID = "proposal-block-1";
+const WORDS = "All services · Incident triggered · High and low urgency";
+const HOST_SENTENCE =
+  "I only answer while Old Mac is on. Incidents wait until it’s back.";
+
+const PROPOSAL: TriggerProposalStamp = {
+  catalogueId: "pagerduty",
+  scopeKey: "all",
+  scopeLabel: "All services",
+  eventKind: "incident.triggered",
+  filters: {},
+  reason: "Look at new incidents.",
+  installSnapshot: { state: "connected", installKeys: ["PD1"] },
+  dismissed: false,
+};
+
+interface Setup {
+  readonly decision: ConnectorProposalDecision;
+  readonly standingReadable: boolean;
+  /** Last week by urgency; "never" leaves the read unanswered. */
+  readonly byLevel: Readonly<Record<string, number>> | null | "never";
+  readonly bindings: ConnectorBindingDetails[];
+}
+
+const UNSEEN: Setup = {
+  decision: { state: "unseen" },
+  standingReadable: true,
+  byLevel: null,
+  bindings: [],
+};
+
+/** The triggers server, which also answers what a proposal's card asks. */
+function pagerdutyServer(setup: Setup): Server {
+  let decision = setup.decision;
+  const ok = (
+    answer: Extract<BotConnectorSettingsResult, { kind: "ok" }>["answer"],
+  ): Promise<BotConnectorSettingsResult> =>
+    Promise.resolve({ kind: "ok", answer });
+  const server: Server = createServer({
+    descriptors: { providers: [PAGERDUTY_DESCRIPTOR] },
+    bindings: setup.bindings,
+    options: [{ key: "service:P1", label: "Checkout" }],
+    intercept: (request) => {
+      switch (request.op) {
+        case "bindings.list":
+          if (!("proposalRef" in request.bot)) return null;
+          return ok({
+            op: "bindings.list",
+            bindings: [...server.state.bindings],
+            supportsPause: true,
+            proposalDecision: decision,
+          });
+        case "bindings.allow": {
+          const binding = {
+            ...stored({
+              id: "pd-1",
+              provider: "pagerduty",
+              installKey: request.write.installKey,
+              scopeKey: request.write.scopeKey,
+              triggers: [
+                {
+                  kind: request.write.eventKind,
+                  parameters: request.write.filters,
+                },
+              ],
+            }),
+            origin: "chat" as const,
+            originRef: BLOCK_ID,
+          };
+          server.state.bindings = [binding];
+          decision = {
+            state: "bound",
+            bindingId: binding.id,
+            createdAt: binding.createdAt,
+          };
+          return ok({ op: "bindings.allow", binding, alreadyAdded: false });
+        }
+        case "standing.list":
+          return setup.standingReadable
+            ? ok({ op: "standing.list", standing: [] })
+            : null;
+        case "counts.list":
+          if (setup.byLevel === "never") return new Promise(() => undefined);
+          return ok({
+            op: "counts.list",
+            counts: request.query.scopeKeys.map((scopeKey) => ({
+              scopeKey,
+              week: null,
+              byLevel: setup.byLevel === "never" ? null : setup.byLevel,
+              open: null,
+            })),
+          });
+        case "standing.allow":
+          return ok({
+            op: "standing.allow",
+            row: {
+              provider: request.write.provider,
+              action: CONNECTOR_SET_UP_ACTION,
+              label: "Set up triggers",
+              allowedBy: "user-1",
+            },
+          });
+        default:
+          return null;
+      }
+    },
+  });
+  return server;
+}
+
+function mount(
+  server: Server,
+  proposal: TriggerProposalStamp,
+  canEdit: boolean,
+): QueryClient {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retry: false },
+      mutations: { retry: false },
+    },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <BotConnectorSettingsClientContext value={server.client}>
+        <HostDirectoryReadingContext
+          value={{ entries: [computer("host-1", "Old Mac")], loading: false }}
+        >
+          <TriggerProposalProvider bot={BOT} hostId="host-1" canEdit={canEdit}>
+            <TriggerProposalLive blockId={BLOCK_ID} proposal={proposal} />
+          </TriggerProposalProvider>
+        </HostDirectoryReadingContext>
+      </BotConnectorSettingsClientContext>
+    </QueryClientProvider>,
+  );
+  return queryClient;
+}
+
+function button(name: string): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+function buttons(): (string | null)[] {
+  return screen.queryAllByRole("button").map((item) => item.textContent);
+}
+
+/** The card's reads have answered once it stops saying it is checking. */
+async function read(): Promise<void> {
+  await waitFor(() => expect(screen.queryByText("Checking…")).toBeNull());
+}
+
+beforeEach(startTriggersTest);
+afterEach(() => {
+  closeBotSettings();
+  endTriggersTest();
+});
+
+describe("a proposed PagerDuty trigger", () => {
+  it("reads as a row with words, with Not now, Edit and Allow", async () => {
+    mount(pagerdutyServer(UNSEEN), PROPOSAL, true);
+
+    await screen.findByRole("button", { name: "Allow" });
+
+    expect(buttons()).toEqual(["Not now", "Edit", "Allow"]);
+    screen.getByText(WORDS);
+    // Find reads the heading and nothing else of the row.
+    expect(
+      document.querySelector(`[data-chat-find-unit="proposal:${BLOCK_ID}"]`)
+        ?.textContent,
+    ).toBe("PagerDuty");
+  });
+
+  it("says how many incidents the last week had", async () => {
+    mount(
+      pagerdutyServer({ ...UNSEEN, byLevel: { high: 4, low: 27 } }),
+      PROPOSAL,
+      true,
+    );
+
+    await screen.findByText("Last 7 days: 31 incidents, 4 high");
+  });
+
+  it("leaves the count out where PagerDuty can't count", async () => {
+    const server = pagerdutyServer(UNSEEN);
+    const queryClient = mount(server, PROPOSAL, true);
+
+    await screen.findByRole("button", { name: "Allow" });
+    await waitFor(() => {
+      expect(only(server, "counts.list")).toHaveLength(1);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.queryByText(/Last 7 days/)).toBeNull();
+  });
+
+  it("saves Always allow and becomes the running trigger while the count never comes", async () => {
+    const server = pagerdutyServer({ ...UNSEEN, byLevel: "never" });
+    mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
+    const always = await screen.findByRole("button", { name: "Always allow" });
+    await waitFor(() => expect(only(server, "counts.list")).toHaveLength(1));
+
+    fireEvent.click(always);
+
+    await screen.findByRole("button", { name: "Pause" });
+    await waitFor(() => expect(only(server, "standing.allow")).toHaveLength(1));
+  });
+
+  it("names the trigger it takes the place of when it is allowed", async () => {
+    const server = pagerdutyServer(UNSEEN);
+    mount(server, { ...PROPOSAL, replaces: "binding-old" }, true);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+
+    await screen.findByRole("button", { name: "Pause" });
+    expect(single(only(server, "bindings.allow")).write.replaces).toBe(
+      "binding-old",
+    );
+  });
+
+  it("is the running trigger with its present words once a person edited it", async () => {
+    const edited = stored({
+      id: "pd-1",
+      provider: "pagerduty",
+      installKey: "PD1",
+      scopeKey: "all",
+      triggers: [
+        { kind: "incident.resolved", parameters: { urgencies: ["low"] } },
+      ],
+    });
+    mount(
+      pagerdutyServer({
+        ...UNSEEN,
+        decision: {
+          state: "removed",
+          edited: { bindingId: edited.id, createdAt: edited.createdAt },
+        },
+        bindings: [edited],
+      }),
+      PROPOSAL,
+      true,
+    );
+
+    await screen.findByRole("button", { name: "Pause" });
+
+    screen.getByText("All services · Incident resolved · Low urgency");
+    expect(buttons()).toEqual(["Edit", "Pause"]);
+  });
+
+  it("stays as the running trigger after Allow, and pauses and resumes it", async () => {
+    const server = pagerdutyServer(UNSEEN);
+    mount(server, PROPOSAL, true);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+
+    await screen.findByRole("button", { name: "Pause" });
+    expect(single(only(server, "bindings.allow")).write).toEqual({
+      ...BOT,
+      proposalRef: BLOCK_ID,
+      installKey: "PD1",
+      installSnapshot: PROPOSAL.installSnapshot,
+      catalogueId: "pagerduty",
+      scopeKey: "all",
+      eventKind: "incident.triggered",
+      filters: {},
+      to: undefined,
+    });
+    expect(buttons()).toEqual(["Edit", "Pause"]);
+    screen.getByText("PagerDuty");
+    screen.getByText(WORDS);
+    screen.getByText(HOST_SENTENCE);
+
+    fireEvent.click(button("Edit"));
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      botChatId: BOT.botChatId,
+      initialTab: "triggers",
+      triggersOn: { kind: "trigger", bindingId: "pd-1" },
+    });
+
+    fireEvent.click(button("Pause"));
+    await screen.findByRole("button", { name: "Resume" });
+    screen.getByText("Paused");
+    expect(buttons()).toEqual(["Resume"]);
+    expect(screen.queryByText(HOST_SENTENCE)).toBeNull();
+    expect(single(only(server, "bindings.state")).write).toEqual({
+      ...BOT,
+      bindingId: "pd-1",
+      paused: true,
+      updatedAt: STAMP,
+    });
+
+    fireEvent.click(button("Resume"));
+    await screen.findByRole("button", { name: "Pause" });
+    expect(screen.queryByText("Paused")).toBeNull();
+    expect(
+      only(server, "bindings.state").map(({ write }) => write.paused),
+    ).toEqual([true, false]);
+  });
+
+  it("opens the bot's triggers with the proposed rule filled in from Edit", async () => {
+    const proposal: TriggerProposalStamp = {
+      ...PROPOSAL,
+      scopeKey: "service:P1",
+      scopeLabel: "Checkout",
+      filters: { urgencies: ["high"] },
+      to: "bot",
+    };
+    mount(pagerdutyServer(UNSEEN), proposal, true);
+    await screen.findByRole("button", { name: "Allow" });
+    screen.getByText("Checkout · Incident triggered · High urgency");
+
+    fireEvent.click(button("Edit"));
+
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      botChatId: BOT.botChatId,
+      initialTab: "triggers",
+      triggersOn: {
+        kind: "new",
+        provider: "pagerduty",
+        installKey: "PD1",
+        start: {
+          scopeKey: "service:P1",
+          triggers: [
+            {
+              kind: "incident.triggered",
+              parameters: { urgencies: ["high"] },
+            },
+          ],
+          proposal: {
+            proposalRef: BLOCK_ID,
+            installSnapshot: PROPOSAL.installSnapshot,
+            to: undefined,
+          },
+        },
+      },
+    });
+  });
+
+  it("allows this trigger and the bot's later ones with Always allow", async () => {
+    const server = pagerdutyServer(UNSEEN);
+    mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Always allow" }),
+    );
+
+    await waitFor(() => expect(only(server, "standing.allow")).toHaveLength(1));
+    expect(only(server, "bindings.allow")).toHaveLength(1);
+    expect(single(only(server, "standing.allow")).write).toEqual({
+      ...BOT,
+      provider: "pagerduty",
+      action: CONNECTOR_SET_UP_ACTION,
+    });
+  });
+
+  it("offers no Always allow where what the bot may do can't be read", async () => {
+    const server = pagerdutyServer({ ...UNSEEN, standingReadable: false });
+    mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
+
+    await screen.findByRole("button", { name: "Allow" });
+    await waitFor(() => expect(only(server, "standing.list")).toHaveLength(1));
+
+    expect(buttons()).toEqual(["Not now", "Edit", "Allow"]);
+  });
+
+  it("is headed Resume PagerDuty for a paused trigger, and Resume allows it", async () => {
+    const server = pagerdutyServer(UNSEEN);
+    mount(server, { ...PROPOSAL, heldBecause: "paused" }, true);
+
+    await screen.findByRole("button", { name: "Resume" });
+    screen.getByText("Resume PagerDuty");
+    expect(buttons()).toEqual(["Not now", "Resume"]);
+
+    fireEvent.click(button("Resume"));
+
+    await screen.findByRole("button", { name: "Pause" });
+    expect(only(server, "bindings.allow")).toHaveLength(1);
+  });
+
+  it("keeps its words and has no buttons once another trigger replaced it", async () => {
+    mount(
+      pagerdutyServer({
+        ...UNSEEN,
+        decision: { state: "removed", replaced: true },
+      }),
+      PROPOSAL,
+      true,
+    );
+
+    await read();
+
+    screen.getByText("PagerDuty");
+    screen.getByText(WORDS);
+    expect(buttons()).toEqual([]);
+  });
+
+  it("keeps its words and has no buttons once the trigger is gone", async () => {
+    mount(
+      pagerdutyServer({ ...UNSEEN, decision: { state: "removed" } }),
+      PROPOSAL,
+      true,
+    );
+
+    await screen.findByText("Removed");
+
+    screen.getByText("PagerDuty");
+    screen.getByText(WORDS);
+    expect(buttons()).toEqual([]);
+  });
+
+  it("shows someone who can't edit the bot the words and no buttons", () => {
+    mount(pagerdutyServer(UNSEEN), PROPOSAL, false);
+
+    screen.getByText("PagerDuty");
+    screen.getByText(WORDS);
+    expect(buttons()).toEqual([]);
+  });
+});

@@ -1,17 +1,32 @@
 import "../../../../__tests__/test-browser-apis";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  ProposalEditContext,
   TriggerProposalContext,
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
 import { DetailedBotContext } from "@/components/courier/detailed-bot-context";
 import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
-import type { DrawnConnectorLine } from "@/components/courier/courier-connector-lines";
+import {
+  connectorLineText,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  BOT,
+  createServer,
+  endTriggersTest,
+  startTriggersTest,
+  stored,
+  type Server,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const SESSION: TriggerProposalSession = {
   bot: {
@@ -101,6 +116,65 @@ describe("the line about a trigger", () => {
     draw(WATCHING, null);
 
     expect(screen.getByText("Watching new issues in Sentry")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+const PAGERDUTY: DrawnConnectorLine = {
+  kind: "watching",
+  provider: "pagerduty",
+  bindingId: "pd-1",
+  line: "All services · Incident triggered",
+};
+
+const PAGERDUTY_TRIGGER = stored({
+  id: "pd-1",
+  provider: "pagerduty",
+  installKey: "PD1",
+  scopeKey: "all",
+  triggers: [{ kind: "incident.triggered", parameters: {} }],
+});
+
+function drawCard(server: Server): void {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retry: false },
+    },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <BotConnectorSettingsClientContext value={server.client}>
+        <TriggerProposalContext value={{ ...SESSION, bot: BOT }}>
+          <ProposalEditContext value>
+            <CourierConnectorLine segmentId="segment-1" line={PAGERDUTY} />
+          </ProposalEditContext>
+        </TriggerProposalContext>
+      </BotConnectorSettingsClientContext>
+    </QueryClientProvider>,
+  );
+}
+
+describe("the line about a PagerDuty trigger", () => {
+  beforeEach(startTriggersTest);
+  afterEach(endTriggersTest);
+
+  it("is the card of the running trigger, with Edit and Pause", async () => {
+    drawCard(createServer({ bindings: [PAGERDUTY_TRIGGER] }));
+
+    await screen.findByRole("button", { name: "Pause" });
+    screen.getByText("PagerDuty");
+    screen.getByText(
+      "All services · Incident triggered · High and low urgency",
+    );
+    screen.getByRole("button", { name: "Edit" });
+    expect(connectorLineText(PAGERDUTY, "Incident triage")).toBe("PagerDuty");
+  });
+
+  it("keeps the words it was set with, and no button, once the trigger is gone", () => {
+    drawCard(createServer({ bindings: [] }));
+
+    screen.getByText("PagerDuty");
+    screen.getByText(PAGERDUTY.line);
     expect(screen.queryByRole("button")).toBeNull();
   });
 });

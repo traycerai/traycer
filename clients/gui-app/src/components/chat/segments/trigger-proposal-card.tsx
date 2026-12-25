@@ -15,6 +15,8 @@ import {
 } from "./proposal-card-text";
 import { REQUEST_END_TARGET } from "./request-look";
 import { resumesTrigger } from "./trigger-proposal-policy";
+import { TriggerRow } from "./trigger-row";
+import { proposedRowLine, type TriggerRowWords } from "./trigger-row-words";
 
 function renderTriggerStatus(status: string | null, name: string) {
   if (status === null) return null;
@@ -40,6 +42,14 @@ function proposalState(
         readOnly: proposal.state === "waiting" || actions === null,
       }
     : { dismissed: proposal.dismissed, readOnly: actions === null };
+}
+
+function NotConnected(): ReactNode {
+  return (
+    <span data-find-skip="" className="text-ui-xs text-muted-foreground">
+      Not connected
+    </span>
+  );
 }
 
 /**
@@ -75,11 +85,7 @@ function TriggerDetails(props: {
               ))
             : null}
         </div>
-        {disconnected ? (
-          <span data-find-skip="" className="text-ui-xs text-muted-foreground">
-            Not connected
-          </span>
-        ) : null}
+        {disconnected ? <NotConnected /> : null}
       </div>
       {resumes ? null : (
         <div className="flex flex-wrap gap-2 text-ui-xs wrap-anywhere">
@@ -103,7 +109,71 @@ function TriggerDetails(props: {
   );
 }
 
-export function TriggerProposalCard(props: {
+function wordsWithoutReads(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): TriggerRowWords | null {
+  const line = proposedRowLine(proposal);
+  return line === null ? null : { line, week: null };
+}
+
+function ProposedTrigger(props: {
+  readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
+  readonly eventLabel: string;
+  readonly disconnected: boolean;
+  /** `null` for a service whose triggers read as an event with its filters. */
+  readonly words: TriggerRowWords | null;
+  readonly findUnitId: string;
+  readonly focused: boolean;
+}): ReactNode {
+  const { proposal, eventLabel, disconnected, words, findUnitId } = props;
+  if (words === null)
+    return (
+      <div
+        data-chat-find-unit={findUnitId}
+        className={cn(
+          "flex min-w-0 flex-col",
+          props.focused ? "gap-2" : "gap-3.5",
+        )}
+      >
+        <TriggerDetails
+          proposal={proposal}
+          eventLabel={eventLabel}
+          disconnected={disconnected}
+        />
+      </div>
+    );
+  const { name } = triggerProposalText(proposal);
+  return (
+    <TriggerRow
+      catalogueId={proposal.catalogueId}
+      heading={resumesTrigger(proposal) ? `Resume ${name}` : name}
+      name={name}
+      words={words}
+      findUnitId={findUnitId}
+      end={disconnected ? <NotConnected /> : null}
+    />
+  );
+}
+
+/** The frame of a trigger's card in the Detailed view. */
+export function TriggerFrame(props: {
+  readonly label: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      role="group"
+      aria-label={props.label}
+      data-testid="trigger-proposal"
+      data-mobile-shell-touch-scope=""
+      className="flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export interface TriggerProposalCardProps {
   readonly blockId: string;
   readonly verdict?: string | null;
   readonly renderRequest?: RenderProposalRequest | undefined;
@@ -112,26 +182,26 @@ export function TriggerProposalCard(props: {
   readonly disconnected: boolean;
   readonly status: string | null;
   readonly actions: ReactNode;
-}) {
+  /** The names and the number a read has for a service that reads as one row. */
+  readonly words?: TriggerRowWords | null;
+}
+
+export function TriggerProposalCard(props: TriggerProposalCardProps) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
   const { dismissed, readOnly } = proposalState(proposal, actions);
   if (dismissed && props.renderRequest === undefined) return null;
   const { name, scope } = triggerProposalText(proposal);
   const resumes = resumesTrigger(proposal);
+  const words = props.words ?? wordsWithoutReads(proposal);
   const details = (
-    <div
-      data-chat-find-unit={proposalFindUnitId(props.blockId)}
-      className={cn(
-        "flex min-w-0 flex-col",
-        props.renderRequest === undefined ? "gap-3.5" : "gap-2",
-      )}
-    >
-      <TriggerDetails
-        proposal={proposal}
-        eventLabel={eventLabel}
-        disconnected={disconnected}
-      />
-    </div>
+    <ProposedTrigger
+      proposal={proposal}
+      eventLabel={eventLabel}
+      disconnected={disconnected}
+      words={words}
+      findUnitId={proposalFindUnitId(props.blockId)}
+      focused={props.renderRequest !== undefined}
+    />
   );
   const statusLine = renderTriggerStatus(status, name);
   if (props.renderRequest !== undefined) {
@@ -139,7 +209,9 @@ export function TriggerProposalCard(props: {
     return props.renderRequest({
       kind: resumes ? "Resume trigger" : "Trigger",
       readOnly,
-      subject: [name, scope, eventLabel].join(" · "),
+      subject: words
+        ? `${name} · ${words.line}`
+        : [name, scope, eventLabel].join(" · "),
       verdict,
       verdictNotice: verdict === "Disconnected" ? statusLine : null,
       body: (
@@ -159,13 +231,7 @@ export function TriggerProposalCard(props: {
     });
   }
   return (
-    <div
-      role="group"
-      aria-label="Proposed trigger"
-      data-testid="trigger-proposal"
-      data-mobile-shell-touch-scope=""
-      className="flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
-    >
+    <TriggerFrame label="Proposed trigger">
       <div
         data-find-skip=""
         className="flex items-center gap-1.5 text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase"
@@ -183,7 +249,7 @@ export function TriggerProposalCard(props: {
           {actions}
         </div>
       ) : null}
-    </div>
+    </TriggerFrame>
   );
 }
 

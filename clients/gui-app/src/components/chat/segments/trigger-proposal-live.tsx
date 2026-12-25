@@ -2,13 +2,14 @@ import type { EnvironmentCloud } from "@traycer-clients/shared/environment/envir
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { githubChoiceMatches } from "@/hooks/environment/use-github-connect";
-import { use, useLayoutEffect, useRef, useState } from "react";
+import { use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   CONNECTOR_SET_UP_ACTION,
   type ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
@@ -25,7 +26,6 @@ import {
 import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotConnectorSettingsError,
-  botConnectorReadsOf,
   refreshBotConnectorReads,
   sendBotConnectorCall,
   sendBotConnectorRead,
@@ -48,17 +48,27 @@ import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
+  isBotConnectorRead,
+  isConnectorServiceRead,
 } from "@/lib/query-keys";
 import { REQUEST_PROPOSAL_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
-import { TriggerProposalCard, DeclineProposal } from "./trigger-proposal-card";
+import { proposalFindUnitId } from "./proposal-card-text";
+import {
+  TriggerFrame,
+  TriggerProposalCard,
+  DeclineProposal,
+  type TriggerProposalCardProps,
+} from "./trigger-proposal-card";
 import {
   NEW_PROPOSAL_NEEDED,
   proposedEventLabel,
+  REPLACED,
   resumesTrigger,
   SCOPE_UNAVAILABLE,
   triggerProposalView,
   type ProposalView,
+  type ProposedAccount,
 } from "./trigger-proposal-policy";
 import {
   TriggerProposalContext,
@@ -66,6 +76,14 @@ import {
   type TriggerProposalSession,
   type ProposalConfirmation,
 } from "./trigger-proposal-context";
+import {
+  proposedPlaces,
+  proposedRow,
+  proposedRowLine,
+  rowProvider,
+} from "./trigger-row-words";
+import { TriggerWatchCard, type WatchedRow } from "./trigger-watch-card";
+import { useTriggerRowWords } from "./use-trigger-row-words";
 
 interface CardProps {
   readonly renderRequest?: RenderProposalRequest | undefined;
@@ -78,7 +96,9 @@ export function TriggerProposalLive(props: CardProps) {
   const canEdit = useCanEditProposals();
   if (props.proposal.dismissed || session === null || !canEdit) {
     return (
-      <TriggerProposalCard
+      <ProposalCard
+        bot={session?.bot ?? null}
+        installKey={soleInstallKey(props.proposal)}
         blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={props.proposal}
@@ -90,6 +110,59 @@ export function TriggerProposalLive(props: CardProps) {
     );
   }
   return <ViewerCard key={session.hostId} {...props} session={session} />;
+}
+
+interface ProposalCardProps extends TriggerProposalCardProps {
+  readonly proposal: TriggerProposalStamp;
+  /** Whose reads a row's words may use. */
+  readonly bot: ConnectorBotKey | null;
+  readonly installKey: string | null;
+}
+
+/** The card, with live words for a service whose triggers read as one row. */
+function ProposalCard({ bot, installKey, ...card }: ProposalCardProps) {
+  const provider = rowProvider(card.proposal.catalogueId);
+  return provider === null || bot === null ? (
+    <TriggerProposalCard {...card} />
+  ) : (
+    <RowProposalCard
+      {...card}
+      bot={bot}
+      provider={provider}
+      installKey={installKey}
+    />
+  );
+}
+
+function RowProposalCard({
+  bot,
+  provider,
+  installKey,
+  ...card
+}: ProposalCardProps & {
+  readonly bot: ConnectorBotKey;
+  readonly provider: ConnectorProviderId;
+}) {
+  const { proposal } = card;
+  const words = useTriggerRowWords({
+    bot,
+    provider,
+    installKey,
+    row: proposedRow(proposal),
+    named: proposedPlaces(proposal),
+    counted: !resumesTrigger(proposal),
+  });
+  return <TriggerProposalCard {...card} words={words} />;
+}
+
+/** The connection a proposal was made for, where it had only one to choose. */
+function soleInstallKey({
+  installSnapshot,
+}: TriggerProposalStamp): string | null {
+  return installSnapshot.state === "connected" &&
+    installSnapshot.installKeys.length === 1
+    ? installSnapshot.installKeys[0]
+    : null;
 }
 
 interface SessionProps extends CardProps {
@@ -210,6 +283,13 @@ async function checkGithub(
   }
 }
 
+/** Who gets the trigger's events, `undefined` for the bot itself. */
+function proposedReceiver({
+  to,
+}: TriggerProposalStamp): { readonly chatId: string } | undefined {
+  return to === undefined || to === "bot" ? undefined : { chatId: to.chatId };
+}
+
 function useProposalWrites(
   props: EditableProps,
   client: HostClient<HostRpcRegistry> | null,
@@ -238,8 +318,13 @@ function useProposalWrites(
   const mayWrite = useLiveFlag(
     viewer.ready && session.canEdit && !session.connecting,
   );
+  // The card's buttons wait for this, so not for a service that is slow.
   const refresh = () =>
-    refreshBotConnectorReads(queries, botConnectorReadsOf(viewer, bot));
+    refreshBotConnectorReads(queries, {
+      predicate: ({ queryKey }) =>
+        isBotConnectorRead(queryKey, viewer, bot) &&
+        !isConnectorServiceRead(queryKey),
+    });
   const environmentCloud = useEnvironmentCloud();
   // A placement change or a later Settings visit retires an in-flight Allow.
   const confirmationLife = useRef(0);
@@ -308,10 +393,8 @@ function useProposalWrites(
               scopeKey,
               eventKind,
               filters,
-              to:
-                proposal.to === undefined || proposal.to === "bot"
-                  ? undefined
-                  : { chatId: proposal.to.chatId },
+              to: proposedReceiver(proposal),
+              replaces: proposal.replaces,
             },
           },
           origin,
@@ -325,6 +408,7 @@ function useProposalWrites(
 
   return {
     allow,
+    allowFailed: allow.isError && !(allow.error instanceof ConnectionChanged),
     dismiss,
     busy,
     mayWrite,
@@ -402,6 +486,7 @@ function proposalStatus(
 function proposalVerdict(view: ProposalView) {
   return view.action === "manage" ||
     view.status === "Removed" ||
+    view.status === REPLACED ||
     view.status === "Disconnected"
     ? view.status
     : null;
@@ -422,12 +507,100 @@ function selectedAccount(view: ProposalView, selection: string) {
     : view.accounts.find((row) => row.installKey === selection);
 }
 
+/** Draws a running trigger's row in the frame its proposal had. */
+function watchCardIn(renderRequest: RenderProposalRequest | undefined) {
+  return ({ text, content }: WatchedRow): ReactNode =>
+    renderRequest === undefined ? (
+      <TriggerFrame label="Trigger">{content}</TriggerFrame>
+    ) : (
+      renderRequest({
+        kind: "Trigger",
+        readOnly: true,
+        subject: text,
+        verdict: null,
+        body: content,
+        footer: null,
+      })
+    );
+}
+
+/** What was confirmed, without an account that has changed since. */
+function stillConfirmed(
+  confirmed: ProposalConfirmation | null,
+  error: unknown,
+): ProposalConfirmation | null {
+  return error instanceof ConnectionChanged && error.confirmation === confirmed
+    ? { ...confirmed, installKey: null, github: null }
+    : confirmed;
+}
+
+/**
+ * The words of such a proposal stay where they were. The trigger that took its
+ * place has the buttons now.
+ */
+function isReplaced(proposal: TriggerProposalStamp, view: ProposalView) {
+  return rowProvider(proposal.catalogueId) !== null && view.status === REPLACED;
+}
+
+function retryable(
+  view: ProposalView,
+  status: string | null,
+  placementFailed: boolean,
+) {
+  return (
+    status === "Unavailable" || (view.action === "connect" && placementFailed)
+  );
+}
+
+function askedInstallKey(
+  proposal: TriggerProposalStamp,
+  chosen: ProposedAccount | undefined,
+): string | null {
+  return chosen?.installKey ?? soleInstallKey(proposal);
+}
+
+function allowLabel(proposal: TriggerProposalStamp): "Allow" | "Resume" {
+  return rowProvider(proposal.catalogueId) !== null && resumesTrigger(proposal)
+    ? "Resume"
+    : "Allow";
+}
+
+/**
+ * Opens the trigger's form on what the bot proposes. `null` where it can't: no
+ * account chosen, a trigger to turn on again, or a service without such a form.
+ */
+function editsProposed(
+  { session: { bot }, proposal, blockId }: EditableProps,
+  chosen: ProposedAccount | undefined,
+): ((opener: HTMLElement) => void) | null {
+  const provider = rowProvider(proposal.catalogueId);
+  if (provider === null || chosen === undefined || resumesTrigger(proposal))
+    return null;
+  const { installKey } = chosen;
+  return (opener) =>
+    openBotTriggers(bot.taskId, bot.botChatId, opener, {
+      kind: "new",
+      provider,
+      installKey,
+      start: {
+        ...proposedRow(proposal),
+        proposal: {
+          proposalRef: blockId,
+          installSnapshot: proposal.installSnapshot,
+          to: proposedReceiver(proposal),
+          replaces: proposal.replaces,
+        },
+      },
+    });
+}
+
 function EditableCard(props: EditableProps) {
   const { session, proposal, blockId, viewer } = props;
   const { bot } = session;
   const { placement, connect, confirmed, client } = useConnection(props);
   const {
     allow,
+    allowFailed,
     dismiss,
     busy,
     mayWrite,
@@ -441,22 +614,34 @@ function EditableCard(props: EditableProps) {
     inFlight,
     isAdded,
   } = useProposalWrites(props, client, confirmed);
-  const changed =
-    allow.error instanceof ConnectionChanged &&
-    allow.error.confirmation === confirmed;
   const { view, loading, label, disconnected } = useProposalRead(
     props,
-    changed ? { ...confirmed, installKey: null, github: null } : confirmed,
+    stillConfirmed(confirmed, allow.error),
     duplicate,
   );
   const allowLater = useAlwaysAllow(bot, proposal);
   const [selection, select] = useState("");
-  if (dismissed) {
+  const row = rowProvider(proposal.catalogueId);
+  if (row !== null && view.action === "manage") {
     return (
-      <TriggerProposalCard
+      <TriggerWatchCard
+        provider={row}
+        bindingId={view.binding.id}
+        line={proposedRowLine(proposal) ?? ""}
+        found={view.binding}
+        findUnitId={proposalFindUnitId(blockId)}
+        draw={watchCardIn(props.renderRequest)}
+      />
+    );
+  }
+  if (dismissed || isReplaced(proposal, view)) {
+    return (
+      <ProposalCard
+        bot={bot}
+        installKey={soleInstallKey(proposal)}
         blockId={props.blockId}
         renderRequest={props.renderRequest}
-        proposal={{ ...proposal, dismissed: true }}
+        proposal={{ ...proposal, dismissed }}
         eventLabel={label}
         disconnected={false}
         status={null}
@@ -506,15 +691,15 @@ function EditableCard(props: EditableProps) {
   const status = proposalStatus(view, {
     loading,
     dismissFailed,
-    allowFailed: allow.isError && !(allow.error instanceof ConnectionChanged),
+    allowFailed,
     scopeGone,
     resumes: resumesTrigger(proposal),
   });
-  const retry =
-    status === "Unavailable" || (view.action === "connect" && placement.failed);
-  const showDismiss = canDismiss && dismissible(view);
+  const retry = retryable(view, status, placement.failed);
   return (
-    <TriggerProposalCard
+    <ProposalCard
+      bot={bot}
+      installKey={askedInstallKey(proposal, chosen)}
       blockId={props.blockId}
       renderRequest={props.renderRequest}
       proposal={proposal}
@@ -532,7 +717,7 @@ function EditableCard(props: EditableProps) {
           manage={(opener) =>
             openBotTriggers(bot.taskId, bot.botChatId, opener, null)
           }
-          decline={showDismiss ? decline : null}
+          decline={canDismiss && dismissible(view) ? decline : null}
           connect={
             connect === null
               ? null
@@ -542,6 +727,8 @@ function EditableCard(props: EditableProps) {
                   session.connect(connect);
                 }
           }
+          edit={scopeGone ? null : editsProposed(props, chosen)}
+          allowLabel={allowLabel(proposal)}
           approve={scopeGone ? null : () => approve(null)}
           always={allowLater === null ? null : () => approve(allowLater)}
           retry={
@@ -561,11 +748,12 @@ function EditableCard(props: EditableProps) {
 function AllowButtons(props: {
   readonly className: string | undefined;
   readonly disabled: boolean;
+  readonly label: "Allow" | "Resume";
   readonly approve: () => void;
   /** Allows this trigger, and the bot's later ones of the service with it. */
   readonly always: (() => void) | null;
 }) {
-  const { className, disabled, approve, always } = props;
+  const { className, disabled, label, approve, always } = props;
   return (
     <>
       {always === null ? null : (
@@ -587,7 +775,7 @@ function AllowButtons(props: {
         disabled={disabled}
         onClick={approve}
       >
-        Allow
+        {label}
       </Button>
     </>
   );
@@ -602,6 +790,8 @@ function ProposalActions({
   manage,
   decline,
   connect,
+  edit,
+  allowLabel,
   approve,
   always,
   retry,
@@ -614,6 +804,9 @@ function ProposalActions({
   readonly manage: (opener: HTMLElement) => void;
   readonly decline: (() => void) | null;
   readonly connect: (() => void) | null;
+  /** Opens the trigger's form on what the bot proposes. */
+  readonly edit: ((opener: HTMLElement) => void) | null;
+  readonly allowLabel: "Allow" | "Resume";
   readonly approve: (() => void) | null;
   readonly always: (() => void) | null;
   readonly retry: (() => void) | null;
@@ -658,8 +851,20 @@ function ProposalActions({
             Connect
           </Button>
         ) : null}
+        {edit === null ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canPress}
+            onClick={(press) => edit(press.currentTarget)}
+          >
+            Edit
+          </Button>
+        )}
         {view.action === "allow" && approve !== null ? (
           <AllowButtons
+            label={allowLabel}
             className={target}
             disabled={!canPress || chosen === undefined}
             approve={approve}

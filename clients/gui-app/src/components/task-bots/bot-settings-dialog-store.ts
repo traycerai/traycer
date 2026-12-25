@@ -1,4 +1,8 @@
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingAllowRequest,
+  ConnectorBindingRead,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { create } from "zustand";
 import {
@@ -53,7 +57,19 @@ export type TriggersOpening =
       readonly kind: "new";
       readonly provider: ConnectorProviderId;
       readonly installKey: string;
+      /** What the form starts with, where a bot proposed the trigger. */
+      readonly start?: ProposedStart;
     };
+
+/** A trigger a bot proposed, which its first save allows. */
+export interface ProposedStart {
+  readonly scopeKey: string;
+  readonly triggers: readonly ConnectorBindingRead["triggers"][number][];
+  readonly proposal: Pick<
+    ConnectorBindingAllowRequest,
+    "proposalRef" | "installSnapshot" | "to" | "replaces"
+  >;
+}
 
 /** The bot whose settings are open, and the task it is in. */
 export interface BotSettingsTarget {

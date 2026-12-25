@@ -50,6 +50,8 @@ export const connectorBindingAllowRequestSchema = lazySchema(() =>
       ...triggerProposalRuleSchema.shape,
       /** The agent the card's `to` names; left out when that is the bot. */
       to: z.strictObject({ chatId: identifier }).optional(),
+      /** The trigger the card's `replaces` names. It is changed in its place. */
+      replaces: identifier.optional(),
     })
     .refine(
       ({ installKey, installSnapshot }) =>
@@ -175,7 +177,19 @@ export type ConnectorBindingDetails = z.infer<
 const proposalDecisionSchema = lazySchema(() =>
   z.discriminatedUnion("state", [
     z.object({ state: z.literal("unseen") }),
-    z.object({ state: z.literal("removed") }),
+    z.object({
+      state: z.literal("removed"),
+      /** The bot set another trigger in its place; nobody stopped it. */
+      replaced: z.boolean().optional().catch(undefined),
+      /** A person changed the trigger this proposal added. It is still there. */
+      edited: z
+        .object({
+          bindingId: identifier,
+          createdAt: connectorBindingWriteSchema.shape.createdAt,
+        })
+        .optional()
+        .catch(undefined),
+    }),
     z.object({ state: z.literal("disconnected") }),
     z.object({
       state: z.literal("bound"),

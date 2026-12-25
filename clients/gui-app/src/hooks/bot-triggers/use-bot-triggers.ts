@@ -14,11 +14,13 @@ import {
 } from "@tanstack/react-query";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { ProposedStart } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import type {
-  ConnectorBindingDetails,
-  ConnectorBindingWrite,
-  ConnectorBotKey,
+import {
+  connectorBindingAllowRequestSchema,
+  type ConnectorBindingDetails,
+  type ConnectorBindingWrite,
+  type ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   liveSignIn,
@@ -95,12 +97,18 @@ export type NewTriggerDraft = {
   readonly triggers: readonly TriggerDraft[];
   /** The events it opened with, of those the service offers. */
   readonly start: readonly TriggerDraft[];
+  /** What a bot proposed, which its save allows. */
+  readonly proposed?: ProposedStart;
 };
 
 /** The service "Add by hand" opened. A null install matches whichever one Connect brings. */
 export type PickedTriggerService = {
   readonly provider: ConnectorProviderId;
   readonly installKey: string | null;
+};
+
+type ProposedTriggerService = PickedTriggerService & {
+  readonly installKey: string;
 };
 
 /** "Add by hand": closed, listing the services, or open on one of them. */
@@ -143,6 +151,11 @@ export type BotTriggersController = {
   readonly adding: AddingTrigger;
   /** Closes the open form, dropping what it holds. */
   readonly setAdding: (adding: AddingTrigger) => void;
+  /** Opens a new trigger's form on what a bot proposed. */
+  readonly editProposed: (
+    picked: ProposedTriggerService,
+    proposed: ProposedStart,
+  ) => void;
   /** Opens a stored trigger's form in place of any other; null closes it. */
   readonly setEditing: (bindingId: string | null) => void;
   readonly form: OpenTriggerForm | null;
@@ -424,6 +437,23 @@ export function useBotTriggers(input: {
     supportsPause: bindingsQuery.data?.supportsPause === true,
     adding: openedOn(draft.adding, read.visible),
     setAdding: (adding) => reopen((closed) => ({ ...closed, adding })),
+    editProposed: (picked, proposed) => {
+      const triggers = proposedTriggers(picked.provider, proposed, read.owned);
+      reopen((closed) => ({
+        ...closed,
+        adding: picked,
+        newDrafts: {
+          ...closed.newDrafts,
+          [serviceDraftKey(picked.provider, picked.installKey)]: {
+            ...picked,
+            scopeKey: proposed.scopeKey,
+            triggers,
+            start: triggers,
+            proposed,
+          },
+        },
+      }));
+    },
     setEditing: (editing) =>
       reopen((closed) => withSharedForm({ ...closed, editing }, read.owned)),
     addAtOnce,
@@ -1255,7 +1285,8 @@ function hasSameTrigger(
 function newDraftChanged(draft: NewTriggerDraft): boolean {
   return (
     hasNewDraftEdit(draft) &&
-    (!sameTriggers(draft.triggers, draft.start) || draft.scopeKey !== ALL_SCOPE)
+    (!sameTriggers(draft.triggers, draft.start) ||
+      draft.scopeKey !== (draft.proposed?.scopeKey ?? ALL_SCOPE))
   );
 }
 
@@ -1813,16 +1844,94 @@ async function sendCreates(
 ): Promise<DraftWriteResult> {
   for (const created of creates) {
     if (settledBindingList(io) === null) return "idle";
-    const seen = bindingsSnapshot(io);
-    const answer = await sendBotConnectorCall(
-      io.client,
-      { op: "bindings.create", binding: created.write },
-      io.origin,
-    );
-    holdBindings(io, seen, (list) => withAnswer(list, answer.binding));
+    const { proposed } = created.draft;
+    if (proposed === undefined) {
+      const seen = bindingsSnapshot(io);
+      const answer = await sendBotConnectorCall(
+        io.client,
+        { op: "bindings.create", binding: created.write },
+        io.origin,
+      );
+      holdBindings(io, seen, (list) => withAnswer(list, answer.binding));
+    } else if (!(await allowProposed(io, proposed, created.write)))
+      return "unavailable";
     io.setHeld(retireNewDraft(io.stamp, created.key, created.draft));
   }
   return "saved";
+}
+
+/**
+ * Allows a bot's proposal as the person changed it. The Allow takes one event,
+ * so an edit of the stored trigger brings the others.
+ */
+async function allowProposed(
+  io: WriteIO,
+  { proposal }: ProposedStart,
+  { provider, installKey, scopeKey, triggers }: ConnectorBindingWrite,
+): Promise<boolean> {
+  const [first] = triggers;
+  const write = connectorBindingAllowRequestSchema.safeParse({
+    ...io.bot,
+    ...proposal,
+    installKey,
+    catalogueId: provider,
+    scopeKey,
+    eventKind: first.kind,
+    filters: first.parameters,
+  });
+  if (!write.success) return false;
+  const seen = bindingsSnapshot(io);
+  const { binding, alreadyAdded } = await sendBotConnectorCall(
+    io.client,
+    { op: "bindings.allow", write: write.data },
+    io.origin,
+  );
+  holdBindings(io, seen, (list) => withAnswer(list, binding));
+  // One the bot had already keeps the events it had.
+  const stored = new Set(binding.triggers.map(({ kind }) => kind));
+  const wanted = [
+    ...triggers,
+    ...(alreadyAdded
+      ? binding.triggers.filter(({ kind }) =>
+          triggers.every((trigger) => trigger.kind !== kind),
+        )
+      : []),
+  ];
+  if (
+    wanted.length === stored.size &&
+    wanted.every(({ kind }) => stored.has(kind))
+  )
+    return true;
+  const content = bindingWrite(binding, scopeKey, wanted);
+  if (content === null) return false;
+  const before = bindingsSnapshot(io);
+  const answer = await sendBotConnectorCall(
+    io.client,
+    { op: "bindings.update", binding: content },
+    io.origin,
+  );
+  holdBindings(io, before, (list) => withAnswer(list, answer.binding));
+  return true;
+}
+
+/**
+ * The events a proposal's form opens with. One that takes a trigger's place
+ * keeps that trigger's other events, as its Allow does.
+ */
+function proposedTriggers(
+  provider: ConnectorProviderId,
+  { triggers, proposal }: ProposedStart,
+  owned: readonly ConnectorBindingDetails[],
+): readonly TriggerDraft[] {
+  const old = owned.find(({ id }) => id === proposal.replaces)?.triggers ?? [];
+  const asked = triggers.at(0);
+  const kept =
+    asked !== undefined && old.some(({ kind }) => kind === asked.kind)
+      ? old
+          .filter(({ kind }) => kind !== asked.kind)
+          .map(({ kind }) => ({ kind, parameters: asked.parameters }))
+      : [];
+  return withFiltersShared(provider, [...triggers, ...kept]);
 }
 
 /** A trigger whose edit landed closes its form. */

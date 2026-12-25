@@ -2,6 +2,7 @@ import {
   connectorHeaderLabel,
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
+import { rowProvider } from "@/components/chat/segments/trigger-row-words";
 import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 
 /** The kinds of line this app draws. */
@@ -30,6 +31,9 @@ export function connectorLineText(
   line: DrawnConnectorLine,
   botName: string | null,
 ): string {
+  // Its card is live, and marks only the service's name for find.
+  if (line.kind === "watching" && rowProvider(line.provider) !== null)
+    return connectorProviderLabel(line.provider);
   if (line.kind !== "receiver") return line.line;
   const provider = connectorHeaderLabel(connectorProviderLabel(line.provider));
   const receiver =

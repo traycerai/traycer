@@ -256,6 +256,14 @@ export function isBotConnectorRead(
   );
 }
 
+/** The places and numbers a service itself has, which no trigger moves. */
+export function isConnectorServiceRead(queryKey: readonly unknown[]): boolean {
+  return (
+    queryKey[0] === "bot-connector-settings" &&
+    (queryKey[1] === "options" || queryKey[1] === "counts")
+  );
+}
+
 /** The reads that show which GitLab projects reach a bot, for every bot. */
 export function isGitlabProjectRead(queryKey: readonly unknown[]): boolean {
   const [area, kind] = queryKey;

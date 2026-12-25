@@ -7,6 +7,7 @@ import type {
 import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
+import { rowProvider } from "./trigger-row-words";
 
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
@@ -104,6 +105,9 @@ export function proposalFindText(
     "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
   if (dismissed && !isBotConversation) return null;
   const { filters, name, scope } = triggerProposalText(trigger);
+  // The row's own lines are live, so its card marks only its heading.
+  if (rowProvider(trigger.catalogueId) !== null)
+    return resumesTrigger(trigger) ? `Resume ${name}` : name;
   const place = isEventFound(trigger)
     ? [scope, proposedEventLabel(trigger, undefined)]
     : [scope];

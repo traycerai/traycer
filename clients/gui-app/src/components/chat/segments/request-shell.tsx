@@ -71,6 +71,7 @@ export function ProposalRequestShell({
   const muted =
     verdict === "Dismissed" ||
     verdict === "Removed" ||
+    verdict === "Replaced" ||
     verdict === "Disconnected" ||
     verdict === "Paused" ||
     verdict === "Discarded" ||

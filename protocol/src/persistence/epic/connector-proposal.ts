@@ -65,6 +65,8 @@ export const triggerProposalStampSchema = lazySchema(() =>
       .enum(["paused", "turned_down", "allow"])
       .optional()
       .catch(undefined),
+    /** The bot's own trigger that this one takes the place of. */
+    replaces: z.string().min(1).max(255).optional().catch(undefined),
   }),
 );
 export type TriggerProposalStamp = z.infer<typeof triggerProposalStampSchema>;
