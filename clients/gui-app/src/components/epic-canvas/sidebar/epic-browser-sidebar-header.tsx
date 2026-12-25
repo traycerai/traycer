@@ -25,7 +25,7 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
 import { BrowserCreatePicker } from "./browser-create-picker";
-import { useBrowserListModel } from "./use-browser-list-model";
+import { useTaskHasBrowsers } from "./use-browser-list-model";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import {
   HOST_PICKER_ACTION_ICON,
@@ -78,8 +78,7 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
   const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
   // Search waits for something to search. The filter stays: it also holds
   // where links from this task open, which matters before the first browser.
-  const hasBrowsers =
-    useBrowserListModel(props.epicId, "", null).rows.length > 0;
+  const hasBrowsers = useTaskHasBrowsers(props.epicId);
   return (
     <>
       {searchOpen || !hasBrowsers ? null : (

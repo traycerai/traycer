@@ -312,9 +312,11 @@ export function summarizeTaskBots(input: {
     census,
   );
   const archivedThreads = archivedThreadsByBot(input.chats, census);
-  // Read under each chat's own host; a chat with no host shows none.
+  // Read under each chat's own host; a chat with no host shows none. No key is
+  // built while nothing failed: every agent start or stop comes through here.
+  const anyFailed = [...input.failures.values()].includes(true);
   const failedIds = new Set(
-    input.chats
+    (anyFailed ? input.chats : [])
       .filter(
         (chat) =>
           chat.hostId !== null &&
