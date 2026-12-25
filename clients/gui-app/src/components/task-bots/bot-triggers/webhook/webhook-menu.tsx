@@ -20,34 +20,42 @@ export function WebhookMenu(props: {
   readonly name: string;
   /** The bot's sandbox is gone: only Remove still works. */
   readonly removalsOnly: boolean;
-  readonly onRequests: () => void;
+  /** Another write of the webhook is under way. */
+  readonly busy: boolean;
+  readonly onRequests: (opener: HTMLElement) => void;
   readonly onDialog: (dialog: WebhookDialog, opener: HTMLElement) => void;
 }) {
   const trigger = useRef<HTMLButtonElement | null>(null);
   // What a choice opens takes the focus itself, and gives it back.
   const chose = useRef(false);
-  const open = (dialog: WebhookDialog): void => {
+  const choose = (then: (opener: HTMLElement) => void): void => {
     chose.current = true;
-    if (trigger.current !== null) props.onDialog(dialog, trigger.current);
+    if (trigger.current !== null) then(trigger.current);
   };
+  const open = (dialog: WebhookDialog): void =>
+    choose((opener) => props.onDialog(dialog, opener));
   return (
     <DropdownMenu
       onOpenChange={(opened) => {
         if (opened) chose.current = false;
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <Button
-          ref={trigger}
-          type="button"
-          size="icon"
-          variant="muted"
-          aria-label={`More for ${props.name}`}
-          className="relative z-1 pointer-coarse:size-11"
-        >
-          <MoreHorizontal aria-hidden />
-        </Button>
-      </DropdownMenuTrigger>
+      {/* While busy the button takes no press, and the row beneath gets none. */}
+      <span className="relative z-1 flex shrink-0">
+        <DropdownMenuTrigger asChild>
+          <Button
+            ref={trigger}
+            type="button"
+            size="icon"
+            variant="muted"
+            disabled={props.busy}
+            aria-label={`More for ${props.name}`}
+            className="pointer-coarse:size-11"
+          >
+            <MoreHorizontal aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+      </span>
       <DropdownMenuContent
         align="end"
         className="w-max"
@@ -57,12 +65,7 @@ export function WebhookMenu(props: {
       >
         {props.removalsOnly ? null : (
           <>
-            <DropdownMenuItem
-              onSelect={() => {
-                chose.current = true;
-                props.onRequests();
-              }}
-            >
+            <DropdownMenuItem onSelect={() => choose(props.onRequests)}>
               <List aria-hidden />
               Recent requests
             </DropdownMenuItem>

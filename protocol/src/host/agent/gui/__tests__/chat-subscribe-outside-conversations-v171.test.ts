@@ -15,13 +15,13 @@ import {
 import {
   assistantRow,
   rangeFrame,
-  snapshotFrame,
   toolCallBlock,
   transcripts,
 } from "./chat-subscribe-frame-fixtures";
 import {
   EXTERNAL_MESSAGE,
   externalRow,
+  liveSnapshot,
   PLACE,
   STAMPS,
 } from "./outside-conversations-fixtures";
@@ -44,24 +44,6 @@ function completion(
       agentMessageSend: null,
       imageResults: [],
       ...stamps,
-    },
-  };
-}
-
-// A snapshot as the live line requires it.
-function liveSnapshot(
-  message: Record<string, unknown>,
-): ProjectedChatSubscribeServerFrame {
-  const base = snapshotFrame(message);
-  return {
-    ...base,
-    snapshot: {
-      ...z.record(z.string(), z.unknown()).parse(base.snapshot),
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
-      history: { value: { version: 1, state: "new" }, revision: 0 },
-      codexGoal: null,
     },
   };
 }
@@ -319,6 +301,7 @@ describe("the cards and answers 1.71 adds keys to", () => {
     reason: "To post the release note.",
     dismissed: false,
     channel: { state: "added", name: "#eng", url: null },
+    place: { name: "Launch team", state: "asked" },
   };
   const triggerProposal = {
     catalogueId: "sentry",
@@ -372,6 +355,12 @@ describe("the cards and answers 1.71 adds keys to", () => {
       stamp: connectorProposal,
       key: "channel",
       value: { state: "pending", name: null, url: null },
+    },
+    {
+      card: "connectorProposal",
+      stamp: connectorProposal,
+      key: "place",
+      value: { name: "", state: "asked" },
     },
     {
       card: "triggerProposal",

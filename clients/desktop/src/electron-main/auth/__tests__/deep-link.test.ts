@@ -340,6 +340,86 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     expect(chatLink).not.toHaveBeenCalled();
   });
 
+  const webhookAddress = "traycer://settings/connectors/webhook";
+  const pressedAddress = `${webhookAddress}?press=press-1&environment=env-1`;
+
+  it.each([
+    {
+      arrival: "open-url",
+      deliver: () => fireOpenUrl(pressedAddress),
+      argv: [],
+      live: true,
+    },
+    {
+      arrival: "second-instance",
+      deliver: () =>
+        appListeners.get("second-instance")?.({}, [pressedAddress]),
+      argv: [],
+      live: true,
+    },
+    {
+      arrival: "a cold start's argv",
+      deliver: () => undefined,
+      argv: [pressedAddress],
+      live: false,
+    },
+  ])(
+    "gives the Webhook address from $arrival to its own handler only",
+    async ({ deliver, argv, live }) => {
+      const electron = await import("electron");
+      const mod = await import("../deep-link");
+      const authReturn = vi.fn();
+      const connectorReturn = vi.fn();
+      const chatLink = vi.fn();
+      const webhookLink = vi.fn();
+      const originalArgv = process.argv;
+      process.argv = [...originalArgv, ...argv];
+      try {
+        mod.registerDeepLinkHandling(
+          authReturn,
+          connectorReturn,
+          chatLink,
+          webhookLink,
+        );
+        deliver();
+        // A cold start's argv is read once the app is ready.
+        await electron.app.whenReady();
+      } finally {
+        process.argv = originalArgv;
+      }
+
+      expect(webhookLink).toHaveBeenCalledExactlyOnceWith(
+        { press: "press-1", environmentId: "env-1" },
+        live,
+      );
+      expect(authReturn).not.toHaveBeenCalled();
+      expect(connectorReturn).not.toHaveBeenCalled();
+      expect(chatLink).not.toHaveBeenCalled();
+    },
+  );
+
+  it("gives a changed Webhook address to no handler", async () => {
+    const mod = await import("../deep-link");
+    const authReturn = vi.fn();
+    const connectorReturn = vi.fn();
+    const chatLink = vi.fn();
+    const webhookLink = vi.fn();
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      chatLink,
+      webhookLink,
+    );
+
+    fireOpenUrl(`${webhookAddress}?bot=a`);
+    fireOpenUrl("traycer-dev://settings/connectors/webhook");
+
+    expect(authReturn).not.toHaveBeenCalled();
+    expect(connectorReturn).not.toHaveBeenCalled();
+    expect(chatLink).not.toHaveBeenCalled();
+    expect(webhookLink).not.toHaveBeenCalled();
+  });
+
   it("exposes the return scheme only when packaged and registered with the OS", async () => {
     const electron = await import("electron");
     const mod = await import("../deep-link");

@@ -1,4 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
@@ -30,7 +36,7 @@ beforeEach(() => {
 /** The settings on Triggers, with one choice of Alerts' ⋯ already made. */
 async function openFromMenu(
   webhook: ConnectorWebhook,
-  item: "Key" | "Remove",
+  item: "Key" | "Replace address" | "Remove",
 ): Promise<{ readonly server: Server; readonly user: UserEvent }> {
   const server = createServer({
     channels: [],
@@ -122,6 +128,64 @@ describe("the Key window", () => {
       expect(change.bindingId).toBe(ALERTS_ID);
     },
   );
+
+  it("sends one call and shows no failure when submit is pressed twice in one tick", async () => {
+    const { server, user } = await openFromMenu(ALERTS, "Key");
+    const gate = deferred();
+    server.state.webhooks.holds["webhooks.key.change"] = gate.promise;
+    await user.click(
+      within(keyWindow()).getByRole("radio", { name: "No key" }),
+    );
+    const submit = within(keyWindow()).getByRole("button", {
+      name: "Turn off key",
+    });
+
+    await act(() => {
+      fireEvent.click(submit);
+      fireEvent.click(submit);
+      return Promise.resolve();
+    });
+
+    expect(
+      within(keyWindow()).getByTestId("webhook-key-pending"),
+    ).not.toBeNull();
+    expect(within(keyWindow()).queryByRole("alert")).toBeNull();
+    gate.resolve();
+    await waitFor(() =>
+      expect(screen.queryByTestId("webhook-key-dialog")).toBeNull(),
+    );
+    expect(opsOf(server, "webhooks.key.change")).toHaveLength(1);
+  });
+});
+
+describe("after the key kind changes from a closed row", () => {
+  it.each<[string, string, string | null, string]>([
+    ["Turn off key", "No key", null, "default"],
+    ["Use this secret", "The tool’s own secret", "made-up-secret", "outline"],
+  ])(
+    "%s opens the row and offers the right Copy",
+    async (button, choice, secret, variant) => {
+      const { user } = await openFromMenu(ALERTS, "Key");
+      await user.click(
+        within(keyWindow()).getByRole("radio", { name: choice }),
+      );
+      if (secret !== null) {
+        await user.type(
+          within(keyWindow()).getByLabelText("The tool’s secret"),
+          secret,
+        );
+      }
+
+      await user.click(
+        within(keyWindow()).getByRole("button", { name: button }),
+      );
+
+      const copy = await screen.findByRole("button", { name: "Copy address" });
+      await waitFor(() =>
+        expect(copy.getAttribute("data-variant")).toBe(variant),
+      );
+    },
+  );
 });
 
 describe("Replace key?", () => {
@@ -190,23 +254,130 @@ describe("Replace key?", () => {
       await screen.findByRole("button", { name: "Copy key" }),
     ).not.toBeNull();
   });
+});
 
-  it("says the old key still works when the replace failed, and stays", async () => {
-    const { server, user } = await asked();
-    server.state.webhooks.failures["webhooks.key.change"] = {
-      kind: "unavailable",
-    };
+const KEY_REPLACED: ConnectorWebhook = {
+  ...ALERTS,
+  keyHint: "8qz2",
+  changed: { what: "key", at: "2026-12-20T09:00:00.000Z" },
+};
 
+const ADDRESS_REPLACED: ConnectorWebhook = {
+  ...ALERTS,
+  address: "https://hooks.example.test/m2v7c5zt8y",
+  changed: { what: "address", at: "2026-12-20T09:00:00.000Z" },
+};
+
+const REPLACEMENTS = [
+  {
+    what: "key",
+    item: "Key",
+    title: "Replace key?",
+    op: "webhooks.key.change",
+    made: KEY_REPLACED,
+    copy: "Copy key",
+  },
+  {
+    what: "address",
+    item: "Replace address",
+    title: "Replace address?",
+    op: "webhooks.address.replace",
+    made: ADDRESS_REPLACED,
+    copy: "Copy address",
+  },
+] as const;
+
+describe.each(REPLACEMENTS)("replacing the $what", (replacement) => {
+  const { what, item, title, op, made, copy } = replacement;
+
+  /** The question, with its Replace pressed and the call failing this way. */
+  async function replaced(
+    failure: "forbidden" | "unavailable",
+    after: ConnectorWebhook,
+  ): Promise<void> {
+    const { server, user } = await openFromMenu(ALERTS, item);
+    if (item === "Key") {
+      await user.click(
+        within(keyWindow()).getByRole("button", { name: "Replace" }),
+      );
+    }
+    server.state.webhooks.failures[op] = { kind: failure };
+    server.state.webhooks.webhooks = [after];
     await user.click(
       within(question()).getByRole("button", { name: "Replace" }),
     );
+  }
+
+  it.each([
+    ["forbidden", `Couldn’t replace · the old ${what} still works`],
+    ["unavailable", "Couldn’t replace · no connection"],
+  ] as const)("stays and says so when it is %s", async (failure, words) => {
+    await replaced(failure, ALERTS);
 
     expect((await within(question()).findByRole("alert")).textContent).toBe(
-      "Couldn’t replace · the old key still works",
+      words,
     );
     await settled();
-    expect(within(question()).getByText("Replace key?")).not.toBeNull();
+    expect(within(question()).getByText(title)).not.toBeNull();
+    expect(within(question()).getByRole("alert").textContent).toBe(words);
   });
+
+  it("closes when a lost answer turns out to have been made", async () => {
+    await replaced("unavailable", made);
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull(),
+    );
+    expect(screen.queryByTestId("webhook-key-dialog")).toBeNull();
+    const offered = await screen.findByRole("button", { name: copy });
+    expect(offered.getAttribute("data-variant")).toBe("default");
+  });
+});
+
+describe("a change of key kind whose answer was lost", () => {
+  it.each<[string, string, string | null, ConnectorWebhook]>([
+    [
+      "Use this secret",
+      "The tool’s own secret",
+      "made-up-secret",
+      { ...KEY_REPLACED, keyKind: "tool", keyHint: null },
+    ],
+    [
+      "Turn off key",
+      "No key",
+      null,
+      { ...ADDRESS_REPLACED, keyKind: "none", keyHint: null },
+    ],
+  ])(
+    "closes the window after %s once the webhook shows it",
+    async (button, choice, secret, made) => {
+      const { server, user } = await openFromMenu(ALERTS, "Key");
+      await user.click(
+        within(keyWindow()).getByRole("radio", { name: choice }),
+      );
+      if (secret !== null) {
+        await user.type(
+          within(keyWindow()).getByLabelText("The tool’s secret"),
+          secret,
+        );
+      }
+      server.state.webhooks.failures["webhooks.key.change"] = {
+        kind: "unavailable",
+      };
+      server.state.webhooks.webhooks = [made];
+
+      await user.click(
+        within(keyWindow()).getByRole("button", { name: button }),
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("webhook-key-dialog")).toBeNull(),
+      );
+      expect(
+        await screen.findByRole("button", { name: "Copy address" }),
+      ).not.toBeNull();
+    },
+  );
 });
 
 describe("Remove", () => {

@@ -43,7 +43,10 @@ export interface AppPluginSlice {
   ): Promise<PluginListenerHandle>;
 }
 
-/** Takes the addresses that are its own, and says whether it did. */
+/**
+ * Takes the addresses that are its own, and says whether it did. A
+ * "launch" address started the app, and every reload reads it again.
+ */
 export interface LinkTaker {
   offer(url: string, arrival: "launch" | "open"): boolean;
 }

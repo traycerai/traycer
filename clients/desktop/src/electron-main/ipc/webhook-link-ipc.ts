@@ -2,6 +2,9 @@ import {
   RunnerHostEvent,
   RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
+import type { OpenedWebhookLink } from "@traycer-clients/shared/platform/runner-host";
+import type { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
+import type { WebhookConnectorLink } from "@traycer/protocol/environment/connector-app-link";
 import type { WindowRegistry } from "../windows/window-registry";
 
 interface WebhookLinkBridge {
@@ -34,11 +37,14 @@ type Windows = Pick<WindowRegistry, "windowIdsByRecency" | "focusById"> & {
  * the first one to ask takes it, so one press moves one window.
  */
 export class WebhookLinkInbox {
-  private waiting = false;
+  private arrived: {
+    readonly link: WebhookConnectorLink;
+    readonly live: boolean;
+  } | null = null;
   private wake: (() => void) | null = null;
 
-  receive(): void {
-    this.waiting = true;
+  receive(link: WebhookConnectorLink, live: boolean): void {
+    this.arrived = { link, live };
     this.wake?.();
   }
 
@@ -46,8 +52,15 @@ export class WebhookLinkInbox {
     bridge: WebhookLinkBridge,
     windows: Windows,
     reopen: () => void,
+    presses: WebhookLinkPresses,
   ): void {
+    const waiting = (): WebhookConnectorLink | null =>
+      this.arrived !== null &&
+      presses.opens(this.arrived.link, this.arrived.live)
+        ? this.arrived.link
+        : null;
     this.wake = () => {
+      if (waiting() === null) return;
       const [latest] = windows.windowIdsByRecency();
       if (latest === undefined) {
         reopen();
@@ -62,19 +75,21 @@ export class WebhookLinkInbox {
     };
     bridge.handleSync(
       RunnerHostSync.takeWebhookLink,
-      ({ sender, senderFrame }) => {
+      ({ sender, senderFrame }): OpenedWebhookLink | null => {
+        const link = waiting();
         const id = windows.getRecordByWebContentsId(sender.id)?.windowId;
         if (
-          !this.waiting ||
+          link === null ||
           id === undefined ||
           sender.isDestroyed() ||
           !senderFrame ||
           senderFrame !== sender.mainFrame
         )
-          return false;
-        this.waiting = false;
+          return null;
+        this.arrived = null;
+        presses.take(link);
         windows.focusById(id);
-        return true;
+        return { environmentId: link.environmentId };
       },
     );
     bridge.disposeFns.push(() => {

@@ -36,6 +36,7 @@ import {
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
 import {
   approvalBlockSchema,
+  approvalBlockSchemaPreOutsideConversations,
   approvalBlockSchemaPreRequest,
   artifactOperationBlockSchema,
   artifactOperationBlockSchemaPreHtml,
@@ -383,7 +384,7 @@ const openContentBlockSchemaPreExternalReply = lazySchema(() =>
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreExternalReply,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -393,7 +394,7 @@ const openContentBlockSchemaPreConnectorProposal = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreConnectorProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -404,7 +405,7 @@ const openContentBlockSchemaPreNextSteps = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreNextSteps,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -415,7 +416,7 @@ const openContentBlockSchemaPreSkillChange = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreSkillChange,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -426,7 +427,7 @@ const openContentBlockSchemaPreTriggerProposal = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -437,7 +438,7 @@ const openContentBlockSchemaPreCodexGoal = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreDeferredTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApproval,
   ]),
 );
@@ -447,7 +448,7 @@ const openContentBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreDeferredTriggerProposal,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApprovalPreOutsideConversations,
   ]),
 );
@@ -458,7 +459,7 @@ const openContentBlockSchemaPreOutsideConversations = lazySchema(() =>
     reasoningBlockSchema,
     toolCallBlockSchemaPreOutsideConversations,
     ...openBlockOptionsBeforeApproval,
-    approvalBlockSchema,
+    approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApprovalPreOutsideConversations,
   ]),
 );

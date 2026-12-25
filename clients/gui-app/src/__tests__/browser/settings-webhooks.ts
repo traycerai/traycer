@@ -134,6 +134,7 @@ type AnswerWebhooks = (
 /**
  * The webhooks of the fixture bot, for `?settings-webhooks=<scenario>`.
  * `&settings-webhooks-fail=add,state` leaves those calls without an answer,
+ * `&settings-webhooks-hold=state` never answers those,
  * and `&settings-webhooks-slow=1000` holds every answer but the list's that
  * many milliseconds. Null for a call that is not about webhooks.
  */
@@ -153,8 +154,16 @@ export function fixtureWebhooks(
     .split(",")) {
     if (call !== "") server.failures[CALLS[call]] = { kind: "unavailable" };
   }
+  const held = new Set<string>(
+    params
+      .getAll("settings-webhooks-hold")
+      .join()
+      .split(",")
+      .map((call) => CALLS[call]),
+  );
   const slow = Number(params.get("settings-webhooks-slow") ?? "0");
   return (call) => {
+    if (held.has(call.op)) return new Promise(() => undefined);
     const answer = answerWebhookRequest(server, call);
     if (answer === null || slow === 0 || call.op === "webhooks.list") {
       return answer;

@@ -4,7 +4,16 @@ import type {
   WebhookActions,
   WebhookOutcome,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
+import {
+  useLostReplacement,
+  type LostReplacement,
+  type WebhookReplaced,
+} from "@/components/task-bots/bot-triggers/webhook/use-lost-replacement";
 import { WebhookKeyDialog } from "@/components/task-bots/bot-triggers/webhook/webhook-key-dialog";
+import {
+  useWebhookPressStore,
+  type WebhookCopyPart,
+} from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { webhookFailure } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
 import { WebhookWords } from "@/components/task-bots/bot-triggers/webhook/webhook-status-line";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -44,6 +53,7 @@ interface KeySwap {
  */
 export function WebhookDialogs(props: WebhookDialogsProps) {
   const { webhook, actions, dialog, opener, onClose, onCloseAutoFocus } = props;
+  const setToCopy = useWebhookPressStore((state) => state.setToCopy);
   const [swap, setSwap] = useState<KeySwap>({
     asking: false,
     back: false,
@@ -54,8 +64,13 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
     setSwap((last) => ({ ...last, asking: false, back: false }));
     onClose();
   };
+  const replaced = (what: WebhookReplaced): void => {
+    setToCopy(webhook.bindingId, NEW_PARTS[what]);
+    closeKey();
+    props.onReplaced();
+  };
   const asking = dialog === "key" && swap.asking;
-  const shared = { actions, opener, onCloseAutoFocus };
+  const shared = { webhook, opener, onCloseAutoFocus };
   // While one of the two takes the other's place, the focus is the new one's.
   const onSwapAutoFocus = (event: Event): void => {
     if (dialog === "key") event.preventDefault();
@@ -71,6 +86,7 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
         focusReplace={swap.back}
         returnFocusTo={opener}
         onClose={closeKey}
+        onChanged={replaced}
         onReplace={() =>
           setSwap((last) => ({
             asking: true,
@@ -90,7 +106,8 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
         title="Replace key?"
         line="The old key stops working."
         action="Replace"
-        failed="Couldn’t replace · the old key still works"
+        refused="Couldn’t replace · the old key still works"
+        replaces="key"
         ask={() => actions.changeKey({ keyKind: "key" })}
         onCancel={() =>
           setSwap((last) => ({
@@ -100,10 +117,7 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
             questions: last.questions,
           }))
         }
-        onDone={() => {
-          closeKey();
-          props.onReplaced();
-        }}
+        onDone={() => replaced("key")}
       />
       <WebhookQuestion
         {...shared}
@@ -112,13 +126,11 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
         title="Replace address?"
         line="The old address stops working."
         action="Replace"
-        failed="Couldn’t replace · the old address still works"
+        refused="Couldn’t replace · the old address still works"
+        replaces="address"
         ask={actions.replaceAddress}
         onCancel={onClose}
-        onDone={() => {
-          onClose();
-          props.onReplaced();
-        }}
+        onDone={() => replaced("address")}
       />
       <WebhookQuestion
         {...shared}
@@ -127,7 +139,8 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
         title={`Remove ${webhook.name}?`}
         line="Its address stops working."
         action="Remove"
-        failed={null}
+        refused="Couldn’t remove"
+        replaces={null}
         ask={actions.remove}
         onCancel={onClose}
         onDone={() => {
@@ -139,7 +152,16 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
   );
 }
 
+/** What there is to copy after it was replaced; no key makes a new address. */
+const NEW_PARTS = {
+  key: ["key"],
+  tool: [],
+  none: ["address"],
+  address: ["address"],
+} as const satisfies Record<WebhookReplaced, ReadonlyArray<WebhookCopyPart>>;
+
 function WebhookQuestion(props: {
+  readonly webhook: ConnectorWebhook;
   readonly open: boolean;
   readonly pending: boolean;
   readonly opener: HTMLElement | null;
@@ -147,17 +169,25 @@ function WebhookQuestion(props: {
   /** What stops working. A failure takes its place. */
   readonly line: string;
   readonly action: "Replace" | "Remove";
-  readonly failed: string | null;
+  /** Said when the server refused, and so changed nothing. */
+  readonly refused: string;
+  /** What it replaces, or null where it removes the webhook. */
+  readonly replaces: WebhookReplaced | null;
   readonly ask: () => Promise<WebhookOutcome>;
   readonly onCancel: () => void;
   readonly onDone: () => void;
   readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
 }) {
-  const [failure, setFailure] = useState<string | null>(null);
+  const { webhook, replaces } = props;
+  const [failure, setFailure] = useState<{
+    readonly text: string;
+    readonly lost: LostReplacement<WebhookReplaced> | null;
+  } | null>(null);
   const close = (then: () => void): void => {
     setFailure(null);
     then();
   };
+  useLostReplacement(failure?.lost ?? null, webhook, () => close(props.onDone));
   return (
     <ConfirmDestructiveDialog
       open={props.open}
@@ -172,7 +202,7 @@ function WebhookQuestion(props: {
           props.line
         ) : (
           <span role="alert">
-            <WebhookWords tone="bad">{failure}</WebhookWords>
+            <WebhookWords tone="bad">{failure.text}</WebhookWords>
           </span>
         )
       }
@@ -184,11 +214,17 @@ function WebhookQuestion(props: {
         setFailure(null);
         void props.ask().then((outcome) => {
           if (outcome === "done") close(props.onDone);
-          else if (outcome !== "held") {
-            setFailure(
-              props.failed ??
-                webhookFailure("Couldn’t remove", outcome === "offline"),
-            );
+          else if (outcome === "offline") {
+            setFailure({
+              text: webhookFailure(
+                `Couldn’t ${props.action.toLowerCase()}`,
+                true,
+              ),
+              lost:
+                replaces === null ? null : { what: replaces, before: webhook },
+            });
+          } else if (outcome !== "held") {
+            setFailure({ text: props.refused, lost: null });
           }
         });
       }}

@@ -28,8 +28,14 @@ import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
-/** Closes the settings with `close`, once nothing unsaved is lost by it. */
-type LeaveSettings = (close: () => void) => void;
+/**
+ * Closes the settings with `close`, once nothing unsaved is lost by it. The
+ * question about a webhook's text gives the focus back to `opener`.
+ */
+export type LeaveSettings = (
+  close: () => void,
+  opener: HTMLElement | null,
+) => void;
 
 /** The bot's webhooks among its triggers. */
 export function BotWebhooks(props: {
@@ -125,10 +131,10 @@ function useWebhookReceiver(
   if (chatId === null || name === null) return null;
   return {
     name,
-    onOpen: () =>
+    onOpen: (opener) =>
       onLeave(() => {
         if (openTaskChat(bot.taskId, chatId, null)) closeBotSettings();
-      }),
+      }, opener),
   };
 }
 
@@ -156,7 +162,7 @@ export function BotWebhookRequests(props: {
         requestJump(hostId, chatId, { kind: "message", messageId });
       }
       closeBotSettings();
-    });
+    }, null);
   return (
     <WebhookRecentRequests
       name={webhook.name}

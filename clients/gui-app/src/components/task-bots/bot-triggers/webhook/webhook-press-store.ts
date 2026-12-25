@@ -32,6 +32,7 @@ interface WebhookPressState {
     bindingId: string,
     parts: ReadonlyArray<WebhookCopyPart>,
   ) => void;
+  /** A copy that worked, which also ends what the line says of one that failed. */
   readonly markCopied: (bindingId: string, part: WebhookCopyPart) => void;
 }
 
@@ -49,16 +50,16 @@ export const useWebhookPressStore = create<WebhookPressState>()((set) => ({
   setToCopy: (bindingId, parts) =>
     set((state) => ({ toCopy: { ...state.toCopy, [bindingId]: parts } })),
   markCopied: (bindingId, part) =>
-    set((state) => {
-      const left = state.toCopy[bindingId];
-      if (left === undefined || !left.includes(part)) return state;
-      return {
-        toCopy: {
-          ...state.toCopy,
-          [bindingId]: left.filter((entry) => entry !== part),
-        },
-      };
-    }),
+    set(({ presses, toCopy }) => ({
+      presses:
+        presses[bindingId]?.result === "copy-failed"
+          ? { ...presses, [bindingId]: undefined }
+          : presses,
+      toCopy: {
+        ...toCopy,
+        [bindingId]: toCopy[bindingId]?.filter((entry) => entry !== part),
+      },
+    })),
 }));
 
 /** Moves whenever a request comes in or what became of one changes. */

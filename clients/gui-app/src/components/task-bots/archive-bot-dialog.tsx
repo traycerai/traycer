@@ -296,6 +296,9 @@ export function ArchiveBotDialog(props: {
         {removed.length > 0 ? (
           <p>{`${countBotRules(removed)} ${removed.length === 1 ? "is" : "are"} removed for good.`}</p>
         ) : null}
+        {inUse.isError ? (
+          <p>Couldn&apos;t check its triggers. They stay with the bot.</p>
+        ) : null}
         <BotRulesList
           rules={removed}
           choice={listChoice}

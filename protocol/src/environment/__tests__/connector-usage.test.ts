@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { connectorUsageResponseSchema } from "../connector-bindings";
-import type { EnvironmentConnectorSummary } from "../connector-installs";
-import { connectorUsageBots } from "../connector-usage";
+import {
+  CONNECTOR_ACCESS_ENDED,
+  type ConnectorInstallSummary,
+  type EnvironmentConnectorSummary,
+} from "../connector-installs";
+import { connectorUsageBots, webhookUsageBots } from "../connector-usage";
 
 const ENVIRONMENT_ID = "env_01J0000000000000000000000A";
 const INSTALL_KEY = "slack-install";
@@ -50,6 +54,40 @@ function service(
               ownershipGeneration: OWNERSHIP_GENERATION,
               credentialRevision: 1,
             },
+    },
+  };
+}
+
+/** A Sentry service whose one install is in this state. */
+function sentryService(
+  status: ConnectorInstallSummary["status"],
+  statusReason: string | null,
+): EnvironmentConnectorSummary {
+  return {
+    catalogueId: "sentry",
+    tools: null,
+    events: {
+      status,
+      installs: [
+        {
+          id: INSTALL_KEY,
+          environmentId: ENVIRONMENT_ID,
+          provider: "sentry",
+          vendorAccountId: null,
+          vendorAccountLabel: null,
+          botAddress: null,
+          status,
+          statusReason,
+        },
+      ],
+    },
+    actionSnapshot: {
+      tools: null,
+      install: {
+        installKey: INSTALL_KEY,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        credentialRevision: 1,
+      },
     },
   };
 }
@@ -233,6 +271,52 @@ describe("connector usage projection", () => {
     ).toBeNull();
   });
 
+  const sentryRow = (ownershipGeneration: string) => ({
+    provider: "sentry",
+    installKey: INSTALL_KEY,
+    ownershipGeneration,
+    complete: true,
+    total: 1,
+    bots: [BOT],
+  });
+
+  it.each([
+    ["waiting", "awaiting_approval", "sentry_admin_requested"],
+    ["lost", "disconnected", CONNECTOR_ACCESS_ENDED],
+  ] as const)(
+    "keeps the bots of a %s install, whatever generation the answer names",
+    (_label, status, statusReason) => {
+      for (const generation of [
+        OWNERSHIP_GENERATION,
+        "00000000-0000-4000-8000-000000000002",
+      ]) {
+        expect(
+          connectorUsageBots(
+            sentryService(status, statusReason),
+            usage([sentryRow(generation)]),
+          ),
+        ).toEqual([BOT]);
+      }
+      expect(
+        connectorUsageBots(sentryService(status, statusReason), usage([])),
+      ).toBeNull();
+    },
+  );
+
+  it("tells a lost connection from one disconnected by hand", () => {
+    const answer = usage([sentryRow(OWNERSHIP_GENERATION)]);
+
+    expect(
+      connectorUsageBots(
+        sentryService("disconnected", CONNECTOR_ACCESS_ENDED),
+        answer,
+      ),
+    ).toEqual([BOT]);
+    expect(
+      connectorUsageBots(sentryService("disconnected", null), answer),
+    ).toBeNull();
+  });
+
   it("treats an empty complete current install as zero bots", () => {
     const answer = usage([
       {
@@ -248,5 +332,39 @@ describe("connector usage projection", () => {
     expect(connectorUsageBots(service("slack", "connected"), answer)).toEqual(
       [],
     );
+  });
+});
+
+describe("webhook usage", () => {
+  function answerWith(webhooks: unknown) {
+    return { environmentId: ENVIRONMENT_ID, installs: [], webhooks };
+  }
+
+  it("gives the bots of a complete read", () => {
+    const answer = connectorUsageResponseSchema.parse(
+      answerWith({ complete: true, total: 1, bots: [BOT] }),
+    );
+
+    expect(webhookUsageBots(answer)).toEqual([BOT]);
+  });
+
+  it("gives no bots for an incomplete read", () => {
+    const answer = connectorUsageResponseSchema.parse(
+      answerWith({ complete: false, total: null, bots: [] }),
+    );
+
+    expect(webhookUsageBots(answer)).toBeNull();
+  });
+
+  it("reads an answer that says nothing about webhooks as unknown", () => {
+    expect(webhookUsageBots(usage([]))).toBeNull();
+  });
+
+  it("refuses a complete read whose total is not its number of bots", () => {
+    expect(
+      connectorUsageResponseSchema.safeParse(
+        answerWith({ complete: true, total: 2, bots: [BOT] }),
+      ).success,
+    ).toBe(false);
   });
 });

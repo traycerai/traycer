@@ -115,6 +115,7 @@ import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import {
   webhookRequestFindText,
   webhookRequestParts,
@@ -176,6 +177,8 @@ export interface ChatFindUnitReading {
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
   readonly courierNames: CourierNames;
+  /** The words a webhook's card draws, where its bot's list holds it. */
+  readonly webhookWords: ReadWebhookCardWords;
 }
 
 /**
@@ -483,7 +486,7 @@ function chatFindUnitsForMessage(
         }
         const proposal =
           item.segment.kind === "tool"
-            ? proposalFindText(item.segment, true)
+            ? proposalFindText(item.segment, true, rendering.webhookWords)
             : null;
         if (proposal !== null) {
           const card = proposalCard(item.segment.id, proposal);
@@ -732,7 +735,13 @@ function textCard(
       managedCommand.event === "restarted"
         ? managedCommand.effectiveCommand
         : asked;
-    return { cardId: commandUnitId, texts: [{ unitId: commandUnitId, text }] };
+    return {
+      cardId: commandUnitId,
+      texts: [
+        { unitId, text: searchableLine(managedCommand.description) },
+        { unitId: commandUnitId, text },
+      ],
+    };
   }
   return null;
 }
@@ -742,7 +751,7 @@ function toolCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = proposalFindText(segment, false);
+    const proposal = proposalFindText(segment, false, reading.webhookWords);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
   const { input, requestId, secret, settlement } = segment.request;
@@ -1384,7 +1393,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [searchableLine(segment.skillChange.name)];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
-  // Its line names it by a description; the command is a unit of its own.
+  // Its name and its command are units of its card (`textCard`).
   if (segment.managedCommand !== null) return [];
   // Its card shows the picture, and what was asked for in a fold.
   if (segment.toolName === "image_generation") return [];

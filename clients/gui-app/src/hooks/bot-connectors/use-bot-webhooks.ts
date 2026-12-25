@@ -162,6 +162,15 @@ interface SettledWebhookWrite {
   readonly listed: (webhooks: WebhookList) => WebhookList;
 }
 
+function isNewerInstant(
+  candidate: string | null,
+  current: string | null,
+): boolean {
+  if (candidate === null) return false;
+  if (current === null) return true;
+  return Date.parse(candidate) > Date.parse(current);
+}
+
 async function sendWebhookWrite(
   pressed: PressedWebhookWrite,
   write: BotWebhookWrite,
@@ -192,14 +201,35 @@ async function sendWebhookWrite(
     };
   }
   const { webhook } = answer;
+  if (answer.op === "webhooks.test") {
+    return {
+      webhook,
+      listed: (webhooks) =>
+        webhooks.map((entry) =>
+          entry.bindingId === webhook.bindingId &&
+          isNewerInstant(webhook.lastTest, entry.lastTest)
+            ? { ...entry, lastTest: webhook.lastTest }
+            : entry,
+        ),
+    };
+  }
+  if (answer.op === "webhooks.create") {
+    return {
+      webhook,
+      listed: (webhooks) =>
+        webhooks.some((entry) => entry.bindingId === webhook.bindingId)
+          ? webhooks.map((entry) =>
+              entry.bindingId === webhook.bindingId ? webhook : entry,
+            )
+          : [...webhooks, webhook],
+    };
+  }
   return {
     webhook,
     listed: (webhooks) =>
-      webhooks.some((entry) => entry.bindingId === webhook.bindingId)
-        ? webhooks.map((entry) =>
-            entry.bindingId === webhook.bindingId ? webhook : entry,
-          )
-        : [...webhooks, webhook],
+      webhooks.map((entry) =>
+        entry.bindingId === webhook.bindingId ? webhook : entry,
+      ),
   };
 }
 
@@ -213,15 +243,13 @@ export function useBotWebhookWriteMutation(
   bot: ConnectorBotKey,
 ): UseMutationResult<ConnectorWebhook | null, Error, BotWebhookWrite> {
   const viewer = useBotConnectorViewer();
-  return usePressCapturedMutation<
+  const mutation = usePressCapturedMutation<
     ConnectorWebhook | null,
     Error,
     BotWebhookWrite,
     PressedWebhookWrite
   >(usePressedWebhookWrite(bot, viewer), {
     mutationKey: botConnectorMutationKeys.writeWebhooks(viewer, bot),
-    // A write can carry a tool's own secret. The cache drops it as soon as
-    // the control that sent it is gone.
     gcTime: 0,
     mutationFn: async (write, pressed) => {
       const scope = { client: pressed.client, signIn: pressed.drawn };
@@ -241,6 +269,14 @@ export function useBotWebhookWriteMutation(
       }
     },
   });
+  // A write can carry a tool's own secret, and the cache keeps a write for as
+  // long as the control that sent it is drawn. So it lets go once it settled.
+  const { isIdle, isPending, reset } = mutation;
+  const settled = !isIdle && !isPending;
+  useEffect(() => {
+    if (settled) reset();
+  }, [settled, reset]);
+  return mutation;
 }
 
 /**

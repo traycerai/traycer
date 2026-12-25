@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { connectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
 
 /**
@@ -19,7 +18,7 @@ const bindingId = lazySchema(() => z.string().uuid());
 const requestId = lazySchema(() =>
   z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "not a request id"),
 );
-const instant = lazySchema(() => connectorBindingSchema.shape.createdAt);
+const instant = lazySchema(() => z.string().datetime({ offset: true }));
 const count = lazySchema(() => z.number().int().nonnegative());
 
 export const connectorWebhookNameSchema = lazySchema(() =>
@@ -158,6 +157,8 @@ export const connectorWebhookCreateSchema = lazySchema(() => {
     bindingId,
     name: connectorWebhookNameSchema.nullable(),
     instruction: connectorWebhookInstructionSchema.nullable(),
+    /** The worker or thread that gets the requests; null is the bot itself. */
+    receiverChatId: identifier.nullable(),
   });
   return z.discriminatedUnion("keyKind", [
     added.extend({
@@ -350,6 +351,12 @@ const heldWebhookSchema = lazySchema(() =>
   }),
 );
 export type ConnectorHeldWebhook = z.infer<typeof heldWebhookSchema>;
+const heldWebhookReaderSchema = lazySchema(() =>
+  z.object({
+    ...heldWebhookSchema.shape,
+    receiver: z.union([z.literal("bot"), z.object({ chatId: identifier })]),
+  }),
+);
 
 /** Every answer lists the bot's webhooks as they are after the call. */
 export const connectorWebhookSetResponseSchema = lazySchema(() => {
@@ -370,6 +377,20 @@ export const connectorWebhookSetResponseSchema = lazySchema(() => {
 export type ConnectorWebhookSetResponse = z.infer<
   typeof connectorWebhookSetResponseSchema
 >;
+export const connectorWebhookSetResponseReaderSchema = lazySchema(() => {
+  const webhooks = z.array(heldWebhookReaderSchema).max(1_000);
+  return z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("listed"), webhooks }),
+    z.object({ kind: z.literal("set"), bindingId, webhooks }),
+    z.object({ kind: z.literal("needs_person"), webhooks }),
+    z.object({
+      kind: z.literal("refused"),
+      message: z.string().min(1).max(300),
+      webhooks,
+    }),
+    z.object({ kind: z.literal("unavailable"), webhooks }),
+  ]);
+});
 
 /**
  * A request as a chat draws it. The bot reads the message's own text; nothing
@@ -427,6 +448,8 @@ export const webhookStampSchema = lazySchema(() =>
     state: z.enum(["adding", "waiting", "done", "failed", "dismissed"]),
     /** One line, for a `failed` card. */
     reason: z.string().min(1).max(300).nullable(),
+    /** Copied into a fork, where nobody can answer it: drawn without buttons. */
+    forkedWithoutAnswer: z.literal(true).optional(),
   }),
 );
 export type WebhookStamp = z.infer<typeof webhookStampSchema>;

@@ -49,6 +49,10 @@ import { ViewerContext } from "./viewer-context";
  * `&fail=add,test` leaves those calls without an answer, `&slow=1000` holds
  * every write that many milliseconds, and `&viewer` draws it for someone who
  * can only look. `window.__webhookCalls` lists what was sent.
+ *
+ * A conversation scene also answers `window.__openFind()`, which no keybinding
+ * reaches here, and `window.__receive(n)`, which brings that many more
+ * requests in below as a running webhook would.
  */
 
 // The whole chat, which the scenes of a card alone do without.
@@ -325,7 +329,42 @@ const CONVERSATIONS: Readonly<Record<string, ChatMessage[]>> = {
       ).join("\n"),
     }),
   ],
+  "long-field": [
+    request(today(18, 40), {
+      name: "Alerts",
+      title: "Nightly latency check",
+      fields: [
+        {
+          label: "monitoring.subsystem.latency.p95.rolling.window",
+          value: "2.31 s above the agreed 1.80 s",
+        },
+        { label: "region", value: "eu-west" },
+      ],
+      raw: '{"monitoring.subsystem.latency.p95.rolling.window":"2.31 s above the agreed 1.80 s","region":"eu-west"}',
+    }),
+  ],
+  "c-remove-out": [
+    cardRow(today(18, 20), CARDS["c-used"]),
+    botSays(today(18, 21), "I’ll look into each alert as it arrives."),
+  ],
 };
+
+/** A request and the bot's reply to it, arriving below what is drawn. */
+function arrival(nth: number): ReadonlyArray<ChatMessage> {
+  const at = today(19, 0) + nth * 60_000;
+  return [
+    request(at, {
+      name: "Alerts",
+      title: `Checkout errors above 5% · ${String(nth)}`,
+      fields: [
+        { label: "Service", value: "web-checkout" },
+        { label: "Status", value: "Triggered" },
+      ],
+      raw: `{"title":"Checkout errors above 5% · ${String(nth)}","Service":"web-checkout","Status":"Triggered"}`,
+    }),
+    botSays(at + 10_000, `Alert ${String(nth)} investigated.`),
+  ];
+}
 
 const sceneName = PARAMS.get("scene") ?? "";
 const conversation = Object.hasOwn(CONVERSATIONS, sceneName)
@@ -482,6 +521,7 @@ export function Fixture(): ReactElement {
                           hostId={HOST_ID}
                           bot={!PARAMS.has("worker")}
                           messages={conversation}
+                          arrival={arrival}
                         />
                       </Suspense>
                     </div>

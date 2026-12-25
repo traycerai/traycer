@@ -74,6 +74,7 @@ import { openDesktopPreferences } from "@/lib/persist/preference-storage";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const EPIC_ID = "epic-queue-drop";
 const CHAT_ID = "chat-queue-drop";
@@ -396,7 +397,7 @@ async function sendUntilRetryQueued(
 }> {
   const { transport, store } = opened;
   const sent = opened.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(content),

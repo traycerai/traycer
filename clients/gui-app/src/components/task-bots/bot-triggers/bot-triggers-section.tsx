@@ -15,6 +15,7 @@ import {
   BotWebhooks,
   WebhookAddFailure,
   WebhookServiceRow,
+  type LeaveSettings,
 } from "@/components/task-bots/bot-triggers/webhook/bot-webhooks";
 import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
@@ -34,7 +35,7 @@ export function BotTriggersSection(props: {
   /** Null for a bot the server does not know. */
   readonly webhooks: BotWebhooksForm | null;
   /** Asks to close the settings with `close`, for a chat a webhook leads to. */
-  readonly onLeave: (close: () => void) => void;
+  readonly onLeave: LeaveSettings;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */

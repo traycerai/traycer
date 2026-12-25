@@ -68,10 +68,12 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
  * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
  * message it answers (`answersEvent`), which the bot's own text and a question
  * carry too. A permission request carries the change it is for (`change`,
- * `listening`), and a proposal card whether it adds the bot itself (`channel`),
- * who gets the events (`to`) and why it is asked for (`heldBecause`). Below it
- * the host deletes the three keys on blocks; an older reader drops the others
- * itself.
+ * `listening`), and a proposal card whether it adds the bot itself (`channel`)
+ * or adds it to one place (`place`), who gets the events (`to`) and why it is
+ * asked for (`heldBecause`). An approval carries a quiet line too, and
+ * `connector_line.stamped` writes one after its request settled. Below it the
+ * host deletes the three keys on blocks and drops that event; an older reader
+ * drops the others itself.
  *
  * A tool call may also be the card of a webhook the bot asked for or showed
  * (`webhook`). The host writes it on a block of its own, so a line below is

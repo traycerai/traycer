@@ -11,6 +11,7 @@ import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-sett
 import { useBotWebhookWriteMutation } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { botConnectorMutationKeys } from "@/lib/query-keys";
 
@@ -31,6 +32,17 @@ export interface WebhookCardAnswer {
   readonly sending: Answer | null;
   /** Why the last answer changed nothing, on a card that still asks. */
   readonly failure: string | null;
+  /**
+   * Whether this card's computer takes an answer at all: an older one has no
+   * way to be told, so nothing is offered that only it could write down.
+   */
+  readonly settles: boolean;
+  /** Whether an answer given here is with the computer or on its way to it. */
+  readonly settling: boolean;
+  /** Tells the computer the webhook is there, for a card it still asks for. */
+  readonly tellSettled: () => Promise<void>;
+  /** Whether the answer given here asked for the bot's next webhooks too. */
+  readonly askedAlways: boolean;
   /** Adds the webhook, and with `always` the bot's next ones by themselves. */
   readonly allow: (always: boolean) => void;
   readonly resume: (webhook: ConnectorWebhook) => void;
@@ -47,8 +59,14 @@ export function useWebhookCardAnswer(input: {
   const { bot, blockId, stamp } = input;
   const { bindingId } = stamp;
   const viewer = useBotConnectorViewer();
+  // Only a computer that has the call can write a card's answer down.
+  const settles = useHostSupportsMethod(input.hostId, "chat.triggerProposal");
   const slot = useWriteSlot<Answer>();
   const [given, setGiven] = useState<Given | null>(null);
+  const [telling, setTelling] = useState(false);
+  // Try again asks for what the answer asked for: an Always allow that could
+  // not be written down is still the answer the person gave.
+  const [askedAlways, setAskedAlways] = useState(false);
   const write = useBotWebhookWriteMutation(bot);
   const settle = useHostMutation({
     client: useHostClientForHostId(input.hostId),
@@ -81,10 +99,18 @@ export function useWebhookCardAnswer(input: {
         release();
       });
   };
+  // A refusal gives the word back: the card says it again when it is drawn.
+  const tellSettled = (): Promise<void> => {
+    setTelling(true);
+    return tell("allowed").then(
+      () => undefined,
+      () => setTelling(false),
+    );
+  };
   // The webhook is as the person asked whether or not the computer takes this:
-  // an older one refuses it.
+  // an older one lacks the call.
   const settled = (): WebhookStamp => {
-    void tell("allowed").catch(() => undefined);
+    if (settles) void tellSettled();
     return {
       ...stamp,
       kind: stamp.kind === "ask" ? "added" : stamp.kind,
@@ -102,12 +128,23 @@ export function useWebhookCardAnswer(input: {
         : drawn,
     sending: slot.holder,
     failure: slot.holder === null ? (current?.failure ?? null) : null,
-    allow: (always) =>
+    settles,
+    settling: telling,
+    tellSettled,
+    askedAlways,
+    allow: (always) => {
       press(
         "allow",
         async () => {
-          const { name, instruction } = stamp;
-          const added = { ...bot, bindingId, name, instruction };
+          setAskedAlways(always);
+          const { name, instruction, receiverChatId } = stamp;
+          const added = {
+            ...bot,
+            bindingId,
+            name,
+            instruction,
+            receiverChatId,
+          };
           await write.mutateAsync({
             op: "webhooks.create",
             write:
@@ -125,7 +162,8 @@ export function useWebhookCardAnswer(input: {
           },
           failure: null,
         }),
-      ),
+      );
+    },
     resume: ({ updatedAt }) =>
       press(
         "resume",

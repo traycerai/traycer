@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkLoginDeepLinkDelivery } from "@traycer-clients/shared/platform/runner-host";
 import { MobileConnectorReturns } from "../src/connector-returns";
+import { MobileWebhookLinks } from "../src/webhook-links";
 import {
   CONNECTOR_RETURN_CONFIG,
   CONNECTOR_RETURN_SCHEME,
@@ -90,6 +91,7 @@ function deferred<T>(): {
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   connectorHistory.value = "";
   connectorHistory.read.mockReset();
   connectorHistory.read.mockImplementation(async () => ({
@@ -120,6 +122,25 @@ describe("MobileLinkLoginDeepLinks", () => {
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
 
     expect(received).toEqual([NORMALIZED]);
+  });
+
+  it("leaves the Webhook address to its taker and passes every other on to sign-in", async () => {
+    const app = fakeApp(undefined);
+    const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+    const webhookLinks = new MobileWebhookLinks("traycer");
+    const opened = vi.fn();
+    webhookLinks.onOpened(opened);
+    deepLinks.start([webhookLinks]);
+    await app.launchRead;
+    const received: string[] = [];
+    deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
+
+    app.open("traycer://settings/connectors/webhook");
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    app.open(PAYLOAD);
+    expect(received).toEqual([NORMALIZED]);
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 
   it("delivers a warm open straight to the subscriber", async () => {
@@ -285,6 +306,33 @@ describe("MobileLinkLoginDeepLinks", () => {
   });
 
   describe("other takers of an address", () => {
+    it("opens Settings at Webhook for the press that launched the app, and not again when the page reloads", async () => {
+      const launched =
+        "traycer://settings/connectors/webhook?press=press-1&environment=env-1";
+      const loadPage = async () => {
+        const app = fakeApp(launched);
+        const webhookLinks = new MobileWebhookLinks("traycer");
+        const opened = vi.fn();
+        webhookLinks.onOpened(opened);
+        new MobileLinkLoginDeepLinks(app.plugin).start([webhookLinks]);
+        await app.launchRead;
+        return { app, opened };
+      };
+
+      const first = await loadPage();
+      expect(first.opened).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "env-1",
+      });
+
+      const reloaded = await loadPage();
+      expect(reloaded.opened).not.toHaveBeenCalled();
+
+      reloaded.app.open("traycer://settings/connectors/webhook?press=press-2");
+      expect(reloaded.opened).toHaveBeenCalledExactlyOnceWith({
+        environmentId: null,
+      });
+    });
+
     it("offers it to each in order, with how it arrived, until one takes it", async () => {
       const launched = "traycer://fake/launched";
       const opened = "traycer://fake/opened";

@@ -229,6 +229,7 @@ import {
   useChatTileSurfaceRevision,
 } from "@/lib/chats/chat-tile-surface-owner";
 import { epicTerminalUiIdentityKey } from "@/lib/terminals/pending-create-identity";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
   useEpicTerminalAuthority: () => ({
@@ -659,17 +660,11 @@ vi.mock(
 
 const taskSelection = vi.hoisted(() => ({ enabled: false }));
 
-vi.mock(
-  "@traycer-clients/shared/host-transport/served-stream-majors",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
-    >()),
-    get TASK_STATE_SELECTION_SUPPORTED() {
-      return taskSelection.enabled;
-    },
-  }),
-);
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  get TASK_STATE_SELECTION_SUPPORTED() {
+    return taskSelection.enabled;
+  },
+}));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
@@ -5976,7 +5971,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
       };
       act(() => {
         owner.handle.store.getState().sendMessage({
-          content,
+          content: sendable(content),
           sender: { type: "user", userId: "clicked-owner" },
           settings: {
             ultracode: false,

@@ -33,6 +33,7 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { fakeChatActions } from "./use-chat-message-actions-fixtures";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -140,6 +141,7 @@ function inputWith(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
     ...overrides,
   };

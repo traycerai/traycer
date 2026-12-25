@@ -1,7 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
@@ -85,6 +84,24 @@ describe("WebhookCardLive, the webhook itself", () => {
     expect(writes()).toEqual([
       { op: "webhooks.test", bindingId: ALERTS_ID, bot: BOT },
     ]);
+  });
+
+  it("offers no second Pause while the first is on its way", async () => {
+    const user = userEvent.setup();
+    const gate = hold();
+    server.holds["bindings.state"] = gate.held;
+    await mountAdded({});
+
+    await user.click(button("More for Alerts"));
+    await user.click(screen.getByRole("menuitem", { name: "Pause" }));
+    await user.click(button("More for Alerts"));
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Recent requests", "Key", "Edit", "Remove"]);
+
+    await user.keyboard("{Escape}");
+    await gate.release();
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
   });
 
   it("pauses from the menu and resumes from the card", async () => {
@@ -222,39 +239,56 @@ describe("WebhookCardLive, without the list", () => {
     expect(calls).toEqual([]);
   });
 
-  function forked(timestamp: number): ChatEvent {
-    return {
-      eventId: "fork",
-      type: "chat.forked",
-      timestamp,
-      clientActionId: null,
-      actor: null,
-      message: null,
-      turnId: null,
-      messageId: null,
-      queueItemId: null,
-      approvalId: null,
-      blockId: null,
-      severity: "info",
-      metadata: { sourceChatId: "source", sourceHostId: "host-1" },
-    };
-  }
+  it.each([
+    { kind: "ask", heading: "Add webhook" },
+    { kind: "resume", heading: "Resume webhook" },
+  ] as const)(
+    "offers no answer and asks the server nothing for a waiting $kind card in a fork",
+    ({ kind, heading }) => {
+      mount({
+        stamp: stamp({ kind, forkedWithoutAnswer: true }),
+        webhooks: [ALERTS],
+      });
 
-  it("asks the server nothing for a card a fork copied", () => {
-    chatStore.setState({ events: [forked(Date.now())] });
-    mount({ stamp: ADDED, webhooks: [ALERTS] });
+      expect(
+        screen.getByRole("region", { name: `${heading}: Alerts` }),
+      ).toBeTruthy();
+      expect(screen.getByText(ALERTS.instruction)).toBeTruthy();
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(calls).toEqual([]);
+    },
+  );
 
-    expectStampAlone();
+  it("shows a failed card in a fork without Try again and asks the server nothing", () => {
+    mount({
+      stamp: stamp({
+        state: "failed",
+        reason: "no connection",
+        forkedWithoutAnswer: true,
+      }),
+      webhooks: [ALERTS],
+    });
+
+    expect(
+      screen.getByRole("region", { name: "Add webhook: Alerts" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Couldn’t add the webhook · no connection",
+    );
+    expect(screen.queryByRole("button")).toBeNull();
     expect(calls).toEqual([]);
   });
 
-  it("reads the list for a card drawn after the fork", async () => {
-    chatStore.setState({ events: [forked(0)] });
-    mount({ stamp: ADDED, webhooks: [ALERTS] });
+  it("shows an adding card in a fork as failed even while the fork runs", () => {
+    chatStore.setState({ runStatus: "running" });
+    mount({ stamp: stamp({ state: "adding", forkedWithoutAnswer: true }) });
 
-    expect(
-      await screen.findByRole("button", { name: "More for Alerts" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Couldn’t add the webhook",
+    );
+    expect(screen.queryByText("Adding")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(calls).toEqual([]);
   });
 
   it("draws from the stamp while the list does not answer", () => {

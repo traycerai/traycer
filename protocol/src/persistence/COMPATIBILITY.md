@@ -1037,8 +1037,8 @@ listening level) and `answersEvent` (the outside message the call answers); a
 text or question block may carry `answersEvent` too. An external message may
 carry its `place`, a `note` of what happened there, the `event` a trigger
 brought and `ended`. A request stamp may carry `change`, `listening` and
-`answersEvent`, a settlement `byName`, a connector proposal `channel`, and a
-trigger proposal `to` and `heldBecause`.
+`answersEvent`, a settlement `byName`, a connector proposal `channel` or
+`place`, and a trigger proposal `to` and `heldBecause`.
 
 `webhook` is an optional key in two places:
 
@@ -1057,6 +1057,10 @@ its completion and the projection drops its block from rows. The other keys
 sit on objects those lines' readers already strip unknown keys from, so
 nothing is frozen or removed for them. An outside-conversation key whose value
 a reader does not know reads as absent.
+
+An approval block may carry `connectorLine` too, for a change whose request
+was settled before the change was made. Its leaf is frozen through 1.70, the
+projection removes the key, and `connector_line.stamped` is not sent below 1.71.
 
 No new reader floor: an older chat-sync reader keeps the raw block, which its
 preserved variant re-emits verbatim, and an external message keeps the floor

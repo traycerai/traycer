@@ -56,6 +56,7 @@ const CONNECTOR_PROPOSAL_STAMP = {
   catalogueId: "github",
   reason: "PRIVATE-CONNECTOR-REASON",
   dismissed: true,
+  place: { name: "Launch team", state: "added" },
 };
 
 const TRIGGER_PROPOSAL_STAMP = {
@@ -887,8 +888,9 @@ describe("focused-copies tool calls", () => {
       name: "Deploys",
       instruction: "Say what shipped.",
       receiverChatId: "worker-1",
-      state: "done",
+      state: "waiting",
       reason: null,
+      forkedWithoutAnswer: true,
     };
     const block = parseTool({
       blockId: "t-webhook",

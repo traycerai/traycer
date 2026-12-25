@@ -36,7 +36,10 @@ import {
   type BotSettingsFieldWrite as FieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
-import { WebhookDiscardQuestion } from "@/components/task-bots/bot-triggers/webhook/bot-webhooks";
+import {
+  WebhookDiscardQuestion,
+  type LeaveSettings,
+} from "@/components/task-bots/bot-triggers/webhook/bot-webhooks";
 import {
   useBotWebhooksForm,
   type BotWebhooksForm,
@@ -530,7 +533,7 @@ interface WebhookTyping {
   /** The question before it is lost is open. */
   readonly asking: boolean;
   /** Runs `then` now, or once the person agreed to lose it. */
-  readonly leave: (then: () => void) => void;
+  readonly leave: LeaveSettings;
 }
 
 function webhookTyping(connectors: BotConnectorForms | null): WebhookTyping {
@@ -649,7 +652,7 @@ function ConnectorSections(props: {
   readonly name: string;
   readonly visit: EditorVisit | null;
   /** Runs `close` now, or once nothing unsaved is lost by it. */
-  readonly onLeave: (close: () => void) => void;
+  readonly onLeave: LeaveSettings;
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
@@ -1252,6 +1255,8 @@ interface Closing {
   readonly failed: WindowTab | null;
   /** Closes the window, and goes where the person was going. */
   readonly close: () => void;
+  /** What asked to close it, or null for the window's own X. */
+  readonly opener: HTMLElement | null;
 }
 
 const NOT_CLOSING: Closing = {
@@ -1259,6 +1264,7 @@ const NOT_CLOSING: Closing = {
   leaving: false,
   failed: null,
   close: () => undefined,
+  opener: null,
 };
 
 /**
@@ -1289,7 +1295,9 @@ function useWindowClosing(input: {
   // The webhook's own question took over.
   else if (written && webhook.asking) setClosing(NOT_CLOSING);
   const landed = written && failed === null && !held;
-  const leaveWritten = useEffectEvent(() => webhook.leave(closing.close));
+  const leaveWritten = useEffectEvent(() =>
+    webhook.leave(closing.close, closing.opener),
+  );
   useEffect(() => {
     if (landed) leaveWritten();
   }, [landed]);
@@ -1297,12 +1305,13 @@ function useWindowClosing(input: {
     asking: closing.asking,
     stay,
     /** Asked to close the window with `close`. */
-    request: (close: () => void): void => {
+    request: (close: () => void, opener: HTMLElement | null): void => {
       // A second press does not wait for a slow answer.
       if (writing && !closing.leaving)
-        setClosing({ ...NOT_CLOSING, leaving: true, close });
-      else if (held) setClosing({ ...NOT_CLOSING, asking: true, close });
-      else webhook.leave(close);
+        setClosing({ ...NOT_CLOSING, leaving: true, close, opener });
+      else if (held)
+        setClosing({ ...NOT_CLOSING, asking: true, close, opener });
+      else webhook.leave(close, opener);
     },
     /** Closes now, and drops what is unsaved. */
     discard: (): void => {
@@ -1623,7 +1632,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
   const requestClose = (): void => {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
-    else closing.request(() => closeSettingsOf(epicId, chat.id, props.opening));
+    else
+      closing.request(
+        () => closeSettingsOf(epicId, chat.id, props.opening),
+        null,
+      );
   };
   const saveAndClose = (): void => {
     // An unfinished trigger cannot be sent: its form says what it needs.

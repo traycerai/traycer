@@ -7,6 +7,10 @@ import {
   connectorInstallStatusSchema,
   connectorInstallSummarySchema,
   connectorServiceConnection,
+  CONNECTOR_ACCESS_ENDED,
+  sentryWaitingReason,
+  sentryConnectorInstallStartResponseSchema,
+  sentryConnectorInstallStartResponseReaderSchema,
   environmentConnectorSummarySchema,
   environmentConnectorsResponseSchema,
   environmentConnectorsResponseReaderSchema,
@@ -1316,5 +1320,144 @@ describe("naming the account to connect", () => {
     }).connectors;
     expect(read).toHaveProperty("github.accounts", [githubAccount]);
     expect(read).toEqual(summary);
+  });
+});
+
+describe("the approval a Sentry admin still has to give", () => {
+  const approval = {
+    url: "https://sentry.io/settings/acme/approve/",
+    endsAt: "2026-12-12T08:30:00.000Z",
+    yours: true,
+  };
+  const sentryInstall = {
+    ...slackInstall,
+    provider: "sentry",
+    status: "awaiting_approval",
+    statusReason: "sentry_admin_requested",
+  } as const;
+  const response = (row: object, status: string) => ({
+    connectors: [
+      {
+        ...slackConnector,
+        catalogueId: "sentry",
+        events: { status, installs: [row] },
+      },
+    ],
+  });
+  const readRow = (row: object, status: string) =>
+    environmentConnectorsResponseReaderSchema.parse(response(row, status))
+      .connectors[0]?.events?.installs[0];
+
+  it.each([
+    ["connected", "sentry_approval_ended"],
+    ["disconnected", CONNECTOR_ACCESS_ENDED],
+    ["awaiting_approval", "sentry_admin_requested"],
+  ])("reaches the app on a %s install", (status, statusReason) => {
+    const row = { ...sentryInstall, status, statusReason, approval };
+
+    expect(readRow(row, status)).toEqual(row);
+  });
+
+  it("may be left out, by the server and by the app", () => {
+    const without = response(sentryInstall, "awaiting_approval");
+    const withOne = response(
+      { ...sentryInstall, approval: { ...approval, url: null, endsAt: null } },
+      "awaiting_approval",
+    );
+
+    for (const written of [without, withOne]) {
+      expect(environmentConnectorsResponseSchema.parse(written)).toEqual(
+        written,
+      );
+      expect(environmentConnectorsResponseReaderSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+  });
+
+  it("is served only with an https link", () => {
+    const served = (url: string) =>
+      environmentConnectorsResponseSchema.safeParse(
+        response(
+          { ...sentryInstall, approval: { ...approval, url } },
+          "awaiting_approval",
+        ),
+      ).success;
+
+    expect(served(approval.url)).toBe(true);
+    expect(served("https://traycer.ai/sentry/approve#tok_abc123")).toBe(true);
+    expect(served("http://sentry.io/settings/acme/approve/")).toBe(false);
+    expect(served("https://user@traycer.ai/sentry/approve#tok_abc123")).toBe(
+      false,
+    );
+  });
+
+  it("is dropped when the app can't read it, and the install stays", () => {
+    expect(
+      readRow(
+        { ...sentryInstall, approval: { ...approval, later: true } },
+        "awaiting_approval",
+      ),
+    ).toEqual({ ...sentryInstall, approval });
+    expect(
+      readRow(
+        { ...sentryInstall, approval: { ...approval, yours: "later" } },
+        "awaiting_approval",
+      ),
+    ).toStrictEqual({ ...sentryInstall, approval: undefined });
+  });
+
+  it.each([
+    "sentry_admin_requested",
+    "sentry_admin_link_ended",
+    "sentry_admin_approved",
+  ])("names the waiting reason %s", (statusReason) => {
+    expect(sentryWaitingReason({ ...sentryInstall, statusReason })).toBe(
+      statusReason,
+    );
+  });
+
+  it.each([
+    ["another service", { provider: "slack" }],
+    ["a connected install", { status: "connected" }],
+    ["a reason added later", { statusReason: "sentry_admin_later" }],
+    ["no reason", { statusReason: null }],
+  ])("names no waiting reason for %s", (_label, change) => {
+    expect(
+      sentryWaitingReason({ ...sentryInstall, ...change }),
+    ).toBeUndefined();
+  });
+});
+
+describe("where a Sentry connection may start", () => {
+  const APP = "/sentry-apps/traycer/external-install/";
+  const accepted = (url: string) =>
+    [
+      sentryConnectorInstallStartResponseSchema,
+      sentryConnectorInstallStartResponseReaderSchema,
+    ].map(
+      (schema) =>
+        schema.safeParse({ kind: "authorization_required", url }).success,
+    );
+
+  it.each([`https://acme.sentry.io${APP}`, `https://sentry.io${APP}`])(
+    "opens %s",
+    (url) => {
+      expect(accepted(url)).toEqual([true, true]);
+    },
+  );
+
+  it.each([
+    "https://acme.sentry.io/settings/account/",
+    `https://a.b.sentry.io${APP}`,
+    `https://sentry.io.example.com${APP}`,
+    `https://evilsentry.io${APP}`,
+    `https://-acme.sentry.io${APP}`,
+    `https://acme-.sentry.io${APP}`,
+    `http://acme.sentry.io${APP}`,
+    `https://acme.sentry.io:8443${APP}`,
+    `https://user@acme.sentry.io${APP}`,
+  ])("refuses %s", (url) => {
+    expect(accepted(url)).toEqual([false, false]);
   });
 });

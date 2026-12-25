@@ -511,6 +511,7 @@ function messagePlaceCopy(
     shared: place.shared,
     thread: place.thread,
     threadTitle: place.threadTitle,
+    answerIn: place.answerIn,
     message: place.message,
     asked: place.asked,
     botsInARow: place.botsInARow,
@@ -627,6 +628,7 @@ function connectorProposalCopy(
     reason: NEUTRAL_ID,
     channel:
       stamp.channel === undefined ? undefined : channelCopy(stamp.channel),
+    place: stamp.place === undefined ? undefined : placeCopy(stamp.place),
   };
 }
 
@@ -645,6 +647,7 @@ function webhookStampCopy(stamp: WebhookStamp): Every<WebhookStamp> {
     receiverChatId: stamp.receiverChatId,
     state: stamp.state,
     reason: stamp.reason,
+    forkedWithoutAnswer: stamp.forkedWithoutAnswer,
   };
 }
 
@@ -665,6 +668,12 @@ function webhookRequestCopy(
     cut: request.cut,
     test: request.test,
   };
+}
+
+type ProposedPlace = NonNullable<ConnectorProposalStamp["place"]>;
+
+function placeCopy(place: ProposedPlace): Every<ProposedPlace> {
+  return { name: place.name, state: place.state };
 }
 
 type InstallSnapshot = TriggerProposalStamp["installSnapshot"];
@@ -985,6 +994,10 @@ export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
         ? null
         : decisionCopy(block.decision, request === null),
     request: request === null ? null : permissionStampCopy(request),
+    connectorLine:
+      block.connectorLine === undefined
+        ? undefined
+        : connectorLineCopy(block.connectorLine),
   };
   return copy;
 }
@@ -1055,6 +1068,7 @@ export function openApprovalCopy(block: ApprovalBlock): ApprovalBlock {
     inputDetail: null,
     decision: null,
     request: null,
+    connectorLine: undefined,
   };
   return copy;
 }

@@ -14,6 +14,7 @@ import {
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { NO_FILES } from "@/lib/composer/message-files";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -80,10 +81,11 @@ function doc(text: string): JsonContent {
 /** What the box submits for `content`, as an ordinary send with the handoff's settings. */
 function submit(
   content: JsonContent,
-  changes: Partial<ChatComposerSubmitInput> | undefined,
+  changes: Partial<Omit<ChatComposerSubmitInput, "files">> | undefined,
 ): ChatComposerSubmitInput {
   return {
     content,
+    files: NO_FILES,
     contentText: "",
     attachments: [],
     settings: SETTINGS,

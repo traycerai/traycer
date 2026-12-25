@@ -2060,12 +2060,17 @@ export interface ILinkLoginDeepLinkSource {
   ): Disposable;
 }
 
+/** The environment an opened address of Webhook names, or null. */
+export interface OpenedWebhookLink {
+  readonly environmentId: string | null;
+}
+
 /**
  * Openings of the address that shows Settings at Webhook. The shell keeps one
  * that arrives before `handler` does, and hands each over once.
  */
 export interface IWebhookLinkSource {
-  onOpened(handler: () => void): Disposable;
+  onOpened(handler: (link: OpenedWebhookLink) => void): Disposable;
 }
 
 /**

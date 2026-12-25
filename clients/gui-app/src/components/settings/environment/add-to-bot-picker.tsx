@@ -1,4 +1,6 @@
 import { useRef, type ReactNode } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -16,17 +18,22 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import {
   useActiveEpicHostId,
   useActiveEpicProjection,
 } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { displayTitle } from "@/lib/display-title";
 import { isEditableRole } from "@/lib/epic-permissions";
+import { readActiveEpicIdFromPath } from "@/lib/routes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import type { BotService } from "./bot-service";
-import { useEnvironmentOverrideHostList } from "./environment-host-controls-model";
+import {
+  useEnvironmentOverrideHostList,
+  type EnvironmentOverrideHost,
+} from "./environment-host-controls-model";
 import { NewBotItem } from "./new-bot-window";
 import { useLeaveSettingsForTask } from "./use-leave-settings-for-task";
 
@@ -57,18 +64,23 @@ export function AddToBotPicker(props: {
         align={props.align}
         className="w-max max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))] min-w-52"
       >
-        <PickerItems
-          service={props.service}
-          heading={props.heading}
-          opener={() => trigger.current}
-        />
+        {props.open ? (
+          <PickerItems
+            service={props.service}
+            heading={props.heading}
+            opener={() => trigger.current}
+          />
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
+const NO_BOTS: readonly PickableBot[] = [];
+
 interface PickableBot {
   readonly key: ConnectorBotKey;
+  /** Its computer, which is the task's where it names none. */
   readonly hostId: string | null;
   readonly name: string;
   readonly appearance: ChatAppearance | null;
@@ -80,28 +92,95 @@ function PickerItems(props: {
   readonly opener: () => HTMLElement | null;
 }): ReactNode {
   const { service } = props;
-  const task = useOpenTask();
+  const { task, bots, startable, loading } = usePickerChoices();
   const heading =
     props.heading === "service" ? service.addTo : (task?.name ?? null);
   return (
     <>
       {heading === null ? null : (
         <DropdownMenuLabel className="wrap-anywhere">
-          {heading}
+          <span className="tracking-normal normal-case">{heading}</span>
         </DropdownMenuLabel>
       )}
-      {task === null ? null : (
-        <TaskBots service={service} task={task} opener={props.opener} />
+      {bots.map((bot) => (
+        <BotItem
+          key={bot.key.botChatId}
+          service={service}
+          bot={bot}
+          opener={props.opener}
+        />
+      ))}
+      {loading ? (
+        <DropdownMenuItem disabled>
+          <MutedAgentSpinner />
+        </DropdownMenuItem>
+      ) : null}
+      {startable.length > 0 ? (
+        <NewBotItem
+          service={service}
+          taskId={task?.id ?? null}
+          hostIds={startable}
+        />
+      ) : null}
+      {bots.length > 0 || loading || startable.length > 0 ? null : (
+        <DropdownMenuItem disabled>No bots available</DropdownMenuItem>
       )}
-      <NewBotItem service={service} taskId={task?.id ?? null} />
     </>
   );
+}
+
+/** What the open task and the environment shown have to offer. */
+function usePickerChoices(): {
+  readonly task: OpenTask | null;
+  readonly bots: readonly PickableBot[];
+  /** The computers a new bot can start on. None while its task is opened. */
+  readonly startable: readonly string[];
+  /** Whether more may still be offered. */
+  readonly loading: boolean;
+} {
+  const task = useOpenTask();
+  const environment = useEnvironmentOverrideHostList();
+  const directory = useHostDirectoryReading(true);
+  const here = new Set(environment.hosts.map(({ hostId }) => hostId));
+  const taskLoading = task !== null && isTaskLoading(task.state);
+  const hostsLoading = environment.state !== "failed" && !environment.complete;
+  return {
+    task,
+    // A bot whose computer is in another environment would add it there.
+    bots: (task === null ? NO_BOTS : ownBots(task)).filter(
+      ({ hostId }) => hostId !== null && here.has(hostId),
+    ),
+    startable: taskLoading
+      ? []
+      : startableHostIds(environment.hosts, directory.entries),
+    loading: taskLoading || hostsLoading || directory.loading,
+  };
+}
+
+/**
+ * The computers of an environment the person can start a bot on, best first:
+ * this one, the other computers, then sandboxes. The directory lists none that
+ * is a teammate's own.
+ */
+function startableHostIds(
+  hosts: readonly EnvironmentOverrideHost[],
+  directory: readonly HostDirectoryEntry[] | undefined,
+): readonly string[] {
+  const rank = ({ isThisComputer, kind }: EnvironmentOverrideHost): number => {
+    if (isThisComputer) return 0;
+    return kind === "computer" ? 1 : 2;
+  };
+  return hosts
+    .filter(({ hostId }) => directory?.some((entry) => entry.hostId === hostId))
+    .toSorted((first, second) => rank(first) - rank(second))
+    .map(({ hostId }) => hostId);
 }
 
 interface OpenTask {
   readonly id: string;
   readonly name: string;
-  readonly state: OpenEpicState;
+  /** Null while the task is still being opened. */
+  readonly state: OpenEpicState | null;
   /** The computer that serves it, where a bot that names none is. */
   readonly hostId: string | null;
 }
@@ -114,7 +193,12 @@ function useOpenTask(): OpenTask | null {
   const id = tab?.epicId ?? null;
   const state = useActiveEpicProjection(id);
   const hostId = useActiveEpicHostId(id);
-  if (!tab || state === null || !mayAddBots(state)) return null;
+  const shownId = useRouterState({
+    select: ({ location }) => readActiveEpicIdFromPath(location.pathname),
+  });
+  if (!tab) return null;
+  // Only the task on screen is being opened. Another tab's may never be.
+  if (state === null ? shownId !== id : !mayAddBots(state)) return null;
   return {
     id: tab.epicId,
     name: displayTitle(tab.name, "epic"),
@@ -123,86 +207,66 @@ function useOpenTask(): OpenTask | null {
   };
 }
 
-function TaskBots(props: {
+function BotItem(props: {
   readonly service: BotService;
-  readonly task: OpenTask;
+  readonly bot: PickableBot;
   readonly opener: () => HTMLElement | null;
 }): ReactNode {
-  const { service, task } = props;
-  const environment = useEnvironmentOverrideHostList();
+  const { service, bot } = props;
   const leaveForTask = useLeaveSettingsForTask();
   const busy = useBotSettingsDialogStore((state) => state.target !== null);
 
-  function pick(bot: ConnectorBotKey): void {
+  function pick(): void {
     const opener = props.opener();
-    if (opener === null || !service.addToBot(bot, opener)) return;
+    if (opener === null || !service.addToBot(bot.key, opener)) return;
     const pending = useBotSettingsDialogStore.getState().pendingUsage;
     if (pending !== null)
-      leaveForTask(bot.taskId, () => settleUsageBotSettings(pending, null));
-  }
-
-  /** A bot whose computer is in another environment would add it there. */
-  function isHere(bot: PickableBot): boolean {
-    const hostId = bot.hostId ?? task.hostId;
-    return (
-      !environment.complete ||
-      environment.hosts.some((host) => host.hostId === hostId)
-    );
+      leaveForTask(bot.key.taskId, () => settleUsageBotSettings(pending, null));
   }
 
   return (
-    <>
-      {ownBots(task.state, task.id)
-        .filter(isHere)
-        .map((bot) => (
-          <DropdownMenuItem
-            key={bot.key.botChatId}
-            disabled={busy}
-            onSelect={() => pick(bot.key)}
-          >
-            <BotMascot
-              chatId={bot.key.botChatId}
-              appearance={bot.appearance}
-              size="sm"
-            />
-            <span className="min-w-0 truncate">{bot.name}</span>
-          </DropdownMenuItem>
-        ))}
-      {listLoading(task.state) ? (
-        <DropdownMenuItem disabled>
-          <MutedAgentSpinner />
-        </DropdownMenuItem>
-      ) : null}
-    </>
+    <DropdownMenuItem disabled={busy} onSelect={pick}>
+      <BotMascot
+        chatId={bot.key.botChatId}
+        appearance={bot.appearance}
+        size="sm"
+      />
+      <span className="min-w-0 truncate">{bot.name}</span>
+    </DropdownMenuItem>
   );
 }
 
 /** The person's own bots in a task, in the order its panel lists them. */
-function ownBots(state: OpenEpicState, taskId: string): readonly PickableBot[] {
-  return taskPanelBotsAndThreads(state).flatMap(({ chat, kind, title }) => {
-    const key = connectorBotKeyOf(taskId, chat);
-    return kind === "bot" && chat.ownedByViewer && key !== null
-      ? [
-          {
-            key,
-            hostId: chat.hostId,
-            name: title,
-            appearance: chat.appearance ?? null,
-          },
-        ]
-      : [];
-  });
+function ownBots(task: OpenTask): readonly PickableBot[] {
+  if (task.state === null) return NO_BOTS;
+  return taskPanelBotsAndThreads(task.state).flatMap(
+    ({ chat, kind, title }) => {
+      const key = connectorBotKeyOf(task.id, chat);
+      return kind === "bot" && chat.ownedByViewer && key !== null
+        ? [
+            {
+              key,
+              hostId: chat.hostId ?? task.hostId,
+              name: title,
+              appearance: chat.appearance ?? null,
+            },
+          ]
+        : [];
+    },
+  );
 }
 
 /** Whether the task is the person's to edit, as far as it has answered. */
 function mayAddBots(state: OpenEpicState): boolean {
+  if (!state.snapshotLoaded && state.snapshotFetchError !== null) return false;
   const role = actingPermissionRole(state);
   return role === null ? !state.snapshotLoaded : isEditableRole(role);
 }
 
-function listLoading(state: OpenEpicState): boolean {
+function isTaskLoading(state: OpenEpicState | null): boolean {
   return (
-    !state.chatRecordListFailed &&
-    !(state.snapshotLoaded && state.chatRecordListAuthoritative)
+    state === null ||
+    !state.snapshotLoaded ||
+    !(state.chatRecordListAuthoritative || state.chatRecordListFailed)
   );
 }
