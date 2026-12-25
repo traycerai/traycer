@@ -838,6 +838,45 @@ for (const size of [WIDE, PHONE]) {
       ).toBeVisible();
     });
 
+    for (const { name, scene, board } of [
+      { name: "Notes worker", scene: "", board: "worker" },
+      {
+        name: "Payments and billing alerts, first look",
+        scene: "&settings-listening=long",
+        board: "worker-long",
+      },
+    ])
+      test(`a row says which worker gets its events: ${board}`, async ({
+        page,
+      }, info) => {
+        if (size.touch) await page.setViewportSize({ width: 320, height: 640 });
+        const dialog = await openTriggers(
+          page,
+          size,
+          `pagerduty-worker${scene}`,
+        );
+        const row = dialog
+          .getByRole("list", { name: "Event triggers" })
+          .getByRole("listitem");
+        const worker = row.getByRole("button", { name, exact: true });
+        const last = row.getByRole("button", { name: /^Last incident /u });
+        await expect(last).toBeVisible();
+        await expect(row.getByText(name, { exact: true })).toHaveCount(1);
+        await shoot(page, info, `${prefix}-row-${board}`);
+        const [answers, goesTo, incident] = await Promise.all([
+          boxOf(row.getByText("Answers: a note on the incident")),
+          boxOf(worker),
+          boxOf(last),
+        ]);
+        expect(goesTo.y).toBeGreaterThanOrEqual(answers.y + answers.height);
+        expect(incident.y).toBeGreaterThanOrEqual(goesTo.y + goesTo.height);
+        await expectInside(row);
+        await expectWhole(worker);
+        if (size.touch) await expectTouchHeights(worker);
+        await worker.click();
+        await expect(dialog).toHaveCount(0);
+      });
+
     test("a paused row says Paused", async ({ page }, info) => {
       const dialog = await openTriggers(page, size, "pagerduty-paused");
       await expect(dialog.getByText("Paused", { exact: true })).toBeVisible();
