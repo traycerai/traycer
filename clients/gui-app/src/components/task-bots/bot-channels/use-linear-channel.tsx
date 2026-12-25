@@ -54,7 +54,10 @@ export function useLinearChannel(
     };
   return {
     provider: "linear",
-    disabled: args.locked || mentions.pending || mentions.names.opening,
+    disabled:
+      (choice === null ? args.addLocked : args.locked) ||
+      mentions.pending ||
+      mentions.names.opening,
     onPress: () => {
       if (choice !== null) mentions.toggle(linear, true);
       else if (whoCanConnect !== null) setAsked(true);

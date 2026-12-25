@@ -28,6 +28,7 @@ import {
   DISABLED_SLACK,
   EDITABLE,
   UNCONNECTED_GITHUB,
+  buttonOf,
   connectRequests,
   createServer,
   mountInTask,
@@ -47,6 +48,7 @@ import {
   INSTALLED,
   ISSUE,
   NOT_INSTALLED,
+  REMOVED,
   linearServer,
   type Linear,
 } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
@@ -658,20 +660,20 @@ describe("Linear's tile", () => {
 
   async function askDana(requestText: string | null): Promise<void> {
     const user = userEvent.setup();
-    await show(
-      {
-        choice: null,
-        services: [
-          slackService({
-            provider: "linear",
-            whoCanConnect: "Dana Reed",
-            requestText,
-          }),
-        ],
-        rows: null,
-      },
-      EDITABLE,
-    );
+    const server = linearServer({
+      choice: null,
+      services: [
+        slackService({
+          provider: "linear",
+          whoCanConnect: "Dana Reed",
+          requestText,
+        }),
+      ],
+      rows: null,
+    });
+    server.state.canEditMentions = false;
+    mountReviewer(server, EDITABLE);
+    await sectionLoaded();
     const tile = await screen.findByRole("button", { name: "Add to Linear" });
     await waitFor(() => expect(tile.matches(":disabled")).toBe(false));
 
@@ -706,6 +708,31 @@ describe("Linear's tile", () => {
     await askDana(null);
 
     expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+  });
+
+  it("holds the tile of a connected Linear from someone who may not change it", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [
+        {
+          ...UNCONNECTED_GITHUB,
+          installs: [{ installKey: "github-1", accountDisplayName: "Acme" }],
+        },
+        INSTALLED,
+      ],
+      mentions: [
+        { provider: "github", state: "everywhere", scopes: [], names: [] },
+        REMOVED,
+      ],
+      canEditMentions: false,
+    });
+    mountReviewer(server, EDITABLE);
+    await screen.findByRole("switch", { name: "GitHub" });
+
+    expect(
+      buttonOf(await screen.findByRole("button", { name: "Add to Linear" }))
+        .disabled,
+    ).toBe(true);
   });
 });
 
