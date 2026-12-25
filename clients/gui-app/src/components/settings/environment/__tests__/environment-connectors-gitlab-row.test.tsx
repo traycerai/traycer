@@ -315,11 +315,11 @@ describe("GitLab's Disconnect question", () => {
   it.each([
     {
       bots: 3,
-      text: `${REACH} Their accounts stay in acme on GitLab, so old answers keep their names.`,
+      text: "3 bots in Acme stop working with GitLab. Their accounts stay in acme on GitLab, so old answers keep their names.",
     },
     {
       bots: 1,
-      text: `${REACH} Its account stays in acme on GitLab, so old answers keep its name.`,
+      text: "1 bot in Acme stops working with GitLab. Its account stays in acme on GitLab, so old answers keep its name.",
     },
     { bots: 0, text: REACH },
     {
@@ -367,7 +367,7 @@ describe("GitLab's Disconnect question", () => {
 
     expect(
       await within(await screen.findByRole("dialog")).findByText(
-        `${REACH} Their accounts stay in acme on GitLab, so old answers keep their names.`,
+        "3 bots in Acme stop working with GitLab. Their accounts stay in acme on GitLab, so old answers keep their names.",
       ),
     ).toBeTruthy();
   });

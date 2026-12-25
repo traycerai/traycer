@@ -229,6 +229,17 @@ describe("a group the person took off, carried to the new list", () => {
       ]);
     },
   );
+
+  it("ticks nothing of a nested group that the new list still has on", () => {
+    const acme = group("9", "acme", 2, true);
+    const before = list([], [acme, payments]);
+    const takenOffParent = draftOf([], []);
+    const to = list([], [{ ...acme, selected: false }, payments]);
+
+    expect([...carryGitlabDraft(takenOffParent, before, to).ticked]).toEqual(
+      [],
+    );
+  });
 });
 
 describe("what a draft's ticks come to", () => {

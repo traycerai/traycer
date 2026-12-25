@@ -91,6 +91,7 @@ function deferred<T>(): {
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   connectorHistory.value = "";
   connectorHistory.read.mockReset();
   connectorHistory.read.mockImplementation(async () => ({
@@ -283,6 +284,99 @@ describe("MobileLinkLoginDeepLinks", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  describe("connector link integration", () => {
+    const url = `${CONNECTOR_RETURN_SCHEME}://settings/connectors/gitlab`;
+    const gitlab = { catalogueId: "gitlab", environmentId: null };
+
+    /** One WebView's start: its own instances over the storage they share. */
+    function startWebView(app: FakeApp) {
+      const links = new MobileConnectorLinks(CONNECTOR_RETURN_SCHEME);
+      const opened = vi.fn();
+      links.onConnectorLink(opened);
+      new MobileLinkLoginDeepLinks(app.plugin).start(null, links);
+      return opened;
+    }
+
+    it.each([false, true])(
+      "opens one launch once, announced both ways with openFirst=%s, and nothing when a new WebView is told of it again",
+      async (openFirst) => {
+        const announce = async () => {
+          const app = fakeApp(url);
+          const opened = startWebView(app);
+          if (openFirst) app.open(url);
+          await app.launchRead;
+          if (!openFirst) app.open(url);
+          return opened;
+        };
+
+        const first = await announce();
+        const again = await announce();
+
+        expect(first.mock.calls).toEqual([[gitlab]]);
+        expect(again).not.toHaveBeenCalled();
+      },
+    );
+
+    it("opens a link handled before when it is pressed while the launch is still being read", async () => {
+      const earlier = fakeApp(url);
+      startWebView(earlier);
+      await earlier.launchRead;
+      const app = fakeApp(undefined);
+      const opened = startWebView(app);
+
+      app.open(url);
+      await app.launchRead;
+
+      expect(opened.mock.calls).toEqual([[gitlab]]);
+    });
+
+    it("opens that link when the launch cannot be read", async () => {
+      const earlier = fakeApp(url);
+      startWebView(earlier);
+      await earlier.launchRead;
+      const app = fakeApp(undefined);
+      const failed = deferred<void>();
+      vi.spyOn(console, "warn").mockImplementation(() => failed.resolve());
+      const opened = startWebView({
+        ...app,
+        plugin: {
+          ...app.plugin,
+          getLaunchUrl: () => Promise.reject(new Error("no plugin")),
+        },
+      });
+
+      app.open(url);
+      await failed.promise;
+
+      expect(opened.mock.calls).toEqual([[gitlab]]);
+    });
+
+    it("opens a link nobody had listened for when the next WebView is told of it", async () => {
+      const app = fakeApp(url);
+      new MobileLinkLoginDeepLinks(app.plugin).start(
+        null,
+        new MobileConnectorLinks(CONNECTOR_RETURN_SCHEME),
+      );
+      await app.launchRead;
+
+      const next = fakeApp(url);
+      const opened = startWebView(next);
+      await next.launchRead;
+
+      expect(opened.mock.calls).toEqual([[gitlab]]);
+    });
+
+    it("keeps no URL of a link it handled", async () => {
+      const app = fakeApp(url);
+      startWebView(app);
+      await app.launchRead;
+
+      const stored = Object.values({ ...window.localStorage });
+
+      expect(stored).toEqual([expect.stringMatching(/^[a-f0-9]{64} \d+$/)]);
+    });
   });
 
   describe("connector return integration", () => {

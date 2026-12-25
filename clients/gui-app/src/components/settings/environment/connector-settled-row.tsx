@@ -292,7 +292,7 @@ function SettledServer(
           server={server}
           displayName={listing.name}
           disconnects={removal.disconnects}
-          stays={null}
+          effect={null}
           pending={removing}
           returnFocusTo={removal.opener}
           onOpenChange={() => setRemoval(null)}

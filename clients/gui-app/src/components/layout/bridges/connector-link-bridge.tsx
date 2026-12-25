@@ -9,11 +9,12 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSystemTabModalApiPublished } from "@/stores/tabs/system-tab-modal-bridge";
 
 /**
  * Opens Settings ▸ Connectors for a link the OS handed the app, in the
- * environment it names. One that comes while nobody is signed in waits for the
- * sign-in.
+ * environment it names. The shell keeps a link until somebody listens, so this
+ * listens only while Settings can open: not signed out, and not in the tour.
  */
 export function ConnectorLinkBridge(): null {
   const runnerHost = useRunnerHost();
@@ -23,20 +24,23 @@ export function ConnectorLinkBridge(): null {
   const signedIn = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const settingsHosted = useSystemTabModalApiPublished();
+  const canOpen = signedIn && settingsHosted;
   const environmentId = link?.environmentId ?? null;
   const { resolved, environmentId: personalId } = usePersonalEnvironment(
     environmentId !== null,
   );
 
   useEffect(() => {
+    if (!canOpen) return undefined;
     const subscription = runnerHost.onConnectorLink(setLink);
     return () => {
       subscription.dispose();
     };
-  }, [runnerHost]);
+  }, [runnerHost, canOpen]);
 
   useEffect(() => {
-    if (link === null || opened.current === link || !signedIn || !resolved)
+    if (link === null || opened.current === link || !canOpen || !resolved)
       return;
     opened.current = link;
     if (environmentId !== null)
@@ -48,7 +52,7 @@ export function ConnectorLinkBridge(): null {
             : { kind: "team", environmentId },
         );
     navigateToSettingsSection("mcp-servers");
-  }, [link, environmentId, personalId, resolved, signedIn]);
+  }, [link, environmentId, personalId, resolved, canOpen]);
 
   return null;
 }

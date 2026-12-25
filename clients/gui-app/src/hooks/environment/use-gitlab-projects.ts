@@ -151,10 +151,10 @@ export function useGitlabProjectChoicesQuery(
         try {
           return await readGitlabProjectChoices(source(), environmentId);
         } catch (error) {
-          if (gitlabNeedsConnect(error))
-            void queries.invalidateQueries({
-              queryKey: connectorServicesScopeKey(environmentId, viewerId),
-            });
+          // It may mean that GitLab was disconnected, which the row then says.
+          void queries.invalidateQueries({
+            queryKey: connectorServicesScopeKey(environmentId, viewerId),
+          });
           throw error;
         }
       },
@@ -199,7 +199,9 @@ export function useFoundGitlabProjects(
   const allowed = useCloudReadAllowed();
   const { handle } = list;
   const search = useDebouncedValue(text, SEARCH_PAUSE_MS);
-  const [searchable, setSearchable] = useState(list.more);
+  /** The list that turned out not to be searchable. */
+  const [closed, setClosed] = useState<string | null>(null);
+  const searchable = list.more && closed !== handle;
   const canAsk = source !== null && allowed && searchable;
   const found = useQuery(
     // `source` is the sign-in of the viewer the key already names.
@@ -229,7 +231,8 @@ export function useFoundGitlabProjects(
       },
     }),
   );
-  if (searchable && found.data === null) setSearchable(false);
+  if (searchable && found.data === null && !found.isPlaceholderData)
+    setClosed(handle);
   const projects = found.data ?? NONE_FOUND;
   // The box is ahead of the question while someone types.
   const ahead = search !== text;
@@ -387,13 +390,12 @@ export function useGitlabProjectsSave(
           answer,
         );
     },
-    // A save whose answer was lost may still have landed. The failure is
-    // shown without waiting for that reread.
-    onError: (error, save) => {
+    // A save whose answer was lost may still have landed, and a refused one
+    // may mean that GitLab was disconnected. The failure is shown without
+    // waiting for that reread.
+    onError: (_error, { environmentId }) => {
       void queries.invalidateQueries({
-        queryKey: gitlabNeedsConnect(error)
-          ? connectorServicesScopeKey(save.environmentId, viewerId)
-          : gitlabProjectsKey(save.environmentId, viewerId),
+        queryKey: connectorServicesScopeKey(environmentId, viewerId),
       });
     },
     onSettled: (answer) => {

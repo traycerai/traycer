@@ -55,6 +55,8 @@ function signIn(): void {
 /** The app around the bridge: the shell's links and Settings as they open. */
 function mountBridge() {
   const listeners = new Set<(link: ConnectorLink) => void>();
+  /** As the shells: the last link nobody heard goes to the next listener. */
+  let kept: ConnectorLink | null = null;
   const { auth, runnerHost } = createFakeEnvironmentCloudServices({
     listEnvironments: () =>
       Promise.resolve({
@@ -82,6 +84,9 @@ function mountBridge() {
     runnerHostOverrides: {
       onConnectorLink: (handler) => {
         listeners.add(handler);
+        const held = kept;
+        kept = null;
+        if (held !== null) handler(held);
         return { dispose: () => void listeners.delete(handler) };
       },
     },
@@ -98,7 +103,10 @@ function mountBridge() {
       pick: useSettingsEnvironmentPickStore.getState().pick,
     });
   };
-  setSystemTabModalApi(systemTabModalApiFixture(openSettings));
+  /** Settings can open from here on, as once the first-run tour is over. */
+  const publishSettings = (): void => {
+    act(() => setSystemTabModalApi(systemTabModalApiFixture(openSettings)));
+  };
   const view = render(
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={runnerHost}>
@@ -107,13 +115,13 @@ function mountBridge() {
     </QueryClientProvider>,
   );
   const send = (environmentId: string | null): void => {
+    const link = { catalogueId: "gitlab", environmentId };
     act(() => {
-      for (const listener of listeners) {
-        listener({ catalogueId: "gitlab", environmentId });
-      }
+      if (listeners.size === 0) kept = link;
+      for (const listener of listeners) listener(link);
     });
   };
-  return { view, opened, send, listeners };
+  return { view, opened, send, listeners, publishSettings };
 }
 
 const connectors = (pick: unknown) => ({ section: "mcp-servers", pick });
@@ -121,7 +129,8 @@ const connectors = (pick: unknown) => ({ section: "mcp-servers", pick });
 describe("<ConnectorLinkBridge />", () => {
   it("opens Connectors in the environment the app has open", () => {
     signIn();
-    const { opened, send } = mountBridge();
+    const { opened, send, publishSettings } = mountBridge();
+    publishSettings();
 
     send(null);
 
@@ -137,15 +146,17 @@ describe("<ConnectorLinkBridge />", () => {
     },
   ])("opens Connectors in $title", async ({ id, pick }) => {
     signIn();
-    const { opened, send } = mountBridge();
+    const { opened, send, publishSettings } = mountBridge();
+    publishSettings();
 
     send(id);
 
     await waitFor(() => expect(opened).toEqual([connectors(pick)]));
   });
 
-  it("holds a link until somebody signs in", () => {
-    const { opened, send } = mountBridge();
+  it("opens a link that came while signed out, once, after the sign-in", () => {
+    const { opened, send, publishSettings } = mountBridge();
+    publishSettings();
     send(null);
     expect(opened).toEqual([]);
 
@@ -154,9 +165,21 @@ describe("<ConnectorLinkBridge />", () => {
     expect(opened).toEqual([connectors(null)]);
   });
 
+  it("opens a link that came before Settings could open, once, when it can", () => {
+    signIn();
+    const { opened, send, publishSettings } = mountBridge();
+    send(null);
+    expect(opened).toEqual([]);
+
+    publishSettings();
+
+    expect(opened).toEqual([connectors(null)]);
+  });
+
   it("opens again for the same link sent twice", () => {
     signIn();
-    const { opened, send } = mountBridge();
+    const { opened, send, publishSettings } = mountBridge();
+    publishSettings();
 
     send(null);
     send(null);
@@ -166,7 +189,8 @@ describe("<ConnectorLinkBridge />", () => {
 
   it("opens one link once, through a later sign-in", () => {
     signIn();
-    const { opened, send } = mountBridge();
+    const { opened, send, publishSettings } = mountBridge();
+    publishSettings();
     send(null);
 
     act(() => useAuthStore.setState({ status: "signed-out" }));
@@ -175,11 +199,19 @@ describe("<ConnectorLinkBridge />", () => {
     expect(opened).toHaveLength(1);
   });
 
-  it("stops listening when it unmounts", () => {
-    const { view, listeners } = mountBridge();
+  it.each([
+    { title: "it unmounts", end: (unmount: () => void) => unmount() },
+    {
+      title: "the person signs out",
+      end: () => useAuthStore.setState({ status: "signed-out" }),
+    },
+  ])("stops listening when $title", ({ end }) => {
+    signIn();
+    const { view, listeners, publishSettings } = mountBridge();
+    publishSettings();
     expect(listeners.size).toBe(1);
 
-    view.unmount();
+    act(() => end(view.unmount));
 
     expect(listeners.size).toBe(0);
   });

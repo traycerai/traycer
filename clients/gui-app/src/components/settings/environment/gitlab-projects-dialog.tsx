@@ -59,6 +59,12 @@ interface TakeOffQuestion {
   readonly opener: HTMLButtonElement;
 }
 
+interface RefusedSave {
+  readonly draft: GitlabProjectDraft;
+  /** The list it was ticked on. */
+  readonly from: GitlabProjectChoicesResponse;
+}
+
 /** Which projects a connected GitLab covers: all of them, or the ticked ones. */
 export function GitlabProjectsDialog(props: {
   readonly environmentId: string;
@@ -79,6 +85,8 @@ export function GitlabProjectsDialog(props: {
   const [changedRows, setChangedRows] = useState(NO_ROWS);
   const [issue, setIssue] = useState<SaveIssue | null>(null);
   const [question, setQuestion] = useState<TakeOffQuestion | null>(null);
+  /** A refused save whose new list isn't here yet. */
+  const [refused, setRefused] = useState<RefusedSave | null>(null);
   const saving = slot.holder !== null;
   const ask = (next: TakeOffQuestion | null): void => {
     // The second press of a double press must neither answer the question
@@ -86,26 +94,26 @@ export function GitlabProjectsDialog(props: {
     dropSecondPress();
     setQuestion(next);
   };
+  // Whichever read brings the new list, the ticks go with it.
+  if (refused !== null && choices.isSuccess && choices.data !== refused.from) {
+    setRefused(null);
+    setEdited(carryGitlabDraft(refused.draft, refused.from, choices.data));
+    setIssue("changed");
+  }
   const showChanged = async (
     { changed }: GitlabProjectsRefusal,
-    from: GitlabProjectChoicesResponse,
-    draft: GitlabProjectDraft,
+    save: RefusedSave,
   ): Promise<void> => {
-    let list = changed?.choices;
-    if (list === undefined) {
-      // An older server says only that it changed.
-      const read = await choices.refetch();
-      if (!read.isSuccess || !mayEdit()) return;
-      list = read.data;
-    } else replaceChoices(list);
-    setEdited(carryGitlabDraft(draft, from, list));
     setChangedRows(
       new Set([
         ...(changed?.changed.map(gitlabProjectKey) ?? []),
         ...(changed?.changedGroups.map(gitlabGroupKey) ?? []),
       ]),
     );
-    setIssue("changed");
+    setRefused(save);
+    // An older server says only that the list changed.
+    if (changed === null) await choices.refetch();
+    else replaceChoices(changed.choices);
   };
   const submit = (
     draft: GitlabProjectDraft,
@@ -131,7 +139,7 @@ export function GitlabProjectsDialog(props: {
         if (!mayEdit()) return;
         if (gitlabNeedsConnect(error)) setIssue("connect");
         else if (error instanceof GitlabProjectsRefusal)
-          await showChanged(error, list, draft);
+          await showChanged(error, { draft, from: list });
         else setIssue("failed");
       })
       .finally(release);

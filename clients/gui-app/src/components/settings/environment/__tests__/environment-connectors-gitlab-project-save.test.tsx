@@ -12,7 +12,11 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
-import { withHeldConnectorNotifications } from "./environment-connectors-support";
+import {
+  CONNECTOR_SERVICES_PATH,
+  withHeldConnectorNotifications,
+} from "./environment-connectors-support";
+import { connectorNamed, standingOf } from "./connector-list-test-support";
 import {
   answerWith,
   holdNext,
@@ -34,6 +38,7 @@ import {
   changeButton,
   choicesOf,
   dialog,
+  gitlabService,
   mountGitlab,
   openDialog,
   openPage,
@@ -44,6 +49,8 @@ import {
   tick,
   ticked,
 } from "./environment-connectors-gitlab-projects-support";
+
+const SERVICES_READ = `GET ${CONNECTOR_SERVICES_PATH}`;
 
 /** What a save answers: one project on. */
 const ONE_ON = projectsAnswer({ count: 1, names: ["acme/app-1"], picked: 1 });
@@ -253,4 +260,43 @@ describe("a GitLab project list that cannot be read or saved", () => {
     expect(await screen.findByText("Connect GitLab again.")).toBeTruthy();
     await waitFor(() => expect(servicesReads(harness)).toBe(reads + 1));
   });
+
+  it.each(["save", "list read"])(
+    "reads the connectors again when the %s finds GitLab disconnected elsewhere",
+    async (request) => {
+      const harness = mountGitlab(CONNECTED, projectsAnswer({}));
+      harness.cloudResponses.set(CHOICES_READ, () =>
+        json(200, choicesOf(1, [1])),
+      );
+      openPage(harness, "editor");
+      const open = await changeButton();
+      await settled(harness);
+      expect(standingOf(connectorNamed("GitLab"))).toBe("Connected · sam-acme");
+
+      const gone = () => json(404, { code: "connector_install_not_found" });
+      const disconnect = () => {
+        harness.cloudResponses.set(SERVICES_READ, () =>
+          json(200, {
+            connectors: [
+              gitlabService({ tools: true, events: false, ended: false }),
+            ],
+          }),
+        );
+        harness.cloudResponses.set(PROJECTS_READ, gone);
+        harness.cloudResponses.set(CHOICES_READ, gone);
+        harness.cloudResponses.set(SAVE, gone);
+      };
+      if (request === "list read") disconnect();
+      fireEvent.click(open);
+      if (request === "save") {
+        await screen.findByRole("radio", { name: ONLY });
+        disconnect();
+        fireEvent.click(button("Save 1 project"));
+      }
+
+      await waitFor(() =>
+        expect(standingOf(connectorNamed("GitLab"))).toBe("Setup not finished"),
+      );
+    },
+  );
 });

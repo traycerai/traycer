@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import { MobileConnectorLinks } from "../src/connector-links";
 
@@ -9,9 +9,20 @@ const link = (catalogueId: string): ConnectorLink => ({
   environmentId: null,
 });
 
+/** A running app that no link launched. */
+function running(): MobileConnectorLinks {
+  const links = new MobileConnectorLinks("traycer-staging");
+  links.launch(null);
+  return links;
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
 describe("MobileConnectorLinks", () => {
   it("keeps the last link until the app can open Settings, then hands it over once", () => {
-    const links = new MobileConnectorLinks("traycer-staging");
+    const links = running();
     expect(links.offer(url("slack"))).toBe(true);
     expect(links.offer(url("gitlab"))).toBe(true);
     const first = vi.fn();
@@ -25,7 +36,7 @@ describe("MobileConnectorLinks", () => {
   });
 
   it("hands a link straight to whoever listens", () => {
-    const links = new MobileConnectorLinks("traycer-staging");
+    const links = running();
     const handler = vi.fn();
     links.onConnectorLink(handler);
 
@@ -36,7 +47,7 @@ describe("MobileConnectorLinks", () => {
   });
 
   it("answers only its own build's scheme", () => {
-    const links = new MobileConnectorLinks("traycer-staging");
+    const links = running();
     const handler = vi.fn();
     links.onConnectorLink(handler);
 
@@ -45,7 +56,7 @@ describe("MobileConnectorLinks", () => {
   });
 
   it("keeps a link again once its listener is gone", () => {
-    const links = new MobileConnectorLinks("traycer-staging");
+    const links = running();
     const gone = vi.fn();
     links.onConnectorLink(gone).dispose();
 
@@ -58,7 +69,7 @@ describe("MobileConnectorLinks", () => {
   });
 
   it("keeps the newer listener when an older one is disposed late", () => {
-    const links = new MobileConnectorLinks("traycer-staging");
+    const links = running();
     const older = links.onConnectorLink(vi.fn());
     const newer = vi.fn();
     links.onConnectorLink(newer);

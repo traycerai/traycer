@@ -336,4 +336,30 @@ describe("a GitLab save somebody else got ahead of", () => {
     expect(await screen.findByText(CHANGED_LINE)).toBeTruthy();
     expect(ticked()).toEqual(["acme/app-2", "acme/app-3"]);
   });
+
+  it("carries the ticks to the list a Retry reads, where an older server's reread failed", async () => {
+    const { harness } = await openDialog(choicesOf(3, [1, 2]));
+    harness.cloudResponses.set(SAVE, () =>
+      json(409, { code: "revision_conflict" }),
+    );
+    harness.cloudResponses.set(CHOICES_READ, () =>
+      json(200, { ...choicesOf(3, [2]), handle: SECOND_HANDLE }),
+    );
+    const restore = answerWith(
+      harness,
+      CHOICES_READ,
+      json(503, { code: "connector_gitlab_projects_unavailable" }),
+    );
+    tick("acme/app-3");
+    fireEvent.click(button("Save 3 projects"));
+    const retry = await within(dialog()).findByRole("button", {
+      name: "Retry",
+    });
+
+    restore();
+    fireEvent.click(retry);
+
+    expect(await screen.findByText(CHANGED_LINE)).toBeTruthy();
+    expect(ticked()).toEqual(["acme/app-2", "acme/app-3"]);
+  });
 });

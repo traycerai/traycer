@@ -66,6 +66,24 @@ function searches(harness: TeamPageHarness): unknown[] {
   return requestsTo(harness, "POST", SEARCH_PATH).map(({ body }) => body);
 }
 
+function searchedHandle(body: unknown): unknown {
+  return typeof body === "object" && body !== null && "handle" in body
+    ? body.handle
+    : null;
+}
+
+/** The 409 a save gets when `choices`, under a new handle, replaced its list. */
+function replacedBy(
+  choices: GitlabProjectChoicesResponse,
+): EnvironmentTransportAnswer {
+  return json(409, {
+    code: "revision_conflict",
+    choices: { ...choices, handle: SECOND_HANDLE },
+    changed: [],
+    changedGroups: [],
+  });
+}
+
 function searched(search: string) {
   return { handle: HANDLE, search };
 }
@@ -359,5 +377,64 @@ describe("finding GitLab projects beyond the list", () => {
       { handle: SECOND_HANDLE, search: "zeta" },
       { handle: SECOND_HANDLE, search: "omega" },
     ]);
+  });
+
+  it.each([
+    {
+      title: "the search was refused for the first one",
+      first: partialChoices(11, [1]),
+    },
+    { title: "the first one left nothing out", first: choicesOf(11, [1]) },
+  ])(
+    "searches the text still in the box on a new list, where $title",
+    async ({ first }) => {
+      const { harness } = await openSearch(first);
+      harness.cloudResponses.set(SEARCH, (request) =>
+        searchedHandle(request.body) === HANDLE
+          ? json(409, {})
+          : json(200, { projects: [found(101, "zeta/found")] }),
+      );
+      harness.cloudResponses.set(SAVE, () =>
+        replacedBy(partialChoices(11, [1])),
+      );
+      type("zeta");
+      await pauseTyping();
+      await settle(harness);
+      expect(rows()).toEqual([]);
+
+      fireEvent.click(button("Save 1 project"));
+      await settle(harness);
+      await pauseTyping();
+      await settle(harness);
+
+      expect(searches(harness).at(-1)).toEqual({
+        handle: SECOND_HANDLE,
+        search: "zeta",
+      });
+      expect(rows()).toEqual(["zeta/found"]);
+    },
+  );
+
+  it("saves a found project with the new list's handle after a refused save", async () => {
+    const { harness } = await openSearch(partialChoices(11, [1]));
+    answerSearches(harness, {
+      zeta: json(200, { projects: [found(101, "zeta/found")] }),
+    });
+    harness.cloudResponses.set(SAVE, () => replacedBy(partialChoices(11, [1])));
+    type("zeta");
+    await pauseTyping();
+    await settle(harness);
+    tick("zeta/found");
+
+    fireEvent.click(button("Save 2 projects"));
+    await settle(harness);
+    harness.cloudResponses.set(SAVE, () => json(200, projectsAnswer({})));
+    fireEvent.click(button("Save 2 projects"));
+    await settle(harness);
+
+    expect(saves(harness).at(-1)).toEqual({
+      ...picked(["1", "101"], [], NONE_IN_USE),
+      handle: SECOND_HANDLE,
+    });
   });
 });
