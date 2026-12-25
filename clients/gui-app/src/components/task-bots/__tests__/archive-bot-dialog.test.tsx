@@ -149,7 +149,7 @@ afterEach(() => {
   signOut();
   refused = new Set();
   onBotArchiving = () => undefined;
-  useBotRulesListStore.setState({ seen: {} });
+  useBotRulesListStore.setState({ skipped: {} });
   useBotLeavingStore.setState({ leaving: {} });
   window.localStorage.clear();
   __setAgentActivityStateForTests({}, "local", null);

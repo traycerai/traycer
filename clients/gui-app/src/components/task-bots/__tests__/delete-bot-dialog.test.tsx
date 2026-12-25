@@ -118,7 +118,7 @@ afterEach(() => {
   signOut();
   deleteRefused = false;
   useBotLeavingStore.setState({ leaving: {} });
-  useBotRulesListStore.setState({ seen: {} });
+  useBotRulesListStore.setState({ skipped: {} });
   window.localStorage.clear();
   __setAgentActivityStateForTests({}, "local", null);
   act(() => {

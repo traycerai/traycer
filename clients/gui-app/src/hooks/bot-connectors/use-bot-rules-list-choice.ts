@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  skipBotConfirm,
+  setBotConfirmSkipped,
   type BotLeaveWindow,
 } from "@/stores/task-bots/bot-rules-list-store";
 
@@ -24,7 +24,9 @@ export function useBotRulesListChoice(
     dontAsk,
     setDontAsk,
     keep: () => {
-      if (dontAsk && viewerId !== null) skipBotConfirm(viewerId, window);
+      if (dontAsk && viewerId !== null) {
+        setBotConfirmSkipped(viewerId, window, true);
+      }
     },
   };
 }

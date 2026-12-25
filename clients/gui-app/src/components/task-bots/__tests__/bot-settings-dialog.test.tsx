@@ -78,10 +78,12 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { FakeClient } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
-  skipBotConfirm,
+  setBotConfirmSkipped,
   useBotRulesListStore,
   type BotLeaveWindow,
 } from "@/stores/task-bots/bot-rules-list-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { useUnaskedBotLeaveStore } from "@/stores/task-bots/unasked-bot-leave-store";
 
 /**
@@ -504,7 +506,7 @@ afterEach(() => {
   __setAgentActivityStateForTests({}, "local", null);
   useBotLeavingStore.setState({ leaving: {} });
   useUnaskedBotLeaveStore.setState({ leaves: [] });
-  useBotRulesListStore.setState({ seen: {} });
+  useBotRulesListStore.setState({ skipped: {} });
   window.localStorage.clear();
   signOut();
   useSelectionAuthorityStore.getState().reset();
@@ -1652,7 +1654,7 @@ describe("a press on Archive or Delete bot with no window", () => {
 
   it("archives each of two bots once, and lets another bot's settings open meanwhile", async () => {
     signIn(OWNER_ID);
-    skipBotConfirm(OWNER_ID, "archive");
+    setBotConfirmSkipped(OWNER_ID, "archive", true);
     const answer: { release: () => void } = { release: () => undefined };
     const held = new Promise<void>((resolve) => {
       answer.release = resolve;
@@ -1702,7 +1704,7 @@ describe("a press on Archive or Delete bot with no window", () => {
     "archives after ten seconds where the read $name, and removes nothing",
     async ({ signedIn, reads }) => {
       if (signedIn) signIn(OWNER_ID);
-      skipBotConfirm(OWNER_ID, "archive");
+      setBotConfirmSkipped(OWNER_ID, "archive", true);
       const mounted = await mountClosed({
         inUseRead: () => new Promise<never>(() => undefined),
       });
@@ -1732,7 +1734,7 @@ describe("a press on Archive or Delete bot with no window", () => {
 
   it("keeps a press while its task still loads, and ends it once the bot isn't there", async () => {
     signIn(OWNER_ID);
-    skipBotConfirm(OWNER_ID, "archive");
+    setBotConfirmSkipped(OWNER_ID, "archive", true);
     const mounted = await mountClosed({
       inUseRead: () => Promise.resolve(listed),
     });
@@ -1772,7 +1774,7 @@ describe("a press on Archive or Delete bot with no window", () => {
     "still asks before $asked for a person who skips only the $skipped window",
     async ({ skipped, asked, name }) => {
       signIn(OWNER_ID);
-      skipBotConfirm(OWNER_ID, skipped);
+      setBotConfirmSkipped(OWNER_ID, skipped, true);
       const mounted = await mountClosed({
         inUseRead: () => Promise.resolve(listed),
       });
@@ -1797,9 +1799,30 @@ describe("a press on Archive or Delete bot with no window", () => {
   );
 
   it.each(["archive" as const, "delete" as const])(
+    "asks before %s again once the person's switch is back on",
+    async (view) => {
+      signIn(OWNER_ID);
+      setBotConfirmSkipped(OWNER_ID, view, true);
+      setBotConfirmSkipped(OWNER_ID, view, false);
+      const mounted = await mountClosed({});
+      press(view, BOT_ID);
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      expect(mounted.archives).toEqual([]);
+      expect(mounted.deletes).toEqual([]);
+    },
+  );
+
+  it.each(["archive" as const, "delete" as const])(
     "asks before %s where only the old choice for both windows is stored",
     async (view) => {
-      useBotRulesListStore.getState().markSeen(OWNER_ID, "archive-and-delete");
+      localStorage.setItem(
+        persistKey(STORE_KEYS.botRulesListHidden),
+        JSON.stringify({
+          state: { seen: { [`${OWNER_ID}\u0000archive-and-delete`]: 1 } },
+          version: CURRENT_PERSIST_VERSION,
+        }),
+      );
+      await useBotRulesListStore.persist.rehydrate();
       await mountClosed({});
       press(view, BOT_ID);
       expect(await screen.findByRole("dialog")).toBeTruthy();
