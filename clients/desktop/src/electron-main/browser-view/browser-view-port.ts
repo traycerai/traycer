@@ -138,6 +138,8 @@ export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
 export interface BrowserViewElectronTabCdpDispatch extends BrowserViewNativeTabCapability {
   readonly target: BrowserCdpTarget;
   readonly command: BrowserCdpCommand;
+  /** Whether its host sends two fingers that move together in one step. */
+  readonly sendsFingerPairs: boolean;
   /**
    * For an input command: why it may no longer be sent, or `null`. Read in
    * the same step that sends it, after every wait before that.
@@ -329,6 +331,8 @@ export interface BrowserViewWebContents {
   /** Set only while this guest holds its window's keyboard focus. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   readonly mainFrame?: WebFrameMain | null;
+  /** The page of the window that shows this guest. */
+  readonly hostWebContents?: object | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;
