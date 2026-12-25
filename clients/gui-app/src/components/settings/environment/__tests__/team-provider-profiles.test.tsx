@@ -55,6 +55,7 @@ import {
   claudeLoginProviderRow,
   personalClaudeSignInHandlers,
 } from "./team-providers-test-support";
+import { storedProfileRow } from "./team-one-account-record-test-support";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -688,6 +689,74 @@ describe("EnvironmentProviderSource profiles", () => {
       ),
     ).toBe(true);
   });
+
+  it.each([
+    { status: 500, line: "Couldn't confirm this change was saved." },
+    { status: 422, line: "Couldn't save these settings." },
+  ])(
+    "says whether a colour change answered with $status may have been saved",
+    async ({ status, line }) => {
+      teamProfileRecordHttpBoundary.list = {
+        status: 200,
+        body: teamProfileRecordsBody([
+          teamProfileRecord({
+            profileId: "team-color-profile",
+            harnessId: "claude",
+            name: "Team color profile",
+            readerLabel: "live",
+            kind: "oauth_code",
+          }),
+        ]),
+      };
+      teamProfileRecordHttpBoundary.items = {
+        status: 200,
+        body: {
+          items: [
+            storedProfileRow({
+              profileId: "team-color-profile",
+              name: "Team color profile",
+              mergedInto: null,
+              revision: 1,
+              harnessId: "claude",
+              needsLink: false,
+            }),
+          ],
+        },
+      };
+      teamProfileRecordHttpBoundary.itemWriteStatus = status;
+      const harness = mountTeamPageThroughBoundary(
+        "admin",
+        {
+          ...handlers(() => []),
+          "environment.host.list": () => ({ hosts: [reachableHost] }),
+        },
+        "providers",
+      );
+      await waitFor(() => {
+        expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+          "team-test-user",
+        );
+      });
+      admitCurrentUserToTeamWindow();
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+      await screen.findByRole("button", {
+        name: "Claude Code profile: Team color profile",
+      });
+      const editor = await openProfileEditor();
+      await userEvent.click(
+        within(editor).getByRole("button", { name: "Use color #3b82f6" }),
+      );
+      await userEvent.click(
+        within(editor).getByRole("button", { name: "Save changes" }),
+      );
+
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(line),
+      );
+      expect(screen.getByRole("dialog", { name: "Edit profile" })).toBeTruthy();
+    },
+  );
 
   it("hands an admin switch press and colour change over to the computer", async () => {
     teamProfileRecordHttpBoundary.list = {

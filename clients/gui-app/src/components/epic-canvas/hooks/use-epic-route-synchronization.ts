@@ -1,9 +1,11 @@
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
-import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import {
+  publishedChatOwner,
+  type PublishedChatRecords,
+} from "@/lib/chats/published-chat-owner";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import {
-  use,
   useCallback,
   useEffect,
   useMemo,
@@ -122,14 +124,12 @@ import {
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { displayTitle } from "@/lib/display-title";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useHostBinding } from "@/lib/host";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
-import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -145,6 +145,7 @@ import {
   useEpicChatRecordListAuthoritative,
   useEpicChatRecordListFailed,
   useEpicLastFocusedArtifactId,
+  useEpicShown,
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
 import {
@@ -259,6 +260,8 @@ export function useEpicRouteSynchronization(
   const navigate = useNavigate();
   const handle = useOpenEpicHandle();
   const snapshotLoaded = useEpicSnapshotLoaded();
+  // For back and forward, which need the canvas and no current records.
+  const taskShown = useEpicShown();
   const focusArtifactId = restoredFocus(epicId, routeFocus);
   const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
@@ -394,7 +397,6 @@ export function useEpicRouteSynchronization(
     cloudChats,
     poolLandingAnswered: poolLanding?.answered,
   });
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   const directory = useLandingDirectory();
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
@@ -681,7 +683,7 @@ export function useEpicRouteSynchronization(
   }, [epicId, tabId]);
 
   useEffect(() => {
-    if (!snapshotLoaded) {
+    if (!taskShown) {
       return;
     }
     if (!nestedFocusEnabled) {
@@ -733,7 +735,7 @@ export function useEpicRouteSynchronization(
       return;
     }
   }, [
-    snapshotLoaded,
+    taskShown,
     nestedFocusEnabled,
     hasRestoredCanvas,
     nestedRouteTarget,
@@ -759,7 +761,7 @@ export function useEpicRouteSynchronization(
   // tab-strip rename.
   const lastRestoredNestedTargetRef = useRef<NestedFocusTarget | null>(null);
   useEffect(() => {
-    if (!snapshotLoaded) return;
+    if (!taskShown) return;
     if (!nestedFocusEnabled) return;
     if (!hasRestoredCanvas) return;
     if (nestedRouteTarget === null) return;
@@ -789,7 +791,7 @@ export function useEpicRouteSynchronization(
       window.cancelAnimationFrame(frame);
     };
   }, [
-    snapshotLoaded,
+    taskShown,
     nestedFocusEnabled,
     hasRestoredCanvas,
     nestedRouteTarget,
@@ -984,7 +986,7 @@ export function useEpicRouteSynchronization(
         epicId,
         tabId,
         handle,
-        session: { epicId, sessionHostId, servingWitnessPresent, directory },
+        session: { epicId, sessionHostId, directory },
         spendKey: () => {
           lastAutoOpenKey.current = key;
         },
@@ -1023,8 +1025,8 @@ export function useEpicRouteSynchronization(
         epicId,
         chats: epicState.chats,
         chatRecordHeads: epicState.chatRecordHeads,
+        evictedChatIds: epicState.evictedChatIds,
         sessionHostId,
-        servingWitnessPresent,
         directory,
       },
     });
@@ -1220,7 +1222,6 @@ export function useEpicRouteSynchronization(
     hasLandingCandidate,
     cloudChatList,
     sessionHostId,
-    servingWitnessPresent,
     directory,
     census,
   ]);
@@ -1826,7 +1827,7 @@ function holdForLandingBotTabs(args: {
   readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
-  readonly session: Omit<LandingSession, "chats" | "chatRecordHeads">;
+  readonly session: Omit<LandingSession, keyof LandingChatRecords>;
   readonly spendKey: () => void;
 }): boolean {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
@@ -1837,6 +1838,7 @@ function holdForLandingBotTabs(args: {
     ...args.session,
     chats: epicState.chats,
     chatRecordHeads: epicState.chatRecordHeads,
+    evictedChatIds: epicState.evictedChatIds,
   };
   // In a pool-served task a bot opens as the landing opens any chat there:
   // its published copy while its owner is not live here.
@@ -2141,15 +2143,14 @@ function useLandingDirectory(): HostDirectoryService | null {
   return useHostBinding()?.directory ?? null;
 }
 
+/** The task's records a landing reads: its chats, and which have a saved copy. */
+type LandingChatRecords = Pick<OpenEpicState, "chats"> & PublishedChatRecords;
+
 /** What a landing reads to choose how a chat opens. */
-interface LandingSession {
+interface LandingSession extends LandingChatRecords {
   readonly epicId: string;
-  readonly chats: OpenEpicState["chats"];
   readonly sessionHostId: string | null;
-  readonly servingWitnessPresent: boolean;
   readonly directory: HostDirectoryService | null;
-  /** The chats with a published copy; see `OpenEpicState.chatRecordHeads`. */
-  readonly chatRecordHeads: OpenEpicState["chatRecordHeads"];
 }
 
 /**
@@ -2178,17 +2179,16 @@ function poolChatLandingTileRef(
     ownerUserId,
     ownerIsUnreachable:
       record.hostId === POOL_HOST_ID ||
-      !cloudChatOpensLive(
-        readHostDirectoryEntry(record.hostId),
-        session.servingWitnessPresent,
-      ),
+      !cloudChatOpensLive(readHostDirectoryEntry(record.hostId)),
     ownerRefusesStore: false,
-    ownerPoolState: Object.hasOwn(
-      session.chatRecordHeads,
-      chatRecordKey(ownerUserId, record.hostId, record.id),
-    )
-      ? readChatOwnerPoolState(record.hostId, session.directory)
-      : "legacy",
+    ownerPoolState:
+      publishedChatOwner(session, session.sessionHostId, {
+        chatId: record.id,
+        hostId: record.hostId,
+        userId: ownerUserId,
+      }) === null
+        ? "legacy"
+        : readChatOwnerPoolState(record.hostId, session.directory),
     name: record.name,
     sessionHostId: POOL_HOST_ID,
   });
@@ -2206,16 +2206,20 @@ function landingTileRef(
     const projected = Object.hasOwn(session.chats.byId, record.id)
       ? session.chats.byId[record.id]
       : null;
-    const sandboxOwner =
+    const publishedOwner =
       record.type === "chat" &&
       projected !== null &&
       projected.hostId === record.hostId
-        ? teamSandboxOwnerIdentity(record.hostId, projected.userId)
-        : undefined;
+        ? publishedChatOwner(session, session.sessionHostId, {
+            chatId: record.id,
+            hostId: record.hostId,
+            userId: projected.userId,
+          })
+        : null;
     return {
       ...record,
       instanceId: uuidv4(),
-      ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+      ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
     };
   }
   const { chat } = landing;
@@ -2229,17 +2233,13 @@ function landingTileRef(
       name,
       directory: session.directory,
       readingHostId: sessionHostId,
-      servingWitnessPresent: session.servingWitnessPresent,
     }) ??
     makeCloudChatOpenTileRef({
       chat,
       name,
       opensLive:
         chat.ownerHostId !== POOL_HOST_ID &&
-        cloudChatOpensLive(
-          readHostDirectoryEntry(chat.ownerHostId),
-          session.servingWitnessPresent,
-        ),
+        cloudChatOpensLive(readHostDirectoryEntry(chat.ownerHostId)),
       sessionHostId,
     })
   );

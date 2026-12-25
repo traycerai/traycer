@@ -88,7 +88,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     // Only selectors that would need unrelated store content stay overridden:
     // a full state-lane snapshot for `snapshotLoaded`, and comment-room
     // durability, which this suite never seeds and never asserts on.
-    useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useEpicCommentsHaveNoUsableRoom: () => false,
   };
 });

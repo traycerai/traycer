@@ -12,6 +12,7 @@ import {
   type DispatchedSend,
   type Harness,
 } from "./reaction-store-harness";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A send the host refuses. A typed one comes back into the message box with a
@@ -23,7 +24,7 @@ import {
 /** A typed send, as the composer's: it carries the copy it hands back if it fails. */
 function dispatchSend(harness: Harness, content: JsonContent): DispatchedSend {
   harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],

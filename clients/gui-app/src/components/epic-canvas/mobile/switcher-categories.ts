@@ -18,8 +18,9 @@ import type {
  *   removes the icon; on the phone it only demotes the chip.
  *
  * Every panel `listed` keeps is always on one of the two. The phone's task
- * drawer lists every panel; the pane form's sheet, which has no list for
- * Bots, keeps it out (`listedInSheet`). The desktop rail's presence rules
+ * drawer lists every panel the task has (`isLeftPanelAvailable`); the pane
+ * form's sheet, which has no list for Bots, also keeps it out
+ * (`listedInSheet`). The desktop rail's presence rules
  * (Pull requests only with PRs, Comments only with a revealed thread) do NOT
  * apply here: `Auto` reads as shown. The sheet is the only surface that lists
  * a panel's contents on a phone - the PR panel's host picker is how PRs on

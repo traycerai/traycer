@@ -51,6 +51,7 @@ import {
   draftImageHashes,
 } from "@/lib/composer/landing-image-move";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import {
@@ -58,7 +59,11 @@ import {
   useWorkspaceFoldersStore,
   WORKSPACE_FOLDERS_KEY,
 } from "@/stores/workspace/workspace-folders-store";
-import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import {
+  readComposerPickSnapshot,
+  readComposerPlacementSnapshot,
+} from "@/lib/composer/composer-host-snapshot";
+import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   landingDraftIntroShown,
@@ -155,6 +160,7 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { startPageTextWaits } from "@/stores/sandboxes/opening-send-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
@@ -250,6 +256,16 @@ export interface LandingDraftTab {
    * an ordinary draft.
    */
   readonly namedHostId: string | null;
+  /**
+   * The host `newBotHost` placed this draft on while no computer served the
+   * app; absent otherwise. Local to this device.
+   */
+  readonly ruleHostId?: string;
+  /**
+   * Local to this device: the computer's folders, set aside while the draft
+   * is on a sandbox it was moved to by itself, which has none of them.
+   */
+  readonly keptWorkspace?: LandingDraftWorkspaceSnapshot;
   /**
    * The offer that opened this draft. Its send records the setup task there
    * (`useRecordSandboxSetupTask`) when the signed-in account owns the
@@ -364,6 +380,10 @@ export interface InstallLandingDraftInput {
   readonly returnedSandbox: ReturnedSandbox | StoredReturnedSandbox | null;
   /** As {@link LandingDraftTab.namedHostId}. */
   readonly namedHostId: string | null;
+  /** As {@link LandingDraftTab.ruleHostId}. */
+  readonly ruleHostId?: string;
+  /** As {@link LandingDraftTab.keptWorkspace}. */
+  readonly keptWorkspace?: LandingDraftWorkspaceSnapshot;
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
   readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
@@ -583,6 +603,19 @@ interface LandingDraftStoreState {
   setDraftWorkspacePrimary: (id: string, folderPath: string) => void;
   /** Replace the draft workspace with one host's remembered folder bucket. */
   restoreDraftWorkspaceForHost: (id: string, hostId: string | null) => void;
+  /**
+   * Records where the draft's composer resolved to. A draft the rule moves to
+   * a sandbox takes that sandbox's folders and keeps its own aside until it
+   * is on a computer again.
+   */
+  settleDraftPlacement: (
+    id: string,
+    placement: {
+      readonly hostId: string;
+      /** `newBotHost` chose it, and it does not serve the app. */
+      readonly byRule: boolean;
+    },
+  ) => void;
 }
 
 export const LANDING_DRAFT_PERSIST_KEY = persistKey(STORE_KEYS.landingDraft);
@@ -726,6 +759,47 @@ function sandboxSetupFieldsOf(source: SandboxSetupFields): SandboxSetupFields {
       ? {}
       : { sandboxSetupFixFile: source.sandboxSetupFixFile }),
   };
+}
+
+type PlacementFields = Pick<LandingDraftTab, "ruleHostId" | "keptWorkspace">;
+
+/** Where the rule put a draft, each field absent when it has none. */
+function placementFieldsOf(source: PlacementFields): PlacementFields {
+  return {
+    ...(source.ruleHostId === undefined
+      ? {}
+      : { ruleHostId: source.ruleHostId }),
+    ...(source.keptWorkspace === undefined
+      ? {}
+      : { keptWorkspace: source.keptWorkspace }),
+  };
+}
+
+function parsePlacementFields(raw: {
+  readonly ruleHostId?: unknown;
+  readonly keptWorkspace?: unknown;
+}): PlacementFields {
+  const ruleHostId = parseNamedHostId(raw.ruleHostId);
+  return {
+    ...(ruleHostId === null ? {} : { ruleHostId }),
+    ...(isRecord(raw.keptWorkspace)
+      ? {
+          keptWorkspace: parseLandingDraftWorkspaceSnapshot(raw.keptWorkspace),
+        }
+      : {}),
+  };
+}
+
+function projectPlacementFields(
+  draft: PlacementFields,
+): Pick<DesktopPerWindowLandingDraft, "ruleHostId" | "keptWorkspace"> {
+  const { keptWorkspace, ...rest } = placementFieldsOf(draft);
+  return keptWorkspace === undefined
+    ? rest
+    : {
+        ...rest,
+        keptWorkspace: landingDraftWorkspaceToDesktopValue(keptWorkspace),
+      };
 }
 
 /** `intro` as a draft's field: absent when the draft has none. */
@@ -1623,6 +1697,7 @@ export function applyMarkedDraftTransfer(
           closed: true,
           returnedSandbox: null,
           namedHostId: row.namedHostId,
+          ...placementFieldsOf(row),
           ...introFieldOf(row.intro),
           ...sandboxSetupFieldsOf(row),
         };
@@ -1759,6 +1834,7 @@ function readProjectedDrafts(
         returnedSandbox: parseReturnedSandbox(draft.returnedSandbox),
         accountFollowsDefault: !desktop && followsDefault,
         namedHostId: parseNamedHostId(draft.namedHostId),
+        ...parsePlacementFields(draft),
         ...parseSetupFixFileField(draft.sandboxSetupFixFile),
         ...(draft.content === null && deviceOnly !== null
           ? parseIntroField(deviceOnly.intro)
@@ -1876,6 +1952,7 @@ function parsePersistedLandingDrafts(
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
+          ...parsePlacementFields(raw),
           ...parseSetupFixFileField(raw.sandboxSetupFixFile),
           ...parseIntroField(raw.intro),
           ...parseSetupOriginField(raw.sandboxSetupOrigin),
@@ -2302,9 +2379,10 @@ function keptOpenDraftId(
 /**
  * A draft whose close now would cut work short: anything its live editor
  * holds that is not settled (a send, an unwritten edit, a paste or upload
- * still being stored), the same in its stored body, or a send waiting for a
- * sandbox that the draft owns. The one guard for what ends a draft here:
- * the one-draft-tab rule's close and the Drafts list's delete.
+ * still being stored), the same in its stored body, a send waiting for a
+ * sandbox that the draft owns, or text typed on its opening chat. The one
+ * guard for what ends a draft here: the one-draft-tab rule's close and the
+ * Drafts list's delete.
  */
 export function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
   return (
@@ -2313,7 +2391,8 @@ export function draftHasWorkInFlight(draft: LandingDraftTab): boolean {
     containsPendingFileAttachment(draft.content) ||
     Object.values(useStagedSandboxStore.getState().bySurface).some(
       (stage) => stage?.ownerId === draft.id && stage.sendTaken,
-    )
+    ) ||
+    startPageTextWaits(draft.id)
   );
 }
 
@@ -2465,7 +2544,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         if (get().drafts.some((draft) => draft.id === id)) return id;
         // Workspace and default settings belong to the same placement host,
         // including drafts created through the tab strip or a split pane.
-        const hostId = readComposerHostIdSnapshot();
+        const { hostId, byRule } = readComposerPlacementSnapshot(null);
         const initialSettings = copyChatRunSettings(
           settings ??
             useComposerRunSettingsStore.getState().getGlobalRunSettings(hostId),
@@ -2483,6 +2562,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           workspace,
           workspaceSeedPending: workspace.folders.length === 0,
           ...freshLandingMirrorState(),
+          ...(byRule && hostId !== null ? { ruleHostId: hostId } : {}),
           accountFollowsDefault: settings === null,
         };
         set((state) => ({
@@ -2510,6 +2590,8 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
               )
             : null;
         if (settings === null && workspace === draft.workspace) return false;
+        // The folders of a sandbox the draft was moved to are nobody's edit.
+        const edited = settings !== null || !draftFoldersAside(draft);
 
         set((state) => ({
           drafts: state.drafts.map((d) =>
@@ -2526,12 +2608,12 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
                         settings,
                         accountFollowsDefault: true,
                       }),
-                  generation: draft.generation + 1,
+                  generation: draft.generation + Number(edited),
                 }
               : d,
           ),
         }));
-        notifyDraftLocalEdit(id);
+        if (edited) notifyDraftLocalEdit(id);
         return true;
       },
 
@@ -2571,6 +2653,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           // The fork is the same draft to the person: a host its opener
           // named stays named, and a New task stays one.
           namedHostId: source.namedHostId,
+          ...placementFieldsOf(source),
           ...introFieldOf(source.intro),
         };
         set((state) => ({
@@ -2614,6 +2697,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
               ? null
               : storeReturnedSandbox(input.returnedSandbox),
           namedHostId: input.namedHostId,
+          ...placementFieldsOf(input),
           ...sandboxSetupFieldsOf(input),
           ...introFieldOf(input.intro),
         };
@@ -3159,14 +3243,48 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
 
       restoreDraftWorkspaceForHost: (id, hostId) => {
         const remembered = readLandingDraftWorkspaceSnapshotForHost(hostId);
-        set((state) =>
-          updateDraftWorkspace(
+        const ontoComputer = hostId !== null && !isSandboxHostId(hostId);
+        set((state) => {
+          const moved = updateDraftWorkspace(
             state,
             id,
             () => remembered ?? emptyLandingDraftWorkspaceSnapshot(),
             remembered === null,
-          ),
-        );
+          );
+          // Folders set aside for a computer end with a move to one. One write:
+          // a save that fails between two would leave them to be put back.
+          return ontoComputer ? updateDraftPlacement(moved, id, {}) : moved;
+        });
+      },
+
+      settleDraftPlacement: (id, { hostId, byRule }) => {
+        const draft = get().drafts.find((d) => d.id === id);
+        // Whose folders to take is unknown until the host's row is listed.
+        if (draft === undefined || readHostDirectoryEntry(hostId) === null)
+          return;
+        const next = placedDraftFolders(draft, hostId, byRule);
+        set((state) => {
+          const placed = updateDraftPlacement(state, id, {
+            ...(byRule ? { ruleHostId: hostId } : {}),
+            ...(next.kept === null ? {} : { keptWorkspace: next.kept }),
+          });
+          if (next.workspace === draft.workspace) return placed;
+          // Not an edit: `landingDocumentWorkspace` stays the same, and a draft
+          // counted as edited here would win over newer text from its host.
+          // One write with the placement: a save that fails between two would
+          // leave the folders both set aside and in use.
+          return {
+            drafts: placed.drafts.map((d) =>
+              d.id === id
+                ? {
+                    ...d,
+                    workspace: next.workspace,
+                    workspaceSeedPending: next.pending,
+                  }
+                : d,
+            ),
+          };
+        });
       },
 
       addDraftResolvedFolders: (id, folders) => {
@@ -3419,10 +3537,21 @@ function sameLandingLocalPlacement(
 ): boolean {
   return (
     left.namedHostId === right.namedHostId &&
+    left.ruleHostId === right.ruleHostId &&
+    sameKeptWorkspace(left.keptWorkspace, right.keptWorkspace) &&
     left.workspaceSeedPending === right.workspaceSeedPending &&
     left.runSettingsKey === right.runSettingsKey &&
     left.ownershipEpoch === right.ownershipEpoch
   );
+}
+
+function sameKeptWorkspace(
+  left: LandingDraftWorkspaceSnapshot | undefined,
+  right: LandingDraftWorkspaceSnapshot | undefined,
+): boolean {
+  return left === undefined || right === undefined
+    ? left === right
+    : sameLandingDraftWorkspace(left, right);
 }
 
 function areLandingDraftsEqual(
@@ -3854,6 +3983,7 @@ export function projectLandingDraftForDesktop(
       ? { accountFollowsDefault: true }
       : {}),
     ...(draft.namedHostId === null ? {} : { namedHostId: draft.namedHostId }),
+    ...projectPlacementFields(draft),
     ...(draft.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),
@@ -3993,7 +4123,9 @@ function seedWorkspaceFromMemory(
 ): LandingDraftWorkspaceSnapshot {
   if (!(draft.workspaceSeedPending ?? unseeded)) return draft.workspace;
   const remembered = readLandingDraftWorkspaceSnapshotForHost(hostId);
-  return remembered === null || remembered.folders.length === 0
+  return remembered === null ||
+    remembered.folders.length === 0 ||
+    sameLandingDraftWorkspace(remembered, draft.workspace)
     ? draft.workspace
     : remembered;
 }
@@ -4024,13 +4156,13 @@ export function emptyLandingDraftWorkspaceSnapshot(): LandingDraftWorkspaceSnaps
 }
 
 function updateDraftWorkspace(
-  state: LandingDraftStoreState,
+  state: Pick<LandingDraftStoreState, "drafts">,
   id: string,
   update: (
     workspace: LandingDraftWorkspaceSnapshot,
   ) => LandingDraftWorkspaceSnapshot,
   seedPendingOnChange: boolean,
-): LandingDraftStoreState | Pick<LandingDraftStoreState, "drafts"> {
+): Pick<LandingDraftStoreState, "drafts"> {
   const draft = state.drafts.find((d) => d.id === id);
   if (draft === undefined) return state;
   const nextWorkspace = update(draft.workspace);
@@ -4047,6 +4179,113 @@ function updateDraftWorkspace(
         : d,
     ),
   };
+}
+
+/** Replaces where the rule put the draft. Not an edit: nothing is published. */
+function updateDraftPlacement(
+  state: Pick<LandingDraftStoreState, "drafts">,
+  id: string,
+  placement: PlacementFields,
+): Pick<LandingDraftStoreState, "drafts"> {
+  const draft = state.drafts.find((d) => d.id === id);
+  if (
+    draft === undefined ||
+    (draft.ruleHostId === placement.ruleHostId &&
+      sameKeptWorkspace(draft.keptWorkspace, placement.keptWorkspace))
+  )
+    return state;
+  const { ruleHostId: _host, keptWorkspace: _kept, ...rest } = draft;
+  return {
+    drafts: state.drafts.map((d) =>
+      d.id === id ? { ...rest, ...placement } : d,
+    ),
+  };
+}
+
+function draftOnRuleSandbox(draft: PlacementFields): boolean {
+  return draft.ruleHostId !== undefined && isSandboxHostId(draft.ruleHostId);
+}
+
+/** The draft's own folders are a sandbox's: a computer's are, or would be, aside. */
+function draftFoldersAside(draft: PlacementFields): boolean {
+  return draft.keptWorkspace !== undefined || draftOnRuleSandbox(draft);
+}
+
+/**
+ * The folders a draft's host document carries. On a sandbox it was moved to by
+ * itself these are the ones set aside: the sandbox's own stay on this device.
+ */
+export function landingDocumentWorkspace(
+  draft: PlacementFields & Pick<LandingDraftTab, "workspace">,
+): LandingDraftWorkspaceSnapshot {
+  return draftFoldersAside(draft)
+    ? (draft.keptWorkspace ?? emptyLandingDraftWorkspaceSnapshot())
+    : draft.workspace;
+}
+
+/** Where a host document's folders go: aside on a sandbox the draft was moved to. */
+function foldersFromHostDocument(
+  workspace: LandingDraftWorkspaceSnapshot,
+  existing: LandingDraftTab | undefined,
+): Pick<LandingDraftTab, "workspace"> & PlacementFields {
+  if (existing === undefined) return { workspace };
+  const placement = placementFieldsOf(existing);
+  if (!draftFoldersAside(existing))
+    // Folders this device remembered are in no document until the next edit.
+    return existing.workspaceSeedPending === true &&
+      workspace.folders.length === 0
+      ? { workspace: existing.workspace, ...placement }
+      : { workspace, ...placement };
+  return sameLandingDraftWorkspace(
+    landingDocumentWorkspace(existing),
+    workspace,
+  )
+    ? { workspace: existing.workspace, ...placement }
+    : {
+        workspace: existing.workspace,
+        ...placement,
+        keptWorkspace: workspace,
+      };
+}
+
+interface PlacedDraftFolders {
+  readonly workspace: LandingDraftWorkspaceSnapshot;
+  /** The folders are the host's remembered ones, known or not: no choice yet. */
+  readonly pending: boolean;
+  /** The computer's folders to keep aside, or `null`. */
+  readonly kept: LandingDraftWorkspaceSnapshot | null;
+}
+
+/** The folders `draft` has on `hostId`, and the ones it keeps aside there. */
+function placedDraftFolders(
+  draft: LandingDraftTab,
+  hostId: string,
+  byRule: boolean,
+): PlacedDraftFolders {
+  const stays: PlacedDraftFolders = {
+    workspace: draft.workspace,
+    pending: draft.workspaceSeedPending ?? false,
+    kept: draft.keptWorkspace ?? null,
+  };
+  const leavesSandbox = draftOnRuleSandbox(draft);
+  const remembered = (): Omit<PlacedDraftFolders, "kept"> => ({
+    workspace:
+      readLandingDraftWorkspaceSnapshotForHost(hostId) ??
+      emptyLandingDraftWorkspaceSnapshot(),
+    pending: true,
+  });
+  if (isSandboxHostId(hostId)) {
+    if (!byRule || draft.ruleHostId === hostId) return stays;
+    // What a sandbox gave the draft is nobody's choice to keep.
+    const own =
+      leavesSandbox || draft.workspaceSeedPending === true
+        ? null
+        : draft.workspace;
+    return { ...remembered(), kept: draft.keptWorkspace ?? own };
+  }
+  if (draft.keptWorkspace !== undefined)
+    return { workspace: draft.keptWorkspace, pending: false, kept: null };
+  return leavesSandbox ? { ...remembered(), kept: null } : stays;
 }
 
 export function mergeLandingDraftWorkspaceFolders(
@@ -4542,13 +4781,23 @@ function nonNegativeNumber(value: unknown): number {
 }
 
 export function landingDraftIsDirty(draftId: string): boolean {
+  return (
+    landingDraftHasUnsyncedEdit(draftId) && landingDraftMayRestore(draftId)
+  );
+}
+
+/** Whether a draft here holds an edit no host has confirmed, sent or not. */
+export function landingDraftHasUnsyncedEdit(draftId: string): boolean {
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((entry) => entry.id === draftId);
+  return draft !== undefined && hasUnsyncedEdit(draft);
+}
+
+/** An edit no host has confirmed, or text of its opening chat that will be one. */
+function hasUnsyncedEdit(draft: LandingDraftTab): boolean {
   return (
-    draft !== undefined &&
-    draft.generation > draft.syncedGeneration &&
-    landingDraftMayRestore(draftId)
+    draft.generation > draft.syncedGeneration || startPageTextWaits(draft.id)
   );
 }
 
@@ -4571,7 +4820,7 @@ export function supersededDraftHoldsLocalWork(
     !(
       sameDraftHostContent(local.content, document.portable.content) &&
       sameLandingDraftWorkspace(
-        local.workspace,
+        landingDocumentWorkspace(local),
         document.workspace ?? emptyLandingDraftWorkspaceSnapshot(),
       ) &&
       sameNullableChatRunSettings(
@@ -4834,7 +5083,7 @@ function restoredLandingView(
 ): Pick<LandingDraftTab, "closed" | "pendingView"> {
   const hostClosed = document.portable.closed;
   // A ready mirror can disappear while placement still names the composer host.
-  const placement = landingPlacementHostId() ?? readComposerHostIdSnapshot();
+  const placement = landingPlacementHostId() ?? readComposerPickSnapshot();
   if (
     document.origin === "replica" ||
     (placement !== null && placement !== adoptionHostId)
@@ -4993,7 +5242,8 @@ function localDraftPreferencesForHostDocument(
       : {
           workspaceSeedPending:
             existing.workspaceSeedPending &&
-            (document.workspace?.folders.length ?? 0) === 0,
+            (draftFoldersAside(existing) ||
+              (document.workspace?.folders.length ?? 0) === 0),
         }),
   };
 }
@@ -5096,13 +5346,17 @@ function landingRowFromHostDocument({
     document.workspace === null
       ? emptyLandingDraftWorkspaceSnapshot()
       : document.workspace;
+  const folders = foldersFromHostDocument(workspace, existing);
   // A copy whose content (text, images, folders, run settings) equals the
   // clean row's keeps the local caret: it reaches the host with the next
   // content edit.
   const sameContent =
     existing !== undefined &&
     sameBody &&
-    sameLandingDraftWorkspace(existing.workspace, workspace) &&
+    sameLandingDraftWorkspace(
+      landingDocumentWorkspace(existing),
+      landingDocumentWorkspace(folders),
+    ) &&
     sameNullableChatRunSettings(existing.settings, preferences.settings);
   return {
     takesHostSelection: !sameContent,
@@ -5114,7 +5368,7 @@ function landingRowFromHostDocument({
         ? Math.max(existing.lastTouchedAt, document.lastTouchedAt)
         : document.lastTouchedAt,
       ...preferences,
-      workspace,
+      ...folders,
       adoption: { state: "adopted", hostId: document.adoption.hostId },
       localContentEditId: sameBody ? existing?.localContentEditId : undefined,
       retainedContentEditId: existing?.retainedContentEditId,
@@ -5170,7 +5424,6 @@ type LandingHostDocument = Extract<DraftDocument, { kind: "landing" }>;
 
 /** What a landing document does to the row it names. */
 type LandingHostDocumentPlan =
-  | { readonly kind: "refused" }
   | {
       readonly kind: "merge";
       readonly existing: LandingDraftTab;
@@ -5188,8 +5441,6 @@ function planLandingHostDocument(
   existing: LandingDraftTab | undefined,
   omitted: OmittedLandingDraft | undefined,
 ): LandingHostDocumentPlan {
-  if (landingHostDocumentIsStale(document, existing))
-    return { kind: "refused" };
   if (existing !== undefined && existing.generation > existing.syncedGeneration)
     return { kind: "merge", existing, importedEdit: false };
   const sameBody =
@@ -5217,8 +5468,15 @@ function planLandingHostDocument(
 function landingHostDocumentIsStale(
   document: LandingHostDocument,
   existing: LandingDraftTab | undefined,
+  admitted: ReadonlySet<string> | null,
 ): boolean {
-  if (!landingDraftMayRestore(document.draftId)) return true;
+  if (
+    !(
+      admitted?.has(document.draftId) ??
+      landingDraftMayRestore(document.draftId)
+    )
+  )
+    return true;
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (
     existing !== undefined &&
@@ -5346,17 +5604,17 @@ export function applyLandingHostDocument(
   if (document.kind !== "landing") return false;
   let state = useLandingDraftStore.getState();
   let existing = state.drafts.find((draft) => draft.id === document.draftId);
-  if (landingHostDocumentIsStale(document, existing)) return false;
+  if (landingHostDocumentIsStale(document, existing, null)) return false;
   draftRuntimeRegistry.prepareHostDocument(document.draftId);
   state = useLandingDraftStore.getState();
   existing = state.drafts.find((draft) => draft.id === document.draftId);
+  if (landingHostDocumentIsStale(document, existing, null)) return false;
   const plan = planLandingHostDocument(
     document,
     content,
     existing,
     state.omittedDrafts.get(document.draftId),
   );
-  if (plan.kind === "refused") return false;
   if (plan.kind === "merge") {
     mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
     return true;
@@ -5410,7 +5668,12 @@ export function applyLandingHostDocuments(
   let pending: (LandingHostRow & { readonly index: number })[] = [];
   const pendingById = new Map<string, LandingDraftTab>();
   let storedById: ReadonlyMap<string, LandingDraftTab> | null = null;
+  // One answer from main for the rows planned before the first write.
+  let admitted = listedDraftsAllowedToRestore(
+    documents.map(({ draftId }) => draftId),
+  );
   const write = (): void => {
+    admitted = null;
     if (pending.length === 0) return;
     let rows = pending;
     pending = [];
@@ -5484,7 +5747,7 @@ export function applyLandingHostDocuments(
       const existing = useLandingDraftStore
         .getState()
         .drafts.find((draft) => draft.id === id);
-      results[index] = landingHostDocumentIsStale(document, existing)
+      results[index] = landingHostDocumentIsStale(document, existing, null)
         ? { taken: false }
         : { error: preflightErrors.get(id) };
       continue;
@@ -5499,15 +5762,17 @@ export function applyLandingHostDocuments(
     storedById ??= firstLandingDraftById(state.drafts);
     const existing = pendingById.get(id) ?? storedById.get(id);
     try {
+      if (landingHostDocumentIsStale(document, existing, admitted)) {
+        results[index] = { taken: false };
+        continue;
+      }
       const plan = planLandingHostDocument(
         document,
         document.portable.content,
         existing,
         state.omittedDrafts.get(id),
       );
-      if (plan.kind === "refused") {
-        results[index] = { taken: false };
-      } else if (plan.kind === "merge") {
+      if (plan.kind === "merge") {
         write();
         storedById = null;
         mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
@@ -5554,7 +5819,11 @@ function prepareLandingHostDocuments(
       if (
         !errors.has(document.draftId) &&
         draftRuntimeRegistry.hasRuntime(document.draftId) &&
-        !landingHostDocumentIsStale(document, currentById.get(document.draftId))
+        !landingHostDocumentIsStale(
+          document,
+          currentById.get(document.draftId),
+          null,
+        )
       )
         draftRuntimeRegistry.prepareHostDocument(document.draftId);
     } catch (error: unknown) {
@@ -5682,7 +5951,7 @@ export function dropForeignLandingMirrorsAbsent(
   for (const draft of drafts) {
     if (draft.adoption.state !== "adopted") continue;
     if (draft.adoption.hostId === hostId) continue;
-    if (draft.generation > draft.syncedGeneration) continue;
+    if (hasUnsyncedEdit(draft)) continue;
     // Listed by id AND owner: cloud ids are host-minted and a same id under
     // another host says nothing about this row. A row with no recorded
     // owner matches by id alone.
@@ -5708,7 +5977,7 @@ export function dropLandingAbsentFromList(
   for (const draft of drafts) {
     if (draft.adoption.state !== "adopted") continue;
     if (draft.adoption.hostId !== hostId) continue;
-    if (draft.generation > draft.syncedGeneration) continue;
+    if (hasUnsyncedEdit(draft)) continue;
     if (listedIds.has(draft.id) || !landingDraftMayRestore(draft.id)) continue;
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
   }

@@ -302,6 +302,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: PLACEMENT_TARGET,
     hostLabelFor: () => PLACEMENT_TARGET.hostLabel,
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 
@@ -570,14 +573,19 @@ vi.mock(
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
 }));
-vi.mock("@/stores/epics/canvas/store", () => ({
-  useEpicCanvasStore: {
-    getState: () => ({
-      markChatTitlePending: vi.fn(),
-      clearChatTitlePending: vi.fn(),
-    }),
-  },
-}));
+vi.mock("@/stores/epics/canvas/store", () => {
+  const canvas = {
+    canvasByTabId: {},
+    markChatTitlePending: vi.fn(),
+    clearChatTitlePending: vi.fn(),
+  };
+  return {
+    useEpicCanvasStore: Object.assign(
+      (selector: (state: typeof canvas) => unknown) => selector(canvas),
+      { getState: () => canvas },
+    ),
+  };
+});
 
 // Local crop bytes are read through the `landing-image-store` the composers use.
 const imageStoreMocks = vi.hoisted(() => ({
@@ -700,6 +708,7 @@ function Harness() {
                 parentId={null}
                 hostId={null}
                 dismissPickerRef={dismissPickerRef}
+                inTile={false}
                 onSubmitted={testState.onSubmitted}
               />
             </NewConversationTransientContext.Provider>

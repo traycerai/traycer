@@ -33,7 +33,7 @@ import {
   type BrowserTabInfo,
   type BrowserTabInfoV24,
 } from "@traycer/protocol/host/browser/contracts";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { DesktopMainStreamRpcRegistry } from "@traycer/protocol/host/desktop-main-streams";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -56,7 +56,7 @@ export interface BrowserSessionsStreamCallbacks {
 }
 
 export type BrowserSessionsStreamClientOptions = BrowserSessionsOpenRequest & {
-  readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly wsStreamClient: IHostStreamClient<DesktopMainStreamRpcRegistry>;
   readonly callbacks: BrowserSessionsStreamCallbacks;
 };
 

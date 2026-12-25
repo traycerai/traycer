@@ -12,8 +12,9 @@ export const REST_MS = 80;
 /**
  * Runs in every frame of an embedded page, for the one around the finger's can
  * be the one that scrolls. It reports the finger's landing, that Chromium took
- * the finger, and a scroll the finger can have caused. Pages also scroll by
- * themselves, and one that handles the finger is never taken.
+ * the finger, a scroll the finger can have caused, and that the page keeps a
+ * pinch. Pages also scroll by themselves, and one that handles the finger is
+ * never taken.
  */
 const EMBED_SCROLL_SOURCE = `(() => {
   const report = globalThis.${EMBED_SCROLL_BINDING};
@@ -24,8 +25,26 @@ const EMBED_SCROLL_SOURCE = `(() => {
     node === document
       ? { x: scrollX, y: scrollY }
       : { x: node.scrollLeft, y: node.scrollTop };
+  const refusesPinch = (node) =>
+    node instanceof Element &&
+    !/auto|manipulation|pinch-zoom/.test(getComputedStyle(node).touchAction);
   let finger = null;
   let told = false;
+  let isKept = false;
+  const tellKept = () => {
+    isKept = true;
+    report("kept");
+  };
+  // A turn is a message and not a timer: Chromium slows those of a covered page.
+  const { port1, port2 } = new MessageChannel();
+  const heard = [];
+  port1.onmessage = () => {
+    if (heard.shift()?.defaultPrevented) tellKept();
+  };
+  const tellIfRefused = (event) => {
+    heard.push(event);
+    port2.postMessage(0);
+  };
   const isByFinger = (node) => {
     // A frame around the finger's own doesn't hear the finger.
     if (finger === null)
@@ -62,8 +81,19 @@ const EMBED_SCROLL_SOURCE = `(() => {
   watch(globalThis);
   addEventListener("touchstart", (event) => {
     if (!event.isTrusted) return;
+    isKept = false;
     if (event.touches.length > 1) {
       report("joined");
+      // Chromium takes no pinch where the style refuses it, and never says so.
+      // A frame inside the page can't see the style around it.
+      const around = [...(finger?.places.keys() ?? []), ...event.composedPath()];
+      if (globalThis.parent !== globalThis.top || around.some(refusesPinch))
+        tellKept();
+      // One refused landing keeps the pinch until the last finger has left.
+      else if (finger?.landings.some((landing) => landing.defaultPrevented))
+        tellKept();
+      else tellIfRefused(event);
+      finger?.landings.push(event);
       return;
     }
     const { clientX, clientY } = event.touches[0];
@@ -75,14 +105,17 @@ const EMBED_SCROLL_SOURCE = `(() => {
         places.set(node, placeOf(node));
     }
     const way = { x: 0, y: 0 };
-    finger = { clientX, clientY, way, takenWay: way, places };
+    finger = { clientX, clientY, way, takenWay: way, places, landings: [event] };
     told = false;
+    // What is still unheard belongs to the gesture before.
+    heard.fill(null);
     report("landed");
   }, options);
   addEventListener("touchmove", (event) => {
     if (!event.isTrusted || finger === null) return;
     const { clientX, clientY } = event.touches[0];
     finger.way = { x: clientX - finger.clientX, y: clientY - finger.clientY };
+    if (event.touches.length > 1 && !isKept) tellIfRefused(event);
   }, options);
   const left = (event) => {
     if (event.isTrusted && event.touches.length === 0) finger = null;
@@ -133,6 +166,7 @@ export class EmbedScroll {
   /** How many fingers the page has told of. */
   private landed = 0;
   private isPairTaken = false;
+  private isKept = false;
   /** By number, the last place each finger was told at truly. */
   private origins: ReadonlyMap<number, DesktopTouchPoint> = new Map();
   private clock: { readonly at: number; readonly told: number } | null = null;
@@ -184,6 +218,7 @@ export class EmbedScroll {
     this.told = "nothing";
     this.landed = 0;
     this.isPairTaken = false;
+    this.isKept = false;
     this.origins = new Map();
     this.clock = null;
   }
@@ -198,12 +233,22 @@ export class EmbedScroll {
     return this.told === "taken" || this.told === "scrolling";
   }
 
+  /** Whether the finger scrolls something in the embedded page. */
+  isScrolling(): boolean {
+    return this.told === "scrolling";
+  }
+
   /**
    * Whether it took two together, which it does only if the page, and every
    * one around it, leaves a pinch to the browser.
    */
   hasTakenPair(): boolean {
     return this.isPairTaken;
+  }
+
+  /** Whether the page keeps a pinch from Chromium, or can't tell. */
+  hasKept(): boolean {
+    return this.isKept;
   }
 
   bindingCalled(sessionId: string, params: Record<string, unknown>): void {
@@ -213,7 +258,9 @@ export class EmbedScroll {
     if (payload === "landed" || payload === "joined") {
       this.landed += 1;
       this.isPairTaken = false;
+      this.isKept = false;
     } else if (payload === "taken") this.isPairTaken = this.landed > 1;
+    else if (payload === "kept") this.isKept = this.landed > 1;
     // A busy page can still be telling of the gesture before this one.
     if (payload === "landed") this.told = "landed";
     else if (payload === "taken" && this.told === "landed") this.told = "taken";
@@ -229,7 +276,7 @@ export class EmbedScroll {
     density: number,
   ): ToldStep {
     if (this.sessionId === undefined) return { points, seconds };
-    const isScrolling = this.told === "scrolling";
+    const isScrolling = this.isScrolling();
     const origins = new Map(this.origins);
     // A finger that lands during the scroll is told truly first.
     for (const point of points)

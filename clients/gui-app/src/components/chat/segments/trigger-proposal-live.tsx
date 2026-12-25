@@ -48,7 +48,7 @@ import type { RenderProposalRequest } from "./request-shell";
 import { TriggerProposalCard, DeclineProposal } from "./trigger-proposal-card";
 import {
   NEW_PROPOSAL_NEEDED,
-  eventTitle,
+  proposedEventLabel,
   SCOPE_UNAVAILABLE,
   triggerProposalView,
   type ProposalView,
@@ -72,9 +72,10 @@ export function TriggerProposalLive(props: CardProps) {
   if (props.proposal.dismissed || session === null || !canEdit) {
     return (
       <TriggerProposalCard
+        blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={props.proposal}
-        eventLabel={eventTitle(props.proposal.eventKind)}
+        eventLabel={proposedEventLabel(props.proposal, undefined)}
         disconnected={false}
         status={null}
         actions={null}
@@ -150,9 +151,6 @@ function useProposalRead(
   const service = descriptors.data?.providers.find(
     (row) => row.provider === provider,
   );
-  const label = service?.bindingSchema.triggers.find(
-    (event) => event.kind === proposal.eventKind,
-  )?.label;
   const view = triggerProposalView({
     blockId,
     proposal,
@@ -169,7 +167,7 @@ function useProposalRead(
   return {
     view,
     loading,
-    label: label ?? eventTitle(proposal.eventKind),
+    label: proposedEventLabel(proposal, descriptors.data),
     disconnected: view.action === "connect" && service?.installs.length === 0,
   };
 }
@@ -406,6 +404,7 @@ function EditableCard(props: EditableProps) {
   if (dismissed) {
     return (
       <TriggerProposalCard
+        blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={{ ...proposal, dismissed: true }}
         eventLabel={label}
@@ -452,6 +451,7 @@ function EditableCard(props: EditableProps) {
   const showDismiss = canDismiss && dismissible(view);
   return (
     <TriggerProposalCard
+      blockId={props.blockId}
       renderRequest={props.renderRequest}
       proposal={proposal}
       eventLabel={label}

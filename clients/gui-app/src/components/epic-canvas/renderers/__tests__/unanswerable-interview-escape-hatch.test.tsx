@@ -158,6 +158,7 @@ function props(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: "chat-1",
       isActive: true,

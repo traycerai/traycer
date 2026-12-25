@@ -1,4 +1,5 @@
 import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
+import type { GuestEmbedPlace } from "../../../ipc-contracts/guest-embed-channel";
 import { recordValue, stringValue } from "../guards";
 import type {
   PointerFrameSession,
@@ -62,8 +63,25 @@ export interface DesktopOuterFrame {
 export interface DesktopTouchFramesPort extends PointerFramesPort {
   /** While true Chromium answers no question to the tab's own page. */
   isPageChanging(): boolean;
-  /** Whether a page of another process is at `point`, asked past the debugger. */
-  isEmbedAt(point: TouchCoord): Promise<boolean>;
+  /**
+   * The page of another process at `point`, asked past the debugger. Null when
+   * the tab's own page is there.
+   */
+  embedAt(point: TouchCoord): Promise<DesktopTouchEmbed | "unknown" | null>;
+}
+
+/** An embedded page, found while the tab's own page could not be looked at. */
+export interface DesktopTouchEmbed {
+  readonly frameId: string;
+  readonly session: PointerFrameSession;
+  readonly place: GuestEmbedPlace;
+  /**
+   * Where it is now, once the page shows what the finger may have scrolled.
+   * Null when that cannot be told any more.
+   */
+  readonly placeNow: (
+    mayHaveScrolled: boolean,
+  ) => Promise<GuestEmbedPlace | null>;
 }
 
 export interface DesktopTouchPlan {
@@ -80,7 +98,10 @@ export interface DesktopTouchPlan {
   readonly localPoints: readonly DesktopTouchPoint[] | null;
   /** The outermost frame of `sessionId`. Null for the tab's own page. */
   readonly rootFrameId: string | null;
-  /** The frames around the page the gesture is in, innermost first. */
+  /**
+   * The frames around the page the gesture is in, innermost first, without one
+   * that was found while the page changed: nobody knows its element.
+   */
   readonly outerFrames: readonly DesktopOuterFrame[];
   readonly previousContactCount: number;
   readonly nextContactCount: number;
@@ -103,7 +124,8 @@ type TouchBoxTransform = (viewPoint: TouchCoord) => TouchCoord;
 interface TouchFrameHop {
   readonly parentSessionId: string | undefined;
   readonly frameId: string;
-  readonly ownerNodeId: number;
+  /** The element that holds it, or how to ask where a `DesktopTouchEmbed` is. */
+  readonly owner: number | DesktopTouchEmbed["placeNow"];
   readonly session: PointerFrameSession;
 }
 
@@ -111,15 +133,28 @@ interface ResolvedRecipient {
   readonly recipient: DesktopTouchRecipient;
   readonly hops: readonly TouchFrameHop[];
   readonly localMapper: ((pt: TouchCoord) => TouchCoord) | null;
+  /** The tab's own page's scale, when only the embedded page's place told it. */
+  readonly pageScale: number | null;
 }
 
 const TOP_RECIPIENT: ResolvedRecipient = {
   recipient: { kind: "top" },
   hops: [],
   localMapper: null,
+  pageScale: null,
 };
 
 const MAX_FRAME_DEPTH = 16;
+
+/**
+ * What a wheel's way is multiplied by, because Chromium divides it by the size
+ * the window draws the page at. Chromium takes no size below a quarter.
+ */
+export function wheelScaleOf(guestScale: number): number {
+  return guestScale > 0 && Number.isFinite(guestScale)
+    ? Math.max(guestScale, 0.25)
+    : 1;
+}
 
 /** Chromium's highest finger number, more than a hand's fingers ever get. */
 export const UNUSED_TOUCH_ID = 31;
@@ -161,6 +196,8 @@ export class DesktopTouchFrames {
   /** The page's scale at the last step, for one that cannot ask for it. */
   private pinnedPageScale = 1;
   private isPlain = false;
+  /** The outermost page of `pinnedHops`, found anew once the page changes. */
+  private refound: Promise<DesktopTouchEmbed | "unknown" | null> | null = null;
   /** Chromium's number for each finger that is down, by the phone's id. */
   private active: ReadonlyMap<number, number> = new Map();
   private readonly fingers = new TouchFingers();
@@ -378,6 +415,10 @@ export class DesktopTouchFrames {
     return this.embedScroll.hasTakenPair();
   }
 
+  hasEmbedKept(): boolean {
+    return this.embedScroll.hasKept();
+  }
+
   /** What to send, in order, for a step whose `points` are the page's own. */
   takeStep(
     type: DesktopTouchEventType,
@@ -412,7 +453,7 @@ export class DesktopTouchFrames {
     const contactGeneration = this.contactGeneration;
     const rootMetrics = await this.readViewportMetrics(undefined);
     const previousPageScale = this.pinnedPageScale;
-    const pageScale = rootMetrics?.scale ?? previousPageScale;
+    let pageScale = rootMetrics?.scale ?? previousPageScale;
     const wasPlain = this.isPlain;
     const previousPinned = this.pinned;
     const previousHops = this.pinnedHops;
@@ -439,6 +480,7 @@ export class DesktopTouchFrames {
         recipient = resolved.recipient;
         hops = resolved.hops;
         localMapper = resolved.localMapper;
+        pageScale = resolved.pageScale ?? pageScale;
       }
     } else if (this.pinned !== null) {
       recipient = this.pinned;
@@ -453,11 +495,14 @@ export class DesktopTouchFrames {
         recipient = resolved.recipient;
         hops = resolved.hops;
         localMapper = resolved.localMapper;
+        pageScale = resolved.pageScale ?? pageScale;
       }
     } else {
       recipient = { kind: "top" };
     }
 
+    /** The embedded page was found while the page changed. */
+    const isFound = hops.some(({ owner }) => typeof owner !== "number");
     let localPoints: readonly DesktopTouchPoint[] | null = null;
     if (recipient.kind === "oopif") {
       if (!recipient.session.isLive()) {
@@ -479,13 +524,28 @@ export class DesktopTouchFrames {
       if (input.touchPoints.length === 0) {
         localPoints = [];
       } else {
-        if (!isFreshFirstFinger && hops.length > 0 && rootMetrics !== null) {
+        if (!isFreshFirstFinger && hops.length > 0) {
           const refreshed = await this.buildPinnedLocalMapper(
-            hops,
+            rootMetrics === null ? await this.refind(hops, input) : hops,
             rootMetrics,
+            !isLift(input.type) && !this.embedScroll.isScrolling(),
           );
+          if (this.contactGeneration !== contactGeneration)
+            throw new Error("Touch contacts were reset before dispatch.");
           if (refreshed !== null) {
-            localMapper = refreshed;
+            localMapper = refreshed.localMapper;
+            pageScale = refreshed.pageScale ?? pageScale;
+          } else if (
+            !isLift(input.type) &&
+            (isFound ||
+              // A second finger that lands doesn't end the first one's touch.
+              (input.type === "touchMove" &&
+                rootMetrics === null &&
+                this.fingers.scrollsTab()))
+          ) {
+            // Sent to its last place, the finger would chase the page around it.
+            void this.cancelActiveTouch();
+            throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
           }
         }
         const mapCoord = localMapper;
@@ -501,7 +561,10 @@ export class DesktopTouchFrames {
 
     const sessionId =
       recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
-    if (previous.size === 0) this.embedScroll.begin(sessionId);
+    if (previous.size === 0) {
+      this.embedScroll.begin(sessionId);
+      this.refound = null;
+    }
     const numbers = new Map(previous);
     for (const { id } of input.touchPoints) {
       if (numbers.has(id)) continue;
@@ -514,7 +577,7 @@ export class DesktopTouchFrames {
     }
     const next = fingersAfter(numbers, input);
     const isPlain =
-      (previous.size > 0 && wasPlain) || this.port.isPageChanging();
+      isFound || (previous.size > 0 && wasPlain) || this.port.isPageChanging();
     const nextPinned = next.size === 0 ? null : recipient;
     const nextHops = next.size === 0 ? [] : hops;
     const nextMapper = next.size === 0 ? null : localMapper;
@@ -574,11 +637,12 @@ export class DesktopTouchFrames {
   }
 
   /**
-   * Whom a first finger at `point` is for. While the page changes that cannot be
-   * looked up, and a finger on an embedded page of another process is dropped
-   * whole: it would reach the page around it. One whose process is the page's
-   * own counts as such a page too when the tab has another that is and it
-   * cannot be read, or any page of the tab's process holds that other one.
+   * Whom a first finger at `point` is for. While the page changes, its preload
+   * and the browser name the embedded page of another process. A finger on one
+   * they cannot name is dropped whole: it would reach the page around it, or
+   * another one. One whose process is the page's own counts as such a page too
+   * when the tab has another that is and it cannot be read, or any page of the
+   * tab's process holds that other one.
    */
   private async recipientAt(
     point: TouchCoord,
@@ -587,17 +651,21 @@ export class DesktopTouchFrames {
     const resolved =
       rootMetrics === null
         ? TOP_RECIPIENT
-        : await this.resolveRecipient(point, rootMetrics);
+        : await this.resolveRecipient(point, rootMetrics, null);
     // Asked last: a change that began meanwhile left the look unfinished.
     if (!this.port.isPageChanging()) return resolved;
-    if (await this.port.isEmbedAt(point))
+    const embed = await this.port.embedAt(point);
+    if (embed === null) return TOP_RECIPIENT;
+    if (embed === "unknown")
       throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-    return TOP_RECIPIENT;
+    return this.resolveRecipient(point, null, embed);
   }
 
+  /** Looks from the tab's own page inwards, or from `embed` in it. */
   private async resolveRecipient(
     point: TouchCoord,
-    rootViewport: DesktopTouchViewportMetrics,
+    rootViewport: DesktopTouchViewportMetrics | null,
+    embed: DesktopTouchEmbed | null,
   ): Promise<ResolvedRecipient> {
     let sessionId: string | undefined;
     let deepest: PointerFrameSession | null = null;
@@ -605,8 +673,22 @@ export class DesktopTouchFrames {
     const stepMappers: Array<(pt: TouchCoord) => TouchCoord> = [];
     let at = point;
     let viewport: DesktopTouchViewportMetrics | null = rootViewport;
+    if (embed !== null) {
+      const toLocal = this.placeMapper(embed.place);
+      hops.push({
+        parentSessionId: undefined,
+        frameId: embed.frameId,
+        owner: embed.placeNow,
+        session: embed.session,
+      });
+      stepMappers.push(toLocal);
+      deepest = embed.session;
+      sessionId = embed.session.sessionId;
+      at = toLocal(point);
+      viewport = await this.readViewportMetrics(sessionId);
+    }
 
-    for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
+    for (let depth = hops.length; depth < MAX_FRAME_DEPTH; depth += 1) {
       if (viewport === null) break;
       const vp = viewport;
       const isRootDepth = depth === 0;
@@ -662,7 +744,7 @@ export class DesktopTouchFrames {
       hops.push({
         parentSessionId: sessionId,
         frameId,
-        ownerNodeId,
+        owner: ownerNodeId,
         session: childSession,
       });
       const stepScale = vp.scale || 1;
@@ -686,26 +768,73 @@ export class DesktopTouchFrames {
       recipient: { kind: "oopif", session: deepest },
       hops,
       localMapper: composeStepMappers(stepMappers),
+      pageScale: embed?.place.pageScale ?? null,
     };
+  }
+
+  private placeMapper({
+    left,
+    top,
+    scaleX,
+    scaleY,
+  }: GuestEmbedPlace): TouchBoxTransform {
+    const zoom = this.port.embedZoom();
+    return ({ x, y }) => ({
+      x: (x - left) / scaleX / zoom,
+      y: (y - top) / scaleY / zoom,
+    });
+  }
+
+  /**
+   * `hops` for a finger that landed before the page changed, once it scrolls
+   * that page: the outermost is found anew, as only the preload can tell where
+   * it is. It is asked at the first step already, as the finger is still on it.
+   */
+  private async refind(
+    hops: readonly TouchFrameHop[],
+    { touchPoints: [finger] }: DesktopTouchInput,
+  ): Promise<readonly TouchFrameHop[]> {
+    const [outermost, ...inner] = hops;
+    if (finger === undefined || typeof outermost?.owner !== "number")
+      return hops;
+    this.refound ??= this.port.embedAt(finger).catch(() => null);
+    if (!this.fingers.scrollsTab()) return hops;
+    const embed = await this.refound;
+    if (
+      embed === null ||
+      embed === "unknown" ||
+      embed.frameId !== outermost.frameId
+    ) {
+      this.refound = null;
+      return hops;
+    }
+    return [{ ...outermost, owner: embed.placeNow }, ...inner];
   }
 
   private async buildPinnedLocalMapper(
     hops: readonly TouchFrameHop[],
-    rootViewport: DesktopTouchViewportMetrics,
-  ): Promise<((pt: TouchCoord) => TouchCoord) | null> {
+    rootViewport: DesktopTouchViewportMetrics | null,
+    mayHaveScrolled: boolean,
+  ): Promise<Pick<ResolvedRecipient, "localMapper" | "pageScale"> | null> {
     const stepMappers: Array<(pt: TouchCoord) => TouchCoord> = [];
+    let pageScale: number | null = null;
     for (let index = 0; index < hops.length; index += 1) {
       const hop = hops[index];
       if (hop === undefined) break;
+      const { owner } = hop;
+      if (typeof owner !== "number") {
+        const place = await owner(mayHaveScrolled);
+        if (place === null) return null;
+        pageScale = place.pageScale;
+        stepMappers.push(this.placeMapper(place));
+        continue;
+      }
       const isRootDepth = index === 0;
       const vp = isRootDepth
         ? rootViewport
         : await this.readViewportMetrics(hop.parentSessionId);
       if (vp === null) return null;
-      const box = await this.readBoxTransform(
-        hop.parentSessionId,
-        hop.ownerNodeId,
-      );
+      const box = await this.readBoxTransform(hop.parentSessionId, owner);
       if (box === null) return null;
       const stepScale = vp.scale || 1;
       const unboundProject = box.transform;
@@ -717,7 +846,7 @@ export class DesktopTouchFrames {
       );
     }
     return stepMappers.length === hops.length
-      ? composeStepMappers(stepMappers)
+      ? { localMapper: composeStepMappers(stepMappers), pageScale }
       : null;
   }
 
@@ -854,11 +983,17 @@ function outerFramesOf(
   hops: readonly TouchFrameHop[],
 ): readonly DesktopOuterFrame[] {
   return hops
-    .map(({ parentSessionId, ownerNodeId }, index) => ({
-      sessionId: parentSessionId,
-      ownerNodeId,
-      rootFrameId: hops[index - 1]?.frameId ?? null,
-    }))
+    .flatMap(({ parentSessionId, owner }, index) =>
+      typeof owner === "number"
+        ? [
+            {
+              sessionId: parentSessionId,
+              ownerNodeId: owner,
+              rootFrameId: hops[index - 1]?.frameId ?? null,
+            },
+          ]
+        : [],
+    )
     .reverse();
 }
 
@@ -908,12 +1043,16 @@ export function mapTouchPointsForDispatch(
   }));
 }
 
+function isLift(type: DesktopTouchEventType): boolean {
+  return type === "touchEnd" || type === "touchCancel";
+}
+
 /** The fingers of `fingers` still down after `input`, which names those it lifts. */
 function fingersAfter(
   fingers: ReadonlyMap<number, number>,
   { type, touchPoints }: DesktopTouchInput,
 ): ReadonlyMap<number, number> {
-  if (type === "touchStart" || type === "touchMove") return fingers;
+  if (!isLift(type)) return fingers;
   if (type === "touchCancel" || touchPoints.length === 0) return new Map();
   const lifted = new Set(touchPoints.map(({ id }) => id));
   return new Map([...fingers].filter(([id]) => !lifted.has(id)));

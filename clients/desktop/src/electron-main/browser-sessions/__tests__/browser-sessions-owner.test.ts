@@ -31,6 +31,8 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { log } from "../../app/logger";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
+// Loaded with this file: a directory answering with a remote row waits for it.
+import "../personal-remote-transport";
 import {
   BrowserSessionsRegistry,
   FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,

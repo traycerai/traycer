@@ -163,7 +163,10 @@ export type AnalyticsArtifactKind =
  * (menu, palette, shortcut), while this names the surface whose region was
  * captured - an export is always a direct button press, so the gesture axis
  * carries no signal here. */
-export type AnalyticsUsageImageExportSource = "epic_dialog" | "settings";
+export type AnalyticsUsageImageExportSource =
+  | "epic_dialog"
+  | "settings"
+  | "task_dashboard";
 
 /** The images the "share on X" dialog offers. */
 export type AnalyticsShareImage = "setup" | "screen" | "usage" | "team";
@@ -1431,6 +1434,7 @@ const ANALYTICS_HARNESSES = new Set<string>([
 const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
   Object.keys({
     homeTab: true,
+    tracyTab: true,
     usageLimits: true,
     resourceMonitor: true,
     minimap: true,
@@ -2422,7 +2426,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.UsageImageExported],
     "source",
-    new Set(["epic_dialog", "settings"]),
+    new Set(["epic_dialog", "settings", "task_dashboard"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SharePromptShown],

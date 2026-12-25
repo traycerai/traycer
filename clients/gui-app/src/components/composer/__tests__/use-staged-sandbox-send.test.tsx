@@ -36,6 +36,7 @@ import { useEffect } from "react";
 import {
   QueryClient,
   QueryClientProvider,
+  notifyManager,
   useMutation,
 } from "@tanstack/react-query";
 import {
@@ -115,6 +116,8 @@ import {
 } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 import {
   landingDraftOwnSurfaceKey,
+  newBotSurfaceKey,
+  newConversationSurfaceKey,
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -123,7 +126,21 @@ import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
-import { notEnoughCreditsLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  notEnoughCreditsLine,
+  stoppedSandboxLine,
+} from "@/lib/sandboxes/sandbox-strings";
+import { composerDoc } from "@/lib/persist/__tests__/mirrored-draft-delivery-test-support";
+import { sendStartPage } from "@/lib/sandboxes/__tests__/start-page-send.fixture";
+import { followStartPageOpenings } from "@/lib/sandboxes/start-page-opening";
+import {
+  resetLandingDraftsForTests,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  clearOpeningSends,
+  readStartPageOpening,
+} from "@/stores/sandboxes/opening-send-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import {
@@ -474,6 +491,7 @@ function Harness(props: {
     ownerId: null,
     claimsSend: false,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   const runner = useStagedSandboxRunner();
   useEffect(() => {
@@ -1486,6 +1504,7 @@ function DraftComposer(props: {
     ownerId: props.draftId,
     claimsSend: false,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -2379,6 +2398,33 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     ).toBeNull();
   });
 
+  it("takes the task's pin off its sleeping sandbox when another host is chosen", () => {
+    const surfaceKey = newConversationSurfaceKey("epic-1");
+    const pin = newBotSurfaceKey("epic-1");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, {
+      kind: "existing",
+      hostId: NEW_HOST,
+      sandboxId: "sbx-1",
+      name: "api-refactor",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    store.begin(surfaceKey, false, Date.now(), false);
+    store.report(surfaceKey, {
+      failure: { kind: "credits", shortfallMc: 120 },
+    });
+    useSurfaceHostSelectionStore.getState().setSelection(pin, NEW_HOST);
+    mountOn(surfaceKey, vi.fn());
+
+    fireEvent.click(screen.getByRole("button", { name: "Use This computer" }));
+
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[pin],
+    ).toBeUndefined();
+  });
+
   it("keeps every message wording once a send took the stage", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     stageCreated("creating", {
@@ -2448,7 +2494,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
 });
 
 describe("useStagedSandboxSend when its sandbox rested on its own", () => {
-  function listCreated(state: "suspended" | "awake"): void {
+  function listCreated(state: "suspended" | "awake" | "stopped"): void {
     mocks.sandboxes = [
       sandboxSummaryFixture({ id: "sbx-1", hostId: NEW_HOST, state }),
     ];
@@ -2489,6 +2535,69 @@ describe("useStagedSandboxSend when its sandbox rested on its own", () => {
     mount(vi.fn());
 
     expect(readStagedSandbox(SURFACE)?.phase).toBe("creating");
+  });
+
+  // The other page's effect runs first, and the list shows the rest before the
+  // Stop is answered.
+  it("says which sandbox was stopped when the Start page without the press ends the stage", async () => {
+    const draftId = "draft-a";
+    const previousAuth = useAuthStore.getState();
+    onTestFinished(() => useAuthStore.setState(previousAuth, true));
+    // The opening keeps its drafts only for a signed-in owner.
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: "user-1", userName: "user-1", email: "" },
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    const stopFollowing = followStartPageOpenings();
+    onTestFinished(() => {
+      stopFollowing();
+      clearOpeningSends();
+      resetLandingDraftsForTests();
+    });
+    stageCreated("applying", null);
+    useStagedSandboxStore
+      .getState()
+      .report(SURFACE, { ownerId: draftId, sendTaken: true });
+    sendStartPage(draftId, composerDoc("fix the login bug"));
+    listCreated("awake");
+    const stopAnswer = Promise.withResolvers<SandboxVerbOutcome>();
+    mocks.runVerb.mockReturnValueOnce(stopAnswer.promise);
+    const client = new QueryClient();
+    const pages = () => (
+      <QueryClientProvider client={client}>
+        <div data-testid="page-without-press">
+          <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
+        </div>
+        <div data-testid="page-pressed">
+          <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
+        </div>
+      </QueryClientProvider>
+    );
+    const view = render(pages());
+
+    fireEvent.click(
+      within(screen.getByTestId("page-pressed")).getByTestId(
+        "sandbox-setup-stop",
+      ),
+    );
+    // Stop stays drawn while it is pending: wait for the pages to hear of it.
+    await act(
+      () => new Promise<void>((done) => notifyManager.schedule(() => done())),
+    );
+    expect(client.isMutating()).toBe(1);
+    listCreated("stopped");
+    view.rerender(pages());
+
+    expect(readStartPageOpening(draftId)?.phase).toEqual({
+      kind: "ended",
+      line: stoppedSandboxLine("api-refactor", false),
+    });
+    await act(async () => {
+      stopAnswer.resolve({ kind: "settled", state: "stopped" });
+      await stopAnswer.promise;
+    });
   });
 });
 
@@ -2738,6 +2847,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
         ownerId: null,
         claimsSend: false,
         chooseAnotherHostLabel: "Use This computer",
+        onChooseModel: undefined,
       });
       useStagedSandboxHandoff({
         surfaceKey: SURFACE,
@@ -3263,6 +3373,7 @@ function TabComposer(props: {
     ownerId: props.tabId,
     claimsSend: true,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -3955,6 +4066,7 @@ function AuthDraftComposer(props: {
           props.auth.isCommittedLocalIdentityAdmitted(accountId),
       };
     },
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -4349,6 +4461,7 @@ describe("useStagedSandboxSend's preparation", () => {
       ownerId: "draft-1",
       claimsSend: false,
       chooseAnotherHostLabel: "Use This computer",
+      onChooseModel: undefined,
     });
     useEffect(() => {
       latestSend = send;

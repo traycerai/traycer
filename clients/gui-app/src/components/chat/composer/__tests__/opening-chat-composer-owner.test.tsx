@@ -44,6 +44,11 @@ const PRE_LIVE: OpeningComposerPreLive = {
   onSubmitMessage: null,
   topSpacing: "normal",
   restoredDraft: undefined,
+  sendDisabled: false,
+  sendDisabledHint: null,
+  sendDisabledNotice: "toast",
+  activeTurnStatus: "running",
+  stopDisabled: false,
 };
 const LIVE_INPUT: ChatComposerProps = {
   taskId: TILE.chatId,
@@ -67,6 +72,7 @@ const LIVE_INPUT: ChatComposerProps = {
   steerProtocolSupported: false,
   autoPermissionModeProtocolSupported: null,
   ultracodeProtocolSupported: false,
+  supplyFiles: () => null,
   getDraftBlobBridgeSupported: () => false,
   getActiveTurnForSteer: () => null,
   editingQueueItemId: null,

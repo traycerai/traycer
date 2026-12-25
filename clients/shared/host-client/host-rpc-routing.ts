@@ -64,9 +64,10 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`) and a person's drafts
- *   for a team's computer (`drafts.*ForHost`), so both work with no computer
- *   of the team running. Always the pool in a build with one.
+ *   agent guide (`environment.configuration.guide.*`), a person's drafts
+ *   for a team's computer (`drafts.*ForHost`) and the files of their cloud
+ *   drafts (`drafts.readFile`), so all of them work with no computer of the
+ *   team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -85,9 +86,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   a reference names (`agent.resolveReference`), and a canvas with its board
  *   edits (`canvas.subscribe`, `epic.editArtboard`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
- *   it while it is live, the pool at rest (a team sandbox that is not awake,
- *   or a machine that dropped the chat's records). Which one is the caller's
- *   choice ({@link chatServingHostId}); both are allowed here. The
+ *   it while it runs and has the chat, the pool otherwise. Which one is the
+ *   caller's choice; both are allowed here. The
  *   whole-download pair (`epic.resolveCloudChatHead`,
  *   `epic.readCloudChatPart`) too: the pool serves it for a chat at rest that
  *   its index cannot open. And a chat's image and file reads
@@ -307,7 +307,8 @@ function streamFamilyAnswerer(
   method: string,
   serving: HostServingDecision,
 ): "computer" | "pool" {
-  const streamMethod = `${method.slice(0, method.lastIndexOf("."))}.subscribe`;
+  const family = rpcNamespaceOf(method);
+  const streamMethod = `${family}.subscribe`;
   const peer = serving.servingPeer;
   const supported =
     peer !== null &&
@@ -318,17 +319,13 @@ function streamFamilyAnswerer(
     serving.servingPeerUnaryMethods === undefined
       ? serving.servingPeerMethods
       : serving.servingPeerUnaryMethods;
-  const familyPrefix = streamMethod.slice(0, streamMethod.lastIndexOf("."));
   // Until the unary handshake arrives, let the stream take over while the
   // capability gate remains unknown. A completed, incomplete manifest sends
   // the whole family to the pool instead.
   const familySupported =
     unaryMethods === null ||
-    Object.entries(HOST_UNARY_RPC_ROUTES).every(
-      ([name, route]) =>
-        route !== "account-wide-stream" ||
-        !name.startsWith(`${familyPrefix}.`) ||
-        unaryMethods.has(name),
+    (STREAM_FAMILY_METHODS.get(family) ?? []).every((name) =>
+      unaryMethods.has(name),
     );
   return accountWideAnswerer(streamMethod, null, {
     ...serving,
@@ -460,12 +457,7 @@ export function decideHostStreamDispatch(
   selectedHost: HostDirectoryEntry | null,
   serving: HostServingDecision,
 ): HostRpcDispatchDecision {
-  const familyPrefix = method.slice(0, method.lastIndexOf("."));
-  const hasStreamFamily = Object.entries(HOST_UNARY_RPC_ROUTES).some(
-    ([name, route]) =>
-      route === "account-wide-stream" && name.startsWith(`${familyPrefix}.`),
-  );
-  if (plan.pool !== null && hasStreamFamily) {
+  if (plan.pool !== null && STREAM_FAMILY_METHODS.has(rpcNamespaceOf(method))) {
     const peer = serving.servingPeer;
     return {
       kind: "dispatch",
@@ -577,68 +569,12 @@ export function isMachineHostDirectoryEntry(
   return isRemoteHostDirectoryEntry(entry) && entry.sandbox === null;
 }
 
-/** One chat, as the readiness witness is asked about it. */
+/** One chat on one host. */
 export interface ChatServingKey {
   /** The host that runs the chat (the tab's host). */
   readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
-  /** This tile is holding its published row on the pool while the owner is away. */
-  readonly offlineOwner?: boolean;
-}
-
-/**
- * - `live` - the chat's host is awake and serves it, live turn included.
- * - `at-rest` - the chat's history is published and the pool serves it.
- * - `unknown` - the witness has no answer yet; read as at rest.
- */
-export type ChatServingVerdict = "live" | "at-rest" | "unknown";
-
-/**
- * The per-chat readiness witness that chooses live versus at-rest serving.
- * Published by the readiness work (P8); this module only consumes it. Until a
- * witness is wired the binding passes `null` and every chat stays on its own
- * host.
- */
-export interface ChatServingWitness {
-  verdictFor(chat: ChatServingKey): ChatServingVerdict;
-  /** Fires when any verdict may have changed. Returns the unsubscribe. */
-  subscribe(listener: () => void): () => void;
-}
-
-/**
- * The peer a chat's transcript stream (`chat.subscribe`, `chat.locateRow`) is
- * opened on. A change of answer is a resubscribe to the other peer, as on a
- * reconnect.
- *
- * Only a chat the caller asks the witness about ever moves, and the caller
- * asks about two kinds: a team sandbox's chat, which is at rest while its
- * sandbox is not awake, and a machine's chat the caller has reason to think
- * the machine dropped the records of (cold eviction). A machine's chat moves
- * only on the machine's own eviction fact: the witness answers `live` for it
- * until the machine has reported the chat evicted, and again once the machine
- * has brought it back, which a caller may learn from the machine's own answer
- * before the witness does and pass as `live`. A published machine chat can
- * also move on the selection authority's lease verdict. A personal
- * sandbox's chat is never asked about, so it stays on its own host.
- * Cross-host continuation is a clone, never a move.
- *
- * `verdict` is the witness's answer for `chat`, `null` when the caller does
- * not ask the witness about it (or has none). It is the value and never the
- * witness: a compiled caller memoizes on what it passes, and the witness keeps
- * one identity while its verdicts move, so a caller handed the witness kept
- * its first answer for good.
- */
-export function chatServingHostId(
-  chat: ChatServingKey,
-  verdict: ChatServingVerdict | null,
-  plan: HostRpcTierPlan,
-): string {
-  if (chat.offlineOwner === true && plan.pool !== null) return POOL_HOST_ID;
-  if (verdict === null || plan.pool === null) {
-    return chat.hostId;
-  }
-  return verdict === "live" ? chat.hostId : POOL_HOST_ID;
 }
 
 export const HOST_UNARY_RPC_ROUTES = {
@@ -746,6 +682,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "drafts.mutateWhole": "addressed-peer",
   "drafts.putBlob": "addressed-peer",
   "drafts.readBlob": "addressed-peer",
+  // A person's cloud drafts, which a team's computer cannot read.
+  "drafts.readFile": "pool-only",
   "drafts.retract": "target-host",
   "drafts.saveForHost": "pool-only",
   "drafts.upsert": "addressed-peer",
@@ -902,6 +840,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.mentionSpecs": "target-host",
   "epic.mentionStories": "target-host",
   "epic.mentionTickets": "target-host",
+  "epic.openAssistant": "target-host",
   "epic.prepareArtifactImage": "addressed-peer",
   "epic.readArtifactObject": "addressed-peer",
   "epic.readChatAttachment": "target-host-live-pool-at-rest",
@@ -1167,6 +1106,21 @@ export const HOST_UNARY_RPC_ROUTES = {
 } as const satisfies {
   readonly [Method in ClientHostUnaryRpcMethod]: HostRpcRoute;
 };
+
+function rpcNamespaceOf(method: string): string {
+  return method.slice(0, method.lastIndexOf("."));
+}
+
+/**
+ * The `account-wide-stream` methods of each namespace. A reader of one asks on
+ * every draw and store change, so the routes are not walked there.
+ */
+const STREAM_FAMILY_METHODS: ReadonlyMap<string, readonly string[]> =
+  Object.entries(HOST_UNARY_RPC_ROUTES).reduce((families, [name, route]) => {
+    if (route !== "account-wide-stream") return families;
+    const family = rpcNamespaceOf(name);
+    return families.set(family, [...(families.get(family) ?? []), name]);
+  }, new Map<string, readonly string[]>());
 
 export const HOST_STREAM_RPC_ROUTES = {
   "agent.activity.subscribe": "target-host",

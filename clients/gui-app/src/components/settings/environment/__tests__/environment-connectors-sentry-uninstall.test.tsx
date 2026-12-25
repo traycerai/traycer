@@ -13,10 +13,9 @@ import {
   holdNext,
   mountHeldServiceRow,
   press,
-  requireSingleItem,
-  rowActions,
   settled,
 } from "./environment-connectors-plain-row-support";
+import { expectTile } from "./connector-list-test-support";
 
 const UNINSTALL_URL = "https://sentry.io/settings/acme/sentry-apps/traycer/";
 
@@ -50,14 +49,14 @@ async function askToDisconnect(name: string): Promise<void> {
   await press(name, "Disconnect");
 }
 
-/** The row offers Connect again and the press has run to its end. */
+/** The service is a tile again and the press has run to its end. */
 async function connectOffered(
   name: string,
   harness: TeamPageHarness,
 ): Promise<void> {
-  await screen.findByRole("button", { name: "Connect" });
+  await screen.findByRole("button", { name: `Connect ${name}` });
   await settled(harness);
-  expect(rowActions(requireSingleItem(name))).toEqual(["Connect"]);
+  expectTile(name);
 }
 
 describe("Sentry's uninstall page after a Disconnect", () => {

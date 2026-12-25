@@ -1480,6 +1480,13 @@ export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore((s) => s.bySurface[surfaceKey] ?? null);
 }
 
+/** Whether a sandbox is picked on this surface, so its send runs there. */
+export function useSandboxPicked(surfaceKey: string | null): boolean {
+  return useStagedSandboxStore(
+    (s) => surfaceKey !== null && s.bySurface[surfaceKey] !== undefined,
+  );
+}
+
 export function readStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore.getState().bySurface[surfaceKey] ?? null;
 }

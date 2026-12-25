@@ -157,6 +157,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => rememberedFocus.id,
   useEpicSnapshotLoaded: () => true,
+  useEpicShown: () => true,
 }));
 
 let rig: IndexLaneRig;

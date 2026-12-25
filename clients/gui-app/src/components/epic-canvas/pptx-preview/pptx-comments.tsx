@@ -17,6 +17,7 @@ import {
   mostSeriousStatus,
   pendingCommentText,
 } from "@/lib/comments/pending-comment-text";
+import { useIsActiveTileOwner } from "@/stores/active-tile-owner";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import {
   ownsAnchoredDraft,
@@ -144,6 +145,7 @@ export function CommentablePresentation({
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
   const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
   const active = useActiveThreadId(epicId);
+  const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();
   const [wrapper, setWrapper] = useState<HTMLElement | null>(null);
   const elements = useMemo(
@@ -192,7 +194,7 @@ export function CommentablePresentation({
       artifactId,
       tileId,
       draftOwner: { tileId },
-      isActive: focused,
+      isActive: focused && inActiveTile,
       reveal(threadId) {
         const node = targets.get(threadId);
         if (node === undefined) return false;
@@ -205,7 +207,7 @@ export function CommentablePresentation({
       unregister();
       report.close();
     };
-  }, [epicId, artifactId, tileId, focused, targets, threads]);
+  }, [epicId, artifactId, tileId, focused, inActiveTile, targets, threads]);
 
   useEffect(() => {
     if (!commenting) return;

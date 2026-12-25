@@ -50,7 +50,12 @@ const DENSITY_EPSILON = 1e-6;
 const DPR_READBACK_TOLERANCE = 1e-3;
 
 /** How long the person's mouse may rest on a phone-held tab before its density returns. */
-const MOUSE_IDLE_MS = 10_000;
+const MOUSE_IDLE_MS = 4_500;
+/**
+ * The same for a mouse that comes back within this time of such a rest. One
+ * that moves every few seconds would switch the picture at every pause.
+ */
+const MOUSE_BACK_IDLE_MS = 10_000;
 /**
  * How often to look whether that mouse is still over the tab. Longer than the
  * host's capture page takes to trust a size again, so a mouse going in and out
@@ -68,6 +73,8 @@ interface PersonMouse {
   timer: NodeJS.Timeout | null;
   pointer: Point;
   movedAt: number;
+  /** How long it may rest, fixed until this use ends. */
+  readonly idleMs: number;
   /** The page is being asked what the resting pointer is on. */
   isAsking: boolean;
 }
@@ -123,6 +130,8 @@ interface ViewportEntry {
   guestZoomLimitsUnlocked: boolean;
   /** Set while the person uses the mouse on the tab. */
   personMouse: PersonMouse | null;
+  /** When a mouse at rest last gave the enlargement back. */
+  mouseRestedAt: number;
   readonly mouseAim: BrowserViewMouseAim;
   /** Whether density lands without its enlargement, for the person's mouse. */
   unenlarged: boolean;
@@ -137,6 +146,8 @@ interface ViewportEntry {
   /** The looks for embedded pages in closed roots, one after the other. */
   frameLook: Promise<void>;
   isFrameLookQueued: boolean;
+  /** Asks the page for its size once more; set while an answer is awaited. */
+  askSizeAgain: (() => void) | null;
   work: Promise<void>;
 }
 
@@ -466,6 +477,10 @@ export class BrowserViewViewport {
       timer: null,
       pointer,
       movedAt: 0,
+      idleMs:
+        Date.now() - state.mouseRestedAt < MOUSE_BACK_IDLE_MS
+          ? MOUSE_BACK_IDLE_MS
+          : MOUSE_IDLE_MS,
       isAsking: false,
     });
     use.pointer = pointer;
@@ -510,7 +525,7 @@ export class BrowserViewViewport {
             return;
           }
           this.watchPersonMouse(entry, state);
-          if (Date.now() - use.movedAt >= MOUSE_IDLE_MS && !use.isAsking)
+          if (Date.now() - use.movedAt >= use.idleMs && !use.isAsking)
             void this.endRestingMouse(entry, state, use);
         }, MOUSE_CHECK_MS);
   }
@@ -549,7 +564,10 @@ export class BrowserViewViewport {
       return;
     }
     if (isOnFrame) use.movedAt = Date.now();
-    else this.endPersonMouse(entry, state);
+    else {
+      state.mouseRestedAt = Date.now();
+      this.endPersonMouse(entry, state);
+    }
   }
 
   /** Reads the mouse of the window's own page, which can get a tab's press. */
@@ -953,6 +971,7 @@ export class BrowserViewViewport {
       touchLease: null,
       guestZoomLimitsUnlocked: false,
       personMouse: null,
+      mouseRestedAt: 0,
       mouseLease: null,
       mouseAim: new BrowserViewMouseAim(
         (aimed) => this.sendPersonMouse(entry, aimed),
@@ -968,6 +987,7 @@ export class BrowserViewViewport {
       rescaling: false,
       frameLook: Promise.resolve(),
       isFrameLookQueued: false,
+      askSizeAgain: null,
       work: Promise.resolve(),
     };
     if (
@@ -1108,7 +1128,9 @@ export class BrowserViewViewport {
 
   /** The tab shows another document now. */
   noteDocumentReplaced(entry: BrowserViewEntry): void {
-    this.states.get(entry)?.mouseAim.dropHeld();
+    const state = this.states.get(entry);
+    state?.mouseAim.dropHeld();
+    state?.askSizeAgain?.();
   }
 
   /** Whether recovery changed page zoom after navigation published status. */
@@ -1621,16 +1643,32 @@ export class BrowserViewViewport {
       : geometry;
   }
 
+  /**
+   * Asks the page's frame: `webContents.executeJavaScript` holds a script back
+   * until the page has loaded. The frame's answer is lost when the tab changes
+   * to another document, which is then asked instead.
+   */
   private evaluateGeometry(
     entry: BrowserViewEntry,
     expression: string,
   ): Promise<BrowserViewportGeometry> {
+    const state = this.states.get(entry);
+    if (state === undefined)
+      return Promise.reject(
+        new Error("The browser tab is no longer available."),
+      );
+    const answer = Promise.withResolvers<unknown>();
+    const ask = (): void => {
+      const page = entry.webContents.mainFrame ?? entry.webContents;
+      page
+        .executeJavaScript(expression, false)
+        .then(answer.resolve, answer.reject);
+    };
+    state.askSizeAgain = ask;
     return withinViewportDeadline(
       async (signal) => {
-        const value = await entry.webContents.executeJavaScript(
-          expression,
-          false,
-        );
+        ask();
+        const value = await answer.promise;
         signal.throwIfAborted();
         const parsed = browserViewportGeometrySchema.safeParse(value);
         if (!parsed.success)
@@ -1638,7 +1676,10 @@ export class BrowserViewViewport {
         return parsed.data;
       },
       () => new Error("The browser did not apply its viewport in time."),
-    );
+    ).finally(() => {
+      // A layout that gave up can leave its read waiting beside the next one's.
+      if (state.askSizeAgain === ask) state.askSizeAgain = null;
+    });
   }
 
   private present(

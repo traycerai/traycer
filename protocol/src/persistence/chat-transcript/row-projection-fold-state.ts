@@ -433,25 +433,36 @@ export interface TranscriptFoldState {
   };
 }
 
-export const EMPTY_TRANSCRIPT_FOLD_STATE: TranscriptFoldState = {
+/**
+ * Frozen all the way down: a chat's first states hold these very objects until a
+ * change replaces them, so a write in place would reach every chat.
+ */
+export const EMPTY_TRANSCRIPT_FOLD_STATE: TranscriptFoldState = Object.freeze({
   version: TRANSCRIPT_FOLD_STATE_VERSION,
   factsVersion: TRANSCRIPT_MESSAGE_FOLD_FACTS_VERSION,
   activeTurnId: null,
   messagesThrough: null,
   eventsThrough: null,
-  region: {
+  region: Object.freeze({
     from: null,
     anchorBefore: null,
     lastUserTimestampBefore: null,
-    spanKeysBefore: [],
-    spanKeysMarkedElsewhere: [],
-  },
-  openTurnKeys: [],
-  steerTargets: {},
-  completedSteer: { messageIds: [], requestMessageIdByQueueItemId: {} },
-  stopTriggers: {},
-  setup: { windowCount: 0, openWindow: false, cardAnchors: [] },
-};
+    spanKeysBefore: Object.freeze([]),
+    spanKeysMarkedElsewhere: Object.freeze([]),
+  }),
+  openTurnKeys: Object.freeze([]),
+  steerTargets: Object.freeze({}),
+  completedSteer: Object.freeze({
+    messageIds: Object.freeze([]),
+    requestMessageIdByQueueItemId: Object.freeze({}),
+  }),
+  stopTriggers: Object.freeze({}),
+  setup: Object.freeze({
+    windowCount: 0,
+    openWindow: false,
+    cardAnchors: Object.freeze([]),
+  }),
+});
 
 /**
  * What an assistant turn's rows were projected with, stored with them so the

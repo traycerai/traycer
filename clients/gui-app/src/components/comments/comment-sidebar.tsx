@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { MessageSquarePlus, MessageSquareWarning } from "lucide-react";
 import { type CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
+import { HIDDEN_WHILE_TYPING_CLASS } from "@/components/epic-canvas/mobile/hidden-while-typing";
 import { cn } from "@/lib/utils";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -220,7 +221,7 @@ export function CommentSidebar(props: CommentSidebarProps) {
           setSeenOpened(opened);
           setFilter(v as CommentThreadStatusFilter);
         }}
-        className="px-3 pt-2"
+        className={cn("px-3 pt-2", HIDDEN_WHILE_TYPING_CLASS)}
       >
         <TabsList className="w-full">
           <TabsTrigger value="open">Open</TabsTrigger>
@@ -402,7 +403,12 @@ function ThreadList(
   return (
     <div className="flex flex-col gap-3">
       {multiple ? (
-        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 bg-background py-1">
+        <div
+          className={cn(
+            "sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 bg-background py-1",
+            HIDDEN_WHILE_TYPING_CLASS,
+          )}
+        >
           <Button
             type="button"
             variant="ghost"

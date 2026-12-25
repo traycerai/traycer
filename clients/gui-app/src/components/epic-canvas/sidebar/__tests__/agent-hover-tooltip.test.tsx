@@ -114,6 +114,16 @@ const h = vi.hoisted(() => {
   return state;
 });
 
+const EPIC_ID = "epic-1";
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const viewport = vi.hoisted(() => ({ phone: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
@@ -307,7 +317,7 @@ function hoverTree(overrides: HoverOverrides) {
     <TooltipProvider>
       <AgentHoverTooltip
         trigger={<button type="button">Reviewer</button>}
-        epicId="epic-1"
+        epicId={EPIC_ID}
         nodeId="agent-1"
         nodeName="Reviewer"
         hostId={overrides.hostId}
@@ -360,6 +370,7 @@ afterEach(() => {
   };
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   viewport.phone = false;
+  assistant.task = false;
 });
 
 /**
@@ -442,7 +453,7 @@ describe("AgentHoverTooltip", () => {
               Reviewer
             </button>
           }
-          epicId="epic-1"
+          epicId={EPIC_ID}
           nodeId="agent-1"
           nodeName="Reviewer"
           hostId={null}
@@ -1055,6 +1066,19 @@ describe("AgentHoverTooltip host section", () => {
     await userEvent.click(screen.getByRole("button", { name: "Files" }));
 
     expect(h.setPanel).toHaveBeenCalledWith("tab-1", "file-tree");
+  });
+
+  it("leaves a sandbox host's Files button out in the assistant task, which has no File Tree", () => {
+    assistant.task = true;
+    h.sandboxes = [sandboxRow({})];
+    renderAgent({
+      hostId: "host-sbx",
+      ownerKind: "chat",
+      ownerHostUnreachable: false,
+    });
+
+    expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open terminal" })).toBeDefined();
   });
 
   describe("a task-only host's task files button, by the Artifacts panel", () => {
