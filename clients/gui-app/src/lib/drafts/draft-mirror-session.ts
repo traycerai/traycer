@@ -481,8 +481,6 @@ export class DraftMirrorSession {
   private readonly installedRevisions = new Map<string, number>();
   /** Drafts whose `hostRevision` was bumped on a conflict without installing. */
   private readonly rebasedDraftIds = new Set<string>();
-  /** Cloud drafts whose first save (`0 -> 1`) ended without an answer. */
-  private readonly unansweredFirstSaves = new Set<string>();
   private readonly pending = new Map<string, PendingFlush>();
   private streamSession: IStreamSession | null = null;
   private closed = false;
@@ -496,6 +494,10 @@ export class DraftMirrorSession {
   private readonly onStopped: (() => void) | undefined;
   /** Ids saved or deleted since the running cloud listing began. */
   private touchedSinceListing: Set<string> | null = null;
+  /** Targets reported gone since the running cloud listing began. */
+  private goneTargetsSinceListing: Array<
+    (target: DraftTarget) => boolean
+  > | null = null;
   /** The last listing held a draft whose place another one takes here. */
   private refusedListedDraft = false;
   /** What the last cloud listing sent, also where this device holds another. */
@@ -640,6 +642,15 @@ export class DraftMirrorSession {
     return [...this.listedTargets].flatMap(([draftId, target]) =>
       includes(target) ? [draftId] : [],
     );
+  }
+
+  /**
+   * Records targets that became gone while a cloud listing is in flight, so
+   * matching rows that arrive with that listing are deleted instead of
+   * installed.
+   */
+  noteTargetsGone(includes: (target: DraftTarget) => boolean): void {
+    this.goneTargetsSinceListing?.push(includes);
   }
 
   /** Capture writes a host may still apply before close clears the chain. */
@@ -801,7 +812,14 @@ export class DraftMirrorSession {
     )
       return this.sendHostDelete(draftId, signal, null);
     const expectedRevision = this.expectedDiscardRevision(draftId);
-    if (expectedRevision === 0) return "absent";
+    if (expectedRevision === 0) {
+      // Never installed or confirmed here: do not delete an unseen revision.
+      // Un-retire so a later listing installs it if it did land in the cloud,
+      // letting a later Clear delete it at that installed revision.
+      this.retiredDraftIds.delete(draftId);
+      this.discardedDraftRevisions.delete(draftId);
+      return "absent";
+    }
     this.discardedDraftRevisions.set(draftId, expectedRevision);
     const result = await this.rpc.deleteChecked(
       {
@@ -818,7 +836,6 @@ export class DraftMirrorSession {
       // Saved elsewhere since: it stays, and comes back here with a listing.
       this.retiredDraftIds.delete(draftId);
       this.discardedDraftRevisions.delete(draftId);
-      this.unansweredFirstSaves.delete(draftId);
       return "failed";
     }
     if (result !== "deleted") return "failed";
@@ -1218,16 +1235,13 @@ export class DraftMirrorSession {
     this.savedHere.clear();
     this.installedRevisions.clear();
     this.rebasedDraftIds.clear();
-    this.unansweredFirstSaves.clear();
   }
 
   private expectedDiscardRevision(draftId: string): number {
-    const knownRevision = Math.max(
+    return Math.max(
       this.discardedDraftRevisions.get(draftId) ?? 0,
       this.installedRevisions.get(draftId) ?? 0,
     );
-    if (knownRevision > 0) return knownRevision;
-    return this.unansweredFirstSaves.has(draftId) ? 1 : 0;
   }
 
   private rememberInstalledRevision(draftId: string, revision: number): void {
@@ -1241,7 +1255,6 @@ export class DraftMirrorSession {
   private forgetDraftRevisionState(draftId: string): void {
     this.installedRevisions.delete(draftId);
     this.rebasedDraftIds.delete(draftId);
-    this.unansweredFirstSaves.delete(draftId);
   }
 
   private sameSnapshotStore(listed: DraftsListResponseV22): boolean {
@@ -1404,6 +1417,8 @@ export class DraftMirrorSession {
       ...this.deleteChain.keys(),
     ]);
     this.touchedSinceListing = touched;
+    const goneTargets: Array<(target: DraftTarget) => boolean> = [];
+    this.goneTargetsSinceListing = goneTargets;
     try {
       const held = this.sink
         .heldDraftsForHost(this.hostId)
@@ -1420,9 +1435,16 @@ export class DraftMirrorSession {
       const listed = await this.rpc.listCloud(held);
       if (!stillCurrent()) return;
       if (listed === null) throw new Error("No pool to list cloud drafts from");
+      const goneDraftIds = this.dropGoneListedDrafts(
+        listed.drafts,
+        goneTargets,
+        touched,
+      );
       this.listedScopeId = listed.scopeId;
       this.listedTargets = new Map(
-        listed.drafts.map(({ draftId, target }) => [draftId, target]),
+        listed.drafts
+          .filter(({ draftId }) => !goneDraftIds.has(draftId))
+          .map(({ draftId, target }) => [draftId, target]),
       );
       const unchanged = new Set(listed.unchanged);
       for (const { draftId, revision } of held) {
@@ -1474,10 +1496,28 @@ export class DraftMirrorSession {
       this.listingEnded(listed.complete);
     } finally {
       if (this.touchedSinceListing === touched) this.touchedSinceListing = null;
+      if (this.goneTargetsSinceListing === goneTargets) {
+        this.goneTargetsSinceListing = null;
+      }
     }
     await this.retryPendingDeletes(signal);
     if (!stillCurrent()) return;
     await this.upsertDirty(null, signal);
+  }
+
+  private dropGoneListedDrafts(
+    drafts: readonly DraftDocument[],
+    goneTargets: readonly ((target: DraftTarget) => boolean)[],
+    touched: ReadonlySet<string>,
+  ): ReadonlySet<string> {
+    const goneDraftIds = new Set<string>();
+    if (goneTargets.length === 0) return goneDraftIds;
+    for (const { draftId, target } of drafts) {
+      if (!goneTargets.some((includes) => includes(target))) continue;
+      goneDraftIds.add(draftId);
+      if (!touched.has(draftId)) void this.deleteOnHostOutcome(draftId, null);
+    }
+    return goneDraftIds;
   }
 
   /** A draft the cloud holds as this device does, listed without its content. */
@@ -2011,23 +2051,7 @@ export class DraftMirrorSession {
     }
 
     if (entry.changed.has(draftId)) return "refresh";
-    try {
-      return await this.rpc.upsert(
-        prepared,
-        signal,
-        entry.supersedesRevision ?? null,
-      );
-    } catch (error: unknown) {
-      if (
-        this.keptInCloud() &&
-        prepared.revision === 0 &&
-        cloudSaveRefusal(error) === null &&
-        !isDraftsCapabilityMissing(error)
-      ) {
-        this.unansweredFirstSaves.add(draftId);
-      }
-      throw error;
-    }
+    return this.rpc.upsert(prepared, signal, entry.supersedesRevision ?? null);
   }
 
   private async latestWrite(
@@ -2180,7 +2204,6 @@ export class DraftMirrorSession {
       return;
     }
     this.savedHere.set(draftId, response.draft.revision);
-    this.unansweredFirstSaves.delete(draftId);
     this.rememberInstalledRevision(draftId, response.draft.revision);
     // A committed write still advances the host frontier after retirement.
     // Deletion derives its tombstone from this frontier, and another stream
@@ -2442,13 +2465,20 @@ export class DraftMirrorSession {
       for (const document of drafts) {
         listedIds.add(document.draftId);
         // A live frame may also have arrived during an earlier row's reads.
-        if (this.revisionOfHeld(document.draftId) > document.revision) continue;
+        if (
+          this.retiredDraftIds.has(document.draftId) ||
+          this.revisionOfHeld(document.draftId) > document.revision
+        )
+          continue;
         const row = this.holdRow(document, this.snapshotSeq);
         if (this.sink.isDirty(document.draftId)) continue;
         if (failure.first !== null) break;
         const { installed } = await listing.queueUpsert(
           document,
-          () => stillHeld() && this.held.get(document.draftId) === row,
+          () =>
+            stillHeld() &&
+            this.held.get(document.draftId) === row &&
+            !this.retiredDraftIds.has(document.draftId),
           bootOwner,
         );
         queued.push({

@@ -215,4 +215,36 @@ describe("drafts for what is gone for good", () => {
     expect(cloud.document(composer)).toBeNull();
     expect(COMPOSER.held()).toBeNull();
   });
+
+  it("deletes and does not install a listed cloud draft whose target became gone while listing was in flight", async () => {
+    cloud.put(COMPOSER.document("gone-chat-draft", 1, "for deleted chat"));
+    cloud.put(
+      QUESTION.document("gone-question-draft", 1, "for closed question"),
+    );
+    cloud.put(NEW_CHAT.document("keep-new-chat-draft", 1, "for open task"));
+    const firstList = Promise.withResolvers<void>();
+    cloud.handlers.list = async (request) => {
+      await firstList.promise;
+      return cloud.serve.list(request);
+    };
+    acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+
+    notifyDraftTargetsGone({ hostId: COMPUTER, includes: deletedChat });
+    firstList.resolve();
+    await settle();
+
+    expect(deletedIds()).toEqual(
+      ["gone-chat-draft", "gone-question-draft"].sort(),
+    );
+    expect(cloud.document("gone-chat-draft")).toBeNull();
+    expect(cloud.document("gone-question-draft")).toBeNull();
+    expect(COMPOSER.held()).toBeNull();
+    expect(QUESTION.held()).toBeNull();
+    expect(NEW_CHAT.held()).toMatchObject({ draftId: "keep-new-chat-draft" });
+  });
 });

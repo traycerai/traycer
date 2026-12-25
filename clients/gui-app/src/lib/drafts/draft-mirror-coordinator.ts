@@ -1133,6 +1133,7 @@ function deleteCloudDraftsFor({ hostId, includes }: DraftTargetsGone): void {
     if (inCloud) computers.set(draft.draftId, keptFor);
   }
   for (const [computer, { session }] of sessions) {
+    session.noteTargetsGone((target) => includes(target, computer));
     const listed = session.listedDraftsFor((target) =>
       includes(target, computer),
     );

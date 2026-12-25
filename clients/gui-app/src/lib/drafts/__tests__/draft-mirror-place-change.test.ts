@@ -870,17 +870,31 @@ describe("a question's cleared answers in the cloud", () => {
     expect(listedHeld).toEqual([[{ draftId, revision: 1 }]]);
   });
 
-  it("deletes at revision 1 after a first save whose RPC answer was lost", async () => {
-    await openInCloud();
-    cloud.handlers.save = (request) => {
-      cloud.serve.save(request);
+  it("does not delete revision 1 saved elsewhere after a failed first save, and installs it on the next listing", async () => {
+    const session = await openInCloud();
+    cloud.handlers.save = () => {
       throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
     };
 
-    const draftId = QUESTION.type(COMPUTER, "first answer");
+    const draftId = QUESTION.type(COMPUTER, "local first answer");
     await settle();
-    expect(cloud.document(draftId)).toMatchObject({ revision: 1 });
-    expect(QUESTION.held()).toMatchObject({ hostRevision: 0 });
+    cloud.put(QUESTION.document(draftId, 1, "answered elsewhere"));
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([]);
+    const stored = cloud.document(draftId);
+    if (stored === null)
+      throw new Error("the other device's answers were removed");
+    expect(stored.revision).toBe(1);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+
+    await session.refresh();
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 1,
+    });
 
     discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -889,7 +903,7 @@ describe("a question's cleared answers in the cloud", () => {
     expect(cloud.document(draftId)).toBeNull();
   });
 
-  it("keeps newer answers saved elsewhere after a first save whose RPC answer was lost", async () => {
+  it("restores a lost-answer first save on the next listing in the same session so a second clear deletes it", async () => {
     const session = await openInCloud();
     cloud.handlers.save = (request) => {
       cloud.serve.save(request);
@@ -898,21 +912,24 @@ describe("a question's cleared answers in the cloud", () => {
 
     const draftId = QUESTION.type(COMPUTER, "first answer");
     await settle();
-    cloud.put(QUESTION.document(draftId, 2, "edited elsewhere"));
 
     discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
     await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([]);
+    expect(cloud.document(draftId)).toMatchObject({ revision: 1 });
+
     await session.refresh();
+    expect(QUESTION.held()).toMatchObject({
+      text: "first answer",
+      hostRevision: 1,
+    });
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
 
     expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
-    const stored = cloud.document(draftId);
-    if (stored === null) throw new Error("the newer answers were removed");
-    expect(stored.revision).toBe(2);
-    expect(QUESTION.textOf(stored)).toBe("edited elsewhere");
-    expect(QUESTION.held()).toMatchObject({
-      text: "edited elsewhere",
-      hostRevision: 2,
-    });
+    expect(cloud.document(draftId)).toBeNull();
   });
 });
 
