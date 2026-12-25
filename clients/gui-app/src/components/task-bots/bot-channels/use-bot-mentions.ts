@@ -109,6 +109,25 @@ function factsOf(
   };
 }
 
+type BotConnectorRight = "unread" | "may" | "may_not";
+
+function connectorRight(
+  described: boolean,
+  supported: boolean,
+  listing: MentionListing | undefined,
+): BotConnectorRight {
+  if (!described || (supported && listing === undefined)) return "unread";
+  return factsOf(listing).canEdit ? "may" : "may_not";
+}
+
+/**
+ * Whether the person may change what the bot is connected to, as Edit bot
+ * reads it, for a surface that offers nothing until that has answered.
+ */
+export function useBotConnectorRight(bot: ConnectorBotKey): BotConnectorRight {
+  return useMentionReads(bot).right;
+}
+
 function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
@@ -164,6 +183,11 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
+    right: connectorRight(
+      descriptors.data !== undefined,
+      supported,
+      mentions.data,
+    ),
     facts: {
       ...factsOf(mentions.data),
       canEditUnread: supported && mentions.isPending,

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { create } from "zustand";
 import type {
   ConnectorWebhook,
@@ -8,6 +8,10 @@ import type {
 } from "@traycer/protocol/environment/connector-webhooks";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import {
+  MENTIONING_PROVIDER,
+  mentionsAnswer,
+} from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { ChatRowTurnContext } from "@/components/chat/chat-row-turn-context";
 import {
   ProposalEditContext,
@@ -108,9 +112,12 @@ export let calls: Array<
   BotConnectorSettingsRequest | ChatTriggerProposalRequest
 >;
 export let queryClient: QueryClient;
+const RIGHT = "mentions.list";
+let readsRight = false;
 
 export function writes() {
-  return calls.filter((call) => !("op" in call) || call.op !== "webhooks.list");
+  const reads = ["webhooks.list", "descriptors.list", "mentions.list"];
+  return calls.filter((call) => !("op" in call) || !reads.includes(call.op));
 }
 
 export function stamp(changes: Partial<WebhookStamp>): WebhookStamp {
@@ -146,6 +153,8 @@ interface Scene {
   readonly stamp: WebhookStamp;
   readonly webhooks: ReadonlyArray<ConnectorWebhook>;
   readonly canEdit: boolean;
+  /** Whether they may change the bot's connectors; "unread" never answers. */
+  readonly right: "may" | "may_not" | "unread";
   readonly session: boolean;
   /** Drawn as the chat's published copy does. */
   readonly copy: boolean;
@@ -159,6 +168,7 @@ const SCENE: Scene = {
   stamp: stamp({}),
   webhooks: [],
   canEdit: true,
+  right: "may",
   session: true,
   copy: false,
   startedAt: 0,
@@ -173,6 +183,7 @@ export function mount(changes: Partial<Scene>) {
     ...changes,
   };
   server.webhooks = scene.webhooks;
+  readsRight = scene.session && scene.right !== "unread";
   state.computer = (request) => {
     calls.push(request);
     return settles(scene.stamp)(request);
@@ -182,6 +193,18 @@ export function mount(changes: Partial<Scene>) {
     subscribe: () => () => undefined,
     send: async (request) => {
       calls.push(request);
+      if (request.op === "descriptors.list")
+        return {
+          kind: "ok",
+          answer: {
+            op: "descriptors.list",
+            descriptors: { providers: [MENTIONING_PROVIDER] },
+          },
+        };
+      if (request.op === "mentions.list")
+        return scene.right === "unread"
+          ? new Promise<never>(() => undefined)
+          : mentionsAnswer(scene.right === "may");
       return (
         (await answerWebhookRequest(server, request)) ?? { kind: "not_found" }
       );
@@ -224,12 +247,35 @@ export function mount(changes: Partial<Scene>) {
   };
 }
 
-export function card(heading: string, name: string) {
-  return screen.findByRole("region", { name: `${heading}: ${name}` });
+/** The card, once the connector right that its answers wait for is read. */
+export async function card(heading: string, name: string) {
+  const region = await screen.findByRole("region", {
+    name: `${heading}: ${name}`,
+  });
+  if (readsRight) {
+    await waitFor(() => {
+      expect(calls.some((call) => "op" in call && call.op === RIGHT)).toBe(
+        true,
+      );
+      expect(
+        queryClient.isFetching({
+          predicate: (query) => query.queryKey.includes("mentions"),
+        }),
+      ).toBe(0);
+    });
+    // The query client tells its watchers a timer turn after it has answered.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  }
+  return region;
 }
 
 export function button(name: string) {
   return screen.getByRole("button", { name });
+}
+
+/** For an answer, which shows once the connector right is read. */
+export function findButton(name: string) {
+  return screen.findByRole("button", { name });
 }
 
 export function maybeButton(name: string) {
@@ -249,6 +295,7 @@ beforeEach(() => {
   server = webhookServer([]);
   calls = [];
   state.openedChats = [];
+  readsRight = false;
   state.settles = true;
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

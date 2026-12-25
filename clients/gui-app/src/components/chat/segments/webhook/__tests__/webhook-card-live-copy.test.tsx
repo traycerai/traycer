@@ -13,7 +13,6 @@ import {
 import { maskedKeyName } from "@/components/task-bots/bot-triggers/webhook/webhook-mask";
 import {
   ADDED,
-  BOT,
   RESUME,
   button,
   calls,
@@ -23,6 +22,7 @@ import {
   server,
   stamp,
   writes,
+  findButton,
 } from "./webhook-card-live-test-support";
 
 /** A webhook as the server lists it to a person who may not edit its bot. */
@@ -65,7 +65,7 @@ describe("WebhookCardLive in a published copy", () => {
     expect(button("More for Alerts").hasAttribute("disabled")).toBe(false);
     expect(button("Test").hasAttribute("disabled")).toBe(true);
 
-    await user.click(button("More for Alerts"));
+    await user.click(await findButton("More for Alerts"));
     await user.click(screen.getByRole("menuitem", { name: "Pause" }));
 
     expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
@@ -104,7 +104,7 @@ describe("WebhookCardLive in a published copy", () => {
       ).toEqual(answers);
       for (const name of answers) {
         expect(button(name).hasAttribute("disabled")).toBe(true);
-        await user.click(button(name));
+        await user.click(await findButton(name));
       }
       expect(writes()).toEqual([]);
     },
@@ -120,7 +120,7 @@ describe("WebhookCardLive in a published copy", () => {
     await listRead();
 
     expect(button("Not now").hasAttribute("disabled")).toBe(true);
-    await user.click(button("Resume"));
+    await user.click(await findButton("Resume"));
 
     expect(await screen.findByText("Resumed")).toBeTruthy();
     expect(writes()).toMatchObject([
@@ -187,7 +187,9 @@ describe("WebhookCardLive in a published copy", () => {
       await screen.findByRole("button", { name: `More for ${name}` });
     }
     await listRead();
-    expect(calls).toEqual([{ op: "webhooks.list", bot: BOT }]);
+    expect(calls.map((call) => ("op" in call ? call.op : null)).sort()).toEqual(
+      ["descriptors.list", "mentions.list", "webhooks.list"],
+    );
   });
 
   it("asks nothing for a card copied into a fork", () => {

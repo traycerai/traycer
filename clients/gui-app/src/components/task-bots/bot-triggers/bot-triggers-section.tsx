@@ -1,3 +1,4 @@
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { useRef } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
@@ -162,7 +163,7 @@ export function BotTriggersSection(props: {
       {bot === null ? null : (
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
       )}
-      <AskAdminLine shown={right.asksAdmin} />
+      <AskAdminLine shown={right.asksAdmin} className={undefined} />
       {controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
@@ -278,15 +279,6 @@ function offersTriggers(props: {
     props.sandboxRemoved !== true &&
     (webhooks?.offered === true ||
       (controller.canEdit && controller.services.length > 0))
-  );
-}
-
-function AskAdminLine(props: { readonly shown: boolean }) {
-  if (!props.shown) return null;
-  return (
-    <p className="text-ui-xs text-muted-foreground">
-      Ask a team admin to change the triggers.
-    </p>
   );
 }
 

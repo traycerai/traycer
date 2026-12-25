@@ -17,6 +17,8 @@ import {
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
 import { openBotWebhook } from "@/components/task-bots/bot-settings-dialog-store";
+import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { useWebhookActions } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import type { WebhookActions } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
 import { WebhookAddressAndKey } from "@/components/task-bots/bot-triggers/webhook/webhook-copy-field";
@@ -110,6 +112,7 @@ function BotWebhookCard(
   const { bot, hostId, publishedCopy } = session;
   const canEditProposals = useCanEditProposals();
   const canEdit = publishedCopy ? session.canEdit : canEditProposals;
+  const right = useBotConnectorRight(bot);
   const answer = useWebhookCardAnswer({
     bot,
     hostId,
@@ -167,9 +170,10 @@ function BotWebhookCard(
   }
   return (
     <PlainCard {...shared}>
-      {canEdit ? (
+      {canEdit && right !== "unread" ? (
         <Answers
           body={view.body}
+          mayAdd={right === "may"}
           answer={answer}
           publishedCopy={publishedCopy}
           onPress={pressed}
@@ -244,15 +248,17 @@ function Outcome(props: {
 
 /**
  * The card's answers for a person who can edit the bot. In a published copy
- * the ones its computer has to take stay in view, disabled.
+ * the ones its computer has to take stay in view, disabled. Without the
+ * connector right none of them adds.
  */
 function Answers(props: {
   readonly body: WebhookCardBody;
+  readonly mayAdd: boolean;
   readonly answer: WebhookCardAnswer;
   readonly publishedCopy: boolean;
   readonly onPress: () => void;
 }): ReactNode {
-  const { body, answer, publishedCopy } = props;
+  const { body, mayAdd, answer, publishedCopy } = props;
   const button = (
     label: string,
     variant: "ghost" | "outline" | "default",
@@ -281,18 +287,38 @@ function Answers(props: {
     sends: "allow" as const,
     press: publishedCopy ? null : () => answer.allow(always),
   });
+  const askAdmin = <AskAdminLine shown={!mayAdd} className="m-0" />;
   if (body.kind === "failed") {
     return (
-      <Outcome
-        body={body}
-        action={button("Try again", "outline", allow(answer.askedAlways))}
-      />
+      <>
+        <Outcome
+          body={body}
+          action={
+            mayAdd
+              ? button("Try again", "outline", allow(answer.askedAlways))
+              : null
+          }
+        />
+        {askAdmin}
+      </>
     );
   }
   if (body.kind !== "ask" && body.kind !== "ask-resume") {
     return <Outcome body={body} action={null} />;
   }
   const paused = body.kind === "ask-resume" ? body.webhook : null;
+  const addingAnswers = (): ReactNode =>
+    body.kind === "ask" ? (
+      <>
+        {body.always ? button("Always allow", "outline", allow(true)) : null}
+        {button("Allow", "default", allow(false))}
+      </>
+    ) : (
+      button("Resume", "default", {
+        sends: "resume",
+        press: paused === null ? null : () => answer.resume(paused),
+      })
+    );
   return (
     <>
       {answer.failure === null ? null : (
@@ -302,6 +328,7 @@ function Answers(props: {
           action={null}
         />
       )}
+      {askAdmin}
       <WebhookCardAnswers>
         {answer.settles || publishedCopy
           ? button("Not now", "ghost", {
@@ -309,15 +336,7 @@ function Answers(props: {
               press: publishedCopy ? null : answer.dismiss,
             })
           : null}
-        {body.kind === "ask" && body.always
-          ? button("Always allow", "outline", allow(true))
-          : null}
-        {body.kind === "ask"
-          ? button("Allow", "default", allow(false))
-          : button("Resume", "default", {
-              sends: "resume",
-              press: paused === null ? null : () => answer.resume(paused),
-            })}
+        {mayAdd ? addingAnswers() : null}
       </WebhookCardAnswers>
     </>
   );
