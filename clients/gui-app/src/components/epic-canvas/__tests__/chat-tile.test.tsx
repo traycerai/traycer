@@ -3153,7 +3153,7 @@ function sendToPersonAssistantMessage(): Message {
 const SETUP_BUILD_LOG_BYTES = new TextEncoder().encode("npm ci\n");
 const SETUP_BUILD_LOG = {
   id: "setup-build-log",
-  hash: "a".repeat(64),
+  hash: "5e".repeat(32),
   fileName: "build-log.txt",
   mediaType: "text/plain",
   size: SETUP_BUILD_LOG_BYTES.length,
