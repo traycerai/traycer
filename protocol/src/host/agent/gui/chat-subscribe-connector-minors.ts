@@ -64,7 +64,8 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
 /**
  * Conversations outside Traycer in a bot's own chat. A message from one names
  * its place, says what happened there (`note`), carries what a trigger brought
- * (`event`) and whether the work on it is over (`ended`). A tool call carries
+ * (`event`), whether the work on it is over (`ended`) and what is known of the
+ * person who wrote it (`writer`). A tool call carries
  * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
  * message it answers (`answersEvent`), which the bot's own text and a question
  * carry too. A permission request carries the change it is for (`change`,
@@ -74,5 +75,9 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
  * `connector_line.stamped` writes one after its request settled. Below it the
  * host deletes the three keys on blocks and drops that event; an older reader
  * drops the others itself.
+ *
+ * A tool call may also be the card of a webhook the bot asked for or showed
+ * (`webhook`). The host writes it on a block of its own, so a line below is
+ * sent no such block.
  */
 export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 71;

@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as renderView,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -16,8 +16,26 @@ import {
   useListeningAgentsStore,
 } from "@/stores/task-bots/listening-agents-store";
 import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  signIn,
+  signOut,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  BOT_OWNER,
+  createRulesServer,
+  githubRule,
+  IN_USE_LIST,
+  receivedBinding,
+  rulesQueryClient,
+  webhookRule,
+  type RulesServer,
+} from "@/components/task-bots/__tests__/bot-rules-test-support";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 
 const dialogRuntime = vi.hoisted(() => {
   const node = (id: string, type: "chat", parentId: string | null) => ({
@@ -32,14 +50,6 @@ const dialogRuntime = vi.hoisted(() => {
   return {
     state: {
       chatRecordListAuthoritative: true,
-      // "agent-root" is a thread of the bot Reviewer.
-      chats: {
-        allIds: [],
-        byId: {
-          "bot-reviewer": { id: "bot-reviewer", title: "Reviewer" },
-          "agent-root": { id: "agent-root", threadOf: "bot-reviewer" },
-        },
-      },
       tree: {
         rootIds: ["agent-root"],
         childrenByParent: {
@@ -66,9 +76,17 @@ const dialogRuntime = vi.hoisted(() => {
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(
     selector: (
-      state: Pick<OpenEpicState, "tree" | "chatRecordListAuthoritative">,
+      state: Pick<
+        OpenEpicState,
+        "tree" | "chatRecordListAuthoritative" | "chats" | "chatMigration"
+      >,
     ) => T,
-  ): T => selector(dialogRuntime.state),
+  ): T =>
+    selector({
+      ...dialogRuntime.state,
+      chats: CHATS_SLICE,
+      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    }),
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -146,13 +164,69 @@ function dialogProps(
   };
 }
 
+/** "agent-root" is a thread of the bot; the rows under it were started by it. */
+const CHATS: ReadonlyArray<ChatProjection> = [
+  chatProjection("bot", {
+    title: "On-call",
+    userId: BOT_OWNER,
+    chatKind: "bot",
+  }),
+  chatProjection("agent-root", {
+    title: "Triage",
+    userId: BOT_OWNER,
+    parentId: "bot",
+    threadOf: "bot",
+    chatKind: "thread",
+  }),
+  chatProjection("nested-chat", {
+    title: "Notes",
+    userId: BOT_OWNER,
+    parentId: "agent-root",
+  }),
+  chatProjection("nested-terminal", {
+    title: "Shell",
+    userId: BOT_OWNER,
+    parentId: "nested-chat",
+  }),
+];
+
+const CHATS_SLICE: OpenEpicState["chats"] = {
+  allIds: CHATS.map((row) => row.id),
+  byId: Object.fromEntries(CHATS.map((row) => [row.id, row])),
+};
+
+let server: RulesServer;
+
+/** The dialog under a fresh query client and the fake connector server. */
+function render(dialog: ReactNode) {
+  const queryClient = rulesQueryClient();
+  return renderView(dialog, {
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <BotConnectorSettingsClientContext value={server.client}>
+          {props.children}
+        </BotConnectorSettingsClientContext>
+      </QueryClientProvider>
+    ),
+  });
+}
+
 describe("AgentDeleteConfirmDialog", () => {
   afterEach(() => {
     cleanup();
     useListeningAgentsStore.setState({ given: new Map() });
+    signOut();
   });
 
   beforeEach(() => {
+    signIn(BOT_OWNER);
+    server = createRulesServer([
+      webhookRule("r1", "Alerts"),
+      webhookRule("r2", "Deploys"),
+      webhookRule("r3", "Other"),
+      webhookRule("r4", "Own"),
+      githubRule("r5", "Pushes"),
+    ]);
     dialogRuntime.state.chatRecordListAuthoritative = true;
     dialogRuntime.blockedReason = null;
     dialogRuntime.failure = null;
@@ -194,14 +268,14 @@ describe("AgentDeleteConfirmDialog", () => {
         level: "everything",
         posts: { count: 214, more: false },
       },
-      said: "Reviewer gets everything in #sentry-alerts, 214 posts in 24 h.",
+      said: "On-call gets everything in #sentry-alerts, 214 posts in 24 h.",
     },
     {
       place: { name: "#eng", level: "mentions", posts: null },
-      said: "Reviewer gets mentions in #eng.",
+      said: "On-call gets mentions in #eng.",
     },
   ])("says first what the bot takes back: $said", ({ place, said }) => {
-    setGivenPlaces("bot-reviewer", "slack", [givenPlace("agent-root", place)]);
+    setGivenPlaces("bot", "slack", [givenPlace("agent-root", place)]);
     render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
 
     expect(
@@ -210,7 +284,7 @@ describe("AgentDeleteConfirmDialog", () => {
   });
 
   it("adds what a nested agent hears only once nested agents are deleted too", () => {
-    setGivenPlaces("bot-reviewer", "slack", [
+    setGivenPlaces("bot", "slack", [
       givenPlace("nested-chat", {
         name: "#eng",
         level: "mentions",
@@ -226,7 +300,7 @@ describe("AgentDeleteConfirmDialog", () => {
 
     expect(
       screen.getByText(
-        "Reviewer gets mentions in #eng. This will delete 1 agent and 2 nested agents. This action cannot be undone.",
+        "On-call gets mentions in #eng. This will delete 1 agent and 2 nested agents. This action cannot be undone.",
       ),
     ).not.toBeNull();
   });
@@ -326,5 +400,128 @@ describe("AgentDeleteConfirmDialog", () => {
     expect(
       screen.getByRole("button", { name: "Delete" }).hasAttribute("disabled"),
     ).toBe(false);
+  });
+
+  const ALONE = "This action cannot be undone.";
+
+  function descriptionText(): string {
+    return (
+      screen
+        .getByTestId("confirm-destructive-dialog")
+        .querySelector('[data-slot="dialog-description"]')?.textContent ?? ""
+    );
+  }
+
+  async function expectDescription(text: string): Promise<void> {
+    await waitFor(() => expect(descriptionText()).toBe(text));
+  }
+
+  async function bindingsRead(): Promise<void> {
+    await waitFor(() => expect(server.count("bindings.list")).toBe(1));
+    await act(() => Promise.resolve());
+  }
+
+  it("says where a thread's one webhook goes, naming no rule that stays put", async () => {
+    server.bindings = [
+      receivedBinding("r1", "agent-root"),
+      receivedBinding("r3", "another-thread"),
+      receivedBinding("r4", undefined),
+      receivedBinding("r2", null),
+    ];
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    await expectDescription(
+      `${ALONE} Its webhook Alerts goes back to On-call.`,
+    );
+  });
+
+  it("says what the bot hears again first, and its rules last", async () => {
+    setGivenPlaces("bot", "slack", [
+      givenPlace("agent-root", {
+        name: "#eng",
+        level: "mentions",
+        posts: null,
+      }),
+    ]);
+    server.bindings = [receivedBinding("r1", "agent-root")];
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    await expectDescription(
+      `On-call gets mentions in #eng. ${ALONE} Its webhook Alerts goes back to On-call.`,
+    );
+  });
+
+  it("names two webhooks together", async () => {
+    server.bindings = [
+      receivedBinding("r1", "agent-root"),
+      receivedBinding("r2", "agent-root"),
+    ];
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    await expectDescription(
+      `${ALONE} Its webhooks Alerts and Deploys go back to On-call.`,
+    );
+  });
+
+  it("says triggers once a GitHub rule is among them", async () => {
+    server.bindings = [
+      receivedBinding("r1", "agent-root"),
+      receivedBinding("r5", "agent-root"),
+    ];
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    await expectDescription(
+      `${ALONE} Its triggers Alerts and Pushes go back to On-call.`,
+    );
+  });
+
+  it("says nothing extra while the deleted chats receive no rule", async () => {
+    server.bindings = [
+      receivedBinding("r3", "another-thread"),
+      receivedBinding("r4", "bot"),
+    ];
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    await bindingsRead();
+    expect(descriptionText()).toBe(ALONE);
+    expect(server.count(IN_USE_LIST)).toBe(0);
+  });
+
+  it.each([
+    { read: "bindings.list", failing: "bindingsFailure" as const },
+    { read: IN_USE_LIST, failing: "inUseFailure" as const },
+  ])("says nothing extra when $read fails", async ({ read, failing }) => {
+    server.bindings = [receivedBinding("r1", "agent-root")];
+    server[failing] = { kind: "not_found" };
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    await waitFor(() => expect(server.count(read)).toBe(1));
+    await act(() => Promise.resolve());
+    expect(descriptionText()).toBe(ALONE);
+  });
+
+  it("names a nested worker's rule with Their once nested agents are included", async () => {
+    server.bindings = [receivedBinding("r1", "nested-terminal")];
+    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    await bindingsRead();
+    expect(descriptionText()).toBe(ALONE);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+    );
+    await expectDescription(
+      `This will delete 1 agent and 2 nested agents. ${ALONE} Their webhook Alerts goes back to On-call.`,
+    );
+  });
+
+  it("reads who receives the rules again when the confirm is reopened", async () => {
+    server.bindings = [receivedBinding("r1", "agent-root")];
+    const props = dialogProps({});
+    const { rerender } = render(<AgentDeleteConfirmDialog {...props} />);
+    await expectDescription(
+      `${ALONE} Its webhook Alerts goes back to On-call.`,
+    );
+    rerender(<AgentDeleteConfirmDialog {...props} open={false} />);
+    server.bindings = [
+      receivedBinding("r1", "agent-root"),
+      receivedBinding("r2", "agent-root"),
+    ];
+    rerender(<AgentDeleteConfirmDialog {...props} open />);
+    await expectDescription(
+      `${ALONE} Its webhooks Alerts and Deploys go back to On-call.`,
+    );
   });
 });

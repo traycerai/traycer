@@ -166,6 +166,7 @@ const WHO_LISTENING: TeamsPageListening = {
       username: "sam.lee",
       answer: "yes",
       answeredAt: "2026-12-25T08:00:00.000Z",
+      version: "1",
     },
     {
       person: "P2",
@@ -173,6 +174,7 @@ const WHO_LISTENING: TeamsPageListening = {
       username: "tom.baker",
       answer: "yes",
       answeredAt: "2026-12-22T08:00:00.000Z",
+      version: "1",
     },
   ],
 };

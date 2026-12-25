@@ -287,7 +287,10 @@ beforeEach(() => {
   stopWatching = useBotSettingsDialogStore.subscribe(({ pendingUsage }) => {
     if (pendingUsage !== null)
       openedSettings.push({
-        bot: pendingUsage.bot.title,
+        bot:
+          [...PICKS, ...BOTS].find(
+            (bot) => bot.botChatId === pendingUsage.bot.botChatId,
+          )?.title ?? pendingUsage.bot.botChatId,
         tab: pendingUsage.initialTab,
       });
   });

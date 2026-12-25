@@ -157,7 +157,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-more,connector-usage-triggers",
+        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-triggers",
     });
   });
 
@@ -557,63 +557,6 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(sent[0]?.request.body).toEqual(BOT);
   });
 
-  it("creates a generic webhook with POST, the bot key and preset as the body, and reads its key", async () => {
-    const issued = {
-      installKey: "00000000-0000-4000-8000-000000000001",
-      url: "https://server.example.test/api/connector-events/vendor/webhook/00000000-0000-4000-8000-000000000001",
-      key: "k".repeat(43),
-    };
-    const { transport, sent } = transportAnswering(json(200, issued));
-
-    expect(await call(transport, { op: "webhook.create", bot: BOT })).toEqual({
-      kind: "ok",
-      answer: { op: "webhook.create", webhook: issued },
-    });
-    expect(sent[0]?.request.method).toBe("POST");
-    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/webhook");
-    expect(sent[0]?.url.search).toBe("");
-    expect(sent[0]?.request.body).toEqual({ ...BOT_QUERY, preset: "generic" });
-  });
-
-  it("reads and removes a webhook by the bot's key, reading an absent one as null", async () => {
-    const location = {
-      installKey: "00000000-0000-4000-8000-000000000001",
-      url: "https://server.example.test/api/connector-events/vendor/webhook/00000000-0000-4000-8000-000000000001",
-    };
-    const present = transportAnswering(json(200, location));
-    const absent = transportAnswering(
-      json(200, { installKey: null, url: null }),
-    );
-    const removed = transportAnswering({ status: 204, text: "" });
-
-    expect(
-      await call(present.transport, { op: "webhook.get", bot: BOT }),
-    ).toEqual({
-      kind: "ok",
-      answer: { op: "webhook.get", webhook: location },
-    });
-    expect(
-      await call(absent.transport, { op: "webhook.get", bot: BOT }),
-    ).toEqual({
-      kind: "ok",
-      answer: { op: "webhook.get", webhook: null },
-    });
-    expect(
-      await call(removed.transport, { op: "webhook.remove", bot: BOT }),
-    ).toEqual({ kind: "ok", answer: { op: "webhook.remove" } });
-    for (const { sent, method } of [
-      { sent: present.sent, method: "GET" },
-      { sent: removed.sent, method: "DELETE" },
-    ]) {
-      expect(sent[0]?.request.method).toBe(method);
-      expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/webhook");
-      expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
-        BOT_QUERY,
-      );
-      expect(sent[0]?.request.body).toBeNull();
-    }
-  });
-
   it("reads the audience by the bot's key and writes it with the read version", async () => {
     const answer = {
       audience: "environment",
@@ -703,6 +646,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
         username: null,
         answer: "yes",
         answeredAt: STAMP,
+        version: "version-1",
       },
     ];
     const list = transportAnswering(json(200, { people }));
@@ -715,14 +659,17 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(
       await call(remove.transport, {
         op: "people.remove",
-        query: { ...query, person: "person-1" },
+        query: { ...query, person: "person-1", version: "version-1" },
       }),
     ).toEqual({ kind: "ok", answer: { op: "people.remove" } });
     expect(list.sent[0]?.request.method).toBe("GET");
     expect(remove.sent[0]?.request.method).toBe("DELETE");
     for (const { sent, person } of [
       { sent: list.sent, person: {} },
-      { sent: remove.sent, person: { person: "person-1" } },
+      {
+        sent: remove.sent,
+        person: { person: "person-1", version: "version-1" },
+      },
     ]) {
       expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/people");
       expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({

@@ -101,6 +101,7 @@ import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
+import { externalSenderName } from "@/components/chat/external-sender-label";
 import type {
   AssistantTurnMeta,
   AssistantMarkdownImageResolution,
@@ -473,13 +474,13 @@ function requestStampVersion(
  * `agentMessageReceipt` as an ordinary row update that leaves the block's
  * status and timestamp alone. Without `blocksVersion` those are all
  * `turnSignature` sees, so a card would keep its cached sent segment; both
- * stamps are hashed here. A setup proposal stamp, a trigger proposal stamp,
- * and an async request stamp (`block.request`, which opens and settles without
- * a status change) land the same way and are included too. Dismissing a
- * connector proposal flips `dismissed` on the same block without a status
- * change, so that stamp is hashed too, as are the stamps of a bot's outside
- * conversations: a post goes from checking to posted or failed on a settled
- * call. Every other tool call keeps the cheap `0`.
+ * stamps are hashed here. A setup proposal stamp, a trigger proposal stamp, a
+ * webhook stamp, and an async request stamp (`block.request`, which opens and
+ * settles without a status change) land the same way and are included too.
+ * Dismissing a connector proposal flips `dismissed` on the same block without a
+ * status change, so that stamp is hashed too, as are the stamps of a bot's
+ * outside conversations: a post goes from checking to posted or failed on a
+ * settled call. Every other tool call keeps the cheap `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -489,7 +490,7 @@ function toolCallBlockContentVersion(
   const proposal = block.sandboxSetupProposal;
   const connectorProposal = block.connectorProposal;
   const triggerProposal =
-    block.triggerProposal ?? block.deferredTriggerProposal;
+    block.triggerProposal ?? block.deferredTriggerProposal ?? block.webhook;
   const requestVersion = requestStampVersion(block);
   const outside = [
     block.connectorPost,
@@ -4386,9 +4387,7 @@ function renderUserMessage(
     completedAt: null,
     stopped: null,
     persistentMessageId: message.messageId,
-    senderLabel: ctx.resolveUserSenderLabel(message.sender),
-    ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
-    ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    ...userRowSenderFields(message, ctx),
     assistantMeta: null,
     statusLabel: null,
     agentSenderInfo: agentSenderInfoFromSender(message.sender),
@@ -4418,6 +4417,34 @@ function renderUserMessage(
           externalMessage: message.message,
         }
       : {}),
+  };
+}
+
+/**
+ * Who a user row names. The host stores a message from outside under the
+ * chat's owner, who did not write it, so its writer is read from the message:
+ * their name, no picture, and a key of their own where a member has their id.
+ */
+function userRowSenderFields(
+  message: OpenUserMessage,
+  ctx: RenderedMessagesDisplayContext,
+): Pick<ChatMessageModel, "senderLabel" | "senderAvatarUrl" | "senderUserId"> {
+  if (message.message.kind !== "external") {
+    return {
+      senderLabel: ctx.resolveUserSenderLabel(message.sender),
+      ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
+      ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    };
+  }
+  const { sender } = message.message;
+  const name = externalSenderName(sender);
+  return {
+    senderLabel: name,
+    ...senderUserIdField(
+      ctx.resolveUserSenderId === undefined
+        ? null
+        : `outside:${sender.accountId ?? name}`,
+    ),
   };
 }
 
@@ -6131,6 +6158,7 @@ function toolCallSegment(
     ...(block.deferredTriggerProposal === undefined
       ? {}
       : { deferredTriggerProposal: block.deferredTriggerProposal }),
+    ...(block.webhook === undefined ? {} : { webhook: block.webhook }),
     ...(block.triggerProposal === undefined
       ? {}
       : { triggerProposal: block.triggerProposal }),
@@ -6221,6 +6249,7 @@ const BLOCK_HANDLERS: {
     // as a second proposal alongside it.
     (block.triggerProposal === undefined &&
       block.deferredTriggerProposal === undefined &&
+      block.webhook === undefined &&
       traycerToolName(block.toolName) === "traycer_propose_trigger")
       ? null
       : toolCallSegment(block),

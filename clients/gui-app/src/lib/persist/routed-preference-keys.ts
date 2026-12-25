@@ -115,6 +115,11 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: "seen",
   },
   {
+    key: "traycer-gui-app:bot-rules-list-hidden",
+    scope: "device",
+    members: "seen",
+  },
+  {
     key: "traycer-gui-app:claim-notices-told",
     scope: "device",
     members: "seen",
