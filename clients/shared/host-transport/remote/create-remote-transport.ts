@@ -41,6 +41,7 @@ import {
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import {
+  heldSinceAsked,
   hostTokenSessionAuth,
   type HostTokenStateSink,
 } from "@traycer-clients/shared/auth/host-token-lease";
@@ -684,6 +685,10 @@ export function createRemoteHostTransport<
             stillAsked()
               ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
               : outcome;
+          const heldWhenAsked = options.hostTokens.current(
+            options.userId,
+            options.hostId,
+          );
           let minted = await mintInEra(signIn, era, stillAsked, sequence).then(
             recoverRefusal,
           );
@@ -717,7 +722,16 @@ export function createRemoteHostTransport<
           if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
           if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
             onState(options.hostId, minted.kind);
-          else if (minted.kind === "unreachable")
+          else if (
+            minted.kind === "unreachable" &&
+            !heldSinceAsked(
+              options.hostTokens,
+              options.userId,
+              options.hostId,
+              heldWhenAsked,
+              Date.now(),
+            )
+          )
             onState(options.hostId, "token-unavailable");
           return minted.provision;
         };
