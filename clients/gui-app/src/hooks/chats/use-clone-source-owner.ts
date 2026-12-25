@@ -121,10 +121,13 @@ export function useCloneSourceOwnerUserId(
   return useCloneSourceOwner(args).ownerUserId;
 }
 
+/** Failed reads of the list after which no surface waits for an owner. */
+const OWNER_READ_FAILURES = 3;
+
 export interface CloneSourceOwner {
   /** `null` while nobody has named one. */
   readonly ownerUserId: string | null;
-  /** The list that has to name one has not answered. */
+  /** The list that has to name one has not answered, and still may soon. */
   readonly isLoading: boolean;
 }
 
@@ -149,7 +152,12 @@ export function useCloneSourceOwner(
       cloudChats: cloudChats.data?.chats ?? null,
       sourceOwnerHostId: args.sourceOwnerHostId,
     }),
-    // A read under way when the local record arrives still loads.
-    isLoading: needsCloudRow && cloudChats.isLoading,
+    // A read under way when the local record arrives still loads. The list
+    // repeats a failed connection for as long as anything shows it, so its own
+    // loading has no end.
+    isLoading:
+      needsCloudRow &&
+      cloudChats.isLoading &&
+      cloudChats.failureCount < OWNER_READ_FAILURES,
   };
 }

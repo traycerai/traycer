@@ -50,6 +50,7 @@ import type {
 import { DashboardLinkButton } from "@/components/settings/host-scope/dashboard-link-button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useEnvironmentSecretsReachComputersOnceRead } from "@/hooks/environment/team/use-environment-secret-access";
 import { useEnvironmentMembersRemovalPreviewQuery } from "@/hooks/environment/use-environment-members-removal-preview-query";
 import {
   useTeamComputerWorkNow,
@@ -98,20 +99,27 @@ function announceRemoval(removed: PendingRemove, teamName: string): void {
 
 /**
  * The removal confirm's preview from authn's read joined with the team
- * computer's count: the answer once both are in (while no re-read after a
+ * computer's count and with whether secrets reach computers (null while that is
+ * still being read): the answer once all are in (while no re-read after a
  * failure is in flight), the failure once authn's read is refused, and
  * loading otherwise, so the work row never says no count while one is still
- * being made. Never an answer read for another member.
+ * being made, and Remove never comes on before the computers are listed. Never
+ * an answer read for another member.
  */
 function previewState(
   query: UseQueryResult<ConfigurationRemovalPreview, HostRpcError>,
   workNow: TeamComputerWorkNow,
   hostLabel: (hostId: string) => string | null,
+  secretsReachComputers: boolean | null,
 ): PreviewState<RemovePreviewModel> {
   if (query.isError) {
     return query.isFetching ? { status: "loading" } : { status: "failed" };
   }
-  if (query.data === undefined || workNow.status === "pending") {
+  if (
+    query.data === undefined ||
+    workNow.status === "pending" ||
+    secretsReachComputers === null
+  ) {
     return { status: "loading" };
   }
   return {
@@ -119,6 +127,7 @@ function previewState(
     preview: {
       sandboxesToRekey: query.data.sandboxesToRekey,
       workNow: memberWorkNow(workNow.answer, workNow.hostId, hostLabel),
+      computers: secretsReachComputers ? query.data.computers : null,
     },
   };
 }
@@ -347,7 +356,12 @@ export function MembersView(props: {
       paramsFor: (userId) => ({ environmentId, userId }),
     },
   });
-  const removePreview = previewState(removeQuery, workNow, hostLabel);
+  const removePreview = previewState(
+    removeQuery,
+    workNow,
+    hostLabel,
+    useEnvironmentSecretsReachComputersOnceRead(environmentId),
+  );
 
   const membersReady = membersRead === "ready";
   // Dismissed here: hidden at once, before the read that carries the seen
@@ -531,6 +545,7 @@ export function MembersView(props: {
         onInvite={onInvite}
       />
       <RemovePreviewDialog
+        environmentId={environmentId}
         open={removing !== null}
         memberName={targetName(removing)}
         memberEmail={removing?.email ?? null}

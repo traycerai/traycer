@@ -102,6 +102,7 @@ import {
   toolCallCompletedEventSchemaPreSkillChange,
   toolCallCompletedEventSchemaPreTriggerProposal,
   toolCallCompletedEventSchemaPreDeferredTriggerProposal,
+  toolCallCompletedEventSchemaPreV171,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPrePersonReaction,
@@ -156,6 +157,7 @@ export {
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreDeferredTriggerProposal,
+  openMessageSchemaPreV171,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -422,7 +424,8 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreNextSteps
     | typeof toolCallCompletedEventSchemaPreSkillChange
     | typeof toolCallCompletedEventSchemaPreTriggerProposal
-    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal,
+    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal
+    | typeof toolCallCompletedEventSchemaPreV171,
 >(toolCallCompleted: T) {
   return [
     textDeltaEventSchema,
@@ -551,6 +554,13 @@ export const openRuntimeEventSchemaPreDeferredTriggerProposal = lazySchema(() =>
     ...openRuntimeEvents(
       toolCallCompletedEventSchemaPreDeferredTriggerProposal,
     ),
+    requestStampedEventSchema,
+  ]),
+);
+/** The open runtime events `chat.subscribe@1.68` through `@1.70` ship. */
+export const openRuntimeEventSchemaPreV171 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreV171),
     requestStampedEventSchema,
   ]),
 );
