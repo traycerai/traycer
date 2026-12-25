@@ -269,6 +269,15 @@
     .diorama-label {
     left: calc(17cqw + 0.75rem);
   }
+  /* "Panels" pins the middle of the task sidebar, near the scene's right edge:
+     its card opens leftward and clears the half of the sidebar's 22% that lies
+     on that side of the pin. */
+  .diorama-scene[data-chapter="panels"]
+    .diorama-callout[data-place="top"]
+    .diorama-label {
+    left: auto;
+    right: calc(11cqw + 0.75rem);
+  }
   .diorama-callout[data-place="right"] .diorama-label {
     left: auto;
     right: 1.375rem;
