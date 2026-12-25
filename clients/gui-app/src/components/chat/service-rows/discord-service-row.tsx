@@ -136,7 +136,12 @@ function DiscordStanding(props: {
   if (code.view !== null)
     return (
       <div className="min-w-0 flex-1">
-        <ReturnCodeEntry view={code.view} name="Discord" onBack={code.close} />
+        <ReturnCodeEntry
+          look="row"
+          view={code.view}
+          name="Discord"
+          onBack={code.close}
+        />
       </div>
     );
   return (
@@ -148,6 +153,7 @@ function DiscordStanding(props: {
       />
       {attempt === null ? null : (
         <AttemptWaysOn
+          look="row"
           view={attempt}
           onEnterCode={code.open}
           onCancel={row.leave}

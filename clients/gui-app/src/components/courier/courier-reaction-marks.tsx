@@ -46,6 +46,7 @@ import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
 import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
+import { scrollParent } from "@/components/courier/scroll-parent";
 import {
   COURIER_REACTION_EMOJI,
   courierReactionName,
@@ -659,14 +660,6 @@ function CourierReactionMenu(props: {
 
 function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function scrollParent(element: HTMLElement): HTMLElement | null {
-  for (let at = element.parentElement; at !== null; at = at.parentElement) {
-    const overflow = getComputedStyle(at).overflowY;
-    if (overflow === "auto" || overflow === "scroll") return at;
-  }
-  return null;
 }
 
 /**

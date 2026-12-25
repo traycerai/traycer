@@ -83,7 +83,14 @@ import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-t
 import "@/lib/theme-applier";
 import "@/index.css";
 import { BotDiscordWorld } from "./bot-discord-world";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  SharedTaskCollaboratorsContext,
+  type SharedTaskCollaborators,
+} from "@/hooks/epic/task-shared-reads-context";
+import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { createPageQueryClient } from "./page-query-client";
+import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -117,6 +124,13 @@ export interface BotRowProbe {
   readonly clickedControls: () => ReadonlyArray<string>;
   /** Bot connector operations sent through the fixture client. */
   readonly connectorOperations: () => ReadonlyArray<string>;
+  /** Each `counts.list` request sent for `?settings-triggers`, oldest first. */
+  readonly countRequests: () => ReadonlyArray<{
+    readonly want: string;
+    readonly scopeKeys: ReadonlyArray<string>;
+  }>;
+  /** What `?settings-triggers=projects-held` answers for the projects. */
+  readonly answerProjects: (outcome: "listed" | "failed" | null) => void;
   /** Answers the channel writes `settings-slow-writes` holds. */
   readonly releaseWrites: () => void;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
@@ -138,6 +152,7 @@ const EPIC_ID = "bot-row-epic";
 const HOST_ID = "bot-row-host";
 const VIEW_TAB_ID = "bot-row-tab";
 const IDLE_BOT_ID = "bot-row-idle";
+const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const WORKING_BOT_ID = "bot-row-working";
 const FAILED_BOT_ID = "bot-row-failed";
 const UNCHECKED_BOT_ID = "bot-row-unchecked";
@@ -614,7 +629,11 @@ const discord =
         },
         IDLE_TITLE,
       );
-const runnerHost = discord?.runner ?? createFixtureRunnerHost();
+const runnerHost =
+  discord?.runner ??
+  (PARAMS.has("settings-triggers")
+    ? signInTriggerRunner(HOST_ID)
+    : createFixtureRunnerHost());
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
@@ -623,6 +642,8 @@ const messengerFactory = createFixtureMessengerFactory({
       complete: true,
       copyDelta: null,
     }),
+    "environment.status": () =>
+      environmentStatusFixture({ principal: { kind: "personal" } }),
     "host.status": () => ({
       ready: true,
       hostVersion: "2.0.0",
@@ -1175,23 +1196,23 @@ const EVERY_CHANNEL: BotChannel[] = [
     enabled: false,
   },
 ];
-const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
-  ["discord", "teams"] as const
-).map((provider) => ({
-  provider,
-  installKey: `${provider}-1`,
-  state: "everywhere",
-  names: [
-    {
-      installKey: `${provider}-1`,
-      scopeKey: null,
-      mentionName: "Release helper",
-      workspaceKey: (provider === "discord" ? "d" : "e").repeat(64),
-      workspaceLabel: "Traycer",
-      followsDisplayName: true,
-    },
-  ],
-}));
+const EVERY_CHAT_MENTION: ConnectorChatMention[] = [
+  {
+    provider: "teams",
+    installKey: "teams-1",
+    state: "everywhere",
+    names: [
+      {
+        installKey: "teams-1",
+        scopeKey: null,
+        mentionName: "Release helper",
+        workspaceKey: "e".repeat(64),
+        workspaceLabel: "Traycer",
+        followsDisplayName: true,
+      },
+    ],
+  },
+];
 const EVERY_GITLAB_PROJECT: ConnectorGitlabConnected[] = [
   {
     installKey: GITLAB_INSTALL_KEY,
@@ -1280,6 +1301,46 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
   }),
 ).slice(0, SLACK_BINDING_COUNT);
 const connectorOperations: string[] = [];
+/** Who made the bot's triggers, for the window's rows. */
+const SAM: EpicCollaboratorView = {
+  key: `user:${OWNER_ID}`,
+  userId: OWNER_ID,
+  displayName: "Sam Rivera",
+  email: "",
+  handle: "",
+  avatarUrl: null,
+  role: "editor",
+  accessSource: "direct-user",
+  teamId: null,
+  teamName: null,
+};
+const PEOPLE: SharedTaskCollaborators = {
+  epicId: EPIC_ID,
+  collaborators: {
+    directUsers: [SAM],
+    teams: [],
+    ownerTeam: null,
+    flatRows: [SAM],
+  },
+};
+
+/** `&settings-triggers=<scene>` gives the bot Sentry triggers, see the world. */
+const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
+const TRIGGER_WORLD =
+  SETTINGS_TRIGGERS === null
+    ? null
+    : triggerFormWorld({
+        scene: SETTINGS_TRIGGERS,
+        long: PARAMS.has("settings-triggers-long"),
+        botKey: {
+          taskId: EPIC_ID,
+          botOwnerKey: OWNER_ID,
+          botChatId: IDLE_BOT_ID,
+        },
+        viewerId: VIEWER_ID,
+        authorId: OWNER_ID,
+        workerId: SETTINGS_WORKER_ID,
+      });
 /** The Slack rules as the server holds them: the dialog sends each change. */
 let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
 /** `&settings-slow-writes` holds each channel write until the probe lets it go. */
@@ -1509,6 +1570,8 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
+    const sentry = TRIGGER_WORLD?.answer(request) ?? null;
+    if (sentry !== null) return sentry;
     const webhooks = answerWebhooks(request);
     if (webhooks !== null) return webhooks;
     const answer = discord?.answer(request) ?? connectorAnswer(request);
@@ -1530,7 +1593,7 @@ const CONNECTOR_CLIENT = new FixtureConnectorClient();
 
 // Signed in, so the dialog reads the bot's connector settings and draws its
 // Channels section.
-if (WITH_SETTINGS_DIALOG) {
+if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null) {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
@@ -1538,7 +1601,6 @@ if (WITH_SETTINGS_DIALOG) {
 }
 
 const SETTINGS_THREAD_ID = "bot-row-idle-thread";
-const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const SETTINGS_BOT_DESCRIPTION =
   "Reviews pull requests for the payments service and reports what needs a fix before merge.";
 
@@ -1581,9 +1643,10 @@ if (WITH_SETTINGS_DIALOG) {
           hostId: HOST_ID,
           userId: OWNER_ID,
           parentId: SETTINGS_THREAD_ID,
-          ...(SETTINGS_LISTENING === "long"
-            ? { title: "Payments and billing alerts, first look" }
-            : {}),
+          title:
+            SETTINGS_LISTENING === "long"
+              ? "Payments and billing alerts, first look"
+              : "Notes worker",
         }),
       },
     },
@@ -1596,10 +1659,25 @@ if (WITH_SETTINGS_DIALOG) {
   }));
 }
 
+// From this line on a chat can propose triggers, so the window offers to ask.
+if (SETTINGS_TRIGGERS !== null)
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map([
+      [
+        "chat.subscribe",
+        { major: 1, minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR },
+      ],
+    ]),
+  );
+
 /** The menu's New thread shows from `epic.createChat` 1.6 on, Archive from `epic.setChatArchived`. */
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 1 },
+  ...(SETTINGS_TRIGGERS === null
+    ? {}
+    : { "environment.status": { major: 1, minor: 4 } }),
   ...(WITH_SETTINGS_DIALOG
     ? {
         "epic.setChatAppearance": { major: 1, minor: 0 },
@@ -1665,6 +1743,8 @@ function buildProbe(): BotRowProbe {
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
     connectorOperations: () => [...connectorOperations],
+    countRequests: () => TRIGGER_WORLD?.countRequests() ?? [],
+    answerProjects: (outcome) => TRIGGER_WORLD?.answerProjects(outcome),
     releaseWrites: () => {
       for (const release of heldWrites.splice(0)) release();
     },
@@ -1792,7 +1872,11 @@ export function BotRowFixture(): ReactNode {
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>
-                <BotSettingsDialogMount epicId={EPIC_ID} />
+                <SharedTaskCollaboratorsContext
+                  value={SETTINGS_TRIGGERS === null ? null : PEOPLE}
+                >
+                  <BotSettingsDialogMount epicId={EPIC_ID} />
+                </SharedTaskCollaboratorsContext>
               </BotConnectorSettingsClientContext>
             </EpicViewTabContext>
           ) : null}

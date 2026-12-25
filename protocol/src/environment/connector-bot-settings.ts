@@ -534,6 +534,7 @@ export type ConnectorCountsQuery = z.infer<typeof connectorCountsQuerySchema>;
 const countSchema = lazySchema(() =>
   z.number().int().min(0).max(CONNECTOR_COUNT_LIMIT),
 );
+const countNameSchema = lazySchema(() => z.enum(["week", "byLevel", "open"]));
 /** A number is null when it wasn't asked for or couldn't be read, never 0. */
 const connectorScopeCountsSchema = lazySchema(() =>
   z.strictObject({
@@ -541,6 +542,11 @@ const connectorScopeCountsSchema = lazySchema(() =>
     week: countSchema.nullable(),
     byLevel: z.record(identifier, countSchema.nullable()).nullable(),
     open: countSchema.nullable(),
+    /**
+     * The numbers that are a lower bound, because the service gave no complete
+     * count. Left out when every number is complete.
+     */
+    orMore: z.array(countNameSchema).min(1).max(3).optional(),
   }),
 );
 export type ConnectorScopeCounts = z.infer<typeof connectorScopeCountsSchema>;
@@ -552,6 +558,13 @@ export const connectorCountsResponseSchema = lazySchema(() =>
 /** Reads any number, so a server that counts further loses the app nothing. */
 export const connectorCountsResponseReaderSchema = lazySchema(() => {
   const count = z.number().int().min(0).nullable();
+  const orMore = z.array(z.unknown()).transform((names) => {
+    const known = names.flatMap((name) => {
+      const read = countNameSchema.safeParse(name);
+      return read.success ? [read.data] : [];
+    });
+    return known.length === 0 ? undefined : known;
+  });
   return z.object({
     counts: z.array(
       z.object({
@@ -559,6 +572,7 @@ export const connectorCountsResponseReaderSchema = lazySchema(() => {
         week: count,
         byLevel: z.record(identifier, count).nullable(),
         open: count,
+        orMore: orMore.optional().catch(undefined),
       }),
     ),
   });

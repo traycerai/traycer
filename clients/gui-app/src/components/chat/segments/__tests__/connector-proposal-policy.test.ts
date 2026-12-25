@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   environmentConnectorSummarySchema,
+  SENTRY_APPROVAL_ENDED,
   type EnvironmentConnectorSummary,
+  type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   proposalCardView,
@@ -70,6 +72,51 @@ function row(
               ownershipGeneration: "88888888-8888-4888-8888-888888888888",
               credentialRevision: 1,
             },
+    },
+  });
+}
+
+/** Sentry at Acme, as the list reports it while its admin has a say. */
+function sentryAt(
+  status: "awaiting_approval" | "connected",
+  statusReason: SentryWaitingReason | typeof SENTRY_APPROVAL_ENDED,
+  tools: ToolsStatus | null,
+): EnvironmentConnectorSummary {
+  const installKey = "77777777-7777-4777-8777-777777777777";
+  return environmentConnectorSummarySchema.parse({
+    catalogueId: "sentry",
+    tools:
+      tools === null
+        ? null
+        : { status: tools, serverId: SELECTED_TOOLS_SERVER_ID },
+    events: {
+      status,
+      installs: [
+        {
+          id: installKey,
+          environmentId: "env-1",
+          provider: "sentry",
+          vendorAccountId: "org-acme",
+          vendorAccountLabel: "Acme",
+          botAddress: null,
+          status,
+          statusReason,
+        },
+      ],
+    },
+    actionSnapshot: {
+      tools:
+        tools === null
+          ? null
+          : {
+              serverId: SELECTED_TOOLS_SERVER_ID,
+              updatedAt: "2026-12-12T08:30:00.000Z",
+            },
+      install: {
+        installKey,
+        ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+        credentialRevision: 1,
+      },
     },
   });
 }
@@ -203,6 +250,7 @@ describe("proposalCardView", () => {
           name: "Slack",
           connectEnabled: connectReady,
           reconnect: false,
+          approval: null,
         });
       }
     },
@@ -314,9 +362,53 @@ describe("proposalCardView", () => {
             name: "GitHub",
             connectEnabled: connectReady,
             reconnect: false,
+            approval: null,
           });
         }
       },
     );
+  });
+  describe("Sentry's own admin", () => {
+    it.each([
+      ["asked for", "sentry_admin_requested", "requested"],
+      ["past its link's end", "sentry_admin_link_ended", "link-ended"],
+      ["approved", "sentry_admin_approved", "approved"],
+    ] as const)(
+      "waits for an admin once it is %s, and is not a Reconnect",
+      (_state, statusReason, phase) => {
+        // Its tools are signed in, so the service reads as partly connected.
+        for (const tools of ["connected", "disconnected"] as const) {
+          expect(
+            view({
+              catalogueId: "sentry",
+              services: success([
+                sentryAt("awaiting_approval", statusReason, tools),
+              ]),
+            }),
+          ).toMatchObject({
+            kind: "connect",
+            name: "Sentry",
+            reconnect: false,
+            approval: { phase, place: "Acme" },
+          });
+        }
+      },
+    );
+
+    it("offers Reconnect, and no wait, once its approval ended on a connected service", () => {
+      expect(
+        view({
+          catalogueId: "sentry",
+          services: success([
+            sentryAt("connected", SENTRY_APPROVAL_ENDED, null),
+          ]),
+        }),
+      ).toMatchObject({
+        kind: "connect",
+        name: "Sentry",
+        reconnect: true,
+        approval: null,
+      });
+    });
   });
 });

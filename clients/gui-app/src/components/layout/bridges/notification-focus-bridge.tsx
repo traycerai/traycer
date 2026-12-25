@@ -10,12 +10,14 @@ import {
   parseNotificationActivationPayload,
   type NotificationActivationEnvelopeFeed,
   type NotificationActivationEnvelopeFeedSource,
+  type ParsedNotificationActivationPayload,
 } from "@/lib/notifications/notification-activation-envelope";
 import {
   notificationPayloadRequiresOriginHost,
   useNotificationActivation,
 } from "@/hooks/notifications/use-notification-activation";
 import { useChatLinkOpening } from "@/hooks/notifications/use-chat-link-opening";
+import { useConnectorLinkOpening } from "@/hooks/notifications/use-connector-link-opening";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -62,6 +64,7 @@ import {
  *   acknowledges its correlated row on success; a legacy click has no feed
  *   identity to acknowledge.
  * - A chat link: `useChatLinkOpening` takes it.
+ * - A connector link: `useConnectorLinkOpening` takes it.
  * - Anything left (unknown payload, or a known payload with nowhere to
  *   route) opens the center so the user can inspect it there instead.
  *
@@ -87,9 +90,9 @@ export function NotificationFocusBridge(): null {
         : parseNotificationActivationPayload(notificationEvent.payload),
     [notificationEvent],
   );
-  const chatLink = press?.kind === "chatLink" ? press.link : null;
-  const parsed = press?.kind === "chatLink" ? null : press;
+  const { chatLink, connectorLink, parsed } = splitPress(press);
   useChatLinkOpening(notificationEvent, chatLink, activate);
+  useConnectorLinkOpening(notificationEvent, connectorLink, activate);
   // Read unconditionally at the top level (Rules of Hooks) even though it is
   // only consulted on the origin-mismatch branch below.
   const candidateOriginHostId =
@@ -211,6 +214,18 @@ export function NotificationFocusBridge(): null {
   ]);
 
   return null;
+}
+
+/** A link opens through its own hook; `parsed` holds any other press. */
+function splitPress(press: ParsedNotificationActivationPayload | null) {
+  return {
+    chatLink: press?.kind === "chatLink" ? press.link : null,
+    connectorLink: press?.kind === "connectorLink" ? press.link : null,
+    parsed:
+      press?.kind === "chatLink" || press?.kind === "connectorLink"
+        ? null
+        : press,
+  };
 }
 
 /** A click stamped with one account while another is signed in now. */

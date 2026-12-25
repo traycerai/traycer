@@ -377,22 +377,17 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     { kind: "unavailable" as const, reads: 3 },
     { kind: "not_found" as const, reads: 1 },
   ])(
-    "can be confirmed with today's sentence when the read answers $kind, and removes nothing",
+    "can be confirmed when the read answers $kind, promising nothing about what stays, and removes nothing",
     async ({ kind, reads }) => {
       const server = createRulesServer(TWO_WEBHOOKS);
       server.inUseFailure = { kind };
       const { onArchived } = mountDialog(server, []);
       await waitFor(() => expect(server.count(IN_USE_LIST)).toBe(reads));
       expect(
-        await screen.findByText(
-          "Nothing is deleted. You can bring it all back from the Bots filter, Show archived.",
-        ),
+        await screen.findByText("Couldn't check its triggers."),
       ).not.toBeNull();
-      expect(
-        screen.getByText(
-          "Couldn't check its triggers. They stay with the bot.",
-        ),
-      ).not.toBeNull();
+      expect(screen.getByText(BRING_BACK)).not.toBeNull();
+      expect(dialogText()).not.toContain("Nothing is deleted");
       expect(screen.queryByTestId("bot-rules-list")).toBeNull();
       await confirm();
       await waitFor(() => expect(onArchived).toHaveBeenCalled());

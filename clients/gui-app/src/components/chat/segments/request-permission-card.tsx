@@ -39,6 +39,7 @@ import {
   SettledFacts,
   UndeliveredNotice,
 } from "@/components/chat/segments/request-question-card";
+import { RequestChangeCard } from "@/components/chat/segments/request-change-card";
 import {
   denialNote,
   listeningAsk,
@@ -130,6 +131,9 @@ interface ChildAgentLink {
  * scopes it may be allowed for, the judge's reason, when it was asked, a
  * settlement not yet delivered).
  *
+ * One that asks before a change in one of the bot's services is another card
+ * ({@link RequestChangeCard}).
+ *
  * `forChild` names the child agent whose request this is when the card is
  * drawn in its parent's chat, under the child's chat scope, with the way to
  * open the child.
@@ -150,6 +154,23 @@ export function RequestPermissionCard(props: {
     session.worktreeBinding,
   );
   const settlement = stamp.settlement ?? session.settlement;
+  const change = stamp.change ?? live?.payload.change;
+  if (change !== undefined) {
+    return (
+      <RequestChangeCard
+        requestId={stamp.requestId}
+        change={change}
+        line={
+          props.subject.kind === "tool"
+            ? props.subject.segment.connectorLine
+            : undefined
+        }
+        settlement={settlement}
+        session={session}
+        aside={forChildAside(forChild)}
+      />
+    );
+  }
   if (settlement === null) {
     return (
       <OpenPermissionCard
@@ -170,6 +191,12 @@ export function RequestPermissionCard(props: {
       session={session}
       detailed={detailed}
     />
+  );
+}
+
+function forChildAside(forChild: ChildAgentLink | null): ReactNode {
+  return forChild === null ? null : (
+    <span className="min-w-0 truncate">For {forChild.name}</span>
   );
 }
 
@@ -217,11 +244,7 @@ function OpenPermissionCard(props: {
       label="Permission request from the agent"
       kind="Permission"
       askedAt={approval?.card.requestedAt ?? null}
-      aside={
-        forChild === null ? null : (
-          <span className="min-w-0 truncate">For {forChild.name}</span>
-        )
-      }
+      aside={forChildAside(forChild)}
       footer={answer}
       settled={null}
     >

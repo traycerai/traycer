@@ -44,6 +44,11 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   ).mockReactVirtual(importOriginal),
 );
 
+// The bot's settings ask it, and no computer is behind this panel.
+vi.mock("@/hooks/environment/use-may-change-connectors", () => ({
+  useMayChangeConnectors: () => false,
+}));
+
 const KEY = { taskId: EPIC_ID, botOwnerKey: OWNER, botChatId: "b1" } as const;
 const LOOK = savedChatAppearance("b1", null);
 const NEW_LOOK = { ...LOOK, color: "#123456" };

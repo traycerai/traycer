@@ -126,8 +126,8 @@ describe("mention workspace summaries", () => {
   });
 });
 
-describe("Discord and Teams mentions", () => {
-  it("lists each connection as a service with nowhere to narrow to", () => {
+describe("Teams and Discord mentions", () => {
+  it("lists a Teams connection with nowhere to narrow to, and no Discord one", () => {
     const services = mentionServices([], {
       mentions: [],
       gitlabProjects: null,
@@ -138,13 +138,6 @@ describe("Discord and Teams mentions", () => {
 
     expect(services).toMatchObject([
       {
-        provider: "discord",
-        installs: [{ installKey: "discord-install" }],
-        choice: { state: "everywhere", scopes: [] },
-        workspaces: [{ mentionName: "Triage Bot" }],
-        where: null,
-      },
-      {
         provider: "teams",
         installs: [{ installKey: "teams-install" }],
         choice: { state: "everywhere", scopes: [] },
@@ -152,17 +145,18 @@ describe("Discord and Teams mentions", () => {
         where: null,
       },
     ]);
+    expect(services).toHaveLength(1);
   });
 
-  it("holds a rename open until the Discord name follows it", () => {
-    const discord = chatMention("discord");
+  it("holds a rename open until the Teams name follows it", () => {
+    const teams = chatMention("teams");
     const listing = (mentionName: string) => ({
       mentions: [],
       gitlabProjects: null,
       chatMentions: [
         {
-          ...discord,
-          names: discord.names.map((name) => ({
+          ...teams,
+          names: teams.names.map((name) => ({
             ...name,
             mentionName,
             followsDisplayName: true,

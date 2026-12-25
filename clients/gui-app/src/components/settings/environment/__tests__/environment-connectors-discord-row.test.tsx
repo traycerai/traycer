@@ -232,6 +232,7 @@ function failedTrip(
     doing: null,
     failure: { code: "cancelled", reason: null, approvalUrl: null },
     browserFailed: false,
+    approvedPlace: null,
     second: false,
     cancelling: false,
     exhausted: false,

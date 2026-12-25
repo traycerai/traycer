@@ -168,6 +168,7 @@ function DiscordRowButtons(
   if (attempt !== null)
     return (
       <AttemptWaysOn
+        look="row"
         view={attempt}
         onEnterCode={props.onEnterCode}
         onCancel={row.leave}
@@ -214,7 +215,12 @@ function DiscordRowBelow(
   const { button, suggestedName } = row.state;
   if (props.code !== null)
     return (
-      <ReturnCodeEntry view={props.code} name="Discord" onBack={props.onBack} />
+      <ReturnCodeEntry
+        look="row"
+        view={props.code}
+        name="Discord"
+        onBack={props.onBack}
+      />
     );
   if (suggestedName !== null)
     return (

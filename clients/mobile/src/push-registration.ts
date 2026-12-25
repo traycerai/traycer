@@ -2010,7 +2010,9 @@ function readString(value: unknown): string | null {
  * the host it came from - opens that target, as the same row does from the
  * notification center. Otherwise it is chat when both ids exist, epic when
  * only the epic does. A row about a sandbox setup opens that setup when it has
- * no chat, or one the person can no longer open. Anything less returns `{}`,
+ * no chat, or one the person can no longer open, and a row about an approved
+ * connection opens Connectors on that service. A row that names a message of
+ * its chat, a bot's told answer, opens the chat there. Anything less returns `{}`,
  * which the bridge parses as `unknown` and answers by opening the notification
  * center - the honest fallback, never a dropped tap.
  */
@@ -2025,7 +2027,9 @@ export function activationPayloadFromPushData(data: unknown): unknown {
       ? exactPushTarget(record, epicId, chatId)
       : null;
   const route =
-    target ?? coarsePushRoute(epicId, chatId, setupPushTarget(record));
+    target ??
+    connectorsPushTarget(record) ??
+    coarsePushRoute(record, epicId, chatId);
   if (entryId === null || route === null) return {};
   return {
     kind: "notificationActivation",
@@ -2038,20 +2042,34 @@ export function activationPayloadFromPushData(data: unknown): unknown {
 
 /** Where a push that names no exact target goes, `null` when nowhere. */
 function coarsePushRoute(
+  record: Record<string, unknown>,
   epicId: string | null,
   chatId: string | null,
-  setup: Record<string, string> | null,
 ): Record<string, unknown> | null {
+  const setup = setupPushTarget(record);
   if (epicId !== null && chatId !== null) {
+    const messageId = readString(record.messageId);
     return {
       kind: "chat",
       epicId,
       chatId,
+      ...(messageId === null ? {} : { messageId }),
       ...(setup === null ? {} : { ifGone: setup }),
     };
   }
   if (setup !== null) return setup;
   return epicId === null ? null : { kind: "epic", epicId };
+}
+
+/** The service a push says can be connected now, in its environment. */
+function connectorsPushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const environmentId = readString(record.connectorEnvironmentId);
+  const catalogueId = readString(record.connectorCatalogueId);
+  return environmentId === null || catalogueId === null
+    ? null
+    : { kind: "connectors", environmentId, catalogueId };
 }
 
 /** The sandbox setup a push is about, by its environment and system. */

@@ -49,6 +49,7 @@ function failedTrip(code: string): ReturnView {
     doing: null,
     failure: { code, reason: null, approvalUrl: null },
     browserFailed: false,
+    approvedPlace: null,
     second: false,
     cancelling: false,
     exhausted: false,

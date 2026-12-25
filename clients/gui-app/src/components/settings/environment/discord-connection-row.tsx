@@ -169,6 +169,7 @@ export function DiscordTrip(props: {
           entering ? null : (
             <>
               <AttemptWaysOn
+                look="row"
                 view={view}
                 onEnterCode={() => setTyping(view.phase)}
                 onCancel={leave}
@@ -186,6 +187,7 @@ export function DiscordTrip(props: {
       {entering ? (
         <ConnectorRowPanel>
           <ReturnCodeEntry
+            look="row"
             view={view}
             name={NAME}
             onBack={() => setTyping(null)}
@@ -324,7 +326,7 @@ function DiscordServerButton(props: DiscordServerProps): ReactNode {
         disabled={refused !== null && links.editing}
         onClick={(event) => {
           if (refused === null) links.openChat(bot.taskId, bot.botChatId);
-          else links.edit(bot, "channels", event.currentTarget);
+          else links.edit(bot, "channels", event.currentTarget, null);
         }}
       >
         Open {bot.title}

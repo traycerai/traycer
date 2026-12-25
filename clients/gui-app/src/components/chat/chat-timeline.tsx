@@ -14,6 +14,8 @@ import {
   OutsideFoldEnd,
   OutsideFoldRow,
 } from "@/components/courier/outside-fold-divider";
+import { FOLD_LINE_ATTRIBUTE } from "@/components/courier/new-fold-lines";
+import { useHoldAroundFold } from "@/components/courier/use-hold-around-fold";
 import {
   sameSetupTranscriptLayout,
   setupTranscriptLayout,
@@ -57,6 +59,7 @@ import {
 import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
+import { drawnExternalEvent } from "@/components/chat/external-sender-label";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
@@ -108,6 +111,7 @@ import { ChatTranscriptPlaceholderRow } from "./chat-transcript-placeholder-row"
 import type { ChatTranscriptRowHeightMemory } from "./chat-transcript-row-height-memory";
 import type {
   OutsideFoldEdges,
+  OutsideFoldHead,
   TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
@@ -1466,8 +1470,10 @@ function CourierTimelineRow({
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
   const foldHead = outsideFold?.head ?? null;
+  const { rowRef, lineRef } = useHoldAroundFold(rowKey, outsideFold);
   return (
     <div
+      ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
       data-follow-stamp={renderedRowStamp(message)}
@@ -1493,7 +1499,14 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
-      {foldHead === null ? null : <OutsideFoldDivider head={foldHead} />}
+      {foldHead === null ? null : (
+        <CourierFoldHead
+          head={foldHead}
+          message={message}
+          unread={marks.unreadFrom === rowKey}
+          lineRef={lineRef}
+        />
+      )}
       {foldHead?.open === false ? null : (
         <CourierRowContent
           rowKey={rowKey}
@@ -1508,6 +1521,28 @@ function CourierTimelineRow({
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}
       <OutsideFoldEnd fold={outsideFold} />
+    </div>
+  );
+}
+
+/** A fold's divider. A closed fold hides the New line's place, so the line stands above it. */
+function CourierFoldHead(props: {
+  readonly head: OutsideFoldHead;
+  readonly message: ChatMessageModel;
+  readonly unread: boolean;
+  readonly lineRef: RefObject<HTMLDivElement | null>;
+}): ReactNode {
+  const { head, message, unread, lineRef } = props;
+  // A person's message has its writer's line between the divider and its bubble.
+  const overCard = head.open && drawnExternalEvent(message) !== null;
+  return (
+    <div
+      ref={lineRef}
+      {...{ [FOLD_LINE_ATTRIBUTE]: "" }}
+      className={overCard ? "pb-3" : undefined}
+    >
+      {unread && !head.open ? <CourierNewDivider /> : null}
+      <OutsideFoldDivider head={head} />
     </div>
   );
 }

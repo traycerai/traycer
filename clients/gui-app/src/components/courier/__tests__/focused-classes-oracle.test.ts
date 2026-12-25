@@ -1328,6 +1328,13 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         call("trigger", "traycer_propose_trigger", {
           triggerProposal: triggerProposal(nested),
         }),
+        call("trigger-line", "traycer_propose_trigger", {
+          connectorLine: {
+            kind: "receiver",
+            provider: "sentry",
+            receiver: { chatId: "worker-1", name: "Sentry triage" },
+          },
+        }),
         call("deferred", "traycer_propose_trigger", {
           deferredTriggerProposal: deferredTriggerProposal(
             nested ? "dismissed" : "waiting",
@@ -1431,6 +1438,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     }
     const expected = [
       "trigger-top",
+      "trigger-line-top",
       "deferred-top",
       "connector-top",
       "setup-top",
@@ -1438,6 +1446,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       "sandbox-top",
       "dashboard-top",
       "trigger-nested",
+      "trigger-line-nested",
       "deferred-nested",
       "connector-nested",
       "setup-nested",
@@ -1515,9 +1524,11 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         51,
         51,
         51,
+        51,
         null,
         51,
         51,
+        57,
         57,
         57,
         57,
