@@ -1,5 +1,8 @@
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
-import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
+import type {
+  LabelCatalogCommand,
+  LabelDefinition,
+} from "@traycer/protocol/host/organization/schemas";
 import type {
   OrganizationCommandAction,
   OrganizationContextValue,
@@ -33,6 +36,34 @@ export function refusesSystemLabelName(
     SYSTEM_LABEL_NAMES.has(key) &&
     (currentName === null || key !== labelNameKey(currentName))
   );
+}
+
+/** What a name already used in the label's own catalog is refused with. */
+export function labelNameTakenRefusal(takenName: string): string {
+  return `A label named “${takenName}” already exists.`;
+}
+
+/**
+ * The command that creates a label in `catalogOwnerId`'s catalog. The owner
+ * is named only for a team's: a host that reads no owner creates the label in
+ * the person's own catalog.
+ */
+export function createLabelCommand(
+  label: {
+    readonly labelId: string;
+    readonly name: string;
+    readonly color: string;
+  },
+  catalogOwnerId: string,
+  userId: string | null,
+): Extract<LabelCatalogCommand, { operation: "create" }> {
+  return {
+    operation: "create",
+    labelId: label.labelId,
+    name: label.name,
+    color: label.color,
+    ...(catalogOwnerId === userId ? {} : { ownerId: catalogOwnerId }),
+  };
 }
 
 /** The longest name a label may have. */

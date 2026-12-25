@@ -1403,6 +1403,106 @@ describe("DesktopTouchGestures", () => {
   );
 
   it.each([
+    {
+      after: "moves again",
+      steps: [
+        {
+          type: "touchMove" as const,
+          points: [{ id: 1, x: 40, y: 90 }],
+          expected: ["touchCancel"],
+        },
+        {
+          type: "touchMove" as const,
+          points: [{ id: 1, x: 40, y: 50 }],
+          expected: [],
+        },
+        { type: "touchEnd" as const, points: [], expected: [] },
+      ],
+    },
+    {
+      after: "lifts right away and the next finger taps",
+      steps: [
+        { type: "touchEnd" as const, points: [], expected: ["touchCancel"] },
+        {
+          type: "touchStart" as const,
+          points: [{ id: 2, x: 40, y: 170 }],
+          expected: ["touchStart"],
+        },
+        { type: "touchEnd" as const, points: [], expected: ["touchEnd"] },
+      ],
+    },
+  ])(
+    "retries taking the finger from the page after a failed cancel when it $after",
+    async ({ steps }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [LINK_POINT]);
+      await vi.advanceTimersByTimeAsync(501);
+      const send = harness.webContents.debugger.sendCommand;
+      let failCancel = true;
+      harness.webContents.debugger.sendCommand = async (
+        method,
+        params,
+        sessionId,
+      ) => {
+        if (
+          failCancel &&
+          method === "Input.dispatchTouchEvent" &&
+          params["type"] === "touchCancel"
+        ) {
+          failCancel = false;
+          throw new Error("cdp fault");
+        }
+        return send(method, params, sessionId);
+      };
+      const afterStart = harness.touchEventsSent().length;
+
+      await expect(
+        dispatchTouch(harness.session, "touchMove", [
+          { ...LINK_POINT, y: 130 },
+        ]),
+      ).resolves.toMatchObject({ ok: false });
+      expect(harness.touchEventsSent().slice(afterStart)).toEqual([]);
+
+      for (const { type, points, expected } of steps)
+        expect(await pageGets(harness, type, points)).toEqual(expected);
+      release();
+    },
+  );
+
+  it("keeps an ordinary lift as touchEnd after an earlier move failed without a menu", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [LINK_POINT]);
+    const send = harness.webContents.debugger.sendCommand;
+    let failMove = true;
+    harness.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      if (
+        failMove &&
+        method === "Input.dispatchTouchEvent" &&
+        params["type"] === "touchMove"
+      ) {
+        failMove = false;
+        throw new Error("cdp fault");
+      }
+      return send(method, params, sessionId);
+    };
+
+    await expect(
+      dispatchTouch(harness.session, "touchMove", [{ ...LINK_POINT, y: 168 }]),
+    ).resolves.toMatchObject({ ok: false });
+
+    expect(await pageGets(harness, "touchEnd", [])).toEqual(["touchEnd"]);
+    release();
+  });
+
+  it.each([
     { where: "on text", point: { id: 1, x: 40, y: 55 }, emptySpot: false },
     {
       where: "on an empty spot",

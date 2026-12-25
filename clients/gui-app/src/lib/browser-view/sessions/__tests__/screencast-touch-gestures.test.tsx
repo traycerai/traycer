@@ -147,7 +147,9 @@ function fingerDown(
   pointerId: number,
   point: { readonly clientX: number; readonly clientY: number },
 ): void {
-  fireEvent.pointerDown(mounted.overlay, {
+  const event = new PointerEvent("pointerdown", {
+    bubbles: true,
+    cancelable: true,
     pointerId,
     pointerType: "touch",
     isPrimary: true,
@@ -155,6 +157,8 @@ function fingerDown(
     buttons: 1,
     ...point,
   });
+  Object.defineProperty(event, "timeStamp", { value: 100 });
+  fireEvent(mounted.overlay, event);
 }
 
 function fingerUp(
@@ -162,7 +166,9 @@ function fingerUp(
   pointerId: number,
   point: { readonly clientX: number; readonly clientY: number },
 ): void {
-  fireEvent.pointerUp(mounted.overlay, {
+  const event = new PointerEvent("pointerup", {
+    bubbles: true,
+    cancelable: true,
     pointerId,
     pointerType: "touch",
     isPrimary: true,
@@ -170,6 +176,8 @@ function fingerUp(
     buttons: 0,
     ...point,
   });
+  Object.defineProperty(event, "timeStamp", { value: 500 });
+  fireEvent(mounted.overlay, event);
 }
 
 /** A second finger, which the page never sees while a handle is held. */
@@ -907,11 +915,14 @@ describe("a finger held on text that then moves", () => {
     mounted.controller.noteTouchGestureFrame(selectionFrame(VIEW, selection));
   }
 
-  function moveFinger(
+  function moveFingerAt(
     mounted: MountedController,
     point: { readonly clientX: number; readonly clientY: number },
+    afterMs: number,
   ): void {
-    fireEvent.pointerMove(mounted.overlay, {
+    const event = new PointerEvent("pointermove", {
+      bubbles: true,
+      cancelable: true,
       pointerId: 1,
       pointerType: "touch",
       isPrimary: true,
@@ -919,7 +930,16 @@ describe("a finger held on text that then moves", () => {
       buttons: 1,
       ...point,
     });
+    Object.defineProperty(event, "timeStamp", { value: 100 + afterMs });
+    fireEvent(mounted.overlay, event);
     vi.advanceTimersToNextFrame();
+  }
+
+  function moveFinger(
+    mounted: MountedController,
+    point: { readonly clientX: number; readonly clientY: number },
+  ): void {
+    moveFingerAt(mounted, point, 400);
   }
 
   const pointerTypes = (mounted: MountedController): string[] =>
@@ -1145,6 +1165,105 @@ describe("a finger held on text that then moves", () => {
     expect(lastState(mounted).heldText).toBe(true);
 
     fingerUp(mounted, 1, { clientX: 200, clientY: 40 });
+    expect(lastState(mounted).heldText).toBe(false);
+  });
+
+  it("scrolls without a handle when an older menu arrives and the finger swipes after 100 ms", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, SELECTION);
+    moveFingerAt(mounted, RIGHT, 100);
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchMove"]);
+  });
+
+  it.each([
+    {
+      writing: "left-to-right broken over two rows",
+      start: { x: 70, y: 20, width: 2, height: 20 },
+      end: { x: 40, y: 40, width: 2, height: 20 },
+      which: "end",
+    },
+    {
+      writing: "right-to-left broken over two rows from the box's right edge",
+      start: { x: 110, y: 20, width: 2, height: 20 },
+      end: { x: 60, y: 40, width: 2, height: 20 },
+      which: "start",
+    },
+    {
+      writing: "right-to-left on one row inside a wider box",
+      start: { x: 80, y: 20, width: 2, height: 20 },
+      end: { x: 30, y: 20, width: 2, height: 20 },
+      which: "start",
+    },
+  ])("drags $which when moving right on $writing", ({ start, end, which }) => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(
+      mounted,
+      {
+        ...TEXT_MENU,
+        menu: {
+          target: "text",
+          href: null,
+          linkText: null,
+          src: null,
+          rect: { x: 10, y: 20, width: 100, height: 40 },
+        },
+      },
+      { start, end, editable: false },
+    );
+    moveFinger(mounted, RIGHT);
+
+    expect(handles(mounted)[0]).toMatchObject({ which, phase: "start" });
+  });
+
+  it.each([
+    {
+      before: "no move came before the lift",
+      nudge: null,
+      expectedPointers: ["touchStart", "touchCancel"],
+    },
+    {
+      before: "only a 2 px move came before the lift",
+      nudge: { clientX: 27, clientY: 40 },
+      expectedPointers: ["touchStart", "touchMove", "touchCancel"],
+    },
+  ])(
+    "drags and releases the handle on the lift alone when $before",
+    ({ nudge, expectedPointers }) => {
+      const mounted = mountPhone();
+      fingerDown(mounted, 1, LANDING);
+      report(mounted, TEXT_MENU, SELECTION);
+      if (nudge !== null) moveFinger(mounted, nudge);
+
+      fingerUp(mounted, 1, RIGHT);
+
+      expect(handles(mounted)).toEqual([
+        {
+          which: "end",
+          phase: "start",
+          x: LANDING.clientX,
+          y: LANDING.clientY,
+        },
+        { which: "end", phase: "move", x: RIGHT.clientX, y: RIGHT.clientY },
+        { which: "end", phase: "end", x: RIGHT.clientX, y: RIGHT.clientY },
+      ]);
+      expect(pointerTypes(mounted)).toEqual(expectedPointers);
+      expect(lastState(mounted).heldText).toBe(false);
+    },
+  );
+
+  it("keeps a lift without movement on held text as a lift", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, SELECTION);
+
+    fingerUp(mounted, 1, LANDING);
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchEnd"]);
     expect(lastState(mounted).heldText).toBe(false);
   });
 });

@@ -14,6 +14,7 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import {
   getViewportForBounds,
@@ -69,7 +70,11 @@ import {
 } from "./canvas-node-context";
 import { CanvasBoardNode, CanvasNoteNode } from "./canvas-nodes";
 import { CanvasPageMenu } from "./canvas-pages";
-import { CanvasToolbar, CanvasViewControls } from "./canvas-toolbar";
+import {
+  CanvasToolbar,
+  CanvasViewControls,
+  type CanvasZoomModel,
+} from "./canvas-toolbar";
 import { CanvasDotGrid } from "./canvas-dot-grid";
 import { createCanvasSeenViewport } from "./canvas-seen-viewport";
 import { CanvasPageViews } from "./canvas-page-views";
@@ -87,6 +92,8 @@ import {
   type StackedPin,
 } from "@/lib/comments/stack-comment-pins";
 import { cn } from "@/lib/utils";
+import { useWholeScreen } from "@/components/epic-canvas/mobile/tile-screen-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { CanvasCursors } from "./canvas-presence";
 import { useCanvasPointer } from "./use-canvas-pointer";
 import { resizedNote } from "./canvas-geometry";
@@ -100,6 +107,7 @@ import {
 } from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import { CanvasPhoneControls } from "./canvas-phone-controls";
 import { finishCanvasTyping } from "./finish-canvas-typing";
 import "@xyflow/react/dist/style.css";
 import { X } from "lucide-react";
@@ -296,7 +304,75 @@ function canvasInteractionMode({
     editingDisabled: readOnly || commenting,
     toolsHidden: commenting,
     cursorClassName: commenting ? "cursor-crosshair" : undefined,
+    movingLayerClassName: cn(
+      "relative w-full",
+      // Holding a finger on a canvas that is only viewed would select a whole
+      // board and offer to copy it.
+      readOnly && "pointer-coarse:touch-chrome",
+    ),
   };
+}
+
+/**
+ * Where a canvas's own controls are: a row above it on a phone, where it is
+ * only viewed, or over the canvas. A board in full view has its own.
+ */
+type CanvasControlsPlace = "row" | "over-canvas" | "full-view";
+
+function useCanvasControlsPlace(
+  readOnly: boolean,
+  fullscreenPath: string | null,
+): CanvasControlsPlace {
+  const phone = useIsMobileViewport();
+  if (fullscreenPath !== null) return "full-view";
+  return phone && readOnly ? "row" : "over-canvas";
+}
+
+/** The pills at the top of a canvas: its pages and tools, and its view. */
+function CanvasFloatingControls(props: {
+  readonly readOnly: boolean;
+  readonly commenting: boolean;
+  readonly toolsHidden: boolean;
+  readonly tool: CanvasTool;
+  readonly onTool: (tool: CanvasTool) => void;
+  readonly pages: ReactNode;
+  readonly events: CanvasFrameEvents | null;
+  readonly store: CanvasLayoutStorePort;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly zoom: CanvasZoomModel;
+}) {
+  return (
+    <div className="mb-auto flex min-w-0 items-start justify-between gap-2">
+      <div className="min-w-0 [&]:pointer-events-auto">
+        {props.toolsHidden ? null : (
+          <CanvasToolbar
+            viewOnly={props.readOnly}
+            tool={props.tool}
+            onTool={props.onTool}
+            pages={props.pages}
+          />
+        )}
+      </div>
+      <div className="shrink-0 [&]:pointer-events-auto">
+        <CanvasViewControls
+          viewOnly={props.readOnly}
+          commenting={props.commenting}
+          trailing={
+            <>
+              {props.events?.renderToolbarControls?.(null)}
+              <ArtifactExpandButton />
+            </>
+          }
+          undo={props.store.undo}
+          redo={props.store.redo}
+          canUndo={props.canUndo}
+          canRedo={props.canRedo}
+          zoom={props.zoom}
+        />
+      </div>
+    </div>
+  );
 }
 
 function canvasCommentSurfaces({
@@ -1026,6 +1102,8 @@ function CanvasEditorSurface({
     settledViewport,
     playingBoard,
   });
+  useWholeScreen(activeFullscreen !== null);
+  const controlsPlace = useCanvasControlsPlace(readOnly, activeFullscreen);
   const setSurfaceRef = useCallback(
     (node: HTMLDivElement | null): void => {
       surfaceRef.current = node;
@@ -1071,7 +1149,13 @@ function CanvasEditorSurface({
     stage.scrollTop = 0;
     stage.scrollLeft = 0;
   }, [activeFullscreen, sizing]);
-  const { activeTool, editingDisabled, toolsHidden, cursorClassName } = useMemo(
+  const {
+    activeTool,
+    editingDisabled,
+    toolsHidden,
+    cursorClassName,
+    movingLayerClassName,
+  } = useMemo(
     () => canvasInteractionMode({ readOnly, commenting, spaceHeld, tool }),
     [readOnly, commenting, spaceHeld, tool],
   );
@@ -1675,13 +1759,31 @@ function CanvasEditorSurface({
   // The one handler React Flow gives every node: a new one draws them all.
   const clickNode = useCallback<NodeMouseHandler<CanvasFlowNode>>(
     (event, node) => {
-      if (readOnly) return;
       const { board, note, path } = node.data;
+      if (controlsPlace === "row" && !commentMode && board !== null) {
+        // Nothing here is edited, so a tap opens the board. The buttons over
+        // it act for themselves, and a press replayed from a playing board
+        // was for its page.
+        if (
+          !isRelayedGuestFramePress(event.nativeEvent) &&
+          !(isElement(event.target) && event.target.closest("button") !== null)
+        )
+          openFullscreen(path);
+        return;
+      }
+      if (readOnly) return;
       if (board !== null) frameEvents?.onBoardSelect?.(path);
       else if (commentMode && note !== null)
         pinComment(event, { noteId: path, quote: canvasNoteQuote(note) });
     },
-    [readOnly, frameEvents, commentMode, pinComment],
+    [
+      controlsPlace,
+      openFullscreen,
+      readOnly,
+      frameEvents,
+      commentMode,
+      pinComment,
+    ],
   );
   const actions = useMemo<CanvasNodeActions>(
     () => ({
@@ -1930,6 +2032,53 @@ function CanvasEditorSurface({
     if (next === "comment" && event.repeat) return;
     chooseTool(next === "comment" && commenting ? "select" : next);
   };
+  const pageMenu = (
+    <CanvasPageMenu
+      viewOnly={readOnly}
+      pages={snapshot.pages}
+      page={page}
+      boards={items.boards}
+      onSelect={setPage}
+      onRename={(id, name) => store.renamePage(id, name)}
+      onAdd={() => {
+        const id = crypto.randomUUID();
+        store.addPage(id, `Page ${snapshot.pages.length + 1}`);
+        setPage(id);
+      }}
+      onRemove={(id) => store.removePage(id)}
+      onCenterBoard={centerBoard}
+    />
+  );
+  const zoomModel: CanvasZoomModel = {
+    ready: flow !== null,
+    seen: seenViewport,
+    canZoomIn: viewport.zoom < 4,
+    canZoomOut: viewport.zoom > 0.05,
+    onZoomIn: () => {
+      cancelWheelSettlement();
+      void flow?.zoomIn();
+    },
+    onZoomOut: () => {
+      cancelWheelSettlement();
+      void flow?.zoomOut();
+    },
+    onFit: () => {
+      cancelWheelSettlement();
+      const shown = [
+        ...items.boards.map(([path]) => `board:${path}`),
+        ...items.notes.map(([path]) => `note:${path}`),
+      ];
+      if (flow === null || shown.length === 0) return;
+      startReveal({
+        kind: "area",
+        bounds: flow.getNodesBounds(shown),
+      });
+    },
+    onZoom: (zoom) => {
+      cancelWheelSettlement();
+      void flow?.zoomTo(zoom);
+    },
+  };
   return (
     <CanvasNodeContext.Provider value={actions}>
       <FrameFullscreenContext.Provider value={presentation.container}>
@@ -1988,7 +2137,6 @@ function CanvasEditorSurface({
               chooseToolForKey(event);
             }}
           >
-            {commentSurfaces.draft}
             {frameEvents?.renderTextUndo?.(store)}
             <CanvasFullscreen
               path={activeFullscreen}
@@ -2002,6 +2150,16 @@ function CanvasEditorSurface({
               onClose={closeFullscreen}
               container={presentation.container}
             />
+            {/* After full view, so that an open comment answers the phone's
+                Back before full view does. */}
+            {commentSurfaces.draft}
+            {controlsPlace === "row" ? (
+              <CanvasPhoneControls
+                pages={pageMenu}
+                events={frameEvents}
+                zoom={zoomModel}
+              />
+            ) : null}
             <div className="flex min-h-0 flex-1">
               <div
                 ref={stageRef}
@@ -2022,7 +2180,7 @@ function CanvasEditorSurface({
                 onPointerLeave={pointer.clear}
               >
                 <CanvasMovingLayer
-                  className="relative w-full"
+                  className={movingLayerClassName}
                   style={{
                     height: presentation.height,
                   }}
@@ -2197,90 +2355,22 @@ function CanvasEditorSurface({
                 </CanvasMovingLayer>
                 {activeFullscreen === null ? (
                   <div className="pointer-events-none absolute inset-0 flex">
-                    <div className="flex min-w-0 flex-1 flex-col justify-between p-2">
-                      <div className="flex min-w-0 items-start justify-between gap-2">
-                        <div className="min-w-0 [&]:pointer-events-auto">
-                          {toolsHidden ? null : (
-                            <CanvasToolbar
-                              viewOnly={readOnly}
-                              tool={tool}
-                              onTool={chooseTool}
-                              pages={
-                                <CanvasPageMenu
-                                  viewOnly={readOnly}
-                                  pages={snapshot.pages}
-                                  page={page}
-                                  boards={items.boards}
-                                  onSelect={setPage}
-                                  onRename={(id, name) =>
-                                    store.renamePage(id, name)
-                                  }
-                                  onAdd={() => {
-                                    const id = crypto.randomUUID();
-                                    store.addPage(
-                                      id,
-                                      `Page ${snapshot.pages.length + 1}`,
-                                    );
-                                    setPage(id);
-                                  }}
-                                  onRemove={(id) => store.removePage(id)}
-                                  onCenterBoard={centerBoard}
-                                />
-                              }
-                            />
-                          )}
-                        </div>
-                        <div className="shrink-0 [&]:pointer-events-auto">
-                          <CanvasViewControls
-                            viewOnly={readOnly}
-                            commenting={commenting}
-                            trailing={
-                              <>
-                                {frameEvents?.renderToolbarControls?.(null)}
-                                <ArtifactExpandButton />
-                              </>
-                            }
-                            undo={store.undo}
-                            redo={store.redo}
-                            canUndo={state.canUndo}
-                            canRedo={state.canRedo}
-                            zoom={{
-                              ready: flow !== null,
-                              seen: seenViewport,
-                              canZoomIn: viewport.zoom < 4,
-                              canZoomOut: viewport.zoom > 0.05,
-                              onZoomIn: () => {
-                                cancelWheelSettlement();
-                                void flow?.zoomIn();
-                              },
-                              onZoomOut: () => {
-                                cancelWheelSettlement();
-                                void flow?.zoomOut();
-                              },
-                              onFit: () => {
-                                cancelWheelSettlement();
-                                const shown = [
-                                  ...items.boards.map(
-                                    ([path]) => `board:${path}`,
-                                  ),
-                                  ...items.notes.map(
-                                    ([path]) => `note:${path}`,
-                                  ),
-                                ];
-                                if (flow === null || shown.length === 0) return;
-                                startReveal({
-                                  kind: "area",
-                                  bounds: flow.getNodesBounds(shown),
-                                });
-                              },
-                              onZoom: (zoom) => {
-                                cancelWheelSettlement();
-                                void flow?.zoomTo(zoom);
-                              },
-                            }}
-                          />
-                        </div>
-                      </div>
+                    <div className="flex min-w-0 flex-1 flex-col justify-end p-2">
+                      {controlsPlace === "over-canvas" ? (
+                        <CanvasFloatingControls
+                          readOnly={readOnly}
+                          commenting={commenting}
+                          toolsHidden={toolsHidden}
+                          tool={tool}
+                          onTool={chooseTool}
+                          pages={pageMenu}
+                          events={frameEvents}
+                          store={store}
+                          canUndo={state.canUndo}
+                          canRedo={state.canRedo}
+                          zoom={zoomModel}
+                        />
+                      ) : null}
                       <CanvasWriteStatusBanner
                         tooLarge={state.tooLarge}
                         hasRefusal={state.writeRefusal !== null}

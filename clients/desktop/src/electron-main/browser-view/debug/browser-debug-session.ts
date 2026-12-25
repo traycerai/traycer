@@ -1024,6 +1024,9 @@ export class BrowserDebugSession {
               around,
               refusal,
             );
+          } catch (error) {
+            this.touchGestures.touchFailed();
+            throw error;
           } finally {
             if (isStart) this.touchFrames.setStarting(false);
           }
@@ -1201,7 +1204,9 @@ export class BrowserDebugSession {
         issuedAt,
         around,
         refusal,
-      ).catch(() => undefined);
+      ).catch(() => {
+        this.touchGestures.touchFailed();
+      });
     const initialPlan = await this.touchFrames.plan(rawTouchInput);
     const gesturePre = await this.touchGestures.beforeTouchDispatch(
       rawTouchInput,

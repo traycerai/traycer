@@ -141,6 +141,11 @@ const MOUSE_BUTTON_BITS = {
 const TOUCH_SCROLL_SLOP_PX = 8;
 /** How far beside the text it marked a held finger may have landed. */
 const HELD_TEXT_ROOM_PX = 8;
+/**
+ * No page makes a long press this soon after the landing (it takes 500 ms). A
+ * menu that is up by then is an earlier finger's and came late.
+ */
+const HELD_TEXT_REST_MS = 400;
 /** Chromium caps CDP touch point ids at MAX_POINTER_ID = 31 (0..31). */
 const NATIVE_TOUCH_ID_SLOTS = 32;
 /** Reserve most of the host's 32-move run for the delivered events. */
@@ -1166,6 +1171,7 @@ interface NativeFinger {
   readonly downSurface: PressSurface;
   readonly startX: number;
   readonly startY: number;
+  readonly landedAt: number;
   readonly localFocus: LocalTouchFocus;
   readonly imeFocus: PressImeFocus;
   lastX: number;
@@ -7092,15 +7098,17 @@ export function createScreencastController(options: {
   // pixels and host DIP. The smaller span sets the stricter threshold.
   // Allow for rounding at exactly eight pixels after normalization.
   const movedBeyondSlop = (
-    start: ScreencastPointerInput,
+    { startFrame }: NativeFinger,
+    { beyondSlop }: { readonly beyondSlop: boolean },
     { frame, painted, logical }: MappedPointerFrame,
   ): boolean =>
-    Math.abs(frame.normalizedX - start.normalizedX) >
+    beyondSlop &&
+    (Math.abs(frame.normalizedX - startFrame.normalizedX) >
       TOUCH_SCROLL_SLOP_PX / Math.min(painted.width, logical.width) +
         Number.EPSILON ||
-    Math.abs(frame.normalizedY - start.normalizedY) >
-      TOUCH_SCROLL_SLOP_PX / Math.min(painted.height, logical.height) +
-        Number.EPSILON;
+      Math.abs(frame.normalizedY - startFrame.normalizedY) >
+        TOUCH_SCROLL_SLOP_PX / Math.min(painted.height, logical.height) +
+          Number.EPSILON);
 
   /**
    * The end of the selection that a finger drags on from the text it was held
@@ -7136,8 +7144,12 @@ export function createScreencastController(options: {
     const right = frame.normalizedX * logical.width - x;
     const down = frame.normalizedY * logical.height - y;
     if (Math.abs(down) > Math.abs(right)) return down > 0 ? "end" : "start";
-    // Right-to-left text ends on its left.
-    const endsRight = selection.end.x >= selection.start.x;
+    // Right-to-left text ends on its left. So can a word broken over two rows,
+    // but only right-to-left text starts at its box's right edge.
+    const { start, end } = selection;
+    const isBroken = end.y >= start.y + start.height / 2;
+    const endsRight =
+      end.x >= start.x || (isBroken && start.x < rect.x + rect.width - 1);
     return right > 0 === endsRight ? "end" : "start";
   };
 
@@ -7150,6 +7162,7 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
     mapped: MappedPointerFrame,
   ): boolean => {
+    if (event.timeStamp - touch.landedAt < HELD_TEXT_REST_MS) return false;
     const which = heldTextHandle(touch, mapped);
     const landed = { clientX: touch.startX, clientY: touch.startY };
     // The page keeps the finger while no handle can begin.
@@ -7162,6 +7175,18 @@ export function createScreencastController(options: {
     beginTouchSelectionHandle(which, event.pointerId, landed);
     moveTouchSelectionHandle(event.pointerId, event);
     publishTouchGestures({ ...touchGestures, heldText: true });
+    return true;
+  };
+
+  /** The lift can be the first to tell that a held finger moved. */
+  const liftHeldText = (
+    touch: NativeFinger,
+    event: ReactPointerEvent<HTMLButtonElement>,
+    mapped: MappedPointerFrame,
+    drag: boolean,
+  ): boolean => {
+    if (!drag || !dragHeldText(touch, event, mapped)) return false;
+    endTouchSelectionHandle(event.pointerId);
     return true;
   };
 
@@ -7238,6 +7263,7 @@ export function createScreencastController(options: {
       downSurface: currentSurface(),
       startX: event.clientX,
       startY: event.clientY,
+      landedAt: event.timeStamp,
       lastX: event.clientX,
       lastY: event.clientY,
       localFocus: {
@@ -7317,7 +7343,7 @@ export function createScreencastController(options: {
       settlePressWaiters();
       return;
     }
-    const drag = motion.beyondSlop && movedBeyondSlop(touch.startFrame, mapped);
+    const drag = movedBeyondSlop(touch, motion, mapped);
     if (drag && dragHeldText(touch, event, mapped)) return;
     if (drag && !forwardNativeHistory(touch, event, mapped)) return;
     touch.last = mapped;
@@ -7377,16 +7403,10 @@ export function createScreencastController(options: {
       cancelNativeTouch(event.timeStamp);
       return;
     }
+    const drag = movedBeyondSlop(touch, motion, mapped);
+    if (liftHeldText(touch, event, mapped, drag)) return;
     const sendLiftMove = needsLiftMove(touch, event, motion.absorbed);
-    if (
-      singleDrag &&
-      !touch.contact.movedOnPage &&
-      !(
-        sendLiftMove &&
-        motion.beyondSlop &&
-        movedBeyondSlop(touch.startFrame, mapped)
-      )
-    ) {
+    if (singleDrag && !touch.contact.movedOnPage && !(sendLiftMove && drag)) {
       cancelNativeTouch(event.timeStamp);
       return;
     }

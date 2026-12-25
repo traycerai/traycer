@@ -1297,6 +1297,16 @@ export class DesktopTouchGestures {
     return this.isFingerTaken;
   }
 
+  /**
+   * A touch step failed, maybe the one that takes the finger from the page: the
+   * finger's next step takes it again, which does nothing once it is gone.
+   */
+  touchFailed(): void {
+    if (!this.isFingerTaken) return;
+    this.isFingerTaken = false;
+    this.longPressConsumedHold = true;
+  }
+
   async beforeTouchDispatch(
     input: DesktopTouchInput,
     plan: DesktopTouchPlan,
