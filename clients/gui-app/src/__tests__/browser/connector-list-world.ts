@@ -209,6 +209,10 @@ export class ConnectorListWorld {
     this.change("sentry", { reason: SENTRY_APPROVAL_ENDED });
   }
 
+  receivesEvents(id: string): boolean {
+    return this.service(id).events === "connected";
+  }
+
   change(id: string, change: Partial<ServiceState>): void {
     Object.assign(this.service(id), change);
   }

@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  botWindowUp,
   useBotSettingsDialogStore,
   type TriggersOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -36,7 +37,7 @@ export function AddToBotButton(props: {
     // A pick does nothing while a bot is open, as the button is off then, and
     // the New bot window would be under the choice.
     if (
-      useBotSettingsDialogStore.getState().target === null &&
+      botWindowUp(useBotSettingsDialogStore.getState().target) === null &&
       newBot?.opened !== true
     )
       setOpen(true);

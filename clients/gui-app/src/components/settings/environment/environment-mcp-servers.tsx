@@ -102,7 +102,6 @@ import {
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
-import { BotOverSettings } from "./bot-over-settings";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
@@ -222,15 +221,7 @@ export function EnvironmentMcpServersPage(props: {
     />
   );
   if (props.visit !== undefined) return page;
-  return (
-    <>
-      <NewBotWindowHost>{page}</NewBotWindowHost>
-      {/* Beside the list, which is drawn anew when the sign-in is renewed: what
-          the person has typed in a bot's window must outlive that. A page the
-          window opens itself is a visit. */}
-      <BotOverSettings />
-    </>
-  );
+  return <NewBotWindowHost>{page}</NewBotWindowHost>;
 }
 
 function GithubVisit({

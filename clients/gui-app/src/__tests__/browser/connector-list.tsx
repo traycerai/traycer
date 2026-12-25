@@ -2,13 +2,8 @@ import { createRoot } from "react-dom/client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { SentryWaitingReason } from "@traycer/protocol/environment/connector-installs";
-import type {
-  ConnectorAttemptRecord,
-  ConnectorReturnDelivery,
-  ConnectorReturnStore,
-} from "@traycer-clients/shared/platform/connector-return";
+import type { ConnectorReturnDelivery } from "@traycer-clients/shared/platform/connector-return";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
-import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
@@ -24,6 +19,7 @@ import {
 } from "./connector-list-world";
 import { ConnectorPageHarness } from "./connector-page-harness";
 import { ConnectorPageRunner } from "./connector-page-runner";
+import { connectorReturnRunner } from "./connector-return-runner";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
@@ -236,52 +232,7 @@ const base = new ConnectorPageRunner({
   answerBots: (request) => Promise.resolve(world.respondToBots(request)),
 });
 
-const saved = new Map<string, ConnectorAttemptRecord>();
-const store: ConnectorReturnStore = {
-  save: (_scope, record) => {
-    saved.set(record.attemptId, record);
-    return Promise.resolve();
-  },
-  remove: (_scope, attemptId) => {
-    saved.delete(attemptId);
-    return Promise.resolve();
-  },
-  restore: () => Promise.resolve([...saved.values()]),
-};
-const opened: string[] = [];
-let browserOpens = true;
-const deliveries = new Set<(delivery: ConnectorReturnDelivery) => void>();
-
-/** The runner with a browser and a way back, as the desktop app has them. */
-const runner: IRunnerHost = new Proxy<IRunnerHost>(base, {
-  get(target, property) {
-    switch (property) {
-      case "connectorReturnStore":
-        return store;
-      case "connectorReturnScheme":
-        return "traycer-dev";
-      case "onConnectorReturn":
-        return (handler: (delivery: ConnectorReturnDelivery) => void) => {
-          deliveries.add(handler);
-          return { dispose: () => void deliveries.delete(handler) };
-        };
-      case "openExternalLink":
-        return (url: string): Promise<void> => {
-          if (!browserOpens)
-            return Promise.reject(new Error("The browser did not open."));
-          opened.push(url);
-          return Promise.resolve();
-        };
-      default: {
-        const value: unknown = Reflect.get(target, property, target);
-        return typeof value === "function"
-          ? (...given: readonly unknown[]): unknown =>
-              Reflect.apply(value, target, given)
-          : value;
-      }
-    }
-  },
-});
+const connectorReturn = connectorReturnRunner(base);
 
 const TOOLS = [
   "search_documents",
@@ -343,16 +294,12 @@ const queryClient = createPageQueryClient();
 window.__connectorList = {
   answer: (operation, answer) => world.answer(operation, answer),
   requests: () => [...world.requests],
-  opened: () => [...opened],
-  breakBrowser: () => {
-    browserOpens = false;
-  },
+  opened: connectorReturn.opened,
+  breakBrowser: connectorReturn.breakBrowser,
   finish: (id, account, bots) => world.finish(id, account, bots),
   finishTools: (id) => world.finishTools(id),
-  attempts: () => [...saved.keys()],
-  deliver: (delivery) => {
-    for (const handler of deliveries) handler(delivery);
-  },
+  attempts: connectorReturn.attempts,
+  deliver: connectorReturn.deliver,
   rereadPage: () => queryClient.invalidateQueries(),
 };
 
@@ -361,7 +308,7 @@ if (root === null) throw new Error("fixture root missing");
 createRoot(root).render(
   <ConnectorPageHarness
     queryClient={queryClient}
-    runner={runner}
+    runner={connectorReturn.runner}
     signedIn={base.signInFixture()}
     messengerFactory={messengerFactory}
     source={SOURCE}

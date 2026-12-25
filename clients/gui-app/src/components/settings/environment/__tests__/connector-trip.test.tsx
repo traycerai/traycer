@@ -1,0 +1,873 @@
+// The support file registers the mocks the other imports must load behind.
+import { setupHeldTask, taskHandle } from "./bot-over-settings-test-support";
+import {
+  SENTRY_ACTION_SNAPSHOT,
+  mountServiceRows,
+  sentryServiceRow,
+} from "./environment-connectors-plain-row-support";
+import { BASE } from "./environment-connectors-support";
+import { type ReactNode } from "react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { create } from "zustand";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { SENTRY_DESCRIPTOR } from "@/components/task-bots/__tests__/bot-settings-dialog-trigger-support";
+import {
+  binding,
+  createServer,
+  DISABLED_SLACK,
+  NOT_CONNECTED_SLACK,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import {
+  closeBotSettings,
+  openBotOverSettings,
+  openBotSettings,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  HOST_ID,
+  PUSH_SCHEMA,
+} from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { tabNavigationController } from "@/lib/tab-navigation";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { BotOverSettings } from "../bot-over-settings";
+import { ConnectorBotList } from "../connector-bots";
+import { EnvironmentMcpServersPage } from "../environment-mcp-servers";
+import { connectorNamed } from "./connector-list-test-support";
+import {
+  WIRE_PHASE_ID,
+  mountConnectorReturns,
+  wireEnvelope,
+  type ConnectorReturnWire,
+  type ConnectorRuntimeFixture,
+} from "./connector-return-runtime-test-support";
+import { SettingsOpenContext } from "./settings-presence-stand-in";
+import {
+  TEAM_TEST_VIEWER,
+  type TeamPageHarness,
+} from "./team-configuration-test-support";
+
+vi.mock(
+  "@/components/settings/environment/connector-settings-visit",
+  () =>
+    import("@/components/task-bots/__tests__/connector-settings-visit-mock"),
+);
+
+/** The bot's computer is in the team's environment. */
+vi.mock("@/hooks/environment/use-host-own-environment", () => ({
+  useHostOwnEnvironment: () => ({
+    environmentId: "env-a",
+    resolved: true,
+    failed: false,
+    local: false,
+    retry: () => undefined,
+  }),
+}));
+
+const EPIC = "task-dialog-channels";
+const BOT = "bot-dialog-channels";
+const OTHER_BOT = "bot-release-notes";
+
+setupHeldTask();
+
+/** Whether this window shows Settings, as its modal or a tab left behind. */
+const settings = create((): { open: boolean | "behind" } => ({ open: false }));
+
+/** Where the next bot's window is opened from, and what Settings also lists. */
+const page: {
+  openedFrom: "task" | "settings";
+  listsBot: boolean;
+  /** Holds a trigger's removal, which the server then fails. */
+  failingRemoval: Promise<void> | null;
+} = { openedFrom: "task", listsBot: false, failingRemoval: null };
+
+/** How the browser's return is answered. */
+type Ending = "connected" | "refused";
+
+const notConnected: EnvironmentConnectorSummary = {
+  ...sentryServiceRow({
+    status: "disconnected",
+    statusReason: null,
+    approval: null,
+    tools: null,
+  }),
+  events: { status: "disconnected", installs: [] },
+  actionSnapshot: { tools: null, install: null },
+};
+
+const sentryRows: {
+  now: EnvironmentConnectorSummary;
+  answer: Ending;
+} = { now: notConnected, answer: "connected" };
+
+function result(ending: Ending): unknown {
+  if (ending === "refused")
+    return { kind: "refused", code: "connector_access_denied", reason: null };
+  sentryRows.now = sentryServiceRow({
+    status: "connected",
+    statusReason: null,
+    approval: null,
+    tools: null,
+  });
+  return {
+    kind: "connected",
+    actionSnapshot: SENTRY_ACTION_SNAPSHOT,
+    githubLink: null,
+  };
+}
+
+const WEBHOOK_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "webhook",
+  bindingSchema: {
+    scopeKinds: ["all"],
+    triggers: [
+      {
+        kind: "webhook.received",
+        label: "Any request",
+        sender: "system",
+        addressesBot: false,
+        requiresExistingConversation: false,
+        parameters: [],
+      },
+    ],
+  },
+  installs: [],
+};
+
+const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "linear",
+  bindingSchema: PUSH_SCHEMA,
+  installs: [{ installKey: "L1", accountDisplayName: null }],
+};
+
+const LINEAR_ROW: ConnectorBindingWrite = {
+  ...binding("lt1", "repo:1", [
+    { kind: "push", parameters: { branch: "main" } },
+  ]),
+  provider: "linear",
+  installKey: "L1",
+  taskId: EPIC,
+  botOwnerKey: TEAM_TEST_VIEWER,
+  botChatId: BOT,
+};
+
+/** What the server holds and offers beside Sentry. */
+const stored: {
+  bindings: ConnectorBindingWrite[];
+  descriptors: ConnectorTriggerDescriptor[];
+} = { bindings: [], descriptors: [] };
+
+beforeEach(() => {
+  sentryRows.now = notConnected;
+  stored.bindings = [];
+  stored.descriptors = [SENTRY_DESCRIPTOR, WEBHOOK_DESCRIPTOR];
+  settings.setState({ open: false });
+  page.openedFrom = "task";
+  page.listsBot = false;
+  page.failingRemoval = null;
+  setSystemTabModalApi({
+    get active() {
+      return settings.getState().open === true
+        ? { kind: "settings" as const, section: "mcp-servers" as const }
+        : null;
+    },
+    openSettings: (request) => {
+      settings.setState({ open: true });
+      request.onShown?.();
+    },
+    openHistory: () => undefined,
+    close: () => settings.setState({ open: false }),
+    setSection: () => undefined,
+    isOverlayActive: (kind) =>
+      kind === "settings" && settings.getState().open === true,
+  });
+});
+
+afterEach(() => {
+  closeBotSettings();
+});
+
+interface OpenedBot {
+  readonly user: UserEvent;
+  readonly runtime: ConnectorRuntimeFixture;
+  readonly wire: ConnectorReturnWire;
+  readonly harness: TeamPageHarness;
+  /** The task's chat list arrives again, as for a task newly held. */
+  readonly readChats: () => void;
+}
+
+function pickInSettings(botChatId: string, title: string): void {
+  openBotOverSettings({
+    bot: { taskId: EPIC, botOwnerKey: TEAM_TEST_VIEWER, botChatId, title },
+    initialTab: "triggers",
+    triggersOn: null,
+    opener: null,
+    releaseAnchor: null,
+  });
+}
+
+/** A bot's window, opened from its task, with Sentry offered and not connected. */
+async function openBot(
+  slack: typeof DISABLED_SLACK | typeof NOT_CONNECTED_SLACK,
+): Promise<OpenedBot> {
+  const harness = mountServiceRows("editor", () => [sentryRows.now]);
+  // As the app does, a read outlives the view that asked for it.
+  harness.queryClient.setDefaultOptions({
+    queries: {
+      ...harness.queryClient.getDefaultOptions().queries,
+      gcTime: Infinity,
+    },
+  });
+  const { runtime, wire } = await mountConnectorReturns(harness, {
+    attempt: (call, operation) =>
+      operation === "redeem"
+        ? wireEnvelope(call, result(sentryRows.answer), WIRE_PHASE_ID)
+        : null,
+  });
+  const server = createServer({
+    channels: [slack],
+    bindings: stored.bindings,
+    descriptors: stored.descriptors,
+    optionsClosed: ["S1"],
+    options: [],
+  });
+  // A removal the server can undo, as it answers for a stored trigger.
+  const send = server.client.send.bind(server.client);
+  vi.spyOn(server.client, "send").mockImplementation(
+    async (request, origin) => {
+      if (request.op === "bindings.remove" && page.failingRemoval !== null) {
+        await page.failingRemoval;
+        return { kind: "unavailable" };
+      }
+      const answered = await send(request, origin);
+      return request.op === "bindings.remove" && answered.kind === "ok"
+        ? { kind: "ok", answer: { op: "bindings.remove", restorable: true } }
+        : answered;
+    },
+  );
+  const handle = taskHandle();
+  // A task held for Settings is held on the computer the fixture makes ready.
+  if (page.openedFrom === "task")
+    handleHostIds.set(handle, mockLocalHostEntry.hostId);
+  const readChats = (): void => {
+    handle.store.setState({
+      chats: {
+        allIds: [BOT, OTHER_BOT],
+        byId: {
+          [OTHER_BOT]: chatProjection(OTHER_BOT, {
+            title: "Release Bot",
+            userId: TEAM_TEST_VIEWER,
+            hostId: mockLocalHostEntry.hostId,
+            chatKind: "bot",
+          }),
+          [BOT]: chatProjection(BOT, {
+            title: "Triage Bot",
+            userId: TEAM_TEST_VIEWER,
+            hostId: mockLocalHostEntry.hostId,
+            chatKind: "bot",
+          }),
+        },
+      },
+      snapshotLoaded: true,
+      chatRecordListAuthoritative: true,
+      permissionRole: "owner",
+    });
+  };
+  readChats();
+
+  function App(): ReactNode {
+    const open = settings((state) => state.open);
+    return (
+      <SettingsOpenContext value={open}>
+        <BotConnectorSettingsClientContext value={server.client}>
+          <TooltipProvider>
+            {open ? <EnvironmentMcpServersPage /> : null}
+            {open && page.listsBot ? (
+              <ConnectorBotList
+                usedBy={{
+                  environmentId: "env-a",
+                  installKey: "S1",
+                  connectedBy: null,
+                  bots: [
+                    {
+                      taskId: EPIC,
+                      botOwnerKey: TEAM_TEST_VIEWER,
+                      botChatId: OTHER_BOT,
+                      title: "Release Bot",
+                    },
+                  ],
+                }}
+                catalogueId="sentry"
+                canEdit
+              />
+            ) : null}
+            <BotOverSettings />
+            <EpicSessionContext.Provider value={handle}>
+              <EpicViewTabContext.Provider value="view-tab">
+                <BotSettingsDialogMount epicId={EPIC} />
+              </EpicViewTabContext.Provider>
+            </EpicSessionContext.Provider>
+          </TooltipProvider>
+        </BotConnectorSettingsClientContext>
+      </SettingsOpenContext>
+    );
+  }
+  render(<App />, { wrapper: harness.Wrapper });
+  const user = userEvent.setup();
+  act(() => {
+    if (page.openedFrom === "task") {
+      openBotSettings(EPIC, BOT, null, null);
+      return;
+    }
+    settings.setState({ open: true });
+    pickInSettings(BOT, "Triage Bot");
+  });
+  // A task held for Settings reads its chats once it is held.
+  if (page.openedFrom === "settings") act(readChats);
+  await screen.findByRole("dialog", { name: /Triage Bot/ });
+  return { user, runtime, wire, harness, readChats };
+}
+
+async function toTab(user: UserEvent, name: RegExp): Promise<void> {
+  await user.click(screen.getByRole("tab", { name }));
+}
+
+async function toSentry(user: UserEvent): Promise<void> {
+  await toTab(user, /^Triggers/);
+  await user.click(await screen.findByRole("button", { name: "Add by hand" }));
+  await user.click(await screen.findByRole("button", { name: "Sentry" }));
+}
+
+function connectButton(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: "Connect Sentry" });
+}
+
+function sentryRow(): HTMLElement {
+  return connectorNamed("Sentry");
+}
+
+async function waitForSentryPage(): Promise<void> {
+  await waitFor(() =>
+    expect(sentryRow().textContent).toContain("Waiting for Sentry"),
+  );
+}
+
+/** The person types a name, presses Connect, and Sentry's page is open. */
+async function connectFromBot() {
+  const bot = await openBot(DISABLED_SLACK);
+  await toTab(bot.user, /^Profile/);
+  await bot.user.type(screen.getByRole("textbox", { name: "Name" }), " two");
+  await toSentry(bot.user);
+  await bot.user.click(await connectButton());
+  await waitForSentryPage();
+  return bot;
+}
+
+function windowShown(): boolean {
+  return screen.queryByRole("dialog", { name: /Triage Bot/ }) !== null;
+}
+
+/** The browser comes back to the app, which ends the attempt. */
+function browserReturns(bot: OpenedBot, ending: Ending): void {
+  sentryRows.answer = ending;
+  act(() => {
+    bot.runtime.receive({
+      attemptId: bot.wire.prepares()[0].attemptId ?? "",
+      receipt: "A".repeat(43),
+    });
+  });
+}
+
+/** The window is back over its task, with the typed name still there. */
+async function expectBackAsLeft(user: UserEvent): Promise<void> {
+  await waitFor(() => expect(windowShown()).toBe(true));
+  expect(settings.getState().open).toBe(false);
+  await toTab(user, /^Profile/);
+  expect(
+    screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value,
+  ).toBe("Triage Bot two");
+}
+
+function askForOtherBot(): void {
+  act(() => openBotSettings(EPIC, OTHER_BOT, null, null));
+}
+
+function otherWindow(): HTMLElement | null {
+  return screen.queryByRole("dialog", { name: /Release Bot/ });
+}
+
+function unsavedQuestion(): HTMLElement | null {
+  return screen.queryByRole("dialog", { name: "Save changes to Triage Bot?" });
+}
+
+async function answerUnsaved(user: UserEvent, name: string): Promise<void> {
+  const question = await screen.findByRole("dialog", {
+    name: "Save changes to Triage Bot?",
+  });
+  await user.click(within(question).getByRole("button", { name }));
+}
+
+const RENEW_ROUTE = `POST ${BASE}/connector-installs/sentry/request/renew`;
+const NEW_LINK = `https://platform.example.test/sentry/approve/${"b".repeat(43)}`;
+const WAITING_LINE = "Waiting for a Sentry admin";
+
+function adminRequest(
+  statusReason: "sentry_admin_requested" | "sentry_admin_link_ended",
+  endsInMs: number,
+): EnvironmentConnectorSummary {
+  return sentryServiceRow({
+    status: "awaiting_approval",
+    statusReason,
+    approval: {
+      url: null,
+      endsAt: new Date(Date.now() + endsInMs).toISOString(),
+      yours: true,
+    },
+    tools: null,
+  });
+}
+
+/** Connect pressed on an ended admin link: the window is aside for the row. */
+async function connectOnEndedLink(): Promise<OpenedBot> {
+  sentryRows.now = adminRequest("sentry_admin_link_ended", -60_000);
+  const bot = await openBot(DISABLED_SLACK);
+  await toSentry(bot.user);
+  await bot.user.click(await connectButton());
+  await waitFor(() =>
+    expect(sentryRow().textContent).toContain("The link has ended"),
+  );
+  expect(windowShown()).toBe(false);
+  return bot;
+}
+
+/** The server makes a new link, and the row waits for the admin again. */
+function answerRenewal(bot: OpenedBot): void {
+  bot.harness.cloudResponses.set(RENEW_ROUTE, () => {
+    sentryRows.now = adminRequest("sentry_admin_requested", 60_000);
+    return {
+      status: 200,
+      text: JSON.stringify({
+        approval: {
+          url: NEW_LINK,
+          endsAt: new Date(Date.now() + 60_000).toISOString(),
+          yours: true,
+        },
+      }),
+    };
+  });
+}
+
+describe("Connect for Sentry in a bot's window", () => {
+  it("opens Sentry's page at once and steps aside, and is back as left once connected", async () => {
+    const bot = await connectFromBot();
+    expect(bot.runtime.opened).toHaveLength(1);
+    expect(windowShown()).toBe(false);
+
+    browserReturns(bot, "connected");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await expectBackAsLeft(bot.user);
+  });
+
+  it("comes back without a word on the row's Cancel", async () => {
+    const bot = await connectFromBot();
+    expect(windowShown()).toBe(false);
+
+    await bot.user.click(
+      within(sentryRow()).getByRole("button", { name: "Cancel" }),
+    );
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    await expectBackAsLeft(bot.user);
+  });
+
+  it("comes back with the reason on Triggers when Sentry refuses", async () => {
+    const bot = await connectFromBot();
+
+    browserReturns(bot, "refused");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "You cancelled in Sentry",
+    );
+    await expectBackAsLeft(bot.user);
+  });
+
+  it("opens Sentry's page once for two quick presses", async () => {
+    const bot = await openBot(DISABLED_SLACK);
+    await toSentry(bot.user);
+    const connect = await connectButton();
+
+    act(() => {
+      connect.click();
+      connect.click();
+    });
+
+    await waitForSentryPage();
+    expect(bot.wire.prepares()).toHaveLength(1);
+    expect(bot.runtime.opened).toHaveLength(1);
+  });
+
+  it("still opens Slack's own view over the window", async () => {
+    const bot = await openBot(NOT_CONNECTED_SLACK);
+    await toTab(bot.user, /^Channels/);
+
+    await bot.user.click(
+      await screen.findByRole("button", { name: "Add to Slack" }),
+    );
+
+    expect(await screen.findByTestId("connector-settings-visit")).toBeTruthy();
+    expect(settings.getState().open).toBe(false);
+  });
+
+  it.each([
+    {
+      did: "moved to another Settings section",
+      act: () => useSettingsSectionStore.setState({ section: "providers" }),
+    },
+    {
+      did: "typed in Settings",
+      act: () => {
+        fireEvent.input(screen.getByRole("searchbox"), {
+          target: { value: "s" },
+        });
+        fireEvent.input(screen.getByRole("searchbox"), {
+          target: { value: "" },
+        });
+      },
+    },
+  ])(
+    "leaves Settings open when the trip ends after the person $did",
+    async (moved) => {
+      const before = useSettingsSectionStore.getState().section;
+      const bot = await connectFromBot();
+      act(() => {
+        moved.act();
+      });
+
+      browserReturns(bot, "connected");
+
+      await waitFor(() =>
+        expect(sentryRow().textContent).toContain("Connected"),
+      );
+      await act(() => Promise.resolve());
+      expect(settings.getState().open).toBe(true);
+      expect(windowShown()).toBe(false);
+
+      act(() => {
+        settings.setState({ open: false });
+        useSettingsSectionStore.setState({ section: before });
+      });
+      await expectBackAsLeft(bot.user);
+    },
+  );
+
+  it.each(["Cancel", "Discard"])(
+    "comes back to ask about unsaved text when another bot is asked for: %s",
+    async (answer) => {
+      const bot = await connectFromBot();
+
+      askForOtherBot();
+      await answerUnsaved(bot.user, answer);
+
+      await waitFor(() => expect(unsavedQuestion()).toBeNull());
+      if (answer === "Cancel") {
+        expect(otherWindow()).toBeNull();
+        await expectBackAsLeft(bot.user);
+      } else {
+        await waitFor(() => expect(otherWindow()).not.toBeNull());
+        expect(windowShown()).toBe(false);
+      }
+    },
+  );
+
+  it("opens another bot asked for while aside when nothing is unsaved", async () => {
+    const bot = await openBot(DISABLED_SLACK);
+    await toSentry(bot.user);
+    await bot.user.click(await connectButton());
+    await waitForSentryPage();
+    expect(windowShown()).toBe(false);
+
+    askForOtherBot();
+
+    await waitFor(() => expect(otherWindow()).not.toBeNull());
+    expect(unsavedQuestion()).toBeNull();
+  });
+
+  it("still has a removed trigger's Undo after the window was aside", async () => {
+    stored.bindings = [LINEAR_ROW];
+    stored.descriptors = [...stored.descriptors, LINEAR_DESCRIPTOR];
+    const bot = await openBot(DISABLED_SLACK);
+    await toTab(bot.user, /^Triggers/);
+    const remove = await screen.findByRole<HTMLButtonElement>("button", {
+      name: /^Remove Linear, /,
+    });
+    await waitFor(() => expect(remove.disabled).toBe(false));
+    await bot.user.click(remove);
+    await screen.findByRole("button", { name: /^Undo: / });
+    await toSentry(bot.user);
+    await bot.user.click(await connectButton());
+    await waitForSentryPage();
+    expect(windowShown()).toBe(false);
+
+    browserReturns(bot, "connected");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(await screen.findByRole("button", { name: /^Undo: / })).toBeTruthy();
+  });
+
+  it("shows Sentry's row, and opens no page, when the admin link has ended", async () => {
+    sentryRows.now = sentryServiceRow({
+      status: "awaiting_approval",
+      statusReason: "sentry_admin_link_ended",
+      approval: {
+        url: null,
+        endsAt: new Date(Date.now() - 60_000).toISOString(),
+        yours: true,
+      },
+      tools: null,
+    });
+    const bot = await openBot(DISABLED_SLACK);
+    await toTab(bot.user, /^Profile/);
+    await bot.user.type(screen.getByRole("textbox", { name: "Name" }), " two");
+    await toSentry(bot.user);
+
+    await bot.user.click(await connectButton());
+
+    await waitFor(() => expect(settings.getState().open).toBe(true));
+    expect(sentryRow().textContent).toContain("The link has ended");
+    expect(windowShown()).toBe(false);
+    expect(bot.wire.prepares()).toHaveLength(0);
+    expect(bot.runtime.opened).toHaveLength(0);
+
+    act(() => settings.setState({ open: false }));
+    await expectBackAsLeft(bot.user);
+  });
+
+  it("only says so when the admin has yet to answer the request", async () => {
+    sentryRows.now = sentryServiceRow({
+      status: "awaiting_approval",
+      statusReason: "sentry_admin_requested",
+      approval: {
+        url: null,
+        endsAt: new Date(Date.now() + 60_000).toISOString(),
+        yours: true,
+      },
+      tools: null,
+    });
+    const bot = await openBot(DISABLED_SLACK);
+    await toSentry(bot.user);
+
+    await bot.user.click(await connectButton());
+
+    expect(
+      await screen.findByText("Waiting for a Sentry admin", { exact: false }),
+    ).toBeTruthy();
+    expect(settings.getState().open).toBe(false);
+    expect(windowShown()).toBe(true);
+    expect(bot.runtime.opened).toHaveLength(0);
+  });
+
+  it("closes Settings after connecting while a parked dialog is on the page", async () => {
+    // A phone: Settings is its own page, and its side menu waits, inert.
+    setSystemTabModalApi({
+      active: null,
+      openSettings: (request) => {
+        settings.setState({ open: true });
+        request.onShown?.();
+      },
+      openHistory: () => undefined,
+      close: () => undefined,
+      setSection: () => undefined,
+      isOverlayActive: () => false,
+    });
+    const goTask = vi
+      .spyOn(tabNavigationController, "activate")
+      .mockImplementation(() => {
+        settings.setState({ open: false });
+        return true;
+      });
+    const parked = document.createElement("div");
+    parked.setAttribute("role", "dialog");
+    parked.setAttribute("inert", "");
+    document.body.append(parked);
+    onTestFinished(() => {
+      parked.remove();
+      goTask.mockRestore();
+    });
+    const bot = await connectFromBot();
+
+    browserReturns(bot, "connected");
+
+    await expectBackAsLeft(bot.user);
+  });
+
+  it("brings a Settings left behind forward to ask about unsaved text", async () => {
+    page.openedFrom = "settings";
+    const bot = await openBot(DISABLED_SLACK);
+    await toTab(bot.user, /^Profile/);
+    await bot.user.type(screen.getByRole("textbox", { name: "Name" }), " two");
+    await toSentry(bot.user);
+    await bot.user.click(await connectButton());
+    await waitForSentryPage();
+    expect(windowShown()).toBe(false);
+    act(() => settings.setState({ open: "behind" }));
+
+    askForOtherBot();
+
+    await waitFor(() => expect(unsavedQuestion()).not.toBeNull());
+    expect(settings.getState().open).toBe(true);
+  });
+
+  it("keeps Edit and Add to a bot enabled in Settings while a window is aside", async () => {
+    page.listsBot = true;
+    await connectFromBot();
+
+    for (const name of ["Edit Release Bot", "Add to a bot"])
+      expect(
+        screen.getByRole("button", { name }).getAttribute("aria-disabled"),
+      ).toBeNull();
+  });
+
+  it("comes back waiting for the admin once the new link's message is copied", async () => {
+    const bot = await connectOnEndedLink();
+    answerRenewal(bot);
+
+    await bot.user.click(
+      within(sentryRow()).getByRole("button", { name: "Copy new message" }),
+    );
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(settings.getState().open).toBe(false);
+    expect(
+      await screen.findByText(WAITING_LINE, { exact: false }),
+    ).toBeTruthy();
+  });
+
+  it("stays away when the copy is refused, and is back after the next one", async () => {
+    const bot = await connectOnEndedLink();
+    answerRenewal(bot);
+    const refused = new DOMException("refused", "NotAllowedError");
+    const write = vi
+      .spyOn(navigator.clipboard, "write")
+      .mockRejectedValueOnce(refused);
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockRejectedValueOnce(refused);
+
+    await bot.user.click(
+      within(sentryRow()).getByRole("button", { name: "Copy new message" }),
+    );
+    const again = await within(sentryRow()).findByRole<HTMLButtonElement>(
+      "button",
+      { name: "Copy message" },
+    );
+    await waitFor(() => expect(again.disabled).toBe(false));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(windowShown()).toBe(false);
+    expect(settings.getState().open).toBe(true);
+    write.mockRestore();
+
+    await bot.user.click(again);
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(
+      await screen.findByText(WAITING_LINE, { exact: false }),
+    ).toBeTruthy();
+  });
+
+  it("comes back connected when the service connects after its link ended", async () => {
+    const bot = await connectOnEndedLink();
+
+    sentryRows.now = sentryServiceRow({
+      status: "connected",
+      statusReason: null,
+      approval: null,
+      tools: null,
+    });
+    await act(() => bot.harness.queryClient.invalidateQueries());
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(settings.getState().open).toBe(false);
+    // Connected, so the new trigger's form opens.
+    expect(
+      await screen.findByRole("group", { name: "New Sentry trigger" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("still says a removal couldn't be saved when it failed while aside", async () => {
+    stored.bindings = [LINEAR_ROW];
+    stored.descriptors = [...stored.descriptors, LINEAR_DESCRIPTOR];
+    let fail = (): void => undefined;
+    page.failingRemoval = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    const bot = await openBot(DISABLED_SLACK);
+    await toTab(bot.user, /^Triggers/);
+    const remove = await screen.findByRole<HTMLButtonElement>("button", {
+      name: /^Remove Linear, /,
+    });
+    await waitFor(() => expect(remove.disabled).toBe(false));
+    await bot.user.click(remove);
+    await toSentry(bot.user);
+    await bot.user.click(await connectButton());
+    await waitForSentryPage();
+    expect(windowShown()).toBe(false);
+
+    await act(async () => {
+      fail();
+      await page.failingRemoval;
+    });
+    browserReturns(bot, "connected");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(await screen.findByText("Couldn't save")).toBeTruthy();
+  });
+
+  it("opens a bot picked in Settings over Settings after Discard", async () => {
+    const bot = await connectFromBot();
+    // A task held for Settings is held on the computer the fixture makes ready.
+    handleHostIds.set(taskHandle(), HOST_ID);
+
+    act(() => pickInSettings(OTHER_BOT, "Release Bot"));
+    await answerUnsaved(bot.user, "Discard");
+    act(bot.readChats);
+
+    await waitFor(() => expect(otherWindow()).not.toBeNull());
+    expect(settings.getState().open).toBe(true);
+    expect(useBotSettingsDialogStore.getState().target?.holderId).toBeDefined();
+  });
+});

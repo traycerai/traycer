@@ -1,4 +1,5 @@
-import { useCallback, type ReactNode } from "react";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import { useCallback, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -9,6 +10,7 @@ import {
   Outlet,
   RouterProvider,
   useRouter,
+  useRouterState,
 } from "@tanstack/react-router";
 import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type {
@@ -34,7 +36,18 @@ import {
   placesPage,
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { listedBotRow } from "@/components/settings/environment/__tests__/listed-bot-row";
+import { BotOverSettings } from "@/components/settings/environment/bot-over-settings";
+import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
+import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { SettingsSurface } from "@/components/settings/settings-surface";
+import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import {
+  openBotOverSettings,
+  openBotSettings,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
+import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -67,7 +80,8 @@ import {
   OWNER_ID,
   stubChatStreamClient,
 } from "./new-bot-chat-support";
-import { RequestContext, TaskView } from "./new-bot-chat-views";
+import { RequestContext, TaskPage } from "./new-bot-chat-views";
+import { connectorReturnRunner } from "./connector-return-runner";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { createPageQueryClient } from "./page-query-client";
 import { settingsHostHandlers } from "./settings-modal-handlers";
@@ -84,7 +98,9 @@ import "@/index.css";
  * computer lists its chats once somebody asks. With `?start=home` it is loaded
  * on Home instead, and the spec opens Settings, or first the task's own tab.
  * The bot also listens in one Slack channel, whose messages a thread of its
- * gets.
+ * gets. With `?sentry=off` Sentry isn't connected at the start. The task's
+ * surface stays mounted, hidden, once shown, as the app keeps an open tab, and
+ * draws the bot's window that is opened from the task.
  */
 
 declare global {
@@ -97,6 +113,16 @@ declare global {
       readonly releaseListRead: () => void;
       readonly openSettings: () => void;
       readonly openTask: () => void;
+      /** Edit bot, as the bot's row in the task asks for it. */
+      readonly editBot: () => void;
+      /** Edit bot over Settings, without its task, as a bot's row asks for it. */
+      readonly editBotOverSettings: () => void;
+      /** The addresses given to the browser, in order. */
+      readonly opened: () => readonly string[];
+      /** Ends the latest attempt connected, as the browser's trip would. */
+      readonly connectSentry: () => void;
+      /** Has the server refuse the latest attempt. */
+      readonly refuseSentry: () => void;
       /** The ids of the tabs that show the bot's task. */
       readonly taskTabs: () => ReadonlyArray<string>;
     };
@@ -105,7 +131,8 @@ declare global {
 
 const world = new ConnectorListWorld();
 world.connect("slack", "Acme", 1);
-world.connect("sentry", "acme", 1);
+const query = new URLSearchParams(window.location.search);
+if (query.get("sentry") !== "off") world.connect("sentry", "acme", 1);
 const BOT = {
   taskId: EPIC_ID,
   botOwnerKey: OWNER_ID,
@@ -138,6 +165,11 @@ const SENTRY: ConnectorTriggerDescriptor = {
   installs: [{ installKey: "S1", accountDisplayName: null }],
 };
 
+/** Sentry offers its triggers to an account once it is connected. */
+function sentryDescriptor(): ConnectorTriggerDescriptor {
+  return world.receivesEvents("sentry") ? SENTRY : { ...SENTRY, installs: [] };
+}
+
 /** The bot's window's reads, past what the connector list's cloud answers. */
 function answerBotWindow(
   request: BotConnectorSettingsRequest,
@@ -168,7 +200,10 @@ function answerBotWindow(
     case "descriptors.list":
       return {
         kind: "ok",
-        answer: { op: request.op, descriptors: { providers: [SENTRY] } },
+        answer: {
+          op: request.op,
+          descriptors: { providers: [sentryDescriptor()] },
+        },
       };
     case "places.list":
       return {
@@ -264,30 +299,36 @@ const runner = new PersonalConnectorRunner({
     ),
 });
 
+const connectorReturn = connectorReturnRunner(runner);
+
+const LISTED_CHATS: ChatRecordSummaryV116[] = [
+  listedBotRow({
+    chatId: BOT.botChatId,
+    ownerUserId: BOT.botOwnerKey,
+    originHostId: HOST_ID,
+    title: BOT.title,
+  }),
+  {
+    ...listedBotRow({
+      chatId: THREAD.chatId,
+      ownerUserId: BOT.botOwnerKey,
+      originHostId: HOST_ID,
+      title: THREAD.title,
+    }),
+    chatKind: "thread",
+    parentChatId: BOT.botChatId,
+    parentKind: "chat",
+  },
+];
+
 const messengerFactory = newBotMessengerFactory("edit-bot-over-settings", {
   ...settingsHostHandlers,
+  "environment.status": () =>
+    environmentStatusFixture({ principal: { kind: "personal" } }),
   "epic.listChatRecords": () => ({
     kind: "snapshot",
     listStamp: null,
-    chats: [
-      listedBotRow({
-        chatId: BOT.botChatId,
-        ownerUserId: BOT.botOwnerKey,
-        originHostId: HOST_ID,
-        title: BOT.title,
-      }),
-      {
-        ...listedBotRow({
-          chatId: THREAD.chatId,
-          ownerUserId: BOT.botOwnerKey,
-          originHostId: HOST_ID,
-          title: THREAD.title,
-        }),
-        chatKind: "thread",
-        parentChatId: BOT.botChatId,
-        parentKind: "chat",
-      },
-    ],
+    chats: LISTED_CHATS,
     publicationRedirectRevision: null,
   }),
 });
@@ -341,6 +382,37 @@ function Layers(): ReactNode {
             undefined,
           );
         },
+        editBot: () => {
+          // The task on screen has read its chats by the time a row is pressed.
+          const task = OPEN_SESSION.store.getState();
+          task.applyChatRecords(LISTED_CHATS, null);
+          task.markChatRecordListAuthoritative();
+          openBotSettings(EPIC_ID, BOT.botChatId, null, null);
+        },
+        editBotOverSettings: () =>
+          openBotOverSettings({
+            bot: BOT,
+            initialTab: "triggers",
+            triggersOn: null,
+            opener: null,
+            releaseAnchor: null,
+          }),
+        opened: connectorReturn.opened,
+        connectSentry: () => {
+          world.finish("sentry", "acme", 0);
+          window.dispatchEvent(new Event("focus"));
+        },
+        refuseSentry: () => {
+          world.answer("status", {
+            kind: "result",
+            result: {
+              kind: "refused",
+              code: "connector_provider_refused",
+              reason: null,
+            },
+          });
+          window.dispatchEvent(new Event("focus"));
+        },
         taskTabs: () =>
           Object.values(useEpicCanvasStore.getState().tabsById)
             .filter((tab) => tab?.epicId === EPIC_ID)
@@ -352,10 +424,35 @@ function Layers(): ReactNode {
   return <SettingsModalLayer onController={publish} />;
 }
 
+/** Stands in for the top-level tab host: the task's tab, kept once shown. */
+function TaskSurface(): ReactNode {
+  const shownTab = useRouterState({
+    select: ({ location }) =>
+      /^\/epics\/[^/]+\/([^/]+)/.exec(location.pathname)?.[1] ?? null,
+  });
+  const [keptTab, setKeptTab] = useState(shownTab);
+  if (shownTab !== null && shownTab !== keptTab) setKeptTab(shownTab);
+  if (keptTab === null) return null;
+  const shown = shownTab !== null;
+  const activity = { visible: shown, focused: shown };
+  return (
+    <div className={shown ? "flex min-w-0 flex-1" : "hidden"}>
+      <TabSurfaceActivityProvider activity={activity}>
+        <SurfacePresentationBoundary visible={shown} focused={shown}>
+          <TaskPage
+            tabId={keptTab}
+            beside={<BotSettingsDialogMount epicId={EPIC_ID} />}
+          />
+        </SurfacePresentationBoundary>
+      </TabSurfaceActivityProvider>
+    </div>
+  );
+}
+
 export function Shell(): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
-      <RunnerHostProvider runnerHost={runner}>
+      <RunnerHostProvider runnerHost={connectorReturn.runner}>
         <HostRuntimeProvider
           registry={hostRpcRegistry}
           messengerFactory={messengerFactory}
@@ -373,8 +470,23 @@ export function Shell(): ReactNode {
                     <EpicSessionControllerBridge />
                     <main className="flex min-w-0 flex-1 bg-background">
                       <Outlet />
+                      <TaskSurface />
                     </main>
                     <Layers />
+                    <BotOverSettings />
+                    {/* The phone's side menu is mounted all along, parked. */}
+                    {window.innerWidth < 768 ? (
+                      <MobileNavDrawerSurface
+                        open={false}
+                        onOpenChange={() => undefined}
+                        followsOpenDrag={false}
+                        label="Menu"
+                        widthClassName="w-4/5"
+                      >
+                        Menu
+                      </MobileNavDrawerSurface>
+                    ) : null}
+                    <UnifiedConnectorConnectMount />
                     <StableTileSurfaceHost
                       renderRecordBody={renderHostedChatSurfaceBody}
                     />
@@ -401,7 +513,8 @@ const router = createRouter({
     createRoute({
       getParentRoute: () => rootRoute,
       path: "/epics/$epicId/$tabId",
-      component: TaskView,
+      // `TaskSurface` draws the task.
+      component: () => null,
     }),
     createRoute({
       getParentRoute: () => rootRoute,
@@ -416,9 +529,7 @@ const router = createRouter({
   ]),
   history: createMemoryHistory({
     initialEntries: [
-      new URLSearchParams(window.location.search).get("start") === "home"
-        ? "/"
-        : "/settings/mcp-servers",
+      query.get("start") === "home" ? "/" : "/settings/mcp-servers",
     ],
   }),
 });
