@@ -35,8 +35,7 @@ interface PhoneStripDragState {
   readonly startWidth: number;
   /** The person's width at the press, which the room may draw narrower. */
   readonly storedWidth: number;
-  latestWidth: number;
-  /** What stands beside the strip at `latestWidth`, as the layout draws it. */
+  /** What stands beside the strip at the last frame's width, as the layout draws it. */
   beside: string;
 }
 
@@ -76,7 +75,6 @@ export function PhoneStripResizeHandle(props: {
         strip,
         startWidth,
         storedWidth: useSideTabStripStore.getState().mobileWidthPx,
-        latestWidth: startWidth,
         beside: besideAt(startWidth),
       };
       return true;
@@ -85,7 +83,6 @@ export function PhoneStripResizeHandle(props: {
       const drag = dragRef.current;
       if (drag === null) return;
       const nextWidth = widthWithin(drag.startWidth + deltaPx * sign);
-      drag.latestWidth = nextWidth;
       const beside = besideAt(nextWidth);
       if (beside !== drag.beside) {
         drag.beside = beside;
@@ -95,15 +92,23 @@ export function PhoneStripResizeHandle(props: {
       }
       drag.strip.style.width = `${nextWidth}px`;
     },
-    onDragCommit: () => {
+    onDragCommit: (deltaPx) => {
       const drag = dragRef.current;
       dragRef.current = null;
-      // A press that moved nothing leaves the person's width as it was: the
-      // drawn width can be the narrower one the room allows.
-      if (drag === null || drag.latestWidth === drag.startWidth) return;
+      if (drag === null) return;
+      // The release can be past the last frame's position.
+      const finalWidth = widthWithin(drag.startWidth + deltaPx * sign);
+      drag.strip.style.width = `${finalWidth}px`;
+      // Back where it began, the person's width is as it was, whatever a
+      // frame on the way stored: the drawn width can be the narrower one the
+      // room allows.
       useSideTabStripStore
         .getState()
-        .setMobileWidthPx(Math.round(drag.latestWidth));
+        .setMobileWidthPx(
+          finalWidth === drag.startWidth
+            ? drag.storedWidth
+            : Math.round(finalWidth),
+        );
     },
     onDragCancel: () => {
       const drag = dragRef.current;

@@ -1462,6 +1462,52 @@ describe("<SideTabStrip />", () => {
         expect(useSideTabStripStore.getState().mobileWidthPx).toBe(400);
       },
     );
+
+    function phonePointer(
+      type: "pointerdown" | "pointermove" | "pointerup",
+      clientX: number,
+    ): Event {
+      return pointerEvent(type, {
+        pointerId: 3,
+        clientX,
+        clientY: 10,
+        button: 0,
+      });
+    }
+    /** A press on the docked sidebar's handle at 240px, with room to grow. */
+    async function pressPhoneHandle(): Promise<HTMLElement> {
+      const strip = await renderStrip("/elsewhere", {
+        ...PHONE_EXPANDED_STRIP,
+        phoneRoom: { widthPx: 240, contentWidth: 868, tiles: 1 },
+      });
+      vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 240, 800),
+      );
+      const handle = screen.getByRole("slider", { name: "Resize sidebar" });
+      fireEvent(handle, phonePointer("pointerdown", 240));
+      return handle;
+    }
+
+    it("stores the width of the release, not of the last move before it", async () => {
+      const handle = await pressPhoneHandle();
+
+      fireEvent(handle, phonePointer("pointermove", 250));
+      fireEvent(handle, phonePointer("pointerup", 260));
+
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(260);
+    });
+
+    it("keeps the width it began with when a drag past the column's room comes back to it", async () => {
+      const handle = await pressPhoneHandle();
+
+      // 868 leaves the column no room beside a 300px sidebar, so this frame
+      // stores its width for the column to make way.
+      fireEvent(handle, phonePointer("pointermove", 300));
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(300);
+      fireEvent(handle, phonePointer("pointerup", 240));
+
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
+    });
   });
 
   it("reserves skeleton rows before hydration while the top block and the foot stay live", async () => {
