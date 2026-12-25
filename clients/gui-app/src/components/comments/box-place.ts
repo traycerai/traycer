@@ -18,6 +18,31 @@ export function sideWithRoom(
   return below >= box.height + 2 * GAP_PX || below >= above ? "below" : "above";
 }
 
+/** Whether some of a stretch lies on another, which a mere point can too. */
+function reaches(
+  start: number,
+  length: number,
+  from: number,
+  room: number,
+): boolean {
+  return start < from + room && (start >= from || start + length > from);
+}
+
+/** Whether some of `subject` can be seen in `pane`. */
+export function isSeen(subject: CanvasBox, pane: CanvasBox): boolean {
+  return (
+    reaches(subject.x, subject.width, pane.x, pane.width) &&
+    reaches(subject.y, subject.height, pane.y, pane.height)
+  );
+}
+
+/** The turn that points an upward arrow in `from` to `to`, in degrees. */
+export function turnToward(from: CanvasBox, to: CanvasBox): number {
+  const right = to.x + to.width / 2 - (from.x + from.width / 2);
+  const down = to.y + to.height / 2 - (from.y + from.height / 2);
+  return (Math.atan2(right, -down) * 180) / Math.PI;
+}
+
 /** `wanted`, or the end of the stretch it has left. */
 function hold(wanted: number, start: number, end: number): number {
   return Math.max(start + GAP_PX, Math.min(wanted, end - GAP_PX));

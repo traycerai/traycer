@@ -8,6 +8,7 @@ import { useBoxBesideSpot } from "@/components/comments/use-box-beside-spot";
 import { pendingDraft } from "@/lib/comments/__tests__/pending-comment-test-support";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import { useCanvasCommentedSurface } from "../canvas-commented-surface";
+import { noteFrame } from "../canvas-model";
 import type { CanvasFlowNode } from "../canvas-node-context";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import { textSelection } from "./canvas-edit-test-support";
@@ -93,7 +94,10 @@ describe("a comment on an element that has changed shape", () => {
         element: { ...selection.element, box: now },
       });
 
-      expect(result.current.locate(draft)).toEqual(spot);
+      expect(result.current.locate(draft)).toEqual({
+        pressed: spot,
+        whole: spot,
+      });
     },
   );
 });
@@ -126,7 +130,16 @@ describe("a comment on a drawn item that has moved since the press", () => {
       rect: { x: 130, y: 540, width: 0, height: 0 },
     });
 
-  const onItemAtItsNewPlace = { x: 330, y: 440, width: 0, height: 0 };
+  /** All of the item where it is at, which is more than the press on it. */
+  const wholeAt = (at: { x: number; y: number }) => {
+    const { w, h } = noteFrame(NOTE.n);
+    return { x: at.x, y: at.y, width: w, height: h };
+  };
+
+  const onItemAtItsNewPlace = {
+    pressed: { x: 330, y: 440, width: 0, height: 0 },
+    whole: wholeAt(MOVED_TO),
+  };
 
   it("is on the item where a save has put it", () => {
     const draft = pressOnItem();
@@ -134,7 +147,10 @@ describe("a comment on a drawn item that has moved since the press", () => {
       snapshot: itemSavedAt(PRESSED_AT),
       nodes: [],
     });
-    expect(result.current.locate(draft)).toEqual(draft.rect);
+    expect(result.current.locate(draft)).toEqual({
+      pressed: draft.rect,
+      whole: wholeAt(PRESSED_AT),
+    });
 
     rerender({ snapshot: itemSavedAt(MOVED_TO), nodes: [] });
 
@@ -150,7 +166,10 @@ describe("a comment on a drawn item that has moved since the press", () => {
       nodes: [itemDrawnAt(PRESSED_AT)],
     });
     const surface = result.current;
-    expect(surface.locate(draft)).toEqual(draft.rect);
+    expect(surface.locate(draft)).toEqual({
+      pressed: draft.rect,
+      whole: wholeAt(PRESSED_AT),
+    });
     const moved = vi.fn<() => void>();
     surface.onMove(moved);
 

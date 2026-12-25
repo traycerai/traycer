@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  isSeen,
   placeBeside,
   sideWithRoom,
+  turnToward,
   type BoxSide,
 } from "@/components/comments/box-place";
 
@@ -35,6 +37,52 @@ describe("sideWithRoom", () => {
     },
   ])("opens $side when $when", ({ spot, side }) => {
     expect(sideWithRoom({ ...SPOT, ...spot }, BOX, ROOM)).toBe(side);
+  });
+});
+
+// Of the room taken as a pane: it runs from 100 to 700 and from 50 to 450.
+describe("isSeen", () => {
+  it.each([
+    { where: "inside it", subject: {}, seen: true },
+    { where: "partly inside it", subject: { x: 90 }, seen: true },
+    { where: "ending on its left edge", subject: { x: 60 }, seen: false },
+    { where: "past its right edge", subject: { x: 700 }, seen: false },
+    { where: "ending on its top edge", subject: { y: 30 }, seen: false },
+    { where: "past its bottom edge", subject: { y: 450 }, seen: false },
+    {
+      where: "a place with no size, on its first pixel",
+      subject: { x: 100, y: 50, width: 0, height: 0 },
+      seen: true,
+    },
+    {
+      where: "a place with no size, just past it",
+      subject: { x: 99, width: 0, height: 0 },
+      seen: false,
+    },
+  ])("is $seen for a subject $where", ({ subject, seen }) => {
+    expect(isSeen({ ...SPOT, ...subject }, ROOM)).toBe(seen);
+  });
+});
+
+describe("turnToward", () => {
+  // Centre to centre: `from` is wide and low, and each target is shaped unlike it.
+  const from = { x: 0, y: 0, width: 100, height: 20 };
+
+  it.each([
+    { way: "up", to: { x: 40, y: -200, width: 20, height: 20 }, turn: 0 },
+    {
+      way: "to the right",
+      to: { x: 200, y: 0, width: 40, height: 20 },
+      turn: 90,
+    },
+    { way: "down", to: { x: 50, y: 100, width: 0, height: 0 }, turn: 180 },
+    {
+      way: "to the left",
+      to: { x: -100, y: 10, width: 0, height: 0 },
+      turn: -90,
+    },
+  ])("turns $turn degrees for what is $way", ({ to, turn }) => {
+    expect(turnToward(from, to)).toBeCloseTo(turn);
   });
 });
 

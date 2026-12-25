@@ -6,7 +6,10 @@ import {
   type RefObject,
 } from "react";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
-import type { CommentedSurface } from "@/components/comments/commented-surface";
+import type {
+  CommentedPlace,
+  CommentedSurface,
+} from "@/components/comments/commented-surface";
 import type { StackedPin } from "@/lib/comments/stack-comment-pins";
 import { frameCommentScreenRect } from "@/lib/comments/frame-comment-anchor";
 import { ownValue } from "@/lib/own-value";
@@ -20,6 +23,10 @@ import {
   sameCanvasElement,
   useCanvasSelectionStore,
 } from "./canvas-selection-store";
+
+function controlsOver(view: Element | null): Element | null {
+  return view?.querySelector("[data-controls-over-page]") ?? null;
+}
 
 /** Where each press was last seen in its page, once that has moved it. */
 const movedPresses = new WeakMap<CanvasBox, CanvasBox>();
@@ -54,12 +61,19 @@ function pressedBox({ rect, selection }: AnchoredCommentDraft): CanvasBox {
 /** Where the drawn item each press was on was first seen, to tell how it moved. */
 const pressedItems = new WeakMap<CanvasBox, CanvasPoint>();
 
-/** What was pressed on a canvas, in canvas coordinates, and the page it is on. */
+/**
+ * What was pressed on a canvas and all of what the comment is on, in canvas
+ * coordinates, and the page that is on.
+ */
 function pressedOnCanvas(
   draft: AnchoredCommentDraft,
   { boards, notes, pages }: CanvasLayoutSnapshot,
   nodes: readonly CanvasFlowNode[],
-): { readonly page: string; readonly box: CanvasBox } | null {
+): {
+  readonly page: string;
+  readonly box: CanvasBox;
+  readonly whole: CanvasBox;
+} | null {
   const { anchor, selection, rect } = draft;
   const firstPage = pages.at(0)?.id ?? "";
   // As the canvas draws it, so that the box goes along with a drag.
@@ -68,8 +82,10 @@ function pressedOnCanvas(
   if (anchor.kind === "canvas-point") {
     const { noteId } = anchor;
     const note = noteId === undefined ? undefined : ownValue(notes, noteId);
-    if (note === undefined) return { page: anchor.page, box: rect };
-    const now = placeOf(`note:${noteId}`, noteFrame(note));
+    if (note === undefined)
+      return { page: anchor.page, box: rect, whole: rect };
+    const frame = noteFrame(note);
+    const now = placeOf(`note:${noteId}`, frame);
     const before = pressedItems.get(rect) ?? now;
     pressedItems.set(rect, before);
     return {
@@ -79,6 +95,7 @@ function pressedOnCanvas(
         x: rect.x + now.x - before.x,
         y: rect.y + now.y - before.y,
       },
+      whole: { x: now.x, y: now.y, width: frame.w, height: frame.h },
     };
   }
   const board =
@@ -86,10 +103,8 @@ function pressedOnCanvas(
   if (selection === null || board === undefined) return null;
   const { x, y } = placeOf(`board:${selection.boardPath}`, boardFrame(board));
   const pressed = pressedBox(draft);
-  return {
-    page: board.page ?? firstPage,
-    box: { ...pressed, x: x + pressed.x, y: y + pressed.y },
-  };
+  const box = { ...pressed, x: x + pressed.x, y: y + pressed.y };
+  return { page: board.page ?? firstPage, box, whole: box };
 }
 
 /** The canvas around a comment's box. */
@@ -127,24 +142,30 @@ export function useCanvasCommentedSurface({
     reveal.current = { board: revealBoard, point: revealPoint };
   }, [revealBoard, revealPoint]);
   return useMemo(() => {
-    const locate = (draft: AnchoredCommentDraft): CanvasBox | null => {
+    const locate: CommentedSurface["locate"] = (draft) => {
       const pressed = pressedOnCanvas(draft, snapshot, drawn.current);
-      if (pressed?.page !== page) return null;
+      if (
+        pressed?.page !== page ||
+        (fullscreenBoard !== null &&
+          draft.selection?.boardPath !== fullscreenBoard)
+      )
+        return null;
       const { x, y, zoom } = seen.current();
       // Only a board in full view is scrolled; the canvas itself pans.
       const scrolled = fullscreenBoard === null ? null : stageRef.current;
-      return {
-        x: pressed.box.x * zoom + x - (scrolled?.scrollLeft ?? 0),
-        y: pressed.box.y * zoom + y - (scrolled?.scrollTop ?? 0),
-        width: pressed.box.width * zoom,
-        height: pressed.box.height * zoom,
-      };
+      const inPane = (box: CanvasBox): CanvasBox => ({
+        x: box.x * zoom + x - (scrolled?.scrollLeft ?? 0),
+        y: box.y * zoom + y - (scrolled?.scrollTop ?? 0),
+        width: box.width * zoom,
+        height: box.height * zoom,
+      });
+      return { pressed: inPane(pressed.box), whole: inPane(pressed.whole) };
     };
     const bringIntoView = (draft: AnchoredCommentDraft): void => {
       const pressed = pressedOnCanvas(draft, snapshot, drawn.current);
       const stage = stageRef.current;
       if (pressed === null || stage === null) return;
-      const at = locate(draft);
+      const at = locate(draft)?.pressed ?? null;
       if (
         at !== null &&
         at.x >= 0 &&
@@ -160,8 +181,7 @@ export function useCanvasCommentedSurface({
           box: { x: x + width / 2, y: y + height / 2 },
           stacked: 0,
         });
-      } else if (board !== fullscreenBoard || at === null)
-        reveal.current.board(board);
+      } else if (at === null) reveal.current.board(board);
       else
         stage.scrollBy({
           left: at.x + at.width / 2 - stage.clientWidth / 2,
@@ -171,6 +191,7 @@ export function useCanvasCommentedSurface({
     };
     return {
       pane: () => stageRef.current,
+      controls: () => controlsOver(stageRef.current),
       locate,
       onMove: (listener) => {
         const stage = stageRef.current;
@@ -207,6 +228,8 @@ export function useHtmlCommentedSurface(
   view: RefObject<HTMLElement | null>,
   bringIntoView: (draft: AnchoredCommentDraft) => void,
 ): CommentedSurface {
+  // A page loading again has no frame for a moment, and nothing takes its place.
+  const last = useRef<CommentedPlace | null>(null);
   return useMemo(() => {
     // What the page is drawn in. Raised over the task, it leaves the view's own
     // element behind.
@@ -214,19 +237,39 @@ export function useHtmlCommentedSurface(
       view.current?.querySelector("iframe")?.offsetParent ?? view.current;
     return {
       pane,
+      controls: () => controlsOver(view.current),
       locate: (draft) => {
         const around = pane()?.getBoundingClientRect();
-        const frame =
-          draft.selection === null
-            ? null
-            : registry.get(draft.selection.boardPath).frame;
-        if (around === undefined || frame === null) return null;
+        const path = draft.selection?.boardPath ?? "";
+        const shown = registry.view;
+        // Another page of the artifact is on show, or an older version of it.
+        if (
+          around === undefined ||
+          shown === null ||
+          (shown.playedBoard !== null && shown.playedBoard !== path)
+        )
+          return null;
+        const { frame } = registry.get(path);
+        if (frame === null) return last.current;
         const box = frameCommentScreenRect(frame, pressedBox(draft));
-        return { ...box, x: box.x - around.x, y: box.y - around.y };
+        const at = { ...box, x: box.x - around.x, y: box.y - around.y };
+        last.current = { pressed: at, whole: at };
+        return last.current;
       },
-      onMove: (listener) => useCanvasSelectionStore.subscribe(listener),
+      onMove: (listener) => {
+        const stopOutline = useCanvasSelectionStore.subscribe(listener);
+        const stopPages = registry.subscribe(listener);
+        return () => {
+          stopOutline();
+          stopPages();
+        };
+      },
       boardName: () => null,
-      bringIntoView,
+      bringIntoView: (draft) => {
+        if (draft.selection !== null)
+          registry.view?.revealBoard(draft.selection.boardPath);
+        bringIntoView(draft);
+      },
     };
   }, [registry, view, bringIntoView]);
 }

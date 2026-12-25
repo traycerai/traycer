@@ -158,6 +158,10 @@ interface CommentModeProbe {
   /** What the comments panel calls: select the thread, then ask its editor to reveal it. */
   readonly revealThread: (threadId: string) => void;
   readonly lastThreadId: () => string | null;
+  /** Writes the entry page anew, as somebody else does: it loads again. */
+  readonly changePage: () => void;
+  /** Says whether the page on show is the artifact's current version. */
+  readonly showVersion: (version: "current" | "older") => void;
 }
 interface ProbeWindow extends Window {
   __commentModeProbe?: CommentModeProbe;
@@ -337,13 +341,28 @@ class FixtureArtifactBridge implements SandboxArtifactBridge {
   }
 }
 const artifactBridge = new FixtureArtifactBridge();
+const versionListeners = new Set<(current: boolean) => void>();
 probeWindow.__commentModeProbe = {
+  showVersion: (version) => {
+    for (const listener of versionListeners) listener(version === "current");
+  },
   serve: (url) => artifactBridge.serve(url),
   revealThread: (threadId) => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
     requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, threadId);
   },
   lastThreadId: () => lastCreatedThreadId,
+  changePage: () => {
+    const sha256 = "f".repeat(64);
+    const bytes = new TextEncoder().encode(`${PAGE_HTML}<!-- anew -->`);
+    bytesBySha.set(sha256, bytes);
+    publishManifest({
+      files: {
+        ...currentManifest.files,
+        [ENTRY_PATH]: manifestFile(sha256, bytes),
+      },
+    });
+  },
 };
 
 const files: Record<string, ArtifactObjectRef> = {
@@ -719,10 +738,13 @@ function Placement(props: { readonly children: ReactNode }): ReactNode {
 
 export function CommentModeFixture(): ReactNode {
   const [manifest, setManifest] = useState(currentManifest);
+  const [isCurrentVersion, setCurrentVersion] = useState(true);
   useEffect(() => {
     manifestListeners.add(setManifest);
+    versionListeners.add(setCurrentVersion);
     return () => {
       manifestListeners.delete(setManifest);
+      versionListeners.delete(setCurrentVersion);
     };
   }, []);
   return (
@@ -769,7 +791,7 @@ export function CommentModeFixture(): ReactNode {
                         toolbarControls={null}
                         menuItems={null}
                         raiseToComment={CHAT_ROW}
-                        commentable
+                        commentable={isCurrentVersion}
                       />
                     </Placement>
                   </TooltipProvider>

@@ -332,7 +332,7 @@ export function AnchoredDraftPopover(
     floating: {
       container: commentContainer ?? paneContainer ?? document.body,
       className:
-        "fixed top-0 left-0 z-50 m-0 w-[min(90vw,24rem)] max-w-safe-dvw overflow-y-auto rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
+        "group/comment-box fixed top-0 left-0 z-50 m-0 w-[min(90vw,24rem)] max-w-safe-dvw overflow-y-auto rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
     },
     bringIntoView: () => {
       if (draft !== null)

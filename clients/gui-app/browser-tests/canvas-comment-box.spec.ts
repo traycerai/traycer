@@ -8,6 +8,12 @@ import {
   type ProbeWindow,
 } from "./support/canvas-play.ts";
 import {
+  ELSEWHERE,
+  expectPointing,
+  IN_VIEW,
+  lineSays,
+} from "./support/comment-line.ts";
+import {
   boxOf,
   nextFrames,
   wheelsDelivered,
@@ -175,6 +181,17 @@ async function zoomIn(page: Page): Promise<void> {
   await page.keyboard.up("Control");
 }
 
+/** The canvas's view bar, over the top of its pane. */
+function viewBar(page: Page): Locator {
+  return page.getByRole("toolbar", { name: "Canvas view" });
+}
+
+/** Where the canvas's bars end, which the box stays below. */
+async function barsEnd(page: Page): Promise<number> {
+  const bar = await boxOf(viewBar(page));
+  return bar.y + bar.height;
+}
+
 /** Whether the box is what a person sees at its own corners. */
 function seenWhole(page: Page): Promise<boolean> {
   return commentBox(page).evaluate((box) => {
@@ -236,42 +253,50 @@ test.describe("the box beside what a comment is on", () => {
   for (const edge of [
     {
       side: "left",
+      way: -90,
       past: { x: -600, y: 0 },
       gap: (box: Box) => box.x,
       beyond: (at: Point) => at.x < -200,
     },
     {
       side: "right",
+      way: 90,
       past: { x: 1500, y: 0 },
       gap: (box: Box) => 1400 - (box.x + box.width),
       beyond: (at: Point) => at.x > 1400,
     },
     {
       side: "top",
+      way: 0,
       past: { x: 0, y: -600 },
-      gap: (box: Box) => box.y,
+      // The canvas's bars are over the top of the pane.
+      gap: (box: Box, bars: number) => box.y - bars,
       beyond: (at: Point) => at.y < 0,
     },
     {
       side: "bottom",
+      way: 180,
       past: { x: 0, y: 900 },
       gap: (box: Box) => 900 - (box.y + box.height),
       beyond: (at: Point) => at.y > 900,
     },
   ])
-    test(`rests inside the ${edge.side} edge, whole, while the element is past it, and goes back under it`, async ({
+    test(`rests inside the ${edge.side} edge, whole, pointing to the element past it, and goes back under it`, async ({
       page,
     }) => {
       await commentOnName(page, "");
       const place = await boardPlace(page, await underOutline(page));
       const size = await boxOf(commentBox(page));
+      const line = await boxOf(label(page));
+      expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+      const bars = await barsEnd(page);
       await page.mouse.move(700, 600);
 
       await pan(page, page, edge.past.x, edge.past.y);
 
       expect(edge.beyond(await placeNow(page, place))).toBe(true);
       await expect
-        .poll(async () => edge.gap(await boxOf(commentBox(page))))
+        .poll(async () => edge.gap(await boxOf(commentBox(page)), bars))
         .toBeCloseTo(GAP, 0);
       const resting = await boxOf(commentBox(page));
       expect([resting.width, resting.height]).toEqual([
@@ -279,10 +304,84 @@ test.describe("the box beside what a comment is on", () => {
         size.height,
       ]);
       expect(await seenWhole(page)).toBe(true);
+      await expectPointing(commentBox(page), edge.way);
+      // Saying so takes no room: the line is the size it was.
+      const saying = await boxOf(label(page));
+      expect([saying.width, saying.height]).toEqual([line.width, line.height]);
 
       await pan(page, page, -edge.past.x, -edge.past.y);
 
       await expectUnder(page, place);
+      expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+    });
+
+  test("stays quiet while part of a drawn item shows, with the place pressed out of view", async ({
+    page,
+  }) => {
+    await openCanvas(page, "");
+    await page.evaluate(
+      (note) => (window as ProbeWindow).__playProbe?.addNote("sticky", note),
+      STICKY,
+    );
+    await commentsToggle(page).click();
+    const note = await boxOf(page.locator(STICKY_NODE));
+    await page.mouse.click(note.x + 20, note.y + 30);
+    await writeWords(page);
+    await page.mouse.move(1200, 500);
+    // The place pressed is 40px past the left edge, 60px short of the note's end.
+    const left = note.width - 60;
+
+    await pan(page, page, -(note.x + left), 0);
+
+    // At rest at the edge, so the pan has reached the box.
+    await expect
+      .poll(async () => (await boxOf(commentBox(page))).x)
+      .toBeCloseTo(GAP, 0);
+    expect((await boxOf(page.locator(STICKY_NODE))).x).toBeCloseTo(-left, 0);
+    expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+
+    await pan(page, page, -120, 0);
+
+    await expectPointing(commentBox(page), -90);
+  });
+
+  // Both of the canvas's bars are there for a comment written from the select
+  // tool. The box is taken to where it would lie over the view bar's buttons:
+  // the right corner of a wide pane, and anywhere along the top of a narrow one.
+  for (const { width, past } of [
+    { width: 1400, past: { x: 1200, y: -600 } },
+    { width: 460, past: { x: 0, y: -600 } },
+  ])
+    test(`rests below the bars of a pane ${width}px wide, and leaves their buttons in reach`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openCanvas(page, "");
+      const name = await pointOnBoard(page, "A", '[data-tid="name"]');
+      await page.mouse.click(name.x, name.y);
+      await page.getByRole("button", { name: "Comment", exact: true }).click();
+      await writeWords(page);
+      const tools = page.getByRole("toolbar", { name: "Canvas tools" });
+      await expect(tools).toBeVisible();
+      await page.mouse.move(width / 2, 700);
+
+      await pan(page, page, past.x, past.y);
+
+      const toolsBox = await boxOf(tools);
+      const bars = Math.max(toolsBox.y + toolsBox.height, await barsEnd(page));
+      await expect
+        .poll(async () => (await boxOf(commentBox(page))).y - bars)
+        .toBeCloseTo(GAP, 0);
+      const zoom = viewBar(page).getByRole("button", { name: /, zoom$/ });
+      const before = await zoom.innerText();
+      const button = await boxOf(zoom);
+      // By its place, so that the press lands on whatever is drawn there.
+      await page.mouse.click(
+        button.x + button.width / 2,
+        button.y + button.height / 2,
+      );
+      await page.getByRole("menuitem", { name: /^Zoom out/ }).click();
+      await expect(zoom).not.toHaveText(before);
     });
 
   test("stays below an element that nears the bottom, and never jumps over it", async ({
@@ -378,17 +477,32 @@ test.describe("the box and its pane", () => {
     expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width);
   });
 
-  test("scrolls inside itself in a pane lower than itself", async ({
+  test("keeps its height in a low pane, and scrolls inside itself in one too low for it under the bars", async ({
     page,
   }) => {
     await commentOnName(page, "");
     const place = await boardPlace(page, await underOutline(page));
+    const bars = await barsEnd(page);
+    const height = async (): Promise<number> =>
+      (await boxOf(commentBox(page))).height;
+    const full = await height();
+    // Room for the bars, the box and the gap over and under it, and no more.
+    const lowest = Math.ceil(bars + full + 2 * GAP);
+
+    await page.setViewportSize({ width: 1400, height: lowest });
+
+    await expect
+      .poll(async () => (await boxOf(commentBox(page))).y - bars)
+      .toBeCloseTo(GAP, 0);
+    expect(await height()).toBe(full);
+
+    await page.setViewportSize({ width: 1400, height: lowest - 10 });
+
+    await expect.poll(height).toBeCloseTo(lowest - 10 - bars - 2 * GAP, 0);
 
     await page.setViewportSize({ width: 1400, height: 130 });
 
-    await expect
-      .poll(async () => (await boxOf(commentBox(page))).height)
-      .toBeCloseTo(130 - 2 * GAP, 0);
+    await expect.poll(height).toBeCloseTo(130 - bars - 2 * GAP, 0);
     const submit = commentBox(page).getByRole("button", { name: "Comment" });
     await expect(submit).not.toBeInViewport({ ratio: 1 });
     const box = await boxOf(commentBox(page));
@@ -415,6 +529,7 @@ test.describe("the box's label", () => {
     await page.mouse.move(700, 600);
     await pan(page, page, -900, 0);
     expect((await placeNow(page, place)).x).toBeLessThan(0);
+    await expectPointing(commentBox(page), -90);
 
     await label(page).click();
 
@@ -422,6 +537,7 @@ test.describe("the box's label", () => {
       .poll(async () => (await placeNow(page, place)).x)
       .toBeGreaterThan(0);
     await expectUnder(page, place);
+    expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
     await expect(field(page)).toBeFocused();
     await page.keyboard.type(" more");
     await expect(field(page)).toHaveText(`${WORDS} more`);
@@ -435,11 +551,34 @@ test.describe("the box's label", () => {
     const shown = page.getByRole("button", { name: "Choose board" });
     await page.getByRole("button", { name: "Play B fullscreen" }).click();
     await expect(shown).toHaveText("B");
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ELSEWHERE);
 
     await label(page).click();
 
     await expect(shown).toHaveText("A");
     await expectUnder(page, place);
+    expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+    await expect(field(page)).toBeFocused();
+  });
+
+  test("says out of view, with no arrow, on another page of the canvas, and pressed turns back", async ({
+    page,
+  }) => {
+    await openCanvas(page, "");
+    // From the select tool, so that the pages menu is there.
+    const name = await pointOnBoard(page, "A", '[data-tid="name"]');
+    await page.mouse.click(name.x, name.y);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    const place = await boardPlace(page, await underOutline(page));
+    await page.getByRole("button", { name: "Pages", exact: true }).click();
+    await page.getByRole("button", { name: "New page" }).click();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ELSEWHERE);
+
+    await label(page).click();
+
+    await expectUnder(page, place);
+    expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
     await expect(field(page)).toBeFocused();
   });
 });

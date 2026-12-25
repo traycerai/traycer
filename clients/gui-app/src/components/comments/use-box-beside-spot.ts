@@ -3,7 +3,14 @@ import { autoUpdate } from "@floating-ui/dom";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
-import { GAP_PX, placeBeside, sideWithRoom, type BoxSide } from "./box-place";
+import {
+  GAP_PX,
+  isSeen,
+  placeBeside,
+  sideWithRoom,
+  turnToward,
+  type BoxSide,
+} from "./box-place";
 import type { CommentedSurface } from "./commented-surface";
 import type { NewCommentBoxPlace } from "./new-comment-box-place";
 
@@ -28,8 +35,34 @@ function scrollsInBox(target: EventTarget | null, box: HTMLElement): boolean {
 }
 
 /**
+ * Tells the box's look whether its subject can be seen in the pane, and which
+ * way it is from the box. `subject` is in the pane's coordinates, or `null`
+ * where the view shows something else in its place.
+ */
+function markOutOfView(
+  box: HTMLElement,
+  at: CanvasBox,
+  subject: CanvasBox | null,
+  pane: DOMRect,
+): void {
+  if (subject === null) {
+    box.dataset.outOfView = "elsewhere";
+    return;
+  }
+  const there = { ...subject, x: pane.x + subject.x, y: pane.y + subject.y };
+  if (isSeen(there, pane)) {
+    delete box.dataset.outOfView;
+    return;
+  }
+  box.dataset.outOfView = "pointed-to";
+  box.style.setProperty("--toward-subject", `${turnToward(at, there)}deg`);
+}
+
+/**
  * Keeps a comment's box beside what the comment is on, in the frame that moves
- * it, and at the edge of its pane while that place is out of view.
+ * it, and at the edge of its pane while that place is out of view. A box at
+ * rest can lie beside something else that looks the same, so the box carries
+ * whether its own subject is out of view, and where to, for its look.
  */
 export function useBoxBesideSpot({
   boxRef,
@@ -74,7 +107,8 @@ export function useBoxBesideSpot({
       if (kept.current?.press !== press)
         kept.current = { press, side: null, spot: null };
       const held = kept.current;
-      held.spot = locate() ?? held.spot;
+      const located = locate();
+      held.spot = located?.pressed ?? held.spot;
       const spot = held.spot ?? {
         x: around.width / 2,
         y: around.height / 2,
@@ -88,6 +122,7 @@ export function useBoxBesideSpot({
         held.side = side;
       const { x, y } = placeBeside(at, side, size, room);
       box.style.transform = `translate3d(${sharp(x)}px, ${sharp(y)}px, 0)`;
+      markOutOfView(box, { x, y, ...size }, located?.whole ?? null, around);
     };
     const measure = (): void => {
       const bounds = pane.getBoundingClientRect();
@@ -95,7 +130,8 @@ export function useBoxBesideSpot({
       if (bounds.width === 0 || bounds.height === 0) return;
       around = bounds;
       const x = Math.max(bounds.left, insets.left);
-      const y = Math.max(bounds.top, insets.top);
+      const controls = surface.controls?.()?.getBoundingClientRect();
+      const y = Math.max(bounds.top, insets.top, controls?.bottom ?? 0);
       room = {
         x,
         y,

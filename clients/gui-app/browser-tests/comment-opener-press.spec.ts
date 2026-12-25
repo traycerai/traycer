@@ -1,5 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import {
+  ELSEWHERE,
+  expectPointing,
+  IN_VIEW,
+  lineSays,
+} from "./support/comment-line.ts";
 import { fixture } from "./support/fixtures.ts";
 
 // A press that starts a comment replaces the task's open draft, so the draft
@@ -36,6 +42,8 @@ interface CommentModeProbe {
     readonly base64: string;
   }>;
   readonly lastThreadId: () => string | null;
+  readonly changePage: () => void;
+  readonly showVersion: (version: "current" | "older") => void;
 }
 
 interface PressTrace {
@@ -464,6 +472,53 @@ test("a press on a control beside the page asks nothing and acts, and the draft 
   expect(answers.asked).toHaveLength(0);
 });
 
+interface FrameWindow extends Window {
+  __framesSoFar?: () => number;
+  __stopFrames?: () => readonly boolean[];
+}
+
+/**
+ * Records, in each painted frame until the answer is called, whether the box
+ * draws its words for out of view. A frame callback runs before the observers
+ * that place the box, so a frame is read by a message posted from it.
+ */
+async function recordOutOfView(
+  page: Page,
+): Promise<() => Promise<readonly boolean[]>> {
+  await page.evaluate(() => {
+    const frames: boolean[] = [];
+    let stopped = false;
+    const channel = new MessageChannel();
+    const frame = (): void => channel.port2.postMessage(null);
+    channel.port1.onmessage = () => {
+      const spans = document.querySelectorAll(
+        '[data-slot="anchored-draft-popover"] > button span',
+      );
+      frames.push(
+        Array.from(spans).some(
+          (span) =>
+            span.textContent.startsWith("Out of view") &&
+            span.getClientRects().length > 0,
+        ),
+      );
+      if (!stopped) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    Object.assign(window, {
+      __framesSoFar: () => frames.length,
+      __stopFrames: () => {
+        stopped = true;
+        return frames;
+      },
+    });
+  });
+  await page.waitForFunction(
+    () => ((window as FrameWindow).__framesSoFar?.() ?? 0) >= 2,
+  );
+  return () =>
+    page.evaluate(() => (window as FrameWindow).__stopFrames?.() ?? []);
+}
+
 function draftBox(page: Page): Locator {
   return page.locator('[data-slot="anchored-draft-popover"]');
 }
@@ -511,14 +566,116 @@ test("takes the box along as the page scrolls", async ({ page }) => {
 
   await page.mouse.wheel(0, 900);
 
-  const view = await frameElement(page).boundingBox();
-  if (view === null) throw new Error("no layout box for the frame");
+  // Past the element, the box rests below the chip over the page's corner.
+  const chip = await page
+    .getByRole("toolbar", { name: "HTML artifact controls" })
+    .boundingBox();
+  if (chip === null) throw new Error("no layout box for the chip");
   await expect
     .poll(async () => {
       const at = await box.boundingBox();
-      return at === null ? null : Math.round(at.y - view.y);
+      return at === null ? null : Math.round(at.y - chip.y - chip.height);
     })
     .toBe(8);
+  // The element is above the page's view.
+  await expectPointing(draftBox(page), 0);
+  await expect(draftText(page)).toHaveText(WORDS);
+});
+
+/** A comment on the detail page, with the entry page then put on show. */
+async function commentThenGoHome(page: Page): Promise<void> {
+  await open(page);
+  await mouseClick(page, "#detail");
+  await expect(pageFrame(page).locator("#marked")).toBeVisible();
+  await pressComments(page, true);
+  await mousePick(page, "#marked");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await page.getByRole("button", { name: "Home" }).click();
+  await expect(pageFrame(page).locator("#top")).toBeVisible();
+}
+
+test("says out of view, with no arrow, with another page on show", async ({
+  page,
+}) => {
+  await commentThenGoHome(page);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(ELSEWHERE);
+  await expect(draftText(page)).toHaveText(WORDS);
+});
+
+test("pressed with another page on show, the line turns back to the comment's page", async ({
+  page,
+}) => {
+  await commentThenGoHome(page);
+
+  await draftBox(page).locator(":scope > button").first().click();
+
+  await expect(pageFrame(page).locator("#marked")).toBeVisible();
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await expect(draftText(page)).toBeFocused();
+});
+
+async function showVersion(
+  page: Page,
+  version: "current" | "older",
+): Promise<void> {
+  await page.evaluate(
+    (shown) => (window as ProbeWindow).__commentModeProbe?.showVersion(shown),
+    version,
+  );
+}
+
+test("says out of view, with no arrow, on an older version, and is quiet back on the current one", async ({
+  page,
+}) => {
+  await open(page);
+  await pressComments(page, true);
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+
+  await showVersion(page, "older");
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(ELSEWHERE);
+  await expect(draftText(page)).toHaveText(WORDS);
+
+  await showVersion(page, "current");
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+});
+
+// A page loading again has no frame for a moment, and is still the page on
+// show: its box may not say otherwise in any frame the browser paints.
+test("never says out of view while its page loads again", async ({ page }) => {
+  await open(page);
+  await pressComments(page, true);
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await expect.poll(() => boxOffOutline(page)).toBeLessThanOrEqual(1);
+  const document = pageFrame(page).locator("html");
+  const loaded = await document.getAttribute("data-load-id");
+  const stop = await recordOutOfView(page);
+
+  await page.evaluate(() =>
+    (window as ProbeWindow).__commentModeProbe?.changePage(),
+  );
+
+  await expect(document).not.toHaveAttribute("data-load-id", loaded ?? "");
+  // By the element: an element with no id is not outlined on a changed page.
+  await expect
+    .poll(async () => {
+      const at = await draftBox(page).boundingBox();
+      const on = await boxInPage(page, "#fresh");
+      return at === null ? null : Math.abs(at.y - on.y - on.height - 8);
+    })
+    .toBeLessThanOrEqual(1);
+  const frames = await stop();
+  expect(frames.length).toBeGreaterThan(2);
+  expect(frames.filter((says) => says)).toEqual([]);
   await expect(draftText(page)).toHaveText(WORDS);
 });
 
