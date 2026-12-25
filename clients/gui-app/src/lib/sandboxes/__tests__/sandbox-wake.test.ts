@@ -8,7 +8,7 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostListItem,
@@ -45,6 +45,13 @@ import {
 const HOST_ID = "host-sbx-1";
 /** The wake's whole budget: the timeout its first lifecycle request is given. */
 const WAKE_BUDGET_MS = 120_000;
+/** Longer than a catch-up can run: its 2 minutes and one last pause. */
+const PAST_CATCH_UP_MS = 122_000;
+/** A catch-up's reads before the 2 s pace, and those at it up to 119.5 s. */
+const QUICK_READS = 4;
+const PACED_READS = 57;
+/** The last paced read of a catch-up that began at 0. */
+const LAST_PACED_READ_MS = 119_500;
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -71,6 +78,7 @@ vi.mock("@/lib/query-client", async () => {
 
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { queryClient } from "@/lib/query-client";
+import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import {
@@ -217,6 +225,12 @@ function wakeMutations(): number {
 }
 
 const WAKE_TERMS_VIEWER = "wake-terms-viewer";
+
+function catchUps(hostId: string): number {
+  return queryClient.isMutating({
+    mutationKey: sandboxMutationKeys.wakeCatchUp(hostId),
+  });
+}
 
 function signInAs(userId: string): void {
   useAuthStore.setState({
@@ -1697,7 +1711,7 @@ describe("a wake answered awake", () => {
 
   // A catch-up left under way would run on into the next test.
   afterEach(async () => {
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS);
     vi.restoreAllMocks();
   });
 
@@ -1790,12 +1804,6 @@ describe("a wake answered awake", () => {
       ).length;
   }
 
-  function catchUps(hostId: string): number {
-    return queryClient.isMutating({
-      mutationKey: sandboxMutationKeys.wakeCatchUp(hostId),
-    });
-  }
-
   it("ends on the answered row with no further list read, listing it before the outcome is handed on", async () => {
     const binding = answeringBinding(null);
     let listedAtOutcome: readonly SandboxSummary[] | undefined;
@@ -1871,17 +1879,166 @@ describe("a wake answered awake", () => {
     expect(binding.directory.refresh).toHaveBeenCalledTimes(3);
   });
 
-  it("reads the host lists five times at most", async () => {
+  it("reads the directory every 2 s from 7.5 s on, and gives up after 2 minutes with one read of the registered hosts", async () => {
     const binding = answeringBinding(null);
     binding.directory.findById.mockReturnValue(resuming(HOST_ID));
     const invalidations = hostListInvalidations();
 
     await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(7_500);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 1);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 2);
+
+    await vi.advanceTimersByTimeAsync(LAST_PACED_READ_MS - 9_500);
+    expect(catchUps(HOST_ID)).toBe(1);
+    expect(invalidations()).toBe(QUICK_READS);
+    await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS - LAST_PACED_READ_MS);
+    expect(catchUps(HOST_ID)).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(binding.directory.refresh).toHaveBeenCalledTimes(5);
-    expect(invalidations()).toBe(5);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(
+      QUICK_READS + PACED_READS,
+    );
+    expect(invalidations()).toBe(QUICK_READS + 1);
+  });
+
+  it.each([
+    {
+      why: "the directory has it reachable",
+      end: (binding: FakeSandboxBinding) =>
+        binding.directory.findById.mockReturnValue(
+          directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach"),
+        ),
+    },
+    {
+      why: "its own row is no longer awake",
+      end: (binding: FakeSandboxBinding) =>
+        queryClient.setQueryData(listKey(binding, null), {
+          sandboxes: [row("sbx_1", HOST_ID, "suspending")],
+        }),
+    },
+    {
+      why: "the directory lists it suspended",
+      end: (binding: FakeSandboxBinding) =>
+        binding.directory.findById.mockReturnValue(
+          directoryEntry(HOST_ID, "suspended", null),
+        ),
+    },
+    {
+      why: "the directory lists it stopped",
+      end: (binding: FakeSandboxBinding) =>
+        binding.directory.findById.mockReturnValue(
+          directoryEntry(HOST_ID, "stopped", null),
+        ),
+    },
+  ])(
+    "ends the 2 s reads with one read of the registered hosts once $why",
+    async ({ end }) => {
+      const binding = answeringBinding(null);
+      binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+      const invalidations = hostListInvalidations();
+
+      await wake(HOST_ID);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(catchUps(HOST_ID)).toBe(1);
+      expect(invalidations()).toBe(QUICK_READS);
+      end(binding);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(catchUps(HOST_ID)).toBe(0);
+      expect(invalidations()).toBe(QUICK_READS + 1);
+      await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS);
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 2);
+      expect(invalidations()).toBe(QUICK_READS + 1);
+    },
+  );
+
+  it("still reads the registered hosts at its end when others took every directory read of the 2 s pace", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+    const invalidations = hostListInvalidations();
+    const takeRead = (): boolean => {
+      const directory = getHostBindingSnapshot()?.directory;
+      if (directory === undefined) throw new Error("Expected a directory");
+      return refreshDirectoryPaced(directory, Date.now());
+    };
+
+    await wake(HOST_ID);
+    // Just before the reads at 7.5 s and 9.5 s.
+    await vi.advanceTimersByTimeAsync(7_400);
+    expect(takeRead()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(takeRead()).toBe(true);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 2);
+    binding.directory.findById.mockReturnValue(
+      directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach"),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+
     expect(catchUps(HOST_ID)).toBe(0);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 2);
+    expect(invalidations()).toBe(QUICK_READS + 1);
+  });
+
+  it("goes on past its quick reads while the directory still lists the sandbox suspended from before the wake, until it is reachable", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockReturnValue(
+      directoryEntry(HOST_ID, "suspended", null),
+    );
+    const invalidations = hostListInvalidations();
+
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(7_499);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 2);
+    expect(catchUps(HOST_ID)).toBe(1);
+    expect(invalidations()).toBe(QUICK_READS);
+
+    binding.directory.findById.mockReturnValue(
+      directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach"),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(catchUps(HOST_ID)).toBe(0);
+    await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 2);
+    expect(invalidations()).toBe(QUICK_READS + 1);
+  });
+
+  it("lets a read of the sandbox list that is under way during the 2 s reads finish, and its answer is stored", async () => {
+    const binding = answeringBinding(null);
+    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+    await wake(HOST_ID);
+    await vi.advanceTimersByTimeAsync(8_000);
+    const late = deferred<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockClear();
+    binding.auth.listSandboxes.mockReturnValueOnce(late.promise);
+    // Only a list on screen is read again when it is invalidated.
+    const onScreen = new QueryObserver(queryClient, {
+      ...sandboxListQueryOptions(binding.auth, null, true),
+      staleTime: 0,
+    });
+    onTestFinished(onScreen.subscribe(() => undefined));
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    const sandboxes = [
+      answeredRow("sbx_1", HOST_ID),
+      row("sbx_3", "host-sbx-3", "awake"),
+    ];
+    late.resolve({ kind: "ok", response: { sandboxes } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(catchUps(HOST_ID)).toBe(1);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    expect(listedRows(binding, null)).toEqual(sandboxes);
   });
 
   it("leaves only the newer catch-up going after two wakes of one computer", async () => {
@@ -1891,49 +2048,76 @@ describe("a wake answered awake", () => {
     await wake(HOST_ID);
     await vi.advanceTimersByTimeAsync(200);
     await wake(HOST_ID);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS);
 
-    // One read from the first wake, five from the second.
-    expect(binding.directory.refresh).toHaveBeenCalledTimes(6);
+    // One read from the first wake, then the second's whole catch-up.
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(
+      1 + QUICK_READS + PACED_READS,
+    );
+    expect(catchUps(HOST_ID)).toBe(0);
   });
 
-  it("gives each of two woken computers its own catch-up", async () => {
+  it("has two woken computers share the 2 s pace after their quick reads", async () => {
     const binding = answeringBinding(null);
     binding.directory.findById.mockImplementation(resuming);
 
     await wake(HOST_ID);
+    // Half a pace out of step.
+    await vi.advanceTimersByTimeAsync(1_000);
     await wake(SECOND_HOST_ID);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(9_000);
+    const before = binding.directory.refresh.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
 
-    expect(binding.directory.refresh).toHaveBeenCalledTimes(10);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(before + 10);
+    await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(
+      2 * QUICK_READS + PACED_READS,
+    );
+    expect(catchUps(HOST_ID)).toBe(0);
+    expect(catchUps(SECOND_HOST_ID)).toBe(0);
   });
 
-  it("stops reading the host lists once the account changes", async () => {
-    signInForWakeTerms();
-    const binding = answeringBinding(WAKE_TERMS_VIEWER);
-    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+  /** A change made among the quick reads, and one made at the 2 s pace. */
+  const changes = [
+    { when: "0.5 s", at: 500, reads: 2 },
+    { when: "10 s", at: 10_000, reads: QUICK_READS + 2 },
+  ];
 
-    await wake(HOST_ID);
-    await vi.advanceTimersByTimeAsync(500);
-    signInAs("user-b");
-    await vi.advanceTimersByTimeAsync(60_000);
+  it.each(changes)(
+    "stops reading the host lists once the account changes at $when",
+    async ({ at, reads }) => {
+      signInForWakeTerms();
+      const binding = answeringBinding(WAKE_TERMS_VIEWER);
+      binding.directory.findById.mockReturnValue(resuming(HOST_ID));
 
-    expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
-  });
+      await wake(HOST_ID);
+      await vi.advanceTimersByTimeAsync(at);
+      signInAs("user-b");
+      await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS);
 
-  it("stops reading the host lists once the sandbox's own row is no longer awake", async () => {
-    const binding = answeringBinding(null);
-    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(reads);
+      expect(catchUps(HOST_ID)).toBe(0);
+    },
+  );
 
-    await wake(HOST_ID);
-    await vi.advanceTimersByTimeAsync(500);
-    queryClient.setQueryData(listKey(binding, null), {
-      sandboxes: [row("sbx_1", HOST_ID, "suspending")],
-    });
-    await vi.advanceTimersByTimeAsync(60_000);
+  it.each(changes)(
+    "stops reading the host lists once the sandbox's own row is no longer awake at $when",
+    async ({ at, reads }) => {
+      const binding = answeringBinding(null);
+      binding.directory.findById.mockReturnValue(resuming(HOST_ID));
 
-    expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
-  });
+      await wake(HOST_ID);
+      await vi.advanceTimersByTimeAsync(at);
+      queryClient.setQueryData(listKey(binding, null), {
+        sandboxes: [row("sbx_1", HOST_ID, "suspending")],
+      });
+      await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS);
+
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(reads);
+      expect(catchUps(HOST_ID)).toBe(0);
+    },
+  );
 
   it("reads the host lists once after a wake that does not end awake", async () => {
     const binding = answeringBinding(null);
@@ -2447,14 +2631,22 @@ describe("a wake a button recorded", () => {
     expect(wakeMutations()).toBe(0);
   });
 
-  it("reads the computer lists five times at most when they never have the computer", async () => {
+  it("reads the computer lists every 2 s, for 2 minutes at most, when they never have the computer", async () => {
     const { binding } = listing(awake);
     binding.directory.findById.mockReturnValue(null);
 
     press(awake);
+    await vi.advanceTimersByTimeAsync(LAST_PACED_READ_MS);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(
+      QUICK_READS + PACED_READS,
+    );
+    expect(catchUps(HOST_ID)).toBe(1);
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(binding.directory.refresh).toHaveBeenCalledTimes(5);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(
+      QUICK_READS + PACED_READS,
+    );
+    expect(catchUps(HOST_ID)).toBe(0);
   });
 
   it.each(["awake", "starting"] as const)(

@@ -129,6 +129,21 @@ export function useHistoryReplicaPage(
   return page ?? undefined;
 }
 
+/** The page {@link useHistoryReplicaPage} paints, read once from a callback. */
+export function readHistoryReplicaPage(
+  accountId: string,
+  hostId: string,
+  request: ListCloudTasksRequest,
+): ListTasksResponse | null {
+  const address = historyReplicaAddress(accountId, hostId, request);
+  if (address === null) return null;
+  const hit = viewReplicaStore.read(historyReplicaService, address);
+  if (hit === null) return null;
+  return historyReplicaService.paintableFrom(
+    historyReplicaService.admitFirstPaint(hit.page, address),
+  );
+}
+
 /**
  * Records a first page the serving tier settled. A page whose cloud half is
  * still owed (`pending`) or missing (`unavailable`) is not the account's

@@ -64,9 +64,10 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`) and a person's drafts
- *   for a team's computer (`drafts.*ForHost`), so both work with no computer
- *   of the team running. Always the pool in a build with one.
+ *   agent guide (`environment.configuration.guide.*`), a person's drafts
+ *   for a team's computer (`drafts.*ForHost`) and the files of their cloud
+ *   drafts (`drafts.readFile`), so all of them work with no computer of the
+ *   team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -306,7 +307,8 @@ function streamFamilyAnswerer(
   method: string,
   serving: HostServingDecision,
 ): "computer" | "pool" {
-  const streamMethod = `${method.slice(0, method.lastIndexOf("."))}.subscribe`;
+  const family = rpcNamespaceOf(method);
+  const streamMethod = `${family}.subscribe`;
   const peer = serving.servingPeer;
   const supported =
     peer !== null &&
@@ -317,17 +319,13 @@ function streamFamilyAnswerer(
     serving.servingPeerUnaryMethods === undefined
       ? serving.servingPeerMethods
       : serving.servingPeerUnaryMethods;
-  const familyPrefix = streamMethod.slice(0, streamMethod.lastIndexOf("."));
   // Until the unary handshake arrives, let the stream take over while the
   // capability gate remains unknown. A completed, incomplete manifest sends
   // the whole family to the pool instead.
   const familySupported =
     unaryMethods === null ||
-    Object.entries(HOST_UNARY_RPC_ROUTES).every(
-      ([name, route]) =>
-        route !== "account-wide-stream" ||
-        !name.startsWith(`${familyPrefix}.`) ||
-        unaryMethods.has(name),
+    (STREAM_FAMILY_METHODS.get(family) ?? []).every((name) =>
+      unaryMethods.has(name),
     );
   return accountWideAnswerer(streamMethod, null, {
     ...serving,
@@ -459,12 +457,7 @@ export function decideHostStreamDispatch(
   selectedHost: HostDirectoryEntry | null,
   serving: HostServingDecision,
 ): HostRpcDispatchDecision {
-  const familyPrefix = method.slice(0, method.lastIndexOf("."));
-  const hasStreamFamily = Object.entries(HOST_UNARY_RPC_ROUTES).some(
-    ([name, route]) =>
-      route === "account-wide-stream" && name.startsWith(`${familyPrefix}.`),
-  );
-  if (plan.pool !== null && hasStreamFamily) {
+  if (plan.pool !== null && STREAM_FAMILY_METHODS.has(rpcNamespaceOf(method))) {
     const peer = serving.servingPeer;
     return {
       kind: "dispatch",
@@ -689,6 +682,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "drafts.mutateWhole": "addressed-peer",
   "drafts.putBlob": "addressed-peer",
   "drafts.readBlob": "addressed-peer",
+  // A person's cloud drafts, which a team's computer cannot read.
+  "drafts.readFile": "pool-only",
   "drafts.retract": "target-host",
   "drafts.saveForHost": "pool-only",
   "drafts.upsert": "addressed-peer",
@@ -845,6 +840,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.mentionSpecs": "target-host",
   "epic.mentionStories": "target-host",
   "epic.mentionTickets": "target-host",
+  "epic.openAssistant": "target-host",
   "epic.prepareArtifactImage": "addressed-peer",
   "epic.readArtifactObject": "addressed-peer",
   "epic.readChatAttachment": "target-host-live-pool-at-rest",
@@ -1110,6 +1106,21 @@ export const HOST_UNARY_RPC_ROUTES = {
 } as const satisfies {
   readonly [Method in ClientHostUnaryRpcMethod]: HostRpcRoute;
 };
+
+function rpcNamespaceOf(method: string): string {
+  return method.slice(0, method.lastIndexOf("."));
+}
+
+/**
+ * The `account-wide-stream` methods of each namespace. A reader of one asks on
+ * every draw and store change, so the routes are not walked there.
+ */
+const STREAM_FAMILY_METHODS: ReadonlyMap<string, readonly string[]> =
+  Object.entries(HOST_UNARY_RPC_ROUTES).reduce((families, [name, route]) => {
+    if (route !== "account-wide-stream") return families;
+    const family = rpcNamespaceOf(name);
+    return families.set(family, [...(families.get(family) ?? []), name]);
+  }, new Map<string, readonly string[]>());
 
 export const HOST_STREAM_RPC_ROUTES = {
   "agent.activity.subscribe": "target-host",

@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { closeHostList } from "@/components/composer/use-sandbox-staging";
 import { handOverComposerFocus } from "@/lib/composer/composer-focus-handover";
+import { dropEmptyNewBotPick } from "@/lib/composer/new-bot-pick";
 import { ownValue } from "@/lib/own-value";
 import {
   draftOwnerLifetimeCurrent,
@@ -128,6 +129,7 @@ function dropClosedNewBots(): void {
     if (ended === null || ended === "returning") continue;
     if (openingTilePlace(opening) !== null) continue;
     closeHostList(newConversationSurfaceKey(opening.epicId));
+    dropEmptyNewBotPick(opening.epicId);
     dropOpeningSend(chatId);
   }
 }

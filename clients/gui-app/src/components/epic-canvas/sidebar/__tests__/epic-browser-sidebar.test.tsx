@@ -1814,15 +1814,34 @@ describe("BrowsersPanelActions", () => {
   });
 
   it("opens browser search from the header action", () => {
-    replaceSessions([
-      session({
-        sessionId: "sess-search",
-        profile: "primary",
-        tabs: [tab({ tabId: "tab-search", url: "https://example.com" })],
-      }),
-    ]);
     render(
-      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
+      wrapper(
+        <BrowserCatalogContext.Provider
+          value={{
+            status: "ready",
+            scope: "cloud",
+            records: [
+              {
+                epicId: "epic-1",
+                hostId: "host-1",
+                sessionId: "sess-search",
+                inventoryRevision: 1,
+                lastActivityAt: 1,
+                tabs: [
+                  {
+                    tabId: "tab-search",
+                    title: "Docs",
+                    url: "https://example.com",
+                  },
+                ],
+              },
+            ],
+            refetch: vi.fn(),
+          }}
+        >
+          <BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />
+        </BrowserCatalogContext.Provider>,
+      ),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Search browsers" }));

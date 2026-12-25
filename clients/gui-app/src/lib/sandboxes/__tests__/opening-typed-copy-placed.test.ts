@@ -291,6 +291,7 @@ it("text typed above a New bot box keeps its own draft while storage refuses the
     draftId: returnedNewChatDraftId(SEND_ID),
     content: MESSAGE,
     settings: PICKED_SETTINGS,
+    picked: undefined,
     captures: undefined,
     destination: null,
   });

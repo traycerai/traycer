@@ -66,6 +66,7 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import type { HostDirectoryService } from "@/lib/host";
+import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
@@ -89,7 +90,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
-  isNewConversationDraftOccupied,
+  isNewConversationDraftBegun,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -1520,17 +1521,6 @@ function roundPause(
   };
 }
 
-const directoryRefreshedAt = new WeakMap<HostDirectoryService, number>();
-
-/** Refreshes the directory at the ordinary pace, however many runs ask it. */
-function refreshDirectoryPaced(deps: StagedSandboxRunDeps): void {
-  const now = deps.now();
-  const last = directoryRefreshedAt.get(deps.directory);
-  if (last !== undefined && Math.abs(now - last) < POLL_INTERVAL_MS) return;
-  directoryRefreshedAt.set(deps.directory, now);
-  void deps.directory.refresh();
-}
-
 /**
  * Waits for the sandbox to be ready for the handoff, reporting each step.
  * Cancellation ends the wait, and its budget ends with a failure on the line.
@@ -1643,7 +1633,7 @@ async function settleRow(
     return "finished";
   }
   report(surfaceKey, "applying", deps.now());
-  refreshDirectoryPaced(deps);
+  refreshDirectoryPaced(deps.directory, deps.now());
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
     return "waiting";
@@ -1796,7 +1786,8 @@ function driveBeforeAdmission(
   // While the directory's last listing has this host offline, no report from
   // it is admitted, and only a newer listing lifts that. Nothing else asks
   // for one before the directory's own slow poll.
-  if (setup.setupFor(row.hostId)?.proof === null) refreshDirectoryPaced(deps);
+  if (setup.setupFor(row.hostId)?.proof === null)
+    refreshDirectoryPaced(deps.directory, deps.now());
 }
 
 function listIsCurrent(
@@ -1869,7 +1860,7 @@ function draftPickedOther(epicId: string, hostId: string): boolean {
   return (
     draft?.placedHost?.chosenBy === "person" &&
     draft.placedHost.hostId !== hostId &&
-    isNewConversationDraftOccupied(draft, signedInUserId())
+    isNewConversationDraftBegun(draft, signedInUserId())
   );
 }
 

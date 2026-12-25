@@ -50,6 +50,7 @@ import {
   payDisplacedInSibling,
   restartImageLedger,
 } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 const harness = createMirroredDraftDeliveryHarness();
@@ -1922,7 +1923,7 @@ async function dispatchDraftForLateRefusal({
   await main.flush();
   const messageId = isImage
     ? renderer.session.handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "account-a" },
         settings: PICKED_SETTINGS,
         attachments: [],

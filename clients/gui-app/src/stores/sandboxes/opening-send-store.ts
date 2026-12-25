@@ -10,7 +10,10 @@ import {
 import { contentHasInput } from "@/lib/composer/composer-content";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
-import type { NewConversationModalOpenRequest } from "@/stores/epics/new-conversation-modal-open-store";
+import {
+  type NewConversationModalOpenRequest,
+  useNewConversationModalOpenStore,
+} from "@/stores/epics/new-conversation-modal-open-store";
 import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 /** The control a button that ended the start asked for, in the box its message comes back to. */
@@ -319,6 +322,20 @@ export function showOpeningNewBot(
     copy: null,
     ended: { request, mount: mountsOf(opening) + 1 },
   });
+}
+
+/**
+ * Another send's message was put in the task's empty New bot draft. An open box
+ * read that draft as it mounted, and its first key would replace the message.
+ */
+export function redrawNewBotBoxes(epicId: string): void {
+  const { byChatId } = useOpeningSendStore.getState();
+  for (const [chatId, { epicId: task, ended }] of Object.entries(byChatId))
+    if (task === epicId && ended !== null && ended !== "returning")
+      showOpeningNewBot(chatId, ended.request);
+  const { request, open } = useNewConversationModalOpenStore.getState();
+  if (request?.epicId === epicId)
+    open({ ...request, box: crypto.randomUUID() });
 }
 
 /** Its models are open: the box drawn again, after another tab, opens without them. */

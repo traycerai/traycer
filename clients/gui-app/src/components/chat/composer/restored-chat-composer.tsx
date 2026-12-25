@@ -133,6 +133,7 @@ export interface LiveRestoredComposerSlot {
 
 const noActiveTurn = () => null;
 const draftBlobNotConfirmed = () => false;
+const supplyNoFiles = () => null;
 const noLowerRowsAnswer = () => undefined;
 
 function pendingComposerInput(
@@ -162,6 +163,7 @@ function pendingComposerInput(
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
     getDraftBlobBridgeSupported: draftBlobNotConfirmed,
+    supplyFiles: supplyNoFiles,
     getActiveTurnForSteer: noActiveTurn,
     editingQueueItemId: null,
     onCancelQueueEdit: null,
@@ -739,9 +741,11 @@ function RestoredLowerRows(props: {
   return dockRows === null ? null : createPortal(children, dockRows);
 }
 
+export type RestoredChatVerdict = "pending" | "writable" | "refused";
+
 export function RestoredChatComposerSnapshot(props: {
   readonly tile: StartupChatTile;
-  readonly verdict: "pending" | "writable" | "refused";
+  readonly verdict: RestoredChatVerdict;
 }): null {
   const owner = use(RestoredComposerContext);
   const { verdict, tile } = props;
@@ -755,17 +759,23 @@ export function RestoredChatComposerSnapshot(props: {
 export function RestoredChatLiveVerdict(props: {
   readonly tile: StartupChatTile;
   readonly hostId: string;
+  /** The host whose chat takes the draft now. */
+  readonly draftHostId: string | undefined;
   readonly handle: ChatSessionStoreHandle;
+  /** What the box over a dropped chat's copy makes of the draft, else `null`. */
+  readonly droppedChatBox: RestoredChatVerdict | null;
   readonly isCopy: boolean;
   readonly readOnlyReason: ChatReadOnlyReason | null;
   readonly messageInput: boolean;
 }): ReactNode {
-  const { handle, hostId, isCopy, readOnlyReason, messageInput, tile } = props;
+  const { handle, droppedChatBox, isCopy, readOnlyReason, messageInput, tile } =
+    props;
   // Another host can show the chat without answering for this local draft.
-  const local = handle.servingHostId === hostId;
+  const local = props.draftHostId === props.hostId;
   const verdict = useStore(handle.store, (state) =>
     resolveRestoredChatLiveVerdict(state, {
       local,
+      droppedChatBox,
       isCopy,
       readOnlyReason,
       messageInput,
@@ -778,11 +788,12 @@ function resolveRestoredChatLiveVerdict(
   state: ChatSessionState,
   options: {
     readonly local: boolean;
+    readonly droppedChatBox: RestoredChatVerdict | null;
     readonly isCopy: boolean;
     readonly readOnlyReason: ChatReadOnlyReason | null;
     readonly messageInput: boolean;
   },
-): "pending" | "writable" | "refused" {
+): RestoredChatVerdict {
   const accessVerdict = effectiveChatAccessVerdict(state);
   if (accessVerdict.kind === "inapplicable") return "refused";
   if (!options.local) return "pending";
@@ -791,6 +802,12 @@ function resolveRestoredChatLiveVerdict(
       state.fatalClose.restartIntent !== undefined
       ? "pending"
       : "refused";
+  }
+  if (options.droppedChatBox !== null) {
+    if (!hasCurrentSnapshot(state)) return "pending";
+    return options.messageInput
+      ? options.droppedChatBox
+      : restoredVerdictForSnapshotAccess(accessVerdict, false);
   }
   if (isTerminalAccessRefusal(accessVerdict)) return "refused";
   if (!hasCurrentSnapshot(state)) return "pending";
@@ -813,7 +830,7 @@ function isTerminalAccessRefusal(accessVerdict: ChatAccessVerdict): boolean {
 function restoredVerdictForSnapshotAccess(
   accessVerdict: ChatAccessVerdict,
   composerOpen: boolean,
-): "pending" | "writable" | "refused" {
+): RestoredChatVerdict {
   switch (accessVerdict.kind) {
     case "pending":
     case "unavailable":
