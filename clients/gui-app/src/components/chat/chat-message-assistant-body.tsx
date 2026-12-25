@@ -566,6 +566,8 @@ export function AssistantMessageBody({
                 key={key}
                 lineId={item.id}
                 changes={workerSkillChanges(item.segments)}
+                // The row says who accepted, and when.
+                drawsProposal={null}
               />
             );
           }

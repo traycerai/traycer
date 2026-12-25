@@ -1,11 +1,16 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierDocumentsLine } from "@/components/courier/courier-documents-line";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
-import { courierSkillChangesOf } from "@/components/courier/courier-skills";
+import {
+  courierSkillChangesOf,
+  type CourierSkillChange,
+} from "@/components/courier/courier-skills";
+import { CourierChatIdContext } from "@/components/courier/courier-thread-context";
 import { SkillsLine } from "@/components/chat/segments/skills-line";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 
 /**
  * The line a projected segment or row stands for, or `null` for one that is
@@ -27,6 +32,27 @@ export function CourierLine(props: {
     );
   const skillChanges = courierSkillChangesOf(props.item);
   return skillChanges === null ? null : (
-    <SkillsLine lineId={props.item.id} changes={skillChanges} />
+    <CourierSkillsLine lineId={props.item.id} changes={skillChanges} />
+  );
+}
+
+/**
+ * A skills line of the conversation. It has a line for every change its own
+ * agent made, loaded or not, and for those of its workers that were read.
+ */
+function CourierSkillsLine(props: {
+  readonly lineId: string;
+  readonly changes: readonly CourierSkillChange[];
+}): ReactNode {
+  const chatId = use(CourierChatIdContext);
+  const workerChanges = [...use(WorkerSkillChangesContext).values()].flat();
+  return (
+    <SkillsLine
+      {...props}
+      drawsProposal={(proposal) =>
+        (chatId !== null && proposal.chatId === chatId) ||
+        workerChanges.some(({ change }) => change.version === proposal.version)
+      }
+    />
   );
 }

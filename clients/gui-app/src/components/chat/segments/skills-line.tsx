@@ -21,6 +21,7 @@ import { ChangedSkillsMenu } from "./changed-skills-menu";
 import { SkillWorkerLink, WorkerChangesButton } from "./skill-workers";
 import { namesOnLine, useKeepDrawnNames } from "./skills-line-find";
 import type {
+  AcceptedProposal,
   AgentSkillChange,
   SkillChangeStanding,
   SkillHome,
@@ -48,12 +49,20 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * Where the changes say which workers made them, the sentence starts with
  * them: a single one by name, which opens its chat, or how many, which opens
  * each of their changes, by whom and when.
+ *
+ * It draws nothing while it has nothing to tell: its only change accepted one
+ * that has a line of its own, which says so, or what it decided is still read.
  */
 export function SkillsLine(props: {
   /** The line's segment id, which stays as later changes join the line. */
   readonly lineId: string;
   /** In order, and all made in one environment. */
   readonly changes: readonly AgentSkillChange[];
+  /**
+   * Whether this conversation draws a line for a change, which then turns into
+   * the accept of it. `null` where an accept is told where it was made.
+   */
+  readonly drawsProposal: ((proposal: AcceptedProposal) => boolean) | null;
 }): ReactNode {
   const home = useSkillHome(props.changes);
   return (
@@ -61,6 +70,7 @@ export function SkillsLine(props: {
       key={home?.environment.environmentId}
       lineId={props.lineId}
       changes={props.changes}
+      drawsProposal={props.drawsProposal}
       home={home}
     />
   );
@@ -69,16 +79,22 @@ export function SkillsLine(props: {
 function SkillsLineAt(props: {
   readonly lineId: string;
   readonly changes: readonly AgentSkillChange[];
+  readonly drawsProposal: ((proposal: AcceptedProposal) => boolean) | null;
   readonly home: SkillHome | null;
 }): ReactNode {
-  const { lineId, changes, home } = props;
+  const { lineId, changes, drawsProposal, home } = props;
   const [menuOpen, setMenuOpen] = useState(false);
-  const made = madeChanges(useSkillChangeStandings(changes, home));
+  const made = madeChanges(
+    useSkillChangeStandings(changes, home).filter(
+      ({ accepted }) => accepted === null || drawsProposal?.(accepted) !== true,
+    ),
+  );
   const skills = changedSkills(made);
   const found = namesOnLine(made, skills);
   useKeepDrawnNames(changes, found);
   const find = useCardFind(lineId);
   const findUnitId = chatFindSegmentUnitId(lineId);
+  if (made.length === 0) return null;
   const counts = skills.length > 1;
   const byWorkers = workersBehind(made).length > 0;
   const open = counts ? () => setMenuOpen(true) : skillOpener(home, skills[0]);
