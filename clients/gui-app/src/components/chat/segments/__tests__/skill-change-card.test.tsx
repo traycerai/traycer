@@ -1,6 +1,5 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useQueries } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
@@ -26,12 +25,9 @@ import {
   type ListedSkill,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
-import { environmentReadData } from "@/hooks/environment/environment-read-data";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   changeSkillListsLocally,
   skillListQueryOptions,
-  useSkillStoreViewer,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
@@ -44,9 +40,11 @@ import {
   change,
   expectAsked,
   mountInChat,
+  OTHER_PERSONS_ENVIRONMENT,
   PERSONAL_ENVIRONMENT,
   prepareHarness,
   region,
+  renderAfterEnvironmentsRead,
   TEAM_ENVIRONMENT,
 } from "./skill-change-test-support";
 
@@ -59,8 +57,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-/** Another person's Personal, which a shared task can show a change made in. */
-const OTHER_PERSONS_ENVIRONMENT = "env-elsewhere";
 /** When the host wrote every card here (epoch ms). */
 const WRITTEN_AT = 2_000;
 
@@ -83,11 +79,20 @@ afterEach(() => {
 
 /** The host's card for `skillChange`, in a region named `label`, as the Detailed view draws it. */
 function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
+  return cardBy("traycer_save_skill", label, skillChange);
+}
+
+/** {@link card}, for a change the tool `toolName` made. */
+function cardBy(
+  toolName: string,
+  label: string,
+  skillChange: ToolCallSkillChange,
+): ReactNode {
   return (
     <section aria-label={label}>
       <ToolSegment
         id={`tool-${label}`}
-        toolName="traycer_save_skill"
+        toolName={toolName}
         managedCommand={null}
         inputSummary={null}
         inputDetail={null}
@@ -112,59 +117,6 @@ function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
         headerFindUnitId={null}
       />
     </section>
-  );
-}
-
-/**
- * Draws its children once the person's environments are read: by the time a
- * card shows in a chat the bell has read them, so the card finds them at its
- * first render.
- */
-function AfterEnvironmentsRead(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  const environments = environmentReadData(useEnvironmentListQuery(true));
-  return environments === undefined ? null : props.children;
-}
-
-/**
- * The bell's hold on the lists it has read: its observers keep them in the
- * cache, where nothing else would (the test client drops an unobserved query
- * at once).
- */
-function BellKeepingLists(props: {
-  readonly environmentIds: readonly string[];
-}): ReactNode {
-  const { auth, userId } = useSkillStoreViewer();
-  useQueries({
-    queries: props.environmentIds.map((environmentId) => ({
-      ...skillListQueryOptions(auth, userId, environmentId),
-      enabled: false,
-    })),
-  });
-  return null;
-}
-
-/**
- * Renders `cards` once the person's environments are read, with the lists
- * the bell has read of them already in the cache.
- */
-function renderAfterEnvironmentsRead(
-  harness: TeamPageHarness,
-  cards: ReactNode,
-  listsReadByBell: Readonly<Record<string, readonly ListedSkill[]>>,
-): void {
-  for (const [environmentId, skills] of Object.entries(listsReadByBell)) {
-    harness.queryClient.setQueryData(
-      skillStoreQueryKeys.list(SIGNED_IN_USER, environmentId),
-      skillListSchema.parse({ newSkillsMode: "self_evolving", skills }),
-    );
-  }
-  render(
-    <harness.Wrapper>
-      <BellKeepingLists environmentIds={Object.keys(listsReadByBell)} />
-      <AfterEnvironmentsRead>{cards}</AfterEnvironmentsRead>
-    </harness.Wrapper>,
   );
 }
 
@@ -580,6 +532,33 @@ describe("the card of a skill an agent changed", () => {
 
     expect(within(region("declined")).queryByText("Updated")).toBeNull();
     expect(within(region("accepted")).getByText("Updated")).toBeTruthy();
+  });
+
+  it("reads the agent's own decline of a proposal as the update it is stamped as, whatever History says of it", async () => {
+    const shell = new SkillStoreShell();
+    shell.histories.set("notes", [
+      historyVersion({ version: "w1", shared: false, decided: "declined" }),
+      historyVersion({ version: "n2", settled: { took: "nothing" } }),
+    ]);
+    mountInChat(
+      shell,
+      <>
+        {card(
+          "proposal",
+          change({ skillId: "notes", version: "w1", waiting: true }),
+        )}
+        {cardBy(
+          "traycer_reconcile_skill",
+          "decline",
+          change({ skillId: "notes", version: "n2" }),
+        )}
+      </>,
+    );
+
+    // Both cards could have read the same History once the proposal's has.
+    await within(region("proposal")).findByText("Skill · Declined");
+    expect(within(region("decline")).getByText("Skill")).toBeTruthy();
+    expect(within(region("decline")).getByText("Updated")).toBeTruthy();
   });
 
   it("shows a name changed in the store, not the name it was stamped with", async () => {

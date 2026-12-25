@@ -12,13 +12,13 @@ import { cn } from "@/lib/utils";
 import { FindMirror } from "@/markdown/components/find-mirror";
 import { changedSkills, type ChangedSkill } from "./changed-skills";
 import { ChangedSkillsMenu } from "./changed-skills-menu";
-import { SkillWorkerLink, SkillWorkersButton } from "./skill-workers";
+import { SkillWorkerLink, WorkerChangesButton } from "./skill-workers";
 import {
   countedNames,
   skillsLineWords,
   useKeepDrawnText,
 } from "./skills-line-find";
-import type { SkillHome } from "./skill-change-standing";
+import type { SkillChangeStanding, SkillHome } from "./skill-change-standing";
 import {
   skillOpener,
   useSkillChangeStandings,
@@ -26,7 +26,6 @@ import {
 } from "./use-skill-change-standings";
 import {
   skillWorkersOf,
-  skillWorkersPhrase,
   type SkillsRun,
   type WorkerSkillSegment,
 } from "./worker-skills";
@@ -44,8 +43,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * sentence by itself. The row never wraps: its words shorten instead.
  *
  * Where the run says which workers made it, the sentence starts with them: a
- * single one by name, which opens its chat, or how many, which opens who they
- * are when the row names the skill, and otherwise stands in the menu.
+ * single one by name, which opens its chat, or how many, which opens each of
+ * their changes, by whom and when.
  */
 export function SkillsLine(props: {
   readonly run: SkillsRun;
@@ -69,7 +68,8 @@ function SkillsLineAt(props: {
 }): ReactNode {
   const { run, home } = props;
   const [menuOpen, setMenuOpen] = useState(false);
-  const skills = changedSkills(useSkillChangeStandings(run.changes, home));
+  const standings = useSkillChangeStandings(run.changes, home);
+  const skills = changedSkills(standings);
   useKeepDrawnText(run, skills);
   const counts = skills.length > 1;
   const names = countedNames(run, skills);
@@ -96,8 +96,9 @@ function SkillsLineAt(props: {
       <div
         data-chat-find-unit={props.findUnitId}
         // A match on a name the row only counts marks the whole row.
-        {...(names !== "" && { [FIND_BLOCK_ATTR]: "skills" })}
-        className="group/skills relative flex max-w-full min-w-0 rounded-sm"
+        {...{ [FIND_BLOCK_ATTR]: "skills" }}
+        // The mark stays inside the row, which clips what is drawn further out.
+        className="group/skills relative flex max-w-full min-w-0 rounded-sm data-find-hit:bg-primary/9 data-[find-hit=active]:bg-primary/16 data-[find-hit=active]:outline-2 data-[find-hit=active]:outline-primary/75"
       >
         {counts ? (
           <SkillsMenuButton
@@ -120,7 +121,9 @@ function SkillsLineAt(props: {
         )}
         <SkillsLineWords
           run={run}
+          standings={standings}
           skills={skills}
+          home={home}
           onOpen={open}
           instanceId={props.findUnitId}
         />
@@ -158,7 +161,6 @@ function SkillsMenuButton(props: {
           className="absolute inset-0"
         />
       </DropdownMenuTrigger>
-      {/* As wide as its entries need, not as the row happens to be. */}
       <DropdownMenuContent
         align="start"
         className="w-max max-w-[min(90vw,36rem)] min-w-(--radix-dropdown-menu-trigger-width)"
@@ -176,7 +178,9 @@ function SkillsMenuButton(props: {
 /** What the row says, over the button it is. */
 function SkillsLineWords(props: {
   readonly run: SkillsRun;
+  readonly standings: readonly SkillChangeStanding[];
   readonly skills: readonly ChangedSkill[];
+  readonly home: SkillHome | null;
   readonly onOpen: (() => void) | null;
   readonly instanceId: string;
 }): ReactNode {
@@ -198,7 +202,9 @@ function SkillsLineWords(props: {
           <Sparkles className="mr-1 size-3.5 shrink-0" aria-hidden />
           <SkillsLineWorkers
             byWorkers={run.byWorkers}
-            menuSaysWho={skills.length > 1}
+            standings={props.standings}
+            namesSkills={skills.length > 1}
+            home={props.home}
           />
         </>
       )}
@@ -248,18 +254,17 @@ function SkillsLineWords(props: {
 /** Who made the changes, at the start of the sentence. */
 function SkillsLineWorkers(props: {
   readonly byWorkers: readonly WorkerSkillSegment[];
-  /** The row opens a menu that says it, so here several are only counted. */
-  readonly menuSaysWho: boolean;
+  /** Where each of those changes stands. */
+  readonly standings: readonly SkillChangeStanding[];
+  /** The row only counts the skills, so its list of changes names them. */
+  readonly namesSkills: boolean;
+  readonly home: SkillHome | null;
 }): ReactNode {
   const workers = skillWorkersOf(props.byWorkers);
-  if (workers.length === 1)
-    return <SkillWorkerLink worker={workers[0].worker} />;
-  return props.menuSaysWho ? (
-    <span className="shrink-0 text-foreground/75">
-      {skillWorkersPhrase(workers)}
-    </span>
+  return workers.length === 1 ? (
+    <SkillWorkerLink worker={workers[0].worker} />
   ) : (
-    <SkillWorkersButton workers={workers} />
+    <WorkerChangesButton {...props} />
   );
 }
 

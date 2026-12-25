@@ -360,6 +360,21 @@ export function useEnvironmentSecretsWriter(
 }
 
 /**
+ * Whether the server gives this environment's secrets to its computers: only
+ * once the capabilities answer says so. An answer that says nothing, as an
+ * older server's, a read still out and a failed one all say no. The last answer
+ * is kept through a failed refresh.
+ */
+export function useSecretsReachComputers(
+  client: HostClient<HostRpcRegistry>,
+): boolean {
+  const { query, canAsk } = useSecretsCapabilitiesRead(client);
+  return (
+    canAsk && query.data?.answer?.environmentSecretsReachComputers === true
+  );
+}
+
+/**
  * A promotion to editor asks for capabilities again: the last answer was read
  * under the old role, and its refusal holds until the new one arrives. One
  * caller per page owns this, so a promotion sends one read. A first read

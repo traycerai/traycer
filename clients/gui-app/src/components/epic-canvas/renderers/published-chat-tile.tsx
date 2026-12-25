@@ -384,6 +384,7 @@ function copyOwnerLabel(
     case "destroyed":
       return state.ended.name;
     case "moving":
+    case "connecting":
     case "failed":
     case "released":
     case "resting":
@@ -422,7 +423,7 @@ function copyReadOnlyNotice(
   return copyNotice;
 }
 
-/** The copy's sandbox state line, with a destroyed sandbox's actions. */
+/** The copy's sandbox state line, with an ended or failed sandbox's actions. */
 function PublishedSandboxStateLine(props: {
   readonly node: PublishedChatTileRef;
   readonly epicId: string;
@@ -431,22 +432,19 @@ function PublishedSandboxStateLine(props: {
   readonly sourceListing: CloudChatSummary | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const state = props.owner.sandboxState;
   const line = chatSandboxStateLine(
     props.owner.sandbox.line,
-    state.kind === "destroyed" ? (
-      <SandboxEndActions
-        chat={{
-          epicId: props.epicId,
-          tabId: props.tabId,
-          chatId: props.node.chatId,
-          sourceHostId: props.node.ownerHostId,
-          sourceOwnerUserId: props.node.ownerUserId,
-          publishedSourceListing: props.sourceListing,
-        }}
-        ended={state.ended}
-      />
-    ) : null,
+    <SandboxEndActions
+      chat={{
+        epicId: props.epicId,
+        tabId: props.tabId,
+        chatId: props.node.chatId,
+        sourceHostId: props.node.ownerHostId,
+        sourceOwnerUserId: props.node.ownerUserId,
+        publishedSourceListing: props.sourceListing,
+      }}
+      sandbox={props.owner.sandboxState}
+    />,
   );
   return (
     <ChatSandboxFooterBlocksComposerContext

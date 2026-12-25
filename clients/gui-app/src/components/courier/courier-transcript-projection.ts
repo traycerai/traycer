@@ -19,6 +19,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import { agentSkillChange } from "@/components/chat/segments/worker-skills";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
 import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
@@ -1101,7 +1102,9 @@ function skillLine(
   change: ToolCallSkillChange,
 ): ToolSegment {
   return timed(
-    markCourierSkillChanges({ ...segment, skillChangeBy: undefined }, [change]),
+    markCourierSkillChanges({ ...segment, skillChangeBy: undefined }, [
+      { ...agentSkillChange(segment, change), blockId: segment.id },
+    ]),
     segment.startedAt,
   );
 }
