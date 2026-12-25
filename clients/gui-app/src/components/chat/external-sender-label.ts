@@ -36,6 +36,11 @@ export function externalSenderOwnName(
   return displayName.length > 0 ? displayName : null;
 }
 
+/** Whether a person wrote it: an app did not, nor did anyone an event names no one for. */
+export function isOutsidePerson(sender: ExternalMessage["sender"]): boolean {
+  return sender.standing !== "app" && externalSenderOwnName(sender) !== null;
+}
+
 /**
  * The name an external row shows: the sender's sanitized display name, or
  * "<Provider> · Event" when that name is blank.

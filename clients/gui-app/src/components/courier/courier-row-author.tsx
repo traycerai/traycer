@@ -68,7 +68,7 @@ function authorMark(
 }
 
 /** The 24px face column beside a group chat's bot and other people's rows. */
-const FACE_COLUMN = "w-6 shrink-0";
+export const FACE_COLUMN = "w-6 shrink-0";
 
 /** The column a row's content stands in. */
 const CONTENT_COLUMN = "flex min-w-0 flex-1 flex-col";
@@ -136,7 +136,7 @@ export function CourierRowAuthor(props: {
  * line when there is one. Their name says who it is, so it is hidden from a
  * screen reader.
  */
-function CourierPersonAvatar(props: {
+export function CourierPersonAvatar(props: {
   readonly message: ChatMessage;
   readonly memberId: string | null;
   readonly named: boolean;
