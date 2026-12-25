@@ -1001,7 +1001,7 @@ function EnvironmentMcpServers({
     action.mutate(next, { onSuccess: () => void refetchConnectorServices() });
   };
   const begin = (
-    target: Exclude<ConnectorPress["target"], { kind: "github" }>,
+    target: Exclude<ConnectorPress["target"], { kind: "github" | "teams" }>,
     label: string,
     entry: ConnectorCatalogueEntry | undefined,
     /** "form": the open form says how it ended, and no other opens on it. */

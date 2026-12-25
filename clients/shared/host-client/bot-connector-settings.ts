@@ -55,6 +55,14 @@ import {
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
 import {
+  teamsAppChoicesResponseReaderSchema,
+  teamsAppDisconnectSchema,
+  teamsAppResponseReaderSchema,
+  teamsAppTeamsWriteSchema,
+  type TeamsAppChoices,
+  type TeamsAppResponse,
+} from "@traycer/protocol/environment/connector-teams-app";
+import {
   connectorTriggerDescriptorsResponseReaderSchema,
   type ConnectorTriggerDescriptors,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -177,6 +185,26 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: slackAppDisconnectSchema,
   }),
   z.strictObject({
+    op: z.literal("teams-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.choices"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.teams"),
+    write: teamsAppTeamsWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.submit"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.disconnect"),
+    write: teamsAppDisconnectSchema,
+  }),
+  z.strictObject({
     op: z.literal("mentions.list"),
     bot: connectorBotKeySchema,
   }),
@@ -292,6 +320,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "slack-app.disconnect";
       readonly slackApp: SlackAppState;
     }
+  | ({ readonly op: "teams-app.get" } & TeamsAppResponse)
+  | { readonly op: "teams-app.choices"; readonly choices: TeamsAppChoices }
+  | ({ readonly op: "teams-app.teams" } & TeamsAppResponse)
+  | ({ readonly op: "teams-app.submit" } & TeamsAppResponse)
+  | ({ readonly op: "teams-app.disconnect" } & TeamsAppResponse)
   | {
       readonly op: "mentions.list";
       readonly mentions: readonly ConnectorMentionChoice[];
@@ -518,6 +551,46 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "teams-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/teams-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "teams-app.choices":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/teams-app/teams",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "teams-app.teams":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/teams",
+        query: null,
+        body: request.write,
+      };
+    case "teams-app.submit":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/submit",
+        query: null,
+        body: request.bot,
+      };
+    case "teams-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/disconnect",
+        query: null,
+        body: request.write,
+      };
     case "mentions.list":
       return {
         root: "connector-bindings",
@@ -741,6 +814,17 @@ function answerOf(
       return parsed.success
         ? { op: request.op, slackApp: parsed.data.slackApp }
         : null;
+    }
+    case "teams-app.get":
+    case "teams-app.teams":
+    case "teams-app.submit":
+    case "teams-app.disconnect": {
+      const parsed = teamsAppResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
+    }
+    case "teams-app.choices": {
+      const parsed = teamsAppChoicesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, choices: parsed.data } : null;
     }
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
@@ -988,6 +1072,16 @@ export async function botConnectorSettingsViaHttp(
     return {
       kind: "ok",
       answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
+    };
+  }
+  if (checked.data.op === "teams-app.get" && answer.status === 404) {
+    return {
+      kind: "ok",
+      answer: {
+        op: "teams-app.get",
+        teamsApp: { state: "unavailable" },
+        botAddress: null,
+      },
     };
   }
   if (answer.status < 200 || answer.status >= 300) {

@@ -301,7 +301,7 @@ function listingEntry(
         content: failed ? (
           <ConnectorAttemptFailed {...identity} />
         ) : (
-          <ConnectorAttempt {...identity} />
+          <ConnectorAttempt {...identity} onCopyRequest={null} />
         ),
       },
     };

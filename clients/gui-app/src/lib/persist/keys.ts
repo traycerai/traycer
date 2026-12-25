@@ -636,6 +636,13 @@ export const PERSIST_STORES = [
     leaf: "chat-greetings",
     kind: "static",
   },
+  // The bot somebody is adding to Teams, by environment
+  // (`teams-adding-store.ts`).
+  {
+    camelName: "teamsAdding",
+    leaf: "teams-adding",
+    kind: "static",
+  },
 
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).

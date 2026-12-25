@@ -113,7 +113,12 @@ function SlackRow() {
   return view.state.kind === "failed" ? (
     <ConnectorAttemptFailed view={view} title="Slack" catalogueId="slack" />
   ) : (
-    <ConnectorAttempt view={view} title="Slack" catalogueId="slack" />
+    <ConnectorAttempt
+      view={view}
+      title="Slack"
+      catalogueId="slack"
+      onCopyRequest={null}
+    />
   );
 }
 
@@ -124,7 +129,12 @@ function GithubRow() {
   return view.state.kind === "failed" ? (
     <ConnectorAttemptFailed view={view} title="GitHub" catalogueId="github" />
   ) : (
-    <ConnectorAttempt view={view} title="GitHub" catalogueId="github" />
+    <ConnectorAttempt
+      view={view}
+      title="GitHub"
+      catalogueId="github"
+      onCopyRequest={null}
+    />
   );
 }
 

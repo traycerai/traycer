@@ -88,6 +88,7 @@ export const CONNECTOR_LIST_COPY = {
   refresh: "Refresh",
   dismiss: "Dismiss",
   copyMessage: "Copy message",
+  copyRequest: "Copy request",
   edit: "Edit",
   tools: "Tools",
   turnOn: "Turn on",

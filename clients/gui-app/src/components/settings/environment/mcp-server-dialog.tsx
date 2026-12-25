@@ -393,12 +393,14 @@ function WaitingForBrowser(props: {
             <AttemptActions
               view={attempt}
               onEnterCode={() => setTyping(attempt.phase)}
+              onCopyRequest={null}
             />
           )}
           {attempt !== null && phase === "waiting" ? (
             <TroubleMenu
               view={attempt}
               onEnterCode={() => setTyping(attempt.phase)}
+              onCopyRequest={null}
             />
           ) : null}
         </FormButtons>

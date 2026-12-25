@@ -36,6 +36,7 @@ import { useReturnCode } from "./use-return-code";
 /** Copies what the person can send to whoever has to act. */
 export function CopyMessageButton(props: {
   readonly message: string;
+  readonly label: string;
   /** Names the account, where several lines have this button. */
   readonly describedBy: string | undefined;
 }): ReactNode {
@@ -52,7 +53,7 @@ export function CopyMessageButton(props: {
       onClick={() => copy(props.message)}
     >
       {copied ? <Check aria-hidden /> : null}
-      {copied ? COPY.copied : COPY.copyMessage}
+      {copied ? COPY.copied : props.label}
     </Button>
   );
 }
@@ -69,8 +70,10 @@ function CancelButton({ view }: { readonly view: ReturnView }): ReactNode {
 export function TroubleMenu(props: {
   readonly view: ReturnView;
   readonly onEnterCode: () => void;
+  /** Copies a request to somebody else, where one can approve instead. */
+  readonly onCopyRequest: (() => void) | null;
 }): ReactNode {
-  const { view } = props;
+  const { view, onCopyRequest } = props;
   const actions = returnActions(view);
   const limited = view.busy || view.copyLimit;
   return (
@@ -90,6 +93,11 @@ export function TroubleMenu(props: {
         >
           {COPY.copyLink}
         </DropdownMenuItem>
+        {onCopyRequest === null ? null : (
+          <DropdownMenuItem onSelect={onCopyRequest}>
+            {COPY.copyRequest}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem disabled={view.busy} onSelect={props.onEnterCode}>
           {COPY.enterCode}
         </DropdownMenuItem>
@@ -102,6 +110,7 @@ export function TroubleMenu(props: {
 export function AttemptActions(props: {
   readonly view: ReturnView;
   readonly onEnterCode: () => void;
+  readonly onCopyRequest: (() => void) | null;
 }): ReactNode {
   const { view } = props;
   const actions = returnActions(view);
@@ -180,7 +189,11 @@ export function AttemptActions(props: {
     case "waiting":
       return (
         <>
-          <TroubleMenu view={view} onEnterCode={props.onEnterCode} />
+          <TroubleMenu
+            view={view}
+            onEnterCode={props.onEnterCode}
+            onCopyRequest={props.onCopyRequest}
+          />
           <CancelButton view={view} />
         </>
       );
@@ -287,7 +300,9 @@ interface AttemptProps {
 }
 
 /** A connector's row while it is being connected. */
-export function ConnectorAttempt(props: AttemptProps): ReactNode {
+export function ConnectorAttempt(
+  props: AttemptProps & { readonly onCopyRequest: (() => void) | null },
+): ReactNode {
   const { view, title, catalogueId } = props;
   /** The approval whose code is being typed. The next one starts without. */
   const [typing, setTyping] = useState<number | null>(null);
@@ -332,6 +347,7 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
             <AttemptActions
               view={view}
               onEnterCode={() => setTyping(view.phase)}
+              onCopyRequest={props.onCopyRequest}
             />
           )
         }
@@ -391,6 +407,7 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
           {failure.message === null ? null : (
             <CopyMessageButton
               message={failure.message}
+              label={COPY.copyMessage}
               describedBy={undefined}
             />
           )}

@@ -151,7 +151,12 @@ function GithubHead(
       catalogueId="github"
     />
   ) : (
-    <ConnectorAttempt view={attempt} title="GitHub" catalogueId="github" />
+    <ConnectorAttempt
+      view={attempt}
+      title="GitHub"
+      catalogueId="github"
+      onCopyRequest={null}
+    />
   );
 }
 
@@ -363,7 +368,11 @@ function AccountActions(
   return (
     <>
       {message === null ? null : (
-        <CopyMessageButton message={message} describedBy={nameId} />
+        <CopyMessageButton
+          message={message}
+          label={LIST_COPY.copyMessage}
+          describedBy={nameId}
+        />
       )}
       {start === null ? null : (
         <Button

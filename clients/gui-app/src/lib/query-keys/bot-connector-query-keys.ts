@@ -134,6 +134,25 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  teamsApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "teams-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /** The teams its picker offers, which moves with none of its writes. */
+  teamsAppChoices: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "teams-app-choices",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   audience: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -236,6 +255,11 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.slackApp",
       hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
+    ] as const,
+  writeTeamsApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.teamsApp",
+      hashAppQueryKey(botConnectorQueryKeys.teamsApp(scope, bot)),
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
