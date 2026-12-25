@@ -262,7 +262,8 @@ function WebhookRowBody(props: {
   useFieldInView(fields);
   const blank = text.name.trim() === "";
   const save = (): void => {
-    if (draft === null || typed === null || blank) return;
+    if (draft === null || typed === null || blank || actions.writing !== null)
+      return;
     const { from } = typed;
     form.draftSent(draft, from);
     void actions

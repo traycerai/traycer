@@ -1,4 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
@@ -122,6 +128,34 @@ describe("the Key window", () => {
       expect(change.bindingId).toBe(ALERTS_ID);
     },
   );
+
+  it("sends one call and shows no failure when submit is pressed twice in one tick", async () => {
+    const { server, user } = await openFromMenu(ALERTS, "Key");
+    const gate = deferred();
+    server.state.webhooks.holds["webhooks.key.change"] = gate.promise;
+    await user.click(
+      within(keyWindow()).getByRole("radio", { name: "No key" }),
+    );
+    const submit = within(keyWindow()).getByRole("button", {
+      name: "Turn off key",
+    });
+
+    await act(() => {
+      fireEvent.click(submit);
+      fireEvent.click(submit);
+      return Promise.resolve();
+    });
+
+    expect(
+      within(keyWindow()).getByTestId("webhook-key-pending"),
+    ).not.toBeNull();
+    expect(within(keyWindow()).queryByRole("alert")).toBeNull();
+    gate.resolve();
+    await waitFor(() =>
+      expect(screen.queryByTestId("webhook-key-dialog")).toBeNull(),
+    );
+    expect(opsOf(server, "webhooks.key.change")).toHaveLength(1);
+  });
 });
 
 describe("after the key kind changes from a closed row", () => {

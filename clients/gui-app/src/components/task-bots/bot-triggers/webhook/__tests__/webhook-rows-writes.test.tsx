@@ -7,9 +7,11 @@ import {
 } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import {
   BOT_ID,
   EPIC_ID,
+  KEY,
   OWNER_ID,
   dialogState,
   openDialogAtTab,
@@ -43,6 +45,7 @@ import {
   setupWebhookRowHooks,
   textbox,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-rows-support";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 setupWebhookRowHooks();
@@ -58,7 +61,7 @@ async function readAgain(): Promise<void> {
 async function chooseFromMenu(
   user: UserEvent,
   name: string,
-  item: "Key" | "Remove",
+  item: "Key" | "Replace address" | "Remove",
 ): Promise<void> {
   await user.click(screen.getByRole("button", { name: `More for ${name}` }));
   await user.click(screen.getByRole("menuitem", { name: item }));
@@ -66,7 +69,7 @@ async function chooseFromMenu(
 
 async function answerQuestion(
   user: UserEvent,
-  action: "Remove" | "Discard",
+  action: "Remove" | "Replace" | "Discard",
 ): Promise<void> {
   const question = await screen.findByTestId("confirm-destructive-dialog");
   await user.click(within(question).getByRole("button", { name: action }));
@@ -184,6 +187,69 @@ describe("while a Test is under way", () => {
 
     expect(isOn(row)).toBe("false");
   });
+
+  it("leaves a replaced address in place when the Test answers at the same version, and keeps its test time", async () => {
+    const { server, user, row, answer } = await testing();
+    const replacedAddress = "https://hooks.example.test/m2v7c5zt8y";
+    const testAt = "2026-12-12T08:30:05.000Z";
+    hold(server, "webhooks.list");
+    server.state.webhooks.answers["webhooks.address.replace"] = {
+      kind: "ok",
+      answer: {
+        op: "webhooks.address.replace",
+        webhook: {
+          ...ALERTS,
+          address: replacedAddress,
+          changed: { what: "address", at: ALERTS.updatedAt },
+        },
+      },
+    };
+    server.state.webhooks.answers["webhooks.test"] = {
+      kind: "ok",
+      answer: {
+        op: "webhooks.test",
+        webhook: { ...ALERTS, lastTest: testAt },
+      },
+    };
+
+    await chooseFromMenu(user, "Alerts", "Replace address");
+    await answerQuestion(user, "Replace");
+    answer();
+    await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
+
+    expect(textbox(row, "Address").value).toBe("hooks.example.test/m2v7c5zt8y");
+    const cached = dialogState.queryClient.getQueryData<
+      ReadonlyArray<ConnectorWebhook>
+    >(
+      botConnectorQueryKeys.webhooks(
+        { client: server.client, signIn: server.client.signIn() },
+        KEY,
+      ),
+    );
+    expect(cached?.[0]?.lastTest).toBe(testAt);
+  });
+
+  it("does not bring a removed webhook back when the Test answers with it", async () => {
+    const { server, user, answer } = await testing();
+    hold(server, "webhooks.list");
+    server.state.webhooks.answers["webhooks.test"] = {
+      kind: "ok",
+      answer: {
+        op: "webhooks.test",
+        webhook: { ...ALERTS, lastTest: "2026-12-12T08:30:05.000Z" },
+      },
+    };
+
+    await chooseFromMenu(user, "Alerts", "Remove");
+    await answerQuestion(user, "Remove");
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Alerts" })).toBeNull(),
+    );
+    answer();
+    await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
+
+    expect(screen.queryByRole("region", { name: "Alerts" })).toBeNull();
+  });
 });
 
 describe("while a pause is under way", () => {
@@ -214,6 +280,59 @@ describe("while a pause is under way", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(document.activeElement).toBe(within(row).getByRole("switch"));
+  });
+
+  it("ignores submitting Name, keeping a failed Save alert and its base", async () => {
+    const server = serverWith([ALERTS]);
+    const user = open(server);
+    const row = await openRow(user, "Alerts");
+    type(row, "What to do", "Mine");
+    server.state.webhooks.webhooks = [{ ...ALERTS, instruction: "Theirs" }];
+    fireEvent.click(save(row));
+    expect((await within(row).findByRole("alert")).textContent).toBe(
+      "Couldn’t save · someone changed it",
+    );
+    await settled();
+
+    const pauseGate = hold(server, "bindings.state");
+    fireEvent.click(within(row).getByRole("switch"));
+    fireEvent.submit(textbox(row, "Name"));
+
+    expect(within(row).getByRole("alert").textContent).toBe(
+      "Couldn’t save · someone changed it",
+    );
+    expect(opsOf(server, "webhooks.update")).toHaveLength(1);
+
+    server.state.webhooks.webhooks = [{ ...ALERTS, instruction: "Third" }];
+    pauseGate.resolve();
+    await settled();
+    fireEvent.click(save(row));
+    await settled();
+
+    expect(opsOf(server, "webhooks.update")[1].write.from.instruction).toBe(
+      "Third",
+    );
+  });
+
+  it("sends no Test pressed in the same tick as Pause", async () => {
+    const server = serverWith([ALERTS]);
+    const gate = hold(server, "bindings.state");
+    const user = open(server);
+    const row = await openRow(user, "Alerts");
+    await settled();
+    const pauseSwitch = within(row).getByRole("switch");
+    const testButton = within(row).getByRole("button", { name: "Test" });
+
+    act(() => {
+      fireEvent.click(pauseSwitch);
+      fireEvent.click(testButton);
+    });
+    gate.resolve();
+    await settled();
+
+    expect(opsOf(server, "bindings.state")).toHaveLength(1);
+    expect(opsOf(server, "webhooks.test")).toHaveLength(0);
+    expect(announced(row)).toBe("");
   });
 });
 
