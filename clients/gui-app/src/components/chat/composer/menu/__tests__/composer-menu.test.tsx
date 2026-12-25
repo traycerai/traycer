@@ -511,7 +511,7 @@ describe("ComposerMenu over a sleeping sandbox", () => {
             hostId: "host-sbx",
             name: "test-box",
             listsFromIt,
-            nextMessageWakes: true,
+            start: () => undefined,
           }}
         >
           <ComposerMenu

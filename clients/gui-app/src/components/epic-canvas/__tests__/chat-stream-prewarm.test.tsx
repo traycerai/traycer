@@ -5,6 +5,7 @@ import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm"
 import { selectChatPrewarmRefs } from "@/components/epic-canvas/chat-prewarm-selection";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import type { ChatSessionRegistry } from "@/stores/chats/session-registry";
 import {
   createChatSessionStore,
@@ -23,6 +24,7 @@ const testState = vi.hoisted(() => ({
   mobile: false,
   visible: true,
   parked: false,
+  hostState: "legacy" as ChatOwnerPoolState,
   pending: new Set<string>(),
   deleted: new Set<string>(),
   calls: [] as Array<{ chatId: string; hostId: string; enabled: boolean }>,
@@ -43,6 +45,13 @@ const testState = vi.hoisted(() => ({
 
 vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
   usePaneVisible: () => testState.visible,
+}));
+
+vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/chats/chat-owner-pool-state")
+  >()),
+  useChatOwnerPoolState: () => testState.hostState,
 }));
 
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
@@ -190,6 +199,7 @@ function resetMocks(): void {
   testState.mobile = false;
   testState.visible = true;
   testState.parked = false;
+  testState.hostState = "legacy";
   testState.pending = new Set();
   testState.deleted = new Set();
   testState.calls = [];
@@ -396,6 +406,47 @@ describe("chat stream prewarm", () => {
     expect(testState.calls.map((call) => call.hostId)).toEqual(["host-local"]);
     expect(testState.leases.has("host-remote\u0000chat-left")).toBe(false);
   });
+
+  it("opens nothing for a chat whose host is away, until that host is back", () => {
+    testState.canvas = canvas(
+      [{ id: "pane", tabs: ["chat"], active: "chat" }],
+      { chat: chat("chat-1", "chat", "host-a") },
+      "pane",
+    );
+    testState.hostState = "offline";
+    const tree = () => (
+      <ChatStreamPrewarm epicId="epic-1" tabId="tab-1" snapshotLoaded={false} />
+    );
+
+    const prewarm = render(tree());
+    expect(testState.leases.size).toBe(0);
+
+    testState.hostState = "ready";
+    prewarm.rerender(tree());
+    expect(testState.leases.get("host-a\u0000chat-1")).toBe(1);
+  });
+
+  it.each(["connecting", "holding", "ready"] as const)(
+    "opens a chat early while its host is %s",
+    (hostState) => {
+      testState.canvas = canvas(
+        [{ id: "pane", tabs: ["chat"], active: "chat" }],
+        { chat: chat("chat-1", "chat", "host-a") },
+        "pane",
+      );
+      testState.hostState = hostState;
+
+      render(
+        <ChatStreamPrewarm
+          epicId="epic-1"
+          tabId="tab-1"
+          snapshotLoaded={false}
+        />,
+      );
+
+      expect(testState.leases.get("host-a\u0000chat-1")).toBe(1);
+    },
+  );
 
   it("suppresses pending-create and self-deleted selected chats", () => {
     const state = canvas(

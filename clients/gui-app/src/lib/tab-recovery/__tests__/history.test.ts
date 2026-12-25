@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as idbKeyval from "idb-keyval";
 import { createStore, get as idbGet, set } from "idb-keyval";
 import type { UseStore } from "idb-keyval";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { makeSnapshotTextDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import { makePendingBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -449,6 +450,35 @@ describe("tab recovery history", () => {
       sizesByGroupId: { g1: [0.75, 0.25] },
     });
     expect(item.canvas.tilesByInstanceId[opening.instanceId]).toBe(opening);
+  });
+
+  it("keeps no opening chat in a closed task tab, so reopening brings none back", () => {
+    recordClosedHeaderTab({
+      kind: "epic",
+      tab: epicTab("epic-opening", "tab-epic-opening"),
+      canvas: {
+        root: pane("p1", [SPEC_A.instanceId, "opening-tile"]),
+        activePaneId: "p1",
+        tilesByInstanceId: {
+          [SPEC_A.instanceId]: SPEC_A,
+          "opening-tile": {
+            type: "chat-opening",
+            id: "opening-chat",
+            instanceId: "opening-tile",
+            name: "New chat",
+            hostId: UNKNOWN_HOST_PLACEHOLDER,
+          },
+        },
+        sizesByGroupId: {},
+      },
+      index: 0,
+    });
+
+    const item = useTabRecoveryHistory.getState().entries.at(0)?.items.at(0);
+    if (item?.kind !== "epic") throw new Error("expected a closed task item");
+    expect(Object.keys(item.canvas.tilesByInstanceId)).toEqual([
+      SPEC_A.instanceId,
+    ]);
   });
 
   it("prunes deleted epics from mixed header entries", () => {

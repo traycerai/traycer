@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { CustomChart, LineChart } from "echarts/charts";
+import { BarChart, CustomChart, LineChart } from "echarts/charts";
 import type { CustomSeriesOption } from "echarts/charts";
 import {
   GridComponent,
@@ -9,6 +9,7 @@ import {
 import * as echarts from "echarts/core";
 import { SVGRenderer } from "echarts/renderers";
 import type { EChartsType } from "echarts/core";
+import type { DashboardBarOption } from "@/lib/factory-dashboard/dashboard-bar-chart";
 import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option";
 
 // Tree-shaken registration: only the pieces the usage chart draws with. The
@@ -16,6 +17,7 @@ import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option"
 // chart as CSS `var(...)` strings that only resolve because they end up in
 // DOM attributes (see `buildUsageChartOption`).
 echarts.use([
+  BarChart,
   LineChart,
   CustomChart,
   GridComponent,
@@ -25,7 +27,7 @@ echarts.use([
 ]);
 
 export interface EChartsContainerProps {
-  readonly option: UsageChartOption;
+  readonly option: UsageChartOption | DashboardBarOption;
   readonly className: string;
   /** The chart is a single opaque graphic to assistive tech - name it. */
   readonly ariaLabel: string;
@@ -57,7 +59,9 @@ export function EChartsContainer(props: EChartsContainerProps): ReactNode {
     // just-opening dialog); the observer's initial callback delivers the
     // real size, and later ones track panel/window resizes.
     const observer = new ResizeObserver(() => {
-      chart.resize();
+      // Drawn at no width while it is hidden, a chart shows again with bars
+      // left over from that drawing.
+      if (container.clientWidth > 0) chart.resize();
     });
     observer.observe(container);
     return () => {

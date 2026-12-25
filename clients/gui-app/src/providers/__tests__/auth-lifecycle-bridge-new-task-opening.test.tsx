@@ -4,14 +4,33 @@
  * the task's tab still open, does not bring it back; the first message's
  * durable record is the sender's and survives.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
+import {
+  handOverComposerFocus,
+  takeComposerFocusHandover,
+} from "@/lib/composer/composer-focus-handover";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
-import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  clearOpeningSends,
+  recordOpeningSend,
+  useOpeningSendStore,
+} from "@/stores/sandboxes/opening-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -65,6 +84,7 @@ describe("a just-sent task's opening preview across an account switch", () => {
 
   afterEach(() => {
     cleanup();
+    clearOpeningSends();
     __getOpenEpicRegistryForTests().disposeAll();
     __getChatSessionRegistryForTests().disposeAll();
     useInitialChatHandoffStore.getState().resetForTests();
@@ -129,5 +149,53 @@ describe("a just-sent task's opening preview across an account switch", () => {
             useEpicCanvasStore.getState().tabsById[tabId]?.epicId === EPIC_ID,
         ),
     ).toBe(true);
+  });
+
+  it("forgets what the outgoing person typed for a chat that is still opening", () => {
+    recordOpeningSend({
+      sendId: "send-opening-account-switch",
+      epicId: EPIC_ID,
+      instanceId: "opening-tile",
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+      createdAt: 1,
+      typed: MESSAGE_CONTENT,
+      selection: null,
+    });
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+
+    act(() => {
+      signInAs(BOB);
+    });
+
+    expect(useOpeningSendStore.getState().byChatId).toEqual({});
+  });
+
+  it("forgets at sign-out the focus a chat's next box was to take", () => {
+    const box = document.createElement("div");
+    box.setAttribute("data-restored-chat-composer", CHAT_ID);
+    const field = document.createElement("div");
+    field.setAttribute("data-composer-editor", "");
+    field.tabIndex = 0;
+    box.append(field);
+    document.body.append(box);
+    onTestFinished(() => box.remove());
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+    field.focus();
+    handOverComposerFocus(CHAT_ID, CHAT_ID);
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+
+    expect(takeComposerFocusHandover(CHAT_ID)).toBe(false);
   });
 });
