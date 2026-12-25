@@ -117,6 +117,8 @@ interface ZoomedDrag {
   readonly stopsGlide: boolean;
   isOnSlider: boolean;
   velocity: FingerVelocity | null;
+  /** The page has answered for the landing: `aim` and `shownScale` are known. */
+  readonly landed: PromiseWithResolvers<void>;
   readonly judged: PromiseWithResolvers<void>;
   phase: DragPhase;
   /** The step it was judged at. The one before may be answered after that. */
@@ -382,6 +384,7 @@ export class DesktopZoomedDrag {
       // Under the phone's layout `densityScale` is divided by the tab's zoom.
       drag.shownScale = guestScale * densityScale * layoutZoom;
       drag.velocity = { since: at, at, ...drag.start, perMsX: 0, perMsY: 0 };
+      drag.landed.resolve();
       return;
     }
     if (input.type === "touchMove") {
@@ -441,6 +444,7 @@ export class DesktopZoomedDrag {
       stopsGlide,
       isOnSlider: false,
       velocity: null,
+      landed: Promise.withResolvers<void>(),
       judged: Promise.withResolvers<void>(),
       phase: "watching",
       judgedAt: null,
@@ -477,20 +481,26 @@ export class DesktopZoomedDrag {
     )
       return input;
     const { under } = drag;
-    if (
-      under === null ||
-      drag.aim === null ||
-      !(drag.shownScale > 0) ||
-      drag.aim.guestScale >= FULL_SIZE ||
-      // Held this long, Chromium selects or drags with it.
-      heldMs >= LONG_PRESS_DELAY_MS
-    ) {
+    if (under === null || this.isLongPress(drag)) {
       drag.phase = "page";
       return input;
     }
     drag.phase = "judging";
     drag.judgedAt = point;
     drag.answerBy = this.port.now() + ANSWER_LIMIT_MS;
+    // A finger on another site's embed isn't held back.
+    if (under.sessionId === undefined)
+      await this.inTime(drag, drag.landed.promise);
+    if (!this.isJudging(drag)) return input;
+    if (
+      drag.aim === null ||
+      !(drag.shownScale > 0) ||
+      drag.aim.guestScale >= FULL_SIZE ||
+      this.isLongPress(drag)
+    ) {
+      this.leaveWithPage(drag);
+      return input;
+    }
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
     const isHandedOn = await this.inTime(drag, this.isHandedOn(drag, way));
     if (!this.isJudging(drag)) return input;
@@ -559,6 +569,11 @@ export class DesktopZoomedDrag {
       : this.port.cancelTouch(sessionId);
     // An embedded page whose process is busy answers only when it yields.
     if (sessionId === undefined) await ended;
+  }
+
+  /** Held this long, Chromium selects or drags with it. */
+  private isLongPress(drag: ZoomedDrag): boolean {
+    return this.port.now() - drag.startMs >= LONG_PRESS_DELAY_MS;
   }
 
   private isJudging(drag: ZoomedDrag): boolean {
