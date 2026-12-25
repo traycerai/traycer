@@ -18,6 +18,7 @@ const SERVICE: ChatService = {
     turnedDown: false,
   },
   permissions: null,
+  permissionsTurnedDown: true,
   pausedSince: null,
   removed: false,
   requestText: "Please approve Traycer.",

@@ -389,6 +389,8 @@ export type BotConnectorSettingsAnswer =
       readonly chatMentions: readonly ConnectorChatMention[] | null;
       /** Null when this server does not list the connected projects. */
       readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+      /** False for a bot's owner who may not change what it is connected to. */
+      readonly canEdit: boolean;
     }
   | {
       readonly op: "mentions.update";
@@ -955,6 +957,7 @@ function answerOf(
             gitlabProjects: gitlabProjects ?? null,
             chatMentions: chatMentions ?? null,
             gitlabConnected: gitlabConnected ?? null,
+            canEdit: parsed.data.canEdit !== false,
           }
         : null;
     }

@@ -36,6 +36,8 @@ export interface MentionListing {
   readonly chatMentions: readonly ConnectorChatMention[] | null;
   /** Every connected GitLab project. Null when the server cannot list them. */
   readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+  /** False for a bot's owner who may not change what it is connected to. */
+  readonly canEdit: boolean;
 }
 type Install = Pick<
   ConnectorTriggerDescriptors["providers"][number]["installs"][number],
