@@ -43,30 +43,19 @@ function scrollFadeFromMask(mask: number): ComposerScrollFade {
   return "none";
 }
 
-function replaceObservedElement(
-  resize: ResizeObserver,
-  previous: Element | null,
-  next: Element | null,
-): Element | null {
-  if (previous === next) return previous;
-  if (previous !== null) resize.unobserve(previous);
-  if (next !== null) resize.observe(next);
-  return next;
-}
-
 /**
- * Whether the editor inside the frame holds more than its capped box shows,
- * and which vertical edges currently have hidden scroll content. Asked through
- * the FRAME, which is the element the shell owns; the editor itself arrives as
- * a slot, and may arrive LATE - the prompt editor renders nothing until its
+ * Whether the editor inside the frame holds more than its capped box shows, and
+ * which vertical edges currently have hidden scroll content. Asked through the
+ * FRAME, which is the element the shell owns; the editor itself arrives as a
+ * slot, and may arrive LATE - the prompt editor renders nothing until its
  * deferred TipTap instance exists - so the frame is watched for the editor
  * appearing or being replaced, and the size + passive scroll observers follow
- * whichever editor (and its inner scroll content child, which still resizes on
- * wrap, font-size, and theme changes even while the outer scroller is capped)
- * is current. Mask reads happen only in commit/observer callbacks, never during
- * render, so unrelated renders force no synchronous layout. Encoding all three
- * booleans into one primitive bitmask lets React bail out while scrolling
- * inside the middle of a long draft.
+ * whichever editor is current and every block of the draft in it: at its height
+ * cap the editor keeps its size, while a new font can wrap one paragraph of the
+ * draft and no other. Mask reads happen only in commit/observer callbacks,
+ * never during render, so unrelated renders force no synchronous layout.
+ * Encoding all three booleans into one primitive bitmask lets React bail out
+ * while scrolling inside the middle of a long draft.
  */
 export function useComposerEditorOverflow(enabled: boolean): {
   readonly ref: RefCallback<HTMLDivElement>;
@@ -80,8 +69,9 @@ export function useComposerEditorOverflow(enabled: boolean): {
     (frame: HTMLDivElement | null) => {
       if (!enabled || frame === null) return undefined;
       let observedEditor: HTMLElement | null = null;
-      let observedContent: Element | null = null;
+      let observedBlocks: ReadonlySet<Element> = new Set();
       let shown = 0;
+      let live = true;
       // These callbacks run outside a React event, where a plain set draws in
       // a later task: the frame with the new text would still show the old
       // fade.
@@ -93,28 +83,46 @@ export function useComposerEditorOverflow(enabled: boolean): {
       };
       const resize = new ResizeObserver(publish);
       resize.observe(frame);
-      const track = (): void => {
-        const editor = editorIn(frame);
-        if (editor !== observedEditor) {
-          if (observedEditor !== null) {
-            resize.unobserve(observedEditor);
-            observedEditor.removeEventListener("scroll", publish);
-          }
-          if (editor !== null) {
-            resize.observe(editor);
-            editor.addEventListener("scroll", publish, { passive: true });
-          }
-          observedEditor = editor;
+      const trackBlocks = (): void => {
+        const blocks = new Set<Element>(observedEditor?.children ?? []);
+        for (const block of observedBlocks) {
+          if (!blocks.has(block)) resize.unobserve(block);
         }
-        observedContent = replaceObservedElement(
-          resize,
-          observedContent,
-          editor?.firstElementChild ?? null,
-        );
+        for (const block of blocks) {
+          if (!observedBlocks.has(block)) resize.observe(block);
+        }
+        observedBlocks = blocks;
       };
-      const mutation = new MutationObserver(() => {
-        track();
-        publish();
+      const trackEditor = (): void => {
+        const editor = editorIn(frame);
+        if (editor === observedEditor) return;
+        if (observedEditor !== null) {
+          resize.unobserve(observedEditor);
+          observedEditor.removeEventListener("scroll", publish);
+        }
+        if (editor !== null) {
+          resize.observe(editor);
+          editor.addEventListener("scroll", publish, { passive: true });
+        }
+        observedEditor = editor;
+        trackBlocks();
+      };
+      const mutation = new MutationObserver((records) => {
+        trackEditor();
+        if (
+          records.some(
+            (record) =>
+              record.type === "childList" && record.target === observedEditor,
+          )
+        ) {
+          trackBlocks();
+        }
+        // The editor's own observer reads the key that was typed. It is told
+        // after this one if the editor was made later than the frame, and a
+        // draw must not come between the page and the editor's document.
+        queueMicrotask(() => {
+          if (live) publish();
+        });
       });
       mutation.observe(frame, {
         childList: true,
@@ -126,10 +134,11 @@ export function useComposerEditorOverflow(enabled: boolean): {
       const doc = frame.ownerDocument;
       const fonts = "fonts" in doc ? doc.fonts : null;
       if (fonts !== null) fonts.addEventListener("loadingdone", publish);
-      track();
+      trackEditor();
       shown = readOverflowMask(observedEditor);
       setMask(shown);
       return () => {
+        live = false;
         mutation.disconnect();
         resize.disconnect();
         if (observedEditor !== null) {

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposerEditorOverflow } from "@/components/home/composer/use-composer-editor-overflow";
 
@@ -96,8 +96,13 @@ function Harness(props: {
       data-fade={scrollFade}
     >
       {props.showEditor ? (
-        <div data-composer-editor="" data-testid="editor">
-          <div className="ProseMirror" data-testid="content" />
+        <div
+          className="ProseMirror"
+          data-composer-editor=""
+          data-testid="editor"
+        >
+          <p data-testid="first" />
+          <p data-testid="last" />
         </div>
       ) : null}
     </div>
@@ -118,7 +123,7 @@ describe("useComposerEditorOverflow", () => {
     vi.restoreAllMocks();
   });
 
-  it("reads layout once on mount and zero times during unrelated re-renders", () => {
+  it("reads no layout in a draw that has nothing to do with it", () => {
     const view = render(<Harness enabled tick={0} showEditor />);
     const editor = screen.getByTestId("editor");
     const metrics = attachMetrics(editor, {
@@ -145,10 +150,11 @@ describe("useComposerEditorOverflow", () => {
     expect(readsAfter).toBe(readsBefore);
   });
 
-  it("updates on scroll, inner content resize while editor is capped, and enabled transitions", () => {
+  it("updates on scroll, on a resize of any paragraph while the editor is at its cap, and as it is turned off and on", () => {
     const view = render(<Harness enabled={false} tick={0} showEditor />);
     const editor = screen.getByTestId("editor");
-    const content = screen.getByTestId("content");
+    const first = screen.getByTestId("first");
+    const last = screen.getByTestId("last");
     const metrics = attachMetrics(editor, {
       scrollHeight: 240,
       clientHeight: 100,
@@ -161,11 +167,8 @@ describe("useComposerEditorOverflow", () => {
     expect(frame.dataset.overflows).toBe("true");
     expect(frame.dataset.fade).toBe("bottom");
 
-    // Both editor and its inner scroll content child are observed.
     const observer = ControllableResizeObserver.instances.at(-1);
-    expect(observer?.observed.has(frame)).toBe(true);
-    expect(observer?.observed.has(editor)).toBe(true);
-    expect(observer?.observed.has(content)).toBe(true);
+    expect(observer?.observed).toEqual(new Set([frame, editor, first, last]));
 
     // Scrolling updates fade direction.
     metrics.scrollTop = 40;
@@ -180,12 +183,12 @@ describe("useComposerEditorOverflow", () => {
     });
     expect(frame.dataset.fade).toBe("top");
 
-    // Inner content resizing while outer editor clientHeight stays capped
-    // (e.g., uiFontSize / theme change) updates overflow mask.
+    // Another font can wrap the last paragraph alone, and the editor keeps its
+    // capped size.
     metrics.scrollHeight = 90;
     metrics.scrollTop = 0;
     act(() => {
-      observer?.trigger(content);
+      observer?.trigger(last);
     });
     expect(frame.dataset.overflows).toBe("false");
     expect(frame.dataset.fade).toBe("none");
@@ -193,7 +196,7 @@ describe("useComposerEditorOverflow", () => {
     // Disabling clears output immediately without reading layout on render.
     metrics.scrollHeight = 240;
     act(() => {
-      observer?.trigger(content);
+      observer?.trigger(first);
     });
     expect(frame.dataset.overflows).toBe("true");
 
@@ -207,27 +210,58 @@ describe("useComposerEditorOverflow", () => {
     );
   });
 
-  it("tracks an editor that mounts late via MutationObserver", async () => {
+  it("follows an editor that arrives after the frame, and the paragraphs that come and go in it", async () => {
     const view = render(<Harness enabled tick={0} showEditor={false} />);
     const frame = screen.getByTestId("frame");
     expect(frame.dataset.overflows).toBe("false");
 
     view.rerender(<Harness enabled tick={1} showEditor />);
     const editor = screen.getByTestId("editor");
-    const content = screen.getByTestId("content");
     attachMetrics(editor, {
       scrollHeight: 200,
       clientHeight: 100,
       scrollTop: 0,
     });
-    // Flush MutationObserver microtask after late editor insertion.
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await waitFor(() => expect(frame.dataset.fade).toBe("bottom"));
     const observer = ControllableResizeObserver.instances.at(-1);
-    expect(observer?.observed.has(editor)).toBe(true);
-    expect(observer?.observed.has(content)).toBe(true);
-    expect(frame.dataset.overflows).toBe("true");
-    expect(frame.dataset.fade).toBe("bottom");
+    const observed = (): ReadonlySet<Element> | undefined => observer?.observed;
+    const first = screen.getByTestId("first");
+    const last = screen.getByTestId("last");
+    expect(observed()).toEqual(new Set([frame, editor, first, last]));
+
+    const added = document.createElement("p");
+    editor.append(added);
+    await waitFor(() =>
+      expect(observed()).toEqual(new Set([frame, editor, first, last, added])),
+    );
+    added.remove();
+    await waitFor(() =>
+      expect(observed()).toEqual(new Set([frame, editor, first, last])),
+    );
+  });
+
+  it("draws the new fade after an observer younger than its own was told of the text", async () => {
+    render(<Harness enabled tick={0} showEditor />);
+    const frame = screen.getByTestId("frame");
+    const editor = screen.getByTestId("editor");
+    const metrics = attachMetrics(editor, {
+      scrollHeight: 100,
+      clientHeight: 100,
+      scrollTop: 0,
+    });
+    // ProseMirror's own, when the editor was made after the frame.
+    const fadeAsToldOfText: Array<string | undefined> = [];
+    const younger = new MutationObserver(() => {
+      fadeAsToldOfText.push(frame.dataset.fade);
+    });
+    younger.observe(editor, { characterData: true, subtree: true });
+
+    const text = document.createTextNode("One line");
+    screen.getByTestId("last").append(text);
+    metrics.scrollHeight = 240;
+    text.data = "A longer text";
+    await waitFor(() => expect(frame.dataset.fade).toBe("bottom"));
+    younger.disconnect();
+    expect(fadeAsToldOfText).toEqual(["none"]);
   });
 });
