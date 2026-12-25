@@ -5,6 +5,7 @@ import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { ChatMessageActionsInput } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { InlineEditState } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /** Chat actions that do nothing, with `editUserMessage` the test supplies. */
 export function fakeChatActions(
@@ -151,6 +152,7 @@ export function inputWith(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
     ...overrides,
   };

@@ -1,6 +1,6 @@
 import { useReducer, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -11,6 +11,7 @@ import {
   createInitialChatTileUiState,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
 import {
   createRealSignInBinding,
   type RealSignInBinding,
@@ -25,6 +26,15 @@ import {
   type ChatScript,
   type DetailedBeside,
 } from "@/lib/chat/__tests__/focused-and-detailed-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  fileComputer,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
+import { messageFiles } from "@/lib/composer/message-files";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -80,7 +90,11 @@ function wrapper({ children }: { readonly children: ReactNode }): ReactNode {
 }
 
 /** An open edit of `edited`, over the tile's own UI state. */
-function openEdit(script: ChatScript, window: TranscriptWindow) {
+function openEdit(
+  script: ChatScript,
+  window: TranscriptWindow,
+  supplyFiles: ChatFilesSupply,
+) {
   const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
   const records = hydratedRecords(window);
   const input = inputWith({
@@ -89,6 +103,7 @@ function openEdit(script: ChatScript, window: TranscriptWindow) {
     transcriptWindow: window,
     transcripts: detailed.views,
     chatActions: fakeChatActions(editUserMessage),
+    supplyFiles,
   });
   const view = renderHook(
     () => {
@@ -125,7 +140,7 @@ function openEdit(script: ChatScript, window: TranscriptWindow) {
 }
 
 function focusedEdit(script: ChatScript) {
-  return openEdit(script, focusedWindowOf(script));
+  return openEdit(script, focusedWindowOf(script), supplyWithNoComputer);
 }
 
 describe("saving an edit from the Focused view", () => {
@@ -133,6 +148,7 @@ describe("saving an edit from the Focused view", () => {
     const onDetailed = openEdit(
       FILES_CHANGED,
       detailedLoadOf(FILES_CHANGED, null).loaded,
+      supplyWithNoComputer,
     );
     onDetailed.save();
     const expected = {
@@ -228,5 +244,84 @@ describe("Save pressed while Detailed's rows are on their way", () => {
     edit.load();
 
     expect(edit.editUserMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Save pressed on an edit with a file, while the rows are on their way", () => {
+  /** An edit that names `file`, whose file step answers once `release` runs. */
+  function editWithFile(file: DeviceFile) {
+    const computer = fileComputer({
+      hostId: "host-1",
+      files: [file],
+      held: [file],
+    });
+    const uploaded = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    const supply = vi.fn<ChatFilesSupply>(async (content, press) => {
+      const outcome = await computer.supply(content, press);
+      uploaded.resolve();
+      await answered.promise;
+      return outcome;
+    });
+    const edit = openEdit(NO_FILES, focusedWindowOf(NO_FILES), supply);
+    act(() =>
+      edit.editing()?.onSnapshot(docOfDeviceFiles([file]), { from: 1, to: 1 }),
+    );
+    /** Brings the rows in, and waits until the computer has the file. */
+    const loadAndUpload = async (): Promise<void> => {
+      edit.load();
+      expect(supply).toHaveBeenCalledTimes(1);
+      await uploaded.promise;
+    };
+    // The held content is let go of once the Save has ended, sent or not.
+    const release = async (): Promise<void> => {
+      await act(async () => {
+        answered.resolve();
+        await waitFor(() => expect(heldComposerContents()).toEqual([]));
+      });
+    };
+    return { ...edit, supply, loadAndUpload, release };
+  }
+
+  it("waits for the rows, then for the file, and sends once", async () => {
+    const file = await deviceFile("a.csv");
+    const edit = editWithFile(file);
+
+    edit.save();
+    expect(edit.supply).not.toHaveBeenCalled();
+    await edit.loadAndUpload();
+    edit.save();
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+    await edit.release();
+
+    expect(edit.supply).toHaveBeenCalledTimes(1);
+    expect(edit.editUserMessage).toHaveBeenCalledTimes(1);
+    expect(
+      messageFiles(edit.editUserMessage.mock.calls[0][0].content).map(
+        ({ hash }) => hash,
+      ),
+    ).toEqual([file.hash]);
+  });
+
+  it("sends nothing once the edit is cancelled during the wait for the file", async () => {
+    const edit = editWithFile(await deviceFile("a.csv"));
+
+    edit.save();
+    await edit.loadAndUpload();
+    act(() => edit.editing()?.onCancel());
+    await edit.release();
+
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing once another account signs in during the wait for the file", async () => {
+    const edit = editWithFile(await deviceFile("a.csv"));
+
+    edit.save();
+    await edit.loadAndUpload();
+    await act(() => signIn.switchTo("user-b"));
+    await edit.release();
+
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
   });
 });

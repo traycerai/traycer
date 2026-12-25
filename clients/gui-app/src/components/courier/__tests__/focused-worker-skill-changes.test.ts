@@ -384,6 +384,68 @@ const STEERED_CHATS: readonly Chat[] = [
   },
 ];
 
+/** A worker's message starts the chat, with a silent turn. */
+const openedSilently = (
+  rest: Pick<Chat, "messages" | "events">,
+): Pick<Chat, "messages" | "events"> => ({
+  messages: [
+    agentMessage("w-1", WORKER, "Report", 10),
+    assistant("t-s", [call("read", 20, {})], 30),
+    ...rest.messages,
+  ],
+  events: [completed("t-s", 31), ...rest.events],
+});
+
+const OPENED_SILENTLY = openedSilently({
+  messages: [
+    person("m-1", 100),
+    assistant("t-a", [sendToPerson("a-1", 110, {})], 120),
+  ],
+  events: [completed("t-a", 121)],
+});
+
+const FIRST_TURN_CHATS: readonly Chat[] = [
+  {
+    name: "in a silent first turn, before the person's first message",
+    ...OPENED_SILENTLY,
+    changedAt: [25, 35, 115],
+  },
+  {
+    name: "in a silent first turn, before one that draws",
+    ...openedSilently({
+      messages: [
+        agentMessage("w-2", WORKER, "Report", 100),
+        assistant("t-a", [sendToPerson("a-1", 110, {})], 120),
+      ],
+      events: [completed("t-a", 121)],
+    }),
+    changedAt: [25, 35, 115],
+  },
+  {
+    name: "in the first turn, silent until the person's message steered it",
+    messages: [
+      agentMessage("w-1", WORKER, "Report", 10),
+      person("m-1", 50),
+      assistant(
+        "t-a",
+        [
+          call("read", 20, {}),
+          personSteer("m-1", 50),
+          sendToPerson("a-1", 60, {}),
+        ],
+        70,
+      ),
+    ],
+    events: [completed("t-a", 71)],
+    changedAt: [25, 55],
+  },
+  {
+    name: "in the only turn, a silent one",
+    ...openedSilently({ messages: [], events: [] }),
+    changedAt: [25, 35],
+  },
+];
+
 /** What the Focused view shows down the chat: each row's bubbles and lines. */
 function shown(
   rows: readonly ChatMessage[],
@@ -477,7 +539,7 @@ function focused(chat: Chat, loadsLeftOut: boolean) {
   };
 }
 
-describe.each([...CHATS, ...MORE_CHATS, ...STEERED_CHATS])(
+describe.each([...CHATS, ...MORE_CHATS, ...STEERED_CHATS, ...FIRST_TURN_CHATS])(
   "a worker's skill change $name",
   (chat) => {
     const changes = chat.changedAt.map((at) =>
@@ -504,3 +566,59 @@ describe.each([...CHATS, ...MORE_CHATS, ...STEERED_CHATS])(
     );
   },
 );
+
+describe("a worker's skill change from before the first row Focused draws", () => {
+  const chat: Chat = {
+    name: "opened silently",
+    ...OPENED_SILENTLY,
+    changedAt: [25],
+  };
+  const changes = [workerChange("notes", 25)];
+
+  it("does not jump to the top while the index does not name the oldest rows", () => {
+    const { rows, window } = focused(
+      {
+        name: "opened by the person",
+        messages: [
+          person("m-1", 10),
+          assistant("t-a", [sendToPerson("a-1", 20, {})], 30),
+          agentMessage("w-1", WORKER, "Report", 40),
+          assistant("t-s", [call("read", 50, {})], 60),
+          person("m-2", 100),
+        ],
+        events: [completed("t-a", 31), completed("t-s", 61)],
+        changedAt: [55],
+      },
+      false,
+    );
+    const newest = rows.filter(({ id }) => id === "m-2");
+    const partly = {
+      ...window,
+      skeleton: window.skeleton.map((entry, ordinal) =>
+        ordinal < 2 ? undefined : entry,
+      ),
+      skeletonComplete: false,
+    };
+
+    expect(partly.skeleton.map((entry) => entry?.rowId)).toEqual([
+      undefined,
+      undefined,
+      "w-1",
+      "m-2",
+    ]);
+    expect(laidInto(newest, [workerChange("notes", 55)], partly)).toBe(newest);
+  });
+
+  it("comes with that row", () => {
+    const { rows, window } = focused(chat, false);
+    const later = rows.filter(({ id }) => id !== "m-1");
+
+    expect(laidInto(later, changes, window)).toBe(later);
+  });
+
+  it("is not drawn when it was made before the chat began", () => {
+    const { rows, window } = focused(chat, false);
+
+    expect(laidInto(rows, [workerChange("notes", 5)], window)).toBe(rows);
+  });
+});

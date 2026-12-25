@@ -8,6 +8,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptIndex } from "@/stores/chats/transcript-window";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   answer,
   bothWindows,
@@ -230,7 +231,7 @@ describe("transcript views: the window beside the session's", () => {
         ],
       };
       harness.handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: OWNER_ID },
         settings: {
           harnessId: "claude",

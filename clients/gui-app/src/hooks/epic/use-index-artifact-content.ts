@@ -44,7 +44,7 @@ import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import type { IndexArtifactPathSource } from "@/lib/host/resolve-index-artifact-path";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
 import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,

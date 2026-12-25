@@ -24,8 +24,9 @@ import type {
  * The Focused index names no turn that draws nothing by itself. A change made
  * in one goes by the rows the index does list: into the turn drawn before it,
  * or, past a message the person sent since, into the turn after that message.
- * Where another message stands there, it does get a row of its own, which the
- * list seats after the first ({@link rowBeforeRowBetweenTurns}).
+ * Where another message stands there, or the person's first message follows, it
+ * does get a row of its own, which the list seats after the row before it
+ * ({@link rowBeforeRowBetweenTurns}).
  */
 
 /**
@@ -133,6 +134,9 @@ export function workerSkillChangesByTurn(
 
 const AFTER_ROW_KEY = "after:";
 
+/** No row: what stands after it stands before every other. */
+const NO_ROW = "";
+
 /** Where the changes that stand after the row `rowId`, no turn's, are kept. */
 function afterRowKey(rowId: string): string {
   return `${AFTER_ROW_KEY}${rowId}`;
@@ -210,6 +214,26 @@ function rowsWithPlace(
   });
 }
 
+/**
+ * When the rows before the first place began: a change made since, but before
+ * that place, was made in a turn that draws nothing. `null` when there is no
+ * such row, or the index does not name them all yet.
+ */
+function beganBefore(
+  first: FocusedPlace | undefined,
+  window: TranscriptWindow,
+): number | null {
+  const { rowCount, skeleton, carriedSkeleton } = window;
+  let began: number | null = null;
+  for (let ordinal = 0; ordinal < rowCount; ordinal += 1) {
+    const entry = skeleton[ordinal] ?? carriedSkeleton[ordinal];
+    if (entry === undefined) return null;
+    if (entry.rowId === first?.rowId) break;
+    began ??= entry.createdAt;
+  }
+  return began;
+}
+
 /** {@link workerSkillChangesByTurn} by the rows a Focused window lists. */
 function focusedChangesByTurn(
   changes: readonly WorkerSkillChange[],
@@ -217,14 +241,24 @@ function focusedChangesByTurn(
   window: TranscriptWindow,
 ): WorkerSkillChangesByTurn {
   const places = focusedPlaces(rows, window);
+  const first = places.at(0);
+  const began = beganBefore(first, window);
+  // One that would stand right before a message comes with it, as one in a turn
+  // comes with the turn.
+  const opens =
+    began !== null &&
+    (first === undefined ||
+      first.turnKey !== null ||
+      rows.some((row) => row.id === first.rowId));
   const byTurn = new Map<string, WorkerSkillChange[]>();
   for (const change of changes) {
     const before = places.findLastIndex(({ at }) => at <= change.at);
-    if (before === -1) continue;
+    if (before === -1 && !(opens && began <= change.at)) continue;
+    const place = before === -1 ? null : places[before];
     const key =
-      places[before].turnKey ??
+      place?.turnKey ??
       places.at(before + 1)?.turnKey ??
-      afterRowKey(places[before].rowId);
+      afterRowKey(place?.rowId ?? NO_ROW);
     const held = byTurn.get(key);
     if (held === undefined) byTurn.set(key, [change]);
     else held.push(change);
@@ -324,8 +358,10 @@ export function withWorkerSkillChanges(
   }
   const isAfterRow = (row: ChatMessage): boolean =>
     byTurn.has(afterRowKey(row.id));
-  if (byRow.size === 0 && !rows.some(isAfterRow)) return rows;
-  return rows.flatMap((row) => {
+  const opening = byTurn.get(afterRowKey(NO_ROW));
+  if (byRow.size === 0 && opening === undefined && !rows.some(isAfterRow))
+    return rows;
+  const laidRows = rows.flatMap((row) => {
     const held = byRow.get(row);
     const after = byTurn.get(afterRowKey(row.id));
     // In Focused a change can stand in a turn that started after it was made.
@@ -338,13 +374,17 @@ export function withWorkerSkillChanges(
           rowWithChanges(rowBetweenTurns(row.id, after[0]), after, opensAt),
         ];
   });
+  if (opening === undefined) return laidRows;
+  const first = rowBetweenTurns(NO_ROW, opening[0]);
+  return [rowWithChanges(first, opening, first.createdAt), ...laidRows];
 }
 
 const BETWEEN_TURNS_ROW = "worker-skills:";
 
 /**
  * The id of the row that a row of nothing but workers' changes stands right
- * after, or `null` when `rowId` is no such row. The index names none of them.
+ * after, empty for one that stands before every other, or `null` when `rowId`
+ * is no such row. The index names none of them.
  */
 export function rowBeforeRowBetweenTurns(rowId: string): string | null {
   return rowId.startsWith(BETWEEN_TURNS_ROW)
@@ -354,7 +394,7 @@ export function rowBeforeRowBetweenTurns(rowId: string): string | null {
 
 const rowsBetweenTurns = new WeakMap<WorkerSkillChange, ChatMessage>();
 
-/** The empty row after the row `rowId`, for changes of which `first` is the first. */
+/** The empty row after the row `rowId`, if any, for changes of which `first` is the first. */
 function rowBetweenTurns(rowId: string, first: WorkerSkillChange): ChatMessage {
   const id = `${BETWEEN_TURNS_ROW}${rowId}`;
   const held = rowsBetweenTurns.get(first);

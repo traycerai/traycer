@@ -102,6 +102,7 @@ import {
   type HideKind,
 } from "./chat-scroll-model-support";
 import { BotsViewProviders } from "./chat-scroll-model-bots";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * THE WINDOWED LINE of `chat-scroll-model.tsx` (`?line=windowed`): the line
@@ -1786,7 +1787,7 @@ function runBurstStep(step: BurstStep): void {
 /** What the tile's `dispatchUserSend` does with a composer submit. */
 function sendFromComposer(text: string): string {
   const sent = handle.store.getState().sendMessage({
-    content: promptContent(text),
+    content: sendable(promptContent(text)),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],

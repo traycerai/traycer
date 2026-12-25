@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
-import { hasTileSurfaceLiveFrame } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { hasTileSurfaceLiveFrame } from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import {
   SandboxFrame,
   type SandboxFrameProps,

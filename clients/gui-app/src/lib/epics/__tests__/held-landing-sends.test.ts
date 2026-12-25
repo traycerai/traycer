@@ -2122,6 +2122,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     ];
     vi.doMock("@/hooks/host/use-composer-surface-host-pin", () => ({
       useComposerSurfaceHostPin: () => ({ honoredSelection: null }),
+      useComposerSurfacePick: () => ({ honoredSelection: null }),
     }));
     vi.doMock("@/hooks/host/use-effective-host-id", async (importOriginal) => ({
       ...(await importOriginal<

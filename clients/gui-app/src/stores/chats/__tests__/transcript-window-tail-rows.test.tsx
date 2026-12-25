@@ -879,6 +879,102 @@ describe("the bots view during a void", () => {
     expect(plan(botsRows(otherAnchor, true))).toContain("placeholder:" + key);
   });
 
+  // A steer whose own message record is gone: its words, sender and time are
+  // in the turn's steer block alone, and the index names it by queue item.
+  function recordlessSteerReply() {
+    const { first, continuation } = splitRecords();
+    const reply = {
+      ...continuation,
+      blocks: continuation.blocks.map((block) =>
+        block.type === "steer"
+          ? { ...block, sender: agentSender("worker-1") }
+          : block,
+      ),
+    };
+    const only = (fromOrdinal: number, rowId: string) =>
+      windowOf({
+        rowCount: 3,
+        skeletonComplete: true,
+        invalidated: false,
+        skeleton: [
+          skelAssistant("t:part:0", 1000, 128),
+          skelUser("steer:q", 1000, "Steer", 128),
+          skelAssistant("t:part:1", 1000, 128),
+        ],
+        spans: [{ fromOrdinal, rowIds: [rowId], messages: [first, reply] }],
+      });
+    return {
+      fromSibling: only(2, "assistant:t:part:1"),
+      fromOwnRange: only(1, "steer:q"),
+    };
+  }
+
+  // The chat's own list: the bots view hides a message another agent sent.
+  function steerRow(window: TranscriptWindow): TranscriptListRow | undefined {
+    return transcriptListRows({
+      window,
+      rendered: renderedOf(window),
+      splitLongTurns: true,
+      oldHistory: null,
+    }).find((row) => row.key === "steer:q");
+  }
+
+  it("draws a steer without a message record from its held turn as its own range draws it", () => {
+    const { fromSibling, fromOwnRange } = recordlessSteerReply();
+
+    const drawn = steerRow(fromSibling);
+    expect(drawn).toMatchObject({
+      kind: "hydrated",
+      ordinal: 1,
+      model: {
+        content: "Steer",
+        senderLabel: "Worker worker-1",
+        sentAt: 2000,
+        createdAt: 1000,
+      },
+    });
+    expect(drawn).toEqual(steerRow(fromOwnRange));
+    // Its own range is still asked for.
+    expect(
+      planTranscriptHydration(
+        fromSibling,
+        { fromOrdinal: 1, toOrdinal: 2 },
+        [],
+      ),
+    ).toEqual({ fromOrdinal: 1, toOrdinal: 2 });
+  });
+
+  it("keeps a steer without a message record drawn while its turn is updated or the index replaced", () => {
+    const { fromSibling: win } = recordlessSteerReply();
+    const drawn = steerRow(win);
+
+    expect(steerRow({ ...win, staleSpans: win.spans, spans: [] })).toEqual(
+      drawn,
+    );
+    expect(steerRow(reindexedAt(win, 2, 3))).toEqual(drawn);
+  });
+
+  it("leaves a steer without a message record a placeholder when it is refused or its turn is not held whole", () => {
+    const { fromSibling: win } = recordlessSteerReply();
+    const [served] = win.spans;
+
+    for (const other of [
+      { ...win, unavailableRowIds: ["steer:q"] },
+      { ...win, unavailableRowOrdinals: [1] },
+      { ...win, spans: [{ ...served, messageIds: ["b"] }] },
+      {
+        ...win,
+        skeleton: [
+          win.skeleton[0],
+          skelUser("steer:q", 999, "Steer", 128),
+          win.skeleton[2],
+        ],
+      },
+    ]) {
+      expect(steerRow(other)?.kind).toBe("placeholder");
+    }
+  });
+
   it.each(["sibling", "inline"])(
     "keeps both replies in order during a shrink and interrupted replacement (%s)",
     (source) => {

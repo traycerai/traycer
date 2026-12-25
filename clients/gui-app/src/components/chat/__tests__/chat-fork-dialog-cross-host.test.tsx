@@ -548,6 +548,10 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  newBotSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
@@ -830,6 +834,7 @@ function seedHostSlot(hostId: string, path: string): void {
 
 describe("ChatForkDialog cross-host routing", () => {
   beforeEach(() => {
+    useSurfaceHostSelectionStore.setState({ selections: {} });
     dialogMocks.createMutate.mockReset();
     dialogMocks.sideConversation.mockReset();
     dialogMocks.sideConversation.mockReturnValue({ kind: "fork" });
@@ -944,6 +949,38 @@ describe("ChatForkDialog cross-host routing", () => {
       );
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });
+
+    it.each([
+      { side: { kind: "fork" } as const, pinAfter: undefined },
+      {
+        side: { kind: "thread", botChatId: "bot-chat-1" } as const,
+        pinAfter: OTHER_HOST_ID,
+      },
+    ])(
+      "an accepted $side.kind leaves the task's pin as $pinAfter",
+      async ({ side, pinAfter }) => {
+        dialogMocks.sideConversation.mockReturnValue(side);
+        const pinKey = newBotSurfaceKey("epic-test");
+        useSurfaceHostSelectionStore.setState({
+          selections: { [pinKey]: OTHER_HOST_ID },
+        });
+        renderDialog(forkTarget({}), ignoreOpenChange);
+        await submitFork();
+        expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+          OTHER_HOST_ID,
+        );
+
+        act(() => {
+          dialogMocks.createMutate.mock.calls[0][1].onSuccess({
+            chatId: "forked-1",
+          });
+        });
+
+        expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+          pinAfter,
+        );
+      },
+    );
 
     it("on another host asks where the fork goes for that host, and sends no thread when it is a plain fork", async () => {
       renderDialog(forkTarget({}), ignoreOpenChange);

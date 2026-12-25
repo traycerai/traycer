@@ -13,6 +13,7 @@ import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { setMobileApp } from "@/lib/mobile-app";
 import { loadTranscriptInBackground } from "@/stores/chats/background-transcript";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   isOrdinalSeated,
   type TranscriptIndex,
@@ -144,7 +145,7 @@ function send(store: StoreApi<ChatSessionState>): void {
     content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
   };
   const sent = store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: {
       ultracode: false,

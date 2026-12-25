@@ -728,6 +728,7 @@ interface ObservableFileRoute extends ComposerFileRoute {
 function observableFileRoute(): ObservableFileRoute {
   return {
     target: targetFor(freshHostId("composer-host")),
+    awaitsUpload: true,
     put: okPut(),
     settleDraft: () => undefined,
   };

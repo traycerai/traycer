@@ -34,6 +34,15 @@ const mockedIdentityModule = vi.hoisted(() => () => ({
 
 vi.mock("@/lib/browser-tab-identity", mockedIdentityModule);
 
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (await import("./new-task-host-seams")).newAccountFactsModule(
+    await importOriginal(),
+  ),
+);
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (await import("./new-task-host-seams")).newBotHostModule(),
+);
+
 /**
  * A duplicated tab claiming this tab's id, as the real claim channel delivers
  * it: the id changes and subscribers are notified, with NO render of this

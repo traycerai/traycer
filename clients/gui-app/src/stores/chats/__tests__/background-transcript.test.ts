@@ -7,6 +7,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { StoreApi } from "zustand";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import {
   loadTranscriptInBackground,
@@ -141,7 +142,7 @@ function send(run: BackgroundRun, kind: Send) {
   if (kind === "a message queued behind a running turn") startTurn(run);
   const state = run.screenStore.getState();
   const draft = {
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user" as const, userId: OWNER_ID },
     settings: SETTINGS,
   };

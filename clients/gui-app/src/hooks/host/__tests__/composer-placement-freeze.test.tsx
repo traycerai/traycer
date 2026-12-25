@@ -24,6 +24,14 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 // The composer key is now the BROWSER TAB's identity, not the literal
 // `"browser"` every tab used to share. Pinned to a known id here so the key
 // this suite asserts against is the one the hook actually builds.
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (await import("./new-task-host-seams")).newAccountFactsModule(
+    await importOriginal(),
+  ),
+);
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (await import("./new-task-host-seams")).newBotHostModule(),
+);
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
   // See `composer-surface-pin.test.tsx` - the hook subscribes, so a wholesale
@@ -99,7 +107,17 @@ afterEach(() => {
 
 describe("composer placement freezes its submit client", () => {
   it("resolves the READ client from the pin and the SUBMIT client from the resolution", () => {
-    const { result } = renderHook(() => useComposerPlacement(null));
+    // Following means the serving computer answered the order for a new task.
+    useSelectionAuthorityStore.getState().applyKernelSnapshot({
+      attached: true,
+      targetHostId: "host-effective",
+      effectiveHostId: "host-effective",
+      servingPeer: { kind: "computer", hostId: "host-effective" },
+      noPeerPresentation: null,
+      leases: [{ hostId: "host-effective", status: "ready", dead: null }],
+      selectionRevision: 1,
+    });
+    const { result } = renderHook(() => useComposerPlacement(null, null));
 
     // Following: `selection` is null, so the read client is the mutable
     // app-wide one - correct, because reads SHOULD re-point on a failover.
@@ -119,7 +137,7 @@ describe("composer placement freezes its submit client", () => {
     useSurfaceHostSelectionStore
       .getState()
       .setSelection(COMPOSER_KEY, "host-pinned");
-    const { result } = renderHook(() => useComposerPlacement(null));
+    const { result } = renderHook(() => useComposerPlacement(null, null));
 
     expect(result.current.target.client?.getActiveHostId()).toBe("host-pinned");
     expect(result.current.submitTarget.client?.getActiveHostId()).toBe(
@@ -131,7 +149,7 @@ describe("composer placement freezes its submit client", () => {
     useSurfaceHostSelectionStore
       .getState()
       .setSelection(COMPOSER_KEY, "host-pinned");
-    const { result } = renderHook(() => useComposerPlacement("host-row"));
+    const { result } = renderHook(() => useComposerPlacement("host-row", null));
 
     expect(result.current.target.resolvedHostId).toBe("host-row");
     expect(result.current.submitTarget.client?.getActiveHostId()).toBe(
@@ -143,7 +161,7 @@ describe("composer placement freezes its submit client", () => {
   });
 
   it("carries every other placement field through to the submit target", () => {
-    const { result } = renderHook(() => useComposerPlacement(null));
+    const { result } = renderHook(() => useComposerPlacement(null, null));
     const { client: _readClient, ...readRest } = result.current.target;
     const { client: _submitClient, ...submitRest } =
       result.current.submitTarget;
@@ -174,7 +192,7 @@ describe("composer placement freezes its submit client", () => {
     });
     mocks.effectiveHostId.current = "host-b";
 
-    const { result } = renderHook(() => useComposerPlacement(null));
+    const { result } = renderHook(() => useComposerPlacement(null, null));
 
     expect(result.current.pin.honoredSelection).toBe("host-a");
     expect(result.current.target.client?.getActiveHostId()).toBe("host-a");
