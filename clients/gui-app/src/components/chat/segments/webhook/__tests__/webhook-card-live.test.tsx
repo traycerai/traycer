@@ -447,6 +447,20 @@ describe("a webhook's card for someone without the connector right", () => {
       expect(maybeButton(name)).toBeNull();
   });
 
+  it.each([
+    { state: "asks", shown: stamp({}), name: "Allow" },
+    { state: "failed", shown: stamp({ state: "failed" }), name: "Try again" },
+  ])(
+    "still offers $name, while it $state, when the right could not be read",
+    async (scene) => {
+      mount({ stamp: scene.shown, right: "failed" });
+
+      expect(
+        await screen.findByRole("button", { name: scene.name }),
+      ).toBeTruthy();
+    },
+  );
+
   it("offers no answer until the right is read", async () => {
     mount({ right: "unread" });
     await waitFor(() =>

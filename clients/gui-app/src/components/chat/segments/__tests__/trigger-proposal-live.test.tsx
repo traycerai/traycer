@@ -77,6 +77,7 @@ const state = vi.hoisted(() => ({
   dismissed: false,
   /** Set for a person without the connector right. */
   noConnectorRight: false,
+  mentionsFailure: false,
   requests: [] as unknown[],
   allowWrites: [] as unknown[],
   dismissRequests: [] as unknown[],
@@ -325,6 +326,7 @@ function answer(
         },
       };
     case "mentions.list":
+      if (state.mentionsFailure) return { kind: "not_found" };
       return mentionsAnswer(!state.noConnectorRight);
     case "bindings.allow": {
       state.allowWrites.push(request.write);
@@ -434,6 +436,7 @@ beforeEach(() => {
   state.allowFailure = false;
   state.dismissed = false;
   state.noConnectorRight = false;
+  state.mentionsFailure = false;
   state.requests = [];
   state.allowWrites = [];
   state.dismissRequests = [];
@@ -456,19 +459,47 @@ afterEach(() => {
 });
 
 describe("TriggerProposalLive", () => {
-  it.each([
-    { step: "Allow", installKeys: ["sentry-install-1"] },
-    { step: "Connect", installKeys: [] },
-  ])(
+  /** Each button that adds, with a proposal and accounts that offer it. */
+  const ADDING_STEPS: ReadonlyArray<{
+    readonly step: string;
+    readonly installKeys: string[];
+    readonly proposal: TriggerProposalStamp;
+  }> = [
+    {
+      step: "Allow",
+      installKeys: ["sentry-install-1"],
+      proposal: {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["sentry-install-1"],
+        },
+      },
+    },
+    { step: "Connect", installKeys: [], proposal: PROPOSAL },
+  ];
+
+  it.each(ADDING_STEPS)(
     "offers no $step without the connector right, and says who can",
-    async ({ step, installKeys }) => {
+    async ({ step, installKeys, proposal }) => {
       state.noConnectorRight = true;
       state.installKeys = installKeys;
-      mount(PROPOSAL, { canEdit: true });
+      mount(proposal, { canEdit: true });
 
       await screen.findByText("Ask a team admin to change the triggers.");
 
       expect(screen.queryByRole("button", { name: step })).toBeNull();
+    },
+  );
+
+  it.each(ADDING_STEPS)(
+    "still offers $step when the right could not be read",
+    async ({ step, installKeys, proposal }) => {
+      state.mentionsFailure = true;
+      state.installKeys = installKeys;
+      mount(proposal, { canEdit: true });
+
+      expect(await screen.findByRole("button", { name: step })).toBeTruthy();
     },
   );
 
