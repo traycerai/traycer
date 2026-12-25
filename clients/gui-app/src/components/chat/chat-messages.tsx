@@ -4834,9 +4834,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const wasSurfaceVisibleRef = useRef(visible);
   // The scroll node's raw geometry at the moment it was concealed, or `null`
   // when the hide had already collapsed it (a `display:none` top-level tab;
-  // `readIntactConcealedGeometry` says how that is read). A retained in-pane chat
-  // is concealed with `visibility:hidden` (`use-mounted-pane-tabs.ts`) and its
-  // hosted record keeps its rect (`stable-tile-surface-host.tsx`), so the list
+  // `readIntactConcealedGeometry` says how that is read). A retained in-pane
+  // chat's hosted record keeps its rect while it is hidden and is laid out
+  // after every change (`stable-tile-surface-host.tsx`), so the list
   // never stops measuring and `scrollTop` survives. Replaying the saved anchor
   // over that intact list is not a no-op: LegendList's `scrollToOffset` /
   // `scrollToEnd` re-resolve unmeasured rows from an average-size snapshot

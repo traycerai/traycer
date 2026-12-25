@@ -19,9 +19,10 @@ import type { Browser, BrowserType, Page } from "@playwright/test";
 // app's window over its DevTools port. The display and Chromium's sandbox are
 // decided as `make dev-desktop` decides them, so no display is needed.
 //
-// An app is worker-scoped (`test.extend` with `{ scope: "worker" }`), and the
-// file says `test.describe.configure({ mode: "default" })`, so Electron starts
-// once for a file.
+// Tests that only read share one app: a worker-scoped fixture (`test.extend`
+// with `{ scope: "worker" }`) in a file that says
+// `test.describe.configure({ mode: "default" })`. A test that could stop the
+// page, or whose page keeps state in the storage they share, has its own.
 
 const GUI_APP_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
