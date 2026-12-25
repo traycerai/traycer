@@ -667,13 +667,14 @@ describe("useEvictedChatSend", () => {
     const { send, hold } = mount({ served: true, held: false });
     park(send, INPUT);
     await vi.waitFor(() => expect(hydrates).toHaveLength(1));
+    expect(send.result.current.parked).toHaveLength(1);
 
     act(() => {
       answer(0, (d) => d.resolve({ outcome: "hydrated" }));
     });
-    await vi.waitFor(() => expect(attempts).toBe(2));
+    await vi.waitFor(() => expect(send.result.current.parked).toEqual([]));
 
-    expect(send.result.current.parked).toEqual([]);
+    expect(attempts).toBe(2);
     expect(send.result.current.ready).toBe(false);
     expect(hold.result.current).toBe(false);
     expect(draftOf(CHAT.chatId)?.content).toEqual(INPUT.content);
