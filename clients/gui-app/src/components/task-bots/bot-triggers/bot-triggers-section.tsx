@@ -6,6 +6,7 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
 import { StandingList } from "@/components/task-bots/bot-triggers/standing-list";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
@@ -16,6 +17,10 @@ import {
   bindingDirty,
   removedDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  useListeningTriggers,
+  type ListeningTriggersRead,
+} from "@/hooks/bot-triggers/use-listening-triggers";
 import {
   serviceDraftKey,
   type BotTriggersController,
@@ -50,7 +55,9 @@ export function BotTriggersSection(props: {
     formKey: form === null ? null : openFormKey(form),
     choosing: adding === "choose",
   });
+  const choosing = listsServices(controller);
   const viewer = useBotConnectorViewer();
+  const listening = useListeningTriggers(bot, "slack");
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -68,17 +75,13 @@ export function BotTriggersSection(props: {
         addButton={addButton}
         onAsk={props.onAsk}
         controller={controller}
+        empty={controller.bindings.length === 0 && listening.none}
         canAdd={!sandboxRemoved}
-        choosing={adding === "choose"}
-        onToggle={() => setAdding(adding === "choose" ? null : "choose")}
+        choosing={choosing}
+        onToggle={() => setAdding(choosing ? null : "choose")}
       />
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {controller.loadFailed ? (
-        <LoadFailed
-          fetching={controller.loadFetching}
-          onRetry={controller.retryLoad}
-        />
-      ) : null}
+      <LoadFailed controller={controller} listening={listening} />
       {controller.phase === "loading" ? (
         <AgentSpinningDots
           className={undefined}
@@ -88,7 +91,7 @@ export function BotTriggersSection(props: {
         />
       ) : null}
       <UnavailableEdits controller={controller} />
-      {adding === "choose" && controller.canEdit && !sandboxRemoved ? (
+      {choosing && !sandboxRemoved ? (
         <TriggerServiceList
           services={controller.services}
           disabled={controller.saving}
@@ -122,6 +125,11 @@ export function BotTriggersSection(props: {
             />
           ))
         : null}
+      {bot === null ? null : (
+        <div hidden={form !== null} className="contents">
+          <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
+        </div>
+      )}
       {form === null ? <HeldEdits controller={controller} /> : null}
       {bot === null ? null : (
         <div hidden={form !== null} className="contents">
@@ -130,6 +138,18 @@ export function BotTriggersSection(props: {
       )}
     </section>
   );
+}
+
+/**
+ * Whether the list of services is open. It stays while an Add in it is saved,
+ * though the window takes the right to edit away for that time.
+ */
+function listsServices({
+  adding,
+  canEdit,
+  saving,
+}: BotTriggersController): boolean {
+  return adding === "choose" && (canEdit || saving);
 }
 
 function openFormKey(form: OpenTriggerForm): string {
@@ -240,9 +260,12 @@ function UnavailableEdits(props: {
 }
 
 function LoadFailed(props: {
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
+  readonly controller: BotTriggersController;
+  readonly listening: ListeningTriggersRead;
 }) {
+  const { controller, listening } = props;
+  if (!controller.loadFailed && !listening.failed) return null;
+  const fetching = controller.loadFetching || listening.fetching;
   return (
     <div className="flex items-center gap-2">
       <span className="text-ui-xs text-destructive">
@@ -252,11 +275,14 @@ function LoadFailed(props: {
         type="button"
         variant="ghost"
         size="xs"
-        disabled={props.fetching}
-        onClick={props.onRetry}
+        disabled={fetching}
+        onClick={() => {
+          if (controller.loadFailed) controller.retryLoad();
+          if (listening.failed) listening.retry();
+        }}
       >
         Retry
-        {props.fetching ? (
+        {fetching ? (
           <AgentSpinningDots
             className="ml-1"
             testId={undefined}
@@ -273,6 +299,7 @@ function TriggerHeading({
   addButton,
   onAsk,
   controller,
+  empty,
   canAdd,
   choosing,
   onToggle,
@@ -281,31 +308,31 @@ function TriggerHeading({
   readonly addButton: RefObject<HTMLButtonElement | null>;
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
+  readonly empty: boolean;
   readonly canAdd: boolean;
   readonly choosing: boolean;
   readonly onToggle: () => void;
 }) {
+  const adds = choosing && controller.saving;
   return (
     <div
       hidden={hidden}
       className="flex flex-wrap items-center justify-between gap-2"
     >
       <h2 className="text-ui-sm font-medium text-foreground">
-        {onAsk !== undefined &&
-        controller.phase === "ready" &&
-        controller.bindings.length === 0
+        {onAsk !== undefined && controller.phase === "ready" && empty
           ? "No triggers"
           : "Event triggers"}
       </h2>
       {canAdd &&
-      controller.canEdit &&
+      (controller.canEdit || choosing) &&
       controller.services.some((service) => service.provider !== "webhook") ? (
         <div className="flex flex-wrap gap-2">
           {onAsk !== undefined ? (
             <Button
               type="button"
               size="sm"
-              variant={controller.bindings.length === 0 ? "default" : "outline"}
+              variant={empty ? "default" : "outline"}
               disabled={onAsk === null || controller.saving}
               onClick={onAsk ?? undefined}
             >
@@ -318,6 +345,7 @@ function TriggerHeading({
             size="sm"
             variant="outline"
             aria-expanded={choosing}
+            disabled={adds}
             onClick={onToggle}
           >
             <Plus aria-hidden /> Add by hand

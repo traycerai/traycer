@@ -218,7 +218,7 @@ for (const viewport of [
         dialog.getByRole("region", { name: "Channels" }),
       ).toBeVisible();
       await expect(
-        dialog.getByRole("button", { name: "Connect Slack" }),
+        dialog.getByRole("button", { name: "Add to Slack" }),
       ).toBeVisible();
       await expectNoHorizontalOverflow(dialog);
 

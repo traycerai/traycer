@@ -66,6 +66,7 @@ export const PAGERDUTY: BotTriggerServiceAdvertisement = {
 };
 
 export const SERVICES = [
+  { key: "all", label: "All services" },
   { key: "service:PCHECK", label: "checkout-api" },
   { key: "service:PPAY", label: "payments" },
   { key: "service:PSEARCH", label: "search" },

@@ -70,7 +70,11 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  AnswersEvent,
+  ConnectorLine,
+  ConnectorPostStamp,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -256,8 +260,16 @@ export interface ToolSegment {
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
   readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // A message the call posted into a service: drawn as the message, with what
+  // became of it under it.
+  readonly connectorPost?: ConnectorPostStamp;
+  // The one quiet line the call leaves in the conversation.
+  readonly connectorLine?: ConnectorLine;
+  // The outside message this call answers, which it folds with.
+  readonly answersEvent?: AnswersEvent;
   // The question or secret request this call raised for a person
-  // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
+  // (`chat.subscribe@1.54`), or its request to hear more in a place: one of
+  // `input`, `secret` and `listening` is always there.
   // Absent for every other call and from an older host.
   readonly request?: ChatRequestStamp;
   // A sandbox the agent created, on the block the host writes for it beside
@@ -289,10 +301,6 @@ export interface ToolSegment {
   // call and from an older host. Never a send: no reader of a bot's message to
   // the person sees it.
   readonly personReaction?: ToolCallPersonReaction;
-  // What changed about one of the bot's services because of this call, in the
-  // server's words (`chat.subscribe@1.71`). Drawn as a quiet line of its own.
-  // Absent for every other call and from an older host.
-  readonly connectorLine?: ConnectorLine;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent
@@ -548,6 +556,10 @@ export type MessageSegment =
       kind: "text";
       markdown: string;
       externalReply?: ExternalReplyStamp;
+      /** Set on a message the bot posted into a service, drawn from its call. */
+      connectorPost?: ConnectorPostStamp;
+      /** The outside message it is about, which it folds with. */
+      answersEvent?: AnswersEvent;
       /**
        * The messages the person can send back with one click, on a bot's
        * message to the person the Focused view draws from its send. Absent
@@ -735,6 +747,8 @@ export interface InterviewSegment {
    * "Answered 0 of N" summary.
    */
   forkedWithoutAnswer: boolean;
+  /** The outside message it is asked for, which it folds with. */
+  answersEvent?: AnswersEvent;
 }
 
 /**
@@ -933,7 +947,14 @@ export interface ChatMessage {
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
-    "sender" | "replyable" | "late" | "occurredAt" | "event"
+    | "sender"
+    | "replyable"
+    | "late"
+    | "occurredAt"
+    | "place"
+    | "note"
+    | "event"
+    | "ended"
   >;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
@@ -977,7 +998,8 @@ export interface ChatMessage {
   /**
    * The member who wrote this user row, in a bot conversation: what the
    * row's picture is hashed from when it has none, as everywhere else the
-   * member is drawn. Absent on every other row.
+   * member is drawn. For a message from outside, a key of its writer's own
+   * (`outside:`), never a member's id. Absent on every other row.
    */
   senderUserId?: string;
   structuredContent: JsonContent | null;

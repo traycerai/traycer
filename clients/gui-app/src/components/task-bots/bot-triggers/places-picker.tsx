@@ -22,6 +22,7 @@ import { shownLabel } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   mostText,
   placeId,
+  placesIn,
   placesText,
   type NamedPlace,
 } from "@/hooks/bot-triggers/shared-trigger-places";
@@ -75,7 +76,7 @@ export function PlacesPicker(props: {
     );
   if (
     scope.status === "ready" &&
-    scope.options.length === 0 &&
+    placesIn(scope.options).length === 0 &&
     !scope.hasMore &&
     places === null
   )
@@ -194,7 +195,7 @@ function TickList(props: {
         placeholder={
           scope.whole === null
             ? `Search ${plural}`
-            : `Search ${scope.whole.length.toLocaleString()} ${plural}`
+            : `Search ${placesIn(scope.whole).length.toLocaleString()} ${plural}`
         }
       />
       <CommandList ref={list} label={plural} aria-multiselectable>

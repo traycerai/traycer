@@ -747,8 +747,23 @@ for (const size of [WIDE, PHONE]) {
       await add.click();
       const row = dialog.getByRole("group", { name: "PagerDuty" });
       await expect(row.getByText("High and low urgency")).toBeVisible();
+      if (!size.touch)
+        await expect(
+          dialog.getByRole("button", { name: "Add by hand" }),
+        ).toBeFocused();
       await shoot(page, info, `${prefix}-added`);
       await expectInside(row);
+    });
+
+    test("the list stays while Add is saved", async ({ page }, info) => {
+      const dialog = await openTriggers(page, size, "pagerduty-adding");
+      await dialog.getByRole("button", { name: "Add by hand" }).click();
+      const add = dialog.getByRole("button", { name: "Add PagerDuty" });
+      await add.click();
+      await expect(dialog.getByTestId("bot-trigger-adding")).toBeVisible();
+      await expect(add).toBeDisabled();
+      await shoot(page, info, `${prefix}-adding`);
+      await expectInside(dialog.getByRole("list", { name: "Services" }));
     });
 
     for (const [scene, line] of [

@@ -39,7 +39,7 @@ import type {
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import type { BotTriggersController } from "@/hooks/bot-triggers/use-bot-triggers";
 import {
-  sumCounts,
+  sumLevels,
   useTriggerCounts,
   useWeekCounts,
   type TriggerCountSource,
@@ -400,11 +400,8 @@ function EventCount(props: {
     want: "levels",
     scopeKeys,
   });
-  const byLevel = levels.get(scopeKey)?.byLevel;
   const count =
-    only === null
-      ? weeks.get(scopeKey)
-      : sumCounts(only.map((level) => byLevel?.[level]));
+    only === null ? weeks.get(scopeKey) : sumLevels(levels.get(scopeKey), only);
   if (count === undefined || count === null) return null;
   return (
     <span className="shrink-0 text-ui-sm text-muted-foreground">

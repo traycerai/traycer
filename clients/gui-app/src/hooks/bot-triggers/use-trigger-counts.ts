@@ -96,16 +96,31 @@ export function useWeekCounts(
 ): ReadonlyMap<string, string> {
   const counts = useTriggerCounts({ source, want: "week", scopeKeys });
   return new Map(
-    [...counts].flatMap(([scopeKey, { week }]) => {
-      const text = sumCounts([week]);
+    [...counts].flatMap(([scopeKey, { week, orMore }]) => {
+      const text = sumCounts([week], orMore?.includes("week") === true);
       return text === null ? [] : [[scopeKey, text]];
     }),
   );
 }
 
-/** The sum of `counts`, or null when one of them isn't known. */
-export function sumCounts(
+/**
+ * What a place created last week in all of `levels`, or null when one of them
+ * isn't known.
+ */
+export function sumLevels(
+  counts: ConnectorScopeCounts | undefined,
+  levels: readonly string[],
+): string | null {
+  return sumCounts(
+    levels.map((level) => counts?.byLevel?.[level]),
+    counts?.orMore?.includes("byLevel") === true,
+  );
+}
+
+/** `orMore`: the service didn't count to the end, so there may be more. */
+function sumCounts(
   counts: ReadonlyArray<number | null | undefined>,
+  orMore: boolean,
 ): string | null {
   let sum = 0;
   let more = false;
@@ -114,5 +129,7 @@ export function sumCounts(
     sum += count;
     more ||= count >= CONNECTOR_COUNT_LIMIT;
   }
-  return `${sum.toLocaleString()}${more ? "+" : ""}`;
+  const shown = sum.toLocaleString();
+  if (orMore) return `${shown} or more`;
+  return more ? `${shown}+` : shown;
 }

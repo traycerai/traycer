@@ -65,20 +65,14 @@ import {
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
 import { useConnectorServicesWatch } from "@/hooks/environment/use-connector-services-watch";
-import { useHostMutation } from "@/hooks/host/use-host-query";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import {
-  connectorProposalMutationKeys,
-  connectorProposalQueryKeys,
-} from "@/lib/query-keys";
+import { connectorProposalQueryKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
@@ -103,10 +97,7 @@ import {
   type ProposalEnvironmentResolver,
   type ProposalServicesRead,
 } from "./connector-proposal-policy";
-
-function chatIdOf(address: ChatSessionAddress): string {
-  return typeof address === "string" ? address : address.chatId;
-}
+import { chatIdOf, useProposalDismiss } from "./use-proposal-dismiss";
 
 function environmentReadOf(
   enabled: boolean,
@@ -656,45 +647,6 @@ export function ConnectorProposalLive(props: ProposalProps) {
 function GithubProposal(props: ProposalProps) {
   const ownership = useWindowHostOwnership();
   return <LiveCard {...props} restrictPersonal={ownership !== "not-team"} />;
-}
-
-function useProposalDismiss(
-  session: ChatTileSessionValue | null,
-  blockId: string,
-) {
-  const binding = useHostBinding();
-  const environmentSubject = environmentSubjectOf(session);
-  const sessionHostId = session === null ? null : session.hostId;
-  const client = useMemo(
-    () =>
-      sessionHostId === null
-        ? null
-        : resolveNamedHostClient(binding, sessionHostId),
-    [binding, sessionHostId],
-  );
-  // A host without the method is offered no Dismiss.
-  const dismissSupported = useHostSupportsMethod(
-    sessionHostId,
-    "chat.connectorProposal",
-  );
-  const dismissMutation = useHostMutation({
-    client,
-    method: "chat.connectorProposal",
-    mapVariables: (request: ChatConnectorProposalRequest) => request,
-    options: {
-      mutationKey: connectorProposalMutationKeys.dismiss({
-        hostId: sessionHostId ?? "",
-        epicId: environmentSubject.taskId,
-        chatId: environmentSubject.chatId,
-        blockId,
-      }),
-    },
-  });
-
-  return {
-    dismissMutation,
-    hostCanDismiss: client !== null && dismissSupported,
-  };
 }
 
 function LiveCard(
