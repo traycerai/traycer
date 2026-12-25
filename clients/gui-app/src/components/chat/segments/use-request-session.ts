@@ -143,7 +143,9 @@ type ExternalMessage = Extract<
  * The message a waiting approval of the running turn answers, for the card
  * that holds the turn: it has no stamp of its own. The message the turn
  * started on, while the turn has been given no other, as the host marks what a
- * turn writes. `null` for a call of any other turn.
+ * turn writes. `null` for a call of any other turn, and while a sub-agent an
+ * earlier turn launched is still running: it asks inside this turn, and its
+ * card does not say so.
  */
 export function useRunningTurnMessage(approvalId: string): string | null {
   const store = useCardSession();
@@ -168,6 +170,12 @@ function runningTurnMessageOf(
     ),
     ...(state.liveAssistantMessage?.blocks ?? []),
   ];
+  const fromEarlier = (state.backgroundItems ?? []).some(
+    (item) =>
+      (item.kind === "subagent" || item.kind === "workflow") &&
+      !blocks.some(({ blockId }) => blockId === item.blockId),
+  );
+  if (fromEarlier) return null;
   // A file edit's blocks are numbered under its approval's id.
   return blocks.some(
     ({ blockId }) =>
@@ -289,6 +297,7 @@ type CardSessionSlice = Pick<
   | "worktreeBinding"
   | "activeTurn"
   | "liveAssistantMessage"
+  | "backgroundItems"
 >;
 const noSessionSlice = create<CardSessionSlice>()(() => ({
   pendingRequests: [],
@@ -308,6 +317,7 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
   worktreeBinding: null,
   activeTurn: null,
   liveAssistantMessage: null,
+  backgroundItems: undefined,
 }));
 
 /**

@@ -166,6 +166,29 @@ function runTurn(
   });
 }
 
+/** A sub-agent or workflow still running, launched by the call `blockId`. */
+function runningHelper(
+  kind: "subagent" | "workflow",
+  blockId: string,
+): NonNullable<ChatSessionState["backgroundItems"]>[number] {
+  const item = {
+    taskId: "task-1",
+    title: "Audit",
+    blockId,
+    parentTaskId: null,
+  };
+  return kind === "subagent"
+    ? { ...item, kind, scheduledFor: null }
+    : {
+        ...item,
+        kind,
+        phase: null,
+        activeLabel: null,
+        agentsStarted: null,
+        agentsFinished: null,
+      };
+}
+
 function showCommandCard(): void {
   render(
     <ChatAttachmentScopeContext.Provider value={SCOPE}>
@@ -218,6 +241,29 @@ describe("the asker on a card that holds the turn", () => {
     showCommandCard();
 
     expect(asker()).toBeNull();
+  });
+
+  it.each(["subagent", "workflow"] as const)(
+    "names nobody while a %s of an earlier turn is running",
+    (kind) => {
+      runTurn([fromDiscord("m-1", "Priya K")], "m-1", "approval-1");
+      session.handle.store.setState({
+        backgroundItems: [runningHelper(kind, "launched-earlier")],
+      });
+      showCommandCard();
+
+      expect(asker()).toBeNull();
+    },
+  );
+
+  it("still names who asked while a sub-agent of this turn is running", () => {
+    runTurn([fromDiscord("m-1", "Priya K")], "m-1", "approval-1");
+    session.handle.store.setState({
+      backgroundItems: [runningHelper("subagent", "approval-1")],
+    });
+    showCommandCard();
+
+    expect(asker()).toBe("Priya K asked for it in #web");
   });
 
   it("names nobody for a call the running turn did not make", () => {
