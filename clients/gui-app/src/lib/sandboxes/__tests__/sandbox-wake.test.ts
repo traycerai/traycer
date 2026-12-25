@@ -1642,33 +1642,62 @@ describe("wakeSandboxOnPick across accounts", () => {
     [
       "stopped",
       "start:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Its files are safe.",
-    ],
-    ["stopped", "start:provider-capacity", null],
-    [
-      "suspended",
-      "resume:firecracker-node-slot-unavailable",
+      false,
       "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "stopped",
+      "start:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "stopped",
+      "start:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
+    ["stopped", "start:provider-capacity", false, null],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      false,
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "suspended",
+      "resume:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
+    [
+      "stopped",
       "start:firecracker-node-template-mismatch",
+      false,
       "The sandbox image failed verification. The sandbox was stopped.",
     ],
     [
       "suspended",
       "resume:firecracker-node-template-mismatch",
+      false,
       "The sandbox image failed verification. It couldn't start.",
     ],
   ] as const)(
-    "reports a typed refusal when picking a %s sandbox for %s",
-    async (state, failureCode, message) => {
+    "reports a typed refusal when picking a %s sandbox for %s (saving: %s)",
+    async (state, failureCode, filesStillSaving, message) => {
       const binding = createFakeSandboxBinding();
       mocks.binding = binding;
       binding.auth.listSandboxes.mockImplementation(listOf({ state }));
       binding.auth.runSandboxVerb.mockResolvedValue({
         ...refusal(502, "provider_failed"),
         failureCode,
+        ...(filesStillSaving ? { filesStillSaving: true as const } : {}),
       });
 
       wakeSandboxOnPick(sandboxOption(state, false), null);

@@ -1,13 +1,17 @@
 import type { ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  offerAfterRead,
+  type Offer,
+} from "@/components/chat/segments/answer-offer";
 import { useBotTelegram } from "@/hooks/bot-connectors/use-bot-telegram";
 import { useTelegramCodePress } from "@/hooks/bot-connectors/use-telegram-code-press";
 import { TelegramSetup } from "./telegram-setup";
 
 /** A bot's Telegram row, for a request in its chat to be added there. */
 export interface TelegramProposalRow {
-  /** The row has no answer: it is being read, or could not be. */
-  readonly unread: boolean;
+  /** Whether Add is offered: only once the row has an answer. */
+  readonly offer: Offer;
   /** Whether this person may add the bot, as far as is known yet. */
   readonly canEdit: boolean;
   /** A Telegram write is in flight, such as cancelling a setup. */
@@ -34,7 +38,7 @@ export function useTelegramProposal(args: {
   const press = useTelegramCodePress(telegram);
   const { standing } = telegram;
   const row = {
-    unread: standing === null,
+    offer: offerAfterRead(standing !== null, telegram.reading),
     canEdit: standing === null ? args.canEdit : telegram.canEdit,
     busy: telegram.busy,
     add: () => press.press(false),

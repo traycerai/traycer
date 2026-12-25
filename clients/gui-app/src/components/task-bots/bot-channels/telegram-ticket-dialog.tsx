@@ -290,6 +290,7 @@ function ChoiceMascot({
       <BotMascot
         chatId={choice.bot.botChatId}
         appearance={choice.appearance ?? null}
+        taskId={choice.bot.taskId}
       />
     </span>
   );

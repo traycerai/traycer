@@ -253,6 +253,21 @@ describe("a bot's request to be added to Telegram", () => {
     expect(dismissals).toEqual([]);
   });
 
+  it("keeps Add's place while the row is read", async () => {
+    const read = Promise.withResolvers<void>();
+    renderCard(
+      createTelegramServer({ telegramReadGate: read.promise }),
+      BOTS_OWN,
+    );
+    expect(buttonNames()).toEqual(["Not now", "Add to Telegram"]);
+    const add = screen.getByRole("button", { name: "Add to Telegram" });
+    expect(add.hasAttribute("disabled")).toBe(true);
+
+    read.resolve();
+
+    expect(await addButton()).toBe(add);
+  });
+
   it("disables Add to Telegram while Cancel is in flight and enables it once settled", async () => {
     const cancelGate = Promise.withResolvers<void>();
     const server = createTelegramServer({
@@ -333,6 +348,12 @@ describe("a bot's request to be added to Telegram", () => {
     await settled(queryClient);
     expect(card().textContent).toContain("Add Triage Bot to Telegram");
     expect(buttonNames()).toEqual(["Not now"]);
+    // Its place stays, so Not now has not moved.
+    expect(
+      screen
+        .getByRole("button", { name: "Not now" })
+        .nextElementSibling?.classList.contains("invisible"),
+    ).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
 

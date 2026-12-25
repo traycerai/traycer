@@ -522,6 +522,8 @@ interface ClaimPress {
 export interface BotTelegram {
   /** Null until the first read answers, and where Telegram isn't offered. */
   readonly standing: TelegramStanding | null;
+  /** Nothing is known yet, and the first answer is on its way. */
+  readonly reading: boolean;
   /** A read made since this hook mounted has answered. */
   readonly isFetchedAfterMount: boolean;
   /**
@@ -829,6 +831,7 @@ export function useBotTelegram(args: {
 
   return {
     standing,
+    reading: answer === undefined && !read.isError,
     isFetchedAfterMount,
     notices: answer?.notices ?? [],
     canEdit,

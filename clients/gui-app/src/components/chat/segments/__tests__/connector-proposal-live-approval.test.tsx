@@ -1,6 +1,9 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { notifyManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { jsonResponse } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
@@ -8,6 +11,7 @@ import {
   harness,
   installLiveHarness,
   observedServicesQuery,
+  VIEWER_ID,
 } from "./connector-proposal-live-test-support";
 import {
   APPROVAL_LINK,
@@ -328,13 +332,17 @@ describe("ConnectorProposalLive for a person who may not change connectors", () 
     },
     { name: "GitHub", catalogueId: "github", first: () => githubServices([]) },
   ] as const;
+  const CHATS = ["own", "team"] as const;
 
-  it.each(SERVICES)(
-    "explains it for $name, and Copy message sends the words to pass on",
-    async ({ name, catalogueId, first }) => {
+  it.each(
+    CHATS.flatMap((chat) => SERVICES.map((service) => ({ ...service, chat }))),
+  )(
+    "explains it for $name in a chat of the $chat kind, and Copy message sends the words to pass on",
+    async ({ name, catalogueId, first, chat }) => {
       userEvent.setup();
       mountTeamCard({
         catalogueId,
+        chat,
         role: "viewer" satisfies TeamRole,
         first,
         cancel: CANCELLED,
@@ -361,6 +369,104 @@ describe("ConnectorProposalLive for a person who may not change connectors", () 
         await screen.findByRole("button", { name: "Copied" }),
       ).toBeTruthy();
       expect(await navigator.clipboard.readText()).toBe(message);
+    },
+  );
+});
+
+describe("ConnectorProposalLive in a team bot's chat", () => {
+  it("lets a teammate who may change connectors connect, and not answer for the bot's owner", async () => {
+    const card = mountTeamCard({
+      catalogueId: "sentry",
+      role: "editor",
+      chat: "team",
+      first: sentryRead(SENTRY_UNCONNECTED),
+      cancel: CANCELLED,
+    });
+    const connect = await screen.findByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    expect(buttonNames()).toEqual(["Connect"]);
+
+    fireEvent.click(connect);
+
+    await waitFor(() => expect(card.connect).toHaveBeenCalledTimes(1));
+    expect(card.connect.mock.calls[0][0].catalogueId).toBe("sentry");
+  });
+
+  it.each([
+    { noDismiss: false, buttons: ["Not now", "Connect"] },
+    { noDismiss: true, buttons: ["Connect"] },
+  ])(
+    "offers a teammate $buttons in a chat their window's computer holds as another's",
+    async ({ noDismiss, buttons }) => {
+      mountTeamCard({
+        catalogueId: "sentry",
+        role: "editor",
+        chat: "foreign",
+        noDismiss,
+        first: sentryRead(SENTRY_UNCONNECTED),
+        cancel: CANCELLED,
+      });
+      const connect = await screen.findByRole("button", { name: "Connect" });
+      await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+      expect(buttonNames()).toEqual(buttons);
+      for (const button of screen.getAllByRole("button"))
+        expect(button).toHaveProperty("disabled", false);
+    },
+  );
+
+  it("keeps a teammate's card, and the press on it, when a refresh of the environments fails", async () => {
+    const card = mountTeamCard({
+      catalogueId: "sentry",
+      role: "editor",
+      chat: "team",
+      first: sentryRead(SENTRY_UNCONNECTED),
+      cancel: CANCELLED,
+    });
+    const connect = await screen.findByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    fireEvent.click(connect);
+    await waitFor(() => expect(card.connect).toHaveBeenCalledTimes(1));
+    const press = card.connect.mock.calls[0][0];
+
+    card.failEnvironments();
+    const lists = {
+      queryKey: settingsEnvironmentListKey(
+        VIEWER_ID,
+        useAuthStore.getState().shareableTeams,
+      ),
+    };
+    await act(async () => {
+      await card.live.queryClient.refetchQueries(lists);
+      // Runs behind what the failed read told the card.
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    });
+
+    expect(
+      card.live.queryClient.getQueryCache().find(lists)?.state.status,
+    ).toBe("error");
+    expect(
+      screen.getByText(markedLine(`Connect Sentry to ${TEAM_LABEL}`)),
+    ).toBeTruthy();
+    expect(buttonNames()).toEqual(["Connect"]);
+    expect(press.lifetime()).toBe(true);
+  });
+
+  it.each(["editor", "viewer"] as const)(
+    "only names the service to a person with the role $0 who can only read the chat",
+    async (role) => {
+      const card = mountTeamCard({
+        catalogueId: "sentry",
+        role,
+        chat: "read",
+        first: sentryRead(SENTRY_UNCONNECTED),
+        cancel: CANCELLED,
+      });
+      await waitFor(() => expect(harness.servicesCalls).not.toHaveLength(0));
+      await waitFor(() => expect(card.live.queryClient.isFetching()).toBe(0));
+
+      expect(screen.getByTestId("connector-proposal").textContent).toBe(
+        "Sentry",
+      );
     },
   );
 });

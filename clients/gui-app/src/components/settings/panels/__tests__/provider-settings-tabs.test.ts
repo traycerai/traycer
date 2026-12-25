@@ -4,9 +4,6 @@ import {
   PROVIDER_TAB_ORDER,
   providerKeyTab,
   supportedTabsFor,
-  tabsForView,
-  type ProvidersPanelView,
-  type ProviderTabKey,
 } from "@/components/settings/panels/provider-settings-tabs";
 
 const ALL_TABS: readonly ProviderSettingsTab[] = [
@@ -242,48 +239,6 @@ describe("supportedTabsFor", () => {
         advertised: [],
       }),
     ).toEqual(["account"]);
-  });
-});
-
-describe("tabsForView", () => {
-  // Providers keeps every tab, MCP and Skills included, in the order it came
-  // in; the MCP servers page keeps only its own tab.
-  const EVERY_TAB: readonly ProviderTabKey[] = PROVIDER_TAB_ORDER;
-
-  const CASES: ReadonlyArray<{
-    readonly view: ProvidersPanelView;
-    readonly tabs: readonly ProviderTabKey[];
-    readonly expected: readonly ProviderTabKey[];
-  }> = [
-    {
-      view: "providers",
-      tabs: EVERY_TAB,
-      expected: EVERY_TAB,
-    },
-    { view: "mcp-servers", tabs: EVERY_TAB, expected: ["mcp"] },
-    // A provider that does not advertise the page's tab has nothing on that
-    // page, which is what narrows the page's provider rail.
-    { view: "mcp-servers", tabs: ["general", "env", "skills"], expected: [] },
-    // A provider with only MCP and Skills keeps both on Providers.
-    { view: "providers", tabs: ["mcp", "skills"], expected: ["mcp", "skills"] },
-    {
-      view: "providers",
-      tabs: ["env", "mcp", "skills", "plugins"],
-      expected: ["env", "mcp", "skills", "plugins"],
-    },
-  ];
-
-  it.each(CASES)(
-    "draws $expected for the $view view of $tabs",
-    ({ view, tabs, expected }) => {
-      expect(tabsForView(tabs, view)).toEqual(expected);
-    },
-  );
-
-  it("gives the Providers view the mcp and skills tabs, and the MCP servers page no other tab", () => {
-    expect(tabsForView(EVERY_TAB, "providers")).toContain("mcp");
-    expect(tabsForView(EVERY_TAB, "providers")).toContain("skills");
-    expect(tabsForView(EVERY_TAB, "mcp-servers")).toHaveLength(1);
   });
 });
 

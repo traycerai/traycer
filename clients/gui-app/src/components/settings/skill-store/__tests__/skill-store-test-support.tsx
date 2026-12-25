@@ -1353,6 +1353,17 @@ export function rowUnderDeleted(name: string): HTMLElement {
   return row;
 }
 
+/** The "Applies to" button of an opened skill, by the reach it says. */
+export function appliesToButton(
+  container: HTMLElement,
+  reachText: string,
+): HTMLElement {
+  const escaped = reachText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return within(container).getByRole("button", {
+    name: new RegExp(`^Applies to\\s*${escaped}$`),
+  });
+}
+
 /** The ⋯ menu of an opened skill, opened with its button. */
 export async function openMoreMenu(
   user: UserEvent,

@@ -17,6 +17,11 @@ import {
   useCanEditProposals,
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
+import {
+  OFFER_BY_RIGHT,
+  type Offer,
+} from "@/components/chat/segments/answer-offer";
+import { OfferedButton } from "@/components/chat/segments/offered-button";
 import { openBotWebhook } from "@/components/task-bots/bot-settings-dialog-store";
 import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
@@ -189,8 +194,8 @@ interface SharedCardProps {
 }
 
 /**
- * That card for someone who can edit the bot, with their answers once the
- * connector right is read. Only they have answers, so only they make that read.
+ * That card for someone who can edit the bot. Only they have answers, so only
+ * they read the connector right, which the adding ones wait for.
  */
 function EditorPlainCard(
   props: SharedCardProps & {
@@ -204,15 +209,13 @@ function EditorPlainCard(
   const right = useBotConnectorRight(props.bot);
   return (
     <PlainCard {...props}>
-      {right === "unread" ? null : (
-        <Answers
-          body={props.body}
-          mayAdd={right === "may"}
-          answer={props.answer}
-          publishedCopy={props.publishedCopy}
-          onPress={props.onPress}
-        />
-      )}
+      <Answers
+        body={props.body}
+        offer={OFFER_BY_RIGHT[right]}
+        answer={props.answer}
+        publishedCopy={props.publishedCopy}
+        onPress={props.onPress}
+      />
     </PlainCard>
   );
 }
@@ -276,27 +279,29 @@ function Outcome(props: {
 /**
  * The card's answers for a person who can edit the bot. In a published copy
  * the ones its computer has to take stay in view, disabled. Without the
- * connector right none of them adds.
+ * connector right none of them adds, and until it is read those that do wait.
  */
 function Answers(props: {
   readonly body: WebhookCardBody;
-  readonly mayAdd: boolean;
+  /** The answers that add, by the connector right. */
+  readonly offer: Offer;
   readonly answer: WebhookCardAnswer;
   readonly publishedCopy: boolean;
   readonly onPress: () => void;
 }): ReactNode {
-  const { body, mayAdd, answer, publishedCopy } = props;
+  const { body, offer, answer, publishedCopy } = props;
   const button = (
     label: string,
     variant: "ghost" | "outline" | "default",
     choice: {
+      readonly offer: Offer;
       readonly sends: WebhookCardAnswer["sending"];
       /** Null while there is nothing to send, or nobody to take it. */
       readonly press: (() => void) | null;
     },
   ): ReactNode => (
-    <Button
-      type="button"
+    <OfferedButton
+      offer={choice.offer}
       size="default-touch"
       variant={variant}
       disabled={choice.press === null}
@@ -308,25 +313,25 @@ function Answers(props: {
     >
       {answer.sending === choice.sends ? <Sending /> : null}
       {label}
-    </Button>
+    </OfferedButton>
   );
   const allow = (always: boolean) => ({
+    offer,
     sends: "allow" as const,
     press: publishedCopy ? null : () => answer.allow(always),
   });
-  const askAdmin = <AskAdminLine shown={!mayAdd} className="m-0" />;
   if (body.kind === "failed") {
     return (
       <>
         <Outcome
           body={body}
           action={
-            mayAdd
-              ? button("Try again", "outline", allow(answer.askedAlways))
-              : null
+            offer === "gone"
+              ? null
+              : button("Try again", "outline", allow(answer.askedAlways))
           }
         />
-        {askAdmin}
+        <AskAdminLine shown={offer === "gone"} className="m-0" />
       </>
     );
   }
@@ -334,18 +339,6 @@ function Answers(props: {
     return <Outcome body={body} action={null} />;
   }
   const paused = body.kind === "ask-resume" ? body.webhook : null;
-  const addingAnswers = (): ReactNode =>
-    body.kind === "ask" ? (
-      <>
-        {body.always ? button("Always allow", "outline", allow(true)) : null}
-        {button("Allow", "default", allow(false))}
-      </>
-    ) : (
-      button("Resume", "default", {
-        sends: "resume",
-        press: paused === null ? null : () => answer.resume(paused),
-      })
-    );
   return (
     <>
       {answer.failure === null ? null : (
@@ -355,16 +348,29 @@ function Answers(props: {
           action={null}
         />
       )}
-      {askAdmin}
-      <WebhookCardAnswers>
-        {answer.settles || publishedCopy
-          ? button("Not now", "ghost", {
-              sends: "dismiss",
-              press: publishedCopy ? null : answer.dismiss,
-            })
-          : null}
-        {mayAdd ? addingAnswers() : null}
-      </WebhookCardAnswers>
+      {/* The line beside the answers wraps under them, so it moves none. */}
+      <div className="flex min-w-0 flex-row-reverse flex-wrap items-center gap-2">
+        <WebhookCardAnswers>
+          {answer.settles || publishedCopy
+            ? button("Not now", "ghost", {
+                offer: "ready",
+                sends: "dismiss",
+                press: publishedCopy ? null : answer.dismiss,
+              })
+            : null}
+          {body.kind === "ask" && body.always
+            ? button("Always allow", "outline", allow(true))
+            : null}
+          {body.kind === "ask"
+            ? button("Allow", "default", allow(false))
+            : button("Resume", "default", {
+                offer,
+                sends: "resume",
+                press: paused === null ? null : () => answer.resume(paused),
+              })}
+        </WebhookCardAnswers>
+        <AskAdminLine shown={offer === "gone"} className="m-0 mr-auto" />
+      </div>
     </>
   );
 }

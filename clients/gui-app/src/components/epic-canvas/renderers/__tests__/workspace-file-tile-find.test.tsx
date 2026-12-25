@@ -38,10 +38,14 @@ interface FindTestState {
 }
 
 class MockCssHighlight {
-  readonly ranges: readonly Range[];
+  readonly ranges: Range[];
 
   constructor(...ranges: Range[]) {
     this.ranges = ranges;
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 

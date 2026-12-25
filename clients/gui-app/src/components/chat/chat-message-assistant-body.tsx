@@ -1,4 +1,4 @@
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { drawnPlaceLine } from "@/components/courier/courier-places";
@@ -585,6 +585,8 @@ export function AssistantMessageBody({
                 key={key}
                 lineId={item.id}
                 changes={workerSkillChanges(item.segments)}
+                // The row says who accepted, and when.
+                drawsProposal={null}
               />
             );
           }
@@ -830,12 +832,12 @@ function courierRequestItem(
         />
       );
     }
-    const previewed = dashboardPreviewRequestId(segment);
+    const previewed = dashboardPreviewCall(segment);
     if (previewed !== null) {
       return (
         <DashboardPreviewRequest
           key={itemKey}
-          requestId={previewed}
+          call={previewed}
           renderRequest={renderRequest}
         />
       );

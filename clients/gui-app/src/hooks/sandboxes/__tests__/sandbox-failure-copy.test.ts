@@ -71,14 +71,34 @@ describe("sandboxFailureMessage", () => {
   it.each([
     "start:firecracker-node-slot-unavailable",
     "resume:firecracker-node-slot-unavailable",
-  ] as const)("words a no-room wake refusal for %s", (failureCode) => {
+  ] as const)(
+    "words files still saving ahead of plain no-room for %s",
+    (failureCode) => {
+      const base = {
+        ...refused("provider_failed", NO_DETAIL),
+        status: 502,
+        failureCode,
+      };
+      expect(sandboxFailureMessage(base)).toBe(
+        "No room to start this sandbox right now. Its files are safe.",
+      );
+      expect(sandboxFailureMessage({ ...base, filesStillSaving: true })).toBe(
+        "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+      );
+    },
+  );
+
+  it.each([
+    "start:firecracker-node-unanswered",
+    "resume:firecracker-node-unanswered",
+  ] as const)("words an unanswered wake refusal for %s", (failureCode) => {
     const failure = {
       ...refused("provider_failed", NO_DETAIL),
       status: 502,
       failureCode,
     };
     expect(sandboxFailureMessage(failure)).toBe(
-      "No room to start this sandbox right now. Its files are safe.",
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
     );
   });
 

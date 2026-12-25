@@ -47,14 +47,15 @@ export function useTrayEpicsSource(): void {
       nowMs,
       filterOptions: false,
     });
-  // This source stays mounted while History is closed. Share the panel's
-  // bounded activity reconciliation so its cached Recent page and tray order
-  // advance on own-record changes without an extra query per row.
+  // The tray cannot say when it is open, so like a History off screen it never
+  // reads the list again for activity. It draws the shared page as others leave
+  // it, with the viewer's own activity projected on top.
   const items = useOptimisticActivityHistoryItems({
     items: data?.items ?? EMPTY_ITEMS,
     userId: currentUserId,
     hostId,
     enabled: true,
+    refreshEnabled: false,
     refreshScope: activityRefreshScope,
     refetch: refetchTasks,
   });

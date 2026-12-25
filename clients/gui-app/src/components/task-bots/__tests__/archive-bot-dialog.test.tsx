@@ -25,12 +25,18 @@ import type {
   ConnectorInUseRemove,
 } from "@traycer/protocol/environment/connector-in-use";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
-import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
+  GITHUB_ROW,
+  PUSH_WITH_MENTION_DESCRIPTOR,
   signIn,
   signOut,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  PROJECTS,
+  SENTRY_EVENTS,
+  sentryRow,
+} from "@/components/task-bots/bot-triggers/__tests__/sentry-trigger-test-support";
 import {
   TELEGRAM_IN_USE,
   BOT_OWNER,
@@ -44,18 +50,24 @@ import {
   nameOnly,
   removedItems,
   rulesQueryClient,
+  unaskedPress,
   webhookRule,
   type MountedBotTask,
   type RulesServer,
 } from "@/components/task-bots/__tests__/bot-rules-test-support";
 import { useBotLeavingStore } from "@/stores/task-bots/bot-leaving-store";
-import { useBotRulesListStore } from "@/stores/task-bots/bot-rules-list-store";
+import {
+  botConfirmSkipped,
+  useBotRulesListStore,
+} from "@/stores/task-bots/bot-rules-list-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { UnaskedBotLeave } from "@/stores/task-bots/unasked-bot-leave-store";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 
 /**
  * The Archive bot confirm: its "Still working" list, what it says and removes
- * of the rules services keep in the bot, and "Don't ask again".
+ * of the rules services keep in the bot, and "Don't ask again", after which
+ * the same is done with no window.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -138,7 +150,7 @@ afterEach(() => {
   signOut();
   refused = new Set();
   onBotArchiving = () => undefined;
-  useBotRulesListStore.setState({ seen: {} });
+  useBotRulesListStore.setState({ skipped: {} });
   useBotLeavingStore.setState({ leaving: {} });
   window.localStorage.clear();
   __setAgentActivityStateForTests({}, "local", null);
@@ -150,9 +162,15 @@ afterEach(() => {
 interface Mounted extends MountedBotTask {
   readonly server: RulesServer;
   readonly onArchived: Mock<() => void>;
+  readonly onOpenChange: Mock<(open: boolean) => void>;
 }
 
-function archiveDialog(botId: string, onArchived: () => void) {
+function archiveDialog(
+  botId: string,
+  onArchived: () => void,
+  onOpenChange: (open: boolean) => void,
+  unasked: UnaskedBotLeave | null,
+) {
   const bot = CHATS.find((chat) => chat.id === botId);
   if (bot === undefined) throw new Error(`no chat ${botId}`);
   return (
@@ -161,25 +179,9 @@ function archiveDialog(botId: string, onArchived: () => void) {
       epicId={TASK_ID}
       bot={bot}
       hostId={HOST_ID}
-      onOpenChange={() => undefined}
+      unasked={unasked}
+      onOpenChange={onOpenChange}
       onArchived={onArchived}
-      returnFocusTo={null}
-      onFocusReturnComplete={undefined}
-      onPresent={undefined}
-    />
-  );
-}
-
-function deleteDialog(botId: string) {
-  const bot = CHATS.find((chat) => chat.id === botId);
-  if (bot === undefined) throw new Error(`no chat ${botId}`);
-  return (
-    <DeleteBotDialog
-      key={`delete-${botId}`}
-      epicId={TASK_ID}
-      bot={bot}
-      onOpenChange={() => undefined}
-      onDeleted={() => undefined}
       returnFocusTo={null}
       onFocusReturnComplete={undefined}
       onPresent={undefined}
@@ -190,6 +192,14 @@ function deleteDialog(botId: string) {
 function mountDialog(
   server: RulesServer,
   working: ReadonlyArray<string>,
+): Mounted {
+  return mountArchive(server, working, null);
+}
+
+function mountArchive(
+  server: RulesServer,
+  working: ReadonlyArray<string>,
+  unasked: UnaskedBotLeave | null,
 ): Mounted {
   const queryClient = rulesQueryClient();
   const spine = createSpine(queryClient, {
@@ -212,13 +222,14 @@ function mountDialog(
   });
   spineRef.value = spine;
   const onArchived = vi.fn<() => void>();
+  const onOpenChange = vi.fn<(open: boolean) => void>();
   const mounted = mountBotTask({
     taskId: TASK_ID,
     chats: CHATS,
     queryClient,
     spine,
     server,
-    dialog: archiveDialog(BOT_ID, onArchived),
+    dialog: archiveDialog(BOT_ID, onArchived, onOpenChange, unasked),
   });
   render(<Toaster />);
   act(() => {
@@ -228,7 +239,7 @@ function mountDialog(
       null,
     );
   });
-  return { ...mounted, server, onArchived };
+  return { ...mounted, server, onArchived, onOpenChange };
 }
 
 function workingRow(name: string): HTMLElement {
@@ -242,15 +253,45 @@ function confirmButton(): HTMLButtonElement {
   return screen.getByTestId<HTMLButtonElement>("confirm-action");
 }
 
-function dialogText(): string {
-  return screen.getByTestId("confirm-destructive-dialog").textContent;
-}
-
-function listedNames(): string[] {
-  return within(screen.getByTestId("bot-rules-list"))
+/** The rows of one group of what is removed, each as it reads. */
+function removedRows(group: "Channels" | "Triggers"): string[] {
+  return within(screen.getByRole("list", { name: group }))
     .getAllByRole("listitem")
     .map((item) => item.textContent);
 }
+
+function findTriggers(): Promise<HTMLElement> {
+  return screen.findByRole("list", { name: "Triggers" });
+}
+
+/** What stands at the right of a line that has a title at its left. */
+function beside(title: string): string | undefined {
+  return screen.getByText(title).nextElementSibling?.textContent;
+}
+
+function expectNoList(): void {
+  expect(screen.queryByRole("list", { name: "Channels" })).toBeNull();
+  expect(screen.queryByRole("list", { name: "Triggers" })).toBeNull();
+}
+
+function dontAskBox(): HTMLElement {
+  return screen.getByRole("checkbox", { name: "Don't ask again" });
+}
+
+function expectNoWindow(): void {
+  expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+}
+
+/** What the host and the server were asked to change, in order. */
+function changes(server: RulesServer): string[] {
+  return server.events.filter((event) => event !== IN_USE_LIST);
+}
+
+const ARCHIVE_ALL = [
+  `archive:${WORKER_ID}`,
+  `archive:${THREAD_ID}`,
+  `archive:${BOT_ID}`,
+];
 
 /** Waits for the first read to answer, then presses the confirm. */
 async function confirm(): Promise<void> {
@@ -271,8 +312,9 @@ function botWrite(
   };
 }
 
-const BRING_BACK =
-  "You can bring the bot back from the Bots filter, Show archived.";
+const BRING_BACK = "You can bring back the bot, its thread and its worker.";
+const UNREAD = "Couldn't check its triggers. They stay with the bot.";
+const ALERT_ROWS = ["WebhookAlerts", "WebhookDeploys"];
 
 describe("<ArchiveBotDialog /> still-working rows", () => {
   it("keeps the spinner and draws the bot's mascot beside its name", () => {
@@ -298,57 +340,35 @@ describe("<ArchiveBotDialog /> still-working rows", () => {
 });
 
 describe("<ArchiveBotDialog /> what it removes", () => {
-  it("counts and lists two webhooks, and says how to bring the bot back", async () => {
+  it("lists two webhooks under Triggers, and says what can be brought back", async () => {
     mountDialog(createRulesServer(TWO_WEBHOOKS), []);
-    expect(
-      await screen.findByText("2 webhooks are removed for good."),
-    ).not.toBeNull();
-    expect(listedNames()).toEqual(["Alerts", "Deploys"]);
+    await findTriggers();
+    expect(removedRows("Triggers")).toEqual(ALERT_ROWS);
+    expect(screen.queryByRole("list", { name: "Channels" })).toBeNull();
+    expect(beside("Archived with it")).toBe("1 thread, 1 worker");
     expect(screen.getByText(BRING_BACK)).not.toBeNull();
-    expect(dialogText()).not.toContain("Nothing is deleted");
+    expect(dontAskBox()).not.toBeNull();
   });
 
-  it("says one webhook in the singular", async () => {
-    mountDialog(createRulesServer([webhookRule("rule-1", "Alerts")]), []);
-    expect(
-      await screen.findByText("1 webhook is removed for good."),
-    ).not.toBeNull();
-  });
-
-  it("says triggers once another service has a rule", async () => {
-    mountDialog(
-      createRulesServer([
-        webhookRule("rule-1", "Alerts"),
-        githubRule("rule-2", "Pushes"),
-      ]),
-      [],
-    );
-    expect(
-      await screen.findByText("2 triggers are removed for good."),
-    ).not.toBeNull();
-  });
-
-  it("keeps today's sentence and removes nothing when nothing is in use", async () => {
+  it("lists nothing and removes nothing when nothing is in use", async () => {
     const { server, onArchived } = mountDialog(createRulesServer([]), []);
     await confirm();
     await waitFor(() => expect(onArchived).toHaveBeenCalled());
-    expect(
-      screen.getByText(
-        "Nothing is deleted. You can bring it all back from the Bots filter, Show archived.",
-      ),
-    ).not.toBeNull();
-    expect(screen.queryByTestId("bot-rules-list")).toBeNull();
-    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText(BRING_BACK)).not.toBeNull();
+    expect(screen.queryByText("Removed for good")).toBeNull();
+    expectNoList();
+    expect(dontAskBox()).not.toBeNull();
     expect(server.removals()).toEqual([]);
   });
 
-  it("lists, counts and removes a name that has no rule", async () => {
+  it("lists and removes a name that has no rule", async () => {
     const { server, onArchived } = mountDialog(
       createRulesServer([nameOnly("releasebot")]),
       [],
     );
-    await screen.findByText("1 trigger is removed for good.");
-    expect(listedNames()).toEqual(["releasebot"]);
+    await screen.findByRole("list", { name: "Channels" });
+    expect(removedRows("Channels")).toEqual(["Slackreleasebot"]);
+    expect(screen.queryByRole("list", { name: "Triggers" })).toBeNull();
     await confirm();
     await waitFor(() => expect(onArchived).toHaveBeenCalled());
     await waitFor(() =>
@@ -359,19 +379,27 @@ describe("<ArchiveBotDialog /> what it removes", () => {
   });
 
   it("says that a Telegram bot stays in Telegram, and takes it from the bot", async () => {
-    const { server, onArchived } = mountDialog(
-      createRulesServer(TELEGRAM_IN_USE),
-      [],
-    );
-    expect(await screen.findAllByText(/stays in your Telegram/u)).toHaveLength(
-      1,
-    );
+    const server = createRulesServer(TELEGRAM_IN_USE);
+    server.channels = [
+      {
+        provider: "telegram",
+        state: "connected",
+        installKey: "T1",
+        enabled: true,
+        handle: "release_notes_bot",
+      },
+    ];
+    const { onArchived } = mountDialog(server, []);
+    await screen.findByText("@release_notes_bot");
     expect(
       screen.getByText(
         "@release_notes_bot stays in your Telegram until you delete it there.",
       ),
     ).not.toBeNull();
-    expect(listedNames()).toEqual(["Telegram", "Launch team · All messages"]);
+    expect(removedRows("Channels")).toEqual(["Telegram@release_notes_bot"]);
+    expect(removedRows("Triggers")).toEqual([
+      "TelegramLaunch team · All messages",
+    ]);
     await confirm();
     await waitFor(() => expect(onArchived).toHaveBeenCalled());
     await waitFor(() =>
@@ -399,23 +427,16 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     { kind: "unavailable" as const, reads: 3 },
     { kind: "not_found" as const, reads: 1 },
   ])(
-    "can be confirmed with today's sentence when the read answers $kind, and removes nothing",
+    "can be confirmed when the read answers $kind, and removes nothing",
     async ({ kind, reads }) => {
       const server = createRulesServer(TWO_WEBHOOKS);
       server.inUseFailure = { kind };
       const { onArchived } = mountDialog(server, []);
       await waitFor(() => expect(server.count(IN_USE_LIST)).toBe(reads));
-      expect(
-        await screen.findByText(
-          "Nothing is deleted. You can bring it all back from the Bots filter, Show archived.",
-        ),
-      ).not.toBeNull();
-      expect(
-        screen.getByText(
-          "Couldn't check its triggers. They stay with the bot.",
-        ),
-      ).not.toBeNull();
-      expect(screen.queryByTestId("bot-rules-list")).toBeNull();
+      expect(await screen.findByText(UNREAD)).not.toBeNull();
+      expect(screen.getByText(BRING_BACK)).not.toBeNull();
+      expect(screen.queryByText("Removed for good")).toBeNull();
+      expectNoList();
       await confirm();
       await waitFor(() => expect(onArchived).toHaveBeenCalled());
       expect(server.removals()).toEqual([]);
@@ -427,13 +448,14 @@ describe("<ArchiveBotDialog /> what it removes", () => {
       createRulesServer([webhookRule("rule-1", "Alerts")]),
       [],
     );
-    await screen.findByText("1 webhook is removed for good.");
+    await findTriggers();
+    expect(removedRows("Triggers")).toEqual(["WebhookAlerts"]);
     mounted.show(null);
     mounted.server.rules = TWO_WEBHOOKS;
-    mounted.show(archiveDialog(BOT_ID, mounted.onArchived));
-    expect(
-      await screen.findByText("2 webhooks are removed for good."),
-    ).not.toBeNull();
+    mounted.show(
+      archiveDialog(BOT_ID, mounted.onArchived, mounted.onOpenChange, null),
+    );
+    await waitFor(() => expect(removedRows("Triggers")).toEqual(ALERT_ROWS));
   });
 
   it("removes the listed items once, only after the bot's own archive", async () => {
@@ -441,23 +463,18 @@ describe("<ArchiveBotDialog /> what it removes", () => {
       createRulesServer(TWO_WEBHOOKS),
       [],
     );
-    await screen.findByText("2 webhooks are removed for good.");
+    await findTriggers();
     await confirm();
     await waitFor(() => expect(onArchived).toHaveBeenCalled());
     await waitFor(() => expect(server.removals()).toHaveLength(1));
     expect(server.removals()).toEqual([botWrite(BOT_ID, TWO_WEBHOOKS)]);
-    expect(server.events.filter((event) => event !== IN_USE_LIST)).toEqual([
-      `archive:${WORKER_ID}`,
-      `archive:${THREAD_ID}`,
-      `archive:${BOT_ID}`,
-      IN_USE_REMOVE,
-    ]);
+    expect(changes(server)).toEqual([...ARCHIVE_ALL, IN_USE_REMOVE]);
   });
 
   it("removes nothing when archiving the bot fails", async () => {
     refused = new Set([BOT_ID]);
     const { server } = mountDialog(createRulesServer(TWO_WEBHOOKS), []);
-    await screen.findByText("2 webhooks are removed for good.");
+    await findTriggers();
     await confirm();
     expect(await screen.findByTestId("archive-bot-failed")).not.toBeNull();
     expect(server.removals()).toEqual([]);
@@ -466,7 +483,7 @@ describe("<ArchiveBotDialog /> what it removes", () => {
   it("still removes when the window goes away as the bot is archived", async () => {
     const mounted = mountDialog(createRulesServer(TWO_WEBHOOKS), []);
     onBotArchiving = () => mounted.show(null);
-    await screen.findByText("2 webhooks are removed for good.");
+    await findTriggers();
     await confirm();
     await waitFor(() =>
       expect(mounted.server.removals()).toEqual([
@@ -480,7 +497,7 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     const server = createRulesServer(TWO_WEBHOOKS);
     server.removeFailures = [{ kind: "unavailable" }];
     mountDialog(server, []);
-    await screen.findByText("2 webhooks are removed for good.");
+    await findTriggers();
     await confirm();
     await waitFor(() => expect(server.removals()).toHaveLength(2));
     expect(screen.queryByText(/Couldn't remove/)).toBeNull();
@@ -495,7 +512,7 @@ describe("<ArchiveBotDialog /> what it removes", () => {
       { kind: "unavailable" },
     ];
     mountDialog(server, []);
-    await screen.findByText("2 webhooks are removed for good.");
+    await findTriggers();
     await confirm();
     expect(
       await screen.findByText(
@@ -513,86 +530,293 @@ describe("<ArchiveBotDialog /> what it removes", () => {
       createRulesServer(TWO_WEBHOOKS),
       [BOT_ID],
     );
-    await screen.findByText("2 webhooks are removed for good.");
+    await findTriggers();
     expect(confirmButton().textContent).toBe("Stop & archive");
     expect(workingRow("Release helper")).not.toBeNull();
-    expect(listedNames()).toEqual(["Alerts", "Deploys"]);
+    expect(removedRows("Triggers")).toEqual(ALERT_ROWS);
+    expect(workingRow("Release helper").textContent).toContain("is working");
     await confirm();
     await waitFor(() => expect(onArchived).toHaveBeenCalled());
     expect(server.events).toContain(`stop:${BOT_ID}`);
   });
 });
 
+const SENTRY_ITEM: ConnectorInUseItem = {
+  botChatId: BOT_ID,
+  provider: "sentry",
+  bindingId: "sn1",
+  name: "Sentry issues",
+  kind: "trigger",
+};
+
+/** A server that answers what Sentry's trigger words are read from. */
+function sentryServer(items: ConnectorInUseItem[]): RulesServer {
+  const server = createRulesServer(items);
+  server.descriptors = {
+    providers: [
+      {
+        provider: "sentry",
+        bindingSchema: SENTRY_EVENTS,
+        installs: [{ installKey: "S1", accountDisplayName: null }],
+      },
+    ],
+  };
+  server.places = PROJECTS;
+  return server;
+}
+
+describe("<ArchiveBotDialog /> the words of each removed item", () => {
+  it("writes a Sentry trigger as the bot's trigger list does", async () => {
+    const server = sentryServer([
+      SENTRY_ITEM,
+      { ...SENTRY_ITEM, bindingId: "sn2" },
+    ]);
+    server.bindings = [
+      sentryRow("all", [{ kind: "issue.created", parameters: {} }]),
+      {
+        ...sentryRow("project:123", [
+          { kind: "issue.created", parameters: { levels: ["fatal"] } },
+        ]),
+        id: "sn2",
+      },
+    ];
+    mountDialog(server, []);
+    await screen.findByText("Inbox · Issue created · Fatal");
+    await screen.findByText("All projects · Issue created · All levels");
+    expect(removedRows("Triggers")).toEqual([
+      "SentryAll projects · Issue created · All levels",
+      "SentryInbox · Issue created · Fatal",
+    ]);
+  });
+
+  it("names a rule's mention beside the events it also listens to", async () => {
+    const server = createRulesServer([githubRule("g1", "Pushes")]);
+    server.descriptors = {
+      providers: [
+        {
+          provider: "github",
+          bindingSchema: PUSH_WITH_MENTION_DESCRIPTOR,
+          installs: [{ installKey: "G1", accountDisplayName: null }],
+        },
+      ],
+    };
+    server.places = [{ key: "repo:1", label: "Repo One" }];
+    server.bindings = [
+      {
+        ...GITHUB_ROW,
+        triggers: [
+          { kind: "push", parameters: { branch: "main" } },
+          { kind: "mention", parameters: {} },
+        ],
+      },
+    ];
+    mountDialog(server, []);
+    await screen.findByText("Repo One · Push · Branch: main");
+    expect(removedRows("Triggers")).toEqual([
+      "GitHubRepo One · Push · Branch: mainMention",
+    ]);
+  });
+
+  it("shows the server's name where the trigger's binding can't be read", async () => {
+    const server = sentryServer([SENTRY_ITEM]);
+    server.bindingsFailure = { kind: "unavailable" };
+    mountDialog(server, []);
+    await screen.findByText("Sentry issues");
+    expect(removedRows("Triggers")).toEqual(["SentrySentry issues"]);
+  });
+
+  it("draws a GitHub name chosen for two places once, and removes both", async () => {
+    const places: ConnectorInUseItem[] = ["c1", "c2"].map((bindingId) => ({
+      botChatId: BOT_ID,
+      provider: "github",
+      bindingId,
+      name: "Release helper",
+      kind: "channel",
+    }));
+    const server = createRulesServer(places);
+    server.mentions = [
+      {
+        provider: "github",
+        state: "everywhere",
+        scopes: [],
+        names: [
+          { installKey: "G1", scopeKey: null, mentionName: "release helper" },
+        ],
+      },
+    ];
+    const { onArchived } = mountDialog(server, []);
+    await screen.findByText("@traycerai release helper");
+    expect(removedRows("Channels")).toEqual([
+      "GitHub@traycerai release helper",
+    ]);
+    await confirm();
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(server.removals()).toEqual([botWrite(BOT_ID, places)]),
+    );
+  });
+
+  it("puts a shared Slack handle under Channels and a webhook under Triggers", async () => {
+    mountDialog(
+      createRulesServer([
+        nameOnly("@releasebot"),
+        webhookRule("rule-1", "Alerts"),
+        webhookRule("rule-2", "Webhook"),
+      ]),
+      [],
+    );
+    await findTriggers();
+    expect(removedRows("Channels")).toEqual(["Slack@releasebot"]);
+    expect(removedRows("Triggers")).toEqual(["WebhookAlerts", "Webhook"]);
+  });
+
+  it("shows a Telegram channel by its handle", async () => {
+    const server = createRulesServer([
+      {
+        botChatId: BOT_ID,
+        provider: "telegram",
+        bindingId: null,
+        name: "Release bot",
+        kind: "channel",
+      },
+    ]);
+    server.channels = [
+      {
+        provider: "telegram",
+        state: "connected",
+        installKey: "T1",
+        enabled: true,
+        handle: "release_helper_bot",
+      },
+    ];
+    mountDialog(server, []);
+    await screen.findByText("@release_helper_bot");
+    expect(removedRows("Channels")).toEqual(["Telegram@release_helper_bot"]);
+  });
+});
+
+/** A press on the bot's Archive by a person who skips the window. */
+function pressedAt(time: number): UnaskedBotLeave {
+  return unaskedPress({
+    taskId: TASK_ID,
+    botChatId: BOT_ID,
+    view: "archive",
+    pressedAt: time,
+  });
+}
+
 describe("Don't ask again", () => {
-  async function tickAndArchive(mounted: Mounted): Promise<void> {
-    await screen.findByText("2 webhooks are removed for good.");
-    fireEvent.click(screen.getByRole("checkbox", { name: "Don't ask again" }));
+  it("is kept for Archive alone once ticked and confirmed, across a reload", async () => {
+    const { onArchived } = mountDialog(createRulesServer(TWO_WEBHOOKS), []);
+    await findTriggers();
+    fireEvent.click(dontAskBox());
     await confirm();
-    await waitFor(() => expect(mounted.onArchived).toHaveBeenCalled());
-    mounted.show(null);
-  }
-
-  function expectNoList(): void {
-    expect(screen.queryByTestId("bot-rules-list")).toBeNull();
-    expect(screen.queryByRole("checkbox")).toBeNull();
-  }
-
-  it("drops the list from any bot's next archive and delete, keeping the count and the removal", async () => {
-    const mounted = mountDialog(createRulesServer(TWO_WEBHOOKS), []);
-    await tickAndArchive(mounted);
-
-    mounted.show(archiveDialog(SIBLING_ID, mounted.onArchived));
-    await screen.findByText("2 webhooks are removed for good.");
-    expectNoList();
-    const sent = mounted.server.removals().length;
-    await confirm();
-    await waitFor(() =>
-      expect(mounted.server.removals()).toHaveLength(sent + 1),
-    );
-    expect(mounted.server.removals().at(-1)).toEqual(
-      botWrite(SIBLING_ID, TWO_WEBHOOKS),
-    );
-
-    mounted.show(deleteDialog(SIBLING_ID));
-    await waitFor(() =>
-      expect(dialogText()).toContain(
-        "It is deleted for good, with its 2 webhooks.",
-      ),
-    );
-    expectNoList();
-  });
-
-  it("keeps the list when the ticked window is cancelled", async () => {
-    const mounted = mountDialog(createRulesServer(TWO_WEBHOOKS), []);
-    await screen.findByText("2 webhooks are removed for good.");
-    fireEvent.click(screen.getByRole("checkbox", { name: "Don't ask again" }));
-    fireEvent.click(screen.getByTestId("confirm-cancel"));
-    mounted.show(null);
-    mounted.show(archiveDialog(BOT_ID, mounted.onArchived));
-    await screen.findByText("2 webhooks are removed for good.");
-    expect(listedNames()).toEqual(["Alerts", "Deploys"]);
-  });
-
-  it("still lists for another person signed in on this device", async () => {
-    const mounted = mountDialog(createRulesServer(TWO_WEBHOOKS), []);
-    await tickAndArchive(mounted);
-    signOut();
-    signIn("owner-2");
-    mounted.show(archiveDialog(SIBLING_ID, mounted.onArchived));
-    await screen.findByText("2 webhooks are removed for good.");
-    expect(listedNames()).toEqual(["Alerts", "Deploys"]);
-  });
-
-  it("is kept in this device's storage across a reload", async () => {
-    const mounted = mountDialog(createRulesServer(TWO_WEBHOOKS), []);
-    await tickAndArchive(mounted);
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
     vi.resetModules();
     const reloaded = await import("@/stores/task-bots/bot-rules-list-store");
+    expect(reloaded.botConfirmSkipped(BOT_OWNER, "archive")).toBe(true);
+    expect(reloaded.botConfirmSkipped(BOT_OWNER, "delete")).toBe(false);
+    expect(reloaded.botConfirmSkipped("owner-2", "archive")).toBe(false);
+  });
+
+  it("is not what a key pressed right after the open lands on", async () => {
+    mountDialog(createRulesServer(TWO_WEBHOOKS), []);
+    await findTriggers();
+    expect(document.activeElement).toBe(screen.getByTestId("confirm-cancel"));
+  });
+
+  it("keeps nothing when the ticked window is cancelled", async () => {
+    const mounted = mountDialog(createRulesServer(TWO_WEBHOOKS), []);
+    await findTriggers();
+    fireEvent.click(dontAskBox());
+    fireEvent.click(screen.getByTestId("confirm-cancel"));
+    mounted.show(null);
+    mounted.show(
+      archiveDialog(BOT_ID, mounted.onArchived, mounted.onOpenChange, null),
+    );
+    await findTriggers();
+    expect(dontAskBox().getAttribute("aria-checked")).toBe("false");
+    expect(botConfirmSkipped(BOT_OWNER, "archive")).toBe(false);
+    expect(changes(mounted.server)).toEqual([]);
+  });
+});
+
+describe("<ArchiveBotDialog /> with no window", () => {
+  it("acts once, only after the list is read, stopping what works first", async () => {
+    const answer: { release: () => void } = { release: () => undefined };
+    const server = createRulesServer(TWO_WEBHOOKS);
+    server.inUseHold = new Promise<void>((resolve) => {
+      answer.release = resolve;
+    });
+    const press = pressedAt(Date.now());
+    const mounted = mountArchive(server, [BOT_ID], press);
+    await waitFor(() => expect(server.count(IN_USE_LIST)).toBe(1));
+    expectNoWindow();
+    expect(changes(server)).toEqual([]);
+    await act(() => {
+      answer.release();
+      return Promise.resolve();
+    });
+    await waitFor(() => expect(server.removals()).toHaveLength(1));
+    mounted.show(
+      archiveDialog(BOT_ID, mounted.onArchived, mounted.onOpenChange, press),
+    );
+    expect(changes(server)).toEqual([
+      `stop:${BOT_ID}`,
+      ...ARCHIVE_ALL,
+      IN_USE_REMOVE,
+    ]);
+    expect(mounted.onArchived).toHaveBeenCalledTimes(1);
+    expect(server.removals()).toEqual([botWrite(BOT_ID, TWO_WEBHOOKS)]);
+  });
+
+  it("waits out the read's retries, then archives and says the triggers stay", async () => {
+    const server = createRulesServer(TWO_WEBHOOKS);
+    server.inUseFailure = { kind: "unavailable" };
+    const { onArchived } = mountArchive(server, [], pressedAt(Date.now()));
+    expect(await screen.findByText(UNREAD)).not.toBeNull();
+    expect(server.events).toEqual([
+      IN_USE_LIST,
+      IN_USE_LIST,
+      IN_USE_LIST,
+      ...ARCHIVE_ALL,
+    ]);
+    expect(onArchived).toHaveBeenCalledTimes(1);
+    expect(server.removals()).toEqual([]);
+    expectNoWindow();
+  });
+
+  it("toasts why an archive failed and closes, removing nothing", async () => {
+    refused = new Set([BOT_ID]);
+    const { server, onArchived, onOpenChange } = mountArchive(
+      createRulesServer(TWO_WEBHOOKS),
+      [],
+      pressedAt(Date.now()),
+    );
     expect(
-      reloaded.botRulesListHidden(
-        reloaded.useBotRulesListStore.getState().seen,
-        BOT_OWNER,
+      await screen.findByText(
+        "Couldn't archive Release helper. Release helper stays. Try again.",
       ),
-    ).toBe(true);
+    ).not.toBeNull();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onArchived).not.toHaveBeenCalled();
+    expect(server.removals()).toEqual([]);
+    expectNoWindow();
+  });
+
+  it("does nothing with a press older than a minute, and says so", async () => {
+    const { server, onArchived, onOpenChange } = mountArchive(
+      createRulesServer(TWO_WEBHOOKS),
+      [BOT_ID],
+      pressedAt(Date.now() - 61_000),
+    );
+    expect(
+      await screen.findByText(
+        "Couldn't archive Release helper. Release helper stays. Try again.",
+      ),
+    ).not.toBeNull();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onArchived).not.toHaveBeenCalled();
+    expect(changes(server)).toEqual([]);
   });
 });

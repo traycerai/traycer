@@ -12,6 +12,7 @@ const APP_FILES = globSync(["**/*.ts", "**/*.tsx"], {
 }).map((file) => join(SRC, file));
 const ROUTED_STREAM_PROVIDERS = new Map([
   ["chat.serving.subscribe", "providers/chat-serving-witness-provider.tsx"],
+  ["drafts.subscribeChanges", "providers/cloud-draft-changes-mount.tsx"],
   ["environment.chats.subscribe", "providers/environment-arm-scope-mount.tsx"],
   [
     "environment.plainTerminals.subscribe",
@@ -36,9 +37,10 @@ describe("pool-only stream subscriptions use the routed client", () => {
     .map(([method]) => method)
     .sort();
 
-  it("derives all four pool-only streams from the route table", () => {
+  it("derives all five pool-only streams from the route table", () => {
     expect(poolOnlyMethods).toEqual([
       "chat.serving.subscribe",
+      "drafts.subscribeChanges",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
       "environment.plainTerminals.subscribe",
@@ -75,6 +77,12 @@ describe("pool-only stream subscriptions use the routed client", () => {
         "utf8",
       ),
     );
+    const cloudDraftChangesProvider = stripComments(
+      readFileSync(
+        join(SRC, "providers/cloud-draft-changes-mount.tsx"),
+        "utf8",
+      ),
+    );
     const environmentProvider = stripComments(
       readFileSync(
         join(SRC, "providers/environment-arm-scope-mount.tsx"),
@@ -90,6 +98,9 @@ describe("pool-only stream subscriptions use the routed client", () => {
     expect(chatProvider).toContain(
       "witness.setStreamClient(poolStreamClient, userId)",
     );
+    expect(cloudDraftChangesProvider).toContain(
+      "cloudDraftChanges.setStreamClient(client, userId)",
+    );
     expect(environmentProvider).toContain("publishEnvironmentArmScope(scope,");
     expect(environmentProvider).toContain("client,");
     expect(environmentWorkers).toContain("useEnvironmentArmScope(");
@@ -100,6 +111,10 @@ describe("pool-only stream subscriptions use the routed client", () => {
       [
         "lib/chats/pool-chat-serving-witness.ts",
         new Set(["chat.serving.subscribe"]),
+      ],
+      [
+        "lib/drafts/cloud-draft-changes.ts",
+        new Set(["drafts.subscribeChanges"]),
       ],
       [
         "hooks/environment/use-environment-arms.ts",

@@ -1,4 +1,5 @@
 import type { ExternalToast } from "sonner";
+import { afterPhoneDraftSave } from "@/lib/persist/phone-draft-commits";
 import { withFollowUpNotice } from "@/lib/persist/phone-draft-journal";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
@@ -63,7 +64,11 @@ function reportFollowUpNotSaved(options: ExternalToast | undefined): void {
   );
 }
 
-/** Adds `typed` below the chat's draft, on the computer the chat runs on. */
+/**
+ * Adds `typed` below the chat's draft, on the computer the chat runs on.
+ * `onSaved` runs once a reload would find it there: at once, after a Retry of
+ * a refused write, or never.
+ */
 export function addTypedToChatDraft(
   chat: {
     readonly epicId: string;
@@ -73,8 +78,12 @@ export function addTypedToChatDraft(
   },
   typed: JsonContent,
   selection: DraftSelection | null,
+  onSaved: () => void,
 ): void {
-  if (!contentHasInput(typed)) return;
+  if (!contentHasInput(typed)) {
+    onSaved();
+    return;
+  }
   const address = { epicId: chat.epicId, chatId: chat.chatId };
   const prior = readComposerDraftSnapshot(address);
   const joined = draftWithBoxBelow(prior.content, typed, selection);
@@ -96,7 +105,10 @@ export function addTypedToChatDraft(
     // draft's row in memory is written before it is stored, so the box
     // still shows the text; only a reload would lose it.
     reportFollowUpNotSaved(undefined);
+    return;
   }
+  const { draftId } = readComposerDraftSnapshot(address);
+  if (draftId !== null) afterPhoneDraftSave(draftId, onSaved);
 }
 
 /** Withdraws the record of a task that does not exist, and its names' marks. */
@@ -180,6 +192,7 @@ export const pendingTaskStores: TaskReservationStores = {
       },
       typed,
       selection,
+      () => undefined,
     );
   },
   retireOpening: retireNewTaskOpening,

@@ -45,6 +45,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   useNavigate: () => () => Promise.resolve(),
 }));
 
+vi.mock(
+  "@/hooks/settings/use-settings-presence",
+  () => import("./settings-presence-stand-in"),
+);
+
 /** What the Settings overlay's close was asked for. */
 export const closeSettings = vi.fn();
 

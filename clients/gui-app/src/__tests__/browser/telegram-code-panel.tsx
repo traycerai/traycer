@@ -18,6 +18,7 @@ const HOUR_MS = 3_600_000;
 
 const WAITING: BotTelegram = {
   standing: { kind: "waiting" },
+  reading: false,
   isFetchedAfterMount: true,
   unread: null,
   unreadSinceMount: null,

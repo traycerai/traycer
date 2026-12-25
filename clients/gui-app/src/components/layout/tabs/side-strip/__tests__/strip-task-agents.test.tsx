@@ -22,6 +22,7 @@ const NO_FLAGS = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 function wrapperOf(chats: SurfaceNotificationIndicators["chats"]) {

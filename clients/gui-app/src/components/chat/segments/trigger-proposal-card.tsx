@@ -50,6 +50,7 @@ function TriggerDetails(props: {
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
   readonly eventLabel: string;
   readonly disconnected: boolean;
+  readonly retry: ReactNode;
 }): ReactNode {
   const { proposal, eventLabel, disconnected } = props;
   const { filters, name, scope } = triggerProposalText(proposal);
@@ -80,6 +81,11 @@ function TriggerDetails(props: {
             Not connected
           </span>
         ) : null}
+        {props.retry === null ? null : (
+          <div data-find-skip="" className="shrink-0">
+            {props.retry}
+          </div>
+        )}
       </div>
       {resumes ? null : (
         <div className="flex flex-wrap gap-2 text-ui-xs wrap-anywhere">
@@ -111,12 +117,17 @@ export function TriggerProposalCard(props: {
   readonly eventLabel: string;
   readonly disconnected: boolean;
   readonly status: string | null;
+  /**
+   * Reads again what could not be read. It stands beside the service, where
+   * no answer comes once the read is in: a second press on it finds none.
+   */
+  readonly retry?: ReactNode;
   readonly actions: ReactNode;
 }) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
   const { dismissed, readOnly } = proposalState(proposal, actions);
   if (dismissed && props.renderRequest === undefined) return null;
-  const { name, scope } = triggerProposalText(proposal);
+  const { filters, name, scope } = triggerProposalText(proposal);
   const resumes = resumesTrigger(proposal);
   const details = (
     <div
@@ -130,6 +141,7 @@ export function TriggerProposalCard(props: {
         proposal={proposal}
         eventLabel={eventLabel}
         disconnected={disconnected}
+        retry={props.retry ?? null}
       />
     </div>
   );
@@ -139,7 +151,7 @@ export function TriggerProposalCard(props: {
     return props.renderRequest({
       kind: resumes ? "Resume trigger" : "Trigger",
       readOnly,
-      subject: [name, scope, eventLabel].join(" · "),
+      subject: [name, scope, eventLabel, ...filters].join(" · "),
       verdict,
       verdictNotice: verdict === "Disconnected" ? statusLine : null,
       body: (

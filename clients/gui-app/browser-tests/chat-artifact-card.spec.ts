@@ -42,7 +42,6 @@ interface ProbeWindow extends Window {
 
 interface FirstWheelWindow extends Window {
   __firstWheel?: {
-    readonly hiddenAtWheel: boolean;
     readonly tops: number[];
     readonly shown: () => boolean;
   };
@@ -363,82 +362,86 @@ async function openTallCard(page: Page): Promise<void> {
   await expectTallFrame(page, 1_700);
 }
 
-test("a reader's first wheel to the top while the chat opens keeps the transcript at the top", async ({
-  page,
-}) => {
-  // The wheel goes in a frame into the list's opening scroll: after the list
-  // has handled that scroll and while it still hides its rows. The frame
-  // callback is queued from a capture listener, so it runs ahead of any frame
-  // callback the list queues while it handles the scroll.
-  await page.addInitScript((selector) => {
-    if (window.top !== window) return;
-    const hidden = (node: Element): boolean => {
-      for (
-        let element = node.querySelector("[data-message-id]");
-        element instanceof HTMLElement && element !== node;
-        element = element.parentElement
-      ) {
-        if (element.style.opacity === "0") return true;
-      }
-      return false;
-    };
-    const onScroll = (event: Event): void => {
-      const node = event.target;
-      if (!(node instanceof HTMLElement) || !node.matches(selector)) return;
-      if (node.scrollTop <= 0 || !hidden(node)) return;
-      document.removeEventListener("scroll", onScroll, true);
-      requestAnimationFrame(() => wheel(node));
-    };
-    const wheel = (node: HTMLElement): void => {
-      const hiddenAtWheel = hidden(node);
-      // Chrome applies a passive wheel's scroll before it dispatches the
-      // event, and reports the scroll afterwards.
-      node.scrollTop = 0;
-      node.dispatchEvent(
-        new WheelEvent("wheel", { deltaY: -node.scrollHeight, bubbles: true }),
-      );
-      /** The transcript's offset: at the wheel, then once a frame. */
-      const tops: number[] = [];
-      const sample = (): void => {
-        tops.push(node.scrollTop);
-        requestAnimationFrame(sample);
-      };
-      sample();
-      (window as FirstWheelWindow).__firstWheel = {
-        hiddenAtWheel,
-        tops,
-        shown: () => !hidden(node),
-      };
-    };
-    document.addEventListener("scroll", onScroll, true);
-  }, transcriptNode());
-  await open(page);
+/**
+ * When a reader's first wheel goes in, counted from the browser's report of
+ * the list's opening scroll: before the list hears that report, with its rows
+ * still hidden, or in the next frame callback, when they can be shown already.
+ */
+const FIRST_WHEELS = [
+  { when: "as the opening scroll is reported", waitsForFrame: false },
+  { when: "a frame after the opening scroll", waitsForFrame: true },
+] as const;
 
-  await page.waitForFunction(
-    () => (window as FirstWheelWindow).__firstWheel !== undefined,
-    undefined,
-    { polling: "raf" },
-  );
-  expect(
-    await page.evaluate(
-      () => (window as FirstWheelWindow).__firstWheel?.hiddenAtWheel,
-    ),
-    "the wheel went in before the first paint finished",
-  ).toBe(true);
-  // The wheel finishes that paint where the reader is.
-  await page.waitForFunction(
-    () => (window as FirstWheelWindow).__firstWheel?.shown() === true,
-    undefined,
-    { polling: "raf" },
-  );
-  await expect(card(page, CARD_A)).toBeVisible();
-  await expect(pageFrame(page, CARD_A).locator("#known")).toBeVisible();
+for (const { when, waitsForFrame } of FIRST_WHEELS) {
+  test(`a reader's first wheel to the top ${when} keeps the transcript at the top`, async ({
+    page,
+  }) => {
+    // A capture listener, so it runs before the list's own scroll listener, and
+    // a frame callback it queues runs ahead of any that listener queues.
+    await page.addInitScript(
+      ({ selector, waitsForFrame }) => {
+        if (window.top !== window) return;
+        const hidden = (node: Element): boolean => {
+          for (
+            let element = node.querySelector("[data-message-id]");
+            element instanceof HTMLElement && element !== node;
+            element = element.parentElement
+          ) {
+            if (element.style.opacity === "0") return true;
+          }
+          return false;
+        };
+        const onScroll = (event: Event): void => {
+          const node = event.target;
+          if (!(node instanceof HTMLElement) || !node.matches(selector)) return;
+          if (node.scrollTop <= 0 || !hidden(node)) return;
+          document.removeEventListener("scroll", onScroll, true);
+          if (waitsForFrame) requestAnimationFrame(() => wheel(node));
+          else wheel(node);
+        };
+        const wheel = (node: HTMLElement): void => {
+          // Chrome applies a passive wheel's scroll before it dispatches the
+          // event, and reports the scroll afterwards.
+          node.scrollTop = 0;
+          node.dispatchEvent(
+            new WheelEvent("wheel", {
+              deltaY: -node.scrollHeight,
+              bubbles: true,
+            }),
+          );
+          /** The transcript's offset: at the wheel, then once a frame. */
+          const tops: number[] = [];
+          const sample = (): void => {
+            tops.push(node.scrollTop);
+            requestAnimationFrame(sample);
+          };
+          sample();
+          (window as FirstWheelWindow).__firstWheel = {
+            tops,
+            shown: () => !hidden(node),
+          };
+        };
+        document.addEventListener("scroll", onScroll, true);
+      },
+      { selector: transcriptNode(), waitsForFrame },
+    );
+    await open(page);
 
-  const tops = await page.evaluate(
-    () => (window as FirstWheelWindow).__firstWheel?.tops ?? [],
-  );
-  expect(Math.max(...tops)).toBeLessThanOrEqual(1);
-});
+    // The rows are shown where the reader is.
+    await page.waitForFunction(
+      () => (window as FirstWheelWindow).__firstWheel?.shown() === true,
+      undefined,
+      { polling: "raf" },
+    );
+    await expect(card(page, CARD_A)).toBeVisible();
+    await expect(pageFrame(page, CARD_A).locator("#known")).toBeVisible();
+
+    const tops = await page.evaluate(
+      () => (window as FirstWheelWindow).__firstWheel?.tops ?? [],
+    );
+    expect(Math.max(...tops)).toBeLessThanOrEqual(1);
+  });
+}
 
 test("the blank part of the stuck row keeps the pointer off the page under it", async ({
   page,

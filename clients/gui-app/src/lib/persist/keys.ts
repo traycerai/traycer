@@ -125,6 +125,18 @@ export const settingsEnvironmentPickKey = (
     encodeURIComponent(windowId),
   );
 
+// Whether this device last saved one account's drafts for one computer to the
+// cloud. Read while the computer's owner is not known.
+export const draftPlaceKey = (
+  identity: string | null,
+  hostId: string,
+): string =>
+  scopedPersistKey(
+    "draft-place",
+    scopeBucket(identity),
+    encodeURIComponent(hostId),
+  );
+
 // The hostId this machine's OWN local host last published. Unscoped and
 // identity-free like the picker memory: it is a fact about this machine, not
 // about who is signed in. The directory uses it to keep the machine's own
@@ -439,6 +451,8 @@ export const PERSIST_STORES = [
     leaf: "pending-sandbox-sends",
     kind: "static",
   },
+  // Messages a chat could not deliver, kept there as "Not sent".
+  { camelName: "unsentMessages", leaf: "unsent-messages", kind: "static" },
   { camelName: "leftPanel", leaf: "left-panel", kind: "static" },
   { camelName: "commGraphPanel", leaf: "comm-graph-panel", kind: "static" },
   {
@@ -621,8 +635,8 @@ export const PERSIST_STORES = [
     leaf: "team-continue-caution-seen",
     kind: "static",
   },
-  // The people who chose not to see again what a bot's archive or delete
-  // removes (`bot-rules-list-store.ts`).
+  // The people whose Archive or Delete bot no longer asks first
+  // (`bot-rules-list-store.ts`).
   {
     camelName: "botRulesListHidden",
     leaf: "bot-rules-list-hidden",

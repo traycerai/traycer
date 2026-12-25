@@ -103,6 +103,7 @@ import {
   retireDesktopDraftRunSelection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   draftRuntimeRegistry,
   type DraftSubmissionPlacement,
@@ -3619,6 +3620,18 @@ export function useLandingComposerActions(
           desktop !== undefined &&
           draftRuntimeRegistry.hasRuntime(desktop.draftId),
       });
+      /** A stop that leaves the send to its driver: the person is told it is held. */
+      const skipSettle = (step: string): void => {
+        logLandingSendStop("settle-skipped", launchChecks(step));
+        // A send that has ended, or that was cancelled, is not held.
+        const { sends } = usePendingSandboxSendStore.getState();
+        if (
+          desktop !== undefined &&
+          Object.hasOwn(sends, handed.sendId) &&
+          sends[handed.sendId].returnRequested === undefined
+        )
+          reportHeld("settle-skipped");
+      };
       const toastSavedInDrafts = (draftId: string): void => {
         toast(returnedSandboxMessageLine(true), {
           action: {
@@ -3751,7 +3764,7 @@ export function useLandingComposerActions(
           args.stagedRecoveryCurrent?.() !== true ||
           !currentDesktopIssue()
         ) {
-          logLandingSendStop("settle-skipped", launchChecks("return-unissued"));
+          skipSettle("return-unissued");
           return;
         }
         let draftId: string | null = null;
@@ -3768,14 +3781,14 @@ export function useLandingComposerActions(
         createdOwner: EpicCreateOwner | null,
       ): Promise<void> => {
         if (desktop !== undefined && !currentDesktopIssue()) {
-          logLandingSendStop("settle-skipped", launchChecks("created"));
+          skipSettle("created");
           return;
         }
         markEpicCreatedThisSession(epicId, hostId);
         if (
           desktop === undefined ? !handed.isCurrent() : !currentDesktopIssue()
         ) {
-          logLandingSendStop("settle-skipped", launchChecks("created-marked"));
+          skipSettle("created-marked");
           return;
         }
         // The task stays on its placement, with its chosen owner. Its team
@@ -3802,7 +3815,7 @@ export function useLandingComposerActions(
         }
         if (desktop !== undefined) {
           if (!currentDesktopIssue()) {
-            logLandingSendStop("settle-skipped", launchChecks("confirm"));
+            skipSettle("confirm");
             return;
           }
           if (!(await desktop.confirmAccepted())) {

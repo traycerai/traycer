@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type JSHandle, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures";
 
 /**
@@ -249,6 +249,48 @@ async function litMatch(
   });
 }
 
+async function expectLitWords(page: Page, typed: string): Promise<void> {
+  await expect
+    .poll(async () => (await litMatch(page))?.words.toLowerCase())
+    .toBe(typed.toLowerCase());
+}
+
+interface LetterWatch {
+  readonly stop: () => readonly number[];
+}
+
+/**
+ * Samples, once per animation frame until stopped, the top of the first letter
+ * of the match that is lit now. It holds on to the text node, not the
+ * highlight, which may be painted anew between frames.
+ */
+async function watchLitLetter(page: Page): Promise<JSHandle<LetterWatch>> {
+  return page.evaluateHandle((): LetterWatch => {
+    const active = [...CSS.highlights].find(([name]) =>
+      name.startsWith("traycer-find-active"),
+    )?.[1];
+    const range = active === undefined ? undefined : [...active][0];
+    if (!(range instanceof Range)) throw new Error("no match is painted");
+    const { startContainer, startOffset } = range;
+    const letter = document.createRange();
+    const tops: number[] = [];
+    let frame = 0;
+    const sample = (): void => {
+      letter.setStart(startContainer, startOffset);
+      letter.setEnd(startContainer, startOffset + 1);
+      tops.push(letter.getBoundingClientRect().top);
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return {
+      stop: () => {
+        cancelAnimationFrame(frame);
+        return tops;
+      },
+    };
+  });
+}
+
 test("typing a word keeps the current match in the same message", async ({
   page,
 }) => {
@@ -263,9 +305,7 @@ test("typing a word keeps the current match in the same message", async ({
     typed += letter;
     await input.press(letter);
     // The lit words growing to what is typed is this letter's search, landed.
-    await expect
-      .poll(async () => (await litMatch(page))?.words.toLowerCase())
-      .toBe(typed.toLowerCase());
+    await expectLitWords(page, typed);
     const lit = await litMatch(page);
     messages.push(lit?.messageId ?? "nothing lit");
   }
@@ -274,6 +314,40 @@ test("typing a word keeps the current match in the same message", async ({
   // moves on once, at the third letter, and rests there.
   const settled = messages.slice(2);
   expect(settled).toEqual(settled.map(() => settled[0]));
+});
+
+test("typing more of a match that stays never moves it, in any frame", async ({
+  page,
+}) => {
+  await open(page);
+  for (const [start, rest] of [
+    // A short sentence in a reply far taller than the view.
+    ["glimmerfrost", " mark"],
+    // A note's line, cut by an ellipsis until the match is in it.
+    ["about the emb", "erq"],
+  ] as const) {
+    await openFindAndSearch(page, start);
+    await expectLitWords(page, start);
+    await nextFrames(page, LANDING_SAMPLE_FRAMES);
+
+    let typed: string = start;
+    for (const letter of rest) {
+      typed += letter;
+      const watch = await watchLitLetter(page);
+      await page.locator(FIND_INPUT).press(letter === " " ? "Space" : letter);
+      await expectLitWords(page, typed);
+      // Room for a late correction to show.
+      await nextFrames(page, 20);
+      const tops = await watch.evaluate((running) => running.stop());
+      await watch.dispose();
+
+      expect(tops.length).toBeGreaterThan(10);
+      expect(
+        tops.filter((top) => top !== tops[0]),
+        `"${typed}" moved the match: ${tops.join(" ")}`,
+      ).toEqual([]);
+    }
+  }
 });
 
 test("reveals the matched sentence nearest above the reader, holds it there, and a find-next hop to a second, distant occurrence does the same", async ({

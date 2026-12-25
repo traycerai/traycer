@@ -1,6 +1,9 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
 import {
   buildScopedImageCacheKey,
   imageBlobCache,
@@ -13,9 +16,19 @@ import {
   IMAGE_FETCH_MAX_ATTEMPTS,
   IMAGE_FETCH_RETRY_BASE_MS,
   IMAGE_FETCH_RETRY_MAX_MS,
-  IMAGE_UNAVAILABLE_GRACE_MS,
   useImageBlobUrlState,
 } from "@/lib/attachments/use-image-blob-url";
+
+const UNREACHABLE = new HostTransportFailureError({
+  code: "RPC_ERROR",
+  message: "The computer is offline.",
+  requestId: "request-1",
+  method: "epic.readChatAttachment",
+  fatalDetails: null,
+});
+
+/** Longer than all retries of a refused fetch take. */
+const RETRIES_OVER_MS = IMAGE_FETCH_MAX_ATTEMPTS * IMAGE_FETCH_RETRY_MAX_MS;
 
 function makeLease(promise: Promise<ImageBlobResolution>): ImageBlobLease {
   return { promise, release: vi.fn() };
@@ -49,7 +62,7 @@ function leaseKeyedLikeTheCache(
 
 /**
  * Bundles a bare byte source with a cache subject, for the cases below that
- * are about the retry/grace ladder rather than about scoping. `"test-scope"`
+ * are about the retry ladder rather than about scoping. `"test-scope"`
  * unless a case needs two distinct subjects.
  */
 function scopedFetcher(
@@ -70,34 +83,21 @@ describe("useImageBlobUrlState", () => {
     vi.useRealTimers();
   });
 
-  it("becomes unavailable after the grace period and recovers from late bytes", async () => {
-    let resolveFetch: ((resolution: ImageBlobResolution) => void) | null = null;
-    const pendingUrl = new Promise<ImageBlobResolution>((resolve) => {
-      resolveFetch = resolve;
-    });
-    const lease = makeLease(pendingUrl);
+  it("reads as loading for as long as the fetch runs", async () => {
+    const pending = Promise.withResolvers<ImageBlobResolution>();
+    const lease = makeLease(pending.promise);
     vi.spyOn(imageBlobCache, "acquire").mockReturnValue(lease);
     const fetcher = scopedFetcher(vi.fn(bytesFetcher), "test-scope");
 
     const { result, unmount } = renderHook(() =>
-      useImageBlobUrlState(
-        "late-hash",
-        "image/png",
-        fetcher,
-        IMAGE_UNAVAILABLE_GRACE_MS,
-      ),
+      useImageBlobUrlState("late-hash", "image/png", fetcher),
     );
-
+    await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
     expect(result.current).toEqual({ status: "loading", url: null });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS);
-    });
-    expect(result.current).toEqual({ status: "unavailable", url: null });
-
-    await act(async () => {
-      resolveFetch?.(resolvedAs("blob:late-image"));
-      await Promise.resolve();
+      pending.resolve(resolvedAs("blob:late-image"));
+      await pending.promise;
     });
     expect(result.current).toEqual({
       status: "ready",
@@ -107,6 +107,47 @@ describe("useImageBlobUrlState", () => {
 
     unmount();
     expect(lease.release).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the computer can't be reached", UNREACHABLE],
+    ["nobody can be asked yet", new ImageSourceNotReadyError()],
+  ])("keeps asking and reads as loading while %s", async (_name, failure) => {
+    const acquire = vi
+      .spyOn(imageBlobCache, "acquire")
+      .mockImplementation(() => makeLease(Promise.reject(failure)));
+    const fetcher = scopedFetcher(vi.fn(bytesFetcher), "test-scope");
+    const { result } = renderHook(() =>
+      useImageBlobUrlState("away-hash", "image/png", fetcher),
+    );
+
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(acquire.mock.calls.length).toBeGreaterThan(IMAGE_FETCH_MAX_ATTEMPTS);
+    expect(result.current).toEqual({ status: "loading", url: null });
+
+    acquire.mockReturnValue(
+      makeLease(Promise.resolve(resolvedAs("blob:back"))),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(result.current.status).toBe("ready");
+  });
+
+  it("becomes unavailable once the computer is back and doesn't have the image", async () => {
+    const acquire = vi
+      .spyOn(imageBlobCache, "acquire")
+      .mockImplementation(() => makeLease(Promise.reject(UNREACHABLE)));
+    const fetcher = scopedFetcher(vi.fn(bytesFetcher), "test-scope");
+    const { result } = renderHook(() =>
+      useImageBlobUrlState("gone-hash", "image/png", fetcher),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(result.current).toEqual({ status: "loading", url: null });
+
+    acquire.mockImplementation(() =>
+      makeLease(Promise.reject(new Error("unavailable"))),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(60_000 + RETRIES_OVER_MS));
+    expect(result.current).toEqual({ status: "unavailable", url: null });
   });
 
   it("re-acquires after a rejected fetch without requiring a remount", async () => {
@@ -121,12 +162,7 @@ describe("useImageBlobUrlState", () => {
     const fetcher = scopedFetcher(vi.fn(bytesFetcher), "test-scope");
 
     const { result } = renderHook(() =>
-      useImageBlobUrlState(
-        "retry-hash",
-        "image/png",
-        fetcher,
-        IMAGE_UNAVAILABLE_GRACE_MS,
-      ),
+      useImageBlobUrlState("retry-hash", "image/png", fetcher),
     );
 
     await act(async () => {
@@ -155,16 +191,11 @@ describe("useImageBlobUrlState", () => {
     const fetcher = scopedFetcher(vi.fn(bytesFetcher), "test-scope");
 
     const { result } = renderHook(() =>
-      useImageBlobUrlState(
-        "exhausted-hash",
-        "image/png",
-        fetcher,
-        IMAGE_UNAVAILABLE_GRACE_MS,
-      ),
+      useImageBlobUrlState("exhausted-hash", "image/png", fetcher),
     );
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS);
+      await vi.advanceTimersByTimeAsync(RETRIES_OVER_MS);
     });
 
     expect(acquire).toHaveBeenCalledTimes(IMAGE_FETCH_MAX_ATTEMPTS);
@@ -188,12 +219,7 @@ describe("useImageBlobUrlState", () => {
     const fetcher = scopedFetcher(vi.fn(bytesFetcher), "test-scope");
 
     const { unmount } = renderHook(() =>
-      useImageBlobUrlState(
-        "unmounted-hash",
-        "image/png",
-        fetcher,
-        IMAGE_UNAVAILABLE_GRACE_MS,
-      ),
+      useImageBlobUrlState("unmounted-hash", "image/png", fetcher),
     );
 
     await act(async () => {
@@ -206,7 +232,7 @@ describe("useImageBlobUrlState", () => {
     expect(vi.getTimerCount()).toBe(0);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS);
+      await vi.advanceTimersByTimeAsync(RETRIES_OVER_MS);
     });
     expect(acquire).toHaveBeenCalledTimes(1);
   });
@@ -234,17 +260,12 @@ describe("useImageBlobUrlState", () => {
 
     const { result, rerender } = renderHook(
       ({ fetcher }) =>
-        useImageBlobUrlState(
-          "rearmed-hash",
-          "image/png",
-          fetcher,
-          IMAGE_UNAVAILABLE_GRACE_MS,
-        ),
+        useImageBlobUrlState("rearmed-hash", "image/png", fetcher),
       { initialProps: { fetcher: rejectedFetcher } },
     );
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS);
+      await vi.advanceTimersByTimeAsync(RETRIES_OVER_MS);
     });
     expect(acquire).toHaveBeenCalledTimes(IMAGE_FETCH_MAX_ATTEMPTS);
     expect(result.current).toEqual({ status: "unavailable", url: null });
@@ -283,10 +304,10 @@ describe("useImageBlobUrlState", () => {
     const fetcherB = scopedFetcher(vi.fn(bytesFetcher), "artifact-b");
 
     const first = renderHook(() =>
-      useImageBlobUrlState(sharedHash, "image/png", fetcherA, null),
+      useImageBlobUrlState(sharedHash, "image/png", fetcherA),
     );
     const second = renderHook(() =>
-      useImageBlobUrlState(sharedHash, "image/png", fetcherB, null),
+      useImageBlobUrlState(sharedHash, "image/png", fetcherB),
     );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -329,10 +350,10 @@ describe("useImageBlobUrlState", () => {
     const fetcher = scopedFetcher(vi.fn(bytesFetcher), "artifact-a");
 
     const first = renderHook(() =>
-      useImageBlobUrlState("shared-hash", "image/png", fetcher, null),
+      useImageBlobUrlState("shared-hash", "image/png", fetcher),
     );
     const second = renderHook(() =>
-      useImageBlobUrlState("shared-hash", "image/png", fetcher, null),
+      useImageBlobUrlState("shared-hash", "image/png", fetcher),
     );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -360,8 +381,7 @@ describe("useImageBlobUrlState", () => {
     const fetcherA = scopedFetcher(vi.fn(bytesFetcher), "artifact-a");
     const fetcherB = scopedFetcher(vi.fn(bytesFetcher), "artifact-b");
     const { result, rerender } = renderHook(
-      ({ fetcher }) =>
-        useImageBlobUrlState("one-hash", "image/png", fetcher, null),
+      ({ fetcher }) => useImageBlobUrlState("one-hash", "image/png", fetcher),
       { initialProps: { fetcher: fetcherA } },
     );
     await act(async () => {
@@ -438,13 +458,13 @@ describe("useImageBlobUrlState remount against the real cache", () => {
     const fetcher = scopedFetcher(fetch, "test-scope");
 
     const first = renderHook(() =>
-      useImageBlobUrlState("remount-hash", "image/png", fetcher, null),
+      useImageBlobUrlState("remount-hash", "image/png", fetcher),
     );
     expect(fetchCount).toBe(1);
     first.unmount();
 
     const second = renderHook(() =>
-      useImageBlobUrlState("remount-hash", "image/png", fetcher, null),
+      useImageBlobUrlState("remount-hash", "image/png", fetcher),
     );
     expect(fetchCount).toBe(1);
 

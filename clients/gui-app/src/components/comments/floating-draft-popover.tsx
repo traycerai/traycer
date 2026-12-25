@@ -45,6 +45,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import { DraftTargetLine } from "./draft-target-line";
 import { useNewCommentBoxPlace } from "./new-comment-box-place";
 import {
   CommentComposer,
@@ -506,6 +507,10 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           if (event.target === event.currentTarget) composer.current?.focus();
         }}
       >
+        {/* A picture can be commented on too, and has no words. */}
+        {ownedDraft.quotedText.trim() === "" ? null : (
+          <DraftTargetLine label={`"${ownedDraft.quotedText}"`} />
+        )}
         <CommentComposer
           key={ownedDraft.draftId}
           ref={composer}

@@ -65,7 +65,8 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
         workspace={null}
         connected={place?.state === "added"}
         dismissed={false}
-        showConnect={false}
+        connectOffer="gone"
+        showDismiss={false}
         reconnect={false}
         connectDisabled
         dismissDisabled
@@ -118,7 +119,8 @@ function OpenTelegramProposal(
       workspace={row.name}
       connected={row.name !== null}
       dismissed={false}
-      showConnect={!row.unread}
+      connectOffer={row.offer}
+      showDismiss={row.canEdit}
       reconnect={false}
       connectDisabled={dismissMutation.isPending || row.busy}
       dismissDisabled={dismissDisabled}

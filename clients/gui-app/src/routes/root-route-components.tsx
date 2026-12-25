@@ -29,6 +29,7 @@ import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
+import { BotOverSettings } from "@/components/settings/environment/bot-over-settings";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
 import { A2aReviewQueueDialogHost } from "@/components/a2a-review/a2a-review-queue-dialog";
 import { ChatSearchDialogHost } from "@/components/chat-search/chat-search-dialog-host";
@@ -211,6 +212,7 @@ export function RootComponent() {
             {isStandalone ? null : (
               <>
                 <SystemTabModalHost />
+                <BotOverSettings />
                 <ChatSearchDialogHost />
                 <SweepReviewDialogHost />
                 <A2aReviewQueueDialogHost />

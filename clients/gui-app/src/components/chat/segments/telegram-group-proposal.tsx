@@ -18,6 +18,7 @@ import { displayTitle } from "@/lib/display-title";
 import { useChatById } from "@/lib/epic-selectors";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
+import { offerAfterRead } from "./answer-offer";
 import { ConnectorProposalCard } from "./connector-proposal-card";
 import type { RenderProposalRequest } from "./request-shell";
 import { useCanEditProposals } from "./trigger-proposal-context";
@@ -89,7 +90,8 @@ export function TelegramGroupProposal(props: {
         workspace={null}
         connected={place.state === "added"}
         dismissed={false}
-        showConnect={url !== null}
+        connectOffer={offerAfterRead(url !== null, telegram.reading)}
+        showDismiss={canEdit}
         reconnect={false}
         connectDisabled={dismissMutation.isPending}
         dismissDisabled={!hostCanDismiss || dismissMutation.isPending}

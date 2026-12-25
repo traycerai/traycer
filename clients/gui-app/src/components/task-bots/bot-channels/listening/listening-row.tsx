@@ -131,6 +131,7 @@ function SharedReceiver(props: {
     <>
       <ResolvedTaskChatMarkIcon
         mark={sharedMark(kind, chatId)}
+        taskId={bot.taskId}
         className="size-3.5"
         fallback={null}
         mascotSize={14}
