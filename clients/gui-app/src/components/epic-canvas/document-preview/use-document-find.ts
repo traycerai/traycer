@@ -7,7 +7,7 @@ import {
   TileFindContext,
   useRegisterTileFindAdapter,
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
-import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
+import { TileDocumentFindContext } from "@/components/epic-canvas/tile-find/tile-document-find-context";
 import { useTileFindStore } from "@/stores/tile-find";
 
 /**
@@ -20,7 +20,7 @@ export function useDocumentFind(searchable: SearchablePage | null): {
   readonly toggleSearch: () => void;
 } {
   const tileInstanceId = use(TileFindContext)?.tileInstanceId;
-  const tileKind = use(TilePageFindContext)?.tileKind;
+  const tileKind = use(TileDocumentFindContext)?.tileKind;
   // One per document, so an open search starts over in the next one.
   const adapter = useMemo(
     () =>

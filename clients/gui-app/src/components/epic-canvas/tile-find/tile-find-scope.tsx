@@ -1,7 +1,9 @@
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,6 +14,10 @@ import {
   TileFindContext,
   type TileFindContextValue,
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import {
+  TileDocumentFindContext,
+  type TileDocumentFind,
+} from "@/components/epic-canvas/tile-find/tile-document-find-context";
 import { TileFindBar } from "@/components/epic-canvas/tile-find/tile-find-bar";
 import {
   TilePageFindContext,
@@ -36,6 +42,36 @@ interface TileFindScopeProps {
   readonly children: ReactNode;
 }
 
+/**
+ * How far down the tile a document's toolbar ends, 0 while there is none. The
+ * bar moves down by this much and is not drawn again elsewhere: a document
+ * that loads, or is replaced by its next version, leaves the cursor alone.
+ */
+function useBottomInTile(
+  toolbar: HTMLElement | null,
+  tileRef: RefObject<HTMLElement | null>,
+): number {
+  const [bottom, setBottom] = useState(0);
+  useLayoutEffect(() => {
+    const tile = tileRef.current;
+    const viewer = toolbar?.parentElement ?? null;
+    if (tile === null || toolbar === null || viewer === null) return undefined;
+    const measure = (): void => {
+      setBottom(
+        toolbar.getBoundingClientRect().bottom -
+          tile.getBoundingClientRect().top,
+      );
+    };
+    measure();
+    // The viewer changes size with whatever comes and goes above it.
+    const observer = new ResizeObserver(measure);
+    observer.observe(toolbar);
+    observer.observe(viewer);
+    return () => observer.disconnect();
+  }, [toolbar, tileRef]);
+  return toolbar === null ? 0 : bottom;
+}
+
 export function TileFindScope(props: TileFindScopeProps): ReactNode {
   const { node, viewTabId, tileId, epicId, isActive, children } = props;
   const paneFocused = usePaneFocused();
@@ -45,22 +81,26 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
   const adapterRegistrationIdRef = useRef(0);
   const mountedRef = useRef(false);
   const [barHost, setBarHost] = useState<HTMLElement | null>(null);
-  const pageFind = useMemo<TilePageFind | null>(() => {
-    const tileKind = node.type;
-    const showsPage = tileKind === "html" || tileKind === "canvas";
-    const canShowDocument =
-      tileKind === "file" ||
-      tileKind === "workspace-file" ||
-      tileKind === "deleted-artifacts";
-    if (!showsPage && !canShowDocument) return null;
-    return {
-      tileKind,
-      adapter: showsPage
-        ? createPageFindAdapter({ tileInstanceId: node.instanceId, tileKind })
-        : undefined,
-      setBarHost,
-    };
-  }, [node.instanceId, node.type]);
+  const pageFind = useMemo<TilePageFind | null>(
+    () =>
+      node.type === "html" || node.type === "canvas"
+        ? {
+            adapter: createPageFindAdapter({
+              tileInstanceId: node.instanceId,
+              tileKind: node.type,
+            }),
+            setBarHost,
+          }
+        : null,
+    [node.instanceId, node.type],
+  );
+  const tileRef = useRef<HTMLDivElement | null>(null);
+  const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
+  const toolbarBottom = useBottomInTile(toolbar, tileRef);
+  const documentFind = useMemo<TileDocumentFind>(
+    () => ({ tileKind: node.type, setToolbar }),
+    [node.type],
+  );
   const defaultAdapter = useMemo(
     () =>
       pageFind?.adapter ??
@@ -151,7 +191,7 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
   // A canvas has the bar only in a board's full view, which takes it in.
   const overlayBar =
     node.type === "canvas" ? null : (
-      <TileFindBar tileInstanceId={node.instanceId} />
+      <TileFindBar tileInstanceId={node.instanceId} top={toolbarBottom} />
     );
   const placedBar =
     barHost === null
@@ -164,6 +204,7 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
   return (
     <TileFindContext.Provider value={contextValue}>
       <div
+        ref={tileRef}
         className={cn("relative flex h-full min-h-0 w-full flex-1 flex-col")}
         data-testid="tile-find-scope"
         data-tile-find-scope=""
@@ -177,7 +218,11 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
         {node.type === "comm-graph" ? (
           <TileFindBar tileInstanceId={node.instanceId} placement="row" />
         ) : null}
-        <TilePageFindContext value={pageFind}>{children}</TilePageFindContext>
+        <TilePageFindContext value={pageFind}>
+          <TileDocumentFindContext value={documentFind}>
+            {children}
+          </TileDocumentFindContext>
+        </TilePageFindContext>
         {node.type === "comm-graph" ? null : placedBar}
       </div>
     </TileFindContext.Provider>

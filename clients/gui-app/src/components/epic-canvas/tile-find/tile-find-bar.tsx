@@ -1,7 +1,6 @@
 import {
   type ChangeEvent,
   type KeyboardEvent,
-  type RefObject,
   useCallback,
   useEffect,
   useRef,
@@ -37,30 +36,14 @@ const SEARCHING_LABEL_DELAY_MS = 150;
 interface TileFindBarProps {
   readonly tileInstanceId: string;
   readonly placement?: "overlay" | "row";
+  /** How far down the tile an overlaid bar starts, in px. */
+  readonly top?: number;
 }
 
 function placementClass(placement: TileFindBarProps["placement"]): string {
   return placement === "row"
     ? "relative m-2 max-w-full shrink-0 self-end"
     : "absolute right-3 top-3 max-w-[min(92vw,42rem)]";
-}
-
-/**
- * Puts the cursor in the box, with its words selected, each time the person
- * asks for the bar; `request` is `null` while it is shut. A bar that mounts
- * open has only moved, to below the controls of a page or a document that has
- * just loaded: they may be in the middle of a word, which stays unselected.
- */
-function useFocusAtRequest(
-  inputRef: RefObject<HTMLInputElement | null>,
-  request: number | null,
-): void {
-  const [requestAtMount] = useState(request);
-  useEffect(() => {
-    if (request === null) return;
-    inputRef.current?.focus();
-    if (request !== requestAtMount) inputRef.current?.select();
-  }, [inputRef, request, requestAtMount]);
 }
 
 export function TileFindBar(props: TileFindBarProps) {
@@ -89,10 +72,11 @@ export function TileFindBar(props: TileFindBarProps) {
 
   const debounceSearch = tileKind === "chat" || tileKind === "browser-session";
 
-  useFocusAtRequest(
-    inputRef,
-    ui?.isOpen === true ? ui.focusRequestNonce : null,
-  );
+  useEffect(() => {
+    if (ui?.isOpen !== true) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [ui?.isOpen, ui?.focusRequestNonce]);
 
   const cancelPendingSearch = useCallback(() => {
     if (searchDebounceRef.current === null) return;
@@ -308,6 +292,7 @@ export function TileFindBar(props: TileFindBarProps) {
         placementClass(props.placement),
         replaceEnabled ? "items-start" : "flex-wrap items-center",
       )}
+      style={{ marginTop: props.top }}
       aria-label="Find in tile"
     >
       {replaceEnabled ? (
