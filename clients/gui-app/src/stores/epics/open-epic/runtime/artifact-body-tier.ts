@@ -1583,12 +1583,12 @@ export function createArtifactBodyTier(
         return;
       }
       recordCarryPlacement(target, update);
-      notePlacing(target, placed, update);
       // A document the server has not named takes the update whole, as before.
       const edits = docGuidByRoom.has(artifactId)
         ? carriedEdits(update, parts)
         : [update];
       if (edits.length === 1) {
+        notePlacing(target, placed, update);
         Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
         return;
       }
@@ -1597,10 +1597,15 @@ export function createArtifactBodyTier(
       try {
         for (const edit of edits)
           Y.applyUpdate(target.doc, edit, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+        // Noted once every edit is in: a write of some of them must not say
+        // that all were placed.
+        notePlacing(target, placed, update);
       } finally {
         carryGoingInto = null;
+        // Also when an edit failed to go in: those queued before it do not
+        // wait for another send.
+        flushPending(artifactId);
       }
-      flushPending(artifactId);
     };
     if (admission === "apply") {
       if (

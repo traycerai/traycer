@@ -2976,7 +2976,16 @@ describe("edits of an earlier document placed again", () => {
     const covered = place("again", placed);
     const writes = () =>
       delivered.filter((request) => request.kind === "room-update");
-    return { ...harness, server, seed, place, covered, writes };
+    return {
+      ...harness,
+      server,
+      seed,
+      place,
+      covered,
+      writes,
+      attachment,
+      writer,
+    };
   }
 
   it("are stated with the batch they go in, and not with the next one", async () => {
@@ -3079,6 +3088,85 @@ describe("edits of an earlier document placed again", () => {
     ).toBe("refused");
     requireHotEntry(tier, ROOM).doc.getText("body").insert(0, "typed ");
     expect(writes().map(({ placed }) => placed)).toEqual([PLACED, null]);
+  });
+
+  /**
+   * After the first placing has arrived: three more edits carried as parts,
+   * and an observer of the document that fails while the second goes in.
+   */
+  async function partsOfWhichOneFails() {
+    const placing = placeAgain(PLACED);
+    const { tier, server, writer, attachment, covered, writes } = placing;
+    const arrives = (update: Uint8Array) => {
+      Y.applyUpdate(server, update);
+      tier.applyCoverage(
+        ROOM,
+        encodeDocStateVectorBase64(server),
+        DOC_GUID,
+        undefined,
+      );
+    };
+    arrives(writes()[0].update);
+    expect(await covered).toBe(true);
+
+    const text = writer.getText("body");
+    const parts = ["one ", "two ", "three "].map((word) => {
+      const before = Y.encodeStateVector(writer);
+      text.insert(text.length, word);
+      return Y.encodeStateAsUpdate(writer, before);
+    });
+    const later = { ...PLACED, placedId: "placing-2" };
+    const carry = () =>
+      tier.acceptExternalCarry(
+        {
+          artifactId: ROOM,
+          docGuid: DOC_GUID,
+          binding: "earlier-binding",
+          target: { docGuid: DOC_GUID, attachment, hold: "held-editor" },
+          generation: 1,
+          seedSnapshot: Y.encodeSnapshot(Y.snapshot(server)),
+          update: Y.mergeUpdates(parts),
+          parts,
+          placed: later,
+        },
+        () => tier.statedAttachment(ROOM) === attachment,
+      );
+    const shown = requireHotEntry(tier, ROOM).doc.getText("body");
+    let arrivals = 0;
+    const failsOnTheSecond = () => {
+      arrivals += 1;
+      if (arrivals === 2) throw new Error("an observer failed");
+    };
+    shown.observe(failsOnTheSecond);
+    await expect(carry()).rejects.toThrow(
+      "Could not apply the carried artifact edit",
+    );
+    shown.unobserve(failsOnTheSecond);
+    expect(shown.toJSON()).toBe("saved againone two ");
+    return { ...placing, arrives, carry, later, shown };
+  }
+
+  it("carried in parts of which one fails: the parts that are in go out at once, and the rest with the placing when carried again", async () => {
+    const { server, writes, arrives, carry, later } =
+      await partsOfWhichOneFails();
+    // Without another edit, answer or connection.
+    expect(writes().length).toBe(2);
+    expect(writes()[1].placed).toBeNull();
+    arrives(writes()[1].update);
+    expect(server.getText("body").toJSON()).toBe("saved againone two ");
+
+    const again = carry();
+    expect(writes().length).toBe(3);
+    expect(writes()[2].placed).toEqual(later);
+    arrives(writes()[2].update);
+    expect(await again).toBe(true);
+    expect(server.getText("body").toJSON()).toBe("saved againone two three ");
+  });
+
+  it("carried in parts of which one fails: no write says the whole carry is placed while a part is missing", async () => {
+    const { writes, shown, later } = await partsOfWhichOneFails();
+    shown.insert(0, "typed ");
+    expect(writes().map(({ placed }) => placed)).not.toContainEqual(later);
   });
 
   it("start over when the server refuses the batch in flight, and only then", async () => {
