@@ -4462,7 +4462,7 @@ async function verifyUnderClaim(
       stampPolicy,
     );
     if (healthyAt(observation, target)) {
-      const completion = await completeAfterHealthyCheck(input, seenHealthy);
+      const completion = await completeAfterHealthyCheck(input);
       if (completion.kind === "committed") {
         await input.mirror.record(completion.record);
         return;
@@ -4645,20 +4645,18 @@ function healthyAt(
  * healthy at the target. Returns the commit, or the observation that did not
  * confirm the host under the lock; every refused write throws.
  *
- * `calledBefore`: an earlier completion of this run found the host
- * unconfirmed. An error thrown by this one, such as a lock another command
- * took in between, then ends the run as unconcluded, never as failed.
+ * An error thrown on the way, such as a CLI lock another command holds too
+ * long, ends the run as unconcluded, never as failed: the update has worked.
  */
 async function completeAfterHealthyCheck(
   input: RunArmInput,
-  calledBefore: boolean,
 ): Promise<
   Extract<
     ExecutorCompletionOutcome,
     { readonly kind: "committed" | "host-not-verified" }
   >
 > {
-  const { environment } = input.args;
+  const { environment, logger } = input.args;
   const target = input.claim.record.targetVersion;
   let outcome: ExecutorCompletionOutcome;
   try {
@@ -4667,7 +4665,12 @@ async function completeAfterHealthyCheck(
     // caller's to choose. Both decisions read the same target, so they agree.
     outcome = await input.complete();
   } catch (err) {
-    if (!calledBefore) throw err;
+    // The error this run ends with names only a code, so the log keeps the rest.
+    logger.warn("Host update could not complete its attempt record", {
+      environment,
+      targetVersion: target,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
     throw noLongerConfirmed(
       environment,
       target,
@@ -4746,17 +4749,21 @@ async function completeAfterHealthyCheck(
   );
 }
 
-/** The end of a run that saw the host healthy and then could not confirm it. */
+/** The end of a run that saw the host healthy and then could not conclude it. */
 function noLongerConfirmed(
   environment: Environment,
   target: string,
   outcome: "host-not-verified" | "completion-error",
   reason: string,
 ): CliError {
+  const missed =
+    outcome === "completion-error"
+      ? "its result could not be recorded"
+      : "this could not be confirmed again";
   return recordNotConcluded(
     environment,
     target,
-    `host update: ${target} was installed and the host was running it, but this could not be confirmed again (${reason}). The update is not marked as failed, and the next run will conclude the record. Run 'traycer host status' to see the host.`,
+    `host update: ${target} was installed and the host was running it, but ${missed} (${reason}). The update is not marked as failed, and the next run will conclude the record. Run 'traycer host status' to see the host.`,
     outcome,
     reason,
   );
