@@ -30,6 +30,7 @@ beforeEach(() => {
   keepUnsentMessage({
     messageId: MESSAGE_ID,
     userId: "owner-1",
+    hostId: CHAT_ARTIFACT.hostId,
     epicId: EPIC_ID,
     chatId: CHAT_ARTIFACT.id,
     content: QUEUED_CONTENT,

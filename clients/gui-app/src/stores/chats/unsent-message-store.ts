@@ -39,6 +39,8 @@ export interface UnsentMessage {
   /** Reused by every retry, so the host never takes the message twice. */
   readonly messageId: string;
   readonly userId: string | null;
+  /** The computer the chat was on, which `worktreeIntent` names folders of. */
+  readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
   /** What the host was given, which is what a retry sends. */
@@ -168,6 +170,17 @@ export function keepUnsentMessage(message: UnsentMessage): boolean {
     return true;
   saved({ messages, unsavedIds: new Set([...unsavedIds, messageId]) });
   return false;
+}
+
+/**
+ * The folders the message was to run in, or `null` once its chat has moved to
+ * another computer: it then runs in the folders the chat has there.
+ */
+export function unsentFolders(
+  message: UnsentMessage,
+  hostId: string,
+): WorktreeIntent | null {
+  return message.hostId === hostId ? message.worktreeIntent : null;
 }
 
 export function readUnsentMessage(messageId: string): UnsentMessage | null {

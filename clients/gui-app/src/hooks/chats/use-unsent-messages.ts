@@ -24,6 +24,7 @@ import type {
 import {
   dropUnsentMessages,
   readUnsentMessage,
+  unsentFolders,
   useUnsentMessageStore,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
@@ -206,7 +207,8 @@ export function useUnsentSends(
       // A draft already there keeps the model it was being written for.
       if (wasEmpty)
         handle.store.getState().setCurrentComposerSettings(message.settings);
-      if (message.worktreeIntent !== null) {
+      const folders = unsentFolders(message, hostId);
+      if (folders !== null) {
         const key: WorktreeStagingKey = {
           surface: "owner",
           hostId,
@@ -214,7 +216,7 @@ export function useUnsentSends(
           ownerKind: "chat",
           ownerId: chatId,
         };
-        const { survivors } = partitionSweptIntent(key, message.worktreeIntent);
+        const { survivors } = partitionSweptIntent(key, folders);
         if (survivors !== null)
           useWorktreeIntentStagingStore
             .getState()

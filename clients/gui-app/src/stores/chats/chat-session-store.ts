@@ -385,6 +385,8 @@ import {
   dropUnsentMessages,
   keepUnsentMessage,
   readUnsentMessage,
+  unsentFolders,
+  type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { SendableContent } from "@/lib/composer/message-files";
@@ -7378,29 +7380,38 @@ export function createChatSessionStoreWithNotificationDependencies(
         },
         accountContext: message.accountContext,
         sentFromHostId: message.sentFromHostId,
-        worktreeIntent: message.worktreeIntent,
+        worktreeIntent: unsentFolders(message, options.hostId),
         resent: true,
       });
       return sent !== null;
     };
 
     /**
-     * Leaves a lost or refused send in the chat as "Not sent". Main lets go
-     * of the draft it holds for the send only once this copy is saved.
+     * Leaves a message in the chat as "Not sent". Main lets go of the draft it
+     * holds for the send only once this copy is saved.
      */
+    const keepUnsent = (
+      send: Omit<UnsentMessage, "userId" | "hostId" | "epicId" | "chatId">,
+    ): void => {
+      const saved = keepUnsentMessage({
+        ...send,
+        userId: options.userId,
+        hostId: options.hostId,
+        epicId: options.epicId,
+        chatId: options.chatId,
+      });
+      if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
+    };
+
     const keepUnsentSend = (
       send: PendingChatAction,
       reason: string | null,
     ): void => {
       const content = resendableContent(send);
       if (content === null) return;
-      const { messageId, restore, wireContent, ...sentWith } = content;
-      const saved = keepUnsentMessage({
+      const { restore, wireContent, ...sentWith } = content;
+      keepUnsent({
         ...sentWith,
-        messageId,
-        userId: options.userId,
-        epicId: options.epicId,
-        chatId: options.chatId,
         content: wireContent,
         restoreContent: restore.content,
         browserAnnotations: restore.browserAnnotations,
@@ -7408,7 +7419,33 @@ export function createChatSessionStoreWithNotificationDependencies(
         sentAt: send.createdAt,
         reason,
       });
-      if (saved) observeDesktopChatDraftSends(chatDraftScope, [messageId]);
+    };
+
+    /** The same for a resent message whose image recovery was given up. */
+    const keepUnsentRecovery = (
+      recovery: HashOnlyRecoveryState,
+      reason: string,
+    ): boolean => {
+      if (
+        recovery.resent !== true ||
+        !draftWriteStillCurrent(recovery.lifetime)
+      )
+        return false;
+      keepUnsent({
+        messageId: recovery.messageId,
+        content: recovery.wireContent,
+        restoreContent: recovery.restore.content,
+        browserAnnotations: recovery.restore.browserAnnotations,
+        sender: recovery.sender,
+        settings: recovery.settings,
+        accountContext: recovery.accountContext,
+        sentFromHostId: recovery.sentFromHostId,
+        deliveryPolicy: recovery.deliveryPolicy,
+        worktreeIntent: recovery.worktreeIntent,
+        sentAt: recovery.sentAt,
+        reason,
+      });
+      return true;
     };
 
     /**
@@ -13327,7 +13364,11 @@ export function createChatSessionStoreWithNotificationDependencies(
             !(
               desktopLandingSends() &&
               action.restore?.draftDeliveries !== undefined
-            ) && !messageDeliveryNames(delivery, action.messageId),
+            ) &&
+            !messageDeliveryNames(delivery, action.messageId) &&
+            // A pressed Retry: the chat still holds its "Not sent" copy.
+            (action.messageId === null ||
+              readUnsentMessage(action.messageId) === null),
         ),
         // No `deliveredLastCopyActionIds` filter here, and it would now be
         // actively wrong. Delivery deletes the entry for a TEXT-ONLY prompt,
@@ -13729,10 +13770,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       const state = get();
       if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId))
         return;
-      const alreadyRecorded = messageDeliveryNames(
-        state.messageDelivery,
-        recovery.messageId,
-      );
+      const alreadyRecorded =
+        messageDeliveryNames(state.messageDelivery, recovery.messageId) ||
+        keepUnsentRecovery(recovery, reason);
       const mainDisplaced =
         !alreadyRecorded &&
         recovery.restore.draftDeliveries !== undefined &&
@@ -13791,7 +13831,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ),
         };
         // The host's delivery view names this message, so the host has it and
-        // the view is its one restorer: handing it back here or stating it
+        // the view is its one restorer, or the chat keeps it as "Not sent": handing it back here or stating it
         // would be a second copy. Only the recovery's own presentation goes.
         if (
           alreadyRecorded ||
@@ -14010,6 +14050,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // The marker that makes this the LAST attempt: a second refusal of
           // this record surfaces instead of retrying again.
           hashOnlyRetry: true,
+          ...(recovery.resent === true ? { resent: true } : {}),
           wireContent: content,
           createdAt: recovery.sentAt,
         },
@@ -14235,6 +14276,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) ?? null;
       const recovery: HashOnlyRecoveryState = {
         ...retry,
+        ...(rejectedPending.resent === true ? { resent: true } : {}),
         pendingUserMessage: echo,
         hadOptimisticQueueRow: get().queue.items.some(
           (item) =>
@@ -21376,6 +21418,8 @@ function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
 }
 
 interface HashOnlyRecoveryState {
+  /** `PendingChatAction.resent` of the refused send, kept by its retry. */
+  readonly resent?: true;
   readonly sentAt: number;
   readonly lifetime: AccountWriteLifetime;
   /** The settled action this replaces, still owning its queue row until dispatch. */

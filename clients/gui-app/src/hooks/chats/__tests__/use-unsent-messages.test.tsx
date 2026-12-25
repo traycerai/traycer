@@ -393,6 +393,22 @@ describe("Retry", () => {
     expect(useUnsentMessageStore.getState().messages).toEqual({});
   });
 
+  it.each([
+    { hostId: IDENTITY.hostId, folders: INTENT },
+    { hostId: "host-before-the-move", folders: null },
+  ])(
+    "carries its folders only on the computer they are on ($hostId)",
+    async ({ hostId, folders }) => {
+      useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, INTENT);
+      const messageId = loseTwice();
+      useUnsentMessageStore.setState(({ messages }) => ({
+        messages: { [messageId]: { ...messages[messageId], hostId } },
+      }));
+      await retry(mountUnsent(true), messageId);
+      expect(lastSend().worktreeIntent).toEqual(folders);
+    },
+  );
+
   it("goes back to unsent when its connection drops, without another resend", async () => {
     const messageId = loseTwice();
     const hook = mountUnsent(true);

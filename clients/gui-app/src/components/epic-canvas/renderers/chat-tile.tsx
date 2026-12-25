@@ -511,7 +511,10 @@ import {
   useUnsentMessages,
   useUnsentSends,
 } from "@/hooks/chats/use-unsent-messages";
-import type { UnsentMessage } from "@/stores/chats/unsent-message-store";
+import {
+  unsentFolders,
+  type UnsentMessage,
+} from "@/stores/chats/unsent-message-store";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
 import { useOpenChangeHost } from "./use-open-change-host";
 import {
@@ -6911,7 +6914,7 @@ function useChatTileSessionViewModel(
 
   const sendUnsent = useCallback(
     (
-      { messageId, settings, deliveryPolicy, worktreeIntent }: UnsentMessage,
+      message: UnsentMessage,
       content: SendableContent,
     ): boolean | Promise<boolean> =>
       submitThroughRebindGate({
@@ -6920,19 +6923,29 @@ function useChatTileSessionViewModel(
           files: NO_FILES,
           contentText: "",
           attachments: [],
-          settings,
-          deliveryPolicy,
+          settings: message.settings,
+          deliveryPolicy: message.deliveryPolicy,
           restore: { content, browserAnnotations: [] },
           restartConfirmed: false,
         },
         fromEviction: false,
         dispatch: () =>
           !personWriteBlockedNow() &&
-          handle.store.getState().retryUnsentMessage(messageId, content),
+          handle.store
+            .getState()
+            .retryUnsentMessage(message.messageId, content),
         refusal: NO_LIVE_SEND_REFUSAL,
-        folders: { kind: "unsent", worktreeIntent },
+        folders: {
+          kind: "unsent",
+          worktreeIntent: unsentFolders(message, viewModelHostId),
+        },
       }).accepted,
-    [handle.store, personWriteBlockedNow, submitThroughRebindGate],
+    [
+      handle.store,
+      personWriteBlockedNow,
+      submitThroughRebindGate,
+      viewModelHostId,
+    ],
   );
   const supplyUnsentFiles = useCallback(
     (content: Parameters<ChatFilesSupply>[0]) =>

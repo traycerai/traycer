@@ -79,6 +79,7 @@ describe("undelivered sends on the desktop", () => {
     const message = {
       messageId: "message-1",
       userId: USER,
+      hostId: "host-1",
       epicId: "epic-1",
       chatId: "chat-1",
       content: MESSAGE_CONTENT,
