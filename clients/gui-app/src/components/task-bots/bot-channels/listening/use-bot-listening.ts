@@ -52,6 +52,8 @@ export function useBotListening(args: {
     connected === true,
   );
   const absent = connected === false || places.data === null;
+  // Asked for while the row was already here, say once it reconnected.
+  if (requested && !absent && !open) setOpen(true);
   // A service the bot leaves and joins again does not bring the panel back.
   if (absent && open) setOpen(false);
   // Until the first answer nobody knows whether there is a list to open. A

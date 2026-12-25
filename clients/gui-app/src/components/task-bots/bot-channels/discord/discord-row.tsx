@@ -8,6 +8,7 @@ import { CopyDiscordAdminMessage } from "@/components/settings/environment/disco
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { DiscordAdminLinkCreate } from "@traycer/protocol/environment/connector-discord-pages";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Input } from "@/components/ui/input";
@@ -29,6 +30,7 @@ export interface DiscordRow {
   /** The bot's name in that server. */
   readonly name: string;
   readonly server: string | null;
+  readonly serverId: string | null;
   /** What it can hear there. Null while it hears nothing there. */
   readonly hears: {
     readonly installKey: string;
@@ -43,10 +45,11 @@ export interface DiscordRow {
   readonly press: (press: DiscordPress) => void;
   /** Adds the bot under another name than its own. */
   readonly addAs: (name: string) => void;
-  readonly leave: () => void;
+  /** Resolves once it is over: whether what was to end has ended. */
+  readonly leave: () => Promise<boolean>;
   /** `menu` gets focus back once a server is picked. */
   readonly anotherServer: (menu: HTMLElement | null) => void;
-  readonly remove: () => Promise<void>;
+  readonly remove: () => Promise<unknown>;
 }
 
 interface DiscordRowProps {
@@ -111,6 +114,13 @@ export function DiscordUnreadRow(props: {
         onClick={props.onRetry}
       >
         Retry
+        {props.fetching ? (
+          <AgentSpinningDots
+            className="ml-1"
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
       </Button>
     </ServiceRow>
   );
@@ -171,7 +181,9 @@ function DiscordRowButtons(
         look="row"
         view={attempt}
         onEnterCode={props.onEnterCode}
-        onCancel={row.leave}
+        onCancel={() => void row.leave()}
+        locked={props.locked}
+        cancelLocked={props.removeLocked}
       />
     );
   if (row.asksAdmin !== null)
@@ -220,6 +232,7 @@ function DiscordRowBelow(
         view={props.code}
         name="Discord"
         onBack={props.onBack}
+        locked={props.locked}
       />
     );
   if (suggestedName !== null)
@@ -327,7 +340,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
           size={phone ? "icon-sm-touch" : "icon"}
           aria-label="Cancel"
           disabled={removeLocked || row.busy}
-          onClick={row.leave}
+          onClick={() => void row.leave()}
         >
           <X aria-hidden />
         </Button>

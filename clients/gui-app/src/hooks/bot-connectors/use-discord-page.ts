@@ -25,7 +25,10 @@ export interface DiscordPageStart {
   readonly server: Pick<DiscordServer, "install" | "state"> | null;
   /** Null: a server is connected without a bot. */
   readonly trip: DiscordTrip | null;
-  /** Told once, also after the surface that opened the page has closed. */
+  /**
+   * Told how it ended, also after the surface that opened the page has closed.
+   * A refused attempt can be tried again, so `attempt_failed` isn't the last.
+   */
   readonly onEnd: (end: DiscordPageEnd) => void;
 }
 
@@ -61,10 +64,12 @@ export function useDiscordPage(
   });
 
   const open = async (page: DiscordPageStart): Promise<void> => {
-    let told = false;
+    const heard = { told: false, over: false };
     const tell = (end: DiscordPageEnd): void => {
-      if (told) return;
-      told = true;
+      if (heard.over) return;
+      heard.told = true;
+      // A retry keeps these callbacks, and may connect after a refusal.
+      heard.over = end !== "attempt_failed";
       page.onEnd(end);
     };
     const environment = latest.current.environmentId;
@@ -74,8 +79,14 @@ export function useDiscordPage(
     }
     const key = connectorKey(environment, CATALOGUE_ID, null);
     const free = await endOpenTrip(key);
-    const { read: pressed, row: discord } = latest.current;
-    if (!free || pressed === null || discord === undefined) {
+    const { environmentId: now, read: pressed, row: discord } = latest.current;
+    // What was read is now another environment's if it changed meanwhile.
+    if (
+      !free ||
+      now !== environment ||
+      pressed === null ||
+      discord === undefined
+    ) {
       tell("failed");
       return;
     }
@@ -105,7 +116,7 @@ export function useDiscordPage(
         tell(attempt === null ? "failed" : "attempt_failed"),
       ended: tell,
     });
-    if (returnView(key) === null) tell("failed");
+    if (!heard.told && returnView(key) === null) tell("failed");
   };
   return {
     attempt: useConnectorReturn(environmentId, CATALOGUE_ID, null),

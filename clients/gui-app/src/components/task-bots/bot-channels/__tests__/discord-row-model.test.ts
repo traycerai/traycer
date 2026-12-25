@@ -80,6 +80,12 @@ describe("a Discord row's line", () => {
     expect(state.leaves).toBe(true);
   });
 
+  it("shows a live bot as live, whatever an earlier trip failed with", () => {
+    expect(
+      discordRowState({ ...FACTS, attempt: failedTrip("unauthorized") }),
+    ).toEqual(discordRowState(FACTS));
+  });
+
   it("says since when Discord has not answered, with the menu and no way there", () => {
     const state = discordRowState({
       ...FACTS,

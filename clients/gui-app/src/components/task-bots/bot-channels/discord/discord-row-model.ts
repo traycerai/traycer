@@ -290,6 +290,20 @@ function readOnly(state: DiscordRowState): DiscordRowState {
   };
 }
 
+/** The trip to the browser that the row's line is about. */
+function tripShown(
+  entry: BotInDiscord,
+  attempt: ReturnView | null,
+): ReturnView | null {
+  if (attempt === null) return null;
+  const { state } = entry;
+  // An admin's own page settles the wait, whatever this app's trip came to.
+  if (state.kind === "waiting" && state.for === "admin") return null;
+  // So does a bot that is in the server, over a trip that failed before.
+  if (state.kind === "live" && attemptPhase(attempt) === "failed") return null;
+  return attempt;
+}
+
 /** How the bot stands with one server. */
 export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
   const { entry, attempt } = facts;
@@ -307,9 +321,8 @@ export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
     };
   if (facts.pending === "remove")
     return settled({ ...entry, state: { kind: "removing" } });
-  // An admin's own page settles the wait, whatever this app's trip came to.
-  const byAdmin = entry.state.kind === "waiting" && entry.state.for === "admin";
-  if (attempt !== null && !byAdmin) return browserTrip(attempt);
+  const trip = tripShown(entry, attempt);
+  if (trip !== null) return browserTrip(trip);
   const state = settled(entry);
   if (facts.failed === "remove")
     return {

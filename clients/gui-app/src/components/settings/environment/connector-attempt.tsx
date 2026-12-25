@@ -101,28 +101,41 @@ export function TroubleMenu(props: {
   readonly view: ReturnView;
   readonly look: AttemptLook;
   readonly onEnterCode: () => void;
+  /** The window holds every control. */
+  readonly locked: boolean;
 }): ReactNode {
-  const { view } = props;
+  const { view, locked } = props;
   const actions = returnActions(view);
   const limited = view.busy || view.copyLimit;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" {...ATTEMPT_LOOKS[props.look]}>
+        <Button
+          type="button"
+          variant="outline"
+          {...ATTEMPT_LOOKS[props.look]}
+          disabled={locked}
+        >
           {COPY.havingTrouble}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-max min-w-48">
-        <DropdownMenuItem disabled={limited} onSelect={actions.openAgain}>
+        <DropdownMenuItem
+          disabled={locked || limited}
+          onSelect={actions.openAgain}
+        >
           {COPY.openAgain}
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={limited}
+          disabled={locked || limited}
           onSelect={() => actions.submit({ kind: "copy" })}
         >
           {COPY.copyLink}
         </DropdownMenuItem>
-        <DropdownMenuItem disabled={view.busy} onSelect={props.onEnterCode}>
+        <DropdownMenuItem
+          disabled={locked || view.busy}
+          onSelect={props.onEnterCode}
+        >
           {COPY.enterCode}
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -146,17 +159,61 @@ export function AttemptActions(props: AttemptActionsProps): ReactNode {
   }
   return (
     <>
-      <AttemptWaysOn {...props} onCancel={returnActions(props.view).cancel} />
+      <AttemptWaysOn
+        {...props}
+        onCancel={returnActions(props.view).cancel}
+        locked={false}
+        cancelLocked={false}
+      />
       <CancelAttempt view={props.view} look={props.look} />
+    </>
+  );
+}
+
+/** The ways on where the browser did not open. */
+function BrowserFailedWays(props: {
+  readonly view: ReturnView;
+  readonly look: AttemptLook;
+  readonly locked: boolean;
+}): ReactNode {
+  const { view } = props;
+  const controls = ATTEMPT_LOOKS[props.look];
+  const actions = returnActions(view);
+  const held = props.locked || view.busy || view.copyLimit;
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        {...controls}
+        disabled={held}
+        onClick={() => actions.submit({ kind: "copy" })}
+      >
+        {COPY.copyLink}
+      </Button>
+      <Button
+        type="button"
+        {...controls}
+        disabled={held}
+        onClick={actions.openAgain}
+      >
+        {COPY.tryAgain}
+      </Button>
     </>
   );
 }
 
 /** The same without Cancel, for a row that has its own. */
 export function AttemptWaysOn(
-  props: AttemptActionsProps & { readonly onCancel: () => void },
+  props: AttemptActionsProps & {
+    readonly onCancel: () => void;
+    /** The window holds every control. */
+    readonly locked: boolean;
+    /** Holds Cancel again, which works on after the bot's sandbox is gone. */
+    readonly cancelLocked: boolean;
+  },
 ): ReactNode {
-  const { view, look } = props;
+  const { view, look, locked } = props;
   const controls = ATTEMPT_LOOKS[look];
   const actions = returnActions(view);
   switch (attemptPhase(view)) {
@@ -173,7 +230,7 @@ export function AttemptWaysOn(
           type="button"
           variant="outline"
           {...controls}
-          disabled={view.busy}
+          disabled={locked || view.busy}
           onClick={actions.refresh}
         >
           {COPY.refresh}
@@ -185,6 +242,7 @@ export function AttemptWaysOn(
           type="button"
           variant="outline"
           {...controls}
+          disabled={props.cancelLocked}
           onClick={props.onCancel}
         >
           {COPY.cancelAgain}
@@ -192,35 +250,25 @@ export function AttemptWaysOn(
       );
     case "codes-spent":
       return (
-        <Button type="button" {...controls} onClick={actions.restart}>
+        <Button
+          type="button"
+          {...controls}
+          disabled={locked}
+          onClick={actions.restart}
+        >
           {COPY.startAgain}
         </Button>
       );
     case "browser-failed":
-      return (
-        <>
-          <Button
-            type="button"
-            variant="outline"
-            {...controls}
-            disabled={view.busy || view.copyLimit}
-            onClick={() => actions.submit({ kind: "copy" })}
-          >
-            {COPY.copyLink}
-          </Button>
-          <Button
-            type="button"
-            {...controls}
-            disabled={view.busy || view.copyLimit}
-            onClick={actions.openAgain}
-          >
-            {COPY.tryAgain}
-          </Button>
-        </>
-      );
+      return <BrowserFailedWays view={view} look={look} locked={locked} />;
     case "waiting":
       return (
-        <TroubleMenu view={view} look={look} onEnterCode={props.onEnterCode} />
+        <TroubleMenu
+          view={view}
+          look={look}
+          onEnterCode={props.onEnterCode}
+          locked={locked}
+        />
       );
   }
 }
@@ -240,8 +288,10 @@ export function ReturnCodeEntry(props: {
   readonly look: AttemptLook;
   readonly name: string;
   readonly onBack: () => void;
+  /** The window holds the field and Connect. Back stays. */
+  readonly locked: boolean;
 }): ReactNode {
-  const { view, name } = props;
+  const { view, name, locked } = props;
   const controls = ATTEMPT_LOOKS[props.look];
   const inputId = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -259,7 +309,7 @@ export function ReturnCodeEntry(props: {
         className="flex flex-col gap-1.5"
         onSubmit={(event) => {
           event.preventDefault();
-          submit();
+          if (!locked) submit();
         }}
       >
         <label htmlFor={inputId} className="text-ui-xs font-medium">
@@ -280,6 +330,7 @@ export function ReturnCodeEntry(props: {
             data-private=""
             data-1p-ignore=""
             data-lpignore="true"
+            disabled={locked}
             onChange={(event) => {
               const field = event.currentTarget;
               // A rewrite would move a caret that is inside the code, and
@@ -296,7 +347,7 @@ export function ReturnCodeEntry(props: {
               lookup(field.value);
             }}
           />
-          <Button type="submit" {...controls} disabled={!recognised}>
+          <Button type="submit" {...controls} disabled={locked || !recognised}>
             {COPY.connect}
           </Button>
           <Button
@@ -369,6 +420,7 @@ export function AttemptPanel(props: {
         look={props.look}
         name={name}
         onBack={back}
+        locked={false}
       />
     );
   const notice = returnNotice(view);

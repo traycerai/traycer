@@ -41,7 +41,13 @@ export function SlackServiceRow(
   const under = phone || (state.attempt !== null && state.buttons.length > 0);
   const code = useCodeEntry(state.attempt);
   const buttons = <SlackRowButtons {...props} />;
-  const waysOn = <SlackWaysOn {...props} onEnterCode={code.open} />;
+  const waysOn = (
+    <SlackWaysOn
+      {...props}
+      onEnterCode={code.open}
+      cancelLocked={props.removeLocked}
+    />
+  );
   const entry =
     code.view === null ? null : (
       <ReturnCodeEntry
@@ -49,6 +55,7 @@ export function SlackServiceRow(
         look="row"
         name="Slack"
         onBack={code.close}
+        locked={props.locked}
       />
     );
   return (
@@ -112,6 +119,8 @@ export function SlackWaysOn(props: {
   readonly slack: SlackRow;
   readonly state: SlackRowState;
   readonly onEnterCode: () => void;
+  readonly locked: boolean;
+  readonly cancelLocked: boolean;
 }): ReactNode {
   const { attempt } = props.state;
   return attempt === null ? null : (
@@ -120,6 +129,8 @@ export function SlackWaysOn(props: {
       look="row"
       onEnterCode={props.onEnterCode}
       onCancel={props.slack.leave}
+      locked={props.locked}
+      cancelLocked={props.cancelLocked}
     />
   );
 }

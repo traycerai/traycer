@@ -81,10 +81,7 @@ export function DiscordRowInChat({
       ? {
           label: "Cancel",
           disabled: row.busy,
-          run: () => {
-            row.leave();
-            return Promise.resolve(true);
-          },
+          run: row.leave,
         }
       : null,
   });
@@ -103,7 +100,7 @@ function lineOf(rows: readonly DiscordRow[]): DiscordRow | undefined {
 
 /** A row without a server is one whose server is picked on Discord's page. */
 function isFor(row: DiscordRow, asked: ServiceRowServer | null): boolean {
-  return asked === null || row.server === null || row.server === asked.name;
+  return asked === null || row.serverId === null || row.serverId === asked.id;
 }
 
 /** Where the bot answers: in the server asked about, or in any without one. */
@@ -141,6 +138,7 @@ function DiscordStanding(props: {
           view={code.view}
           name="Discord"
           onBack={code.close}
+          locked={locked}
         />
       </div>
     );
@@ -156,7 +154,9 @@ function DiscordStanding(props: {
           look="row"
           view={attempt}
           onEnterCode={code.open}
-          onCancel={row.leave}
+          onCancel={() => void row.leave()}
+          locked={locked}
+          cancelLocked={locked}
         />
       )}
       {suggestedName === null ? null : (

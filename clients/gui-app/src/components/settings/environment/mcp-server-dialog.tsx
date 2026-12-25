@@ -417,6 +417,7 @@ function WaitingForBrowser(props: {
         )}
         {entering ? (
           <ReturnCodeEntry
+            locked={false}
             view={attempt}
             look="row"
             name={form.name}
@@ -445,6 +446,7 @@ function WaitingForBrowser(props: {
           )}
           {attempt !== null && phase === "waiting" ? (
             <TroubleMenu
+              locked={false}
               view={attempt}
               look="row"
               onEnterCode={() => setTyping(attempt.phase)}

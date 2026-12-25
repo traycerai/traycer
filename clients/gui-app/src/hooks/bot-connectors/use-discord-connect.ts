@@ -76,9 +76,9 @@ export interface DiscordConnect {
     bots: readonly [DiscordBot, ...DiscordBot[]],
   ) => void;
   /** Takes a bot out of a server, or ends its wait for an admin. */
-  readonly remove: (bot: ConnectorBotKey, rowId: string) => Promise<void>;
+  readonly remove: (bot: ConnectorBotKey, rowId: string) => Promise<boolean>;
   /** Ends the open trip, or drops the line of a failed one. */
-  readonly endTrip: () => Promise<void>;
+  readonly endTrip: () => Promise<boolean>;
   /** Drops the line of a press that did not go through. */
   readonly clear: () => void;
 }
@@ -206,18 +206,17 @@ export function useDiscordConnect(
     return true;
   };
 
-  const endTrip = async (): Promise<void> => {
+  const endTrip = async (): Promise<boolean> => {
     const { attempt } = page;
-    if (attempt === null) return;
-    if (attemptPhase(attempt) !== "failed") {
-      await returnActions(attempt).cancelAndWait();
-      return;
-    }
+    if (attempt === null) return true;
+    if (attemptPhase(attempt) !== "failed")
+      return returnActions(attempt).cancelAndWait();
     dismissFailedReturn(attempt);
+    return true;
   };
 
   const remove: DiscordConnect["remove"] = async (bot, rowId) => {
-    if (sending.current !== null) return;
+    if (sending.current !== null) return false;
     const started: DiscordWork = {
       kind: "remove",
       state: "sending",
@@ -233,6 +232,7 @@ export function useDiscordConnect(
       started,
       gone ? null : { kind: "remove", state: "failed", bot, rowId },
     );
+    return gone;
   };
 
   return {
