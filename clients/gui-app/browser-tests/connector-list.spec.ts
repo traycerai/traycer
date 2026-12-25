@@ -226,14 +226,17 @@ for (const scene of ["teamsAsked", "teamsFullAsked", "teamsSignInEnded"]) {
   });
 }
 
-test("focus goes to Teams' tile when its request is cancelled", async ({
+test("focus goes to the open part's tab when Teams' request is cancelled", async ({
   page,
 }) => {
   await open(page, "teamsAsked");
 
   await buttonIn(page, "teams", "Cancel request").press("Enter");
 
-  await expect(buttonIn(page, "teams", "Connect Teams")).toBeFocused();
+  // Teams' tile is in the part that is not open, so focus waits on the tab.
+  await expect(
+    page.getByRole("tab", { name: /^Your connectors/ }),
+  ).toBeFocused();
 });
 
 /** Sentry's row in each of its states, with the buttons that row must show. */

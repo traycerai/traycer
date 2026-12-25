@@ -29,7 +29,7 @@ import {
 } from "./teams-connection-model";
 import { teamsRequestText } from "./teams-request";
 import { usePickableBots } from "./use-pickable-bots";
-import { useRowPanel } from "./use-row-panel";
+import { useLastUsage, useRowPanel } from "./use-row-panel";
 import type { TeamsListing } from "./use-teams-listing";
 
 const TEAMS = "teams";
@@ -62,7 +62,8 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   const { name } = listing;
   const { environmentId } = page;
   const connected = connection.state === "connected";
-  const read = connected ? teamsBots(page.usage) : sharedTeamsBots(page.usage);
+  const usage = useLastUsage(page.usage);
+  const read = connected ? teamsBots(usage) : sharedTeamsBots(usage);
   const standing = teamsStanding(connection, read);
   // What needs somebody takes the bots' place on a connected row.
   const counted =

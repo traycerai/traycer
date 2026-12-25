@@ -218,6 +218,8 @@ type Usage = ConnectorUsageResponse["installs"];
 interface Held {
   connection: TeamsConnection | null;
   service: EnvironmentConnectorSummary;
+  /** Holds the next answers about the bots back, after the page is open. */
+  usageHold: Promise<void>;
 }
 
 /** The server counts bots' own apps once they can be connected. */
@@ -364,7 +366,7 @@ function source(viewer: PageOptions["viewer"]) {
 async function mount(over: Partial<PageOptions>) {
   const options = { ...PAGE, ...over };
   const { connection, service } = options;
-  const held: Held = { connection, service };
+  const held: Held = { connection, service, usageHold: Promise.resolve() };
   const harness = mountEnvPage({
     servers: () => [],
     hostServers: [],
@@ -399,6 +401,7 @@ async function mount(over: Partial<PageOptions>) {
           value={
             new UsageClient(async () => {
               await options.usageReady;
+              await held.usageHold;
               return usageOf(held, options);
             })
           }
@@ -741,6 +744,29 @@ describe("Teams that is connected", () => {
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
     expect(beingAdded()).toEqual(REVIEWER_ADDING);
+  });
+
+  it("keeps its bots listed while who uses it is read again", async () => {
+    const page = await connectedRow({ bots: BOTS });
+    await userEvent.click(rowButtonNamed("3 bots"));
+    const again = Promise.withResolvers<void>();
+    page.held.usageHold = again.promise;
+
+    act(() => {
+      void page.harness.queryClient.invalidateQueries();
+    });
+
+    expect(
+      within(row()).getByRole("button", { name: "Edit Reviewer" }),
+    ).toBeTruthy();
+    await act(async () => {
+      again.resolve();
+      await again.promise;
+    });
+    await settled(page.harness);
+    expect(
+      within(row()).getByRole("button", { name: "Edit Reviewer" }),
+    ).toBeTruthy();
   });
 
   it("asks for full access, and then offers to cancel that", async () => {

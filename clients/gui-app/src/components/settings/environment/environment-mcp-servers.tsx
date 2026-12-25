@@ -170,6 +170,7 @@ import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
   ownAppsListings,
   ownTeamsConnection,
+  teamsAwaited,
   teamsBots,
   teamsDisconnectReach,
   type TeamsRowConnection,
@@ -1748,6 +1749,7 @@ function EnvironmentMcpServers({
           github={githubListing}
           addingKey={addingKey}
           offersServices={!combinedUnavailable}
+          teamsUnread={teamsAwaited(teamsRead)}
           saved={savedRow.count}
           search={search}
           onSearch={setSearch}

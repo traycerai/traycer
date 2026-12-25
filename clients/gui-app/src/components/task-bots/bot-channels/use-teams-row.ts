@@ -267,7 +267,8 @@ function useAddingGoesOn(args: {
     app?.state === "not_connected" &&
     app.askName === null;
   // A trip can end as a request to an administrator, and only a read after its
-  // end says so.
+  // end says so. The broker reads the rows before it ends the trip, so a request
+  // withdrawn at that moment shows on the next read.
   const readOnTrip = useRef<number | null>(null);
   useEffect(() => {
     if (onTrip) readOnTrip.current = readAt;

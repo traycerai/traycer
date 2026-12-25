@@ -80,6 +80,14 @@ export function ownAppsListings(
     : listings;
 }
 
+/** Teams is left out of the list until its connection is read or has failed. */
+export function teamsAwaited(read: {
+  readonly connection: TeamsConnection | "unread" | null;
+  readonly failed: boolean;
+}): boolean {
+  return read.connection === "unread" && !read.failed;
+}
+
 export interface TeamsBots {
   readonly bots: readonly ConnectorUsageBot[] | "unread";
   /** Bots that `bots` doesn't name. Null where the server doesn't count them. */

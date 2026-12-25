@@ -146,6 +146,8 @@ export function EnvironmentConnectorList(props: {
   readonly addingKey: string | null;
   /** False when the services couldn't be read, so none can be offered. */
   readonly offersServices: boolean;
+  /** Teams is left out of the listings until its connection is read. */
+  readonly teamsUnread: boolean;
   /** How many connectors the page's own forms have saved. */
   readonly saved: number;
   readonly search: string;
@@ -183,7 +185,11 @@ export function EnvironmentConnectorList(props: {
   const { open, onOpen, category, onCategory, yours, toAdd } = useListParts(
     entries,
     {
-      read: listRead(props.offersServices, webhook.settled, entries),
+      read: listRead(
+        props.offersServices,
+        webhook.settled && !props.teamsUnread,
+        entries,
+      ),
       offersServices: props.offersServices,
     },
     props.saved,
@@ -439,8 +445,9 @@ function useTouchedConnectors(entries: readonly Entry[]): readonly string[] {
 }
 
 /**
- * A webhook may be the one connector of one's own, so with none yet the list
- * counts as read only once the bots that have one are.
+ * A webhook or Teams may be the one connector of one's own, so with none yet
+ * the list counts as read only once the bots that have a webhook are, and
+ * Teams' connection has been read or has failed.
  */
 function listRead(
   offersServices: boolean,
