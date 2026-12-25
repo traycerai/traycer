@@ -5,26 +5,35 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import type { SkillChangeWorker } from "@/stores/composer/chat-store";
-import { A2APeerPicture } from "./a2a-peer-picture";
+import type { SkillChangeStanding, SkillHome } from "./skill-change-standing";
+import { skillOpener } from "./use-skill-change-standings";
 import {
   shortWorkerName,
+  skillWorkersOf,
   skillWorkersPhrase,
-  type SkillWorker,
+  type WorkerSkillSegment,
 } from "./worker-skills";
 
 /** The one worker a row names, which opens its chat. */
 export function SkillWorkerLink(props: {
   readonly worker: SkillChangeWorker;
 }): ReactNode {
-  const { name } = props.worker;
-  const { open } = useWorkerChat(props.worker);
+  const { chatId, name, deleted } = props.worker;
+  const peer = useA2AMessagePeer(chatId, null);
+  const openPeer = useOpenA2AMessagePeer();
+  // Its chat is gone, or this person cannot open it.
+  const open =
+    deleted || peer === null || peer.bot !== null
+      ? null
+      : () => {
+          openPeer(peer, name);
+        };
   const short = shortWorkerName(name);
   const words = (
     <span className="min-w-0 truncate font-normal text-foreground/75">
@@ -58,11 +67,18 @@ export function SkillWorkerLink(props: {
   );
 }
 
-/** The several workers a row counts, which opens who they are. */
-export function SkillWorkersButton(props: {
-  readonly workers: readonly SkillWorker[];
+/**
+ * How many workers made a row's changes, which opens each change: who made it
+ * and when, in the order they were made. A press opens that change.
+ */
+export function WorkerChangesButton(props: {
+  readonly byWorkers: readonly WorkerSkillSegment[];
+  /** Where each of those changes stands. */
+  readonly standings: readonly SkillChangeStanding[];
+  readonly namesSkills: boolean;
+  readonly home: SkillHome | null;
 }): ReactNode {
-  const { workers } = props;
+  const { byWorkers, standings, namesSkills, home } = props;
   const [open, setOpen] = useState(false);
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -82,59 +98,56 @@ export function SkillWorkersButton(props: {
           className="pointer-events-auto relative shrink-0"
         >
           <span className="font-normal text-foreground/75 underline decoration-foreground/30 underline-offset-2">
-            {skillWorkersPhrase(workers)}
+            {skillWorkersPhrase(skillWorkersOf(byWorkers))}
           </span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="w-max max-w-[min(90vw,28rem)]"
+        className="w-max max-w-[min(90vw,36rem)]"
       >
-        <SkillWorkerItems workers={workers} />
+        {byWorkers.map((segment, index) => (
+          <WorkerChangeItem
+            key={segment.id}
+            segment={segment}
+            standing={standings[index]}
+            namesSkill={namesSkills}
+            home={home}
+          />
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-/** Workers as menu entries: each opens its chat, and says when it made its latest change. */
-export function SkillWorkerItems(props: {
-  readonly workers: readonly SkillWorker[];
+function WorkerChangeItem(props: {
+  readonly segment: WorkerSkillSegment;
+  readonly standing: SkillChangeStanding;
+  readonly namesSkill: boolean;
+  readonly home: SkillHome | null;
 }): ReactNode {
-  return props.workers.map((each) => (
-    <SkillWorkerItem key={each.worker.chatId} {...each} />
-  ));
-}
-
-function SkillWorkerItem({ worker, changedAt }: SkillWorker): ReactNode {
-  const { peer, open } = useWorkerChat(worker);
+  const { segment, standing } = props;
+  const open = skillOpener(props.home, {
+    skillId: standing.change.skillId,
+    opens: standing.opens,
+  });
   return (
     <DropdownMenuItem disabled={open === null} onSelect={() => open?.()}>
-      <A2APeerPicture peer={peer} glyphClassName="text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate pr-6">
-        {shortWorkerName(worker.name)}
+      <span className="min-w-0 flex-auto truncate pr-6">
+        {shortWorkerName(segment.skillChangeBy.name)}
       </span>
-      <DropdownMenuShortcut className="shrink-0">
+      {props.namesSkill ? (
+        <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+          {standing.name}
+        </span>
+      ) : null}
+      <span className="shrink-0 text-ui-xs text-muted-foreground">
         <ChatMessageTimestamp
-          timestamp={changedAt}
+          timestamp={segment.startedAt}
           separated={false}
-          instanceId={worker.chatId}
+          instanceId={segment.id}
         />
-      </DropdownMenuShortcut>
+      </span>
     </DropdownMenuItem>
   );
-}
-
-/** A worker's chat, and what opens it: `null` once it is gone, or where this person cannot open it. */
-function useWorkerChat(worker: SkillChangeWorker) {
-  const peer = useA2AMessagePeer(worker.chatId, null);
-  const openPeer = useOpenA2AMessagePeer();
-  return {
-    peer,
-    open:
-      worker.deleted || peer === null || peer.bot !== null
-        ? null
-        : () => {
-            openPeer(peer, worker.name);
-          },
-  };
 }

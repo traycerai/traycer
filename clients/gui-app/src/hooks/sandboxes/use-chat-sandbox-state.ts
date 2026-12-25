@@ -101,7 +101,7 @@ export function unlistedHostState(
     : { kind: "none" };
 }
 
-function lastSeenAt(entry: HostDirectoryEntry | null): number | null {
+export function lastSeenAt(entry: HostDirectoryEntry | null): number | null {
   const seen =
     entry !== null && isRemoteHostDirectoryEntry(entry)
       ? entry.remoteStatus.lastSeenAt

@@ -1,9 +1,11 @@
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
+import { isSkillSettlingToolName } from "@/lib/chat/skill-change-tools";
 import type {
   MessageSegment,
   SkillChangeWorker,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+import type { AgentSkillChange } from "./skill-change-standing";
 
 /** A skill change one of the chat's workers made. */
 export type WorkerSkillSegment = ToolSegment & {
@@ -21,10 +23,22 @@ export function isWorkerSkillSegment(
   );
 }
 
+/** The change `stamp` of `segment`, the bot's own or a worker's. */
+export function agentSkillChange(
+  segment: ToolSegment,
+  stamp: ToolCallSkillChange,
+): AgentSkillChange {
+  return {
+    ...stamp,
+    settles:
+      segment.skillChangeSettles ?? isSkillSettlingToolName(segment.toolName),
+  };
+}
+
 /** The changes a skills line stands for. */
 export interface SkillsRun {
   /** In order, and all made in one environment. */
-  readonly changes: readonly ToolCallSkillChange[];
+  readonly changes: readonly AgentSkillChange[];
   /** The same changes as workers made them, where the line says who did; else `null`. */
   readonly byWorkers: readonly WorkerSkillSegment[] | null;
 }
@@ -34,7 +48,9 @@ export function workerSkillsRun(
   segments: readonly WorkerSkillSegment[],
 ): SkillsRun {
   return {
-    changes: segments.map(({ skillChange }) => skillChange),
+    changes: segments.map((segment) =>
+      agentSkillChange(segment, segment.skillChange),
+    ),
     byWorkers: segments,
   };
 }
