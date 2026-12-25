@@ -78,9 +78,9 @@ function mountWithHeldReread(
 ) {
   const reread = Promise.withResolvers<void>();
   const service = { items: listed };
-  const save = () => {
+  const save = (request: { readonly revision: number | null }) => {
     service.items = saved;
-    return { outcome: "saved" as const, revision: 5 };
+    return { outcome: "saved" as const, revision: (request.revision ?? 0) + 1 };
   };
   const harness = mountPersonalPage({
     ...handlers(() => [...listed]),
@@ -108,9 +108,17 @@ async function saveNameAs(name: string): Promise<void> {
   });
 }
 
+async function pickProfile(shown: string, next: string): Promise<void> {
+  openProfileMenu(profileTriggerName(shown, false));
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: new RegExp(`^${next}`) }),
+  );
+  await screen.findByRole("button", { name: profileTriggerName(next, false) });
+}
+
 /**
  * What the page draws from now on, one entry per change: "dialog" while one is
- * open, else the accounts in the picker.
+ * open, else the account in the picker, and the ones it lists while it's open.
  */
 function drawnFromNow(): string[] {
   const drawn: string[] = [];
@@ -118,10 +126,14 @@ function drawnFromNow(): string[] {
     const now =
       screen.queryByRole("dialog") !== null
         ? "dialog"
-        : screen
-            .queryAllByRole("button", { name: /^Claude Code profile:/ })
-            .map((trigger) => trigger.getAttribute("aria-label"))
-            .join();
+        : [
+            ...screen
+              .queryAllByRole("button", { name: /^Claude Code profile:/ })
+              .map((trigger) => trigger.getAttribute("aria-label")),
+            ...screen
+              .queryAllByRole("menuitem")
+              .map((listed) => listed.textContent),
+          ].join();
     if (drawn.at(-1) !== now) drawn.push(now);
   });
   page.observe(document.body, {
@@ -383,6 +395,66 @@ describe("a Personal profile's one dialog", () => {
       "dialog",
       profileTriggerName("Desk", false),
       profileTriggerName("Lab", false),
+    ]);
+  });
+
+  it("keeps each saved name until the list has that profile's save, and saves over it", async () => {
+    const { harness, service, answerReread } = mountWithHeldReread(
+      [
+        account("claude:prof-1", "Work", 4),
+        account("claude:prof-2", "Home", 7),
+      ],
+      [
+        account("claude:prof-1", "Desk", 5),
+        account("claude:prof-2", "Home", 7),
+      ],
+    );
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    const drawn = drawnFromNow();
+
+    await saveNameAs("Desk");
+    await pickProfile("Desk", "Home");
+    await saveNameAs("Study");
+    await pickProfile("Study", "Desk");
+    await saveNameAs("Lab");
+    expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
+    answerReread();
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    service.items = [
+      account("claude:prof-1", "Attic", 7),
+      account("claude:prof-2", "Home", 7),
+    ];
+    await harness.queryClient.invalidateQueries();
+    await screen.findByRole("button", {
+      name: profileTriggerName("Attic", false),
+    });
+    openProfileMenu(profileTriggerName("Attic", false));
+    await screen.findByRole("menuitem", { name: /^Study/ });
+
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toMatchObject([
+      { key: "claude:prof-1", revision: 4, value: { name: "Desk" } },
+      { key: "claude:prof-2", revision: 7, value: { name: "Study" } },
+      { key: "claude:prof-1", revision: 5, value: { name: "Lab" } },
+    ]);
+    expect(drawn).toEqual([
+      "dialog",
+      profileTriggerName("Desk", false),
+      `${profileTriggerName("Desk", false)},Desk,Home,Add a profile`,
+      profileTriggerName("Home", false),
+      "dialog",
+      profileTriggerName("Study", false),
+      `${profileTriggerName("Study", false)},Desk,Study,Add a profile`,
+      profileTriggerName("Desk", false),
+      "dialog",
+      profileTriggerName("Lab", false),
+      profileTriggerName("Attic", false),
+      `${profileTriggerName("Attic", false)},Attic,Study,Add a profile`,
     ]);
   });
 

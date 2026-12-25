@@ -267,23 +267,30 @@ function renderConfigurationIdentity(
   );
 }
 
-/** The list's rows, the item the editor saved last in place of its row until the list has it. */
+/** The list's rows, each item the editor saved in place of its row until the list has it. */
 function useRowsAsSaved(
   listed: readonly AccountProfileRow<ConfigurationItem>[],
 ): {
   readonly rows: readonly AccountProfileRow<ConfigurationItem>[];
   readonly onSaved: (item: ConfigurationItem) => void;
 } {
-  const [saved, setSaved] = useState<ConfigurationItem | null>(null);
-  if (saved === null) return { rows: listed, onSaved: setSaved };
-  const row = listed.find((one) => one.item.key === saved.key);
-  if (row === undefined || row.item.revision >= saved.revision) {
-    setSaved(null);
-    return { rows: listed, onSaved: setSaved };
-  }
+  const [saved, setSaved] = useState<ReadonlyMap<string, ConfigurationItem>>(
+    () => new Map(),
+  );
+  const held = new Map(
+    [...saved].filter(([key, item]) => {
+      const row = listed.find((one) => one.item.key === key);
+      return row !== undefined && row.item.revision < item.revision;
+    }),
+  );
+  if (held.size < saved.size) setSaved(held);
   return {
-    rows: listed.map((one) => (one === row ? { ...row, item: saved } : one)),
-    onSaved: setSaved,
+    rows: listed.map((row) => {
+      const item = held.get(row.item.key);
+      return item === undefined ? row : { ...row, item };
+    }),
+    onSaved: (item) =>
+      setSaved((current) => new Map(current).set(item.key, item)),
   };
 }
 
