@@ -73,6 +73,8 @@ export interface DesktopTouchFramesPort extends PointerFramesPort {
   windowTouch(): WindowTouch;
   /** Another tab waits while this one's fingers may still count. */
   settleTouch(): void;
+  /** A finger is on its way to the embedded page of `sessionId`. */
+  enterEmbed(sessionId: string): void;
 }
 
 /** What the tab does with two fingers where a step puts them. */
@@ -1101,6 +1103,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
       if (this.contactGeneration !== contactGeneration)
         throw new Error("Touch contacts were reset before dispatch.");
       this.embedScroll.watch(recipient.session.sessionId);
+      this.port.enterEmbed(recipient.session.sessionId);
       await this.ensureFrameTouchEmulation(recipient.session);
       if (input.touchPoints.length === 0) {
         localPoints = [];

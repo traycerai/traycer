@@ -2919,6 +2919,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
           if (areTouchesSilent && method === "Input.dispatchTouchEvent")
             await new Promise(() => undefined);
           await free;
+          if (params["type"] === "touchStart")
+            view.debugger.emitMessage(
+              "Runtime.bindingCalled",
+              {
+                name: "traycerTouchGestureReport",
+                payload: JSON.stringify({ type: "contact" }),
+                executionContextId: 1,
+              },
+              undefined,
+            );
           const expression = String(params["expression"]);
           if (method === "Emulation.setPageScaleFactor") {
             scale = Number(params["pageScaleFactor"]);
