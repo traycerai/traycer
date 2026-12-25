@@ -59,6 +59,7 @@ import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
+import { MobileWebhookLinks } from "../webhook-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
 import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
@@ -331,11 +332,23 @@ function bootstrap(): void {
   const connectorReturns = Capacitor.isNativePlatform()
     ? new MobileConnectorReturns(config)
     : null;
-  linkLoginDeepLinks?.start(connectorReturns);
+  const webhookLinks = Capacitor.isNativePlatform()
+    ? new MobileWebhookLinks(config.returnScheme)
+    : null;
+  linkLoginDeepLinks?.start({
+    offer: (url) =>
+      webhookLinks?.offer(url) === true ||
+      connectorReturns?.offer(url) === true,
+  });
   // The probe gates connector returns only. Sign-in and mounting the GUI
   // must still work if the native bridge never answers.
   void connectorReturns?.checkRegistration(AuthSession);
-  void mount({ pushRegistration, linkLoginDeepLinks, connectorReturns });
+  void mount({
+    pushRegistration,
+    linkLoginDeepLinks,
+    webhookLinks,
+    connectorReturns,
+  });
 }
 
 /**
@@ -351,6 +364,7 @@ function bootstrap(): void {
 async function mount(input: {
   readonly pushRegistration: MobilePushRegistration | null;
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
+  readonly webhookLinks: MobileWebhookLinks | null;
   readonly connectorReturns: MobileConnectorReturns | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
@@ -420,6 +434,7 @@ async function mount(input: {
       ? new MobileDeviceDescriber()
       : null,
     linkLoginDeepLinks,
+    webhookLinks: input.webhookLinks,
     connectorReturns: input.connectorReturns,
     // Native-only, like the two above: the share sheet is the OS surface a
     // phone user saves through, and neither plugin has a web implementation
