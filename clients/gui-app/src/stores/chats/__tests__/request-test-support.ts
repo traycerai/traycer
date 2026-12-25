@@ -250,7 +250,7 @@ export function seatRequests(
 }
 
 /** A hydrated, empty windowed snapshot carrying `pendingRequests`. */
-function windowedSnapshotWith(
+export function windowedSnapshotWith(
   ids: {
     readonly epicId: string;
     readonly chatId: string;

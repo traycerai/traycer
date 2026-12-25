@@ -1,5 +1,11 @@
-import { notifyManager } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +13,7 @@ import { findTextMatches } from "@traycer/protocol/common/find-text";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import {
+  expectUnits,
   ForceOpenHandle,
   type ForceOpen,
 } from "@/components/chat/__tests__/chat-find-drawn-units";
@@ -26,6 +33,7 @@ import {
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
+  type HistoryVersion,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
@@ -43,7 +51,9 @@ import {
   prepareHarness,
   region,
   renderAfterEnvironmentsRead,
+  saidBy,
   TEAM_ENVIRONMENT,
+  whenHistoryDrawn,
 } from "./skill-change-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -104,15 +114,6 @@ function line(
   );
 }
 
-/** What the line in `container` says, its Review included, as it is drawn. */
-function saidBy(container: HTMLElement): string {
-  const words = container.querySelector("p");
-  if (words === null) throw new Error("no line is drawn");
-  return Array.from(words.children, (part) => part.textContent)
-    .filter((part) => part !== "")
-    .join(" ");
-}
-
 /** A change to `skillId` that waited for an admin when it was made. */
 function proposal(skillId: string): ToolCallSkillChange {
   return change({ skillId, version: `${skillId}-proposed`, waiting: true });
@@ -145,11 +146,17 @@ function endWait(
 /** What a bot's own settling of a proposal did: `merged` made a change of its own. */
 type Settling = "accepted" | "declined" | "merged";
 
-const SETTLED = {
-  accepted: { took: "request", by: byBot("Scribe"), reason: "Fine as it is." },
-  declined: { took: "nothing" },
-  merged: null,
-} as const;
+/** What History says of a settling that did `as` to the change `request`. */
+function settledAs(as: Settling, request: string): HistoryVersion["settled"] {
+  if (as === "merged") return null;
+  if (as === "declined") return { took: "nothing" };
+  return {
+    took: "request",
+    request,
+    by: byBot("Scribe"),
+    reason: "Fine as it is.",
+  };
+}
 
 /** The card of the bot settling what waited on `skillId`. */
 function settling(skillId: string): ToolSegment {
@@ -166,12 +173,38 @@ function settleInStore(
   as: Settling,
 ): void {
   endWait(shell, skillId, as === "merged" ? null : as);
-  shell.histories
-    .get(skillId)
-    ?.push(
-      historyVersion({ version: `${skillId}-settled`, settled: SETTLED[as] }),
-    );
+  shell.histories.get(skillId)?.push(
+    historyVersion({
+      version: `${skillId}-settled`,
+      settled: settledAs(as, `${skillId}-proposed`),
+    }),
+  );
 }
+
+/** A second change to `notes` that the bot proposed and accepted, and what History says of it. */
+const LATER_DECISION = {
+  cards: [
+    cardOf(
+      "traycer_save_skill",
+      change({ skillId: "notes", version: "notes-proposed-2", waiting: true }),
+    ),
+    cardOf(
+      "traycer_reconcile_skill",
+      change({ skillId: "notes", version: "notes-settled-2" }),
+    ),
+  ],
+  history: [
+    historyVersion({
+      version: "notes-proposed-2",
+      shared: false,
+      decided: "accepted",
+    }),
+    historyVersion({
+      version: "notes-settled-2",
+      settled: settledAs("accepted", "notes-proposed-2"),
+    }),
+  ],
+};
 
 /**
  * A store in which `waits` and `waits-too` have a change waiting, one to
@@ -263,6 +296,15 @@ describe("what a skills line says", () => {
       "Updated notes",
     ],
     [
+      "accepts for the other environments what is live in its own",
+      [
+        cardOf("traycer_save_skill", { ...proposal("notes"), waiting: false }),
+        settling("notes"),
+      ],
+      "accepted",
+      "Updated notes",
+    ],
+    [
       "accepts a proposal made elsewhere",
       [settling("notes")],
       "accepted",
@@ -281,12 +323,7 @@ describe("what a skills line says", () => {
       settleInStore(shell, "notes", as);
       const harness = mountInChat(shell, lineOf("line", drawnTurn(cards)));
 
-      await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
-      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-      // What the line says before History answers can be the same words.
-      await act(
-        () => new Promise<void>((drawn) => notifyManager.schedule(drawn)),
-      );
+      await whenHistoryDrawn(shell, harness);
       expect(saidBy(region("line"))).toBe(words);
     },
   );
@@ -359,36 +396,44 @@ describe("what a skills line says", () => {
     await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
     await waitFor(() => expect(saidBy(region("line"))).toBe("Updated notes"));
 
-    shell.histories.get("notes")?.push(
-      historyVersion({
-        version: "notes-proposed-2",
-        shared: false,
-        decided: "accepted",
-      }),
-      historyVersion({ version: "notes-settled-2", settled: SETTLED.accepted }),
-    );
-    view.rerender(
-      chat([
-        ...first,
-        cardOf(
-          "traycer_save_skill",
-          change({
-            skillId: "notes",
-            version: "notes-proposed-2",
-            waiting: true,
-          }),
-        ),
-        cardOf(
-          "traycer_reconcile_skill",
-          change({ skillId: "notes", version: "notes-settled-2" }),
-        ),
-      ]),
-    );
+    shell.histories.get("notes")?.push(...LATER_DECISION.history);
+    view.rerender(chat([...first, ...LATER_DECISION.cards]));
 
     await waitFor(() =>
       expect(saidBy(region("line"))).toBe("Updated notes 2 times"),
     );
   });
+
+  it.each([
+    ["says it", "Updated notes 2 times"],
+    ["lacks it too", "Updated notes, proposed another change"],
+  ])(
+    "asks History once more for a decision made while it was being read, whether the second answer %s",
+    async (secondAnswer, words) => {
+      const shell = new SkillStoreShell();
+      settleInStore(shell, "notes", "accepted");
+      const releaseFirst = shell.hold("history");
+      const harness = prepareHarness(shell);
+      const chat = (cards: readonly ToolSegment[]): ReactNode => (
+        <harness.Wrapper>{lineOf("line", drawnTurn(cards))}</harness.Wrapper>
+      );
+      const first = [proposed, settling("notes")];
+      const view = render(chat(first));
+      await waitFor(() => expect(shell.callsTo("history")).toHaveLength(1));
+
+      view.rerender(chat([...first, ...LATER_DECISION.cards]));
+      releaseFirst();
+      const releaseSecond = shell.hold("history");
+      await waitFor(() => expect(shell.callsTo("history")).toHaveLength(2));
+      if (secondAnswer === "says it")
+        shell.histories.get("notes")?.push(...LATER_DECISION.history);
+      releaseSecond();
+
+      await whenHistoryDrawn(shell, harness);
+      expect(saidBy(region("line"))).toBe(words);
+      expect(shell.callsTo("history")).toHaveLength(2);
+    },
+  );
 
   it("does not count a removal the bot took back as an update", () => {
     mountInChat(
@@ -476,6 +521,42 @@ describe("what a skills line says", () => {
         "Proposed changes to 2 skills, 2 waiting for approval · Review",
       ),
     );
+  });
+
+  it("reads History again at a window focus only for a proposal nobody decided", async () => {
+    const shell = storeWithProposals(true);
+    const harness = mountInChat(
+      shell,
+      <>
+        {line("decided", [proposal("refused")])}
+        {line("undecided", [proposal("replaced")])}
+      </>,
+    );
+    const said = () => [region("decided"), region("undecided")].map(saidBy);
+    const words = [
+      "Proposed a change to refused · declined",
+      "Proposed a change to replaced",
+    ];
+    await waitFor(() => expect(said()).toEqual(words));
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    const readBefore = shell.calls.length;
+
+    fireEvent.focus(window);
+
+    // Both lines hear the same focus, so the decided one had its chance too.
+    await waitFor(() =>
+      expect(
+        shell.calls
+          .slice(readBefore)
+          .map(({ route, body }) => [route, body.skillId]),
+      ).toEqual([
+        ["list", undefined],
+        ["history", "replaced"],
+      ]),
+    );
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(shell.calls).toHaveLength(readBefore + 2);
+    expect(said()).toEqual(words);
   });
 
   it.each([
@@ -711,6 +792,38 @@ describe("the menu of a skills line that counts several", () => {
     expect(listed(menu).skills).toEqual(before);
   });
 
+  it("puts the skills that come while it is open last, in the order they come", async () => {
+    const user = userEvent.setup();
+    const harness = prepareHarness(storeWithProposals(true));
+    const chat = (arrived: readonly string[]): ReactNode => (
+      <harness.Wrapper>
+        {line("line", [
+          proposal("waits"),
+          ...["notes", ...arrived].map((skillId) => change({ skillId })),
+        ])}
+      </harness.Wrapper>
+    );
+    const view = render(chat([]));
+    await within(region("line")).findByRole("button", { name: "Review" });
+    await user.click(
+      screen.getByRole("button", { name: "Show these 2 skills" }),
+    );
+    const menu = screen.getByRole("menu");
+    expect(listed(menu).skills).toEqual(["waits", "notes"]);
+
+    view.rerender(chat(["guide"]));
+    expect(listed(menu).skills).toEqual(["waits", "notes", "guide"]);
+
+    view.rerender(chat(["guide", "refused", "waits-too"]));
+    expect(listed(menu).skills).toEqual([
+      "waits",
+      "notes",
+      "guide",
+      "refused",
+      "waits-too",
+    ]);
+  });
+
   it("says of a skill the store answers about while the menu is open that it waits", async () => {
     const user = userEvent.setup();
     const shell = storeWithProposals(false);
@@ -778,17 +891,15 @@ describe("the menu of a skills line that counts several", () => {
 describe("find on a skills line", () => {
   let forceOpen: ForceOpen;
 
-  /** The line of `changes` in a chat with find, once it says `words`. */
-  async function lineWithFind(
-    changes: readonly ToolCallSkillChange[],
-    words: string,
-  ) {
+  const saved = (made: ToolCallSkillChange): ToolSegment =>
+    cardOf("traycer_save_skill", made);
+
+  /** The line of `cards` in a chat with find, once it says `words`. */
+  async function lineWithFind(cards: readonly ToolSegment[], words: string) {
     // jsdom has no CSS Custom Highlight API, without which nothing is painted.
     vi.stubGlobal("CSS", { highlights: new Map() });
     vi.stubGlobal("Highlight", class {});
-    const turn = drawnTurn(
-      changes.map((made) => cardOf("traycer_save_skill", made)),
-    );
+    const turn = drawnTurn(cards);
     mountInChat(
       storeWithProposals(true),
       <ChatExpansionTestProviders tileInstanceId="tile">
@@ -829,7 +940,7 @@ describe("find on a skills line", () => {
 
   it("shows the names a line only counts while a match is on them", async () => {
     const unit = await lineWithFind(
-      [change({ skillId: "notes" }), proposal("waits")],
+      [saved(change({ skillId: "notes" })), saved(proposal("waits"))],
       "Updated 1 skill, 1 waiting for approval · Review",
     );
     const force = (open: boolean): void => {
@@ -863,7 +974,7 @@ describe("find on a skills line", () => {
 
   it("lands on the one skill a line names, in the line itself", async () => {
     const unit = await lineWithFind(
-      [change({ skillId: "notes" })],
+      [saved(change({ skillId: "notes" }))],
       "Updated notes",
     );
 
@@ -871,5 +982,27 @@ describe("find on a skills line", () => {
     expect(unit.owningChain).toEqual([]);
     expect(lands(unit.unitId, "notes")).toBe(true);
     expect(lands(unit.unitId, "updated")).toBe(false);
+  });
+
+  it("names no worker where one made a change the line counts", async () => {
+    const unit = await lineWithFind(
+      [
+        saved(change({ skillId: "notes" })),
+        {
+          ...saved(change({ skillId: "drafts" })),
+          skillChangeBy: {
+            chatId: "worker",
+            name: "Reword steps",
+            deleted: false,
+          },
+        },
+      ],
+      "Updated 2 skills",
+    );
+    act(() => {
+      for (const key of unit.owningChain) forceOpen(key, true);
+    });
+
+    expectUnits([unit], { [unit.unitId]: "drafts\nnotes" }, ["Reword steps"]);
   });
 });
