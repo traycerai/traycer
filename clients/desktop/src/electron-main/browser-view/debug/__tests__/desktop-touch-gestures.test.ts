@@ -96,6 +96,7 @@ class FakeNode {
     whiteSpace: "pre-wrap",
     paddingLeft: "0px",
     paddingRight: "0px",
+    borderLeftWidth: "0px",
     textAlign: "start",
     unicodeBidi: "normal",
     webkitTextSecurity: "none",
@@ -750,6 +751,7 @@ class TouchGesturesVmHarness {
         paddingTop: "0px",
         paddingRight: el.style.paddingRight,
         paddingBottom: "0px",
+        borderLeftWidth: el.style.borderLeftWidth,
         lineHeight: "20px",
         whiteSpace: el.style.whiteSpace,
         direction: el.rightToLeft ? "rtl" : "ltr",
@@ -1955,6 +1957,27 @@ describe("DesktopTouchGestures", () => {
     },
   );
 
+  it("a long press selects the word at the measured column in an input whose clientLeft holds its padding too", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const box = harness.input;
+    box.value = "alpha beta";
+    box.style.borderLeftWidth = "2px";
+    box.style.paddingLeft = "8px";
+    box.clientLeft = 10;
+    harness.caretUnderPoint = null;
+    const release = await harness.ready();
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 80, y: 125 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect([box.selectionStart, box.selectionEnd]).toEqual([6, 10]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
   it.each([
     {
       name: "selects the pressed word over a selection elsewhere in the input",
@@ -2961,6 +2984,45 @@ describe("DesktopTouchGestures", () => {
       },
     );
 
+    it.each([
+      { holds: "its border alone", clientLeft: 2 },
+      { holds: "its padding too", clientLeft: 10 },
+    ])(
+      "puts them on the text of a one-line field whose clientLeft holds $holds",
+      async ({ clientLeft }) => {
+        vi.useFakeTimers();
+        const harness = new TouchGesturesVmHarness();
+        drawTextarea(harness, {
+          rows: ["hello there"],
+          width: 200,
+          height: 36,
+        });
+        const box = harness.input;
+        box.localName = "input";
+        box.style.borderLeftWidth = "2px";
+        box.style.paddingLeft = "8px";
+        box.clientLeft = clientLeft;
+        const release = await pressSelection(harness, [6, 11], {
+          x: 100,
+          y: 118,
+        });
+
+        expect(selections(harness).at(-1)).toEqual(handles(78, 108, 118, 108));
+        release();
+      },
+    );
+
+    it("puts them in the middle of a one-line field with less room than its line", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, { rows: ["hello there"], width: 200, height: 12 });
+      harness.input.localName = "input";
+      const release = await pressSelection(harness, [0, 5], { x: 36, y: 106 });
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 96, 60, 96));
+      release();
+    });
+
     // Only the first row shows: the end is on it, or hidden below the box.
     it.each([
       {
@@ -3141,6 +3203,37 @@ describe("DesktopTouchGestures", () => {
       release();
     });
   });
+
+  it.each([
+    {
+      name: "around a word in the middle of a centred one",
+      value: "hello",
+      expected: handles(60, 100, 100, 100),
+    },
+    {
+      name: "around signs that no table gives a direction",
+      value: "\u17db\u17db",
+      expected: handles(60, 100, 76, 100),
+    },
+  ])(
+    "puts the selection handles of a one-line field $name",
+    async ({ value, expected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, { rows: [value], width: 120, height: 20 });
+      harness.input.localName = "input";
+      const letters = Array.from(value, (_, offset) => offset);
+      drawLetters(harness.input, [[null, null, null, null, null, ...letters]]);
+
+      const release = await pressSelection(harness, [0, value.length], {
+        x: 24,
+        y: 110,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(expected);
+      release();
+    },
+  );
 
   describe("selection handles in a text box with right-to-left text, by its letters", () => {
     /** The harness's text box, and a point on the first unit selected. */

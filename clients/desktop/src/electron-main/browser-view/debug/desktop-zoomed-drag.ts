@@ -4,11 +4,12 @@ import { LONG_PRESS_DELAY_MS } from "./desktop-touch-gestures";
 import { DragLine } from "./drag-line";
 import { REST_MS } from "./embed-scroll";
 import { SCROLL_ROOM, sureWay, type SureWay } from "./page-scroll-room";
-import type {
-  DesktopTouchInput,
-  DesktopTouchPlan,
-  DesktopTouchPoint,
-  DesktopTouchViewportMetrics,
+import {
+  wheelScaleOf,
+  type DesktopTouchInput,
+  type DesktopTouchPlan,
+  type DesktopTouchPoint,
+  type DesktopTouchViewportMetrics,
 } from "./desktop-touch-frames";
 
 const DRAG_WORLD = "traycerDesktopZoomedDrag";
@@ -94,7 +95,7 @@ interface WheelAim {
   /** Outside the page, so neither the page nor a list in it hears the wheel. */
   readonly x: number;
   readonly y: number;
-  readonly guestScale: number;
+  readonly wheelScale: number;
   /** The way a `touch-action` under the finger keeps the page from going. */
   readonly locked: "x" | "y" | null;
 }
@@ -496,7 +497,7 @@ export class DesktopZoomedDrag {
       under === null ||
       drag.aim === null ||
       !(drag.shownScale > 0) ||
-      drag.aim.guestScale >= FULL_SIZE ||
+      drag.aim.wheelScale >= FULL_SIZE ||
       // Held this long, Chromium selects or drags with it.
       heldMs >= LONG_PRESS_DELAY_MS
     ) {
@@ -759,8 +760,8 @@ export class DesktopZoomedDrag {
 
   private scrollBy(aim: WheelAim, travel: Point): void {
     this.owed = {
-      x: aim.locked === "x" ? 0 : this.owed.x + travel.x * aim.guestScale,
-      y: aim.locked === "y" ? 0 : this.owed.y + travel.y * aim.guestScale,
+      x: aim.locked === "x" ? 0 : this.owed.x + travel.x * aim.wheelScale,
+      y: aim.locked === "y" ? 0 : this.owed.y + travel.y * aim.wheelScale,
     };
     if (!this.isSending) void this.sendOwed(aim);
   }
@@ -906,7 +907,7 @@ function wheelAim(
   return {
     x: outside(viewport.clientWidth),
     y: outside(viewport.clientHeight),
-    guestScale,
+    wheelScale: wheelScaleOf(guestScale),
     locked: null,
   };
 }
