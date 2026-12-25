@@ -136,6 +136,7 @@ import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-rem
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
+import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useSandboxUploadGate } from "@/hooks/sandboxes/use-sandbox-upload-gate";
 import { useFileSendHold } from "./use-file-send-hold";
 import {
@@ -1437,11 +1438,12 @@ function ChatComposerImpl(
     pastePending,
     annotationPreparationPending,
   );
-  const { startsSandboxForFile, holdsSend } = useFileSendHold({
+  const { startsSandboxOnly, holdsSend } = useFileSendHold({
     draftAddress,
     filesHostId: tabHostId,
     box: restingSandbox,
     sendRefused: sandboxSendRefusal !== null,
+    editsWaitingMessage: editingQueueItemId !== null,
     draftHasPendingFile,
     attachmentPending,
     preparing: [
@@ -1518,7 +1520,7 @@ function ChatComposerImpl(
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       if (repeatsRefusal()) return;
-      if (startsSandboxForFile && maySubmit) {
+      if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.();
         return;
       }
@@ -1530,7 +1532,7 @@ function ChatComposerImpl(
       onStartSandbox,
       repeatsRefusal,
       setComposerExpanded,
-      startsSandboxForFile,
+      startsSandboxOnly,
       submitDraft,
     ],
   );
@@ -2018,12 +2020,17 @@ export const ChatComposer = memo(function ChatComposer(
   const hostId = restingSandbox?.sandbox.hostId ?? null;
   const name = restingSandbox?.sandbox.displayName ?? "";
   const nextMessageWakes = restingSandbox?.kind === "resting";
+  const connected = useRemoteSessionPollReadiness(hostId ?? tabHostId);
+  const answers =
+    connected &&
+    restingSandbox?.kind === "waiting" &&
+    restingSandbox.until === "connected";
   const asleep = useMemo(
     () =>
-      hostId === null
+      hostId === null || answers
         ? null
         : { hostId, name, listsFromIt: hostId === tabHostId, nextMessageWakes },
-    [hostId, name, nextMessageWakes, tabHostId],
+    [hostId, answers, name, nextMessageWakes, tabHostId],
   );
   return (
     <AsleepSandboxContext value={asleep}>
