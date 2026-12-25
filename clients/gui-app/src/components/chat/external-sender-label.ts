@@ -28,13 +28,21 @@ export function omittedSlackFileNames({ omitted }: SlackMessage): string {
   return omitted.map((file) => file.fileName).join(", ");
 }
 
+/** The sender's own sanitized name, or `null` when the service gave none. */
+export function externalSenderOwnName(
+  sender: ExternalMessage["sender"],
+): string | null {
+  const displayName = connectorHeaderLabel(sender.displayName ?? "");
+  return displayName.length > 0 ? displayName : null;
+}
+
 /**
  * The name an external row shows: the sender's sanitized display name, or
  * "<Provider> · Event" when that name is blank.
  */
 export function externalSenderName(sender: ExternalMessage["sender"]): string {
-  const displayName = connectorHeaderLabel(sender.displayName ?? "");
-  if (displayName.length > 0) return displayName;
+  const displayName = externalSenderOwnName(sender);
+  if (displayName !== null) return displayName;
   const provider = connectorHeaderLabel(
     connectorProviderLabel(sender.provider),
   );

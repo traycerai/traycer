@@ -948,6 +948,7 @@ export interface ChatMessage {
     | "replyable"
     | "late"
     | "occurredAt"
+    | "fromCreator"
     | "place"
     | "note"
     | "event"
