@@ -4,7 +4,10 @@ import {
   type PreferenceFieldValue,
 } from "@traycer-clients/shared/preference-field-edits";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
-import { pendingLandingRecordHostsValid } from "@/lib/sandboxes/pending-landing-issue-record";
+import {
+  pendingLandingRecordAccountValid,
+  pendingLandingRecordHostsValid,
+} from "@/lib/sandboxes/pending-landing-issue-record";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
 import {
   parsePendingLandingSourceRef,
@@ -18,7 +21,6 @@ export interface PendingLandingReturnRecord {
   readonly accountId: string;
   readonly epicId: string;
   readonly content: unknown;
-  readonly settings: unknown;
   /** `null`: the draft keeps no sandbox (a confirmed marked send's own choice). */
   readonly target: StagedSandboxTarget | null;
   readonly clientRequestId: string | null;
@@ -34,6 +36,7 @@ const fields = new Set([
   "content",
   "text",
   "settings",
+  "accountFollowsDefault",
   "createdAt",
   "epicConfirmed",
   "delivery",
@@ -109,7 +112,6 @@ export function pendingLandingReturnRecord(
     accountId,
     epicId: raw.epicId,
     content: raw.content,
-    settings: raw.settings,
     ...returned,
     ...(landingSource === undefined ? {} : { landingSource }),
     raw,
@@ -132,7 +134,8 @@ function ownedReturnRecord(
     !Object.keys(raw).some((key) => !fields.has(key)) &&
     raw.id === id &&
     raw.userId === accountId &&
-    pendingLandingRecordHostsValid(raw)
+    pendingLandingRecordHostsValid(raw) &&
+    pendingLandingRecordAccountValid(raw)
   );
 }
 
