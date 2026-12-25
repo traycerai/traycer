@@ -1,15 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routeChunkWarmers } from "@/lib/warm-route-chunks";
 
-const EPIC_MODULES = [
-  "@/routes/epics-layout-route-components",
-  "@/routes/epic-tab-route-components",
-  "@/components/epic-tabs/epic-surface",
-];
+const EPIC_MODULES = ["@/components/epic-tabs/epic-surface"];
 
 const DESKTOP_MODULES = [
   ...EPIC_MODULES,
-  "@/routes/draft-route-components",
   "@/components/home-focus/home-focus-view",
   "@/components/home/landing-draft-surface",
   "@/providers/draft-surface-provider",
@@ -181,18 +176,13 @@ describe("warmRouteChunks", () => {
 describe("routeChunkWarmers", () => {
   it("pins the exact phone warmer list, in order", () => {
     expect(routeChunkWarmers(true).map((warmer) => warmer.module)).toEqual([
-      "@/routes/epics-layout-route-components",
-      "@/routes/epic-tab-route-components",
       "@/components/epic-tabs/epic-surface",
     ]);
   });
 
   it("pins the exact desktop warmer list, in order", () => {
     expect(routeChunkWarmers(false).map((warmer) => warmer.module)).toEqual([
-      "@/routes/epics-layout-route-components",
-      "@/routes/epic-tab-route-components",
       "@/components/epic-tabs/epic-surface",
-      "@/routes/draft-route-components",
       "@/components/home-focus/home-focus-view",
       "@/components/home/landing-draft-surface",
       "@/providers/draft-surface-provider",
