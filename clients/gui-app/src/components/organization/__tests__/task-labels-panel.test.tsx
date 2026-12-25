@@ -1823,6 +1823,23 @@ describe("the Labels panel in a task's menu", () => {
         "labels",
       ]);
     });
+
+    it.each([
+      { who: "a person in no team", member: false, offered: true },
+      { who: "a person in a team", member: true, offered: false },
+    ])("offers New label to $who: $offered", ({ member, offered }) => {
+      useAuthStore.setState({
+        shareableTeams: member
+          ? [{ teamId: "team-1", slug: "Acme", avatarUrl: null }]
+          : [],
+      });
+      seedLabels([BUG, DOCS, BACKEND], null);
+      openPanel(EDITOR);
+
+      expect(screen.queryByRole("button", { name: "New label" }) !== null).toBe(
+        offered,
+      );
+    });
   });
 
   describe("the task menus", () => {

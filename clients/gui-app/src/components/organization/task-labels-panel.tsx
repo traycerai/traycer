@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useEffect,
   useId,
@@ -312,6 +313,7 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
     (view) => view?.taskLabels[target.taskId]?.labels,
     Object.is,
   );
+  const inAnyTeam = useAuthStore((state) => state.shareableTeams.length > 0);
   const canEditOrganization = organization?.supported === true;
   // The rule the Labels menu has always had: the task's own editors, or on a
   // tab the cloud listing the task's labels, which it does only for a task
@@ -328,6 +330,9 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
   // owner's computer has none, and the host holds a new label's attach
   // until the task reaches the cloud.
   const catalogEditable = canEditOrganization && (target.canEdit || editable);
+  // Without a label entry the task's catalog is not known yet. Only a person
+  // in no team is sure to create in the right one, their own.
+  const ownerKnown = applied !== undefined || !inAnyTeam;
   return {
     catalogOwnerId,
     catalog,
@@ -348,7 +353,7 @@ function useTaskLabels(target: TaskLabelsTarget): TaskLabels {
     ),
     editable,
     catalogEditable,
-    creatable: catalogEditable && createsLabels,
+    creatable: catalogEditable && createsLabels && ownerKnown,
     isAttached: (label) =>
       (applied ?? []).some(
         (entry) =>
