@@ -974,7 +974,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     fireEvent.click(screen.getByTestId("environments-row-local-local-one"));
     expect(
       screen.getByTestId("environments-detail-meta").textContent,
-    ).toContain("1 provider · 2 connectors · 0 variables");
+    ).toContain("1 provider · 2 MCP servers · 0 variables");
     fireEvent.click(screen.getByTestId("environments-row-local-local-two"));
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
       "Local · Offline · 1 provider",
@@ -1109,7 +1109,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it.each(["secrets", "sandboxes", "storage"] as const)(
+  it.each(["mcp-servers", "secrets", "sandboxes", "storage"] as const)(
     "opens the Host page when a Local computer is picked with %s open",
     async (activeSection) => {
       harnessState.pickerModel = {
@@ -1140,6 +1140,49 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       );
       fireEvent.click(await screen.findByRole("option", { name: /Studio/ }));
       expect(onSelect.mock.calls).toEqual([["host"]]);
+    },
+  );
+
+  it.each([
+    ["mcp-servers", [["host"]]],
+    ["providers", []],
+    ["environments", []],
+  ] as const)(
+    "changes the page from %s on This Mac only when Local lacks it",
+    (activeSection, opened) => {
+      harnessState.pickerModel = {
+        ...harnessState.pickerModel,
+        picker: {
+          defaultPick: PERSONAL_PICK,
+          localRows: [
+            makeLocalRow({
+              hostId: "host-mac",
+              name: "MacBook Pro",
+              verb: "move_to_personal",
+              defaultsToLocal: true,
+            }),
+          ],
+        },
+      };
+      setPickDirectly(PERSONAL_PICK);
+      const onSelect = vi.fn();
+      renderWithProviders(
+        <EnvironmentSidebarGroupTop
+          label="Environment"
+          globalScope={harnessState.hostScope}
+          mode={{ kind: "modal", activeSection, onSelect }}
+          variant="rail"
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("environment-return-this-mac"));
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "local",
+        hostId: "host-mac",
+        hostName: "MacBook Pro",
+      });
+      expect(onSelect.mock.calls).toEqual(opened);
     },
   );
 

@@ -293,6 +293,18 @@ describe("how long an asked start reads as recent", () => {
     expect(box.result.current.asked).toBe(false);
   });
 
+  it("gives a held message that failed and is tried again its own 15 s", async () => {
+    const box = mountBox(CHAT, SLEEPING);
+    box.hold("starting");
+    await pass(15_000);
+    expect(box.result.current.asked).toBe("overdue");
+    box.hold("waiting");
+
+    box.hold("starting");
+
+    await expectsOverdueFrom15Seconds(box);
+  });
+
   it("is recent again for a Resume over an overdue start, and overdue as soon as it is refused", async () => {
     holdNextWake();
     const box = mountBox(CHAT, SLEEPING);

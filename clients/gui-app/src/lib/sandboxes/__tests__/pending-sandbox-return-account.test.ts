@@ -33,7 +33,7 @@ describe("a message put back into the New bot box", () => {
   ])(
     "brings its settings, following the default: $followsDefault",
     ({ send, followsDefault }) => {
-      addMessageChoices(pendingSend(send), null);
+      addMessageChoices(pendingSend(send), null, undefined);
 
       expect(box()).toEqual({ settings: PICKED_SETTINGS, followsDefault });
     },
@@ -42,7 +42,11 @@ describe("a message put back into the New bot box", () => {
   it("keeps an account the person picked since the Send", () => {
     useNewConversationModalStore.getState().setSettings(EPIC_ID, OWN_PICK);
 
-    addMessageChoices(pendingSend({ accountFollowsDefault: true }), null);
+    addMessageChoices(
+      pendingSend({ accountFollowsDefault: true }),
+      null,
+      undefined,
+    );
 
     expect(box()).toEqual({ settings: OWN_PICK, followsDefault: false });
   });

@@ -307,8 +307,6 @@ function EnvironmentProviders(
     OFFLINE_REPORT_CACHE_MS,
   );
   const records = useTeamProviderRecordsRead();
-  // Restricted in `useEnvironmentProviderComputers` to already-borrowed local/
-  // remote non-sandbox computer sessions (zero fan-out dials, zero sandbox wakes).
   const computers = useEnvironmentProviderComputers(
     scope.hosts,
     keyScope,
@@ -631,7 +629,6 @@ function EnvironmentProviders(
                   rows={cloudRailRows}
                   statusFilter
                   phone={{
-                    kind: "list",
                     revealKey: phoneReveal,
                     onReopen: () => setUserPicked(true),
                   }}

@@ -134,6 +134,7 @@ import {
   useComposerHashPaste,
 } from "@/hooks/composer/use-composer-paste";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
+import { useKeptRunSettings } from "@/hooks/composer/use-kept-run-settings";
 import {
   containsPendingFileAttachment,
   settleFileNodeInContent,
@@ -205,6 +206,8 @@ import {
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
 } from "@/lib/persist/landing-sends-port";
+import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
+import { returnRefusedNewBotMessage } from "@/lib/epics/returned-new-bot-message";
 import { resolveLandingPlacement } from "@/lib/composer/landing-placement";
 import {
   capturedNewBotPin,
@@ -352,11 +355,7 @@ import {
   type ExplicitTilePlacement,
 } from "@/lib/canvas/tile-open/intent";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
-import {
-  selectEpicRunSettingsEntry,
-  selectGlobalLastRunSettings,
-  useComposerRunSettingsStore,
-} from "@/stores/composer/composer-run-settings-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
@@ -608,6 +607,52 @@ function registerModalFirstMessage(handoff: ModalFirstMessageHandoff) {
   if (saved && !registered)
     useInitialChatHandoffStore.getState().consume(handoff);
   return { scope, registered };
+}
+
+function failModalHandoff(handoff: ModalFirstMessageHandoff): void {
+  const { chatId, clientActionId } = handoff;
+  useEpicCanvasStore.getState().clearChatTitlePending(chatId);
+  // `markFailedByAction`, not `markFailed`: the handoff key is
+  // {user, epic} only, so a SECOND create in this epic replaces the
+  // entry while the first is still in flight - and an unguarded `markFailed`
+  // would close the second agent's tab when the first one's rejection landed.
+  // The by-action variant fails only the handoff still carrying these exact ids.
+  useInitialChatHandoffStore
+    .getState()
+    .markFailedByAction(
+      handoff,
+      chatId,
+      clientActionId,
+      "Couldn't create the bot.",
+    );
+}
+
+/** The host answered that it made no bot: its message goes back, its tab goes. */
+function refuseModalCreate(
+  scope: ChatDraftSendScope | null,
+  handoff: ModalFirstMessageHandoff,
+  sent: NewConversationModalDraftPatch | undefined,
+  accountChosen: boolean,
+): void {
+  if (scope !== null)
+    returnRefusedNewBotMessage(
+      scope,
+      {
+        ...handoff,
+        content: sent?.content ?? handoff.content,
+        browserAnnotations: handoff.browserAnnotations ?? [],
+        workspace: sent?.workspace ?? null,
+        ...(accountChosen ? {} : { accountFollowsDefault: true as const }),
+      },
+      sent?.draftId ?? null,
+    );
+  failModalHandoff(handoff);
+  // The sweep of tabs without a bot leaves those of another computer alone.
+  const { hostId, epicId, chatId } = handoff;
+  if (hostId !== null)
+    useEpicCanvasStore
+      .getState()
+      .closeConfirmedDeletedAgentTiles(epicId, chatId, hostId);
 }
 
 /** What the preparation of a document settled for the create it goes out in. */
@@ -2032,7 +2077,7 @@ function ComputerNewConversationModalBody(
   // Folders picked on the old host are not the new one's: the draft takes the
   // new host's workspace, which starts empty, before the resubmit.
   const prepareSandboxHandoff = useCallback((): void => {
-    useNewConversationModalStore.getState().clearWorkspace(epicId);
+    useNewConversationModalStore.getState().setWorkspace(epicId, null);
   }, [epicId]);
   useStagedSandboxHandoff({
     surfaceKey: stagingSurfaceKey(sandboxStaging),
@@ -2465,16 +2510,12 @@ function ComputerNewConversationModalBody(
             // for a host that says NOTHING - would clear it. The toast is the
             // mutation's, which reads the host's own two sentences.
             if (response.refusal !== undefined) {
-              settleDesktopChatDraftSend(draftScope, messageId, false);
-              useEpicCanvasStore.getState().clearChatTitlePending(chatId);
-              useInitialChatHandoffStore
-                .getState()
-                .markFailedByAction(
-                  { hostId: activeHostId, userId, epicId },
-                  chatId,
-                  clientActionId,
-                  "Couldn't create the bot.",
-                );
+              refuseModalCreate(
+                draftScope,
+                handoff,
+                submittedDraft,
+                toolbar.accountChosen,
+              );
               return;
             }
             applyAccountWrite(lifetime, releasePin);
@@ -2510,24 +2551,14 @@ function ComputerNewConversationModalBody(
             if (
               error instanceof HostRpcError &&
               hostWriteFailureOutcome(error, activeHostId) !== "unknown"
-            ) {
-              settleDesktopChatDraftSend(draftScope, messageId, false);
-            }
-            useEpicCanvasStore.getState().clearChatTitlePending(chatId);
-            // `markFailedByAction`, not `markFailed`: the handoff key is
-            // {user, epic} only, so a SECOND create in this epic replaces the
-            // entry while the first is still in flight - and now that this arm
-            // actually runs, an unguarded `markFailed` would close the second
-            // agent's tab when the first one's rejection landed. The by-action
-            // variant fails only the handoff still carrying these exact ids.
-            useInitialChatHandoffStore
-              .getState()
-              .markFailedByAction(
-                { hostId: activeHostId, userId, epicId },
-                chatId,
-                clientActionId,
-                "Couldn't create the bot.",
+            )
+              refuseModalCreate(
+                draftScope,
+                handoff,
+                submittedDraft,
+                toolbar.accountChosen,
               );
+            else failModalHandoff(handoff);
           });
         // The toast (with the host's reason) is the shared create hook's, which
         // is mutation-level and so survives this close.
@@ -3516,25 +3547,19 @@ function useNewConversationModalSeed(
   const globalWorkspace = useGlobalWorkspaceSnapshot(hostId);
   // Carry forward the last settings used on this epic ON THIS HOST (the
   // chat-tile composer writes `setEpicRunSettings` on send), then the same
-  // host's cross-epic last-run, then the projected latest-conversation
-  // settings as a final fallback.
-  const runSettingsSeed = useComposerRunSettingsStore(
-    useShallow((state) => ({
-      epicRunSettings:
-        selectEpicRunSettingsEntry(state, epicId, hostId)?.settings ?? null,
-      globalLastRunSettings: selectGlobalLastRunSettings(state, hostId),
-    })),
-  );
+  // host's cross-epic last-run, then what the dialog showed on the host
+  // before, then the projected latest-conversation settings as a final
+  // fallback.
+  const { settings: storedSettings, keep } = useKeptRunSettings(epicId, hostId);
+  const settings = storedSettings ?? latestSettingsSeed;
+  keep(settings);
   return useMemo(
     () => ({
       content: createEmptyNewConversationContent(),
-      settings:
-        runSettingsSeed.epicRunSettings ??
-        runSettingsSeed.globalLastRunSettings ??
-        latestSettingsSeed,
+      settings,
       workspace: latestWorkspaceSeed?.workspace ?? globalWorkspace,
     }),
-    [globalWorkspace, latestSettingsSeed, latestWorkspaceSeed, runSettingsSeed],
+    [globalWorkspace, latestWorkspaceSeed, settings],
   );
 }
 

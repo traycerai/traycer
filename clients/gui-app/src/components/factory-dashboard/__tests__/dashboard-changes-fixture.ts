@@ -41,6 +41,14 @@ export interface DashboardChangesHost extends DashboardHostFixture {
     requestId: string,
     edits: readonly FactoryDashboardPersonEdit[],
   ) => void;
+  /**
+   * An agent holds a change a person asked for in its chat, as a preview under
+   * a request of its own, whose id it returns.
+   */
+  readonly previewAskedInChat: (
+    call: { readonly agentId: string; readonly operationId: string },
+    edits: readonly FactoryDashboardPersonEdit[],
+  ) => string;
   readonly refuse: (requestId: string, reason: string) => void;
   /** An agent answers a request by bringing back a tab: saved, no preview. */
   readonly bringBack: (requestId: string) => void;
@@ -69,6 +77,8 @@ export function createDashboardChangesHost(input: {
 }): DashboardChangesHost {
   const requests = new Map<string, FactoryDashboardRequest>();
   const bases = new Map<string, TabsAsLeft>();
+  /** The operation of the call that made each preview, by its request. */
+  const madeBy = new Map<string, string>();
   const sets = new Map<string, ChangeSet>();
   const writes: string[] = [];
   let held: Promise<void> | null = null;
@@ -84,6 +94,10 @@ export function createDashboardChangesHost(input: {
       previews: dashboard.previews.map((preview) => ({
         ...preview,
         stale: !isAsLeft(dashboard.tabs, bases.get(preview.requestId)),
+      })),
+      previewCalls: dashboard.previews.map(({ requestId }) => ({
+        requestId,
+        operationId: madeBy.get(requestId) ?? `answer-${requestId}`,
       })),
       notices: dashboard.notices.map((notice) => ({
         ...notice,
@@ -117,6 +131,25 @@ export function createDashboardChangesHost(input: {
     };
     requests.set(requestId, moved);
     return moved;
+  };
+  const create = (
+    about: FactoryDashboardRequest["about"],
+    note: string,
+    agentId: string | null,
+  ): FactoryDashboardRequest => {
+    const at = Date.now();
+    const created: FactoryDashboardRequest = {
+      requestId: `request-${String(requests.size + 1)}`,
+      about,
+      agentId,
+      note,
+      state: "draft",
+      reason: null,
+      createdAt: at,
+      updatedAt: at,
+    };
+    requests.set(created.requestId, created);
+    return created;
   };
   const saveTabs = (tabs: readonly FactoryDashboardTab[]): void =>
     host.change((dashboard) => ({
@@ -191,20 +224,8 @@ export function createDashboardChangesHost(input: {
         await received(sent.action);
         switch (sent.action) {
           case "create": {
-            const { about, agentId, note } = sent;
-            const requestId = `request-${String(requests.size + 1)}`;
-            const at = Date.now();
-            requests.set(requestId, {
-              requestId,
-              about,
-              agentId,
-              note,
-              state: "draft",
-              reason: null,
-              createdAt: at,
-              updatedAt: at,
-            });
-            return { ...wrote("applied"), request: request(requestId) };
+            const request = create(sent.about, sent.note, sent.agentId);
+            return { ...wrote("applied"), request };
           }
           case "cancel": {
             const cancelled = move(sent.requestId, "cancelled", null);
@@ -221,6 +242,30 @@ export function createDashboardChangesHost(input: {
     },
   });
 
+  const preview: DashboardChangesHost["preview"] = (requestId, edits) => {
+    const { agentId } = move(requestId, "preview", null);
+    if (agentId === null) throw new Error("no agent made this preview");
+    const { tabs } = host.dashboard();
+    const next = edits.reduce(applyEdit, tabs);
+    const touched = tabsTouched(tabs, next);
+    bases.set(requestId, asLeft(tabs, touched));
+    const made: FactoryDashboardPreview = {
+      requestId,
+      agentId,
+      at: Date.now(),
+      edits: [...edits],
+      tabs: next.filter((tab) => touched.has(tab.tabId)),
+      removedTabIds: [...touched].filter(
+        (tabId) => !next.some((tab) => tab.tabId === tabId),
+      ),
+      stale: false,
+    };
+    host.change((dashboard) => ({
+      ...dashboard,
+      previews: [...dashboard.previews, made],
+    }));
+  };
+
   return {
     ...host,
     dashboard: read,
@@ -229,28 +274,16 @@ export function createDashboardChangesHost(input: {
     send: (requestId) => void move(requestId, "sent", null),
     refuse: (requestId, reason) => void move(requestId, "failed", reason),
     bringBack: (requestId) => void move(requestId, "kept", null),
-    preview: (requestId, edits) => {
-      const { agentId } = move(requestId, "preview", null);
-      if (agentId === null) throw new Error("no agent made this preview");
-      const { tabs } = host.dashboard();
-      const next = edits.reduce(applyEdit, tabs);
-      const touched = tabsTouched(tabs, next);
-      bases.set(requestId, asLeft(tabs, touched));
-      const preview: FactoryDashboardPreview = {
-        requestId,
+    preview,
+    previewAskedInChat: ({ agentId, operationId }, edits) => {
+      const { requestId } = create(
+        { kind: "newTab", copyOf: null },
+        "Asked in chat",
         agentId,
-        at: Date.now(),
-        edits: [...edits],
-        tabs: next.filter((tab) => touched.has(tab.tabId)),
-        removedTabIds: [...touched].filter(
-          (tabId) => !next.some((tab) => tab.tabId === tabId),
-        ),
-        stale: false,
-      };
-      host.change((dashboard) => ({
-        ...dashboard,
-        previews: [...dashboard.previews, preview],
-      }));
+      );
+      madeBy.set(requestId, operationId);
+      preview(requestId, edits);
+      return requestId;
     },
     agentEdits: (agentId, edits, items) =>
       changeUnasked({ kind: "bot", agentId }, edits, items),
