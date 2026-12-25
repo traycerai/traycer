@@ -136,6 +136,8 @@ export const MOCK_HOST_BINDING = {
   },
   auth: {
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+    // Nobody for the connector settings, which then read nothing.
+    currentAuthEra: () => ({ identity: null, credentialGeneration: 1 }),
     getRequestContextProvider: () => ({
       current: () => requestContextFor(originSignInTestState.userId),
       onChange: (listener: RequestContextListener) => {
@@ -144,6 +146,7 @@ export const MOCK_HOST_BINDING = {
           originSignInTestState.listeners.delete(listener);
         };
       },
+      onBearerRotated: () => () => undefined,
     }),
     environmentCloud: () => {
       const generation = originSignInTestState.generation;

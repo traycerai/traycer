@@ -155,7 +155,7 @@ export function useCustomConnectorSave(
               serverId,
               fence: fence?.stamp ?? null,
             });
-            await handOver(environmentId);
+            handOver(environmentId);
             return saved;
           } catch (error) {
             if (

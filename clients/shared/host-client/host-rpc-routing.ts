@@ -12,7 +12,11 @@ import {
   type HostDirectoryEntry,
   type PoolHostDirectoryEntry,
 } from "./host-directory";
-import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+  type RemoteHostSandboxFacts,
+} from "./remote-fetcher";
 import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-stream-version-registry";
 
 /**
@@ -543,6 +547,19 @@ export function isTeamSandboxHostDirectoryEntry(
     isRemoteHostDirectoryEntry(entry) &&
     entry.sandbox !== null &&
     entry.sandbox.ownerTeamId !== null
+  );
+}
+
+/** Whether `entry` is a sandbox a person owns alone. */
+export function isPersonalSandboxHostDirectoryEntry(
+  entry: HostDirectoryEntry,
+): entry is RemoteHostDirectoryEntry & {
+  readonly sandbox: RemoteHostSandboxFacts;
+} {
+  return (
+    isRemoteHostDirectoryEntry(entry) &&
+    entry.sandbox !== null &&
+    entry.sandbox.ownerTeamId === null
   );
 }
 

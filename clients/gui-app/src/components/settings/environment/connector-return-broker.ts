@@ -31,6 +31,7 @@ import {
   startConnectorReturn,
 } from "@traycer-clients/shared/environment/configuration-connector-returns";
 import { ConnectorStartRefusal } from "@traycer-clients/shared/environment/configuration-connectors";
+import type { EnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
 import {
   listConfigurationMcpServers,
   type ConfigurationConnectorServer,
@@ -96,7 +97,7 @@ export interface ConnectorRuntime {
     githubChanged: boolean,
     fresh: boolean,
   ) => Promise<void>;
-  readonly handOver: (environmentId: string) => Promise<unknown>;
+  readonly handOver: EnvironmentHandOver;
 }
 
 interface GithubTarget {
@@ -1555,8 +1556,7 @@ class Connection {
         this.fail("revision_conflict", null);
         return;
       }
-      await this.app.handOver(environmentId);
-      if (!current()) return;
+      this.app.handOver(environmentId);
     }
     await this.app.refresh(environmentId, true, false, false);
     if (!current()) return;
