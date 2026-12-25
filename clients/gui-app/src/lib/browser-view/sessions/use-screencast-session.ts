@@ -2084,7 +2084,7 @@ function applyScreencastArmFrame(input: {
 }): void {
   const { frame, controller } = input;
   if (frame.kind === "failed" || frame.kind === "complete") {
-    controller.clearLocalArm(false);
+    controller.noteViewerEnded();
     return;
   }
   if (frame.kind === "armed") {
