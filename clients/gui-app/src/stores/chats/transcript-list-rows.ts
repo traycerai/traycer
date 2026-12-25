@@ -148,6 +148,11 @@ export interface OutsideFoldHead {
   readonly label: string;
   /** How many messages it stands for. */
   readonly count: number;
+  /**
+   * Whether someone wrote one of them, rather than each being a note of what
+   * happened or a webhook's request.
+   */
+  readonly written: boolean;
   /** It counts a webhook's requests under the webhook's name alone. */
   readonly requests?: boolean;
   readonly open: boolean;

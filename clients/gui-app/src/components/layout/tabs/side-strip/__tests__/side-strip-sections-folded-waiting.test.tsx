@@ -55,6 +55,8 @@ function controllerOf(activeItemId: string): TabStripController {
     activeItemId,
     homeTabDrawn: false,
     homeIsActive: false,
+    tracy: null,
+    tracyItemIds: new Set(),
     isEmptyLanding: false,
     dropIndicatorIndex: null,
     dragSourceItemId: null,

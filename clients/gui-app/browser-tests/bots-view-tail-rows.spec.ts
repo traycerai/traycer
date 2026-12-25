@@ -899,7 +899,7 @@ test("a reader returning to a hidden bot chat stays on the same text after rows 
   const row = page.locator(
     `[data-row-key][data-message-id="${reading.messageId}"]`,
   );
-  await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+  await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
   await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
   await runBurst(page, [
     { atMs: 100, op: "tool", text: "" },
@@ -967,7 +967,7 @@ async function expectHiddenReturnKeepsReadingTextAndDayHeading(
   const { messageId, beforeHeading, expectHeadingPreserved } = options;
   const before = await requireCourierRowGeometry(page, messageId);
   expect(before.heading).toBe(beforeHeading);
-  await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+  await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
   await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
   const previousOrdinal = await page.evaluate(() => {
     const spans = window.__chatScrollProbe.windowState()?.spans ?? [];
@@ -1059,11 +1059,11 @@ async function expectHiddenReturnKeepsReadingTextAndDayHeading(
   }
   expect(
     Math.abs(after.bodyTop - before.bodyTop),
-    "the reading message body holds its Y coordinate across collapse",
+    "the reading message body holds its Y coordinate across hidden return",
   ).toBeLessThanOrEqual(1);
   expect(
     Math.abs(after.textRangeTop - before.textRangeTop),
-    "the reading text range holds its Y coordinate across collapse",
+    "the reading text range holds its Y coordinate across hidden return",
   ).toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
     "free-scrolling",
@@ -1212,7 +1212,7 @@ test.describe("Courier date headers across unloaded history", () => {
     await restHydrated(page);
     const before = await requireCourierRowGeometry(page, messageId);
     expect(before.heading).toBe("Jan 1, 1970");
-    await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+    await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
     await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
     await page.evaluate(() => window.__chatScrollProbe.show());
     await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();

@@ -1017,6 +1017,17 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     ).toBeNull();
   });
 
+  it("draws one More Git Diff actions button between the panel's header and body on a phone", async () => {
+    testState.mobile = true;
+    testState.rows = [testState.rows[1]];
+    renderPanelWithControls(null);
+    await screen.findByTestId("file-list-/other");
+
+    expect(
+      screen.getAllByRole("button", { name: "More Git Diff actions" }),
+    ).toHaveLength(1);
+  });
+
   it("displays the root with changes without saving a selection", () => {
     renderPanelWithControls(null);
     expect(

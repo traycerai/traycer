@@ -14,6 +14,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
   coolAllEpics,
   chatProjection,
@@ -82,6 +83,7 @@ vi.mock("@/lib/bots-in-tasks/start-thread", async (importOriginal) => ({
 }));
 
 const TASK = "webhook-task";
+const ASSISTANT_TASK = assistantTaskIdFor(TEAM_TEST_VIEWER);
 const HOSTS_PATH = "/api/v3/environments/env-a/hosts";
 const HOSTS_UNREAD = "Couldn’t load the hosts.";
 const closeSettings = vi.fn();
@@ -236,8 +238,15 @@ class Usage implements BotConnectorSettingsClient {
 
 /** The task open on screen, its chats answered, holding these bots by host. */
 function openTask(bots: Readonly<Record<string, string>>): void {
+  openTaskOf(TASK, bots);
+}
+
+function openTaskOf(
+  taskId: string,
+  bots: Readonly<Record<string, string>>,
+): void {
   const task = warmTask(
-    TASK,
+    taskId,
     Object.entries(bots).map(([name, hostId]) =>
       chatProjection(name, {
         title: name,
@@ -253,7 +262,7 @@ function openTask(bots: Readonly<Record<string, string>>): void {
       chatRecordListAuthoritative: true,
       permissionRole: "owner",
     });
-    useEpicCanvasStore.getState().openEpicTab(TASK, "Launch plan");
+    useEpicCanvasStore.getState().openEpicTab(taskId, "Launch plan");
   });
 }
 
@@ -345,7 +354,7 @@ afterEach(() => {
   closeBotSettings();
   useBotSettingsDialogStore.setState({ pendingUsage: null });
   coolAllEpics();
-  useEpicCanvasStore.getState().closeTabsForEpics([TASK]);
+  useEpicCanvasStore.getState().closeTabsForEpics([TASK, ASSISTANT_TASK]);
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   useSurfaceHostSelectionStore.setState(
     useSurfaceHostSelectionStore.getInitialState(),
@@ -567,6 +576,25 @@ describe("Webhook in Connectors", () => {
     });
     expect(within(menu).queryByTestId("muted-agent-spinner")).toBeNull();
     expect(menuItemTexts()).toEqual(["New bot"]);
+  });
+
+  it("starts a new task when the open one is the assistant's, which holds one bot", async () => {
+    openTaskOf(ASSISTANT_TASK, { Tracy: WINDOW_HOST_ID });
+    const page = await mountPage("editor", "/");
+    page.harness.cloudResponses.set(`GET ${HOSTS_PATH}`, (request) =>
+      hostsAnswer([{ hostId: WINDOW_HOST_ID, hostKind: "personal" }], request),
+    );
+    page.show();
+    await userEvent.click(await webhookTile());
+
+    await screen.findByRole("menu");
+    await waitForOffer(() =>
+      expect(menuItemTexts()).toEqual(["Tracy", "New bot"]),
+    );
+    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
+
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(opened.newBot).not.toHaveBeenCalled();
   });
 
   it("starts a new task when the open task could not be loaded", async () => {

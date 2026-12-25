@@ -12,6 +12,7 @@ import { retireTeamProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { useAuthService } from "@/lib/host";
 import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { answersShown } from "@/lib/query/answers-shown";
 
 interface TeamProfileActionRequest {
   readonly environmentId: string;
@@ -42,6 +43,11 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
         request.profileId,
       );
   };
+  // The editor closes once a write settles, on a page that shows it.
+  const rereadShown = async (): Promise<void> => {
+    await reread();
+    await answersShown();
+  };
   const signOut = useMutation({
     mutationKey: environmentMutationKeys.providersSignOut(),
     retry: false,
@@ -64,7 +70,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
       ),
     onSuccess: (_data, request) => retire(request),
     onError: (error: Error) => toastSaveFailure(error, error.message),
-    onSettled: () => reread(),
+    onSettled: rereadShown,
   });
   const remove = useMutation({
     mutationKey: environmentMutationKeys.providersRemove(),
@@ -88,7 +94,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
       ),
     onSuccess: (_data, request) => retire(request),
     onError: (error: Error) => toastSaveFailure(error, error.message),
-    onSettled: () => reread(),
+    onSettled: rereadShown,
   });
   const rename = useMutation({
     mutationKey: environmentMutationKeys.providersRename(),
@@ -114,7 +120,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
         },
       ),
     onError: (error: Error) => toastSaveFailure(error, error.message),
-    onSettled: () => reread(),
+    onSettled: rereadShown,
   });
   return { press, signOut, remove, rename };
 }

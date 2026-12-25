@@ -1038,8 +1038,9 @@ text or question block may carry `answersEvent` too. An external message may
 carry its `place`, a `note` of what happened there, the `event` a trigger
 brought, `ended`, and its `writer` (what the server and the bot's team say
 about the person who wrote it). A request stamp may carry `change`,
-`listening` and `answersEvent`, a settlement `byName`, a connector proposal
-`channel` or `place`, and a trigger proposal `to` and `heldBecause`.
+`listening` and `answersEvent`, a settlement `byName` and `byUserId`, a
+connector proposal `channel` or `place`, and a trigger proposal `to` and
+`heldBecause`.
 
 `webhook` is an optional key in two places:
 

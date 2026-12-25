@@ -159,19 +159,9 @@ function label(name: string, kind: "custom" | "system"): TaskLabel {
   };
 }
 
-/** A custom label of `ownerId`'s, which may have no colour. */
-function ownedLabel(input: {
-  readonly name: string;
-  readonly ownerId: string;
-  readonly color: string | null;
-}): TaskLabel {
-  return {
-    ...label(input.name, "custom"),
-    ownerId: input.ownerId,
-    labelId: `${input.ownerId}-${input.name.toLowerCase()}`,
-    assignmentId: `${input.ownerId}-${input.name.toLowerCase()}-assignment`,
-    color: input.color,
-  };
+/** A custom label of the viewer's, which may have no colour. */
+function ownedLabel(name: string, color: string | null): TaskLabel {
+  return { ...label(name, "custom"), color };
 }
 
 /** The person's organization view, holding `labels` on `taskId`. */
@@ -194,6 +184,7 @@ function organizationWith(
     supported: true,
     hostSupport: true,
     userId: VIEWER,
+    createsTeamLabels: true,
     ...organizationViewSource(view),
     register: () => () => undefined,
     command: () => Promise.resolve(undefined),
@@ -299,14 +290,14 @@ describe("the card's environment line and labels", () => {
     expect(screen.getByTestId(ENVIRONMENT).textContent).toBe("acme");
   });
 
-  it("lists the viewer's own labels by name, ignoring case, then other people's, and gives a label with no colour its chip", async () => {
+  it("lists the labels by name, ignoring case, and gives a label with no colour its chip", async () => {
     await renderCard({
       environmentName: null,
       labels: [
-        ownedLabel({ name: "Urgent", ownerId: VIEWER, color: "#f28b82" }),
-        ownedLabel({ name: "Aardvark", ownerId: "user-9", color: "#81c995" }),
-        ownedLabel({ name: "backend", ownerId: VIEWER, color: null }),
-        ownedLabel({ name: "Q1", ownerId: VIEWER, color: "#8ab4f8" }),
+        ownedLabel("Urgent", "#f28b82"),
+        ownedLabel("Aardvark", "#81c995"),
+        ownedLabel("backend", null),
+        ownedLabel("Q1", "#8ab4f8"),
       ],
     });
 
@@ -314,7 +305,7 @@ describe("the card's environment line and labels", () => {
       Array.from(screen.getByTestId(LABELS).children).map(
         (chip) => chip.textContent,
       ),
-    ).toEqual(["backend", "Q1", "Urgent", "Aardvark"]);
+    ).toEqual(["Aardvark", "backend", "Q1", "Urgent"]);
   });
 
   it("leaves a system label out beside custom ones", async () => {

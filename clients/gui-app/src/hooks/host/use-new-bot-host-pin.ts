@@ -37,7 +37,7 @@ import {
   useStagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import {
-  isNewConversationDraftOccupied,
+  isNewConversationDraftBegun,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -239,7 +239,7 @@ function draftFacts(
   userId: string | null,
 ): DraftFacts {
   return {
-    occupied: isNewConversationDraftOccupied(draft, userId),
+    occupied: isNewConversationDraftBegun(draft, userId),
     choseThere:
       draft !== undefined &&
       (draft.settings !== null || draft.workspace !== null),

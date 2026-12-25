@@ -281,7 +281,7 @@ function UsageSummaryCard(props: {
           Not available by label
         </p>
       );
-    if (usage.error !== null)
+    if (usage.error !== null && usage.data === undefined)
       return (
         <FactoryWidgetFailed
           height="h-48"

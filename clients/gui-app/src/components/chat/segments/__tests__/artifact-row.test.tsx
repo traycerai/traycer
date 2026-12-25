@@ -34,6 +34,7 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { SandboxStatus } from "@/lib/sandbox/bridge-host";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
@@ -1554,6 +1555,44 @@ describe("<ArtifactRow />", () => {
           expect(expandMocks.openTile).toHaveBeenCalledOnce();
         },
       );
+    });
+  });
+
+  describe("on a phone", () => {
+    beforeEach(() => setPhoneLayoutOnly(true));
+    afterEach(() => setPhoneLayoutOnly(false));
+
+    it("is a preview with one button, which opens the artifact at the version shown", () => {
+      storeMocks.current = {
+        artifacts: {
+          byId: { [ARTIFACT_ID]: PROJECTION_WITH_HEAD },
+          allIds: [ARTIFACT_ID],
+        },
+        deletedArtifacts: EMPTY_DELETED,
+      };
+      historyMocks.page = historyOf([V3, V2, V1]);
+      render(
+        taskTree(
+          "tab-1",
+          scopeWithClient(makeArtifactReadClient(neverRespond)),
+          STAMP,
+        ),
+      );
+
+      const buttons = screen.getAllByRole("button");
+      expect(buttons.map((button) => button.textContent)).toEqual(["Open"]);
+      fireEvent.click(buttons[0]);
+
+      expect(lastOpenedIntent()).toMatchObject({
+        node: {
+          id: ARTIFACT_ID,
+          htmlVersion: {
+            manifest: { files: STAMP.manifest.files, capturedAt: 1_000 },
+            entryPath: "index.html",
+          },
+        },
+        adoptHtmlVersion: true,
+      });
     });
   });
 

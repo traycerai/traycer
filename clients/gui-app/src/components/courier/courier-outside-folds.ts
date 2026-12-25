@@ -528,6 +528,11 @@ function drawGroup(
     events,
     label: divider.label,
     count: messages.length,
+    // Nobody writes a webhook's request.
+    written: group.some(
+      ({ event, webhook }) =>
+        webhook === null && !isExternalNoteLine(event.model),
+    ),
     ...(divider.requests ? { requests: true } : {}),
     open,
   };

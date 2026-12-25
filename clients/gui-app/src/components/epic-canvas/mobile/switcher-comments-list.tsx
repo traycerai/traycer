@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { CommentSidebarPanel } from "@/components/comments";
 import { SwitcherListEmpty } from "@/components/epic-canvas/mobile/switcher-list-row";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
@@ -55,7 +56,10 @@ export function SwitcherCommentsList(props: SwitcherCommentsListProps) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden pb-safe-bottom">
+    <div
+      {...KEYBOARD_FOCUS_OWNER_PROPS}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
       <CommentSidebarPanel
         epicId={epicId}
         activeArtifactId={artifact.id}

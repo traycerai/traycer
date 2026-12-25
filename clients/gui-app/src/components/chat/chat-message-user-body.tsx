@@ -29,7 +29,7 @@ import {
 } from "@/components/courier/courier-reply-quote";
 import {
   useChatQuoteJump,
-  useReplyQuoteAnsweredBy,
+  useReplyQuoteSettlement,
   useReplyQuotePersonAuthor,
 } from "@/components/chat/chat-quote-jump";
 import {
@@ -1165,8 +1165,8 @@ function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
   const marks = useCourierThreadMarks();
   const detailed = useInDetailedView();
   const people = useQuotedAnswerPeople();
-  const answeredBy = useReplyQuoteAnsweredBy(useChatQuoteJump(), messageId);
-  if (detailed) return quotedAnswererOf(answeredBy, people);
+  const settlement = useReplyQuoteSettlement(useChatQuoteJump(), messageId);
+  if (detailed) return quotedAnswererOf(settlement, people);
   if (
     messageId === null ||
     marks === null ||
