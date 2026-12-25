@@ -2243,6 +2243,53 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(screen.getByText("A human message")).not.toBeNull();
   });
 
+  it("names an outside comment's thread by its short name, not its project", () => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...plainUserMessage("A comment"),
+          externalMessage: {
+            sender: {
+              displayName: "Ada Lovelace",
+              provider: "jira",
+              detail: "in Acme's Jira",
+            },
+            replyable: true,
+            late: false,
+            place: {
+              id: "10000",
+              name: "KAN project",
+              kind: "project",
+              shared: false,
+              thread: "10042",
+              threadTitle: "KAN-9 Checkout is down",
+              threadReference: "KAN-9",
+              message: "10100",
+              asked: true,
+              botsInARow: null,
+              url: null,
+            },
+          },
+          structuredContent: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "A comment" }],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText("Ada Lovelace").closest("[data-chat-find-unit]")
+        ?.textContent,
+    ).toBe("Ada Lovelace · KAN-9 · in Acme's Jira");
+  });
+
   it("labels a blank-name external system event and renders and copies its unavailable file", async () => {
     const clipboard = installRichClipboardMock();
     try {

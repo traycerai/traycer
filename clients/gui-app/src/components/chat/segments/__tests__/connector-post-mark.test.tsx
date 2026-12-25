@@ -97,6 +97,37 @@ describe("ConnectorPostMark", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it.each<{
+    readonly stamp: ConnectorPostStamp;
+    readonly line: string;
+  }>([
+    { stamp: POSTED, line: "Sent to KAN-9" },
+    {
+      stamp: { ...POSTED, status: "checking", url: null },
+      line: "Checking that KAN-9 got this",
+    },
+    { stamp: FAILED, line: "Couldn’t send to KAN-9" },
+    {
+      stamp: { ...FAILED, cause: "refused", reason: "Comments are closed" },
+      line: "Comments are closed",
+    },
+  ])("names the thread by its short name: $line", ({ stamp, line }) => {
+    const { container } = render(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{
+          ...stamp,
+          provider: "jira",
+          place: { id: "10000", name: "KAN project", kind: "project" },
+          threadReference: "KAN-9",
+        }}
+      />,
+    );
+
+    // The checking line leads with a spinner, which has text of its own.
+    expect(container.textContent).toContain(line);
+  });
+
   it("says a post the service has not confirmed is being checked", () => {
     render(
       <ConnectorPostMark

@@ -3,11 +3,16 @@ import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outs
 import { capitalized } from "@/components/chat/external-sender-label";
 import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
 
-/** Where a post went, as its line names it: the service, for a place it gave no name. */
-export function postPlaceName({ place, provider }: ConnectorPostStamp): string {
-  return place.name.length === 0
-    ? connectorProviderLabel(provider)
-    : place.name;
+/**
+ * Where a post went, as its line names it: the thread's short name ("KAN-9"),
+ * else the place, else the service for a place it gave no name.
+ */
+export function postPlaceName({
+  place,
+  provider,
+  threadReference,
+}: ConnectorPostStamp): string {
+  return threadReference ?? (place.name || connectorProviderLabel(provider));
 }
 
 /** Why a post did not go out, as its line says it. */
@@ -26,7 +31,9 @@ export function postFailureText(
       return post.reason ?? `${service} refused it`;
     case "no_answer":
     case null:
-      return `${service} didn’t answer`;
+      return post.threadReference === undefined
+        ? `${service} didn’t answer`
+        : `Couldn’t send to ${post.threadReference}`;
   }
 }
 

@@ -90,11 +90,13 @@ const LONG = PARAMS.get("long") === "1";
 /** `&provider=jira`: the same conversation with people on a Jira issue. */
 const JIRA = PARAMS.get("provider") === "jira";
 const PROVIDER = JIRA ? "jira" : "slack";
-const PLACE_KIND = JIRA ? "issue" : "public";
+const PLACE_KIND = JIRA ? "project" : "public";
 const SLACK_CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
   : "#eng";
-const CHANNEL = JIRA ? "KAN-12" : SLACK_CHANNEL;
+const CHANNEL = JIRA ? "KAN project" : SLACK_CHANNEL;
+/** Jira's thread is the issue, which its rows name by its key. */
+const ISSUE = JIRA ? { threadReference: "KAN-12" } : {};
 const SLACK_WRITER = LONG
   ? "Priyadarshini Venkataraghavan-Shah Iyer"
   : "Priya Shah";
@@ -141,6 +143,7 @@ function place(message: string): ExternalMessagePlace {
     shared: false,
     thread: null,
     threadTitle: null,
+    ...ISSUE,
     message,
     asked: true,
     url: null,
@@ -201,6 +204,7 @@ function post(
       provider: PROVIDER,
       place: { id: "C-eng", name: CHANNEL, kind: PLACE_KIND },
       thread: null,
+      ...ISSUE,
       text,
       files: [],
       url: outcome.status === "posted" ? SLACK_PAGE : null,

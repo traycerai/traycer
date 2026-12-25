@@ -132,26 +132,57 @@ function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
     : connectorHeaderLabel(place.name);
 }
 
+/** A thread's short name where its service has one, "KAN-9"; "" otherwise. */
+function threadReferenceLabel(place: ExternalMessagePlace): string {
+  return connectorHeaderLabel(place.threadReference ?? "");
+}
+
+/** A message's place as its writer's row names it: the thread's short name first. */
+function writerPlaceLabel(place: ExternalMessagePlace): string {
+  return threadReferenceLabel(place) || outsidePlaceLabel(place);
+}
+
 /** The writer and the place, "Priya Shah · #eng". */
 export function externalWriterAndPlace(external: ExternalMessage): string {
   const { sender, place } = external;
   return [
     externalSenderName(sender),
-    place === undefined ? "" : outsidePlaceLabel(place),
+    place === undefined ? "" : writerPlaceLabel(place),
   ]
     .filter((part) => part.length > 0)
     .join(" · ");
 }
 
-/** What follows the writer's name on a message's row: the place, then the service's line about the writer. */
+/**
+ * What follows the writer's name on a message's row: the place, then the
+ * service's line about the writer, each with the dot before it. A thread's
+ * short name is apart from the line, which a narrow row cuts before it.
+ */
+export function externalHeadParts(external: ExternalMessage): {
+  readonly reference: string;
+  readonly rest: string;
+} {
+  const { place } = external;
+  const reference = place === undefined ? "" : threadReferenceLabel(place);
+  const dotted = (parts: readonly string[]) =>
+    parts
+      .filter((part) => part.length > 0)
+      .map((part) => ` · ${part}`)
+      .join("");
+  return {
+    reference: dotted([reference]),
+    rest: dotted([
+      place === undefined || reference.length > 0
+        ? ""
+        : outsidePlaceLabel(place),
+      connectorHeaderLabel(external.sender.detail ?? ""),
+    ]),
+  };
+}
+
 export function externalHeadDetail(external: ExternalMessage): string {
-  return [
-    external.place === undefined ? "" : outsidePlaceLabel(external.place),
-    connectorHeaderLabel(external.sender.detail ?? ""),
-  ]
-    .filter((part) => part.length > 0)
-    .map((part) => ` · ${part}`)
-    .join("");
+  const { reference, rest } = externalHeadParts(external);
+  return `${reference}${rest}`;
 }
 
 /** Whether a row is one quiet line: a note with no words of a person's under it. */
