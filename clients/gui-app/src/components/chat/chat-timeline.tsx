@@ -1448,7 +1448,7 @@ function CourierTimelineRow({
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
   const foldHead = outsideFold?.head ?? null;
-  const { rowRef, lineRef, endRef } = useHoldAroundFold(rowKey, outsideFold);
+  const { rowRef, lineRef } = useHoldAroundFold(rowKey, outsideFold);
   return (
     <div
       ref={rowRef}
@@ -1493,7 +1493,7 @@ function CourierTimelineRow({
       {cardRunTime === null ? null : (
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}
-      {outsideFold?.end === true ? <OutsideFoldEnd ref={endRef} /> : null}
+      {outsideFold?.end === true ? <OutsideFoldEnd /> : null}
     </div>
   );
 }

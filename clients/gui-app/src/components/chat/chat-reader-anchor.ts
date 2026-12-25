@@ -464,9 +464,9 @@ export function savedCourierBodyInsetFor(
   saved: SavedCourierAnchorBodyInset | null,
   key: string | null,
   outerOffset: number,
-  wasCollapsedHide: boolean,
+  restoresBody: boolean,
 ): number | null {
-  return wasCollapsedHide &&
+  return restoresBody &&
     saved !== null &&
     key !== null &&
     saved.key === key &&

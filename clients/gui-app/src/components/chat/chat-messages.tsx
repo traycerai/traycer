@@ -317,7 +317,7 @@ import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
 import {
   linesHeightFrom,
-  newlyLinedRows,
+  newFoldLines,
 } from "@/components/courier/new-fold-lines";
 import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import {
@@ -7563,10 +7563,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (
       keptInPlace: boolean,
       concealed: ConcealedScrollGeometry | null,
-      lined: ReadonlySet<string>,
+      newLine: boolean,
     ): boolean => {
       // A line that came in over an issue meanwhile moved what stands under it.
-      if (lined.size > 0 || restorePersistencePendingRef.current) return false;
+      if (newLine || restorePersistencePendingRef.current) return false;
       if (keptInPlace) return true;
 
       const node = chatTimelineRef.current?.getScrollableNode();
@@ -7843,11 +7843,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ) {
       return;
     }
-    const lined = newlyLinedRows(
-      lastVisibleRowsRef.current,
-      chatRowsRef.current,
-    );
-    if (showsUndisturbedList(keptInPlace, concealed, lined)) return;
+    const lines = newFoldLines(lastVisibleRowsRef.current, chatRowsRef.current);
+    if (showsUndisturbedList(keptInPlace, concealed, lines.lined.size > 0)) {
+      return;
+    }
     const replay = restoreChatTabState(
       identity,
       chatRowsRef.current.map((row) => row.key),
@@ -7876,9 +7875,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       pendingMeasuredFreeRestoreRef.current = null;
       reconcileInvalidTimelineLanding();
     };
+    const courierBodyInset = savedCourierBodyInsetFor(
+      lastVisibleCourierBodyInsetRef.current,
+      replay.anchorMessageId,
+      replay.offset,
+      wasCollapsedHide || lines.lined.size > 0,
+    );
     const newLines = linesHeightFrom({
       anchorKey: replay.anchorMessageId,
-      lined,
+      // A restore by the row's body allows for the line over that row itself.
+      withAnchorLine: courierBodyInset === null,
+      lines,
       rows: chatRowsRef.current,
       list: chatTimelineRef.current,
     });
@@ -7887,12 +7894,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       replay.offset - newLines,
       {
         reading: null,
-        courierBodyInset: savedCourierBodyInsetFor(
-          lastVisibleCourierBodyInsetRef.current,
-          replay.anchorMessageId,
-          replay.offset,
-          wasCollapsedHide,
-        ),
+        courierBodyInset,
         isAborted: () => false,
         onValidated: () => undefined,
         onExhausted: acceptFailedReplayLanding,

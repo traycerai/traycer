@@ -5,7 +5,8 @@ import { makeUnimplementedListRef } from "@/components/chat/__tests__/legend-lis
 import {
   FOLD_LINE_ATTRIBUTE,
   linesHeightFrom,
-  newlyLinedRows,
+  newFoldLines,
+  OUTSIDE_FOLD_END_PX,
 } from "@/components/courier/new-fold-lines";
 import type {
   OutsideFoldEdges,
@@ -64,7 +65,13 @@ const END_ONLY: OutsideFoldEdges = {
   endsAtLine: false,
 };
 
-describe("newlyLinedRows", () => {
+const AT_LINE: OutsideFoldEdges = {
+  head: null,
+  end: false,
+  endsAtLine: true,
+};
+
+describe("newFoldLines", () => {
   it("marks only existing rows that had no fold line and now carry an open one", () => {
     const before: ReadonlyArray<TranscriptListRow> = [
       row(0, null),
@@ -86,15 +93,25 @@ describe("newlyLinedRows", () => {
       row(7, OPEN),
     ];
 
-    expect(newlyLinedRows(before, rows)).toEqual(
+    expect(newFoldLines(before, rows).lined).toEqual(
       new Set(["message-0", "message-1"]),
     );
   });
 
-  it("is empty for the same array", () => {
-    const rows: ReadonlyArray<TranscriptListRow> = [row(0, null), row(1, OPEN)];
+  it("marks only rows whose rule the line of the next fold replaced", () => {
+    const before = [row(0, END_ONLY), row(1, END_ONLY), row(2, null)];
+    const rows = [row(0, AT_LINE), row(1, null), row(2, AT_LINE)];
 
-    expect(newlyLinedRows(rows, rows)).toEqual(new Set());
+    expect(newFoldLines(before, rows).unruled).toEqual(new Set(["message-0"]));
+  });
+
+  it("is empty for the same rows", () => {
+    const rows = [row(0, null), row(1, OPEN), row(2, END_ONLY)];
+
+    expect(newFoldLines(rows, rows)).toEqual({
+      lined: new Set(),
+      unruled: new Set(),
+    });
   });
 });
 
@@ -148,22 +165,50 @@ describe("linesHeightFrom", () => {
       { index: 4, rowHeight: 200, lineHeight: null },
     ]);
 
+  const lines = { lined, unruled: new Set<string>() };
+
   it("sums the line elements of lined rows from the anchor down", () => {
     expect(
       linesHeightFrom({
         anchorKey: "message-1",
-        lined,
+        withAnchorLine: true,
+        lines,
         rows,
         list: list(),
       }),
     ).toBe(48);
   });
 
+  it("leaves out the anchor's own line where the restore allows for it", () => {
+    expect(
+      linesHeightFrom({
+        anchorKey: "message-1",
+        withAnchorLine: false,
+        lines,
+        rows,
+        list: list(),
+      }),
+    ).toBe(18);
+  });
+
+  it("takes off the rules replaced from the anchor down", () => {
+    expect(
+      linesHeightFrom({
+        anchorKey: "message-1",
+        withAnchorLine: false,
+        lines: { lined, unruled: new Set(["message-0", "message-1"]) },
+        rows,
+        list: list(),
+      }),
+    ).toBe(18 - OUTSIDE_FOLD_END_PX);
+  });
+
   it("counts from the top when the anchor row is missing", () => {
     expect(
       linesHeightFrom({
         anchorKey: "missing",
-        lined,
+        withAnchorLine: true,
+        lines,
         rows,
         list: list(),
       }),
@@ -174,7 +219,8 @@ describe("linesHeightFrom", () => {
     expect(
       linesHeightFrom({
         anchorKey: "message-1",
-        lined: new Set(),
+        withAnchorLine: true,
+        lines: { lined: new Set(), unruled: new Set() },
         rows,
         list: list(),
       }),
@@ -182,7 +228,8 @@ describe("linesHeightFrom", () => {
     expect(
       linesHeightFrom({
         anchorKey: "message-1",
-        lined,
+        withAnchorLine: true,
+        lines,
         rows,
         list: null,
       }),

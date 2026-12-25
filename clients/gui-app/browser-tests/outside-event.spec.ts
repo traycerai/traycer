@@ -453,6 +453,55 @@ for (const width of WIDTHS) {
       await expect(toggle(page, READ)).toBeVisible();
       expect(Math.abs((await top(button)) - before)).toBeLessThanOrEqual(1);
     });
+
+    for (const [reference, arrivals] of [
+      [READ, 0],
+      [NEXT, 2],
+    ] as const) {
+      // Its row is the one the chat puts back.
+      test(`${reference}'s card at the view's top edge keeps its place after the tab was left, ${hidden}, ${String(width)}`, async ({
+        page,
+      }) => {
+        await open(page, width, "scene=reading");
+        for (let arrived = 0; arrived < arrivals; arrived += 1) {
+          await nextMessage(page);
+        }
+        const card = page.getByTestId("external-event").last();
+        await scrollUpTo(
+          page,
+          reference === READ ? card : page.getByText(`${READ}, paragraph 24.`),
+        );
+        const wheel = { deltaX: 0, deltaY: Math.round((await top(card)) - 5) };
+        await wheelsDelivered(page, [wheel], 0);
+        await nextFrames(page, 4);
+        expect(Math.abs((await top(card)) - 5)).toBeLessThanOrEqual(1);
+        const seen = await paragraphsInView(page);
+
+        await hideChat(page, hidden);
+        await nextMessage(page);
+        await hideChat(page, null);
+        expect(await paragraphsInView(page)).toEqual(seen);
+        await expectFold(page, reference, true);
+      });
+    }
+
+    test(`the card under an answer's end keeps its place after the tab was left, ${hidden}, ${String(width)}`, async ({
+      page,
+    }) => {
+      await open(page, width, "scene=reading");
+      await nextMessage(page);
+      await nextMessage(page);
+      await scrollUpTo(page, page.getByText(`${READ}, paragraph 24.`));
+      const card = page.getByTestId("external-event").last();
+      await expect(card).toBeInViewport({ ratio: 1 });
+      const before = await top(card);
+
+      await hideChat(page, hidden);
+      await nextMessage(page);
+      await hideChat(page, null);
+      await expect(toggle(page, NEXT)).toBeVisible();
+      expect(Math.abs((await top(card)) - before)).toBeLessThanOrEqual(1);
+    });
   }
 
   test(`the card under an answer's end keeps its place as a third issue arrives, ${String(width)}`, async ({
