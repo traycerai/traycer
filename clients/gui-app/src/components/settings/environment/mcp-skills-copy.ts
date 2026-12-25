@@ -62,14 +62,13 @@ export function skillRepositoriesReadFailed(name: string): string {
 }
 
 /**
- * Over the secret pick. A picked secret goes to computers too once the server
- * gives secrets to them, so the second sentence is said only where it is
- * known not to.
+ * Over the secret pick. `reach`: the server gives secrets to computers, so a
+ * picked one goes to them too and the second sentence isn't true.
  */
-export function secretOptionLine(reach: boolean | null): string {
-  return reach === false
-    ? "Pick or add a secret. It is sent only to this server's address."
-    : "Pick or add a secret.";
+export function secretOptionLine(reach: boolean): string {
+  return reach
+    ? "Pick or add a secret."
+    : "Pick or add a secret. It is sent only to this server's address.";
 }
 
 /** Personal's computers receive it as a value; a team's sentence is the one every team value shares. */

@@ -76,7 +76,7 @@ const cloudReads = vi.hoisted(() => ({
   namesFailures: 0,
   environments: {} as Record<string, EnvironmentAnswer>,
   /** Whether the server gives secrets to computers. */
-  reachComputers: false as boolean | null,
+  reachComputers: false,
   /** The secrets every computer here says it lacks. */
   computerSecrets: null as HostVariables["computerSecrets"],
   ownership: null as HostOwnership | null,
@@ -1609,7 +1609,6 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
 
     it.each([
       { server: "gives computers none", reach: false, report: REPORT },
-      { server: "can't be asked", reach: null, report: REPORT },
       { server: "gives an older host none", reach: true, report: null },
     ])(
       "says what it said before while the server $server",
@@ -1640,7 +1639,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         "longNot on this computer: too long.",
         "binaryNot on this computer: not plain text.",
         "brokenNot on this computer: couldn't be read.",
-        "reservedSandboxes only: this name changes how programs run.",
+        "reservedSandboxes only: this name changes how programs run or where they send requests.",
       ]);
     });
   });

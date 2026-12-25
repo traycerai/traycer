@@ -38,7 +38,7 @@ it.each([
   {
     server: "fails",
     answer: authnAnswer(500, { code: "unavailable", error: "Unavailable" }),
-    reach: null,
+    reach: false,
   },
 ])(
   "asks the environment it is given, not the page's, when the server $server",

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import {
+  reachesComputers,
   secretCustodySentence,
   type SecretAudience,
 } from "@/lib/sandboxes/secrets-page-copy";
@@ -32,7 +33,7 @@ export function SecretCustodyLine(props: {
 export function SecretComputersCustodyLine(props: {
   readonly audience: SecretAudience;
 }): ReactNode {
-  return props.audience === "computers" ? (
+  return reachesComputers(props.audience) ? (
     <SecretCustodyLine
       audience={props.audience}
       testId="secret-computers-custody"

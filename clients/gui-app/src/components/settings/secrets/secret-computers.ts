@@ -13,7 +13,7 @@ import {
  * answer for each secret.
  */
 export interface SecretComputersView {
-  readonly reach: boolean | null;
+  readonly reach: boolean;
   readonly byId: ReadonlyMap<string, SecretComputersFields> | null;
 }
 
@@ -57,7 +57,7 @@ export function secretComputersOf(
   view: SecretComputersView,
   secretId: string,
 ): SecretComputersFields | null {
-  return view.reach === true ? (view.byId?.get(secretId) ?? null) : null;
+  return view.reach ? (view.byId?.get(secretId) ?? null) : null;
 }
 
 /** Who a saved secret's value reaches, by the list's answer for it. */
@@ -65,7 +65,7 @@ export function savedSecretAudience(
   view: SecretComputersView,
   secretId: string,
 ): SecretAudience {
-  if (view.reach === false) return "sandboxes";
+  if (!view.reach) return "sandboxes";
   const release = secretComputersOf(view, secretId)?.release;
   if (release === undefined) return "unknown";
   return release === "released" ? "computers" : "sandboxes";
@@ -73,14 +73,14 @@ export function savedSecretAudience(
 
 /**
  * The same for a secret not saved yet: one that is a single value goes to
- * computers whenever the server gives secrets to computers.
+ * computers whenever the server gives secrets to computers, unless its name is
+ * one the server keeps from them, which the list says once it is saved.
  */
 export function newSecretAudience(
   view: SecretComputersView,
   oneValue: boolean,
 ): SecretAudience {
-  if (view.reach === null) return "unknown";
-  return view.reach && oneValue ? "computers" : "sandboxes";
+  return view.reach && oneValue ? "computers_by_name" : "sandboxes";
 }
 
 export function useSecretComputersView(): SecretComputersView {

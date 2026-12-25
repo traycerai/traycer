@@ -119,7 +119,7 @@ function SecretsListPanel(props: {
     list.data.removed.every((entry) => entry.removal.outcome === "destroyed");
   const [headerAction, setHeaderAction] = useState<ReactNode>(null);
   const { teamName } = props;
-  const computers = useSecretsReachComputers(props.client) === true;
+  const computers = useSecretsReachComputers(props.client);
   const teamDescription =
     teamName === null ? null : teamSecretsDescription(teamName, computers);
   return (
@@ -307,5 +307,5 @@ function TeamSecretsView(props: {
 function TeamSecretsLine(props: {
   readonly client: HostClient<HostRpcRegistry>;
 }): ReactNode {
-  return teamSecretsLine(useSecretsReachComputers(props.client) === true);
+  return teamSecretsLine(useSecretsReachComputers(props.client));
 }
