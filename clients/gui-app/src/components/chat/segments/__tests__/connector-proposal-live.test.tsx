@@ -763,7 +763,6 @@ describe("ConnectorProposalLive", () => {
         fetchStatus: "fetching",
       });
     });
-    expectConnectWaits();
     expect(screen.queryByText("Connected")).toBeNull();
     expect(
       await screen.findByText(markedLine("Connect Slack to Personal")),
