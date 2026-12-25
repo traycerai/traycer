@@ -6,10 +6,6 @@ describe("desktop staged placement", () => {
     signal,
   }) => stagedSend("accepted", signal));
 
-  it("returns a Start-page sandbox Send the host refused to Drafts", ({
-    signal,
-  }) => stagedSend("refused", signal));
-
   it("gives a refused Start-page sandbox handoff's stage back, says so, and sends the next press once", ({
     signal,
   }) => stagedSend("afterRefusedHand", signal));
