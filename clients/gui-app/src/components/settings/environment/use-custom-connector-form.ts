@@ -301,8 +301,10 @@ export function useCustomConnectorForm(
   const [opened, setOpened] = useState(setup.ready);
   if (setup.ready && !opened) {
     setOpened(true);
-    setForm(setup.open());
-    setCursor({ at: "box" });
+    const next = setup.open();
+    setForm(next);
+    // A key-only form has no address box.
+    setCursor({ at: next.mode.kind === "key-only" ? "key" : "box" });
   }
   // An answer changes the form as it is then, not as it was when asked.
   const latest = useRef(form);

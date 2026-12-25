@@ -620,7 +620,7 @@ export function isCommandLine(line: string): boolean {
   const [program = ""] = words;
   return (
     (LAUNCHER.test(program) && words.length > 1) ||
-    /^(?:\/|~\/|\.\.?\/|[A-Z]:[\\/])\S/.test(program)
+    /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])\S/.test(program)
   );
 }
 
@@ -1241,7 +1241,15 @@ function jsonServers(text: string): readonly ServerDraft[] | null {
 }
 
 function tomlValue(text: string): unknown {
-  const json = text
+  // TOML's `'...'` has no escapes, and JSON has no such string.
+  const quoted = /^[[{]/.test(text)
+    ? text.replace(
+        /("(?:\\.|[^"\\])*")|'([^']*)'/g,
+        (_whole, double: string | undefined, literal: string) =>
+          double ?? JSON.stringify(literal),
+      )
+    : text;
+  const json = quoted
     .replace(
       /^\{(.*)\}$/s,
       (_whole, inside: string) =>

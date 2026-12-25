@@ -446,6 +446,7 @@ it("gives a service that takes only a key its key as a released app does", () =>
     service: "Square",
     name: "square",
     url: "https://mcp.squareup.com/sse",
+    signIn: null,
   });
   expect(patchCredential(saved(typeKey(open, KEY)))).toStrictEqual({
     customHeaders: null,

@@ -72,6 +72,7 @@ export function makeServer(input: {
     oauthConnected: false,
     oauthPresent: false,
     ownCredential: false,
+    hasCustomHeaders: false,
     ...input.overrides,
   };
 }

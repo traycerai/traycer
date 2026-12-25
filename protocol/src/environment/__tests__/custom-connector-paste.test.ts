@@ -125,12 +125,13 @@ describe("reading a settings file", () => {
       [
         "[mcp_servers.acme]",
         `url = "${ADDRESS}"`,
-        'http_headers = { "X-Workspace" = "region=eu", X-Team = "a=" }',
+        `http_headers = { "X-Workspace" = "region=eu", X-Team = "a=", X-Plan = 'say "b=c"' }`,
       ].join("\n"),
     ).servers;
     expect(server?.headers).toEqual([
       { name: "X-Workspace", value: "region=eu" },
       { name: "X-Team", value: "a=" },
+      { name: "X-Plan", value: 'say "b=c"' },
     ]);
   });
 
@@ -144,6 +145,24 @@ describe("reading a settings file", () => {
       "]",
     ].join("\n");
     expect(servers(toml)).toEqual([["npx", "-y", "acme-mcp", "a]#b"]]);
+  });
+
+  it("reads a TOML array of single-quoted strings, on one line or several", () => {
+    const toml = [
+      "[mcp_servers.acme]",
+      "command = 'npx'",
+      "args = ['-y', 'acme-mcp']",
+      "[mcp_servers.other]",
+      'command = "npx"',
+      "args = [ # the server's",
+      "  'C:\\acme\\', # no escapes",
+      `  'say "hi"', "it's",`,
+      "]",
+    ].join("\n");
+    expect(servers(toml)).toEqual([
+      ["npx", "-y", "acme-mcp"],
+      ["npx", "C:\\acme\\", 'say "hi"', "it's"],
+    ]);
   });
 
   it("leaves out trailing commas, and none inside an argument", () => {

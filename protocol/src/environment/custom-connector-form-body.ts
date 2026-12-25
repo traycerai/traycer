@@ -167,8 +167,16 @@ function headerChanges(
 export function patchCredential(
   form: CustomConnectorForm,
 ): CustomConnectorPatchCredential {
+  // `customHeaders: null` removes headers and the key's own header: a connector
+  // that has either takes the key as an edit, which keeps what it does not name.
   if (form.mode.kind === "key-only")
-    return { customHeaders: null, ...keyFields(form.key) };
+    return form.headers.length === 0 && savedKeyHeader(form) === null
+      ? { customHeaders: null, ...keyFields(form.key) }
+      : {
+          signIn: "key",
+          keyHeader: savedKeyHeader(form),
+          ...keyFields(form.key),
+        };
   const saved = form.mode.kind === "edit" ? form.mode.saved : null;
   if (form.target?.kind !== "web")
     return saved?.url == null ? {} : { pat: null, customHeaders: null };

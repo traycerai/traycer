@@ -14,6 +14,7 @@ import {
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
@@ -22,6 +23,7 @@ import { describe, expect, it } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { WAITS_FOR_SIGN_IN } from "./custom-connector-browser-test-support";
 import { declaredServer } from "./mcp-skills-test-support";
+import { EnvironmentMcpServersPage } from "../environment-mcp-servers";
 
 const EMPTY = { servers: [], secrets: [], host: {} };
 
@@ -132,6 +134,85 @@ describe("A service that takes only a key", () => {
         path: `${BASE}/mcp-servers/${SAVED_ID}`,
         body: { pat: KEY },
       });
+    },
+  );
+
+  // Saved header values are not here to try the key with; a key alone is tried
+  // with its own header.
+  it.each([
+    ["its saved headers", ["X-Workspace"], []],
+    [
+      "its key's own header",
+      [],
+      [{ url: SQUARE_URL, key: KEY, keyHeader: "X-Square-Key" }],
+    ],
+  ])(
+    "keeps %s when only the key is saved",
+    async (_kept, headerNames, tried) => {
+      const fake = mountFormAuthn({
+        ...EMPTY,
+        servers: [
+          declaredServer({
+            serverId: SAVED_ID,
+            name: "square",
+            url: SQUARE_URL,
+            item: null,
+          }),
+        ],
+      });
+      fake.rows.set(SAVED_ID, {
+        ...WAITS_FOR_SIGN_IN,
+        credentials: {
+          pat: { present: false, secretId: null },
+          customHeaders: { present: true, secretId: null },
+          oauth: { present: false },
+        },
+      });
+      fake.signIn = () =>
+        json(200, {
+          signIn: "key",
+          keyHeader: "X-Square-Key",
+          secret: null,
+          headerNames,
+        });
+      fake.check = () => checked({ accepted: true });
+      serveServices(fake, [LISTED_SQUARE]);
+      // Saved headers leave the row nothing to press; a visit to connect does.
+      render(
+        <EnvironmentMcpServersPage
+          visit={{
+            catalogueId: "square",
+            environmentId: "env-a",
+            onReturn: () => undefined,
+          }}
+        />,
+        { wrapper: fake.harness.Wrapper },
+      );
+      const start = await screen.findByRole("button", {
+        name: "Continue in browser",
+      });
+      await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(start);
+      await screen.findByRole("dialog");
+      const key = await waitFor(() => field("API key"));
+      await waitFor(() => expect(document.activeElement).toBe(key));
+      type(key, KEY);
+      press("Add");
+
+      await waitFor(() => expect(fake.saves().length).toBeGreaterThan(0));
+      expect(fake.saves()[0]?.method).toBe("PATCH");
+      expect(fake.saves()[0]?.body).not.toHaveProperty("customHeaders");
+      expect(fake.saves()[0]?.body).toMatchObject({
+        signIn: "key",
+        keyHeader: "X-Square-Key",
+        pat: KEY,
+      });
+      expect(
+        fake
+          .writes()
+          .filter(({ path }) => path.endsWith("/check"))
+          .map(({ body }) => body),
+      ).toEqual(tried);
     },
   );
 });
