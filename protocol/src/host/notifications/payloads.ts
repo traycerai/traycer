@@ -443,6 +443,10 @@ export type HostNotificationAgentRequestPayload = z.infer<
  * `bot.service` payload: the bot's own chat, the service it can't answer in,
  * and why. For `sign_in`, `account` is the signed-out account's name as the
  * person knows it, and `providerId` with `profileId` say which sign-in to open.
+ *
+ * `access_ended` is written by the server: `service` ended the connection
+ * `installKey`, so nothing arrives from it. It names the first of the reader's
+ * bots that waited for it, and `otherBots` counts the rest.
  */
 export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
   z
@@ -454,10 +458,12 @@ export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
       taskTitle: z.string(),
       /** The connector's provider id, such as `slack`. */
       service: idSchema,
-      cause: z.enum(["credits", "sign_in"]),
+      cause: z.enum(["credits", "sign_in", "access_ended"]),
       account: z.string().nullable(),
       providerId: z.string().optional(),
       profileId: z.string().optional(),
+      installKey: idSchema.optional(),
+      otherBots: z.number().int().positive().optional(),
       /** {@link parseHostNotificationChatSender} reads it. */
       sender: z.unknown().optional(),
     })

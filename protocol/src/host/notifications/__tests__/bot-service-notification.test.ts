@@ -68,6 +68,45 @@ describe("bot.service presentation", () => {
   });
 });
 
+describe("bot.service presentation when a service ended access", () => {
+  const ended = {
+    ...PAYLOAD,
+    chatTitle: "Incident triage",
+    service: "pagerduty",
+    cause: "access_ended",
+  };
+
+  it.each([
+    {
+      name: "one bot",
+      payload: ended,
+      title: "Incident triage needs you",
+    },
+    {
+      name: "more bots",
+      payload: { ...ended, otherBots: 2 },
+      title: "Incident triage and 2 more need you",
+    },
+    {
+      name: "an untitled bot",
+      payload: { ...ended, chatTitle: "" },
+      title: "Your bot needs you",
+    },
+  ])("says who needs the person: $name", ({ payload, title }) => {
+    expect(presentationOf(payload, null)).toEqual({
+      title,
+      body: "PagerDuty access ended",
+    });
+  });
+
+  it("says the service is connected once the row is resolved", () => {
+    expect(presentationOf(ended, 20)).toEqual({
+      title: "Incident triage",
+      body: "PagerDuty connected",
+    });
+  });
+});
+
 describe("who is sent bot.service", () => {
   it.each<{
     surface: HostNotificationsSurface["method"];
