@@ -213,13 +213,18 @@ test("a canvas keeps its zoom, its place and comment mode when its pane is split
   await page.getByRole("menuitem", { name: "50%", exact: true }).click();
   await expect(zoomReadout).toHaveAccessibleName("50%, zoom");
   await waitForViewportSteady(page);
+  const boardA = page.locator('iframe[title="A"]');
+  const zoomed = await boxOf(boardA);
   // Below both boards, so the wheel reaches the canvas and moves it.
   await page.mouse.move(700, 700);
   await wheelsDelivered(page, [{ deltaX: -80, deltaY: -60 }], 0);
+  // Otherwise a wheel that moved nothing would leave the move itself untested.
+  await expect
+    .poll(async () => (await boxOf(boardA)).x - zoomed.x)
+    .toBeGreaterThan(40);
   await waitForViewportSteady(page);
   await commentsToggle(page).click();
 
-  const boardA = page.locator('iframe[title="A"]');
   const placed = await boxOf(boardA);
   async function expectViewKept(): Promise<void> {
     await expect(zoomReadout).toHaveAccessibleName("50%, zoom");

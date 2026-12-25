@@ -12,8 +12,8 @@
  * Identity rules that prevent remounts:
  * - every child is keyed by its node id (stable across reorder/resize),
  * - a lone root pane is drawn as the only child of a group, so it keeps its
- *   parent and key when a pane is added beside it and when that pane goes
- *   (a pane that moves to another depth of the tree still remounts),
+ *   rendered parent and key when a pane is added beside it and when that pane
+ *   goes (a pane whose rendered parent changes still remounts),
  * - groups never store sizes (a resize commit changes only
  *   `sizesByGroupId`, so `root` and every node in it keep identity),
  * - `SplitNodeView` is memoized, so a structural change re-renders only the
