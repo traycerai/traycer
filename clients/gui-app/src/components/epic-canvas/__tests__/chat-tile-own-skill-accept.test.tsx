@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
-import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  advanceLegendListTime,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   change,
   saidBy,
@@ -145,7 +148,7 @@ const ACCEPT_TURNS = [
   ),
 ];
 
-/** Records that the bot accepted the proposal, which `by` had made. */
+/** Records that the bot accepted the proposal, which `by` had made, just now. */
 function acceptInStore(by: Author): void {
   shell.skills = [listedSkill({ skillId: "notes" })];
   shell.histories.set("notes", [
@@ -158,6 +161,7 @@ function acceptInStore(by: Author): void {
     historyVersion({
       version: "notes-settled",
       by: BOT,
+      at: Date.now(),
       settled: {
         took: "request",
         request: "notes-proposed",
@@ -166,6 +170,15 @@ function acceptInStore(by: Author): void {
       },
     }),
   ]);
+}
+
+/** Has the server know no read of workers' changes, as an older one does. */
+function failWorkerChanges(): void {
+  shell.failing.set("worker-changes", {
+    kind: "answered",
+    status: 404,
+    text: null,
+  });
 }
 
 async function openWith(messages: readonly Message[]): Promise<void> {
@@ -216,15 +229,71 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
     await expectSkillsLines([["assistant:turn-proposal", "Updated notes"]]);
   });
 
-  it("does the same for a proposal of one of its workers", async () => {
-    acceptInStore(ITS_WORKER);
-    shell.workerChanges = [{ ...workerChange("notes", 200), change: PROPOSAL }];
-    await openWith([opening(), botSend(), ...ACCEPT_TURNS]);
+  /** The proposal as a change of a worker's, made after the bot's reply. */
+  const WORKERS_PROPOSAL = { ...workerChange("notes", 200), change: PROPOSAL };
+  const IN_WORKERS_LINE = [
+    "assistant:turn-message-send",
+    "Updated notes",
+  ] as const;
+  const AT_ACCEPT = ["assistant:turn-accept", "Updated notes"] as const;
 
-    await expectSkillsLines([["assistant:turn-message-send", "Updated notes"]]);
+  it("does the same for a proposal of one of its workers, and says nothing while the workers' changes are read", async () => {
+    acceptInStore(ITS_WORKER);
+    shell.workerChanges = [WORKERS_PROPOSAL];
+    const answer = shell.hold("worker-changes");
+    await openWith([opening(), botSend(), ...ACCEPT_TURNS]);
+    await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
+    await settleLegendList();
+    expect(skillsLines()).toEqual([]);
+
+    answer();
+
+    await expectSkillsLines([IN_WORKERS_LINE]);
   });
 
-  const AT_ACCEPT = ["assistant:turn-accept", "Updated notes"] as const;
+  it.each<
+    readonly [
+      string,
+      { readonly before: () => void; readonly lines: readonly LineInTurn[] },
+    ]
+  >([
+    [
+      "the worker's line has it",
+      {
+        before: () => {
+          shell.workerChanges = [WORKERS_PROPOSAL];
+        },
+        lines: [IN_WORKERS_LINE],
+      },
+    ],
+    [
+      "the accept has it when they leave the worker out",
+      { before: () => {}, lines: [AT_ACCEPT] },
+    ],
+    [
+      "the accept has it when that read fails",
+      { before: () => failWorkerChanges(), lines: [AT_ACCEPT] },
+    ],
+  ])(
+    "says nothing of a proposal made and accepted on screen until the workers' changes are read again, then %s",
+    async (_where, { before, lines }) => {
+      await openWith([opening(), botSend()]);
+      await advanceLegendListTime(5_000);
+      expect(shell.callsTo("worker-changes")).toHaveLength(1);
+
+      acceptInStore(ITS_WORKER);
+      before();
+      emitMessages([opening(), botSend(), ...ACCEPT_TURNS]);
+      await advanceLegendListTime(20_000);
+      expect(shell.callsTo("history")).not.toHaveLength(0);
+      expect(shell.callsTo("worker-changes")).toHaveLength(1);
+      expect(skillsLines()).toEqual([]);
+
+      await advanceLegendListTime(5_000);
+      expect(shell.callsTo("worker-changes")).toHaveLength(2);
+      await expectSkillsLines(lines);
+    },
+  );
 
   it.each<
     readonly [
@@ -240,13 +309,7 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
       "a worker, and the read of the workers' changes fails",
       {
         by: ITS_WORKER,
-        before: () => {
-          shell.failing.set("worker-changes", {
-            kind: "answered",
-            status: 404,
-            text: null,
-          });
-        },
+        before: () => failWorkerChanges(),
         lines: [AT_ACCEPT],
       },
     ],
@@ -257,14 +320,16 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
         before: () => {
           shell.workerChanges = [workerChange("notes", 200)];
         },
-        lines: [["assistant:turn-message-send", "Updated notes"], AT_ACCEPT],
+        lines: [IN_WORKERS_LINE, AT_ACCEPT],
       },
     ],
     [
-      "the agent of another chat",
+      "another bot's agent, with no wait for the workers' changes",
       {
-        by: byAgent({ chatId: "chat-other" }),
-        before: () => {},
+        by: byAgent({ chatId: "chat-other", botChatId: "chat-other-bot" }),
+        before: () => {
+          shell.hold("worker-changes");
+        },
         lines: [AT_ACCEPT],
       },
     ],
@@ -283,7 +348,7 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     acceptInStore(ITS_WORKER);
     shell.workerChanges = [
-      { ...workerChange("notes", 200), change: PROPOSAL },
+      WORKERS_PROPOSAL,
       {
         at: 350,
         change: change({ skillId: "notes", version: "notes-settled" }),
