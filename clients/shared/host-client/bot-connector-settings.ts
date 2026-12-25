@@ -60,6 +60,14 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  jiraAppBotsResponseReaderSchema,
+  jiraAppConfirmSchema,
+  jiraAppDisconnectSchema,
+  jiraAppResponseReaderSchema,
+  type JiraAppBotsResponse,
+  type JiraAppState,
+} from "@traycer/protocol/environment/connector-jira-app";
+import {
   slackAppDisconnectSchema,
   slackAppResponseReaderSchema,
   type SlackAppState,
@@ -185,6 +193,26 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("slack-app.disconnect"),
     write: slackAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.connect"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.confirm"),
+    write: jiraAppConfirmSchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.disconnect"),
+    write: jiraAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-apps.list"),
+    environmentId: z.string().min(1),
   }),
   z.strictObject({
     op: z.literal("mentions.list"),
@@ -318,6 +346,23 @@ export type BotConnectorSettingsAnswer =
       readonly op: "slack-app.disconnect";
       readonly slackApp: SlackAppState;
     }
+  | {
+      readonly op: "jira-app.get";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.connect";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.confirm";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.disconnect";
+      readonly jiraApp: JiraAppState;
+    }
+  | ({ readonly op: "jira-apps.list" } & JiraAppBotsResponse)
   | {
       readonly op: "mentions.list";
       readonly mentions: readonly ConnectorMentionChoice[];
@@ -557,6 +602,46 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         root: "connector-bindings",
         method: "POST",
         path: "channels/slack-app/disconnect",
+        query: null,
+        body: request.write,
+      };
+    case "jira-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/jira-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "jira-app.connect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/connect",
+        query: null,
+        body: request.bot,
+      };
+    case "jira-app.confirm":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/confirm",
+        query: null,
+        body: request.write,
+      };
+    case "jira-apps.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "jira-apps",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
+    case "jira-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/disconnect",
         query: null,
         body: request.write,
       };
@@ -808,6 +893,19 @@ function answerOf(
       return parsed.success
         ? { op: request.op, slackApp: parsed.data.slackApp }
         : null;
+    }
+    case "jira-app.get":
+    case "jira-app.connect":
+    case "jira-app.confirm":
+    case "jira-app.disconnect": {
+      const parsed = jiraAppResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, jiraApp: parsed.data.jiraApp }
+        : null;
+    }
+    case "jira-apps.list": {
+      const parsed = jiraAppBotsResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
     }
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
@@ -1075,6 +1173,12 @@ export async function botConnectorSettingsViaHttp(
     return {
       kind: "ok",
       answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
+    };
+  }
+  if (checked.data.op === "jira-app.get" && answer.status === 404) {
+    return {
+      kind: "ok",
+      answer: { op: "jira-app.get", jiraApp: { state: "unavailable" } },
     };
   }
   if (answer.status < 200 || answer.status >= 300) {

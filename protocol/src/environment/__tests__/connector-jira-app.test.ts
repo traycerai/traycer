@@ -1,9 +1,87 @@
 import { describe, expect, it } from "vitest";
 import {
+  JIRA_APP_COPY,
   jiraAppBotsResponseReaderSchema,
   jiraAppResponseReaderSchema,
   jiraAppResponseSchema,
+  type JiraAppTrigger,
 } from "../connector-jira-app";
+
+const ONE =
+  "stops answering in Jira now. Its name stays in Jira's @ list until a Jira admin uninstalls it.";
+const MANY =
+  "stop answering in Jira now. Their names stay in Jira's @ list until a Jira admin uninstalls them.";
+
+const SITE = "https://acme.atlassian.net";
+const NEW: JiraAppTrigger = { kind: "issue.created", place: "Support" };
+const ASSIGNED: JiraAppTrigger = { kind: "issue.assigned", place: "Ops" };
+const MOVED: JiraAppTrigger = { kind: "issue.transitioned", place: "Ops" };
+
+describe("where a bot in Jira is said to be", () => {
+  it("adds the site to the name only when given one", () => {
+    expect(JIRA_APP_COPY.connected("Triage", null)).toBe("@Triage");
+    expect(JIRA_APP_COPY.connected("Triage", SITE)).toBe(
+      "@Triage · acme.atlassian.net",
+    );
+  });
+
+  it("names one site it was installed in, and not several", () => {
+    expect(JIRA_APP_COPY.installed([SITE])).toBe(
+      "Installed in acme.atlassian.net",
+    );
+    expect(
+      JIRA_APP_COPY.installed([SITE, "https://acme-labs.atlassian.net"]),
+    ).toBe("Installed in several Jiras");
+  });
+});
+
+describe("what removing a bot from Jira stops", () => {
+  it.each<{ stops: string; triggers: JiraAppTrigger[] }>([
+    { stops: "", triggers: [] },
+    { stops: ", and new issues in Support stop", triggers: [NEW] },
+    {
+      stops: ", and new issues in Support and assigned issues in Ops stop",
+      triggers: [NEW, ASSIGNED],
+    },
+    { stops: ", and 3 triggers stop", triggers: [NEW, ASSIGNED, MOVED] },
+    {
+      stops: ", and 1 trigger stops",
+      triggers: [{ ...MOVED, place: null }],
+    },
+    {
+      stops: ", and 2 triggers stop",
+      triggers: [NEW, { ...MOVED, place: null }],
+    },
+  ])("says '$stops'", ({ stops, triggers }) => {
+    expect(JIRA_APP_COPY.removing("Reviewer", triggers)).toBe(
+      `Reviewer stops answering in Jira now${stops}. Its name stays in Jira's @ list until a Jira admin uninstalls it.`,
+    );
+  });
+});
+
+describe("what leaving Jira costs", () => {
+  it.each([
+    { names: ["Reviewer"], count: 1, line: `Reviewer ${ONE}` },
+    {
+      names: ["Reviewer", "Triage"],
+      count: 2,
+      line: `Reviewer and Triage ${MANY}`,
+    },
+    {
+      names: ["Reviewer", "Triage", "Scout", "Scribe", "Fixer"],
+      count: 5,
+      line: `Reviewer, Triage, Scout and 2 more ${MANY}`,
+    },
+    {
+      names: ["Reviewer", "Triage"],
+      count: 4,
+      line: `Reviewer, Triage and 2 more ${MANY}`,
+    },
+    { names: [], count: 2, line: `2 bots ${MANY}` },
+  ])("names $names of $count", ({ names, count, line }) => {
+    expect(JIRA_APP_COPY.leaving(names, count)).toBe(line);
+  });
+});
 
 const UNKNOWN = { state: "migrating", installKey: "a-later-fact" };
 const NONE = { state: "none", refusal: null };

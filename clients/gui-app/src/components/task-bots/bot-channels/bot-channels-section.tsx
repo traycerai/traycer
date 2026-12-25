@@ -5,6 +5,7 @@ import type {
   BotChannelProvider,
   SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   BOT_CHANNELS_COPY,
@@ -37,6 +38,10 @@ import {
 import { Label } from "@/components/ui/label";
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { BotEditorOverlay } from "../bot-editor-overlay";
+import {
+  jiraAppStands,
+  offersJiraApp,
+} from "@/hooks/bot-connectors/use-bot-jira-app";
 import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
@@ -61,6 +66,7 @@ import {
   SlackAppChannel,
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
+import { JiraAppChannel } from "./jira-app-channel";
 import { TelegramChannel } from "./telegram-channel";
 import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
@@ -475,7 +481,8 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     mentions.services.length > 0 ||
     mentions.unavailable ||
     mentions.failed ||
-    mentions.pending;
+    mentions.pending ||
+    offersJiraApp(form.jiraApp);
   if (!mentionPart && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
@@ -684,7 +691,11 @@ function ChannelList(
       props.onConnect(provider, mentions.retry, undefined),
     );
   }
-  function mentionRow(service: MentionService): ServiceRow | null {
+  function mentionRow(
+    service: MentionService,
+    /** Stands beside its switch. */
+    offer: ReactNode,
+  ): ServiceRow | null {
     const { provider, choice } = service;
     if (choice === null)
       return connectRow(provider, mentionRowLocked, () =>
@@ -719,6 +730,7 @@ function ChannelList(
               <MentionDetails {...mentionProps} service={service} />
             </ChannelRowDetails>
           ) : null}
+          {offer}
           <ChannelSwitch
             provider={provider}
             checked={on}
@@ -747,12 +759,56 @@ function ChannelList(
       ),
     };
   }
+  /** Its own name in Jira, and today's connection until that has succeeded. */
+  function jiraRow(): ServiceRow | null {
+    const { jiraApp } = form;
+    const service = mentions.services.find((item) => item.provider === "jira");
+    if (!offersJiraApp(jiraApp))
+      return service === undefined ? null : mentionRow(service, null);
+    const { data } = jiraApp.query;
+    const answers = service?.answers === true;
+    const stands = sandboxRemoved
+      ? data !== undefined && "installKey" in data
+      : jiraAppStands(jiraApp) || !(form.canEdit || answers);
+    if (!stands && !answers) return connectRow("jira", locked, jiraApp.connect);
+    const offer =
+      stands || locked ? null : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="relative"
+          onClick={jiraApp.connect}
+        >
+          {JIRA_APP_COPY.ownName}
+        </Button>
+      );
+    return {
+      provider: "jira",
+      connected: true,
+      row: (
+        <>
+          {answers ? mentionRow(service, offer)?.row : null}
+          {stands ? (
+            <JiraAppChannel
+              hostId={props.hostId}
+              jiraApp={jiraApp}
+              may={{ add: !locked, remove: !removeLocked }}
+            />
+          ) : null}
+        </>
+      ),
+    };
+  }
   const rows = [
     ...(chatsRead && ownSlackShown(form, sandboxRemoved)
       ? [ownSlackRow()]
       : []),
     ...channels.flatMap((entry) => chatRow(entry) ?? []),
-    ...mentions.services.flatMap((service) => mentionRow(service) ?? []),
+    ...mentions.services.flatMap((service) =>
+      service.provider === "jira" ? [] : (mentionRow(service, null) ?? []),
+    ),
+    ...[jiraRow()].flatMap((row) => row ?? []),
   ].sort(
     (left, right) =>
       Number(right.connected) - Number(left.connected) ||

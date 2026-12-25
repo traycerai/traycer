@@ -19,6 +19,10 @@ import type {
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  useBotJiraApp,
+  type BotJiraApp,
+} from "@/hooks/bot-connectors/use-bot-jira-app";
+import {
   useBotSlackApp,
   type BotSlackApp,
 } from "@/hooks/bot-connectors/use-bot-slack-app";
@@ -164,6 +168,7 @@ export interface BotChannelsForm {
   /** The chat apps, without Slack where the bot has a Slack app of its own. */
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   readonly slackApp: BotSlackApp;
+  readonly jiraApp: BotJiraApp;
   /**
    * Telegram's Connect was pressed in this window for this bot and sign-in:
    * the channels read is sent again every few seconds until Telegram reads
@@ -312,6 +317,7 @@ export function useBotChannelsForm(args: {
     channels: claim.channels.data,
     connectPicture,
   });
+  const jiraApp = useBotJiraApp({ bot, saved: args.saved, canEdit });
   const channels = withoutOwnSlack(claim.channels, slackApp);
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;
@@ -395,6 +401,7 @@ export function useBotChannelsForm(args: {
     ...claim,
     channels,
     slackApp,
+    jiraApp,
     unavailable: draft.unavailable,
     discardUnavailable,
     panel: draft.panel?.provider ?? null,

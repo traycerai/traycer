@@ -187,6 +187,43 @@ function botNames(names: readonly string[], count: number): string {
     : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
+/** A trigger of a bot in Jira. `place` is null where its name can't be read. */
+export interface JiraAppTrigger {
+  readonly kind: string;
+  readonly place: string | null;
+}
+
+/** What each trigger sends the bot. Mentions and replies aren't triggers. */
+const TRIGGER_EVENTS: ReadonlyMap<string, string> = new Map([
+  ["issue.created", "new issues"],
+  ["issue.assigned", "assigned issues"],
+  ["issue.transitioned", "status changes"],
+]);
+
+export function isJiraTriggerKind(kind: string): boolean {
+  return TRIGGER_EVENTS.has(kind);
+}
+
+/** ", and new issues in Support stop": one or two by name, more by number. */
+function triggersStop(triggers: readonly JiraAppTrigger[]): string {
+  if (triggers.length === 0) return "";
+  const named = triggers.flatMap(({ kind, place }) => {
+    const event = TRIGGER_EVENTS.get(kind);
+    return event === undefined || place === null
+      ? []
+      : [`${event} in ${place}`];
+  });
+  if (triggers.length <= 2 && named.length === triggers.length)
+    return `, and ${named.join(" and ")} stop`;
+  return triggers.length === 1
+    ? ", and 1 trigger stops"
+    : `, and ${triggers.length} triggers stop`;
+}
+
+function oneBotLeaves(bot: string, alsoStops: string): string {
+  return `${bot} stops answering in Jira now${alsoStops}. Its name stays in Jira's @ list until a Jira admin uninstalls it.`;
+}
+
 /** A Jira site by its whole address: "acme.atlassian.net". */
 export function jiraSiteAddress(siteUrl: string): string {
   return new URL(siteUrl).hostname;
@@ -202,6 +239,7 @@ export const JIRA_APP_COPY = {
   connectTools: "Connect tools",
   ownName: "Give it its own name",
   adding: (bot: string) => `Add ${bot} to Jira`,
+  continuing: (bot: string) => `Continue adding ${bot} to Jira`,
   creating: "Getting Atlassian's page ready",
   install: "Press Get app and Install on Atlassian's page",
   /** To someone who can't change the bot, and under its name in the picker. */
@@ -220,18 +258,23 @@ export const JIRA_APP_COPY = {
     `Installed in ${jiraSiteAddress(siteUrl)}. Is this your Jira?`,
   confirmOne: "Installed in several Jiras. Which is yours?",
   confirmed: "Yes, connect",
-  connected: (name: string, siteUrl: string) =>
-    `@${name} · ${jiraSiteAddress(siteUrl)}`,
+  /** `siteUrl` only where the environment has bots in more than one Jira. */
+  connected: (name: string, siteUrl: string | null) =>
+    siteUrl === null ? `@${name}` : `@${name} · ${jiraSiteAddress(siteUrl)}`,
   copyMention: (name: string) => `Copy @${name}`,
   openApps: "Open Jira's apps",
   remove: "Remove from Jira",
   removeAsked: (name: string) => `Remove ${name} from Jira?`,
   disconnectAsked: (team: string | null) =>
     team === null ? "Disconnect Jira?" : `Disconnect Jira for ${team}?`,
-  /** What Remove and Disconnect cost. `openApps` follows it as a link. */
+  /** What Remove costs. `openApps` follows it as a link. */
+  removing: (name: string, triggers: readonly JiraAppTrigger[]) =>
+    oneBotLeaves(name, triggersStop(triggers)),
+  allProjects: "all projects",
+  /** What Disconnect costs, with the same link after it. */
   leaving: (names: readonly string[], count: number) =>
     count === 1
-      ? `${botNames(names, count)} stops answering in Jira now. Its name stays in Jira's @ list until a Jira admin uninstalls it.`
+      ? oneBotLeaves(botNames(names, count), "")
       : `${botNames(names, count)} stop answering in Jira now. Their names stay in Jira's @ list until a Jira admin uninstalls them.`,
   refused: {
     app_limit: "Traycer can't add another bot to Jira right now",

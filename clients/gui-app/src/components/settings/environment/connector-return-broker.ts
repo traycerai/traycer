@@ -77,6 +77,7 @@ import {
   SetupRefusal,
   targetConnectStep,
   unifiedConnectStep,
+  wantsSharedConnection,
 } from "./connector-selection";
 import { runConnectorOperation } from "./connector-return-operation";
 
@@ -1423,6 +1424,7 @@ class Connection {
       selection.part === "tools" &&
       selection.offer.events === "disconnected" &&
       row?.events?.status === "disconnected" &&
+      wantsSharedConnection(row) &&
       this.press.lifetime() &&
       sameActionSnapshot(
         { ...selection.actionSnapshot, tools: null },

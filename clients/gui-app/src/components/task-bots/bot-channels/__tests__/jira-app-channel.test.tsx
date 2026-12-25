@@ -1,0 +1,573 @@
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { JiraAppRefusal } from "@traycer/protocol/environment/connector-jira-app";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { jiraAppOf, JiraAppWorld } from "@/__tests__/browser/jira-app-world";
+import {
+  BOT,
+  EDITABLE,
+  GITLAB_DESCRIPTOR,
+  binding,
+  buttonNamed,
+  buttonOf,
+  createServer,
+  isChecked,
+  mount,
+  opsOf,
+  type Server,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
+import { setMobileApp } from "@/lib/mobile-app";
+import { setupBotChannelsHooks } from "./bot-channels-support";
+
+// The harness has no host runtime: the bot's computer is in one environment.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/environment/use-host-own-environment", () => ({
+  useHostOwnEnvironment: (
+    _client: null,
+    _hostId: string,
+    enabled: boolean,
+  ) => ({ environmentId: enabled ? "env-a" : null }),
+}));
+
+setupBotChannelsHooks();
+afterEach(() => setMobileApp(false));
+
+/** The bot `BOT` names, in the world's own list. */
+const NAME = "Triage";
+const INSTALL_KEY = "66666666-6666-4666-8666-666666666666";
+const SITE = "https://acme.atlassian.net";
+const SECOND_SITE = "https://acme-labs.atlassian.net";
+const CREATING = "Getting Atlassian's page ready";
+const INSTALL = "Press Get app and Install on Atlassian's page";
+const CONNECTED = `@${NAME}`;
+const DISCONNECT = {
+  op: "jira-app.disconnect",
+  write: { ...BOT, installKey: INSTALL_KEY },
+} as const;
+
+type Answer = NonNullable<Parameters<typeof createServer>[0]["jiraApp"]>;
+
+function worldAt(state: string): JiraAppWorld {
+  const world = new JiraAppWorld();
+  world.move(NAME, state);
+  return world;
+}
+
+function serverFor(world: JiraAppWorld): Server {
+  return createServer({
+    channels: [],
+    jiraApp: (request) => world.answer(request),
+  });
+}
+
+/** Today's Jira connection, which the bot answers through. */
+function sharedConnection(server: Server, answering: boolean): void {
+  server.state.descriptors = [
+    {
+      ...GITLAB_DESCRIPTOR,
+      provider: "jira",
+      installs: [{ installKey: "J1", accountDisplayName: "Acme" }],
+    },
+  ];
+  server.state.mentions = [
+    {
+      provider: "jira",
+      state: answering ? "everywhere" : "removed",
+      scopes: [],
+    },
+  ];
+}
+
+/** A trigger of the bot, on its own app in Jira unless `over` says other. */
+function jiraTrigger(
+  id: string,
+  scopeKey: string,
+  kinds: readonly string[],
+  over: Partial<{ paused: boolean; installKey: string }>,
+) {
+  return {
+    ...binding(
+      id,
+      scopeKey,
+      kinds.map((kind) => ({ kind, parameters: {} })),
+    ),
+    provider: "jira" as const,
+    installKey: INSTALL_KEY,
+    ...over,
+  };
+}
+
+function windowFocused(): void {
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+}
+
+async function openMenu(user: UserEvent): Promise<HTMLElement> {
+  await user.click(buttonNamed("More for Jira"));
+  return screen.findByRole("menu");
+}
+
+function menuLabels(menu: HTMLElement): (string | null)[] {
+  return within(menu)
+    .getAllByRole("menuitem")
+    .map((item) => item.textContent);
+}
+
+async function pressConnectJira(): Promise<void> {
+  const connect = await screen.findByRole("button", { name: "Connect Jira" });
+  act(() => {
+    fireEvent.click(connect);
+  });
+}
+
+describe("a server that can't put bots in Jira", () => {
+  it("draws no Jira row of its own", async () => {
+    const server = createServer({ channels: [] });
+    const view = mount(server, EDITABLE);
+    await screen.findByText("channels loaded");
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    expect(screen.queryByText("Jira")).toBeNull();
+  });
+
+  it("leaves today's connection as it is, with no name of its own on offer", async () => {
+    const server = createServer({ channels: [] });
+    sharedConnection(server, true);
+    const view = mount(server, EDITABLE);
+    await screen.findByRole("switch", { name: "Jira" });
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    expect(opsOf(server, "jira-app.get")).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: "Give it its own name" }),
+    ).toBeNull();
+  });
+});
+
+describe("adding a bot to Jira", () => {
+  it("sends one Connect for two presses, and says the page is getting ready", async () => {
+    const world = worldAt("none");
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [],
+      jiraApp: (request) => {
+        const answer = world.answer(request);
+        if (request.op !== "jira-app.connect" || answer === null) return answer;
+        return gate.promise.then(() => answer);
+      },
+    });
+    const view = mount(server, EDITABLE);
+    const connect = await screen.findByRole("button", { name: "Connect Jira" });
+
+    act(() => {
+      fireEvent.click(connect);
+      fireEvent.click(connect);
+    });
+    expect(await screen.findByText(CREATING)).not.toBeNull();
+    await waitFor(() => {
+      expect(opsOf(server, "jira-app.connect").length).toBeGreaterThan(0);
+    });
+    act(() => gate.resolve());
+
+    await screen.findByText(INSTALL);
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    expect(opsOf(server, "jira-app.connect")).toEqual([
+      { op: "jira-app.connect", bot: BOT },
+    ]);
+  });
+
+  it("opens Atlassian's page by itself in an installed app", async () => {
+    setMobileApp(true);
+    const server = serverFor(worldAt("none"));
+    const view = mount(server, EDITABLE);
+
+    await pressConnectJira();
+
+    await screen.findByText(INSTALL);
+    await waitFor(() => {
+      expect(view.runnerHost.openedExternalLinks).toEqual([
+        expect.stringContaining("https://developer.atlassian.com/console/"),
+      ]);
+    });
+    expect(buttonNamed("Open again")).not.toBeNull();
+  });
+
+  it("waits for a press to open Atlassian's page in a browser tab", async () => {
+    const server = serverFor(worldAt("none"));
+    const view = mount(server, EDITABLE);
+    const user = userEvent.setup();
+
+    await pressConnectJira();
+    const open = await screen.findByRole("button", {
+      name: "Open Atlassian's page",
+    });
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    expect(view.runnerHost.openedExternalLinks).toEqual([]);
+
+    await user.click(open);
+
+    expect(view.runnerHost.openedExternalLinks).toEqual([
+      expect.stringContaining("https://developer.atlassian.com/console/"),
+    ]);
+    expect(buttonNamed("Open again")).not.toBeNull();
+  });
+
+  it("offers the link for a Jira admin and Cancel while the page waits", async () => {
+    const server = serverFor(worldAt("install"));
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await screen.findByText(INSTALL);
+
+    expect(menuLabels(await openMenu(user))).toEqual([
+      "Copy link for a Jira admin",
+      "Cancel",
+    ]);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Copy link for a Jira admin" }),
+    );
+    expect(await navigator.clipboard.readText()).toContain(
+      "https://developer.atlassian.com/console/install/",
+    );
+
+    await openMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Cancel" }));
+
+    await screen.findByRole("button", { name: "Connect Jira" });
+    expect(opsOf(server, "jira-app.disconnect")).toEqual([DISCONNECT]);
+  });
+
+  it("lets Cancel overtake its Connect, whose late answer brings nothing back", async () => {
+    const world = worldAt("none");
+    const late = Promise.withResolvers<BotConnectorSettingsResult>();
+    const answer: Answer = (request) => {
+      if (request.op !== "jira-app.connect") return world.answer(request);
+      world.move(NAME, "creating");
+      return late.promise;
+    };
+    const server = createServer({ channels: [], jiraApp: answer });
+    const view = mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await pressConnectJira();
+    await waitFor(() => {
+      expect(opsOf(server, "jira-app.connect")).toHaveLength(1);
+    });
+    const cancel = buttonOf(screen.getByRole("button", { name: "Cancel" }));
+    expect(cancel.disabled).toBe(true);
+    windowFocused();
+    await waitFor(() => expect(cancel.disabled).toBe(false));
+
+    await user.click(cancel);
+    await screen.findByRole("button", { name: "Connect Jira" });
+    await act(async () => {
+      late.resolve({
+        kind: "ok",
+        answer: {
+          op: "jira-app.connect",
+          jiraApp: jiraAppOf("install", NAME),
+        },
+      });
+      await late.promise;
+    });
+
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    expect(opsOf(server, "jira-app.disconnect")).toEqual([DISCONNECT]);
+    expect(screen.queryByText(INSTALL)).toBeNull();
+    expect(buttonNamed("Connect Jira")).not.toBeNull();
+  });
+});
+
+describe("saying which Jira is theirs", () => {
+  it("connects the one site it was installed in", async () => {
+    const server = serverFor(worldAt("confirm"));
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await screen.findByText(
+      "Installed in acme.atlassian.net. Is this your Jira?",
+    );
+
+    await user.click(buttonNamed("Yes, connect"));
+
+    await screen.findByText(CONNECTED);
+    expect(opsOf(server, "jira-app.confirm")).toEqual([
+      {
+        op: "jira-app.confirm",
+        write: { ...BOT, installKey: INSTALL_KEY, siteUrl: SITE },
+      },
+    ]);
+  });
+
+  it("lists several sites and connects the one pressed", async () => {
+    const server = serverFor(worldAt("confirm-several"));
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await screen.findByText("Installed in several Jiras. Which is yours?");
+    expect(screen.queryByRole("button", { name: "Yes, connect" })).toBeNull();
+    expect(buttonNamed("Connect acme.atlassian.net")).not.toBeNull();
+
+    await user.click(buttonNamed("Connect acme-labs.atlassian.net"));
+
+    await screen.findByText(CONNECTED);
+    expect(
+      opsOf(server, "jira-app.confirm").map(({ write }) => write.siteUrl),
+    ).toEqual([SECOND_SITE]);
+  });
+
+  it("offers the sites to choose from after a failed confirm", async () => {
+    const world = worldAt("confirm");
+    const server = createServer({
+      channels: [],
+      jiraApp: (request) =>
+        request.op === "jira-app.confirm"
+          ? Promise.resolve({ kind: "unavailable" })
+          : world.answer(request),
+    });
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Yes, connect" }),
+    );
+
+    await screen.findByText("Couldn't connect. Try again.");
+    expect(buttonNamed("Connect acme.atlassian.net")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Yes, connect" })).toBeNull();
+  });
+});
+
+describe("a bot in Jira", () => {
+  it("shows its name, and four things to do", async () => {
+    const server = serverFor(worldAt("connected"));
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await screen.findByText(CONNECTED);
+
+    expect(menuLabels(await openMenu(user))).toEqual([
+      `Copy @${NAME}`,
+      "Open Jira",
+      "Open Jira's apps",
+      "Remove from Jira",
+    ]);
+  });
+
+  it("adds the site where the environment has bots in two Jiras", async () => {
+    const world = worldAt("connected");
+    world.move("Reviewer", "connected");
+    const other = world.bots.find(({ title }) => title === "Reviewer");
+    if (other?.jiraApp.state !== "connected") throw new Error("no other bot");
+    other.jiraApp = { ...other.jiraApp, siteUrl: SECOND_SITE };
+    mount(serverFor(world), EDITABLE);
+
+    await screen.findByText(`@${NAME} · acme.atlassian.net`);
+  });
+
+  it.each([
+    {
+      says: ", and new issues in Support stop",
+      rows: [
+        jiraTrigger("running", "project:1", ["issue.created", "mention"], {}),
+        jiraTrigger("paused", "project:2", ["issue.assigned"], {
+          paused: true,
+        }),
+        jiraTrigger("elsewhere", "project:2", ["issue.transitioned"], {
+          installKey: "J1",
+        }),
+      ],
+    },
+    {
+      says: ", and assigned issues in all projects stop",
+      rows: [jiraTrigger("all", ALL_SCOPE, ["issue.assigned"], {})],
+    },
+    {
+      says: ", and 1 trigger stops",
+      rows: [jiraTrigger("unread", "project:9", ["issue.created"], {})],
+    },
+  ])("says on Remove what stops: '$says'", async ({ says, rows }) => {
+    const server = serverFor(worldAt("connected"));
+    server.state.bindings = rows;
+    server.state.optionsByProvider = {
+      jira: { root: [{ key: "project:1", label: "Support" }] },
+    };
+    const view = mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await screen.findByText(CONNECTED);
+    await openMenu(user);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Remove from Jira" }),
+    );
+    const asked = await screen.findByRole("dialog");
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    await waitFor(() => {
+      expect(asked.textContent).toContain(`Jira now${says}. Its name`);
+    });
+  });
+
+  it("is removed only after it is asked", async () => {
+    const server = serverFor(worldAt("connected"));
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await screen.findByText(CONNECTED);
+    await openMenu(user);
+
+    await user.click(
+      screen.getByRole("menuitem", { name: "Remove from Jira" }),
+    );
+    const asked = await screen.findByRole("dialog", {
+      name: `Remove ${NAME} from Jira?`,
+    });
+    expect(opsOf(server, "jira-app.disconnect")).toEqual([]);
+    await user.click(within(asked).getByRole("button", { name: "Remove" }));
+
+    await screen.findByRole("button", { name: "Connect Jira" });
+    expect(opsOf(server, "jira-app.disconnect")).toEqual([DISCONNECT]);
+  });
+});
+
+describe("a bot Jira would not take", () => {
+  it.each<[JiraAppRefusal, string, string | null]>([
+    ["app_limit", "Traycer can't add another bot to Jira right now", null],
+    ["name_unusable", "This name can't be shown in Jira", null],
+    ["not_added", "Couldn't add it to Jira", "Try again"],
+    ["removed_in_jira", "Removed in Jira", "Add again"],
+  ])("says why after %s until dismissed", async (refusal, line, again) => {
+    const server = serverFor(worldAt(refusal));
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+
+    await screen.findByText(line);
+    const offered = ["Try again", "Add again"].filter(
+      (name) => screen.queryByRole("button", { name }) !== null,
+    );
+    expect(offered).toEqual(again === null ? [] : [again]);
+    await user.click(buttonNamed("Dismiss"));
+
+    await screen.findByRole("button", { name: "Connect Jira" });
+    expect(screen.queryByText(line)).toBeNull();
+  });
+});
+
+describe("someone who can't edit the bot", () => {
+  it.each([
+    { state: "install", line: "Waiting for a Jira admin" },
+    { state: "connected", line: CONNECTED },
+  ])("sees where it stands at $state, and can end nothing", async (row) => {
+    const server = serverFor(worldAt(row.state));
+    mount(server, { ...EDITABLE, canEdit: false });
+    const user = userEvent.setup();
+    await screen.findByText(row.line);
+
+    for (const name of [
+      "Open Atlassian's page",
+      "Open again",
+      "Cancel",
+      "Remove",
+    ])
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    if (row.state === "install") {
+      expect(
+        screen.queryByRole("button", { name: "More for Jira" }),
+      ).toBeNull();
+      return;
+    }
+    expect(menuLabels(await openMenu(user))).not.toContain("Remove from Jira");
+  });
+});
+
+describe("a bot on today's Jira connection", () => {
+  it("keeps that row until its own name is connected", async () => {
+    const world = worldAt("none");
+    const server = serverFor(world);
+    sharedConnection(server, true);
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Give it its own name" }),
+    );
+    await screen.findByText(INSTALL);
+    expect(opsOf(server, "jira-app.connect")).toEqual([
+      { op: "jira-app.connect", bot: BOT },
+    ]);
+    expect(isChecked(screen.getByRole("switch", { name: "Jira" }))).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "Give it its own name" }),
+    ).toBeNull();
+
+    world.move(NAME, "connected");
+    sharedConnection(server, false);
+    windowFocused();
+
+    await screen.findByText(CONNECTED);
+    await waitFor(() => {
+      expect(screen.queryByRole("switch", { name: "Jira" })).toBeNull();
+    });
+  });
+});
+
+/** Moves the fake clock, with the reads it lets through. */
+async function advance(milliseconds: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(milliseconds);
+  });
+}
+
+function reads(server: Server): number {
+  return opsOf(server, "jira-app.get").length;
+}
+
+describe("watching a row that waits", () => {
+  it("looks every 3 seconds, for 15 minutes, and again on focus", async () => {
+    vi.useFakeTimers();
+    const server = serverFor(worldAt("install"));
+    mount(server, EDITABLE);
+    await advance(0);
+    expect(screen.getByText(INSTALL)).not.toBeNull();
+    const first = reads(server);
+
+    await advance(2_999);
+    expect(reads(server)).toBe(first);
+    await advance(1);
+    expect(reads(server)).toBe(first + 1);
+
+    vi.setSystemTime(Date.now() + 15 * 60_000);
+    // The read already due still goes; it is the last.
+    await advance(3_000);
+    const last = reads(server);
+    await advance(60_000);
+    expect(reads(server)).toBe(last);
+
+    windowFocused();
+    await advance(0);
+    expect(reads(server)).toBe(last + 1);
+  });
+
+  it("stops once the bot is connected", async () => {
+    vi.useFakeTimers();
+    const world = worldAt("install");
+    const server = serverFor(world);
+    mount(server, EDITABLE);
+    await advance(0);
+    expect(screen.getByText(INSTALL)).not.toBeNull();
+
+    world.move(NAME, "connected");
+    await advance(3_000);
+    await advance(1);
+    expect(screen.getByText(CONNECTED)).not.toBeNull();
+    const after = reads(server);
+    await advance(30_000);
+    windowFocused();
+    await advance(0);
+
+    expect(reads(server)).toBe(after);
+  });
+});

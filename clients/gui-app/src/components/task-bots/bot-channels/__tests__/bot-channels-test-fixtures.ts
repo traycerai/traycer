@@ -300,6 +300,10 @@ interface ServerState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** Answers the requests about a bot in Jira; null leaves one to the rest. */
+  jiraApp: (
+    request: BotConnectorSettingsRequest,
+  ) => Promise<BotConnectorSettingsResult> | null;
 }
 
 /**
@@ -1122,6 +1126,17 @@ function answerSettings(
   return { kind: "unavailable" };
 }
 
+/** A server that can't put bots in Jira, as its missing route reads. */
+function noJiraApp(
+  request: BotConnectorSettingsRequest,
+): Promise<BotConnectorSettingsResult> | null {
+  if (request.op !== "jira-app.get") return null;
+  return Promise.resolve({
+    kind: "ok",
+    answer: { op: request.op, jiraApp: { state: "unavailable" } },
+  });
+}
+
 export function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     channels: [DISABLED_SLACK],
@@ -1210,6 +1225,7 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    jiraApp: noJiraApp,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -1222,6 +1238,8 @@ export function createServer(init: Partial<ServerState>): Server {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
     requests.push(request);
+    const jira = state.jiraApp(request);
+    if (jira !== null) return jira;
     if (request.op === "bindings.list") {
       // The answer is what the server held when the read was asked.
       const asked = answer(request);
