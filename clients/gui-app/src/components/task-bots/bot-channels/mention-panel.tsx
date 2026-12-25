@@ -32,7 +32,6 @@ interface ServiceProps {
   readonly form: BotMentionsForm;
   readonly service: MentionService;
   readonly profile: string;
-  readonly renamed: boolean;
   readonly locked: boolean;
 }
 
@@ -74,13 +73,13 @@ function useMentionFocus(
 function MentionLine(
   props: ServiceProps & { readonly workspace: MentionWorkspace },
 ) {
-  const { service, profile, workspace, form, locked } = props;
+  const { service, workspace, form, locked } = props;
   const { names } = form;
   const edit =
     !names.lostTarget && names.editing?.workspace.id === workspace.id
       ? names.editing
       : null;
-  const name = names.display(workspace, props.renamed ? profile : null);
+  const name = names.display(workspace);
   const text = mentionText(service.provider, name);
   const field = useMentionFocus(edit !== null, locked, edit?.error ?? null);
 
@@ -403,18 +402,14 @@ function ScopeToken(props: {
 
 /** What to type on this service, and where when it is narrowed. */
 export function MentionDetails(props: ServiceProps) {
-  const { service, form, profile } = props;
+  const { service, form } = props;
   const { provider, choice, where } = service;
   const badgeClass =
     "max-w-full truncate rounded-md bg-foreground/6 px-2 py-1 text-ui-xs text-muted-foreground";
   const texts = new Set(
     service.workspaces.flatMap((workspace) => {
       if (form.names.failed.has(workspace.id)) return [];
-      const name = form.names.display(
-        workspace,
-        props.renamed ? profile : null,
-      );
-      return mentionText(provider, name) ?? [];
+      return mentionText(provider, form.names.display(workspace)) ?? [];
     }),
   );
   return (

@@ -80,9 +80,9 @@ import {
   type FirstPartyClientIdentity,
 } from "@traycer/protocol/framework/index";
 import {
-  hostStreamRpcRegistry,
-  type HostStreamRpcRegistry,
-} from "@traycer/protocol/host/registry";
+  desktopMainStreamRpcRegistry,
+  type DesktopMainStreamRpcRegistry,
+} from "@traycer/protocol/host/desktop-main-streams";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
@@ -150,7 +150,7 @@ export interface LocalHostInventorySubscriptionDeps {
   readonly openStreamClient: (
     endpoint: LocalHostEndpoint,
     userId: string,
-  ) => IHostStreamClient<HostStreamRpcRegistry> | null;
+  ) => IHostStreamClient<DesktopMainStreamRpcRegistry> | null;
   /**
    * One pushed registry answer, with the host's own clock at the read that
    * produced it.
@@ -194,7 +194,7 @@ export interface LocalHostInventorySubscription {
 export function startLocalHostInventorySubscription(
   deps: LocalHostInventorySubscriptionDeps,
 ): LocalHostInventorySubscription {
-  let client: IHostStreamClient<HostStreamRpcRegistry> | null = null;
+  let client: IHostStreamClient<DesktopMainStreamRpcRegistry> | null = null;
   let stream: HostInventoryStreamClient | null = null;
   let unsubscribeSupport: (() => void) | null = null;
   let attachedHostId: string | null = null;
@@ -464,7 +464,7 @@ export function createLocalHostInventoryStreamClient(deps: {
 }): (
   endpoint: LocalHostEndpoint,
   userId: string,
-) => IHostStreamClient<HostStreamRpcRegistry> | null {
+) => IHostStreamClient<DesktopMainStreamRpcRegistry> | null {
   return (endpoint, userId) => {
     if (hostVersionNeedsUpdate(endpoint.version, MINIMUM_HOST_VERSION))
       return null;
@@ -472,8 +472,8 @@ export function createLocalHostInventoryStreamClient(deps: {
       deps.hostTokens,
       processReleasedHosts,
     );
-    const client = new WsStreamClient<HostStreamRpcRegistry>({
-      registry: hostStreamRpcRegistry,
+    const client = new WsStreamClient<DesktopMainStreamRpcRegistry>({
+      registry: desktopMainStreamRpcRegistry,
       hostId: endpoint.hostId,
       userId,
       endpoint: (): HostTransportEndpoint | null => {

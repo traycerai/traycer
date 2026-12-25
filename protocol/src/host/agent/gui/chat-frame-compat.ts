@@ -9,6 +9,7 @@ import {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -21,6 +22,7 @@ export {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -2469,12 +2471,15 @@ function projectHeldRecordsFrame(
 }
 
 /**
- * Tool call stamps and the first minor that carries each. A peer below it
- * receives rows and `tool_call.completed` events without the stamp.
+ * Block stamps and the first minor that carries each. A peer below it receives
+ * rows and block events without the stamp.
  */
-const TOOL_CALL_STAMP_MINORS = [
+const BLOCK_STAMP_MINORS = [
   ["connectorProposal", CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR],
   ["nextSteps", CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR],
+  ["connectorPost", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
+  ["connectorLine", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
+  ["answersEvent", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
 ] as const;
 
 function withoutKeys(
@@ -2491,7 +2496,7 @@ function projectToolCallStampsFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  const stampsTheLineLacks: string[] = TOOL_CALL_STAMP_MINORS.filter(
+  const stampsTheLineLacks: string[] = BLOCK_STAMP_MINORS.filter(
     ([, minor]) => !(negotiated?.major === 1 && negotiated.minor >= minor),
   ).map(([stamp]) => stamp);
   if (stampsTheLineLacks.length === 0) return frame;

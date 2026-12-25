@@ -23,8 +23,6 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
   getTileSurfaceEnvironment,
-  hasTileSurfaceLiveFrame,
-  holdTileSurfaceLiveFrame,
   holdTileSurfacePaint,
   isTileSurfacePaintHeld,
   isTileSurfacePresented,
@@ -32,10 +30,14 @@ import {
   resetTileSurfaceEnvironmentRegistryForTesting,
   retractTileSurfacePresentation,
   subscribeTileSurfaceEnvironment,
-  subscribeTileSurfaceLiveFrames,
   subscribeTileSurfacePaintHold,
   type ReadyTileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import {
+  hasTileSurfaceLiveFrame,
+  holdTileSurfaceLiveFrame,
+  subscribeTileSurfaceLiveFrames,
+} from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { MAX_RETAINED_TOP_LEVEL_SURFACES } from "@/stores/tabs/top-level-surface-retention";
 import { advancePastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";

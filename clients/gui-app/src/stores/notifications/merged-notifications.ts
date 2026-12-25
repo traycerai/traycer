@@ -124,14 +124,14 @@ import {
   type HostNotificationChatSender,
   type HostOperationCommonPayload,
   type HostNotificationChatStoppedPayload,
-  type HostNotificationCloudEntryV214,
+  type HostNotificationCloudEntryV215,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
   type HostNotificationPresentation,
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV114,
+  type HostNotificationsCloudFeedRowV115,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -868,7 +868,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV114 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV115 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -2924,7 +2924,7 @@ export function rowFromHostEntry(
  * preview; strip only the preview so agent names and status prefixes stay verbatim.
  */
 function formatHostNotificationRowPresentation(
-  entry: HostNotificationCloudEntryV214,
+  entry: HostNotificationCloudEntryV215,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -3044,7 +3044,7 @@ export const rowFromAppLocalEntry = weakMapMemoize(
 );
 
 export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV114,
+  row: HostNotificationsCloudFeedRowV115,
 ): MergedNotificationRow {
   const { known, sender, chatSender, common } = validatedFeedPayload(row.entry);
   const fallback = formatHostNotificationRowPresentation(
@@ -3259,7 +3259,8 @@ function promptChatTitleOfKnown(
     known === null ||
     (known.kind !== "approval" &&
       known.kind !== "interview" &&
-      known.kind !== "agent_request")
+      known.kind !== "agent_request" &&
+      known.kind !== "bot_service")
   ) {
     return null;
   }
@@ -3352,6 +3353,9 @@ function navigationPayloadFromKnown(
   if (isCloudNoticePayload(known)) {
     return navigationPayloadForCloudNotice(known);
   }
+  if (isOwnChatPayload(known)) {
+    return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
+  }
   switch (known.kind) {
     case "chat":
       return navigationPayloadForChatStopped(known, readAt);
@@ -3363,10 +3367,6 @@ function navigationPayloadFromKnown(
         requestId: known.requestId,
         requestBlockId: known.blockId,
       };
-    case "agent_stalled":
-    case "workspace_operation_failed":
-    case "managed_command_delivery_parked":
-      return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     case "epic":
       // Old terminal-agent-stopped rows use the persisted `epic` payload
       // shape. The agent they name is a chat with the same id now, so the
@@ -3412,6 +3412,29 @@ function navigationPayloadFromKnown(
     case "workspace_recovery":
       return navigationPayloadForWorkspaceRecovery(known.epicId, known.chatId);
   }
+}
+
+/** Rows whose click opens the chat they name, and nothing in it. */
+const OWN_CHAT_PAYLOAD_KINDS = [
+  "agent_stalled",
+  "workspace_operation_failed",
+  "managed_command_delivery_parked",
+  "bot_service",
+] as const satisfies readonly HostNotificationKnownPayload["kind"][];
+
+type OwnChatPayload = Extract<
+  HostNotificationKnownPayload,
+  { readonly kind: (typeof OWN_CHAT_PAYLOAD_KINDS)[number] }
+>;
+
+const OWN_CHAT_PAYLOAD_KIND_SET: ReadonlySet<
+  HostNotificationKnownPayload["kind"]
+> = new Set(OWN_CHAT_PAYLOAD_KINDS);
+
+function isOwnChatPayload(
+  known: HostNotificationKnownPayload,
+): known is OwnChatPayload {
+  return OWN_CHAT_PAYLOAD_KIND_SET.has(known.kind);
 }
 
 type TaskMoveRowPayload = Extract<

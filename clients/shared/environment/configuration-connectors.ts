@@ -22,6 +22,10 @@ import {
   type GithubPersonLink,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  slackServiceResponseReaderSchema,
+  type SlackServiceResponse,
+} from "@traycer/protocol/environment/slack-service";
+import {
   EnvironmentCloudError,
   environmentPath,
   errorBodyCode,
@@ -124,6 +128,21 @@ export async function listConfigurationConnectors(
     throw new EnvironmentCloudError("invalid", "Could not read connectors.");
   }
   return response;
+}
+
+/** What Slack's row adds to the list. Null from a server that has no such read. */
+export async function readConfigurationSlackService(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<SlackServiceResponse | null> {
+  const answer = await readSettings(
+    cloud,
+    `${environmentPath(environmentId)}/connector-services/slack`,
+    [],
+    null,
+  );
+  if (answer.status === 404) return null;
+  return parseSettings(answer, slackServiceResponseReaderSchema);
 }
 
 /** Start an enabled direct install and validate its authorization destination. */
