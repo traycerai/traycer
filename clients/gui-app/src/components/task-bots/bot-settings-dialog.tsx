@@ -14,6 +14,7 @@ import {
   type Ref,
 } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -28,18 +29,25 @@ import {
   LeaveBotSettingsContext,
   ShowBotTaskContext,
 } from "@/components/task-bots/bot-settings-leave";
+import { WindowKeptContext } from "@/components/task-bots/window-kept";
 import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import {
   gitlabStartScope,
   isGitlabPlaceOff,
 } from "./bot-channels/gitlab/gitlab-channel-model";
-import { useGitlabChannel } from "./bot-channels/gitlab/use-gitlab-channel";
+import {
+  useGitlabChannel,
+  type GitlabChannel,
+} from "./bot-channels/gitlab/use-gitlab-channel";
 import {
   useBotMentions,
   type BotMentionsForm,
 } from "./bot-channels/use-bot-mentions";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
-import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
+import {
+  useSlackRow,
+  type SlackRow,
+} from "@/components/task-bots/bot-channels/use-slack-row";
 import {
   HANDLE_FIELD,
   inChatService,
@@ -62,12 +70,39 @@ import {
   type BotTriggersController,
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import {
+  PortalConcealmentProvider,
+  usePortalConcealed,
+} from "@/components/ui/portal-concealment-context";
+import { BotWindowPlaceContext } from "@/components/task-bots/bot-window-place";
+import {
+  ConnectorTrip,
+  SettingsOverTask,
+  type ConnectorTripLine,
+} from "@/components/task-bots/connector-trip";
+import {
+  useConnectorTrip,
+  type ConnectorTripControl,
+} from "@/components/task-bots/use-connector-trip";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import { connectorSettingsIntent } from "@/lib/settings-navigation";
+import {
+  closeSystemOverlay,
+  connectorSettingsIntent,
+  navigateToSettingsSection,
+  openSettingsSection,
+} from "@/lib/settings-navigation";
+import { settingsSectionFromPath } from "@/stores/tabs/kinds/settings";
+import {
+  activateTabIntent,
+  existingEpicTabIntent,
+  openEpicTabIntent,
+} from "@/lib/tab-navigation";
+import { useTabsStore } from "@/stores/tabs/store";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
 import { useTriggersOpening } from "@/hooks/bot-triggers/use-triggers-opening";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { useLeaveSettingsForTask } from "@/components/settings/environment/use-leave-settings-for-task";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
@@ -77,12 +112,26 @@ import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
   type BotWebhookOpening,
   closeBotSettings,
+  openBotView,
+  requestUsage,
+  takeWaitingBotView,
+  type BotViewRequest,
   settleUsageBotSettings,
   type PendingUsage,
   type TriggersOpening,
   useBotSettingsDialogStore,
   type BotSettingsAnchorLease,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import {
+  actingPermissionRole,
+  taskRefusesAccess,
+} from "@/stores/epics/open-epic/task-access";
+import {
+  endUnaskedLeave,
+  useUnaskedBotLeaveStore,
+  type UnaskedBotLeave,
+} from "@/stores/task-bots/unasked-bot-leave-store";
 import { useRenameCanvasTabCommit } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -160,11 +209,42 @@ function PendingUsageEditor({
 }
 
 /**
- * The bot settings dialog for the task this surface shows. Mounted once per
- * task surface; it draws while `openBotSettings` names a bot of this task, or
- * Archive bot's or Delete bot's confirm alone while `openBotConfirm` does.
+ * The bot settings dialog for the task this surface shows, and beside it the
+ * bots leaving the task with no window to ask. Mounted once per task surface.
  */
 export function BotSettingsDialogMount(props: {
+  readonly usageActive?: boolean;
+  readonly epicId: string;
+}): ReactNode {
+  const { epicId } = props;
+  const leaves = useUnaskedBotLeaveStore((state) => state.leaves);
+  const mounted = useMaybeOpenEpicHandle() !== null;
+  return (
+    <>
+      <OpenBotWindow {...props} />
+      {leaves.map((leave) =>
+        mounted && leave.taskId === epicId ? (
+          <BotLeaveConfirm
+            key={leave.id}
+            epicId={epicId}
+            botChatId={leave.botChatId}
+            view={leave.view}
+            unasked={leave}
+            opener={null}
+            anchor={null}
+            onClose={() => endUnaskedLeave(leave.id)}
+          />
+        ) : null,
+      )}
+    </>
+  );
+}
+
+/**
+ * Draws while `openBotSettings` names a bot of this task, or Archive bot's or
+ * Delete bot's confirm alone while `openBotConfirm` does.
+ */
+function OpenBotWindow(props: {
   readonly usageActive?: boolean;
   readonly epicId: string;
 }): ReactNode {
@@ -195,9 +275,12 @@ export function BotSettingsDialogMount(props: {
         epicId={props.epicId}
         botChatId={target.botChatId}
         view={target.view}
-        opening={target.opening}
+        unasked={null}
         opener={target.opener}
         anchor={target.anchor}
+        onClose={() =>
+          closeSettingsOf(props.epicId, target.botChatId, target.opening)
+        }
       />
     );
   }
@@ -236,11 +319,7 @@ function BotSettingsDialog(props: {
   const chat = useEpicStore((state) =>
     chatRow(state.chats.byId, props.botChatId),
   );
-  const unavailable = useEpicStore(
-    (state) =>
-      state.chatRecordListFailed ||
-      (state.snapshotLoaded && state.chatRecordListAuthoritative),
-  );
+  const unavailable = useEpicStore(chatRecordsKnown);
   const unavailableBot =
     props.botOwnerKey !== undefined &&
     (chat === null ? unavailable : props.botOwnerKey !== chat.userId);
@@ -305,6 +384,14 @@ function BotSettingsEditor(props: {
   );
 }
 
+/** Whether a chat the task doesn't list isn't there, or is only not read yet. */
+function chatRecordsKnown(state: OpenEpicState): boolean {
+  return (
+    state.chatRecordListFailed ||
+    (state.snapshotLoaded && state.chatRecordListAuthoritative)
+  );
+}
+
 /**
  * Archive bot's or Delete bot's confirm, opened from the bot's row: the same
  * confirm, with the same rules, its settings open, here without the settings.
@@ -319,11 +406,14 @@ function BotLeaveConfirm(props: {
   readonly epicId: string;
   readonly botChatId: string;
   readonly view: "archive" | "delete";
-  readonly opening: number;
+  /** The press that confirms by itself, for a person who skips this window. */
+  readonly unasked: UnaskedBotLeave | null;
   readonly opener: HTMLElement | null;
-  readonly anchor: BotSettingsAnchorLease;
+  readonly anchor: BotSettingsAnchorLease | null;
+  /** Ends this opening only. */
+  readonly onClose: () => void;
 }): ReactNode {
-  const { epicId, botChatId, opening, anchor } = props;
+  const { epicId, botChatId, anchor, unasked, onClose } = props;
   const sessionHostId = useEpicSessionHostId();
   const chat = useEpicStore((state) => chatRow(state.chats.byId, botChatId));
   const canEditTask = isEditableRole(useEpicPermissionRole());
@@ -338,34 +428,43 @@ function BotLeaveConfirm(props: {
     chat.ownedByViewer &&
     canEditTask &&
     powers !== "set-aside";
+  // A press with no window outlives its task's surface, and a task opened
+  // again says who may edit it, and which bots it has, a little later.
+  const waits = useEpicStore(
+    (state) =>
+      unasked !== null &&
+      ((actingPermissionRole(state) === null && !taskRefusesAccess(state)) ||
+        (chat === null && !chatRecordsKnown(state))),
+  );
+  const over = !eligible && !waits;
+  const closeNow = useEffectEvent(onClose);
   useEffect(() => {
-    if (!eligible) closeSettingsOf(epicId, botChatId, opening);
-  }, [eligible, epicId, botChatId, opening]);
+    if (over) closeNow();
+  }, [over]);
   const completion = useRef<(() => void) | null>(null);
   const present = (): void => {
-    if (completion.current === null) completion.current = anchor.present();
+    if (anchor === null || completion.current !== null) return;
+    completion.current = anchor.present();
   };
   const completeFocusReturn = (): void => {
     completion.current?.();
     completion.current = null;
   };
-  const close = (): void => {
-    closeSettingsOf(epicId, botChatId, opening);
-  };
   if (!eligible) return null;
   const onOpenChange = (open: boolean): void => {
-    if (!open) close();
+    if (!open) onClose();
   };
   if (props.view === "delete") {
     return (
       <DeleteBotDialog
         epicId={epicId}
         bot={chat}
+        unasked={unasked}
         returnFocusTo={props.opener}
         onPresent={present}
         onFocusReturnComplete={completeFocusReturn}
         onOpenChange={onOpenChange}
-        onDeleted={close}
+        onDeleted={onClose}
       />
     );
   }
@@ -374,11 +473,12 @@ function BotLeaveConfirm(props: {
       epicId={epicId}
       bot={chat}
       hostId={hostId}
+      unasked={unasked}
       returnFocusTo={props.opener}
       onPresent={present}
       onFocusReturnComplete={completeFocusReturn}
       onOpenChange={onOpenChange}
-      onArchived={close}
+      onArchived={onClose}
     />
   );
 }
@@ -602,28 +702,34 @@ function useEditorVisit(props: BotSettingsFormProps) {
   return { visit, connect, sheet: visit?.sheet ?? props.sheet };
 }
 
-function ConnectorSections(props: {
+/** The services whose rows in Channels act at once, each on its own. */
+interface ConnectorRows {
+  readonly slack: SlackRow;
+  readonly gitlab: GitlabChannel;
+}
+
+/**
+ * What the connector tabs hold that a window off the screen must keep: their
+ * own contents go with it. A trip to Slack's page is one such thing, and that
+ * the form the window was opened on has been opened is another.
+ */
+function ConnectorsKept(props: {
   readonly hostId: string;
-  readonly onAsk: (() => void) | null | undefined;
-  readonly tab: string;
-  readonly connectors: BotConnectorForms;
-  /** A write of this window is under way, so nothing else may start. */
-  readonly busy: boolean;
   readonly name: string;
+  readonly connectors: BotConnectorForms;
   readonly triggersOn: TriggersOpening | null;
   /** Closes the window, once what it holds unsaved is settled. */
   readonly onLeave: () => void;
-  readonly visit: EditorVisit | null;
-  /** Runs `close` now, or once nothing unsaved is lost by it. */
-  readonly leaveFor: LeaveSettings;
+  readonly onRename: () => void;
+  /** A write of this window is under way, so nothing else may start. */
+  readonly busy: boolean;
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
   ) => void;
-  readonly onRename: () => void;
+  readonly children: (rows: ConnectorRows) => ReactNode;
 }): ReactNode {
-  const { channels, triggers, webhooks, sandboxRemoved } = props.connectors;
-  // Here and not in its tab, whose end would lose a trip to Slack's page.
+  const { channels, triggers, mentions, sandboxRemoved } = props.connectors;
   const slack = useSlackRow({
     bot: channels.bot,
     botName: props.name,
@@ -633,16 +739,43 @@ function ConnectorSections(props: {
     onRename: props.onRename,
     onHandle: () => channels.setPanel("slack"),
   });
-  const { visit, connect } = props;
   useTriggersOpening(props.triggersOn, triggers, props.onLeave);
   const gitlab = useGitlabChannel({
     bot: channels.bot,
     hostId: props.hostId,
     writable: channels.canEdit && !props.busy,
-    mayChange: props.connectors.mentions.canEdit,
+    mayChange: mentions.canEdit,
     sandboxRemoved,
-    openConnectors: (connected) => connect("gitlab", connected),
+    openConnectors: (connected) => props.connect("gitlab", connected),
   });
+  const [owner] = useState(() => ({}));
+  return (
+    <WindowKeptContext value={owner}>
+      {props.children({ slack, gitlab })}
+    </WindowKeptContext>
+  );
+}
+
+function ConnectorSections(props: {
+  readonly hostId: string;
+  readonly onAsk: (() => void) | null | undefined;
+  readonly tab: string;
+  readonly connectors: BotConnectorForms;
+  readonly rows: ConnectorRows;
+  /** A write of this window is under way, so nothing else may start. */
+  readonly busy: boolean;
+  readonly name: string;
+  readonly visit: EditorVisit | null;
+  /** Runs `close` now, or once nothing unsaved is lost by it. */
+  readonly leaveFor: LeaveSettings;
+  readonly connect: (
+    provider: ConnectorProviderId,
+    success: () => void,
+  ) => void;
+}): ReactNode {
+  const { channels, triggers, webhooks, sandboxRemoved } = props.connectors;
+  const { visit, connect } = props;
+  const { slack, gitlab } = props.rows;
   const visitAllowed = channels.canEdit || triggers.canEdit;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
@@ -1320,6 +1453,8 @@ function useWindowClosing(input: {
   }, [landed]);
   return {
     asking: closing.asking,
+    /** Asked to close, and neither closed nor staying yet. */
+    unsettled: [closing.asking, closing.leaving, webhook.asking].includes(true),
     stay,
     /** Asked to close the window with `close`. */
     request: (close: () => void, opener: HTMLElement | null): void => {
@@ -1612,6 +1747,7 @@ function WindowTabs(props: {
 
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const { epicId, chat, connectors } = props;
+  const concealed = usePortalConcealed();
   const canEditTask = isEditableRole(useEpicPermissionRole());
   const canWriteOwn = useCanWriteOwn(chat);
   const visibility = useBotVisibility({
@@ -1627,7 +1763,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       ? "profile"
       : openingTab(connectors),
   );
-  const { visit, connect, sheet } = useEditorVisit(props);
+  const { visit, connect: openVisit, sheet } = useEditorVisit(props);
+  const trip = useConnectorTrip(props.opening);
+  const connect: typeof openVisit = (provider, success) => {
+    if (!trip.start(provider, success)) openVisit(provider, success);
+  };
   const slot = useWriteSlot<WindowWrite>();
   const triggers = heldTriggers(connectors);
   const saving = slot.holder === "save";
@@ -1672,7 +1812,30 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const nameTaken = useNameTakenByOtherBot(chat, profile.values.name);
   useFocusKept(busy);
   const saveDisabled = busy || nameTaken || profile.nameMissing;
-  const settled = !busy && !dirty && visit === null;
+  const closeWindow = (): void =>
+    closeSettingsOf(epicId, chat.id, props.opening);
+  useLeaveWithSettings(() => {
+    trip.comeBack();
+    closing.request(closeWindow, null);
+  });
+  useMakeWay({
+    form: props,
+    trip,
+    held: [
+      busy,
+      channels.sending,
+      dirty,
+      triggers.held,
+      webhookTyping(connectors).held,
+    ].includes(true),
+    close: (then) =>
+      closing.request(() => {
+        closeWindow();
+        then();
+      }, null),
+    unsettled: closing.unsettled,
+  });
+  const settled = !busy && !dirty && visit === null && !trip.on;
   const onAsk = useAskInChat(
     props,
     slot.take,
@@ -1683,8 +1846,6 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     else setTab(next);
   };
   const nameWanted = useRef(false);
-  const closeWindow = (): void =>
-    closeSettingsOf(epicId, chat.id, props.opening);
   const requestClose = (): void => {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
     else closing.request(closeWindow, null);
@@ -1712,7 +1873,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     save(true);
   };
 
-  const form = (
+  const form = (rows: ConnectorRows | null): ReactNode => (
     <>
       <DialogHeader className={props.boxes.header}>
         <DialogTitle className="flex min-w-0 items-center gap-2.5">
@@ -1751,23 +1912,18 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               saving={saving}
             />
           </TabsContent>
-          {connectors !== null ? (
+          {connectors !== null && rows !== null ? (
             <ConnectorSections
               hostId={props.hostId}
               onAsk={onAsk}
               tab={tab}
               name={chat.title}
               connectors={connectors}
+              rows={rows}
               busy={busy}
               visit={visit}
               leaveFor={leaveForChat}
               connect={connect}
-              triggersOn={props.triggersOn}
-              onLeave={requestClose}
-              onRename={() => {
-                nameWanted.current = true;
-                showTab("profile");
-              }}
             />
           ) : null}
         </div>
@@ -1775,6 +1931,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       {tab === "channels" ? (
         <FailedNotice text={channelsFailure(channels.failed, connectors)} />
       ) : null}
+      {tab === "triggers" ? <TripNotice line={trip.line} /> : null}
       {tab === "profile" ? (
         <DialogFooter className={props.boxes.footer}>
           <ProfileFooter
@@ -1799,7 +1956,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       ) : null}
     </>
   );
-  return (
+  const surface = (rows: ConnectorRows | null): ReactNode => (
     <BotSettingsSurface
       key={sheet ? "sheet" : "dialog"}
       sheet={sheet}
@@ -1807,11 +1964,189 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       anchor={props.anchor}
       form={
         <LeaveBotSettingsContext value={leaveForTask}>
-          {form}
+          {form(rows)}
         </LeaveBotSettingsContext>
       }
       onClose={requestClose}
     />
+  );
+  return (
+    <>
+      <PortalConcealmentProvider value={concealed || trip.aside}>
+        {connectors === null ? (
+          surface(null)
+        ) : (
+          <ConnectorsKept
+            hostId={props.hostId}
+            name={chat.title}
+            connectors={connectors}
+            triggersOn={props.triggersOn}
+            onLeave={requestClose}
+            onRename={() => {
+              nameWanted.current = true;
+              showTab("profile");
+            }}
+            busy={busy}
+            connect={connect}
+          >
+            {surface}
+          </ConnectorsKept>
+        )}
+      </PortalConcealmentProvider>
+      <TripUnderWay
+        trip={trip}
+        hostId={props.hostId}
+        epicId={epicId}
+        viewTabId={props.viewTabId}
+      />
+    </>
+  );
+}
+
+/**
+ * Another bot was asked for while this window is aside: it comes back, and
+ * settles what it holds as at any close, before the other opens.
+ */
+function useMakeWay(input: {
+  readonly form: BotSettingsFormProps;
+  readonly trip: ConnectorTripControl;
+  /** It holds, or is writing, what a close has to settle. */
+  readonly held: boolean;
+  readonly close: (then: () => void) => void;
+  /** The person has yet to say whether this window closes. */
+  readonly unsettled: boolean;
+}): void {
+  const { form, trip, held, close, unsettled } = input;
+  const { epicId, opening, viewTabId } = form;
+  const botChatId = form.chat.id;
+  const place = use(BotWindowPlaceContext);
+  const navigate = useNavigate();
+  const leaveForTask = useLeaveSettingsForTask();
+  const asked = useRef<BotViewRequest | null>(null);
+  const waiting = useBotSettingsDialogStore((state) =>
+    state.target?.opening === opening ? state.waiting : null,
+  );
+  /** Brings this window to where it can be seen. */
+  const show = (): void => {
+    if (place.over === "task") {
+      closeSystemOverlay();
+      activateTabIntent(
+        navigate,
+        existingEpicTabIntent({
+          epicId,
+          tabId: viewTabId,
+          focus: undefined,
+        }),
+        undefined,
+      );
+    } else if (place.behind) {
+      navigateToSettingsSection(
+        settingsSectionFromPath(
+          useTabsStore.getState().systemTabs.settings?.lastPath ?? null,
+        ),
+      );
+    }
+  };
+  const answer = useEffectEvent((): void => {
+    const next = takeWaitingBotView();
+    if (next === null) return;
+    const { usage } = next;
+    const adds = usage !== undefined && startsAdding(usage);
+    const same =
+      next.botChatId === botChatId && next.view === "settings" && !adds;
+    trip.comeBack();
+    // The question, or the window itself, has to be seen to be answered.
+    if (same || held) show();
+    if (same) {
+      next.releaseAnchor?.();
+      return;
+    }
+    asked.current = next;
+    close(() => {
+      asked.current = null;
+      if (usage !== undefined) {
+        if (requestUsage(usage))
+          leaveForTask(next.taskId, () => settleUsageBotSettings(usage, null));
+        return;
+      }
+      // Nothing moved, or both were over Settings, which is still up.
+      if (!held || (next.holderId !== undefined && place.over !== "task")) {
+        openBotView(next);
+        return;
+      }
+      // Picked in Settings, so it opens over Settings.
+      if (next.holderId !== undefined) {
+        openSettingsSection("mcp-servers", () => openBotView(next));
+        return;
+      }
+      // Asked for in a task, so it opens in its own.
+      closeSystemOverlay();
+      activateTabIntent(
+        navigate,
+        openEpicTabIntent({ epicId: next.taskId, focus: undefined }),
+        undefined,
+      );
+      openBotView(next);
+    });
+  });
+  // Only the window that made the trip answers, where a task has two tabs.
+  const mine = trip.on;
+  useEffect(() => {
+    if (waiting !== null && mine) answer();
+  }, [waiting, mine]);
+  // However the person came to keep this window, the other isn't coming.
+  useEffect(() => {
+    if (unsettled) return;
+    asked.current?.releaseAnchor?.();
+    asked.current = null;
+  }, [unsettled]);
+}
+
+/** Whether it starts adding something, which the same bot's window would not. */
+function startsAdding({ adding, webhook }: PendingUsage): boolean {
+  return adding !== null || webhook !== undefined;
+}
+
+/** Runs `leave` when the Settings page that this window was opened over closes. */
+function useLeaveWithSettings(leave: () => void): void {
+  const place = use(BotWindowPlaceContext);
+  const closed = place.over === "settings" && place.closed;
+  const onClosed = useEffectEvent(leave);
+  useEffect(() => {
+    if (closed) onClosed();
+  }, [closed]);
+}
+
+/** Runs the trip that connects a service, beside the window that it puts aside. */
+function TripUnderWay(props: {
+  readonly trip: ConnectorTripControl;
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly viewTabId: string;
+}): ReactNode {
+  const { trip } = props;
+  const { provider, rowOverTask } = trip;
+  return (
+    <>
+      {provider === null || trip.ended ? null : (
+        <ConnectorTrip
+          hostId={props.hostId}
+          provider={provider}
+          onUnderWay={trip.underWay}
+          onRoleRefused={trip.roleRefused}
+          onEnd={trip.end}
+        />
+      )}
+      {rowOverTask === null ? null : (
+        <SettingsOverTask
+          row={rowOverTask}
+          epicId={props.epicId}
+          viewTabId={props.viewTabId}
+          ended={trip.ended}
+          onBack={trip.comeBack}
+        />
+      )}
+    </>
   );
 }
 
@@ -1909,6 +2244,20 @@ function FailedNotice(props: { readonly text: string | null }): ReactNode {
   return props.text === null ? null : (
     <p role="alert" className="text-ui-xs text-destructive">
       {props.text}
+    </p>
+  );
+}
+
+/** Why the service that Triggers went to connect isn't connected. */
+function TripNotice(props: {
+  readonly line: ConnectorTripLine | null;
+}): ReactNode {
+  const { line } = props;
+  if (line === null || !line.waits)
+    return <FailedNotice text={line?.text ?? null} />;
+  return (
+    <p role="status" className="text-ui-xs text-muted-foreground">
+      {line.text}
     </p>
   );
 }

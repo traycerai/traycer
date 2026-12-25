@@ -942,6 +942,24 @@ describe("Trigger list place names", () => {
     expect(ruleReads()).toHaveLength(1);
   });
 
+  it("names a rule stored by its id alone as Sentry does", async () => {
+    const server = createServer({
+      bindings: [
+        sentryRow("project:123", [
+          { kind: "alert.triggered", parameters: { rules: ["id:1"] } },
+        ]),
+      ],
+      options: PROJECTS,
+      intercept: answerRules(() =>
+        Promise.resolve(rulesAnswer([{ key: "1", label: "Checkout spike" }])),
+      ),
+    });
+    mountSection(server, { ...BASE, services: [SENTRY_FORM] });
+
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    expect(await within(list).findByText("Checkout spike")).toBeTruthy();
+  });
+
   it("reads the later pages of places only for a trigger with no stored name", async () => {
     const named: ConnectorBindingDetails = {
       ...stored({

@@ -620,7 +620,7 @@ const queryClient = createPageQueryClient();
 const CONNECT_RUNNER =
   SETTINGS_GITLAB === "off" ? gitlabConnectRunner(HOST_ID) : null;
 const runnerHost =
-  CONNECT_RUNNER ??
+  CONNECT_RUNNER?.runner ??
   (PARAMS.has("settings-triggers")
     ? signInTriggerRunner(HOST_ID)
     : createFixtureRunnerHost());
@@ -1514,7 +1514,7 @@ if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null) {
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   });
 }
-await CONNECT_RUNNER?.signInFixture();
+await CONNECT_RUNNER?.signIn();
 
 const SETTINGS_THREAD_ID = "bot-row-idle-thread";
 const SETTINGS_BOT_DESCRIPTION =

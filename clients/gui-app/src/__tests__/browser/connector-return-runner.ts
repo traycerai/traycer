@@ -5,37 +5,22 @@ import type {
 } from "@traycer-clients/shared/platform/connector-return";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 
-export interface ConnectorReturnRunner<T extends IRunnerHost> {
-  readonly runner: T;
+interface ConnectorReturnRunner {
+  /** The runner with a browser and a way back, as the desktop app has them. */
+  readonly runner: IRunnerHost;
   /** The addresses given to the browser, in order. */
   readonly opened: () => readonly string[];
   readonly breakBrowser: () => void;
-  /** The ids of the attempts the app has saved. */
   readonly attempts: () => readonly string[];
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
 }
 
-/** The attempts the app has saved, as they outlast its page. */
-export interface KeptAttempts {
-  /** Those an earlier opening of the page left. */
-  readonly begun: readonly ConnectorAttemptRecord[];
-  readonly keep: (records: readonly ConnectorAttemptRecord[]) => void;
-}
-
-/** Nothing outlasts the page. */
-export const NO_KEPT_ATTEMPTS: KeptAttempts = {
-  begun: [],
-  keep: () => undefined,
-};
-
-/** `base` with a browser and a way back, as the desktop app has them. */
-export function withConnectorReturns<T extends IRunnerHost>(
-  base: T,
-  { begun, keep }: KeptAttempts,
-): ConnectorReturnRunner<T> {
-  const saved = new Map<string, ConnectorAttemptRecord>(
-    begun.map((record) => [record.attemptId, record]),
-  );
+/** `saved` holds the attempts begun before, and `keep` gets each change to them. */
+export function connectorReturnRunner(
+  base: IRunnerHost,
+  saved: Map<string, ConnectorAttemptRecord>,
+  keep: (records: readonly ConnectorAttemptRecord[]) => void,
+): ConnectorReturnRunner {
   const store: ConnectorReturnStore = {
     save: (_scope, record) => {
       saved.set(record.attemptId, record);
@@ -52,7 +37,7 @@ export function withConnectorReturns<T extends IRunnerHost>(
   const opened: string[] = [];
   let browserOpens = true;
   const deliveries = new Set<(delivery: ConnectorReturnDelivery) => void>();
-  const runner = new Proxy<T>(base, {
+  const runner = new Proxy<IRunnerHost>(base, {
     get(target, property) {
       switch (property) {
         case "connectorReturnStore":

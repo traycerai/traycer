@@ -13,7 +13,10 @@ import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fix
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
 import type { ProposalEnvironmentResolver } from "@/components/chat/segments/connector-proposal-policy";
-import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
+import {
+  ProposalEditContext,
+  ProposalWriteContext,
+} from "@/components/chat/segments/trigger-proposal-context";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -329,27 +332,29 @@ export function ConnectorProposalFixture(): ReactNode {
           fallback={null}
         >
           <TooltipProvider>
-            <ProposalEditContext value>
-              <ChatTileSessionContext value={SESSION}>
-                <UnifiedConnectorConnectMount />
-                <main className="min-h-screen bg-background px-3.5 py-5 text-foreground sm:px-14 sm:py-6">
-                  <div
-                    data-testid="proposal-column"
-                    className="mx-auto flex w-full max-w-3xl flex-col gap-3"
-                  >
-                    <ConnectorProposalLive
-                      key={`${state.catalogueId}-${String(state.revision)}`}
-                      blockId={`proposal-${String(state.revision)}`}
-                      catalogueId={state.catalogueId}
-                      dismissed={false}
-                      environmentResolver={RESOLVER}
-                      connect={undefined}
-                      dismiss={() => undefined}
-                    />
-                  </div>
-                </main>
-              </ChatTileSessionContext>
-            </ProposalEditContext>
+            <ProposalWriteContext value>
+              <ProposalEditContext value={state.role !== "viewer"}>
+                <ChatTileSessionContext value={SESSION}>
+                  <UnifiedConnectorConnectMount />
+                  <main className="min-h-screen bg-background px-3.5 py-5 text-foreground sm:px-14 sm:py-6">
+                    <div
+                      data-testid="proposal-column"
+                      className="mx-auto flex w-full max-w-3xl flex-col gap-3"
+                    >
+                      <ConnectorProposalLive
+                        key={`${state.catalogueId}-${String(state.revision)}`}
+                        blockId={`proposal-${String(state.revision)}`}
+                        catalogueId={state.catalogueId}
+                        dismissed={false}
+                        environmentResolver={RESOLVER}
+                        connect={undefined}
+                        dismiss={() => undefined}
+                      />
+                    </div>
+                  </main>
+                </ChatTileSessionContext>
+              </ProposalEditContext>
+            </ProposalWriteContext>
           </TooltipProvider>
         </HostRuntimeProvider>
       </RunnerHostProvider>

@@ -6,6 +6,7 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import type { SentryWaitingReason } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorAttemptRecordSchema,
+  type ConnectorAttemptRecord,
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
@@ -25,7 +26,7 @@ import {
 import { ConnectorPageHarness } from "./connector-page-harness";
 import { gitlabScenes } from "./gitlab-scenes";
 import { ConnectorPageRunner } from "./connector-page-runner";
-import { withConnectorReturns } from "./connector-return-runner";
+import { connectorReturnRunner } from "./connector-return-runner";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
@@ -297,13 +298,15 @@ const base = new ConnectorPageRunner({
 /** Where the attempts outlast the page, for `?back=` to find them. */
 const ATTEMPTS = "connector-list-attempts";
 const back = query.get("back");
-const begun =
+const saved = new Map<string, ConnectorAttemptRecord>(
   back === null
     ? []
     : z
         .array(connectorAttemptRecordSchema)
-        .parse(JSON.parse(sessionStorage.getItem(ATTEMPTS) ?? "[]"));
-for (const { attemptId, provider, selection } of begun) {
+        .parse(JSON.parse(sessionStorage.getItem(ATTEMPTS) ?? "[]"))
+        .map((record) => [record.attemptId, record]),
+);
+for (const { attemptId, provider, selection } of saved.values()) {
   world.resume(attemptId, provider);
   if (back === "connected" && selection.catalogueId !== null)
     world.finish(selection.catalogueId, "Acme", 1);
@@ -317,10 +320,9 @@ for (const { attemptId, provider, selection } of begun) {
       },
     });
 }
-const desktop = withConnectorReturns(base, {
-  begun,
-  keep: (records) => sessionStorage.setItem(ATTEMPTS, JSON.stringify(records)),
-});
+const connectorReturn = connectorReturnRunner(base, saved, (records) =>
+  sessionStorage.setItem(ATTEMPTS, JSON.stringify(records)),
+);
 
 const TOOLS = [
   "search_documents",
@@ -382,13 +384,13 @@ const queryClient = createPageQueryClient();
 window.__connectorList = {
   answer: (operation, answer) => world.answer(operation, answer),
   requests: () => [...world.requests],
-  opened: desktop.opened,
-  breakBrowser: desktop.breakBrowser,
+  opened: connectorReturn.opened,
+  breakBrowser: connectorReturn.breakBrowser,
   finish: (id, account, bots) => world.finish(id, account, bots),
   connect: (id) => world.connect(id, null, 0),
   finishTools: (id) => world.finishTools(id),
-  attempts: desktop.attempts,
-  deliver: desktop.deliver,
+  attempts: connectorReturn.attempts,
+  deliver: connectorReturn.deliver,
   rereadPage: () => queryClient.invalidateQueries(),
   hold: (request) => world.hold(request),
   release: () => world.release(),
@@ -399,7 +401,7 @@ if (root === null) throw new Error("fixture root missing");
 createRoot(root).render(
   <ConnectorPageHarness
     queryClient={queryClient}
-    runner={desktop.runner}
+    runner={connectorReturn.runner}
     signedIn={base.signInFixture()}
     messengerFactory={messengerFactory}
     source={SOURCE}

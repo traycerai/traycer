@@ -246,25 +246,26 @@ export function mount(changes: Partial<Scene>) {
   };
 }
 
-/** The card, once the connector right that its answers wait for is read. */
+/** Until the connector right that the adding answers wait for is read. */
+async function rightRead(): Promise<void> {
+  if (!readsRight) return;
+  await waitFor(() => {
+    expect(calls.some((call) => "op" in call && call.op === RIGHT)).toBe(true);
+    expect(
+      queryClient.isFetching({
+        predicate: (query) => query.queryKey.includes("mentions"),
+      }),
+    ).toBe(0);
+  });
+  // The query client tells its watchers a timer turn after it has answered.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+}
+
 export async function card(heading: string, name: string) {
   const region = await screen.findByRole("region", {
     name: `${heading}: ${name}`,
   });
-  if (readsRight) {
-    await waitFor(() => {
-      expect(calls.some((call) => "op" in call && call.op === RIGHT)).toBe(
-        true,
-      );
-      expect(
-        queryClient.isFetching({
-          predicate: (query) => query.queryKey.includes("mentions"),
-        }),
-      ).toBe(0);
-    });
-    // The query client tells its watchers a timer turn after it has answered.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  }
+  await rightRead();
   return region;
 }
 
@@ -272,8 +273,9 @@ export function button(name: string) {
   return screen.getByRole("button", { name });
 }
 
-/** For an answer, which shows once the connector right is read. */
-export function findButton(name: string) {
+/** An answer as it stands once the connector right is read. */
+export async function findButton(name: string) {
+  await rightRead();
   return screen.findByRole("button", { name });
 }
 

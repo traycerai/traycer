@@ -9,6 +9,7 @@ import type { InterviewAnswerability } from "@traycer/protocol/host/agent/gui/su
 import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import type { AuthProfile } from "@/stores/auth/auth-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatMessageEditing } from "@/components/chat/chat-message";
 import type { HeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -756,6 +757,31 @@ export function chatTileCanAct(
   profileAvailable: boolean,
 ): boolean {
   return connectionStatus === "open" && canAct && profileAvailable;
+}
+
+/**
+ * What the chat's own record allows on the cards a bot puts in it, before the
+ * host's answer for this person. `canWrite`: the chat takes messages.
+ * `canEdit`: its cards are this person's to answer.
+ */
+export function chatProposalRights(input: {
+  readonly chat: Pick<
+    ChatProjection,
+    "ownedByViewer" | "pendingMove" | "archivedAt"
+  > | null;
+  readonly canEditTask: boolean;
+  readonly readOnlyNotice: string | null;
+}): { readonly canWrite: boolean; readonly canEdit: boolean } {
+  const { chat } = input;
+  const canWrite =
+    chat !== null &&
+    !chat.pendingMove &&
+    chat.archivedAt === null &&
+    input.readOnlyNotice === null;
+  return {
+    canWrite,
+    canEdit: canWrite && input.canEditTask && chat.ownedByViewer,
+  };
 }
 
 export function findPendingInterview(
