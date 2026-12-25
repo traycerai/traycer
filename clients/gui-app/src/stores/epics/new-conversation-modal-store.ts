@@ -268,7 +268,7 @@ interface NewConversationModalStore {
     epicId: string,
     host: NewBotDraftHost | null,
   ) => void;
-  /** Sets a computer's folders aside while the draft is on a sandbox. */
+  /** Sets a computer's folders aside while the draft is on a sandbox, also when it has none. */
   readonly keepWorkspaceAside: (epicId: string) => void;
   /** Puts the folders {@link keepWorkspaceAside} set aside back. */
   readonly restoreKeptWorkspace: (epicId: string) => void;
@@ -605,7 +605,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       },
       keepWorkspaceAside: (epicId) => {
         const draft = get().draftPatchesByEpicId[epicId];
-        if (!draft?.workspace) return;
+        if (draft === undefined || draft.keptWorkspace !== undefined) return;
         moveNewChatFolders(epicId, {
           ...draft,
           workspace: null,

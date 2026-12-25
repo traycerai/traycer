@@ -3243,17 +3243,18 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
 
       restoreDraftWorkspaceForHost: (id, hostId) => {
         const remembered = readLandingDraftWorkspaceSnapshotForHost(hostId);
-        set((state) =>
-          updateDraftWorkspace(
+        const ontoComputer = hostId !== null && !isSandboxHostId(hostId);
+        set((state) => {
+          const moved = updateDraftWorkspace(
             state,
             id,
             () => remembered ?? emptyLandingDraftWorkspaceSnapshot(),
             remembered === null,
-          ),
-        );
-        // Folders set aside for a computer end with a move to one.
-        if (hostId !== null && !isSandboxHostId(hostId))
-          set((state) => updateDraftPlacement(state, id, {}));
+          );
+          // Folders set aside for a computer end with a move to one. One write:
+          // a save that fails between two would leave them to be put back.
+          return ontoComputer ? updateDraftPlacement(moved, id, {}) : moved;
+        });
       },
 
       settleDraftPlacement: (id, { hostId, byRule }) => {
@@ -4155,13 +4156,13 @@ export function emptyLandingDraftWorkspaceSnapshot(): LandingDraftWorkspaceSnaps
 }
 
 function updateDraftWorkspace(
-  state: LandingDraftStoreState,
+  state: Pick<LandingDraftStoreState, "drafts">,
   id: string,
   update: (
     workspace: LandingDraftWorkspaceSnapshot,
   ) => LandingDraftWorkspaceSnapshot,
   seedPendingOnChange: boolean,
-): LandingDraftStoreState | Pick<LandingDraftStoreState, "drafts"> {
+): Pick<LandingDraftStoreState, "drafts"> {
   const draft = state.drafts.find((d) => d.id === id);
   if (draft === undefined) return state;
   const nextWorkspace = update(draft.workspace);
@@ -4182,10 +4183,10 @@ function updateDraftWorkspace(
 
 /** Replaces where the rule put the draft. Not an edit: nothing is published. */
 function updateDraftPlacement(
-  state: LandingDraftStoreState,
+  state: Pick<LandingDraftStoreState, "drafts">,
   id: string,
   placement: PlacementFields,
-): LandingDraftStoreState | Pick<LandingDraftStoreState, "drafts"> {
+): Pick<LandingDraftStoreState, "drafts"> {
   const draft = state.drafts.find((d) => d.id === id);
   if (
     draft === undefined ||

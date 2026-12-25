@@ -691,6 +691,66 @@ describe("ChatDraftTile New bot draft", () => {
     expect(requests[1].initialMessage).toEqual(requests[0].initialMessage);
   });
 
+  it("keeps a task pin set for a later bot when Retry creates the earlier bot on its first host", async () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    const requests: CreateChatRequestV18[] = [];
+    const rig = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteHost(HOST_B)],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          hostChosenBy: "rule",
+        }));
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.createChat": (request) => {
+          requests.push(request);
+          if (requests.length === 1) {
+            return Promise.reject(new Error("the connection was lost"));
+          }
+          return { chatId: request.chatId, resolution: "created" };
+        },
+      },
+    });
+    await untilClockless(
+      () => runSettings().model === "model-a" && composerBody().canSubmit,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () =>
+        screen.queryByRole("button", { name: "Retry" }) !== null &&
+        (locks?.heldNames().length ?? 0) === 0,
+    );
+
+    act(() => {
+      useSurfaceHostSelectionStore.getState().setSelection(pinKey, HOST_B);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(
+      () =>
+        tiles(rig).some((tile) => tile?.type === "chat") &&
+        (locks?.heldNames().length ?? 0) === 0,
+    );
+
+    expect(requests).toHaveLength(2);
+    expect(
+      rig.messenger.calls
+        .filter((call) => call.method === "epic.createChat")
+        .map((call) => call.authority.endpoint.hostId),
+    ).toEqual([HOST, HOST]);
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      HOST_B,
+    );
+  });
+
   it("turns Retry off while a file is being added to a message that came back", async () => {
     const requests: CreateChatRequestV18[] = [];
     await mountDraftTileRig({

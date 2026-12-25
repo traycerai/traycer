@@ -2405,9 +2405,9 @@ function DraftEditor(props: {
     const release = slot.take("send");
     if (!release) return;
     const press = takePress();
-    const usedTaskPin = chosenBy === "rule" ? (rule?.taskPin ?? null) : null;
-    const releaseTaskPin =
-      usedTaskPin === null ? null : capturedTaskPin(epicId);
+    // A retry goes to its first press's host: a pin on another is for a later bot.
+    const usesTaskPin = chosenBy === "rule" && rule?.taskPin === activeHostId;
+    const releaseTaskPin = usesTaskPin ? capturedTaskPin(epicId) : null;
     if (rule !== null) {
       // Ends a sandbox start that would still place its sandbox here.
       announceSurfaceHostPick(newBotSurfaceKey(epicId));

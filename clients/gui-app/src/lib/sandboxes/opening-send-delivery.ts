@@ -125,15 +125,9 @@ function dropClosedNewBots(): void {
     if (ended === null || ended === "returning") continue;
     if (openingTilePlace(opening) !== null) continue;
     closeHostList(newConversationSurfaceKey(opening.epicId));
-    dropClosedPick(opening.epicId);
+    dropEmptyNewBotPick(opening.epicId);
     dropOpeningSend(chatId);
   }
-}
-
-/** As the dialog does when it closes. One still open keeps the pick they share. */
-function dropClosedPick(epicId: string): void {
-  const { request } = useNewConversationModalOpenStore.getState();
-  if (request?.epicId !== epicId) dropEmptyNewBotPick(epicId);
 }
 
 interface HeldSends {

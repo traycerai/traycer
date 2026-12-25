@@ -211,8 +211,7 @@ describe("a draft the order moves to a sandbox by itself", () => {
     expect(draftOf("typed").keptWorkspace).toBeUndefined();
   });
 
-  it("sets the computer's folders aside in the same update as placement when saving fails", () => {
-    install("typed", {});
+  function failSavingPersistedDrafts(): void {
     const setItem: Storage["setItem"] = Reflect.get(
       Storage.prototype,
       "setItem",
@@ -226,6 +225,11 @@ describe("a draft the order moves to a sandbox by itself", () => {
         throw new DOMException("storage is full", "QuotaExceededError");
       setItem.call(this, key, value);
     });
+  }
+
+  it("sets the computer's folders aside in the same update as placement when saving fails", () => {
+    install("typed", {});
+    failSavingPersistedDrafts();
 
     expect(() =>
       useLandingDraftStore
@@ -238,6 +242,31 @@ describe("a draft the order moves to a sandbox by itself", () => {
       keptWorkspace: foldersOf(REPO),
       workspace: emptyLandingDraftWorkspaceSnapshot(),
     });
+  });
+
+  it("clears keptWorkspace and ruleHostId in the same update as moving back to a computer when saving fails", () => {
+    const otherMac = "host-mac-other";
+    installHostDirectoryRows([
+      plainHostEntry(MAC),
+      plainHostEntry(otherMac),
+      sandboxHostEntry(SANDBOX, null),
+    ]);
+    useWorkspaceFoldersStore.setState({
+      byHost: { [otherMac]: foldersOf(OTHER) },
+    });
+    install("typed", {});
+    const store = useLandingDraftStore.getState();
+    store.settleDraftPlacement("typed", { hostId: SANDBOX, byRule: true });
+    failSavingPersistedDrafts();
+
+    expect(() =>
+      store.restoreDraftWorkspaceForHost("typed", otherMac),
+    ).toThrow();
+
+    const moved = draftOf("typed");
+    expect(moved.workspace).toEqual(foldersOf(OTHER));
+    expect(moved.keptWorkspace).toBeUndefined();
+    expect(moved.ruleHostId).toBeUndefined();
   });
 });
 

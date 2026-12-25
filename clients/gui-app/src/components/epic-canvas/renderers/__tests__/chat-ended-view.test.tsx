@@ -116,6 +116,7 @@ import {
   holdOpeningText,
   readOpeningSend,
   recordOpeningSend,
+  showOpeningNewBot,
   useOpeningSendStore,
 } from "@/stores/sandboxes/opening-send-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -1208,11 +1209,13 @@ describe("the computer picked for an empty ended box", () => {
     return view;
   }
 
-  function closeTile(tile: RenderResult): void {
+  function closeTile(
+    tile: RenderResult,
+    paneId: string,
+    instanceId: string,
+  ): void {
     act(() =>
-      useEpicCanvasStore
-        .getState()
-        .closeCanvasTab("tab-1", "pane-1", INSTANCE_ID),
+      useEpicCanvasStore.getState().closeCanvasTab("tab-1", paneId, instanceId),
     );
     tile.unmount();
   }
@@ -1235,7 +1238,7 @@ describe("the computer picked for an empty ended box", () => {
   it("drops the picked computer when the empty ended tile is closed", async () => {
     const { tile } = await startEmptyBoxWithPick(null);
 
-    closeTile(tile);
+    closeTile(tile, "pane-1", INSTANCE_ID);
 
     expect(
       useSurfaceHostSelectionStore.getState().selections[PIN_KEY],
@@ -1261,7 +1264,7 @@ describe("the computer picked for an empty ended box", () => {
     );
     await screen.findByRole("dialog");
 
-    closeTile(tile);
+    closeTile(tile, "pane-1", INSTANCE_ID);
 
     expect(useSurfaceHostSelectionStore.getState().selections[PIN_KEY]).toBe(
       TASK_PIN_HOST,
@@ -1285,11 +1288,88 @@ describe("the computer picked for an empty ended box", () => {
         ?.placedHost,
     ).toEqual({ hostId: TASK_PIN_HOST, chosenBy: "person" });
 
-    closeTile(tile);
+    closeTile(tile, "pane-1", INSTANCE_ID);
 
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
         ?.placedHost,
     ).toEqual({ hostId: TASK_PIN_HOST, chosenBy: "person" });
+  });
+
+  it("keeps the picked computer when the task's New bot dialog opens and closes while the empty ended tile is open", async () => {
+    addTab();
+    await startEmptyBoxWithPick(
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-2" />
+      </EpicSurfaceActiveContext>,
+    );
+
+    act(() =>
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-2",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      }),
+    );
+    const dialog = await screen.findByTestId(
+      "epic-sidebar-new-conversation-modal",
+    );
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("epic-sidebar-new-conversation-modal"),
+      ).toBeNull(),
+    );
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+
+    expect(useSurfaceHostSelectionStore.getState().selections[PIN_KEY]).toBe(
+      TASK_PIN_HOST,
+    );
+  });
+
+  it("keeps the picked computer while a second ended tile stays open, and drops it once the second closes too", async () => {
+    const { client, tile } = await startEmptyBoxWithPick(null);
+    const secondSendId = "send-2";
+    const secondChatId = pendingSandboxSendChatId(secondSendId);
+    const secondNode: ChatOpeningTileRef = {
+      type: "chat-opening",
+      id: secondChatId,
+      instanceId: "opening-tile-2",
+      name: "New chat",
+      hostId: UNKNOWN_HOST_PLACEHOLDER,
+    };
+    act(() => {
+      useEpicCanvasStore.getState().openTileInTab("tab-1", secondNode);
+      recordOpeningSend({
+        sendId: secondSendId,
+        epicId: "epic-1",
+        instanceId: secondNode.instanceId,
+        content: MESSAGE_CONTENT,
+        settings: PICKED_SETTINGS,
+        createdAt: 2_000,
+        typed: null,
+        selection: null,
+      });
+      showOpeningNewBot(secondChatId, {
+        epicId: "epic-1",
+        tabId: "tab-1",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      });
+    });
+    const secondTile = render(tileTree(client, secondNode, true));
+
+    closeTile(tile, "pane-1", INSTANCE_ID);
+    expect(useSurfaceHostSelectionStore.getState().selections[PIN_KEY]).toBe(
+      TASK_PIN_HOST,
+    );
+
+    closeTile(secondTile, "pane-1", secondNode.instanceId);
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[PIN_KEY],
+    ).toBeUndefined();
   });
 });

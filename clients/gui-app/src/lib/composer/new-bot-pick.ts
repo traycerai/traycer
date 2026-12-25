@@ -1,5 +1,6 @@
 import { draftAwaitsSandbox } from "@/components/host/sandbox-starts";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { newBotBoxOpen } from "@/lib/sandboxes/opening-tile-place";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -74,10 +75,12 @@ export function releaseHeldNewBotHost(epicId: string): void {
 }
 
 /**
- * What was picked for an empty New bot dialog ends as it closes, unless a
- * sandbox is being started for it: a change here would cancel that.
+ * What was picked for an empty New bot box ends as the last one of the task
+ * closes, unless a sandbox is being started for it: a change here would cancel
+ * that.
  */
 export function dropEmptyNewBotPick(epicId: string): void {
+  if (newBotBoxOpen(epicId)) return;
   const auth = getHostBindingSnapshot()?.auth ?? null;
   if (draftOccupied(epicId) || draftAwaitsSandbox(auth, epicId, null)) return;
   releaseNewBotHost(epicId);
