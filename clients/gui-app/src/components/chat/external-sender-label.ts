@@ -135,13 +135,18 @@ function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
     : connectorHeaderLabel(place.name);
 }
 
+/** Where a message was written: "ENG-42" where the service names the thread, else the place. */
+function writtenInLabel(place: ExternalMessagePlace | undefined): string {
+  if (place === undefined) return "";
+  return (
+    connectorHeaderLabel(place.threadKey ?? "") || outsidePlaceLabel(place)
+  );
+}
+
 /** The writer and the place, "Priya Shah · #eng". */
 export function externalWriterAndPlace(external: ExternalMessage): string {
   const { sender, place } = external;
-  return [
-    externalSenderName(sender),
-    place === undefined ? "" : outsidePlaceLabel(place),
-  ]
+  return [externalSenderName(sender), writtenInLabel(place)]
     .filter((part) => part.length > 0)
     .join(" · ");
 }
@@ -149,7 +154,7 @@ export function externalWriterAndPlace(external: ExternalMessage): string {
 /** What follows the writer's name on a message's row: the place, then the service's line about the writer. */
 export function externalHeadDetail(external: ExternalMessage): string {
   return [
-    external.place === undefined ? "" : outsidePlaceLabel(external.place),
+    writtenInLabel(external.place),
     connectorHeaderLabel(external.sender.detail ?? ""),
   ]
     .filter((part) => part.length > 0)

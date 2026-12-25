@@ -97,6 +97,25 @@ describe("ConnectorPostMark", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("names the issue a post went to, not its team", () => {
+    const { container } = render(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{
+          ...POSTED,
+          place: {
+            id: "team:1",
+            name: "Engineering",
+            kind: "team",
+            threadKey: "ENG-42",
+          },
+        }}
+      />,
+    );
+
+    expect(container.textContent).toBe("Sent to ENG-42");
+  });
+
   it("says a post the service has not confirmed is being checked", () => {
     render(
       <ConnectorPostMark
