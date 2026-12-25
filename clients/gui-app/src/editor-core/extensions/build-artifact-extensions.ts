@@ -22,6 +22,7 @@ import {
   caretAwareness,
   refreshCursorText,
 } from "../awareness/cursor-text-position";
+import { renderCollaborationCaret } from "../awareness/render-collaboration-caret";
 import { holdEditorPresence } from "../awareness/editor-presence";
 import { FencePromotionExtension } from "../nodes/shared/fence-promotion-extension";
 import {
@@ -170,7 +171,7 @@ const ArtifactCollaborationCaret = CollaborationCaret.extend({
     const { awareness, fragment } = provider;
     const caret = caretAwareness(awareness, fragment);
     const cursor: unknown = yCursorPlugin(caret, {
-      cursorBuilder: (value: Record<string, unknown>) => options.render(value),
+      cursorBuilder: renderCollaborationCaret,
       selectionBuilder: (value: Record<string, unknown>) =>
         options.selectionRender(value),
     });
