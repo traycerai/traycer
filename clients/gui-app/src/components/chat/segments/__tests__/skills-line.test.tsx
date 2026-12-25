@@ -31,6 +31,7 @@ import {
   expectAsked,
   mountInChat,
   region,
+  saidBy,
   TEAM_ENVIRONMENT,
 } from "./skill-change-test-support";
 
@@ -62,15 +63,6 @@ function line(
       />
     </section>
   );
-}
-
-/** What the line in `container` says, its Review included, as it is drawn. */
-function saidBy(container: HTMLElement): string {
-  const words = container.querySelector("p");
-  if (words === null) throw new Error("no line is drawn");
-  return Array.from(words.children, (part) => part.textContent)
-    .filter((part) => part !== "")
-    .join(" ");
 }
 
 /** A change to `skillId` that waited for an admin when it was made. */

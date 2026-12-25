@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
+import { saidBy } from "@/components/chat/segments/__tests__/skill-change-test-support";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { SkillStoreShell } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
@@ -76,8 +77,10 @@ describe("the skill changes of a bot's workers in the bot's tile", () => {
 
     answer();
 
-    const line = await screen.findByText("Updated");
-    expect(line.closest("p")?.textContent).toBe("Updated notes");
+    const verb = await screen.findByText("Updated");
+    const line = verb.closest<HTMLElement>("[data-courier-skill-line]");
+    if (line === null) throw new Error("no skills line is drawn");
+    expect(saidBy(line)).toBe("Updated notes");
     expect(
       screen.getByText(REPLY).compareDocumentPosition(line) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -102,21 +105,21 @@ describe("the skill changes of a bot's workers in the bot's tile", () => {
     readonly [string, Partial<CompatibleChatRecordSummary>, readonly object[]]
   >([
     [
-      "a bot's chat",
+      "is read for a bot's chat",
       { chatKind: "bot" },
       [{ taskId: EPIC_ID, chatId: CHAT_ARTIFACT.id }],
     ],
     [
-      "a thread's",
+      "is read for a thread's",
       { chatKind: "thread", threadOf: "chat-bot", parentChatId: "chat-bot" },
       [{ taskId: EPIC_ID, chatId: CHAT_ARTIFACT.id }],
     ],
     [
-      "not for a worker's own",
+      "is not read for a worker's own",
       { chatKind: "agent", parentChatId: "chat-bot" },
       [],
     ],
-  ])("is read for %s", async (_whose, fields, bodies) => {
+  ])("%s", async (_whose, fields, bodies) => {
     // Its host's record alone says what the chat is.
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
     renderChatTile();

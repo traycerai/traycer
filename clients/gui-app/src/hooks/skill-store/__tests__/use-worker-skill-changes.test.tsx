@@ -28,9 +28,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** Lets the time pass, and a moment more: an answer reaches the chat just after it arrives. */
 function pass(milliseconds: number): Promise<void> {
   return act(async () => {
     await vi.advanceTimersByTimeAsync(milliseconds);
+    await vi.advanceTimersByTimeAsync(1);
   });
 }
 

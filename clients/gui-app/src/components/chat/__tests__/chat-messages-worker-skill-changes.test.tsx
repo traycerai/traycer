@@ -1,6 +1,9 @@
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { assistantSliceRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  assistantRowId,
+  assistantSliceRowId,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
   bubbleRow,
   cleanUpOldHistoryEnvironment,
@@ -13,11 +16,13 @@ import {
   settle,
   userRow,
   type Mounted,
+  type SceneProps,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import {
   WORKER_NAME,
   workerChange,
 } from "@/components/chat/__tests__/worker-skill-change-fixture";
+import { saidBy } from "@/components/chat/segments/__tests__/skill-change-test-support";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import {
   skeletonEntry,
@@ -47,8 +52,33 @@ function loadingRows(): (string | undefined)[] {
   );
 }
 
-function skillLine(): string | undefined {
-  return screen.queryByText("Updated")?.closest("p")?.textContent;
+/** What the chat's skills line says, or null while it draws none. */
+function skillsLine(): string | null {
+  const line = document.querySelector<HTMLElement>("[data-courier-skill-line]");
+  return line === null ? null : saidBy(line);
+}
+
+/** The list's rows and window while only the rows `isLoaded` names are loaded. */
+function partOf(
+  rows: readonly ChatMessage[],
+  isLoaded: (ordinal: number) => boolean,
+): Pick<SceneProps, "messages" | "transcriptWindow"> {
+  return {
+    messages: rows.filter((_row, ordinal) => isLoaded(ordinal)),
+    transcriptWindow: windowOf({
+      rowCount: rows.length,
+      spans: rows.flatMap((row, ordinal) =>
+        isLoaded(ordinal) ? [span(ordinal, [row.id])] : [],
+      ),
+      skeleton: rows.map((row) => ({
+        ...skeletonEntry(row.id),
+        role: row.role,
+        createdAt: row.createdAt,
+      })),
+      skeletonComplete: true,
+      invalidated: false,
+    }),
+  };
 }
 
 /**
@@ -61,38 +91,22 @@ async function loadUntilStill(
   rows: readonly ChatMessage[],
   workerSkillChanges: readonly WorkerSkillChange[],
 ): Promise<(string | undefined)[][]> {
-  const show = async (loaded: (ordinal: number) => boolean): Promise<void> => {
+  const load = async (isLoaded: (ordinal: number) => boolean) => {
     act(() => {
-      mounted.update({
-        messages: rows.filter((_row, ordinal) => loaded(ordinal)),
-        workerSkillChanges,
-        transcriptWindow: windowOf({
-          rowCount: rows.length,
-          spans: rows.flatMap((row, ordinal) =>
-            loaded(ordinal) ? [span(ordinal, [row.id])] : [],
-          ),
-          skeleton: rows.map((row) => ({
-            ...skeletonEntry(row.id),
-            role: row.role,
-            createdAt: row.createdAt,
-          })),
-          skeletonComplete: true,
-          invalidated: false,
-        }),
-      });
+      mounted.update({ workerSkillChanges, ...partOf(rows, isLoaded) });
     });
     await settle();
   };
-  const isDrawn = (ordinal: number): boolean =>
-    rowOf(rows[ordinal].id) !== null;
   const rounds: (string | undefined)[][] = [];
-  for (let round = 0; round < 5; round += 1) {
-    const drawn = new Set(rows.keys().filter(isDrawn));
-    await show((ordinal) => drawn.has(ordinal));
+  while (rounds.length < 5) {
+    const drawn = new Set(
+      rows.flatMap((row, ordinal) => (rowOf(row.id) === null ? [] : [ordinal])),
+    );
+    await load((ordinal) => drawn.has(ordinal));
     const asked = loadingRows();
     if (asked.length === 0) break;
     rounds.push(asked);
-    await show(
+    await load(
       (ordinal) => drawn.has(ordinal) || asked.includes(String(ordinal)),
     );
   }
@@ -117,14 +131,17 @@ describe("the skill changes of a bot's workers in its chat", () => {
       userRow(5, "Thanks", MORNING + 60_000),
       bubbleRow(6, "You are welcome.", MORNING + 70_000, false),
     ];
-    const mounted = mount(scene(null, rows));
+    const mounted = mount({
+      ...scene(null, rows),
+      ...partOf(rows, () => true),
+    });
     await settle();
     expect(await loadUntilStill(mounted, rows, [])).toEqual([]);
-    expect(skillLine()).toBeUndefined();
+    expect(skillsLine()).toBeNull();
 
     const notes = workerChange("notes", MORNING + 40_000);
     expect(await loadUntilStill(mounted, rows, [notes])).toEqual([["2", "4"]]);
-    expect(skillLine()).toBe("Updated notes");
+    expect(skillsLine()).toBe("Updated notes");
     // The next read's answer holds the same change.
     expect(await loadUntilStill(mounted, rows, [notes])).toEqual([]);
 
@@ -132,7 +149,7 @@ describe("the skill changes of a bot's workers in its chat", () => {
     expect(await loadUntilStill(mounted, rows, [notes, drafts])).toEqual([
       ["2"],
     ]);
-    expect(skillLine()).toBe("Updated 2 skills");
+    expect(skillsLine()).toBe("Updated 2 skills");
   });
 
   it("is one sentence with the bot's own changes beside it, and names no worker", async () => {
@@ -149,15 +166,17 @@ describe("the skill changes of a bot's workers in its chat", () => {
     mount({
       ...scene(null, [
         userRow(0, "Tidy the skills", MORNING + 10_000),
-        { ...reply, segments: [...reply.segments, own] },
+        {
+          ...reply,
+          id: assistantRowId("turn-1"),
+          segments: [...reply.segments, own],
+        },
       ]),
       workerSkillChanges: [workerChange("notes", MORNING + 22_000)],
     });
     await settle();
 
-    expect(screen.getByText("Created").closest("p")?.textContent).toBe(
-      "Created 1 skill, updated 1",
-    );
+    expect(skillsLine()).toBe("Created 1 skill, updated 1");
     expect(document.body.textContent).not.toContain(WORKER_NAME);
   });
 });
