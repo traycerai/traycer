@@ -3,7 +3,6 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
@@ -16,7 +15,6 @@ import {
   chatTileUiReducer,
   createInitialChatTileUiState,
   type ChatTileUiAction,
-  type InlineEditState,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
@@ -32,60 +30,13 @@ import type {
   PendingChatAction,
 } from "@/stores/chats/chat-session-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import { fakeChatActions } from "./use-chat-message-actions-fixtures";
-
-const SETTINGS: ChatRunSettings = {
-  ultracode: false,
-  harnessId: "codex",
-  model: "gpt-5-codex",
-  permissionMode: "supervised",
-  reasoningEffort: null,
-  serviceTier: null,
-  agentMode: "epic",
-  profileId: null,
-};
-
-const CONTENT: JsonContent = {
-  type: "doc",
-  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
-};
-
-const PROFILE = { userId: "me", userName: "Me", email: "me@example.com" };
-
-function sentBy(userId: string, messageId: string, at: number): OpenMessage {
-  return {
-    role: "user",
-    messageId,
-    sender: { type: "user", userId },
-    message: { kind: "user", content: CONTENT, browserAnnotations: [] },
-    timestamp: at,
-    sessionAnchor: null,
-  };
-}
-
-function rowFor(messageId: string): ChatMessageModel {
-  return {
-    id: `row-${messageId}`,
-    role: "user",
-    content: "hi",
-    segments: [],
-    structuredContent: CONTENT,
-    attachments: [],
-    settings: null,
-    createdAt: 1,
-    completedAt: null,
-    stopped: null,
-    persistentMessageId: messageId,
-    senderLabel: null,
-    assistantMeta: null,
-    statusLabel: null,
-    agentSenderInfo: null,
-    agentMessage: null,
-    runState: null,
-    sessionAnchor: null,
-    steerBadge: null,
-  };
-}
+import {
+  editOf,
+  fakeChatActions,
+  inputWith,
+  rowFor,
+  sentBy,
+} from "./use-chat-message-actions-fixtures";
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
@@ -93,56 +44,6 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 
 function wrapper({ children }: { children: ReactNode }): ReactNode {
   return <TabHostProvider hostId="host-1">{children}</TabHostProvider>;
-}
-
-/** A chat where a teammate wrote `theirs`, between two of the viewer's own. */
-const TRANSCRIPT: ReadonlyArray<OpenMessage> = [
-  sentBy("me", "mine-before", 1),
-  sentBy("teammate", "theirs", 2),
-  sentBy("me", "mine-after", 3),
-];
-
-function inputWith(
-  overrides: Partial<ChatMessageActionsInput>,
-): ChatMessageActionsInput {
-  return {
-    dispatchUi: () => undefined,
-    activeInlineEdit: null,
-    canModifyMessages: true,
-    sendWaits: false,
-    sendWaitsRefusal: () => null,
-    canAct: true,
-    messageDelivery: null,
-    setupCardShown: false,
-    workingRowShown: false,
-    interviewDeliveryRetryProtocolSupported: false,
-    currentComposerSettings: SETTINGS,
-    editSettings: SETTINGS,
-    slashCatalog: null,
-    mentionRoots: [],
-    fallbackToGlobalMentionRoots: false,
-    isActive: true,
-    currentEpicId: "epic-1",
-    node: { id: "chat-1", instanceId: "tile-1", name: "Chat" },
-    chatTitle: null,
-    forkParent: { kind: "known", parentId: null },
-    messages: TRANSCRIPT,
-    events: [],
-    transcriptWindow: null,
-    profile: PROFILE,
-    chatActions: fakeChatActions(() => null),
-    pendingActions: {},
-    acceptedActions: {},
-    confirmingDeleteMessageId: null,
-    setForkTarget: () => undefined,
-    worktreeBinding: null,
-    revertOnEditOpen: false,
-    revertOnEditRevertArtifacts: true,
-    messageInput: true,
-    queuedCount: 0,
-    getDraftBlobBridgeSupported: () => false,
-    ...overrides,
-  };
 }
 
 function onEditOf(
@@ -314,20 +215,6 @@ describe("a Delete armed on a message that loses its gate", () => {
     expect(dispatchUi).not.toHaveBeenCalledWith(DISARM);
   });
 });
-
-function editOf(messageId: string): InlineEditState {
-  return {
-    sessionId: "edit-session-1",
-    targetMessageId: messageId,
-    originalMessage: rowFor(messageId),
-    initialContent: CONTENT,
-    currentContent: CONTENT,
-    revision: 0,
-    dirty: true,
-    pendingClientActionId: null,
-    pendingMessageId: null,
-  };
-}
 
 /** The open edit's actions for `messageId`, from the real hook. */
 function openEdit(input: ChatMessageActionsInput, messageId: string) {

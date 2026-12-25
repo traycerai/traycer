@@ -6249,6 +6249,7 @@ function useChatTileSessionViewModel(
     transcriptWindow: isWindowedTranscript(transcript)
       ? transcript.transcriptWindow
       : null,
+    transcripts: handle.transcripts,
     profile,
     chatActions,
     pendingActions: state.pendingActions,

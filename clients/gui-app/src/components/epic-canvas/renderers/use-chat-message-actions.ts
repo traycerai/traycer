@@ -42,17 +42,14 @@ import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store
 import type { ChatSurfaceNode } from "./chat-tile-types";
 import {
   editSubmitNeedsRevertPrompt,
-  resolveRevertScope,
   revertPromptArtifactCount,
-  type RevertScope,
 } from "@/lib/chat/file-edits-below-message";
+import { useEditFacts } from "@/hooks/chats/use-edit-facts";
 import {
   editOwnContent,
   withCourierReplyTarget,
 } from "@/components/courier/courier-reply-quote";
 import {
-  editClearsLaterMessages,
-  editClearsQuotedMessage,
   ownEditableMessageIds,
   messagesInEditOrder,
 } from "@/lib/chat/person-edit-gate";
@@ -62,6 +59,7 @@ import {
   type CourierQuotedMessage,
   type CourierReplyKey,
 } from "@/stores/courier/courier-reply-store";
+import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
   buildSubmittedChatJSONContent,
@@ -87,6 +85,7 @@ import {
   blobClientOnPress,
   useWritePress,
   writePressEnded,
+  type WritePress,
 } from "@/hooks/use-write-press";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
@@ -328,6 +327,8 @@ export interface ChatMessageActionsInput {
    * from a message and so cannot treat the two arrays as complete.
    */
   readonly transcriptWindow: TranscriptWindow | null;
+  /** The windows of the chat's two views, for what the one above leaves out. */
+  readonly transcripts?: ChatTranscriptViews | undefined;
   readonly profile: AuthProfile | null;
   readonly chatActions: ChatActions;
   readonly pendingActions: ChatSessionState["pendingActions"];
@@ -718,6 +719,7 @@ export function useChatMessageActions(
     messages: storedMessages,
     events,
     transcriptWindow,
+    transcripts,
     profile,
     chatActions,
     pendingActions,
@@ -740,20 +742,29 @@ export function useChatMessageActions(
   }, [storedMessages]);
 
   /**
-   * What a revert from the message being edited would touch.
+   * What the edit does to the messages after it.
    *
-   * Resolved once for both readers below - the submit gate and the dialog's
-   * artifact count - because they are two halves of one prompt and must not be
-   * able to disagree about its scope.
+   * Resolved once for all its readers below, because the submit gate and the
+   * dialog's artifact count are two halves of one prompt and must not be able
+   * to disagree about its scope.
    */
-  // Keyed on the target id alone, NOT on `activeInlineEdit`: that object gets a
-  // fresh identity on every `updateInlineEditContent`, i.e. per keystroke,
-  // while the scope depends only on which message is being edited. Widening it
-  // back would re-run three transcript passes for each character typed.
-  const inlineEditTargetMessageId = activeInlineEdit?.targetMessageId ?? null;
+  const {
+    revertScope,
+    clearsLaterMessages: editClearsLater,
+    loading: revertScopeLoading,
+    clearsQuotedMessage,
+  } = useEditFacts({
+    messages: storedMessages,
+    events,
+    transcriptWindow,
+    transcripts,
+    // The target id alone, NOT `activeInlineEdit`: that object gets a fresh
+    // identity on every `updateInlineEditContent`, i.e. per keystroke, while
+    // the answers depend only on which message is being edited.
+    editedMessageId: activeInlineEdit?.targetMessageId ?? null,
+  });
   const editIndex =
-    (canModifyMessages || inlineEditTargetMessageId !== null) &&
-    transcriptWindow !== null
+    canModifyMessages && transcriptWindow !== null
       ? transcriptWindow.skeleton
       : null;
   const messages = useMemo(
@@ -762,29 +773,6 @@ export function useChatMessageActions(
         ? storedMessages
         : messagesInEditOrder(storedMessages, editIndex),
     [storedMessages, editIndex],
-  );
-  const revertScope = useMemo<RevertScope | null>(
-    () =>
-      inlineEditTargetMessageId === null
-        ? null
-        : resolveRevertScope({
-            messages,
-            events,
-            transcriptWindow,
-            fromMessageId: inlineEditTargetMessageId,
-          }),
-    [inlineEditTargetMessageId, events, messages, transcriptWindow],
-  );
-  // Keyed on the target id for the same reason as the scope above.
-  const editClearsLater = useMemo(
-    () =>
-      inlineEditTargetMessageId !== null &&
-      editClearsLaterMessages({
-        messages,
-        transcriptWindow,
-        messageId: inlineEditTargetMessageId,
-      }),
-    [inlineEditTargetMessageId, messages, transcriptWindow],
   );
   /**
    * The person's messages that offer Edit; see `ownEditableMessageIds`. None
@@ -817,6 +805,11 @@ export function useChatMessageActions(
 
   /** A pending reply an edit in flight clears once the host takes it. */
   const replyClearOnTakeRef = useRef<ReplyClearOnTake | null>(null);
+  /** The edit whose Send waits for the rows its revert question reads. */
+  const awaitingScopeRef = useRef<{
+    readonly sessionId: string;
+    readonly press: WritePress;
+  } | null>(null);
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
   const liveInlineEditRef = useRef<LiveInlineEdit | null>(null);
   // An agent's chat takes no person's edit: one open when the chat was
@@ -1004,12 +997,7 @@ export function useChatMessageActions(
       const reply = readCourierReply(replyKey);
       if (
         reply !== null &&
-        editClearsQuotedMessage({
-          messages: storedMessages,
-          transcriptWindow,
-          editedMessageId: edit.targetMessageId,
-          quoted: reply.quoted,
-        })
+        clearsQuotedMessage(edit.targetMessageId, reply.quoted)
       ) {
         replyClearOnTakeRef.current = {
           clientActionId: sent.clientActionId,
@@ -1024,13 +1012,12 @@ export function useChatMessageActions(
       canModifyMessages,
       chatActions,
       chatId,
+      clearsQuotedMessage,
       dispatchUi,
       editSettings,
-      storedMessages,
       profile,
       slashCatalog,
       tabHostId,
-      transcriptWindow,
     ],
   );
   // Settles the reply owed a clear by an edit sent above: cleared once the
@@ -1321,6 +1308,13 @@ export function useChatMessageActions(
     if (activeInlineEdit === null) return;
     if (!canSaveEdit) return;
     if (userMessageSenderForProfile(profile) === null) return;
+    if (revertScopeLoading) {
+      const { sessionId } = activeInlineEdit;
+      if (awaitingScopeRef.current?.sessionId !== sessionId) {
+        awaitingScopeRef.current = { sessionId, press: takeWritePress() };
+      }
+      return;
+    }
     // Editing a previous message with reversible edits below it - or a history
     // this side cannot see the bottom of - prompts for a revert first;
     // otherwise submit straight through. See `editSubmitNeedsRevertPrompt`.
@@ -1340,7 +1334,19 @@ export function useChatMessageActions(
     performEditSubmit,
     profile,
     revertScope,
+    revertScopeLoading,
+    takeWritePress,
   ]);
+  // Finishes a Send that waited: for the edit it was pressed on, while that is
+  // still open, and as the account that pressed it.
+  useEffect(() => {
+    const awaiting = awaitingScopeRef.current;
+    if (awaiting === null || revertScopeLoading) return;
+    awaitingScopeRef.current = null;
+    if (activeInlineEdit?.sessionId !== awaiting.sessionId) return;
+    if (writePressEnded(awaiting.press)) return;
+    submitInlineEdit();
+  }, [activeInlineEdit, revertScopeLoading, submitInlineEdit]);
 
   const deleteMessageSuffix = useCallback(
     (messageId: string) => {

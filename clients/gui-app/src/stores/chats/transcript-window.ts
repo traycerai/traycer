@@ -9939,11 +9939,16 @@ export function isTailHydrated(window: TranscriptWindow): boolean {
  * crosses it, the replacement can include later history. Until a range
  * seats that message, its live copy is displayed after the span records
  * and cannot prove their order for an edit.
+ *
+ * A Focused window never does: its index leaves out the rows that view does
+ * not draw, so holding every row it lists says nothing of the records between
+ * them.
  */
 export function holdsEveryRecordFrom(
   window: TranscriptWindow,
   messageId: string,
 ): boolean {
+  if (window.focused !== null) return false;
   if (!isTailHydrated(window)) return false;
   if (window.liveMessages.some((message) => message.messageId === messageId)) {
     if (window.snapshotProvisionalMessageIds.includes(messageId)) return false;
