@@ -26,6 +26,7 @@ interface Trip {
   readonly provider: ConnectorProviderId;
   readonly onConnected: () => void;
   readonly ended: boolean;
+  readonly staysOnRow: boolean;
 }
 
 export interface ConnectorTripControl {
@@ -33,6 +34,8 @@ export interface ConnectorTripControl {
   /** A service is being connected, or the window isn't back yet. */
   readonly on: boolean;
   readonly ended: boolean;
+  /** It ended, and not on a row with a message to send, where people stay. */
+  readonly over: boolean;
   /** The window is off the screen, with all it holds. */
   readonly aside: boolean;
   /** The row Settings shows over the bot's task. Null in any other place. */
@@ -70,6 +73,7 @@ export function useConnectorTrip(opening: number): ConnectorTripControl {
     provider: trip?.provider ?? null,
     on: trip !== null,
     ended: trip?.ended === true,
+    over: trip?.ended === true && !trip.staysOnRow,
     aside,
     rowOverTask,
     line,
@@ -78,7 +82,7 @@ export function useConnectorTrip(opening: number): ConnectorTripControl {
       // The line is the last press's, so the next one ends it.
       setLine(null);
       if (!CONNECTS_IN_SETTINGS.has(provider)) return false;
-      setTrip({ provider, onConnected, ended: false });
+      setTrip({ provider, onConnected, ended: false, staysOnRow: false });
       return true;
     },
     underWay: (row) => {
@@ -95,7 +99,12 @@ export function useConnectorTrip(opening: number): ConnectorTripControl {
       if (end.connected) trip?.onConnected();
       // Over its task, the window waits for the person to be back there.
       if (rowOverTask === null) comeBack();
-      else setTrip((current) => current && { ...current, ended: true });
+      else {
+        const { staysOnRow } = end;
+        setTrip(
+          (current) => current && { ...current, ended: true, staysOnRow },
+        );
+      }
     },
     comeBack,
   };

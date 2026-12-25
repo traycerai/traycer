@@ -17,6 +17,13 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -30,6 +37,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { SENTRY_DESCRIPTOR } from "@/components/task-bots/__tests__/bot-settings-dialog-trigger-support";
@@ -38,7 +46,10 @@ import {
   createServer,
   DISABLED_SLACK,
   NOT_CONNECTED_SLACK,
+  opsOf,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   closeBotSettings,
@@ -50,6 +61,15 @@ import {
   HOST_ID,
   PUSH_SCHEMA,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  ALERTS,
+  webhookServer,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
@@ -57,12 +77,14 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { tabNavigationController } from "@/lib/tab-navigation";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { BotOverSettings } from "../bot-over-settings";
 import { ConnectorBotList } from "../connector-bots";
 import { EnvironmentMcpServersPage } from "../environment-mcp-servers";
-import { connectorNamed } from "./connector-list-test-support";
+import { SlackPickItems } from "../slack-bot-pick";
+import { chooseTrouble, connectorNamed } from "./connector-list-test-support";
 import {
   WIRE_PHASE_ID,
   mountConnectorReturns,
@@ -96,6 +118,12 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
 const EPIC = "task-dialog-channels";
 const BOT = "bot-dialog-channels";
 const OTHER_BOT = "bot-release-notes";
+const RELEASE_BOT = {
+  taskId: EPIC,
+  botOwnerKey: TEAM_TEST_VIEWER,
+  botChatId: OTHER_BOT,
+  title: "Release Bot",
+};
 
 setupHeldTask();
 
@@ -106,12 +134,24 @@ const settings = create((): { open: boolean | "behind" } => ({ open: false }));
 const page: {
   openedFrom: "task" | "settings";
   listsBot: boolean;
+  /** Lists the other bot to be added to Slack. */
+  offersSlack: boolean;
   /** Holds a trigger's removal, which the server then fails. */
   failingRemoval: Promise<void> | null;
-} = { openedFrom: "task", listsBot: false, failingRemoval: null };
+} = {
+  openedFrom: "task",
+  listsBot: false,
+  offersSlack: false,
+  failingRemoval: null,
+};
 
 /** How the browser's return is answered. */
-type Ending = "connected" | "refused";
+type Ending =
+  | "connected"
+  | "refused"
+  | "awaiting_approval"
+  | "sentry_admin_required"
+  | "service_permission";
 
 const notConnected: EnvironmentConnectorSummary = {
   ...sentryServiceRow({
@@ -132,6 +172,15 @@ const sentryRows: {
 function result(ending: Ending): unknown {
   if (ending === "refused")
     return { kind: "refused", code: "connector_access_denied", reason: null };
+  if (ending === "awaiting_approval") return { kind: ending };
+  if (ending === "sentry_admin_required")
+    return { kind: "refused", code: ending, reason: null };
+  if (ending === "service_permission")
+    return {
+      kind: "refused",
+      code: "connector_provider_refused",
+      reason: ending,
+    };
   sentryRows.now = sentryServiceRow({
     status: "connected",
     statusReason: null,
@@ -184,15 +233,18 @@ const LINEAR_ROW: ConnectorBindingWrite = {
 const stored: {
   bindings: ConnectorBindingWrite[];
   descriptors: ConnectorTriggerDescriptor[];
-} = { bindings: [], descriptors: [] };
+  webhooks: ConnectorWebhook[];
+} = { bindings: [], descriptors: [], webhooks: [] };
 
 beforeEach(() => {
   sentryRows.now = notConnected;
   stored.bindings = [];
+  stored.webhooks = [];
   stored.descriptors = [SENTRY_DESCRIPTOR, WEBHOOK_DESCRIPTOR];
   settings.setState({ open: false });
   page.openedFrom = "task";
   page.listsBot = false;
+  page.offersSlack = false;
   page.failingRemoval = null;
   setSystemTabModalApi({
     get active() {
@@ -221,6 +273,7 @@ interface OpenedBot {
   readonly runtime: ConnectorRuntimeFixture;
   readonly wire: ConnectorReturnWire;
   readonly harness: TeamPageHarness;
+  readonly server: Server;
   /** The task's chat list arrives again, as for a task newly held. */
   readonly readChats: () => void;
 }
@@ -248,10 +301,17 @@ async function openBot(
     },
   });
   const { runtime, wire } = await mountConnectorReturns(harness, {
-    attempt: (call, operation) =>
-      operation === "redeem"
-        ? wireEnvelope(call, result(sentryRows.answer), WIRE_PHASE_ID)
-        : null,
+    attempt: (call, operation) => {
+      if (operation === "redeem")
+        return wireEnvelope(call, result(sentryRows.answer), WIRE_PHASE_ID);
+      return operation === "preview"
+        ? wireEnvelope(
+            call,
+            { kind: "preview", workspaceLabel: "Acme" },
+            WIRE_PHASE_ID,
+          )
+        : null;
+    },
   });
   const server = createServer({
     channels: [slack],
@@ -259,6 +319,8 @@ async function openBot(
     descriptors: stored.descriptors,
     optionsClosed: ["S1"],
     options: [],
+    webhooks: webhookServer(stored.webhooks),
+    ...(page.offersSlack ? { slackApp: { state: "none", refusal: null } } : {}),
   });
   // A removal the server can undo, as it answers for a stored trigger.
   const send = server.client.send.bind(server.client);
@@ -274,6 +336,9 @@ async function openBot(
         : answered;
     },
   );
+  const viewTab = useEpicCanvasStore
+    .getState()
+    .openEpicTab(EPIC, "Launch plan");
   const handle = taskHandle();
   // A task held for Settings is held on the computer the fixture makes ready.
   if (page.openedFrom === "task")
@@ -317,23 +382,35 @@ async function openBot(
                   environmentId: "env-a",
                   installKey: "S1",
                   connectedBy: null,
-                  bots: [
-                    {
-                      taskId: EPIC,
-                      botOwnerKey: TEAM_TEST_VIEWER,
-                      botChatId: OTHER_BOT,
-                      title: "Release Bot",
-                    },
-                  ],
+                  bots: [RELEASE_BOT],
                 }}
                 catalogueId="sentry"
                 canEdit
               />
             ) : null}
+            {open && page.offersSlack ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger>Add bot to Slack</DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  <SlackPickItems
+                    pick={{
+                      task: "Launch plan",
+                      bots: [
+                        RELEASE_BOT,
+                        { ...RELEASE_BOT, botChatId: BOT, title: "Triage Bot" },
+                      ],
+                    }}
+                  />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
             <BotOverSettings />
             <EpicSessionContext.Provider value={handle}>
-              <EpicViewTabContext.Provider value="view-tab">
-                <BotSettingsDialogMount epicId={EPIC} />
+              <EpicViewTabContext.Provider value={viewTab}>
+                <BotSettingsDialogMount
+                  epicId={EPIC}
+                  usageActive={open !== true}
+                />
               </EpicViewTabContext.Provider>
             </EpicSessionContext.Provider>
           </TooltipProvider>
@@ -341,7 +418,21 @@ async function openBot(
       </SettingsOpenContext>
     );
   }
-  render(<App />, { wrapper: harness.Wrapper });
+  const root = createRootRoute();
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({
+        getParentRoute: () => root,
+        path: "/epics/$epicId/$tabId",
+        component: App,
+      }),
+    ]),
+    history: createMemoryHistory({
+      initialEntries: [`/epics/${EPIC}/${viewTab}`],
+    }),
+  });
+  await router.load();
+  render(<RouterProvider router={router} />, { wrapper: harness.Wrapper });
   const user = userEvent.setup();
   act(() => {
     if (page.openedFrom === "task") {
@@ -354,7 +445,7 @@ async function openBot(
   // A task held for Settings reads its chats once it is held.
   if (page.openedFrom === "settings") act(readChats);
   await screen.findByRole("dialog", { name: /Triage Bot/ });
-  return { user, runtime, wire, harness, readChats };
+  return { user, runtime, wire, harness, server, readChats };
 }
 
 async function toTab(user: UserEvent, name: RegExp): Promise<void> {
@@ -415,6 +506,13 @@ async function expectBackAsLeft(user: UserEvent): Promise<void> {
   expect(
     screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value,
   ).toBe("Triage Bot two");
+}
+
+/** The bots that an add to Slack was sent for. */
+function slackAdds({ server }: OpenedBot): readonly string[] {
+  return opsOf(server, "slack-app.connect").map(
+    (request) => request.bot.botChatId,
+  );
 }
 
 function askForOtherBot(): void {
@@ -523,6 +621,59 @@ describe("Connect for Sentry in a bot's window", () => {
       "You cancelled in Sentry",
     );
     await expectBackAsLeft(bot.user);
+  });
+
+  it("comes back connected after the browser's code is typed in the row", async () => {
+    const bot = await connectFromBot();
+    await chooseTrouble("Sentry", "Enter return code");
+    const row = within(sentryRow());
+    await bot.user.type(row.getByLabelText("Return code"), "7K4MQ2XD");
+    const connect = row.getByRole<HTMLButtonElement>("button", {
+      name: "Connect",
+    });
+    await waitFor(() => expect(connect.disabled).toBe(false));
+
+    await bot.user.click(connect);
+
+    await expectBackAsLeft(bot.user);
+  });
+
+  it.each(["sentry_admin_required", "service_permission"] as const)(
+    "stays on the row with its message to copy when the role is refused: %s",
+    async (ending) => {
+      const bot = await connectFromBot();
+
+      browserReturns(bot, ending);
+
+      expect(
+        await within(sentryRow()).findByRole("button", {
+          name: "Copy message",
+        }),
+      ).toBeTruthy();
+      await act(() => Promise.resolve());
+      expect(settings.getState().open).toBe(true);
+      expect(windowShown()).toBe(false);
+
+      act(() => settings.setState({ open: false }));
+      await waitFor(() => expect(windowShown()).toBe(true));
+      expect(screen.getByText("Your Sentry role can't add apps")).toBeTruthy();
+    },
+  );
+
+  it("says that the role is too low when another person's approved request stays", async () => {
+    sentryRows.now = sentryServiceRow({
+      status: "awaiting_approval",
+      statusReason: "sentry_admin_approved",
+      approval: null,
+      tools: null,
+    });
+    const bot = await connectFromBot();
+
+    browserReturns(bot, "awaiting_approval");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(settings.getState().open).toBe(false);
+    expect(screen.getByText("Your Sentry role can't add apps")).toBeTruthy();
   });
 
   it("opens Sentry's page once for two quick presses", async () => {
@@ -869,5 +1020,113 @@ describe("Connect for Sentry in a bot's window", () => {
     await waitFor(() => expect(otherWindow()).not.toBeNull());
     expect(settings.getState().open).toBe(true);
     expect(useBotSettingsDialogStore.getState().target?.holderId).toBeDefined();
+  });
+
+  /** Leaves the window aside with nothing unsaved. */
+  async function connectWithNothingTyped(): Promise<OpenedBot> {
+    const bot = await openBot(DISABLED_SLACK);
+    await toSentry(bot.user);
+    await bot.user.click(await connectButton());
+    await waitForSentryPage();
+    return bot;
+  }
+
+  async function pickForSlack(user: UserEvent, name: string): Promise<void> {
+    await user.click(screen.getByRole("button", { name: "Add bot to Slack" }));
+    await user.click(await screen.findByRole("menuitem", { name }));
+  }
+
+  it("opens a bot picked for Slack in its task, adding it, when nothing is unsaved", async () => {
+    page.offersSlack = true;
+    const bot = await connectWithNothingTyped();
+
+    await pickForSlack(bot.user, "Release Bot");
+
+    await waitFor(() => expect(otherWindow()).not.toBeNull());
+    expect(settings.getState().open).toBe(false);
+    expect(unsavedQuestion()).toBeNull();
+    await waitFor(() => expect(slackAdds(bot)).toEqual([OTHER_BOT]));
+  });
+
+  it("asks about unsaved text before a bot picked for Slack opens", async () => {
+    page.offersSlack = true;
+    const bot = await connectFromBot();
+
+    await pickForSlack(bot.user, "Release Bot");
+    await answerUnsaved(bot.user, "Discard");
+
+    await waitFor(() => expect(otherWindow()).not.toBeNull());
+    expect(settings.getState().open).toBe(false);
+    await waitFor(() => expect(slackAdds(bot)).toEqual([OTHER_BOT]));
+  });
+
+  it("starts the Slack add for the bot whose own window is aside", async () => {
+    page.offersSlack = true;
+    const bot = await connectWithNothingTyped();
+
+    await pickForSlack(bot.user, "Triage Bot");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(settings.getState().open).toBe(false);
+    await waitFor(() => expect(slackAdds(bot)).toEqual([BOT]));
+  });
+
+  it("opens a bot picked for a webhook in its task, adding one, when nothing is unsaved", async () => {
+    const bot = await connectWithNothingTyped();
+    act(() => {
+      warmTask(EPIC, [
+        chatProjection(OTHER_BOT, {
+          title: RELEASE_BOT.title,
+          userId: TEAM_TEST_VIEWER,
+          hostId: "host-a",
+          chatKind: "bot",
+        }),
+      ]).store.setState({
+        snapshotLoaded: true,
+        chatRecordListAuthoritative: true,
+        permissionRole: "owner",
+      });
+    });
+
+    await bot.user.click(
+      await screen.findByRole("button", { name: "Webhook" }),
+    );
+    await bot.user.click(
+      await screen.findByRole("menuitem", { name: "Release Bot" }),
+    );
+
+    await waitFor(() => expect(otherWindow()).not.toBeNull());
+    expect(settings.getState().open).toBe(false);
+    expect(
+      await screen.findByRole("textbox", { name: "What to do" }),
+    ).toBeTruthy();
+  });
+
+  it("lets go of the other bot's row on Keep editing over a webhook's text", async () => {
+    stored.webhooks = [ALERTS];
+    const release = vi.fn();
+    const bot = await openBot(DISABLED_SLACK);
+    await toSentry(bot.user);
+    const connect = await connectButton();
+    const row = await screen.findByRole("region", { name: "Alerts" });
+    await bot.user.click(within(row).getByRole("button", { name: "Alerts" }));
+    fireEvent.change(within(row).getByRole("textbox", { name: "What to do" }), {
+      target: { value: "Half typed" },
+    });
+    await bot.user.click(connect);
+    await waitForSentryPage();
+
+    act(() => openBotSettings(EPIC, OTHER_BOT, null, release));
+    const question = await screen.findByRole("dialog", {
+      name: "Discard changes?",
+    });
+    expect(release).not.toHaveBeenCalled();
+    await bot.user.click(
+      within(question).getByRole("button", { name: "Keep editing" }),
+    );
+
+    await waitFor(() => expect(release).toHaveBeenCalledOnce());
+    expect(windowShown()).toBe(true);
+    expect(otherWindow()).toBeNull();
   });
 });

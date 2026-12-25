@@ -121,8 +121,12 @@ declare global {
       readonly opened: () => readonly string[];
       /** Ends the latest attempt connected, as the browser's trip would. */
       readonly connectSentry: () => void;
+      /** Has the server take the code the person types. */
+      readonly takeSentryCode: () => void;
       /** Has the server refuse the latest attempt. */
       readonly refuseSentry: () => void;
+      /** Refuses it for the person's role in Sentry. */
+      readonly refuseSentryRole: () => void;
       /** The ids of the tabs that show the bot's task. */
       readonly taskTabs: () => ReadonlyArray<string>;
     };
@@ -345,6 +349,14 @@ function renewedToken(): string {
   ].join(".");
 }
 
+function refuseSentry(code: string): void {
+  world.answer("status", {
+    kind: "result",
+    result: { kind: "refused", code, reason: null },
+  });
+  window.dispatchEvent(new Event("focus"));
+}
+
 function Layers(): ReactNode {
   const router = useRouter();
   const binding = useHostBinding();
@@ -402,17 +414,9 @@ function Layers(): ReactNode {
           world.finish("sentry", "acme", 0);
           window.dispatchEvent(new Event("focus"));
         },
-        refuseSentry: () => {
-          world.answer("status", {
-            kind: "result",
-            result: {
-              kind: "refused",
-              code: "connector_provider_refused",
-              reason: null,
-            },
-          });
-          window.dispatchEvent(new Event("focus"));
-        },
+        takeSentryCode: () => world.takeCodes("sentry", "acme", 0),
+        refuseSentry: () => refuseSentry("connector_provider_refused"),
+        refuseSentryRole: () => refuseSentry("sentry_admin_required"),
         taskTabs: () =>
           Object.values(useEpicCanvasStore.getState().tabsById)
             .filter((tab) => tab?.epicId === EPIC_ID)

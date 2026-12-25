@@ -71,10 +71,20 @@ export interface ConnectorTripLine {
 export interface ConnectorTripEnd {
   readonly connected: boolean;
   readonly line: ConnectorTripLine | null;
+  /** The row has a message to send, so Settings stays open on it. */
+  readonly staysOnRow: boolean;
 }
 
 function failed(text: string): ConnectorTripLine {
   return { text, waits: false };
+}
+
+/** Whether the person's own role in the service was refused. */
+function roleRefused(failure: ConnectorFailure | null): boolean {
+  return (
+    failure?.code === "sentry_admin_required" ||
+    failure?.reason === "service_permission"
+  );
 }
 
 /** The line of a service that waits for its own admin. Null for any other. */
@@ -103,6 +113,12 @@ function environmentName(
 
 const MAY_NOT_CHANGE: ConnectorFailure = {
   code: "environment_action_forbidden",
+  reason: null,
+  approvalUrl: null,
+};
+
+const ROLE_TOO_LOW: ConnectorFailure = {
+  code: "sentry_admin_required",
   reason: null,
   approvalUrl: null,
 };
@@ -145,11 +161,13 @@ export function ConnectorTrip(props: {
   /** Only the service's row was shown: no press of the trip's is under way. */
   const rowOnly = useRef(false);
   const told = useRef(false);
-  const end = (connected: boolean, line: ConnectorTripLine | null): void => {
+  const tell = (how: ConnectorTripEnd): void => {
     if (told.current) return;
     told.current = true;
-    props.onEnd({ connected, line });
+    props.onEnd(how);
   };
+  const end = (connected: boolean, line: ConnectorTripLine | null): void =>
+    tell({ connected, line, staysOnRow: false });
   const [approving, setApproving] = useState(false);
   /** The failed attempt that the row already showed. This one replaces it. */
   const earlier = useRef<number | null>(null);
@@ -167,7 +185,11 @@ export function ConnectorTrip(props: {
       props.onUnderWay(row);
     } else if (view.phase !== earlier.current) {
       const { line, waitsForSomeone } = attemptFailure(view, connector);
-      end(false, { text: line, waits: waitsForSomeone });
+      tell({
+        connected: false,
+        line: { text: line, waits: waitsForSomeone },
+        staysOnRow: roleRefused(view.failure),
+      });
     }
   });
   /**
@@ -265,9 +287,14 @@ export function ConnectorTrip(props: {
   }, [connected]);
 
   // The service's row was read again before the attempt ended, so this says who
-  // has to approve it.
+  // has to approve it. An approval that is given still takes a higher role.
   const endApproving = useEffectEvent(() =>
-    end(false, approvalLine(service, catalogueId, name)),
+    end(
+      false,
+      connectorApprovalWait(service)?.phase === "approved"
+        ? failed(connectorFailureLine(ROLE_TOO_LOW, connector).line)
+        : approvalLine(service, catalogueId, name),
+    ),
   );
   useEffect(() => {
     if (approving) endApproving();
@@ -277,10 +304,12 @@ export function ConnectorTrip(props: {
 
 /**
  * Whether the person is still on the Settings visit that was opened for them,
- * with nothing typed or open there. Once they have left it or done either, it
+ * with nothing typed or open there but in the row of `catalogueId`, whose own
+ * field takes the browser's code. Once they have left it or done either, it
  * stays that way.
  */
 function useVisitStayedPut(
+  catalogueId: string,
   arrived: boolean,
   inSettings: boolean,
 ): () => boolean {
@@ -298,12 +327,15 @@ function useVisitStayedPut(
   }, [arrived, inSettings, section]);
   useEffect(() => {
     if (!arrived) return;
-    const typed = (): void => {
-      moved.current = true;
+    const typed = ({ target }: Event): void => {
+      const row =
+        target instanceof Element ? target.closest("[data-connector]") : null;
+      if (row?.getAttribute("data-connector") !== catalogueId)
+        moved.current = true;
     };
     document.addEventListener("input", typed, true);
     return () => document.removeEventListener("input", typed, true);
-  }, [arrived]);
+  }, [arrived, catalogueId]);
   return () => {
     // The modal is itself a dialog; anything more is open over the page.
     const own =
@@ -319,21 +351,21 @@ function useVisitStayedPut(
 /**
  * Shows a connector's row in Settings while the bot's window, opened from its
  * task, is aside, and says when the person is back at the task. Once the trip
- * has `ended` it takes them there, unless they have gone somewhere else.
+ * is `over` it takes them there, unless they have gone somewhere else.
  */
 export function SettingsOverTask(props: {
   readonly row: ConnectorRow;
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly ended: boolean;
+  readonly over: boolean;
   readonly onBack: () => void;
 }): null {
-  const { row, epicId, viewTabId, ended } = props;
+  const { row, epicId, viewTabId, over } = props;
   const navigate = useNavigate();
   const taskShown = usePaneVisible();
   const inSettings = useSettingsPresence() === "shown";
   const [arrived, setArrived] = useState(false);
-  const stayed = useVisitStayedPut(arrived, inSettings);
+  const stayed = useVisitStayedPut(row.catalogueId, arrived, inSettings);
   // What the person typed is only in the task's own page.
   useEpicDraftGuard(epicId, true);
   useHeldEpicSurface(viewTabId);
@@ -363,7 +395,7 @@ export function SettingsOverTask(props: {
       { replace: true },
     );
   });
-  const leaving = arrived && ended && inSettings;
+  const leaving = arrived && over && inSettings;
   useEffect(() => {
     if (leaving) leave();
   }, [leaving]);

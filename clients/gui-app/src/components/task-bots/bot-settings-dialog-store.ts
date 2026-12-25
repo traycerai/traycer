@@ -165,17 +165,18 @@ export function openUsageBotWebhook(
   });
 }
 
-function requestUsage(pendingUsage: PendingUsage): boolean {
+/**
+ * False while a window is up. One that is aside makes way first, and asks for
+ * this again itself once it has.
+ */
+export function requestUsage(pendingUsage: PendingUsage): boolean {
   const { target } = useBotSettingsDialogStore.getState();
   if (target?.aside === true) {
-    const { bot, initialTab, adding, webhook, opener } = pendingUsage;
+    const { bot, opener } = pendingUsage;
     waitForAside({
       taskId: bot.taskId,
       botChatId: bot.botChatId,
-      botOwnerKey: bot.botOwnerKey,
-      initialTab,
-      ...(adding === null ? {} : { adding }),
-      ...(webhook === undefined ? {} : { webhook }),
+      usage: pendingUsage,
       opener,
       view: "settings",
       releaseAnchor: null,
@@ -404,10 +405,6 @@ export function setBotSettingsAside(opening: number, aside: boolean): void {
   });
 }
 
-export function isBotSettingsAside(): boolean {
-  return useBotSettingsDialogStore.getState().target?.aside === true;
-}
-
 /** Claims the add these settings were opened for. Only the first claim gets it. */
 export function takeBotAdding(): boolean {
   const { target } = useBotSettingsDialogStore.getState();
@@ -430,6 +427,8 @@ export interface BotViewRequest {
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   readonly holderId?: string;
+  /** Asked for outside its task, which has to open for it. */
+  readonly usage?: PendingUsage;
   /** The control that opened it, which closing returns focus to. */
   readonly opener: HTMLElement | null;
   /** Called once the opening has closed and given focus back. */

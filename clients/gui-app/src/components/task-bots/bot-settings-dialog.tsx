@@ -95,6 +95,7 @@ import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent
 import { useTriggersOpening } from "@/hooks/bot-triggers/use-triggers-opening";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { useLeaveSettingsForTask } from "@/components/settings/environment/use-leave-settings-for-task";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
@@ -105,6 +106,7 @@ import {
   type BotWebhookOpening,
   closeBotSettings,
   openBotView,
+  requestUsage,
   takeWaitingBotView,
   type BotViewRequest,
   settleUsageBotSettings,
@@ -1353,6 +1355,8 @@ function useWindowClosing(input: {
   }, [landed]);
   return {
     asking: closing.asking,
+    /** Asked to close, and neither closed nor staying yet. */
+    unsettled: [closing.asking, closing.leaving, webhook.asking].includes(true),
     stay,
     /** Asked to close the window with `close`. */
     request: (close: () => void, opener: HTMLElement | null): void => {
@@ -1716,7 +1720,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     trip.comeBack();
     closing.request(closeWindow, null);
   });
-  const makeWay = useMakeWay({
+  useMakeWay({
     form: props,
     trip,
     held: [
@@ -1731,6 +1735,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         closeWindow();
         then();
       }, null),
+    unsettled: closing.unsettled,
   });
   const settled = !busy && !dirty && visit === null && !trip.on;
   const onAsk = useAskInChat(
@@ -1846,10 +1851,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           name={chat.title}
           saveDisabled={saveDisabled}
           saving={saving}
-          onCancel={() => {
-            makeWay.refused();
-            closing.cancel();
-          }}
+          onCancel={closing.cancel}
           onDiscard={closing.discard}
           onSave={saveAndClose}
         />
@@ -1911,15 +1913,15 @@ function useMakeWay(input: {
   /** It holds, or is writing, what a close has to settle. */
   readonly held: boolean;
   readonly close: (then: () => void) => void;
-}): {
-  /** The person keeps this window, so the other isn't coming. */
-  readonly refused: () => void;
-} {
-  const { form, trip, held, close } = input;
+  /** The person has yet to say whether this window closes. */
+  readonly unsettled: boolean;
+}): void {
+  const { form, trip, held, close, unsettled } = input;
   const { epicId, opening, viewTabId } = form;
   const botChatId = form.chat.id;
   const place = use(BotWindowPlaceContext);
   const navigate = useNavigate();
+  const leaveForTask = useLeaveSettingsForTask();
   const asked = useRef<BotViewRequest | null>(null);
   const waiting = useBotSettingsDialogStore((state) =>
     state.target?.opening === opening ? state.waiting : null,
@@ -1948,7 +1950,10 @@ function useMakeWay(input: {
   const answer = useEffectEvent((): void => {
     const next = takeWaitingBotView();
     if (next === null) return;
-    const same = next.botChatId === botChatId && next.view === "settings";
+    const { usage } = next;
+    const adds = usage !== undefined && startsAdding(usage);
+    const same =
+      next.botChatId === botChatId && next.view === "settings" && !adds;
     trip.comeBack();
     // The question, or the window itself, has to be seen to be answered.
     if (same || held) show();
@@ -1959,6 +1964,11 @@ function useMakeWay(input: {
     asked.current = next;
     close(() => {
       asked.current = null;
+      if (usage !== undefined) {
+        if (requestUsage(usage))
+          leaveForTask(next.taskId, () => settleUsageBotSettings(usage, null));
+        return;
+      }
       // Nothing moved, or both were over Settings, which is still up.
       if (!held || (next.holderId !== undefined && place.over !== "task")) {
         openBotView(next);
@@ -1984,12 +1994,17 @@ function useMakeWay(input: {
   useEffect(() => {
     if (waiting !== null && mine) answer();
   }, [waiting, mine]);
-  return {
-    refused: () => {
-      asked.current?.releaseAnchor?.();
-      asked.current = null;
-    },
-  };
+  // However the person came to keep this window, the other isn't coming.
+  useEffect(() => {
+    if (unsettled) return;
+    asked.current?.releaseAnchor?.();
+    asked.current = null;
+  }, [unsettled]);
+}
+
+/** Whether it starts adding something, which the same bot's window would not. */
+function startsAdding({ adding, webhook }: PendingUsage): boolean {
+  return adding !== null || webhook !== undefined;
 }
 
 /** Runs `leave` when the Settings page that this window was opened over closes. */
@@ -2026,7 +2041,7 @@ function TripUnderWay(props: {
           row={rowOverTask}
           epicId={props.epicId}
           viewTabId={props.viewTabId}
-          ended={trip.ended}
+          over={trip.over}
           onBack={trip.comeBack}
         />
       )}

@@ -29,7 +29,15 @@ async function renameAndConnect(page: Page): Promise<void> {
   await window.getByRole("textbox", { name: "Name" }).fill(NAME);
   await window.getByRole("tab", { name: "Triggers" }).click();
   await window.getByRole("button", { name: "Add by hand" }).click();
-  await window.getByRole("button", { name: "Connect Sentry" }).dblclick();
+  const connect = window.getByRole("button", { name: "Connect Sentry" });
+  // A finger's height on the app's own scale, as its neighbours have.
+  const least = await page.evaluate(() =>
+    matchMedia("(pointer: coarse)").matches
+      ? 2.75 * parseFloat(getComputedStyle(document.documentElement).fontSize)
+      : 0,
+  );
+  expect((await connect.boundingBox())?.height).toBeGreaterThanOrEqual(least);
+  await connect.dblclick();
 }
 
 async function connectFromTask(page: Page): Promise<void> {
@@ -107,6 +115,40 @@ for (const size of SIZES) {
         botWindow(page).getByRole("button", { name: "Connect Sentry" }),
       ).toHaveCount(0);
       await expectName(page);
+    });
+
+    test("a typed return code brings the window back connected", async ({
+      page,
+    }) => {
+      await connectFromTask(page);
+      await expectWaiting(page);
+      await page.evaluate("window.__editBotOverSettings.takeSentryCode()");
+      const row = sentryRow(page);
+      await row.getByRole("button", { name: "Having trouble?" }).click();
+      await page.getByRole("menuitem", { name: "Enter return code" }).click();
+      await row.getByLabel("Return code").pressSequentially("7K4MQ2XD");
+
+      await row.getByRole("button", { name: "Connect", exact: true }).click();
+
+      await expectBackAtTask(page);
+      await expectName(page);
+    });
+
+    test("a refused role stays on the row, where its message can be copied", async ({
+      page,
+    }, testInfo) => {
+      await connectFromTask(page);
+      await expectWaiting(page);
+
+      await page.evaluate("window.__editBotOverSettings.refuseSentryRole()");
+
+      const row = sentryRow(page);
+      await row.getByRole("button", { name: "Copy message" }).click();
+      await expect(botWindow(page)).toBeHidden();
+      await page.screenshot({
+        path: testInfo.outputPath("role-refused.png"),
+        animations: "disabled",
+      });
     });
 
     test("a refusal brings the window back with the new name and the reason on Triggers", async ({
