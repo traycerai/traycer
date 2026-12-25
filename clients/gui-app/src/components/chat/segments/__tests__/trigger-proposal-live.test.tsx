@@ -315,6 +315,43 @@ function bindingFor(
   };
 }
 
+function answerAllow(
+  write: Extract<
+    BotConnectorSettingsRequest,
+    { op: "bindings.allow" }
+  >["write"],
+): BotConnectorSettingsResult {
+  state.allowWrites.push(write);
+  if (state.allowFailure !== null) return state.allowFailure;
+  const binding = bindingFor(
+    write.installKey,
+    false,
+    state.alreadyAdded ? "manual" : "chat",
+    state.alreadyAdded ? null : BLOCK_ID,
+  );
+  const added: ConnectorBindingDetails = {
+    ...binding,
+    provider: connectorProviderIdSchema.parse(write.catalogueId),
+    scopeKey: write.scopeKey,
+    triggers: [{ kind: write.eventKind, parameters: write.filters }],
+  };
+  state.binding = added;
+  state.decision = {
+    state: "bound",
+    bindingId: added.id,
+    createdAt: added.createdAt,
+  };
+  if (state.allowAnswerLost) return { kind: "unavailable" };
+  return {
+    kind: "ok",
+    answer: {
+      op: "bindings.allow",
+      binding: added,
+      alreadyAdded: state.alreadyAdded,
+    },
+  };
+}
+
 function answer(
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult {
@@ -345,39 +382,8 @@ function answer(
     case "mentions.list":
       if (state.mentionsFailure) return { kind: "not_found" };
       return mentionsAnswer(!state.noConnectorRight);
-    case "bindings.allow": {
-      state.allowWrites.push(request.write);
-      if (state.allowFailure !== null) return state.allowFailure;
-      const binding = bindingFor(
-        request.write.installKey,
-        false,
-        state.alreadyAdded ? "manual" : "chat",
-        state.alreadyAdded ? null : BLOCK_ID,
-      );
-      const added: ConnectorBindingDetails = {
-        ...binding,
-        provider: connectorProviderIdSchema.parse(request.write.catalogueId),
-        scopeKey: request.write.scopeKey,
-        triggers: [
-          { kind: request.write.eventKind, parameters: request.write.filters },
-        ],
-      };
-      state.binding = added;
-      state.decision = {
-        state: "bound",
-        bindingId: added.id,
-        createdAt: added.createdAt,
-      };
-      if (state.allowAnswerLost) return { kind: "unavailable" };
-      return {
-        kind: "ok",
-        answer: {
-          op: "bindings.allow",
-          binding: added,
-          alreadyAdded: state.alreadyAdded,
-        },
-      };
-    }
+    case "bindings.allow":
+      return answerAllow(request.write);
     case "standing.list":
       return (
         state.standingReadFailure ?? {
