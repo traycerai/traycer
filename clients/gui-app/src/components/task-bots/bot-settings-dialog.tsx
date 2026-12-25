@@ -634,7 +634,7 @@ function ConnectorSections(props: {
             saving: triggers.saving || props.saving,
             canEdit: triggers.canEdit && !props.saving,
           }}
-          webhooks={{ ...webhooks, canEdit: webhooks.canEdit && !props.saving }}
+          webhooks={webhooks}
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           saveMode="none"

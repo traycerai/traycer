@@ -67,7 +67,7 @@ export function WebhookStatusLine(props: {
         {status.opensRequests && onOpenRequests !== null ? (
           <button
             type="button"
-            className="relative z-1 rounded-sm text-start underline underline-offset-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="relative z-1 rounded-sm text-start underline underline-offset-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3.5"
             onClick={(event) => onOpenRequests(event.currentTarget)}
           >
             {status.text}

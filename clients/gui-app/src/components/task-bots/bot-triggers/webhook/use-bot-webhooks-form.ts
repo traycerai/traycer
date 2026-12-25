@@ -90,30 +90,14 @@ export function useBotWebhooksForm(args: {
   // A server without webhooks answers "not found"; other services stay.
   const unknown = query.isError && isBotConnectorNotFound(query.error);
   const [view, setView] = useState<WebhookView>(() => openingView(opening));
-  const [typed, setTyped] = useState<WebhookDraft | null>(null);
-  const [asking, setAsking] = useState<{
-    readonly opener: HTMLElement | null;
-    readonly then: () => void;
-  } | null>(null);
-  const draft =
-    typed !== null &&
-    webhooks.some((webhook) => webhook.bindingId === typed.bindingId)
-      ? typed
-      : null;
+  const text = useWebhookDraft(webhooks, canEdit);
+  const { leave } = text;
   const adding = useAddWebhook(bot, (bindingId) =>
     setView({ openId: bindingId, requestsId: null, focusId: bindingId }),
   );
   const offered = canEdit && !args.removalsOnly && query.isSuccess;
   useAddAtOpening(opening?.kind === "add" && offered, adding.add);
 
-  const leave = (then: () => void): void => {
-    if (draft === null) {
-      then();
-      return;
-    }
-    const active = document.activeElement;
-    setAsking({ opener: active instanceof HTMLElement ? active : null, then });
-  };
   return {
     bot,
     hostId: args.hostId,
@@ -139,8 +123,10 @@ export function useBotWebhooksForm(args: {
         })),
       ),
     open: (bindingId) => setView((shown) => ({ ...shown, openId: bindingId })),
-    requestsOf:
-      webhooks.find((webhook) => webhook.bindingId === view.requestsId) ?? null,
+    requestsOf: canEdit
+      ? (webhooks.find((webhook) => webhook.bindingId === view.requestsId) ??
+        null)
+      : null,
     showRequests: (requestsId) =>
       setView((shown) => ({ ...shown, requestsId })),
     hideRequests: () =>
@@ -152,6 +138,41 @@ export function useBotWebhooksForm(args: {
     focusId: view.focusId,
     focusRow: (focusId) => setView((shown) => ({ ...shown, focusId })),
     rowFocused: () => setView((shown) => ({ ...shown, focusId: null })),
+    ...text,
+  };
+}
+
+/** What is typed in a webhook's row, and the question before it is lost. */
+function useWebhookDraft(
+  webhooks: ReadonlyArray<ConnectorWebhook>,
+  canEdit: boolean,
+): Pick<
+  BotWebhooksForm,
+  "draft" | "type" | "dropDraft" | "leave" | "question"
+> {
+  const [typed, setTyped] = useState<WebhookDraft | null>(null);
+  const [asking, setAsking] = useState<{
+    readonly opener: HTMLElement | null;
+    readonly then: () => void;
+  } | null>(null);
+  const draft =
+    typed !== null &&
+    canEdit &&
+    webhooks.some((webhook) => webhook.bindingId === typed.bindingId)
+      ? typed
+      : null;
+  // Text left without the right to save it does not come back with the right.
+  if (!canEdit && typed !== null) setTyped(null);
+  if (draft === null && asking !== null) setAsking(null);
+  const leave = (then: () => void): void => {
+    if (draft === null) {
+      then();
+      return;
+    }
+    const active = document.activeElement;
+    setAsking({ opener: active instanceof HTMLElement ? active : null, then });
+  };
+  return {
     draft,
     type: (webhook, text) => {
       const stored = { name: webhook.name, instruction: webhook.instruction };

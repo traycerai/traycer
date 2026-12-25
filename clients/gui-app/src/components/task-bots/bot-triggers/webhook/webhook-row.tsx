@@ -57,7 +57,8 @@ function RowTitle(props: {
         <span className="min-w-0 truncate text-ui-sm font-medium">
           {webhook.name}
         </span>
-        <span className="min-w-0 shrink truncate text-ui-xs text-muted-foreground">
+        {/* Truncating clips a press area too: the padding makes room for it. */}
+        <span className="min-w-0 shrink truncate text-ui-xs text-muted-foreground pointer-coarse:-mt-4 pointer-coarse:pt-4">
           {receiver === null ? (
             ORIGIN[webhook.origin]
           ) : (
@@ -68,7 +69,7 @@ function RowTitle(props: {
               ) : (
                 <button
                   type="button"
-                  className="relative z-1 rounded-sm underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                  className="relative z-2 rounded-sm underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-top-4 pointer-coarse:after:bottom-0"
                   onClick={receiver.onOpen}
                 >
                   {receiver.name}
@@ -173,11 +174,7 @@ export function WebhookRow(
           }
         />
         {form.removalsOnly ? null : (
-          <ReceiveSwitch
-            webhook={webhook}
-            actions={actions}
-            disabled={!form.canEdit}
-          />
+          <ReceiveSwitch webhook={webhook} actions={actions} />
         )}
         <WebhookMenu
           name={webhook.name}
@@ -221,7 +218,6 @@ export function WebhookRow(
 function ReceiveSwitch(props: {
   readonly webhook: ConnectorWebhook;
   readonly actions: WebhookActions;
-  readonly disabled: boolean;
 }) {
   const { webhook, actions } = props;
   const id = useId();
@@ -239,7 +235,6 @@ function ReceiveSwitch(props: {
         id={id}
         aria-label={`Receive requests for ${webhook.name}`}
         checked={receiving}
-        disabled={props.disabled}
         onCheckedChange={actions.setReceiving}
       />
     </label>
@@ -292,7 +287,7 @@ function WebhookRowBody(props: {
     >
       <WebhookTextFields
         text={text}
-        readOnly={saving || !form.canEdit}
+        readOnly={saving}
         onChange={(next) => form.type(webhook, next)}
       />
       <WebhookAddressAndKey webhook={webhook} actions={actions} />
