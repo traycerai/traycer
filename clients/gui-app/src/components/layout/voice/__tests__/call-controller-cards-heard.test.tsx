@@ -33,19 +33,13 @@ import {
   raiseApproval,
   routes,
   soon,
+  fieldCard,
 } from "./call-controller-cards-support";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { VoiceAnswerOutcome } from "@traycer-clients/shared/host-client/voice-sessions";
-import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { CALL_HOLD_LINE } from "@/lib/voice/call";
 import { MORE_ON_SCREEN_LINE } from "@/lib/voice/spoken-reply";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
-import {
-  choiceField,
-  inputRequest,
-  plainOption,
-  questionInput,
-} from "@/stores/chats/__tests__/request-test-support";
 
 beforeEach(setUpCall);
 afterEach(tearDownCall);
@@ -53,24 +47,6 @@ afterEach(tearDownCall);
 const SENT_NOTHING: ReadonlyArray<never> = [];
 const OPTION_B = "Option B. Is that right?";
 const YES: VoiceAnswerOutcome = { outcome: "confirm", yes: true };
-
-/** A question of one field, asked as `label`, with these options. */
-function fieldCard(label: string, options: ReadonlyArray<string>): ChatRequest {
-  return inputRequest(
-    "r1",
-    questionInput(null, [
-      choiceField("notes", {
-        label,
-        type: options.length === 0 ? "text" : "choice",
-        options: options.map((option, place) =>
-          plainOption(`o${place}`, option),
-        ),
-        pick: null,
-      }),
-    ]),
-    {},
-  );
-}
 
 /** The route answers only after `ms`. */
 function routesAfter(ms: number, outcome: VoiceAnswerOutcome): void {
@@ -152,12 +128,12 @@ describe("asking to hear it again", () => {
 
     await say("what are my options");
     expect(await hear()).toBe(questionReading("r1"));
-    await answer("one", picked(["1"], null, true));
+    await answer("number one", picked(["1"], null, true));
 
     expect(cardActions(bot())).toMatchObject([{ kind: "requestAnswer" }]);
   });
 
-  it("sends at once an exact answer begun while the card was read a second time", async () => {
+  it("reads back an exact answer begun while the card was read a second time", async () => {
     await raise([question("r1")]);
     await hear();
     await say("say that again");
@@ -171,7 +147,29 @@ describe("asking to hear it again", () => {
     voiceSays("Okay.");
     await soon();
 
-    expect(cardActions(bot())).toMatchObject([{ kind: "requestAnswer" }]);
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+    expect(appendedTexts().at(-1)).toBe(OPTION_B);
+  });
+
+  it("reads back an exact answer begun while the choices were read again after a no", async () => {
+    await awaitingOptionB();
+    await say("no");
+    await soon();
+    const choices = appendedTexts().at(-1) ?? "";
+
+    // Begun before the voice had said them.
+    speak("number two");
+    await voiceReads(choices);
+    await quiet();
+    routes(picked(["2"], null, true));
+    voiceSays("Okay.");
+    await soon();
+
+    expect(choices).toBe(
+      "The choices are: 1. Option A, recommended; 2. Option B. Which one?",
+    );
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+    expect(appendedTexts().at(-1)).toBe(OPTION_B);
   });
 
   it("takes no yes to a read-back asked for again and not yet given again", async () => {
@@ -193,7 +191,7 @@ describe("what a card does not take for a yes, a no or a choice", () => {
     routes({ outcome: "other" });
 
     speak("no");
-    voiceSays(MIGRATION_READ_BACK);
+    await voiceReads(MIGRATION_READ_BACK);
     await quiet();
     voiceSays("Okay.");
     await advance(0);
@@ -291,6 +289,7 @@ describe("the hold line while the route thinks", () => {
     await advance(5_000);
 
     expect(appendedTexts()).toContain(CALL_HOLD_LINE);
+    expect(world().answer).not.toHaveBeenCalled();
   });
 });
 
@@ -336,6 +335,15 @@ describe("a long answer in the person's own words", () => {
     await answer("yes", YES);
 
     expect(JSON.stringify(cardActions(bot()))).toContain(text);
+  });
+
+  it("is not taken when it has nothing to say", async () => {
+    await raise([fieldCard("Notes", [])]);
+    await hear();
+
+    await answer("write + there", picked([], "+", false));
+
+    expect(await hear()).toContain("I didn't get that.");
   });
 
   it("cuts a long label without a space at the limit", async () => {

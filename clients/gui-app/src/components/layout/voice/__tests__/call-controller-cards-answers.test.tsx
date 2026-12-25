@@ -81,15 +81,10 @@ async function sendsAfterAYes(): Promise<void> {
 describe("the yes to a read-back", () => {
   // The person speaks over the read-back; the voice then finishes it and
   // falls quiet, and only after that acknowledges what they said.
-  it.each([
-    { level: false, words: "yes" },
-    { level: true, words: "yes" },
-    { level: false, words: "yep, that's the one" },
-  ])(
-    "reads it back again for $words said while it was read, sound level detected: $level",
-    async ({ level, words }) => {
+  it.each(["yes", "yep, that's the one"])(
+    "reads it back again for %s said while it was read",
+    async (words) => {
       await dialLive(CALL);
-      if (level) hearVoiceWithLevelDetection();
       bot().pendingApprovals = [MIGRATION];
       publish(bot());
       await hear();
@@ -97,14 +92,12 @@ describe("the yes to a read-back", () => {
       await soon();
       routes(YES);
 
-      if (level) remoteSpeaking(true);
+      remoteSpeaking(true);
       voiceSays(`Allow: ${MIGRATION_ASKS}`);
       speak(words);
       voiceSays(" Is that right?");
-      if (level) {
-        await advance(estimateSpeechMs(MIGRATION_READ_BACK));
-        remoteSpeaking(false);
-      }
+      await advance(estimateSpeechMs(MIGRATION_READ_BACK));
+      remoteSpeaking(false);
       await quiet();
       voiceSays("Okay.");
       await settle();
@@ -210,7 +203,7 @@ describe("what is not an answer", () => {
 
     await answer("what's the weather", { outcome: "other" });
     expect(sentTexts(bot())).toEqual(["what's the weather"]);
-    await answer("one", picked(["1"], null, true));
+    await answer("number one", picked(["1"], null, true));
 
     expect(sentTexts(bot())).toEqual(["what's the weather"]);
     expect(cardActions(bot())).toMatchObject([
@@ -244,7 +237,7 @@ describe("what is not an answer", () => {
 
       speak("number two");
       if (over) {
-        voiceSays(questionReading("r1"));
+        await voiceReads(questionReading("r1"));
         await quiet();
       }
       voiceSays("Okay.");
@@ -307,7 +300,7 @@ describe("what is not an answer", () => {
       expect(await hear()).toBe(
         "I didn't get that. Say it again, or tap it on screen.",
       );
-      await answer("one", picked(["1"], null, true));
+      await answer("number one", picked(["1"], null, true));
 
       expect(cardActions(bot())).toMatchObject([
         { kind: "requestAnswer", requestId: "r1" },
@@ -485,10 +478,10 @@ describe("only words begun after a whole hearing settle a card", () => {
       ),
     ]);
     await hear();
-    await answer("two", picked(["2"], null, true));
+    await answer("number two", picked(["2"], null, true));
     await soon();
 
-    await answer("one", picked(["1"], null, true));
+    await answer("number one", picked(["1"], null, true));
 
     expect(cardActions(bot())).toEqual(SENT_NOTHING);
     expect(await hear()).toBe("Option A. Is that right?");

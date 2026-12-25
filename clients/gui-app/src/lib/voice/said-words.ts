@@ -3,7 +3,7 @@ const UNSPACED_LETTER_RE =
   /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/gu;
 
 /** A text whose every letter of such a script stands as a word of its own. */
-export function withLettersApart(text: string): string {
+function withLettersApart(text: string): string {
   return text.replace(UNSPACED_LETTER_RE, " $& ");
 }
 
@@ -12,7 +12,7 @@ export function withLettersApart(text: string): string {
  * only. A word loses the punctuation around it and a dash between words goes,
  * but every other sign stays: "C++" is not "C#", nor "R&D" "R/D".
  */
-export function spokenWords(text: string): string {
+function spokenWords(text: string): string {
   const words = text
     .normalize("NFKC")
     .toLowerCase()

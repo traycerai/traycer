@@ -21,7 +21,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview-custom-answer";
-import { spokenWords, wereSaid } from "@/lib/voice/said-words";
+import { wereSaid } from "@/lib/voice/said-words";
 import { MORE_ON_SCREEN_LINE } from "@/lib/voice/spoken-reply";
 import {
   existingApprovalActionId,
@@ -41,6 +41,8 @@ export type SpokenCard = QuestionCard | ApprovalCard | OnScreenCard;
 type CardField = ChatRequestInput["fields"][number];
 type CardOption = CardField["options"][number];
 
+type AskedQuestion = Pick<InterviewQuestion, "questionId" | "question">;
+
 export interface QuestionCard {
   readonly kind: "question";
   readonly key: string;
@@ -50,7 +52,12 @@ export interface QuestionCard {
     | {
         readonly kind: "interview";
         readonly blockId: string;
-        readonly questions: ReadonlyArray<InterviewQuestion>;
+        /**
+         * What an answer names each question by. The rest of it is not kept:
+         * the chat's two views do not carry the same, and a card that differs
+         * is read again.
+         */
+        readonly questions: ReadonlyArray<AskedQuestion>;
       };
 }
 
@@ -59,8 +66,6 @@ export interface ApprovalCard {
   readonly key: string;
   /** What it asks to do, in the same words when read out and when read back. */
   readonly asks: string;
-  /** The parts of it that must each be heard, in this order. */
-  readonly own: ReadonlyArray<string>;
   /** What can be decided by voice. */
   readonly offers: ReadonlyArray<VoiceAnswerDecision>;
   readonly settles:
@@ -73,20 +78,18 @@ export interface ApprovalCard {
 export interface OnScreenCard {
   readonly kind: "onScreen";
   readonly key: string;
-  readonly line: string;
+  readonly line: CardLine;
 }
 
-/** What the voice is given to say: the words, and the question they close with. */
+/** What the voice is given to say: the words, and what they close with. */
 export interface CardLine {
   readonly text: string;
-  /** What of the words must be heard, in this order, for the rest to count. */
-  readonly own: ReadonlyArray<string>;
   readonly closing: string;
 }
 
-const SECRET_LINE = "There's a secret to add on screen.";
-const QUESTION_ON_SCREEN_LINE = "There's a question for you on screen.";
-const APPROVAL_ON_SCREEN_LINE = "There's something to approve on screen.";
+const SECRET_LINE = onScreen("There's a secret to add");
+const QUESTION_ON_SCREEN_LINE = onScreen("There's a question for you");
+const APPROVAL_ON_SCREEN_LINE = onScreen("There's something to approve");
 const PLAN_ASKS = "A plan to review on screen";
 /** For a command that is not said and that nothing else describes. */
 const COMMAND_ASKS = "Run a command";
@@ -112,10 +115,14 @@ export const NOT_SENT_LINE = "That couldn't be sent. It's still on screen.";
 /** For a card that is no longer there: someone else settled it first. */
 export const NOT_SENT_GONE_LINE = "That couldn't be sent.";
 export const SKIPPED_LINE = "Skipped.";
+const SKIP_WORDS = "Skip this question";
+const LEAVE_WORDS = "Leave it on screen";
 
 /** The most of a card's own words read in one go; the rest is on screen. */
 const SPOKEN_WORDS_MAX_CHARS = 300;
 const SPOKEN_PATHS_MAX = 3;
+/** Something to say, and so to be heard. */
+const HAS_WORDS_RE = /[\p{L}\p{N}]/u;
 
 type CardState = Pick<
   ChatSessionState,
@@ -206,67 +213,99 @@ function questionsOf(
   return null;
 }
 
-/** What is read of something the agent asks to do. */
-type Asked = Pick<ApprovalCard, "asks" | "own">;
-
-function approvalCard(approval: ChatApprovalState): ApprovalCard {
-  return {
+function approvalCard(approval: ChatApprovalState): SpokenCard {
+  return sayableApproval({
     kind: "approval",
     key: `approval:${approval.approvalId}`,
-    ...(approval.kind === "plan"
-      ? { asks: PLAN_ASKS, own: [PLAN_ASKS] }
-      : readCall(approval)),
+    asks: approval.kind === "plan" ? PLAN_ASKS : readCall(approval),
     offers: ["allow", "deny"],
     settles: { kind: "approval", approvalId: approval.approvalId },
-  };
+  });
+}
+
+/** An approval the voice has words for, or one that is only announced. */
+function sayableApproval(card: ApprovalCard): SpokenCard {
+  return HAS_WORDS_RE.test(card.asks)
+    ? card
+    : { kind: "onScreen", key: card.key, line: APPROVAL_ON_SCREEN_LINE };
 }
 
 /**
  * The call by its description, which can be the agent's own summary, and then
  * the command behind it, or that there is one.
  */
-function readCall(call: ChatApprovalState): Asked {
+function readCall(call: ChatApprovalState): string {
   const described = describedCall(call);
   const detail = deriveToolInputDetail(call.toolName, call.input);
-  if (detail?.kind !== "command") {
-    const asks = clipped(described);
-    return { asks, own: [asks] };
-  }
+  if (detail?.kind !== "command") return clipped(described);
   const command = oneLine(detail.command);
   const isSayable = SAYABLE_COMMAND_RE.test(detail.command.trim());
-  const purpose = clipped(withoutCommand(described, command, isSayable));
+  const purpose = clipped(purposeOf(described, command, isSayable));
+  const isDescribed = HAS_WORDS_RE.test(purpose);
   if (!isSayable) {
-    const own = [
-      purpose.length > 0 ? purpose : COMMAND_ASKS,
+    return joined([
+      isDescribed ? purpose : COMMAND_ASKS,
       COMMAND_ON_SCREEN_LINE,
-    ];
-    return { asks: joined(own), own };
+    ]);
   }
-  // Every word of a command must be heard: one left out makes it another.
-  const words = command.split(" ");
-  return purpose.length === 0
-    ? { asks: command, own: words }
-    : {
-        asks: joined([purpose, `${COMMAND_LEAD} ${command}`]),
-        own: [purpose, COMMAND_LEAD, ...words],
-      };
+  return isDescribed
+    ? joined([purpose, `${COMMAND_LEAD} ${command}`])
+    : command;
 }
 
 /**
  * What a description says beside the command itself; empty for nothing. Some
- * agents describe a command by itself, or cut short, or put it after its
- * purpose. "Check git status" says what it does all the same.
+ * agents describe a command by itself, or put it after its purpose, and some
+ * cut it short. "Check git status" says what it does all the same.
  */
-function withoutCommand(
+function purposeOf(
   described: string,
   command: string,
   isSayable: boolean,
 ): string {
-  if (command.startsWith(described.replace(/…$/, ""))) return "";
-  const tail = isSayable ? `: ${command}` : ` ${command}`;
+  if (begins(command, described.replace(/…$/, ""))) return "";
+  if (!isSayable) return withoutCommand(described, command);
+  const tail = `: ${command}`;
   return described.endsWith(tail)
-    ? described.slice(0, -tail.length).replace(/:$/, "")
+    ? described.slice(0, -tail.length)
     : described;
+}
+
+/** Whether a command starts so; one that starts a sentence can have a capital. */
+function begins(command: string, start: string): boolean {
+  return command.toLowerCase().startsWith(start.toLowerCase());
+}
+
+/** What sets a command apart from the words before it, and from those after. */
+const BEFORE_COMMAND_RE = /[\s([{<"'`“‘:;,\p{Pd}]+$/u;
+const AFTER_COMMAND_RE = /^[)\]}>"'`”’]+/u;
+
+/**
+ * A description without the command wherever it holds it, or the start of it
+ * where the description is cut short: a sign of it can be lost as it is said.
+ */
+function withoutCommand(described: string, command: string): string {
+  const kept = described.replace(/…$/, "");
+  const cutShortFrom =
+    kept === described
+      ? undefined
+      : Array.from(kept.matchAll(/(?<![^\s([{<"'`“‘])\S/gu))
+          .map(({ index }) => index)
+          .find((at) => begins(command, kept.slice(at)));
+  const full =
+    cutShortFrom === undefined
+      ? described
+      : kept.slice(0, cutShortFrom) + command;
+  const literally = command.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+  const [first, ...others] = full.split(new RegExp(literally, "iu"));
+  return others
+    .reduce(
+      (before, after) =>
+        before.replace(BEFORE_COMMAND_RE, "") +
+        after.replace(AFTER_COMMAND_RE, ""),
+      first,
+    )
+    .replace(/^[\s:;,\p{Pd}]+/u, "");
 }
 
 function describedCall(
@@ -276,26 +315,23 @@ function describedCall(
   return description.length > 0 ? description : oneLine(call.toolName);
 }
 
-function fileEditCard(approval: ChatFileEditApprovalState): ApprovalCard {
-  return {
+function fileEditCard(approval: ChatFileEditApprovalState): SpokenCard {
+  return sayableApproval({
     kind: "approval",
     key: `fileEdit:${approval.approvalId}`,
-    ...readEdit(approval),
+    asks: readEdit(approval),
     offers: ["allow", "deny"],
     settles: { kind: "fileEdit", approvalId: approval.approvalId },
-  };
+  });
 }
 
 /**
- * The edit by its paths, each said whole, and the count of those there is no
- * room for. The first is said however long it is.
+ * The edit by its paths, and the count of those there is no room for. The
+ * first is said however long it is.
  */
-function readEdit(edit: ChatFileEditApprovalState): Asked {
+function readEdit(edit: ChatFileEditApprovalState): string {
   const { operation, paths, toolName } = edit;
-  if (paths.length === 0) {
-    const described = clipped(describedCall(edit));
-    return { asks: described, own: [described] };
-  }
+  if (paths.length === 0) return clipped(describedCall(edit));
   const [first, ...rest] = paths;
   const named = [`${fileEditBadgeLabel(operation, toolName)} ${first}`];
   for (const path of rest.slice(0, SPOKEN_PATHS_MAX - 1)) {
@@ -304,12 +340,7 @@ function readEdit(edit: ChatFileEditApprovalState): Asked {
   }
   const more = paths.length - named.length;
   const said = named.join(", ");
-  return more === 0
-    ? { asks: said, own: named }
-    : {
-        asks: `${said} and ${more} more, on screen`,
-        own: [...named, `and ${more} more`, "on screen"],
-      };
+  return more === 0 ? said : `${said} and ${more} more, on screen`;
 }
 
 function interviewCard(
@@ -334,7 +365,14 @@ function interviewCard(
       allowsCustomAnswer: questionAllowsCustomAnswer(question),
       pick: null,
     })),
-    settles: { kind: "interview", blockId, questions },
+    settles: {
+      kind: "interview",
+      blockId,
+      questions: questions.map(({ questionId, question }) => ({
+        questionId,
+        question,
+      })),
+    },
   });
 }
 
@@ -367,15 +405,16 @@ function requestCard(request: ChatRequest): SpokenCard {
         ...allowScopes.map((scope) => SCOPE_DECISIONS[scope]),
         "deny",
       ];
-      return {
+      return sayableApproval({
         kind: "approval",
         key,
-        ...(approval.kind === "tool"
-          ? readCall(approval.card)
-          : readEdit(approval.card)),
+        asks:
+          approval.kind === "tool"
+            ? readCall(approval.card)
+            : readEdit(approval.card),
         offers,
         settles: { kind: "permission", requestId: request.id },
-      };
+      });
     }
   }
 }
@@ -391,9 +430,6 @@ function questionCard(card: QuestionCard): SpokenCard {
     : { kind: "onScreen", key: card.key, line: QUESTION_ON_SCREEN_LINE };
 }
 
-/** Something to say, and so to be heard. */
-const HAS_WORDS_RE = /[\p{L}\p{N}]/u;
-
 function isSpeakable(field: CardField): boolean {
   return (
     HAS_WORDS_RE.test(field.label) &&
@@ -407,8 +443,12 @@ function isSpeakable(field: CardField): boolean {
 
 // ---- What the voice says ------------------------------------------------ //
 
+function onScreen(what: string): CardLine {
+  return { text: what, closing: "on screen." };
+}
+
 /** Where to find a card the voice could not be heard to read. */
-export function onScreenLine(card: QuestionCard | ApprovalCard): string {
+export function onScreenLine(card: QuestionCard | ApprovalCard): CardLine {
   return card.kind === "approval"
     ? APPROVAL_ON_SCREEN_LINE
     : QUESTION_ON_SCREEN_LINE;
@@ -424,15 +464,10 @@ export function cardReading(
     return {
       ...choices,
       text: joined([`Permission needed: ${card.asks}`, choices.text]),
-      own: [...card.own, ...choices.own],
     };
   }
   const label = clipped(oneLine(card.fields[fieldIndex].label));
-  return {
-    ...choices,
-    text: joined([label, choices.text]),
-    own: [label, ...choices.own],
-  };
+  return { ...choices, text: joined([label, choices.text]) };
 }
 
 /** The choices alone, for a person who has heard what is asked. */
@@ -441,32 +476,23 @@ export function cardChoices(
   fieldIndex: number,
 ): CardLine {
   if (card.kind === "approval") {
-    const text = scopesText(card.offers);
-    return {
-      text,
-      own: text.length > 0 ? [text] : [],
-      closing: DECISION_CLOSING,
-    };
+    return { text: scopesText(card.offers), closing: DECISION_CLOSING };
   }
   const field = card.fields[fieldIndex];
   const ownPick = field.pick?.text ?? null;
   const pick =
     ownPick === null ? "" : `Recommended: ${clipped(oneLine(ownPick))}`;
-  const pickParts = pick.length > 0 ? [pick] : [];
   if (field.type === "text" || field.options.length === 0) {
-    return { text: pick, own: pickParts, closing: TEXT_CLOSING };
+    return { text: pick, closing: TEXT_CLOSING };
   }
-  const labels = field.options.map(spokenLabel);
-  const list = labels
-    .map((label, index) => {
-      const { id } = field.options[index];
-      const recommended = field.pick?.optionIds.includes(id) === true;
-      return `${index + 1}. ${label}${recommended ? ", recommended" : ""}`;
+  const list = field.options
+    .map((option, index) => {
+      const recommended = field.pick?.optionIds.includes(option.id) === true;
+      return `${index + 1}. ${spokenLabel(option)}${recommended ? ", recommended" : ""}`;
     })
     .join("; ");
   return {
     text: joined([`The choices are: ${list}`, pick]),
-    own: [...labels, ...pickParts],
     closing: field.type === "multiChoice" ? "Which ones?" : "Which one?",
   };
 }
@@ -497,6 +523,10 @@ export type CardChoice =
       readonly kind: "decision";
       readonly card: ApprovalCard;
       readonly decision: VoiceAnswerDecision;
+    }
+  | {
+      readonly kind: "skip";
+      readonly card: QuestionCard | ApprovalCard;
     };
 
 const DECISION_WORDS: Readonly<Record<VoiceAnswerDecision, string>> = {
@@ -508,10 +538,16 @@ const DECISION_WORDS: Readonly<Record<VoiceAnswerDecision, string>> = {
 
 /** A choice in words, as it is read back and as the route is told it was. */
 export function choiceWords(choice: CardChoice, fieldIndex: number): string {
-  if (choice.kind === "decision") {
-    return `${DECISION_WORDS[choice.decision]}: ${choice.card.asks}`;
+  switch (choice.kind) {
+    case "decision":
+      return `${DECISION_WORDS[choice.decision]}: ${choice.card.asks}`;
+    case "skip":
+      return choice.card.kind === "question" ? SKIP_WORDS : LEAVE_WORDS;
+    case "value":
+      return valueParts(choice.value, choice.card.fields[fieldIndex]).join(
+        ", ",
+      );
   }
-  return valueParts(choice.value, choice.card.fields[fieldIndex]).join(", ");
 }
 
 /** Each option chosen, and then the person's own words. */
@@ -550,27 +586,38 @@ function lengthInWords(text: string): string {
   return `${Math.round(count / 10) * 10} ${unit}`;
 }
 
-/** An option by its label, and by its number too where another sounds the same. */
+/**
+ * An option by its label, and by its number too where another can sound the
+ * same: a sign may be left out as it is said, so "C++" sounds like "C#".
+ */
 function optionWords(
   options: ReadonlyArray<CardOption>,
   place: number,
 ): string {
   const label = spokenLabel(options[place]);
   const alike = options.filter(
-    (option) => spokenWords(spokenLabel(option)) === spokenWords(label),
+    (option) => soundOf(spokenLabel(option)) === soundOf(label),
   );
   return alike.length > 1 ? `Option ${place + 1}, ${label}` : label;
+}
+
+function soundOf(label: string): string {
+  return label
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]/gu, "");
 }
 
 export function readBackLine(choice: CardChoice, fieldIndex: number): CardLine {
   return {
     text: joined([choiceWords(choice, fieldIndex)]),
-    own:
-      choice.kind === "decision"
-        ? [DECISION_WORDS[choice.decision], ...choice.card.own]
-        : valueParts(choice.value, choice.card.fields[fieldIndex]),
     closing: READ_BACK_CLOSING,
   };
+}
+
+/** All the voice is given of a line, after what leads it in, if anything. */
+export function lineText({ text, closing }: CardLine, lead: string): string {
+  return [lead, text, closing].filter((part) => part.length > 0).join(" ");
 }
 
 export function sentLine(words: string): string {
@@ -706,6 +753,7 @@ function answeredValue(
   const text = answer.text?.trim() ?? "";
   const takesText =
     (field.type === "text" || field.allowsCustomAnswer) &&
+    HAS_WORDS_RE.test(text) &&
     isOwnText(field, said, text);
   if (
     optionIds.length !== answer.optionIds.length ||
@@ -811,7 +859,7 @@ export function answerCard(
   return actions.interviewAnswer(
     settles.blockId,
     settles.questions.map((question, index) =>
-      interviewAnswer(question, index, values[index]),
+      interviewAnswer(question, card.fields[index], index, values[index]),
     ),
   );
 }
@@ -826,14 +874,13 @@ export function skipCard(
 }
 
 function interviewAnswer(
-  question: InterviewQuestion,
+  question: AskedQuestion,
+  { options }: CardField,
   questionIndex: number,
   value: ChatRequestFieldValue,
 ): InterviewAnswer {
   const optionIndices = value.optionIds.map(Number);
-  const optionLabels = optionIndices.map(
-    (index) => question.options[index].label,
-  );
+  const optionLabels = optionIndices.map((index) => options[index].label);
   return {
     questionId: question.questionId,
     question: question.question,

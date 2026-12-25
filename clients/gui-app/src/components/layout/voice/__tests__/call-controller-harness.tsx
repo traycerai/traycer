@@ -56,7 +56,9 @@ import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import {
   OUTPUT_HANGOVER_WITHOUT_LEVEL_MS,
   estimateSpeechMs,
+  leastSoundMs,
 } from "@/lib/voice/scheduler";
+import { SPEAKING_HANGOVER_MS } from "@/lib/voice/audio-level";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -96,6 +98,8 @@ export interface FakeEngine {
   readonly appendCommentary: Mock<(text: string, id: string | null) => string>;
   readonly connect: Mock<(input: ConnectInput) => Promise<void>>;
   readonly close: Mock<() => Promise<void>>;
+  /** When its session's clock, on which its words are stamped, began. */
+  readonly clockFrom: number;
 }
 
 interface ConnectInput {
@@ -118,6 +122,8 @@ const fake = vi.hoisted(() => {
     track,
     stream,
     engines: [] as FakeEngine[],
+    /** The elements the voice's sound was played through, oldest first. */
+    audios: [] as Array<{ muted: boolean }>,
     /** The order the microphone, the sends and the end route were touched in. */
     order: [] as string[],
     auth: null as AuthService | null,
@@ -128,6 +134,8 @@ const fake = vi.hoisted(() => {
       readonly speaking: (speaking: boolean) => void;
       readonly healthy: (healthy: boolean) => void;
     } | null,
+    /** The engine whose sound that watch is on. */
+    watched: null as FakeEngine | null,
   };
 });
 
@@ -172,6 +180,7 @@ vi.mock("@/lib/voice/gpt-live-engine", () => ({
     const engine: FakeEngine = {
       events: null,
       onRemoteAudio: null,
+      clockFrom: Date.now(),
       appendCommentary: vi.fn<(text: string, id: string | null) => string>(
         () => `append-${engine.appendCommentary.mock.calls.length}`,
       ),
@@ -308,7 +317,7 @@ function snapshotOf(server: ChatServer): SnapshotFrame {
  * {@link snapshotOf} as the Focused view's index serves it: the rows and
  * events cut to what that view draws.
  */
-function focusedSnapshotOf(
+export function focusedSnapshotOf(
   server: ChatServer,
 ): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
   const { chat: record, ...live } = snapshotOf(server).snapshot;
@@ -334,6 +343,9 @@ function focusedSnapshotOf(
       queue: live.queue,
       runStatus: live.runStatus,
       activeTurn: live.activeTurn,
+      pendingApprovals: live.pendingApprovals,
+      pendingFileEditApprovals: live.pendingFileEditApprovals,
+      pendingInterviews: live.pendingInterviews,
       focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
       tail: {
         fromOrdinal: 0,
@@ -877,7 +889,9 @@ export async function setUpCall(): Promise<void> {
   numberTimers();
   chats.clear();
   fake.engines.length = 0;
+  fake.audios.length = 0;
   fake.level = null;
+  fake.watched = null;
   fake.order.length = 0;
   track.enabled = true;
   track.stop.mockReset();
@@ -891,7 +905,11 @@ export async function setUpCall(): Promise<void> {
     "Audio",
     class {
       autoplay = false;
+      muted = false;
       srcObject: unknown = null;
+      constructor() {
+        fake.audios.push(this);
+      }
       play = () => Promise.resolve();
       pause = () => undefined;
     },
@@ -1041,18 +1059,23 @@ export function events(): VoiceEngineEvents {
   return found;
 }
 
+/** Where the current session's clock stands. */
+export function sessionNow(): number {
+  return Date.now() - engine().clockFrom;
+}
+
 /** The person says `deltas`; nothing closes the utterance yet. */
 export function speak(...deltas: ReadonlyArray<string>): void {
   act(() => {
     for (const delta of deltas) {
-      events().onInputTranscriptDelta(delta, null);
+      events().onInputTranscriptDelta(delta, sessionNow());
     }
   });
 }
 
 /** The voice says `words` aloud. */
 export function voiceSays(words: string): void {
-  act(() => events().onOutputTranscriptDelta(words, null));
+  act(() => events().onOutputTranscriptDelta(words, sessionNow()));
 }
 
 /** The person says `deltas` and the voice acknowledges them: one utterance. */
@@ -1081,9 +1104,12 @@ export function refuseLastLine(): void {
  */
 export function hearVoiceWithLevelDetection(): void {
   act(() => {
-    const onRemoteAudio = engine().onRemoteAudio;
-    if (onRemoteAudio === null) throw new Error("the engine never connected");
-    onRemoteAudio({});
+    if (fake.watched !== engine()) {
+      const onRemoteAudio = engine().onRemoteAudio;
+      if (onRemoteAudio === null) throw new Error("the engine never connected");
+      onRemoteAudio({});
+      fake.watched = engine();
+    }
     if (fake.level === null) throw new Error("no level watch was started");
     fake.level.healthy(true);
   });
@@ -1097,18 +1123,27 @@ export function remoteSpeaking(speaking: boolean): void {
 }
 
 /**
- * The voice says `line` aloud to its end. Where a level detector listens, it
- * also sounds for as long as a line of that length takes.
+ * The voice says `line` aloud to its end: it sounds for as long as a line of
+ * that length takes, and its words end where the sound does.
  */
 export async function voiceReads(line: string): Promise<void> {
-  if (fake.level === null) {
-    voiceSays(line);
-    return;
-  }
+  hearVoiceWithLevelDetection();
+  // A line of few and long words needs longer than its words are held to take.
+  const takes = Math.max(
+    estimateSpeechMs(line),
+    leastSoundMs(line) + SPEAKING_HANGOVER_MS,
+  );
   remoteSpeaking(true);
-  voiceSays(line);
-  await advance(estimateSpeechMs(line));
+  act(() => events().onOutputTranscriptDelta(line, sessionNow() + takes));
+  await advance(takes);
   remoteSpeaking(false);
+}
+
+/** Whether the person hears the voice's track. */
+export function voiceIsAudible(): boolean {
+  const audio = fake.audios.at(-1);
+  if (audio === undefined) throw new Error("the voice's sound never came up");
+  return !audio.muted;
 }
 
 export function phase(): string {

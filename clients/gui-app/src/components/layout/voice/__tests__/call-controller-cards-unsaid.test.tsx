@@ -2,27 +2,35 @@ import {
   advance,
   appendedTexts,
   cardActions,
+  dialLive,
   publish,
   say,
   sentTexts,
   setUpCall,
   settle,
   tearDownCall,
+  voiceReads,
   voiceSays,
   world,
+  CALL,
 } from "./call-controller-harness";
 import {
   MIGRATION,
   MIGRATION_ASKS,
   MIGRATION_READING,
   MIGRATION_READ_BACK,
+  SECRET,
   answer,
   bot,
+  fieldCard,
   question,
   questionReading,
   raise,
   raiseApproval,
   toolCall,
+  holdRequests,
+  picked,
+  WORDLESS_APPROVAL,
 } from "./call-controller-cards-support";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -106,7 +114,7 @@ describe("a voice that does not say what it is given", () => {
     await sayYes();
     expect(cardActions(bot())).toEqual(SENT_NOTHING);
     expect(await lineNumber(3)).toBe(MIGRATION_READ_BACK);
-    voiceSays(MIGRATION_READ_BACK);
+    await voiceReads(MIGRATION_READ_BACK);
     await advance(20_000);
     await say("yes");
 
@@ -157,6 +165,66 @@ describe("a voice that does not say what it is given", () => {
     },
   );
 
+  const ANNOUNCED = [
+    {
+      card: "a secret",
+      raised: () => raise([SECRET, question("r2")]),
+      line: "There's a secret to add on screen.",
+      partly: "There's a secret",
+      next: questionReading("r2"),
+    },
+    {
+      card: "a question",
+      raised: () => raise([fieldCard("\u2014", ["Staging"]), question("r2")]),
+      line: "There's a question for you on screen.",
+      partly: "There's a question",
+      next: questionReading("r2"),
+    },
+    {
+      card: "an approval with nothing to say",
+      raised: async () => {
+        await raiseApproval(WORDLESS_APPROVAL);
+        bot().pendingApprovals = [
+          WORDLESS_APPROVAL,
+          toolCall("approval-2", "git status", "git status"),
+        ];
+        publish(bot());
+      },
+      line: APPROVAL_ON_SCREEN,
+      partly: "There's something",
+      next: "Permission needed: git status. Allow or deny?",
+    },
+  ];
+
+  it.each(ANNOUNCED)(
+    "announces $card again until it is said whole, and reads the next card once it was said whole",
+    async ({ raised, line, partly, next }) => {
+      await raised();
+      expect(await lineNumber(1)).toBe(line);
+      voiceSays(partly);
+      expect(await lineNumber(2)).toBe(line);
+      // Only where to look, and not what for.
+      voiceSays("It's on screen.");
+      expect(await lineNumber(3)).toBe(line);
+      voiceSays(line);
+
+      expect(await lineNumber(4)).toBe(next);
+    },
+  );
+
+  it.each(ANNOUNCED)(
+    "lets $card go after its third announcement was cut off, and reads the next card",
+    async ({ raised, line, partly, next }) => {
+      await raised();
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        expect(await lineNumber(attempt)).toBe(line);
+        voiceSays(partly);
+      }
+
+      expect(await lineNumber(4)).toBe(next);
+    },
+  );
+
   it.each([
     {
       line: APPROVAL_ON_SCREEN,
@@ -184,4 +252,86 @@ describe("a voice that does not say what it is given", () => {
       expect(cardActions(bot())).toEqual(SENT_NOTHING);
     },
   );
+});
+
+describe("a voice that is not heard to sound", () => {
+  /** A live call whose voice has no detector, with a question raised. */
+  async function raiseUnwatched(): Promise<void> {
+    await dialLive(CALL);
+    holdRequests([question("r1")]);
+    await settle();
+  }
+
+  it("has a reading it said whole given three times, and then says where the card is", async () => {
+    await raiseUnwatched();
+    const given: Array<string> = [];
+
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      given.push(await lineNumber(attempt));
+      voiceSays(questionReading("r1"));
+    }
+    given.push(await lineNumber(4));
+
+    expect(given).toEqual([
+      questionReading("r1"),
+      questionReading("r1"),
+      questionReading("r1"),
+      "There's a question for you on screen.",
+    ]);
+  });
+
+  it("has an exact answer read back, and a yes to that read back again, sending nothing", async () => {
+    await raiseUnwatched();
+    voiceSays(await lineNumber(1));
+    await advance(10_000);
+
+    await answer("number one", picked(["1"], null, true));
+    expect(await lineNumber(3)).toBe("Option A. Is that right?");
+    voiceSays("Option A. Is that right?");
+    await advance(10_000);
+    await answer("yes", { outcome: "confirm", yes: true });
+    await advance(10_000);
+
+    expect(appendedTexts().slice(3)).toContain("Option A. Is that right?");
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+  });
+
+  it("counts the reading during which the detector proved itself before the sound", async () => {
+    await raiseUnwatched();
+    const reading = await lineNumber(1);
+
+    await voiceReads(reading);
+    await advance(10_000);
+    await answer("number one", picked(["1"], null, true));
+
+    expect(appendedTexts()).toEqual([reading]);
+    expect(cardActions(bot())).toHaveLength(1);
+  });
+
+  it("counts the second reading when the detector proved itself after the first", async () => {
+    await raiseUnwatched();
+    const reading = await lineNumber(1);
+    voiceSays(reading);
+    expect(await lineNumber(2)).toBe(reading);
+
+    await voiceReads(reading);
+    await advance(10_000);
+    await answer("number one", picked(["1"], null, true));
+
+    expect(cardActions(bot())).toHaveLength(1);
+  });
+});
+
+describe("a reading with one word left out", () => {
+  it("is given again, and no answer is taken to it", async () => {
+    await raise([question("r1")]);
+    const reading = await lineNumber(1);
+    await voiceReads(reading.replace(", recommended", ""));
+
+    expect(await lineNumber(2)).toBe(reading);
+    await answer("number one", picked(["1"], null, true));
+
+    expect(await lineNumber(3)).toBe("Option A. Is that right?");
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+  });
 });

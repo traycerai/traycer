@@ -9,12 +9,10 @@ import {
   dialLive,
   disconnect,
   driver,
-  hearVoiceWithLevelDetection,
   okMint,
   openChat,
   phase,
   publish,
-  remoteSpeaking,
   say,
   sentMessages,
   sentTexts,
@@ -45,6 +43,7 @@ import {
   routes,
   soon,
   toolCall,
+  SECRET,
 } from "./call-controller-cards-support";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
@@ -68,21 +67,12 @@ beforeEach(setUpCall);
 afterEach(tearDownCall);
 
 const SENT_NOTHING: ReadonlyArray<never> = [];
-const SECRET: ChatRequest = {
-  id: "s1",
-  blockId: "block-s1",
-  kind: "secret",
-  responders: "owner",
-  settlement: null,
-  payload: { name: "API_KEY" },
-};
-
 describe("a question, read and settled", () => {
   it("sends an option named exactly at once, and says what was sent", async () => {
     await raise([question("r1")]);
 
     expect(await hear()).toBe(questionReading("r1"));
-    await answer("the second one", picked(["2"], null, true));
+    await answer("number two", picked(["2"], null, true));
 
     expect(world().answer.mock.calls).toEqual([
       [
@@ -109,7 +99,7 @@ describe("a question, read and settled", () => {
             summary: null,
             candidate: null,
           },
-          said: "the second one",
+          said: "number two",
         },
       ],
     ]);
@@ -149,7 +139,7 @@ describe("a question, read and settled", () => {
     expect(world().answer).toHaveBeenCalledTimes(1);
   });
 
-  it("takes several of the choices named exactly", async () => {
+  it("takes several of the choices, and sends them after a yes to them", async () => {
     await raise([
       inputRequest(
         "r1",
@@ -163,7 +153,9 @@ describe("a question, read and settled", () => {
     expect(await hear()).toBe(
       "Question f. The choices are: 1. Option A; 2. Option B. Which ones?",
     );
-    await answer("one and two", picked(["1", "2"], null, true));
+    await answer("one and two", picked(["1", "2"], null, false));
+    expect(await hear()).toBe("Option A, Option B. Is that right?");
+    await say("yes");
 
     expect(cardActions(bot())).toMatchObject([
       {
@@ -173,9 +165,6 @@ describe("a question, read and settled", () => {
         ],
       },
     ]);
-    answerCardAction(bot(), "accepted");
-    await quiet();
-    expect(appendedTexts().at(-1)).toBe("Sent: Option A, Option B.");
   });
 
   // The route never calls a text exact: it is read back, and a yes sends it.
@@ -314,14 +303,14 @@ describe("a question, read and settled", () => {
     ]);
     await hear();
 
-    await answer("two", picked(["2"], null, true));
+    await answer("number two", picked(["2"], null, true));
     expect(cardActions(bot())).toEqual(SENT_NOTHING);
     await answer("hold on", { outcome: "other" });
     expect(sentTexts(bot())).toEqual(["hold on"]);
     expect(await hear()).toBe(
       "Question second. The choices are: 1. Option A; 2. Option B. Which one?",
     );
-    await answer("one", picked(["1"], null, true));
+    await answer("number one", picked(["1"], null, true));
 
     expect(world().answer).toHaveBeenCalledTimes(3);
     expect(cardActions(bot())).toMatchObject([
@@ -497,34 +486,14 @@ describe("the life of a card", () => {
     expect(sentTexts(bot())).toEqual(["the second one"]);
   });
 
-  it("reads nothing again of a card tapped on screen mid-reading, and the next card once that has played out", async () => {
-    await dialLive(CALL);
-    hearVoiceWithLevelDetection();
-    holdRequests([question("r1")]);
-    await soon();
-    remoteSpeaking(true);
-    voiceSays("Question r1-field. The choices are:");
-
-    holdRequests([question("r2")]);
-    await advance(1_000);
-    voiceSays(" 1. Option A, recommended; 2. Option B. Which one?");
-    await advance(1_000);
-    expectSpoken([questionReading("r1")]);
-    remoteSpeaking(false);
-    await soon();
-
-    expectSpoken([questionReading("r1"), questionReading("r2")]);
-    expect(cardActions(bot())).toEqual(SENT_NOTHING);
-  });
-
-  it("routes words for the bot once while the chat reconnects, and sends them once when it has", async () => {
+  it("routes words for the bot once the chat has reconnected, and sends them once", async () => {
     await raise([question("r1")]);
     await hear();
     disconnect(bot());
 
     await answer("what is option B?", { outcome: "other" });
     await settle();
-    expect(world().answer).toHaveBeenCalledTimes(1);
+    expect(world().answer).not.toHaveBeenCalled();
     expect(sentTexts(bot())).toEqual([]);
     openChat(bot());
     await quiet();
@@ -653,7 +622,7 @@ describe("the life of a card", () => {
     openHolding([question("r1")]);
     await quiet();
     expectSpoken([questionReading("r1")]);
-    await answer("one", picked(["1"], null, true));
+    await answer("number one", picked(["1"], null, true));
 
     expect(cardActions(bot())).toMatchObject([
       { kind: "requestAnswer", requestId: "r1" },
@@ -682,7 +651,7 @@ describe("the life of a card", () => {
     await quiet();
     expectSpoken([questionReading("r1")]);
 
-    await answer("one", picked(["1"], null, true));
+    await answer("number one", picked(["1"], null, true));
     await quiet();
     expectSpoken([questionReading("r1")]);
     answerCardAction(bot(), "accepted");
@@ -725,7 +694,7 @@ describe("the life of a card", () => {
     async ({ gone, line }) => {
       await raise([question("r1")]);
       await hear();
-      await answer("one", picked(["1"], null, true));
+      await answer("number one", picked(["1"], null, true));
 
       if (gone) holdRequests([]);
       answerCardAction(bot(), "rejected");

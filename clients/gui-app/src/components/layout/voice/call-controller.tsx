@@ -240,6 +240,7 @@ export function CallController(): ReactNode {
   // call's end.
   const attemptRef = useRef<Attempt | null>(null);
   const speechRef = useRef<SpeechScheduler | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const ensureSpeech = useCallback((): SpeechScheduler => {
     const existing = speechRef.current;
     if (existing !== null) return existing;
@@ -257,6 +258,9 @@ export function CallController(): ReactNode {
           });
           return null;
         }
+      },
+      setAudible: (audible) => {
+        if (audioRef.current !== null) audioRef.current.muted = !audible;
       },
       now: Date.now,
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
@@ -296,7 +300,7 @@ export function CallController(): ReactNode {
           threadTitle: null,
           text,
         }),
-        ending: null,
+        closing: null,
         onDelivered: onSettled,
         onGivenUp: onSettled,
       });
@@ -321,7 +325,7 @@ export function CallController(): ReactNode {
           threadTitle: null,
           text,
         }),
-        ending: null,
+        closing: null,
         onDelivered: null,
         // A reply the voice cannot be brought to say is never passed over.
         onGivenUp: sayFailure,
@@ -452,14 +456,21 @@ export function CallController(): ReactNode {
     [followWait],
   );
 
+  /** Looks whether anything the person said waits for a chat that is away. */
+  const lookForAway = useCallback((): void => {
+    const chat = conversationRef.current;
+    if (chat === null) return;
+    const isHeld =
+      outboxRef.current.length > 0 || cardsRef.current?.holdsWords() === true;
+    followAway(isHeld && !closingRef.current && !chat.takesWords());
+  }, [followAway]);
+
   const pump = useCallback(() => {
     const chat = conversationRef.current;
     const authority = callAuthorityRef.current;
     const userId = callAccountRef.current;
     if (chat === null || authority === null || userId === null) return;
-    followAway(
-      outboxRef.current.length > 0 && !closingRef.current && !chat.takesWords(),
-    );
+    lookForAway();
     // Each send can end the call or begin its closing, so every turn of the
     // loop looks again. Words said while the chat is away wait for it.
     while (
@@ -482,7 +493,9 @@ export function CallController(): ReactNode {
         return;
       }
     }
-  }, [auth, followAway, speakerOf]);
+    // What the cards hold was said after all of that.
+    cardsRef.current?.resume();
+  }, [auth, lookForAway, speakerOf]);
   useEffect(() => {
     pumpRef.current = pump;
   }, [pump]);
@@ -533,8 +546,12 @@ export function CallController(): ReactNode {
     const openedCards = createCallCards({
       speech: ensureSpeech,
       inputHeard: () => useVoiceSessionStore.getState().inputHeard,
+      takesWords: opened.takesWords,
       route: routeCardAnswer,
-      onRouting: (routing) => followWait("card", routing),
+      onRouting: (routing) => {
+        followWait("card", routing);
+        if (!routing) lookForAway();
+      },
       toBot: sendToBot,
       onCardOpen: followCardOpen,
     });
@@ -544,6 +561,7 @@ export function CallController(): ReactNode {
     ensureSpeech,
     followCardOpen,
     followWait,
+    lookForAway,
     routeCardAnswer,
     sayFailure,
     sayReply,
@@ -552,7 +570,6 @@ export function CallController(): ReactNode {
 
   // ---- Call lifecycle --------------------------------------------------- //
   const micStreamRef = useRef<MediaStream | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const levelWatchRef = useRef<AudioLevelWatch | null>(null);
   const expiryTimerRef = useRef<number | null>(null);
   const remintWhenClearRef = useRef<(() => void) | null>(null);
@@ -849,9 +866,12 @@ export function CallController(): ReactNode {
         return;
       }
       if (closingRef.current) sendToBot(utterance.said);
-      else cardsRef.current?.hear(utterance);
+      else {
+        cardsRef.current?.hear(utterance);
+        lookForAway();
+      }
     };
-  }, [applyCapture, followAway, followWait, sayLine, sendToBot]);
+  }, [applyCapture, followAway, followWait, lookForAway, sayLine, sendToBot]);
 
   /**
    * Why a call whose session was lost ends: its sign-in session changing,

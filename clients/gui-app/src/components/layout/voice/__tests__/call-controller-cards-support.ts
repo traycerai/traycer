@@ -13,6 +13,8 @@ import {
   chat,
   dialLive,
   events,
+  focusedSnapshotOf,
+  hearVoiceWithLevelDetection,
   publish,
   say,
   settle,
@@ -32,6 +34,7 @@ import {
   OWNER_ACCESS,
   choiceField,
   inputRequest,
+  plainOption,
   questionInput,
   windowedSnapshotWith,
 } from "@/stores/chats/__tests__/request-test-support";
@@ -175,11 +178,18 @@ export function holdRequests(requests: ReadonlyArray<ChatRequest>): void {
  */
 export function openHolding(requests: ReadonlyArray<ChatRequest>): void {
   const server = bot();
-  const frame = windowedSnapshotWith(
+  const full = windowedSnapshotWith(
     { epicId: CALL.epicId, chatId: server.chatId, userId: USER_ID },
     OWNER_ACCESS,
     requests,
   );
+  const focused = focusedSnapshotOf(server);
+  const frame = server.focused
+    ? {
+        ...focused,
+        snapshot: { ...focused.snapshot, pendingRequests: [...requests] },
+      }
+    : full;
   act(() => {
     callbacksOf(server).onConnectionStatus("open", null, null, null);
     callbacksOf(server).onWindowedSnapshot({
@@ -201,6 +211,7 @@ export async function raise(
   requests: ReadonlyArray<ChatRequest>,
 ): Promise<void> {
   await dialLive(CALL);
+  hearVoiceWithLevelDetection();
   holdRequests(requests);
   await settle();
 }
@@ -209,6 +220,7 @@ export async function raiseApproval(
   approval: ChatApprovalState,
 ): Promise<void> {
   await dialLive(CALL);
+  hearVoiceWithLevelDetection();
   bot().pendingApprovals = [approval];
   publish(bot());
   await settle();
@@ -262,6 +274,7 @@ export async function raiseInterview(
   questions: Parameters<typeof askInterview>[0],
 ): Promise<void> {
   await dialLive(CALL);
+  hearVoiceWithLevelDetection();
   askInterview(questions);
   publish(bot());
   await settle();
@@ -271,3 +284,42 @@ export async function raiseInterview(
 export function expectSpoken(lines: ReadonlyArray<string>): void {
   expect(appendedTexts()).toEqual(lines);
 }
+
+export const SECRET: ChatRequest = {
+  id: "s1",
+  blockId: "block-s1",
+  kind: "secret",
+  responders: "owner",
+  settlement: null,
+  payload: { name: "API_KEY" },
+};
+
+/** A request for one field called `label`, offering `options`. */
+export function fieldCard(
+  label: string,
+  options: ReadonlyArray<string>,
+): ChatRequest {
+  return inputRequest(
+    "r1",
+    questionInput(null, [
+      choiceField("notes", {
+        label,
+        type: options.length === 0 ? "text" : "choice",
+        options: options.map((option, place) =>
+          plainOption(`o${place}`, option),
+        ),
+        pick: null,
+      }),
+    ]),
+    {},
+  );
+}
+
+/** An approval with no letter or digit to say: the voice only announces it. */
+export const WORDLESS_APPROVAL = chatApprovalStateSchema.parse({
+  approvalId: "approval-3",
+  toolName: "custom_tool",
+  description: "\u2014",
+  input: {},
+  requestedAt: 1,
+});

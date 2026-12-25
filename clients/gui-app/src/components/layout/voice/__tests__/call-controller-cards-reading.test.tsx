@@ -166,6 +166,57 @@ describe("what is read of a command or an edit", () => {
       asks: "Push the branch. The full command is on screen.",
     },
     {
+      description: "Force push (git push --force origin main)",
+      command: "git push --force origin main",
+      asks: "Force push. The full command is on screen.",
+    },
+    {
+      description: "Force push `git push --force origin main`",
+      command: "git push --force origin main",
+      asks: "Force push. The full command is on screen.",
+    },
+    {
+      description: "Force push - git push --force origin main",
+      command: "git push --force origin main",
+      asks: "Force push. The full command is on screen.",
+    },
+    {
+      description:
+        "Push git push --force origin main, then git push --force origin main",
+      command: "git push --force origin main",
+      asks: "Push, then. The full command is on screen.",
+    },
+    {
+      description: "Force push: git push --for\u2026",
+      command: "git push --force origin main",
+      asks: "Force push. The full command is on screen.",
+    },
+    {
+      description: "Git push --force origin main",
+      command: "git push --force origin main",
+      asks: "Run a command. The full command is on screen.",
+    },
+    {
+      description: "Git push --for\u2026",
+      command: "git push --force origin main",
+      asks: "Run a command. The full command is on screen.",
+    },
+    {
+      description: "Force push (GIT push --force origin main)",
+      command: "git push --force origin main",
+      asks: "Force push. The full command is on screen.",
+    },
+    {
+      description: "git push --force origin main - overwrite the branch",
+      command: "git push --force origin main",
+      asks: "overwrite the branch. The full command is on screen.",
+    },
+    {
+      description: "(git push --force origin main)!",
+      command: "git push --force origin main",
+      asks: "Run a command. The full command is on screen.",
+    },
+    {
       description: "Claude wants to run rm -rf dist",
       command: "rm -rf dist",
       asks: "Claude wants to run. The full command is on screen.",
