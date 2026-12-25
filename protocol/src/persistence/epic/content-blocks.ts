@@ -28,6 +28,8 @@ import {
   connectorProposalStampSchema,
   triggerProposalStampSchema,
   canCarryDeferredTrigger,
+  connectorChangeStampSchema,
+  connectorLineStampSchema,
   deferredTriggerProposalStampSchema,
 } from "./connector-proposal";
 
@@ -1430,6 +1432,11 @@ export const chatRequestStampSchema = lazySchema(() =>
     input: chatRequestInputSchema.nullable(),
     secret: chatRequestSecretSchema.nullable().default(null),
     settlement: chatRequestSettlementSchema.nullable(),
+    /**
+     * The change in a service a permission request asks about
+     * (`chat.subscribe@1.71`): the settled card has no other source for it.
+     */
+    change: connectorChangeStampSchema,
   }),
 );
 export type ChatRequestStamp = z.infer<typeof chatRequestStampSchema>;
@@ -1557,17 +1564,47 @@ export const toolCallBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
   }),
 );
 
+const toolCallBlockWithDeferredTrigger = lazySchema(() =>
+  toolCallBlockSchemaPreDeferredTriggerProposal.extend({
+    deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+  }),
+);
+function holdsStandaloneDeferredTrigger(
+  value: z.infer<typeof toolCallBlockWithDeferredTrigger>,
+): boolean {
+  return (
+    value.deferredTriggerProposal === undefined ||
+    (value.status === "completed" &&
+      value.error === null &&
+      canCarryDeferredTrigger(value))
+  );
+}
+/** The tool block `chat.subscribe@1.68` through `@1.70` ship: no `connectorLine`, no `answersEvent`. */
+export const toolCallBlockSchemaPreConnectorLine = lazySchema(() =>
+  toolCallBlockWithDeferredTrigger.refine(
+    holdsStandaloneDeferredTrigger,
+    "Expected a standalone deferred trigger proposal",
+  ),
+);
+
+/** The event a bot's message answers: the id of that event's own message. */
+export const toolCallAnswersEventSchema = lazySchema(() =>
+  z.object({ messageId: z.string().min(1).max(255) }),
+);
+export type ToolCallAnswersEvent = z.infer<typeof toolCallAnswersEventSchema>;
+
 export const toolCallBlockSchema = lazySchema(() =>
-  toolCallBlockSchemaPreDeferredTriggerProposal
+  toolCallBlockWithDeferredTrigger
     .extend({
-      deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+      connectorLine: connectorLineStampSchema,
+      /**
+       * Absent when the message answers no event, or more than one was open and
+       * the bot named none.
+       */
+      answersEvent: toolCallAnswersEventSchema.optional(),
     })
     .refine(
-      (value) =>
-        value.deferredTriggerProposal === undefined ||
-        (value.status === "completed" &&
-          value.error === null &&
-          canCarryDeferredTrigger(value)),
+      holdsStandaloneDeferredTrigger,
       "Expected a standalone deferred trigger proposal",
     ),
 );
@@ -1946,13 +1983,20 @@ export const approvalBlockSchemaPreRequest = lazySchema(() =>
   }),
 );
 
-export const approvalBlockSchema = lazySchema(() =>
+/** The approval block `chat.subscribe@1.54` through `@1.70` ship: no `connectorLine`. */
+export const approvalBlockSchemaPreConnectorLine = lazySchema(() =>
   approvalBlockSchemaPreRequest.extend({
     /**
      * The permission request this prompt became (`chatRequestStampSchema`).
      * Null for a prompt that was decided while it waited.
      */
     request: chatRequestStampSchema.nullable().default(null),
+  }),
+);
+export const approvalBlockSchema = lazySchema(() =>
+  approvalBlockSchemaPreConnectorLine.extend({
+    /** How the change this prompt asked about ended. */
+    connectorLine: connectorLineStampSchema,
   }),
 );
 export type ApprovalBlock = z.infer<typeof approvalBlockSchema>;

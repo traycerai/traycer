@@ -13,7 +13,9 @@ import {
   githubPersonLinkResponseReaderSchema,
   githubConnectorDisconnectBodySchema,
   githubConnectorDisconnectResponseReaderSchema,
+  sentryRequestRenewResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
+  type ConnectorApproval,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
   type ConnectorServiceActionSnapshot,
@@ -158,6 +160,21 @@ export async function startConfigurationConnectorInstall(
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
   }
   return parsed;
+}
+
+/** A new link for the Sentry admin. The one before it stops working. */
+export async function renewSentryAdminRequest(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<ConnectorApproval> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-installs/sentry/request/renew`,
+    {},
+  );
+  requireOriginSignIn(cloud);
+  return parseSettings(answer, sentryRequestRenewResponseReaderSchema).approval;
 }
 
 function requireOriginSignIn(cloud: EnvironmentCloud): void {

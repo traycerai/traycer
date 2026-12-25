@@ -1,4 +1,6 @@
 import type {
+  ConnectorChange,
+  ConnectorLine,
   ConnectorProposalStamp,
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
@@ -9,6 +11,7 @@ import {
   isRequestAnswerMessageId,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
+import type { ExternalEvent } from "@traycer/protocol/persistence/epic/messages";
 import type {
   AgentFailure,
   AgentMessageSend,
@@ -25,6 +28,7 @@ import type {
   InterviewSelectionEvidence,
   ProviderNoticeReceipt,
   ProviderNoticeReceiptStep,
+  ToolCallAnswersEvent,
   ToolCallArtifactStamp,
   ToolCallPersonReaction,
   ToolCallQuotedPersonMessage,
@@ -188,6 +192,8 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     deferredTriggerProposal: undefined,
     nextSteps: undefined,
     skillChange: undefined,
+    connectorLine: undefined,
+    answersEvent: undefined,
   };
   return copy;
 }
@@ -239,8 +245,8 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  * of any call beside it:
  *
  * - a request: the request card's stamp, not the call's own input;
- * - a send that reached the person: its text, the message it quotes and the
- *   next steps it offers, never the reply routing (`responseId`,
+ * - a send that reached the person: its text, the message it quotes, the
+ *   event it answers and the next steps it offers, never the reply routing (`responseId`,
  *   `expectReply`). A send to the person that did not reach them keeps only
  *   that it was one and that it failed, so the call still draws nothing; a
  *   send to anyone else is the agent's private work;
@@ -253,7 +259,7 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  * - an artifact: the artifact card's stamp;
  * - a skill change: the skill change card's stamp;
  * - beside any of them, the bot's reaction (the mark and the message it is
- *   on).
+ *   on) and the line about one of its connectors.
  *
  * A stamp a call carries but does not draw is not sent, so nothing hides
  * under the card the app draws: a displaced send to the person leaves an
@@ -326,7 +332,71 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
           ? skillChangeCopy(skillChange)
           : skillChangeMarker(),
     personReaction: reaction === null ? undefined : reactionCopy(reaction),
+    connectorLine: connectorLineCopy(block.connectorLine),
+    answersEvent:
+      payload === "send" && block.answersEvent !== undefined
+        ? answersEventCopy(block.answersEvent)
+        : undefined,
   };
+}
+
+function answersEventCopy(
+  stamp: ToolCallAnswersEvent,
+): Every<ToolCallAnswersEvent> {
+  return { messageId: stamp.messageId };
+}
+
+function connectorLineCopy(
+  line: ConnectorLine | undefined,
+): ConnectorLine | undefined {
+  if (line === undefined) return undefined;
+  switch (line.kind) {
+    case "watching": {
+      const copy: Every<Extract<ConnectorLine, { kind: "watching" }>> = {
+        kind: "watching",
+        provider: line.provider,
+        bindingId: line.bindingId,
+        line: line.line,
+      };
+      return copy;
+    }
+    case "receiver": {
+      const copy: Every<Extract<ConnectorLine, { kind: "receiver" }>> = {
+        kind: "receiver",
+        provider: line.provider,
+        receiver: line.receiver,
+      };
+      return copy;
+    }
+    case "changed": {
+      const copy: Every<Extract<ConnectorLine, { kind: "changed" }>> = {
+        kind: "changed",
+        provider: line.provider,
+        outcome: line.outcome,
+        line: line.line,
+        url: line.url,
+        always: line.always,
+      };
+      return copy;
+    }
+  }
+}
+
+function connectorChangeCopy(
+  change: ConnectorChange | undefined,
+): Every<ConnectorChange> | undefined {
+  return change === undefined
+    ? undefined
+    : {
+        provider: change.provider,
+        question: change.question,
+        subject: change.subject,
+        url: change.url,
+        always:
+          change.always === null
+            ? null
+            : { action: change.always.action, label: change.always.label },
+      };
 }
 
 type SetupRepository =
@@ -416,6 +486,8 @@ function triggerProposalCopy(
     dismissed: stamp.dismissed,
     scopeLabel: stamp.scopeLabel,
     installSnapshot: installSnapshotCopy(stamp.installSnapshot),
+    to: stamp.to,
+    heldBecause: stamp.heldBecause,
   };
 }
 
@@ -561,6 +633,8 @@ function requestStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
       stamp.settlement === null
         ? null
         : requestSettlementCopy(stamp.settlement, secret === null),
+    // Only a permission card reads it (`permissionStampCopy`).
+    change: undefined,
   };
   return copy;
 }
@@ -676,6 +750,7 @@ export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
         ? null
         : decisionCopy(block.decision, request === null),
     request: request === null ? null : permissionStampCopy(request),
+    connectorLine: connectorLineCopy(block.connectorLine),
   };
   return copy;
 }
@@ -746,6 +821,7 @@ export function openApprovalCopy(block: ApprovalBlock): ApprovalBlock {
     inputDetail: null,
     decision: null,
     request: null,
+    connectorLine: undefined,
   };
   return copy;
 }
@@ -816,6 +892,7 @@ function permissionStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
     input: null,
     secret: null,
     settlement: settled,
+    change: connectorChangeCopy(stamp.change),
   };
   return copy;
 }
@@ -1558,10 +1635,44 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         // Consent belongs to the source chat's person, never to a copy's.
         fromCreator: undefined,
         textAuthor: undefined,
+        event:
+          payload.event === undefined
+            ? undefined
+            : externalEventCopy(payload.event),
+        // "Last issue" opens the chat on the message it names.
+        deliveryId: payload.deliveryId,
       };
       return copy;
     }
   }
+}
+
+type ExternalEventTrigger = ExternalEvent["triggers"][number];
+type ExternalEventBatch = NonNullable<ExternalEvent["batch"]>;
+
+function externalEventCopy(event: ExternalEvent): ExternalEvent {
+  const batch: Every<ExternalEventBatch> | null =
+    event.batch === null
+      ? null
+      : {
+          count: event.batch.count,
+          firstAt: event.batch.firstAt,
+          lastAt: event.batch.lastAt,
+        };
+  const copy: Every<ExternalEvent> = {
+    title: event.title,
+    url: event.url,
+    reference: event.reference,
+    facts: [...event.facts],
+    triggers: event.triggers.map(
+      ({ bindingId, line }): Every<ExternalEventTrigger> => ({
+        bindingId,
+        line,
+      }),
+    ),
+    batch,
+  };
+  return copy;
 }
 
 /**
@@ -1620,6 +1731,8 @@ function neutralPayload(
         occurredAt: undefined,
         fromCreator: undefined,
         textAuthor: undefined,
+        event: undefined,
+        deliveryId: undefined,
       };
       return copy;
     }

@@ -364,6 +364,8 @@ function resultSchema(reader: boolean) {
   const login = reader
     ? githubLogin.optional().catch(undefined)
     : githubLogin.optional();
+  const label = z.string().min(1).optional();
+  const shownLabel = reader ? label.catch(undefined) : label;
   return z.discriminatedUnion("kind", [
     object({
       kind: z.literal("authorize"),
@@ -371,7 +373,11 @@ function resultSchema(reader: boolean) {
       launchNonce: proofBytes,
       authorizationEndpoint: httpsUrl.optional(),
     }),
-    object({ kind: z.literal("waiting") }),
+    object({
+      kind: z.literal("waiting"),
+      /** What the person has approved so far, before a second approval. */
+      workspaceLabel: shownLabel,
+    }),
     object({
       kind: z.literal("preview"),
       workspaceLabel: z.string().min(1).nullable(),
@@ -386,6 +392,8 @@ function resultSchema(reader: boolean) {
       linkedLogin: login,
       signedInLogin: login,
       accountLogin: login,
+      /** The workspace or organization that was refused. */
+      workspaceLabel: shownLabel,
       /** What an admin opens to approve Traycer, for a person to send on. */
       approvalUrl: reader
         ? httpsUrl.optional().catch(undefined)
@@ -544,6 +552,20 @@ function browserAnswerShapes(reader: boolean) {
   return { object, shown, label, names, retry, refused };
 }
 
+const organizationState = lazySchema(() =>
+  z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+);
+/** `POST /api/connector-returns/organization`: the `id` the person chose. */
+export const connectorReturnOrganizationBodySchema = lazySchema(() =>
+  z.strictObject({
+    state: organizationState,
+    organization: z.string().min(1).max(64),
+  }),
+);
+export type ConnectorReturnOrganizationBody = z.infer<
+  typeof connectorReturnOrganizationBodySchema
+>;
+
 function receiveAnswerSchema(reader: boolean) {
   const { object, shown, names, retry, refused } = browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
@@ -589,10 +611,30 @@ function receiveAnswerSchema(reader: boolean) {
       retry,
       ...names,
     }),
+    object({
+      kind: z.literal("choose-organization"),
+      state: organizationState,
+      organizations: z
+        .array(
+          object({
+            id: z.string().min(1).max(64),
+            name: z.string().min(1).max(255),
+            slug: z.string().min(1).max(100),
+          }),
+        )
+        .min(1),
+      expiresAtMs,
+      retry,
+      ...names,
+    }),
     refused,
   ]);
 }
-/** `POST /api/connector-returns/receive`, and `projects` after a choice. */
+/**
+ * `POST /api/connector-returns/receive`, and `projects` and `organization`
+ * after a choice. A page that can offer the choice asks with `?projects=1` or
+ * `?organizations=1`: any other page can't read that answer.
+ */
 export const connectorReturnReceiveAnswerSchema = lazySchema(() =>
   receiveAnswerSchema(false),
 );

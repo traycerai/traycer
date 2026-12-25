@@ -414,11 +414,77 @@ const toolsReaderSchema = lazySchema(() =>
     disconnectedToolsSchema.strip(),
   ]),
 );
+/**
+ * `status` "disconnected" with this reason is a connection the service ended.
+ * Without a reason, a person disconnected it.
+ */
+export const CONNECTOR_ACCESS_ENDED = "access_ended";
+
+/** A Sentry row that waits for an admin of the organization. */
+export const SENTRY_WAITING_REASONS = [
+  "sentry_admin_requested",
+  "sentry_admin_link_ended",
+  "sentry_admin_approved",
+] as const;
+export type SentryWaitingReason = (typeof SENTRY_WAITING_REASONS)[number];
+
+/** Reads go on. Only the sign-in that gives bots their names has ended. */
+export const SENTRY_APPROVAL_ENDED = "sentry_approval_ended";
+
+/** Absent for any other row, and for a reason this build doesn't know. */
+export function sentryWaitingReason(install: {
+  readonly provider: string;
+  readonly status: string;
+  readonly statusReason: string | null;
+}): SentryWaitingReason | undefined {
+  if (install.provider !== "sentry" || install.status !== "awaiting_approval")
+    return undefined;
+  return SENTRY_WAITING_REASONS.find((value) => value === install.statusReason);
+}
+
+/**
+ * The request a service's own admin has to approve. Only for a person who may
+ * change connectors: whoever holds the link can read who asks.
+ */
+export const connectorApprovalSchema = lazySchema(() =>
+  z.strictObject({
+    /** What the admin opens. Null once the link has ended or was approved. */
+    url: authorizationUrl.nullable(),
+    /** When the link ends, or ended. Null once it was approved. */
+    endsAt: z.string().datetime().nullable(),
+    /** Whether the person who reads this started the request. */
+    yours: z.boolean(),
+  }),
+);
+export type ConnectorApproval = z.infer<typeof connectorApprovalSchema>;
+
 const environmentInstallSchema = lazySchema(() =>
   connectorInstallSummarySchema.extend({
     botAddress: z.null(),
+    approval: connectorApprovalSchema.optional(),
   }),
 );
+// The row must outlive an approval this build can't read.
+const environmentInstallReaderSchema = lazySchema(() =>
+  environmentInstallSchema.strip().extend({
+    approval: connectorApprovalSchema.strip().optional().catch(undefined),
+  }),
+);
+
+/**
+ * `POST /api/v3/environments/:id/connector-installs/sentry/request/renew`: a
+ * new link for the same organization. The one before it ends.
+ */
+export const sentryRequestRenewBodySchema = lazySchema(() =>
+  z.strictObject({}),
+);
+export const sentryRequestRenewResponseSchema = lazySchema(() =>
+  z.strictObject({ approval: connectorApprovalSchema }),
+);
+export const sentryRequestRenewResponseReaderSchema = lazySchema(() =>
+  z.object({ approval: connectorApprovalSchema.strip() }),
+);
+
 const eventsBaseSchema = lazySchema(() =>
   z.strictObject({
     status: connectorInstallStatusSchema,
@@ -451,14 +517,14 @@ const regularEventsReaderSchema = lazySchema(() =>
     .strip()
     .extend({
       kind: z.never().optional(),
-      installs: z.array(environmentInstallSchema.strip()).max(1),
+      installs: z.array(environmentInstallReaderSchema).max(1),
     })
     .refine(hasConsistentEvents),
 );
 const eventsReaderSchema = lazySchema(() =>
   z.union([
     managedEventsSchema.strip().extend({
-      installs: z.array(environmentInstallSchema.strip()).length(0),
+      installs: z.array(environmentInstallReaderSchema).length(0),
     }),
     regularEventsReaderSchema,
   ]),

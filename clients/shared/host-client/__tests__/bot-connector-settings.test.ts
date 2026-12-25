@@ -156,7 +156,8 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(sent[0]?.request.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
-      "x-traycer-host-capabilities": "connector-usage-appearance",
+      "x-traycer-host-capabilities":
+        "connector-usage-appearance,connector-usage-triggers",
     });
   });
 
