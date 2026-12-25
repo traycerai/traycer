@@ -3,6 +3,7 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
   CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   connectorUsageResponseSchema,
@@ -422,6 +423,8 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "channels.list";
       readonly channels: ReadonlyArray<BotChannel>;
+      /** Absent from a server that doesn't say; only a refused write does then. */
+      readonly mayChange?: boolean | undefined;
     }
   | {
       readonly op: "channels.update";
@@ -1119,9 +1122,7 @@ function answerOf(
       return { op: request.op };
     case "channels.list": {
       const parsed = botChannelsResponseReaderSchema.safeParse(body);
-      return parsed.success
-        ? { op: request.op, channels: parsed.data.channels }
-        : null;
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
     }
     case "channels.update": {
       const parsed = botChannelAnswerReaderSchema.safeParse(body);
@@ -1434,6 +1435,21 @@ function urlOf(serverBaseUrl: string, call: RouteCall): string {
   return url.toString();
 }
 
+/** What a read names so that the server answers fields older apps refuse. */
+function capabilityOf(op: BotConnectorSettingsRequest["op"]): string | null {
+  switch (op) {
+    case "usage.list":
+      return [
+        CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+        CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
+      ].join(",");
+    case "channels.list":
+      return CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY;
+    default:
+      return null;
+  }
+}
+
 /**
  * One call to traycer-server's bot settings routes under the person's
  * session. The request is checked against the wire before anything is sent,
@@ -1460,11 +1476,8 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
-  if (checked.data.op === "usage.list")
-    headers[CAPABILITIES_HEADER] = [
-      CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
-      CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
-    ].join(",");
+  const capability = capabilityOf(checked.data.op);
+  if (capability !== null) headers[CAPABILITIES_HEADER] = capability;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {

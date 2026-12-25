@@ -33,6 +33,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   botConnectorMutationKeys,
@@ -284,6 +285,11 @@ export function useBotTeamsApp(args: {
         pollOf(read.state.data?.teamsApp, botName) === false ? false : "always",
     }),
   );
+  // An administrator answers in a browser that can stand beside this window.
+  useRefetchOnWindowFocus(async () => {
+    if (pollOf(query.data?.teamsApp, botName) !== false)
+      await query.refetch({ cancelRefetch: false });
+  });
   const mutationKey = botConnectorMutationKeys.writeTeamsApp(viewer, bot);
   const { mutateAsync } = usePressCapturedMutation<
     void,

@@ -1,6 +1,6 @@
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorTone } from "./connector-list-row";
-import type { ReturnView } from "./connector-return-broker";
+import { canCancelReturn, type ReturnView } from "./connector-return-broker";
 
 export type AttemptPhase =
   | "failed"
@@ -25,6 +25,30 @@ export function attemptPhase(view: ReturnView): AttemptPhase {
   if (kind !== "waiting") return "checking";
   if (view.exhausted) return "codes-spent";
   return view.browserFailed ? "browser-failed" : "waiting";
+}
+
+/**
+ * Whether Cancel works on an attempt now or has to wait. Null where there is
+ * nothing to cancel, or where the attempt has a button that cancels again.
+ */
+export function attemptCancel(view: ReturnView): "ready" | "waits" | null {
+  switch (attemptPhase(view)) {
+    case "failed":
+    case "connecting":
+    case "choosing":
+    case "cancel-failed":
+      return null;
+    case "cancelling":
+      return "waits";
+    case "checking":
+      if (view.state.kind === "rereading") return null;
+      return canCancelReturn(view) ? "ready" : "waits";
+    case "opening":
+    case "codes-spent":
+    case "browser-failed":
+    case "waiting":
+      return "ready";
+  }
 }
 
 /** How an open attempt stands, in one line. `waiting` asks for the browser. */

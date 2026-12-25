@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
 import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
@@ -1242,7 +1243,10 @@ describe("Triggers reconnect", () => {
       readScope(server.client),
       BOT,
     );
-    queryClient.setQueryData(channelsKey, []);
+    queryClient.setQueryData<BotChannelsRead>(channelsKey, {
+      channels: [],
+      mayChange: true,
+    });
     const service = await screen.findByTestId("bot-trigger-service-linear");
     const editBeforeDisconnect = within(service).getByRole("button", {
       name: "Edit",
@@ -1401,7 +1405,10 @@ describe("Triggers reconnect", () => {
       readScope(server.client),
       BOT,
     );
-    queryClient.setQueryData(channelsKey, []);
+    queryClient.setQueryData<BotChannelsRead>(channelsKey, {
+      channels: [],
+      mayChange: true,
+    });
     await screen.findByTestId("bot-trigger-kind-b1-push");
     server.state.listHold = hold;
 
