@@ -5,6 +5,7 @@ import type {
   WebhookRequestDrawing,
   WebhookStamp,
 } from "@traycer/protocol/environment/connector-webhooks";
+import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   ProposalEditContext,
@@ -263,6 +264,39 @@ function cardRow(at: number, { stamp }: CardScene): ChatMessage {
   });
 }
 
+/** A request the bot is done with, and its own words on it, sent to nobody. */
+function finished(
+  at: number,
+  title: string,
+  words: string,
+): ReadonlyArray<ChatMessage> {
+  const turnKey = `turn-${String(at)}`;
+  return [
+    {
+      ...request(at, {
+        name: "Alerts",
+        title,
+        fields: [],
+        raw: JSON.stringify({ title }),
+      }),
+      finishedInTurn: turnKey,
+    },
+    {
+      ...makeMessageAt(at + 1_000, "assistant", at + 1_000),
+      id: assistantRowId(turnKey),
+      completedAt: at + 1_000,
+      segments: [
+        {
+          id: `words-${String(at)}`,
+          kind: "text",
+          markdown: words,
+          isStreaming: false,
+        },
+      ],
+    },
+  ];
+}
+
 const CHECKOUT = request(today(18, 31), {
   name: "Alerts",
   title: "Checkout errors above 5%",
@@ -282,6 +316,35 @@ const CONVERSATIONS: Readonly<Record<string, ChatMessage[]>> = {
         "Add a webhook for our alerting tool. Investigate each alert and tell me what broke.",
     },
     cardRow(today(18, 20) + 1_000, CARDS["c-used"]),
+    CHECKOUT,
+    botSays(
+      today(18, 33),
+      "Checkout is failing for card payments. The errors began with the 18:24 deploy, which renamed **card_token**. I can open a fix.",
+    ),
+  ],
+  "c-day": [
+    ...finished(
+      today(17, 22),
+      "p95 latency above 2 s",
+      "One slow query, started by the index rebuild. Nothing to do.",
+    ),
+    ...[25, 28, 31, 34].flatMap((minute) =>
+      finished(
+        today(17, minute),
+        "Queue is growing",
+        "It follows the index rebuild and is draining.",
+      ),
+    ),
+    ...finished(
+      today(17, 40),
+      "p95 latency recovered",
+      "The index rebuild has finished.",
+    ),
+    {
+      ...makeMessageAt(1, "user", today(17, 52)),
+      content: "Did search recover?",
+    },
+    botSays(today(17, 52), "Yes, at 17:40, when the index rebuild finished."),
     CHECKOUT,
     botSays(
       today(18, 33),
@@ -425,6 +488,7 @@ epic.store.setState({
         title: "Alert watcher",
         hostId: HOST_ID,
         userId: PERSON_ID,
+        parentId: BOT_ID,
       }),
     },
   },

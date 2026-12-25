@@ -92,6 +92,22 @@ describe("WebhookRequest", () => {
     expect(screen.getByText("Request")).toBeTruthy();
   });
 
+  it("draws no body under a title that is all it says", () => {
+    show(drawing({ fields: [], raw: '{"title":"Checkout errors"}' }));
+
+    expect(screen.getByText("Checkout errors")).toBeTruthy();
+    expect(screen.queryByText(/\{"title"/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
+    expect(screen.queryByText("No text in this request")).toBeNull();
+  });
+
+  it("draws a body that says one value more than the title", () => {
+    const raw = '{"title":"Checkout errors","n":2}';
+    show(drawing({ fields: [], raw }));
+
+    expect(exact(raw)).toBeTruthy();
+  });
+
   it("shows a plain text body by itself", () => {
     show(plain("Backup finished with 2 warnings"));
 
