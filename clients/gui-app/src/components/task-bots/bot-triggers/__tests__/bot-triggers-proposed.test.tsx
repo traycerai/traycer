@@ -21,6 +21,7 @@ import {
 import { createServer } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   FakeClient,
+  placeControl,
   STAMP,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { PAGERDUTY_DESCRIPTOR } from "@/components/task-bots/bot-triggers/__tests__/pagerduty-proposal-fixtures";
@@ -216,6 +217,30 @@ describe("the form a proposed trigger's Edit opens", () => {
     const user = userEvent.setup();
     const { writes } = await openProposed(NEW);
 
+    await save(user);
+
+    await closed();
+    expect(writes).toEqual([allowWrite(HIGH, "incident.resolved")]);
+  });
+
+  it("opens on All services when the proposal's list of services is empty", async () => {
+    const user = userEvent.setup();
+    const { writes } = await openProposed({
+      ...NEW,
+      start: {
+        ...NEW.start,
+        triggers: [
+          {
+            kind: "incident.resolved",
+            parameters: { ...HIGH, serviceIds: [] },
+          },
+        ],
+      },
+    });
+
+    await waitFor(() =>
+      expect(placeControl("pagerduty").textContent).toBe("All services"),
+    );
     await save(user);
 
     await closed();
