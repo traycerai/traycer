@@ -133,7 +133,9 @@ export function useSecretsWrite<
   readonly mutationKey: ReadonlyArray<unknown>;
   readonly failedText: string;
   /** Asked inside the mutation, just before the send: false sends nothing. */
-  readonly mayWrite?: (() => boolean) | undefined;
+  readonly mayWrite: (
+    request: RequestOfMethod<HostRpcRegistry, Method>,
+  ) => boolean;
   readonly onMutate?: (() => TContext) | undefined;
   readonly onSuccess?:
     | ((
@@ -156,7 +158,7 @@ export function useSecretsWrite<
   >({
     mutationKey: args.mutationKey,
     mutationFn: async (request, send) => {
-      if (mayWrite !== undefined && !mayWrite()) throw new Error(failedText);
+      if (!mayWrite(request)) throw new Error(failedText);
       return send(method, request);
     },
     failedText: args.failedText,

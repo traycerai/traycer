@@ -1,11 +1,14 @@
 import { useId, useRef, type ReactNode, type SubmitEvent } from "react";
 import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
+import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
 import { SecretValueField } from "@/components/settings/secrets/secret-value-field";
 import {
   useEscapeDismiss,
+  useHeldEnterIgnored,
   useSecretValueDraft,
 } from "@/components/settings/secrets/use-secret-value-draft";
 import { Button } from "@/components/ui/button";
+import { SECRET_REPLACE_ANYWAY_LABEL } from "@/lib/sandboxes/secrets-page-copy";
 
 /**
  * Replace value inside a key's own row: one Value field with its show-value
@@ -16,6 +19,8 @@ export function SecretRowReplaceForm(props: {
   readonly secretName: string;
   /** The version Replace compares against; null while it is not known. */
   readonly expectedVersionId: string | null;
+  /** That version is the one a stale answer named, chosen only by Save. */
+  readonly anyway: boolean;
   readonly isPending: boolean;
   /** Locked through every write on the row, this one included. */
   readonly locked: boolean;
@@ -24,10 +29,13 @@ export function SecretRowReplaceForm(props: {
   readonly onReplace: (value: string, expectedVersionId: string) => void;
   readonly onCancel: () => void;
 }): ReactNode {
-  const inputId = `${useId()}-value`;
+  const baseId = useId();
+  const inputId = `${baseId}-value`;
+  const problemId = `${baseId}-problem`;
   const draft = useSecretValueDraft();
   const formRef = useRef<HTMLFormElement | null>(null);
   useEscapeDismiss(formRef, props.isPending ? null : props.onCancel);
+  useHeldEnterIgnored(formRef);
 
   const { expectedVersionId } = props;
   const canSave =
@@ -44,7 +52,8 @@ export function SecretRowReplaceForm(props: {
       noValidate
       aria-label={`Replace value of ${props.secretName}`}
       onSubmit={submit}
-      className="flex flex-wrap items-end justify-between gap-3 pt-0.5"
+      className="flex flex-wrap items-end justify-between gap-3 pt-0.5 outline-none"
+      {...pendingFocusProps(props.isPending)}
       data-testid="secret-row-replace-form"
     >
       <SecretValueField
@@ -54,7 +63,7 @@ export function SecretRowReplaceForm(props: {
         draft={draft}
         disabled={props.locked}
         invalid={props.problem !== null}
-        describedBy={undefined}
+        describedBy={props.problem === null ? undefined : problemId}
         panelFocus={!props.locked}
         onChange={(next) => {
           if (props.problem !== null) props.onClearProblem();
@@ -82,11 +91,12 @@ export function SecretRowReplaceForm(props: {
           onKeyDown={undefined}
           testId="secret-editor-submit"
         >
-          Save
+          {props.anyway ? SECRET_REPLACE_ANYWAY_LABEL : "Save"}
         </SecretsFormSubmit>
       </div>
       {props.problem === null ? null : (
         <p
+          id={problemId}
           role="alert"
           className="basis-full text-ui-xs text-destructive"
           data-testid="secret-editor-problem"

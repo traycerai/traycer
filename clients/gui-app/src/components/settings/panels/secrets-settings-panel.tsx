@@ -108,7 +108,7 @@ function SecretsListPanel(props: {
   const environmentForm = useEnvironmentSecretsWriter(
     props.client,
     canEdit,
-  ).enabled;
+  ).environmentKeys;
   // Match the page's retained answer even if a refetch fails: the failure
   // stays beside that content rather than duplicating its empty-state copy.
   const empty =

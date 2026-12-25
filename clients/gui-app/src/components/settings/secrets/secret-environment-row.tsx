@@ -33,10 +33,14 @@ import {
   SecretsListRowState,
   SecretsListRowUnder,
 } from "@/components/settings/secrets/secrets-list-layout";
-import { useInlineSecretReplace } from "@/components/settings/secrets/use-inline-secret-replace";
+import {
+  useInlineSecretReplace,
+  type InlineReplaceAnswer,
+} from "@/components/settings/secrets/use-inline-secret-replace";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
+  latestCurrentVersionId,
   useSecretRemove,
   useSecretVersions,
 } from "@/components/settings/secrets/use-secret-row-actions";
@@ -108,6 +112,34 @@ function currentVersionId(
   answer: SecretVersionsAnswer | undefined,
 ): string | null {
   return answer?.versions.find((version) => version.current)?.versionId ?? null;
+}
+
+interface ReplaceTarget {
+  readonly versionId: string | null;
+  readonly problem: string | null;
+  readonly anyway: boolean;
+}
+
+const NOT_REPLACING: ReplaceTarget = {
+  versionId: null,
+  problem: null,
+  anyway: false,
+};
+
+/**
+ * A refused Replace keeps its draft and its target. A stale answer names the
+ * value now current, which Save targets only as "Replace anyway".
+ */
+function refusedRowReplace(
+  prior: ReplaceTarget,
+  answer: Extract<InlineReplaceAnswer, { readonly kind: "refused" }>,
+): ReplaceTarget {
+  if (answer.stale === null) return { ...prior, problem: answer.message };
+  return {
+    versionId: answer.stale.currentVersionId,
+    problem: answer.message,
+    anyway: true,
+  };
 }
 
 function removeBlockedReason(
@@ -341,6 +373,7 @@ function RowHeader(props: {
         expanded={props.expanded}
         disabled={props.disabled}
         ariaLabel={`Details for ${props.name}`}
+        pendingFocus={false}
         testId="secret-row-name"
         onToggle={props.onToggle}
       />
@@ -510,11 +543,9 @@ function KeyRow(props: {
   const [pinnedRemoveVersionId, setPinnedRemoveVersionId] = useState<
     string | null
   >(null);
-  // The version Replace compares against, and its last answer's line.
-  const [replacing, setReplacing] = useState<{
-    readonly versionId: string | null;
-    readonly problem: string | null;
-  }>({ versionId: null, problem: null });
+  // The version Replace compares against, its last answer's line, and
+  // whether that version is the one a stale answer named.
+  const [replacing, setReplacing] = useState<ReplaceTarget>(NOT_REPLACING);
   const [accessError, setAccessError] = useState<string | null>(null);
   // A conflict remounts the editor, so it drafts from the server's limits.
   const [accessDrafts, setAccessDrafts] = useState(0);
@@ -533,12 +564,20 @@ function KeyRow(props: {
     secret.secretId,
     [access.accessMode === "fixed", panel === "delete"].some(Boolean),
   );
-  const model = secretKeyRowModel({
+  // Replace follows the newer of the list and the versions read.
+  const replaceVersionId = latestCurrentVersionId(
     secret,
+    actions.versions.data,
+  );
+  const replaceVersion = actions.versions.data?.versions.find(
+    (version) => version.versionId === replaceVersionId,
+  );
+  const model = secretKeyRowModel({
+    secret: { ...secret, currentVersionId: replaceVersionId },
     access,
     configurationName: row.configurationName,
     servers,
-    currentValueSavedAt: actions.currentVersion?.createdAt ?? null,
+    currentValueSavedAt: replaceVersion?.createdAt ?? null,
   });
   usePanelReport(row.onRowPanelOpenChange, secret.secretId, panel !== null);
   const writable = !row.readOnly;
@@ -552,7 +591,7 @@ function KeyRow(props: {
     if (panel === "access") setAccessError(null);
     setPanel(null);
     setPinnedRemoveVersionId(null);
-    setReplacing({ versionId: null, problem: null });
+    setReplacing(NOT_REPLACING);
     remove.reset();
   };
 
@@ -651,7 +690,11 @@ function KeyRow(props: {
   const onAction: Readonly<Record<SecretKeyRowAction, () => void>> = {
     replace: () => {
       openPanel("replace");
-      setReplacing({ versionId: secret.currentVersionId, problem: null });
+      setReplacing({
+        versionId: replaceVersionId,
+        problem: null,
+        anyway: false,
+      });
     },
     limits: openAccess,
     remove: openRemove,
@@ -744,6 +787,7 @@ function KeyRow(props: {
           <SecretRowReplaceForm
             secretName={secret.name}
             expectedVersionId={replacing.versionId}
+            anyway={replacing.anyway}
             isPending={write.holder === "replace"}
             locked={submitLocked}
             problem={replacing.problem}
@@ -764,10 +808,7 @@ function KeyRow(props: {
                     closePanel();
                     return;
                   }
-                  setReplacing((prior) => ({
-                    versionId: answer.currentVersionId ?? prior.versionId,
-                    problem: answer.message,
-                  }));
+                  setReplacing((prior) => refusedRowReplace(prior, answer));
                 })
                 .finally(release);
             }}

@@ -917,7 +917,7 @@ describe("Secrets page where the environment takes keys by name", () => {
       await waitFor(() => {
         expect(
           harness.cloudRequests.some((request) =>
-            request.url.endsWith("/capabilities"),
+            new URL(request.url).pathname.endsWith("/capabilities"),
           ),
         ).toBe(true);
         expect(harness.queryClient.isFetching()).toBe(0);
@@ -3967,5 +3967,243 @@ describe("Secrets page where the environment takes keys by name", () => {
         });
       },
     );
+  });
+
+  describe("a viewer whose server says environment keys are on", () => {
+    function viewerSource(): ConfigurationSource {
+      const personal = personalPoolSource();
+      if (personal.kind !== "pool") throw new Error("Expected a pool source");
+      return { ...personal, effectiveRole: "viewer" };
+    }
+    const VIEWER_ON = {
+      environmentSecretsWrite: false,
+      environmentSecretsEnabled: true,
+      networkPolicy: null,
+    } as const;
+    const writes = (harness: TeamPageHarness) =>
+      harness.cloudRequests.filter((request) => request.method !== "GET");
+
+    it("draws the new list read-only, with the rows, the status line and the opened details an editor sees, and nothing to press that writes", async () => {
+      const user = userEvent.setup();
+      const { harness } = mountSecretsPage({
+        source: viewerSource(),
+        capabilities: VIEWER_ON,
+        secrets: [makeSecret({ name: "API_KEY", patterns: ["a.example"] })],
+        removed: [
+          {
+            id: SECRET_2_ID,
+            name: "OLD_KEY",
+            removal: removalFixture(false, ADDED_AT),
+          },
+        ],
+        renderMode: "page",
+      });
+
+      const row = await environmentRow("API_KEY");
+      expect((await screen.findByTestId("secrets-read-only")).textContent).toBe(
+        SECRETS_READ_ONLY_LABEL,
+      );
+      await waitFor(() => {
+        expect(accessReads(harness)).toBeGreaterThan(0);
+      });
+      expect((await expandedUsage(user, row)).textContent).toContain(
+        "Only a.example",
+      );
+      expect(screen.getByTestId("secrets-removed-status").textContent).toBe(
+        REMOVED_SECRETS_CLEANUP,
+      );
+      await user.click(screen.getByTestId("secrets-removed-toggle"));
+      const removed = await screen.findByTestId("removed-secret-row");
+      await user.click(within(removed).getByTestId("removed-secret-row-name"));
+      await within(removed).findByTestId("removed-secret-row-opened");
+
+      expect(screen.queryByTestId("secrets-add")).toBeNull();
+      expect(screen.queryByTestId("secret-row-menu")).toBeNull();
+      expect(screen.queryByTestId("secret-row-delivery-retry")).toBeNull();
+      expect(screen.queryByTestId("removed-secret-retry")).toBeNull();
+      expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
+    });
+
+    it("says No secrets. on an empty list and mounts no editor", async () => {
+      const { harness } = mountSecretsPage({
+        source: viewerSource(),
+        capabilities: VIEWER_ON,
+        secrets: [],
+        renderMode: "page",
+      });
+
+      expect((await screen.findByTestId("secrets-none")).textContent).toBe(
+        "No secrets.",
+      );
+      // The new list's read-only page, not the names list: it says so, asks
+      // for each key's access, and offers no Add.
+      expect((await screen.findByTestId("secrets-read-only")).textContent).toBe(
+        SECRETS_READ_ONLY_LABEL,
+      );
+      await waitFor(() => {
+        expect(accessReads(harness)).toBeGreaterThan(0);
+      });
+      expect(screen.queryByTestId("secrets-add")).toBeNull();
+      expect(screen.queryByTestId("secret-inline-editor")).toBeNull();
+      expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
+    });
+
+    it("sends no write when it presses every control it has", async () => {
+      const user = userEvent.setup();
+      const { harness } = mountSecretsPage({
+        source: viewerSource(),
+        capabilities: VIEWER_ON,
+        secrets: [
+          makeSecret({ name: "API_KEY", patterns: ["a.example"] }),
+          makeSecret({
+            secretId: SECRET_2_ID,
+            name: "FIXED_KEY",
+            versionId: VERSION_2_ID,
+            accessMode: "fixed",
+            accessRevision: 0,
+          }),
+        ],
+        removed: [
+          {
+            id: SECRET_REMOVED_ID,
+            name: "OLD_KEY",
+            removal: removalFixture(true, ADDED_AT),
+          },
+        ],
+        renderMode: "page",
+      });
+      await environmentRow("API_KEY");
+      await waitFor(() => {
+        expect(rowOf("FIXED_KEY").getAttribute("data-secret-mode")).toBe(
+          "fixed",
+        );
+      });
+
+      for (const name of ["API_KEY", "FIXED_KEY"]) {
+        await user.click(within(rowOf(name)).getByTestId("secret-row-name"));
+        await user.click(within(rowOf(name)).getByTestId("secret-row-name"));
+      }
+      await user.click(screen.getByTestId("secrets-removed-toggle"));
+      const removed = await screen.findByTestId("removed-secret-row");
+      await user.click(within(removed).getByTestId("removed-secret-row-name"));
+      await settled(harness);
+
+      expect(writes(harness)).toEqual([]);
+      expect(harness.paramsOf("environment.secrets.destroy")).toEqual([]);
+    });
+
+    it("sends no write when it presses the list's read Retry", async () => {
+      const user = userEvent.setup();
+      const { harness, state } = mountSecretsPage({
+        source: viewerSource(),
+        capabilities: VIEWER_ON,
+        secrets: [makeSecret({ name: "API_KEY" })],
+        renderMode: "page",
+        setup: (held) => {
+          held.plainListFailing = true;
+        },
+      });
+      const retry = await within(
+        await screen.findByTestId("secrets-page-error"),
+      ).findByRole("button", { name: "Retry" });
+      state.plainListFailing = false;
+
+      await user.click(retry);
+
+      await environmentRow("API_KEY");
+      await settled(harness);
+      expect(writes(harness)).toEqual([]);
+    });
+
+    it("lists neither a harness nor a connector key", async () => {
+      mountSecretsPage({
+        source: viewerSource(),
+        capabilities: VIEWER_ON,
+        secrets: [
+          makeSecret({ name: "API_KEY" }),
+          makeSecret({
+            secretId: SECRET_2_ID,
+            name: "HARNESS_KEY",
+            kind: "harness",
+          }),
+          makeSecret({
+            secretId: SECRET_NEW_ID,
+            name: "CONNECTOR_KEY",
+            kind: "mcp_credential",
+          }),
+        ],
+        renderMode: "page",
+      });
+
+      await environmentRow("API_KEY");
+      expect(screen.queryByText("HARNESS_KEY")).toBeNull();
+      expect(screen.queryByText("CONNECTOR_KEY")).toBeNull();
+    });
+
+    it.each([
+      { why: "an old server's answer", capabilities: {} },
+      {
+        why: "enabled false",
+        capabilities: { environmentSecretsEnabled: false },
+      },
+    ])("keeps the names list for $why", async ({ capabilities }) => {
+      mountSecretsPage({
+        source: viewerSource(),
+        capabilities: {
+          environmentSecretsWrite: false,
+          networkPolicy: null,
+          ...capabilities,
+        },
+        secrets: [makeSecret({ name: "API_KEY" })],
+        renderMode: "page",
+      });
+
+      expect(await screen.findByRole("list", { name: "Secrets" })).toBeTruthy();
+      expect(screen.queryAllByTestId("secret-environment-row")).toHaveLength(0);
+      expect(screen.queryByTestId("secrets-list")).toBeNull();
+      expect(screen.queryByTestId("secrets-read-only")).toBeNull();
+    });
+
+    it.each([
+      {
+        why: "a writer on a server that sends the field",
+        capabilities: { environmentSecretsEnabled: true },
+      },
+      { why: "a writer on an old server", capabilities: {} },
+    ])("keeps the editable list for $why", async ({ capabilities }) => {
+      mountSecretsPage({
+        source: personalPoolSource(),
+        capabilities,
+        secrets: [makeSecret({ name: "API_KEY" })],
+        renderMode: "page",
+      });
+
+      const row = await environmentRow("API_KEY");
+      expect(await screen.findByTestId("secrets-add")).toBeTruthy();
+      expect(within(row).getByTestId("secret-row-menu")).toBeTruthy();
+      expect(screen.queryByTestId("secrets-read-only")).toBeNull();
+    });
+
+    it("asks for capabilities with include=enabled", async () => {
+      const { harness } = mountSecretsPage({
+        source: viewerSource(),
+        capabilities: VIEWER_ON,
+        secrets: [makeSecret({ name: "API_KEY" })],
+        renderMode: "page",
+      });
+      await environmentRow("API_KEY");
+
+      const asked = harness.cloudRequests.filter(
+        (request) =>
+          request.method === "GET" &&
+          new URL(request.url).pathname.endsWith("/capabilities"),
+      );
+      expect(asked.length).toBeGreaterThan(0);
+      for (const request of asked) {
+        expect(new URL(request.url).searchParams.get("include")).toBe(
+          "enabled",
+        );
+      }
+    });
   });
 });

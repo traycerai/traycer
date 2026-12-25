@@ -1,5 +1,6 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
+import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -71,6 +72,8 @@ export function SecretsListRowOpener(props: {
   readonly expanded: boolean;
   readonly disabled: boolean;
   readonly ariaLabel: string | undefined;
+  /** Focus waits here while a control in the row is disabled for its write. */
+  readonly pendingFocus: boolean;
   readonly testId: string;
   readonly onToggle: () => void;
 }): ReactNode {
@@ -82,6 +85,8 @@ export function SecretsListRowOpener(props: {
       aria-label={props.ariaLabel}
       disabled={props.disabled}
       onClick={props.onToggle}
+      onKeyDown={ignoreHeldEnter}
+      data-pending-focus={props.pendingFocus ? "" : undefined}
       data-testid={props.testId}
     >
       <ChevronRight
@@ -107,9 +112,9 @@ export function SecretsListRowOpener(props: {
 }
 
 /**
- * A form's Save or Remove, with dots while its write is pending. Pending, it
- * keeps the focus it was pressed with: inert by `aria-disabled`, never
- * `disabled`, and its press is ignored by the form's own pending guard.
+ * A form's Save or Remove, disabled with dots while its write is pending. Its
+ * form spreads `pendingFocusProps`, where the page's focus keeper parks the
+ * focus until the write settles and hands it back.
  */
 export function SecretsFormSubmit(props: {
   readonly type: "submit" | "button";
@@ -129,9 +134,7 @@ export function SecretsFormSubmit(props: {
       type={props.type}
       variant={props.variant}
       size="sm"
-      disabled={!props.pending && !props.ready}
-      aria-disabled={props.pending || undefined}
-      className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+      disabled={props.pending || !props.ready}
       onClick={props.onClick}
       onKeyDown={props.onKeyDown}
       data-testid={props.testId}

@@ -9,15 +9,16 @@ import { SECRET_REPLACE_UNCONFIRMED } from "@/lib/sandboxes/secrets-page-copy";
 
 /**
  * A replacement's answer for its form: accepted, or the line to show. A
- * stale answer names the current version, which the form compares against
- * from then on: the person was just told the value changed.
+ * stale answer also names the version now current, which the form targets
+ * only when the person chooses to replace it anyway.
  */
 export type InlineReplaceAnswer =
   | { readonly kind: "accepted" }
   | {
       readonly kind: "refused";
       readonly message: string;
-      readonly currentVersionId: string | null;
+      /** Null unless the answer was stale. */
+      readonly stale: { readonly currentVersionId: string } | null;
     };
 
 /**
@@ -47,21 +48,23 @@ export function useInlineSecretReplace(
           expectedVersionId: input.expectedVersionId,
         });
         if ("kind" in answer) {
-          return { ...answer, currentVersionId: null };
+          return { ...answer, stale: null };
         }
         const resolved = replaceOutcome(answer);
         if (resolved.kind === "accepted") return resolved;
         return {
           kind: "refused",
           message: resolved.text,
-          currentVersionId:
-            answer.outcome === "stale" ? answer.currentVersionId : null,
+          stale:
+            answer.outcome === "stale"
+              ? { currentVersionId: answer.currentVersionId }
+              : null,
         };
       } catch {
         return {
           kind: "refused",
           message: SECRET_REPLACE_UNCONFIRMED,
-          currentVersionId: null,
+          stale: null,
         };
       } finally {
         clearSubmittedValue();

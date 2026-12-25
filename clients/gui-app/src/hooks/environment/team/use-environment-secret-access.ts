@@ -20,6 +20,7 @@ import type {
   SandboxSecretAccessConflict,
   SandboxSecretAccessMode,
   SandboxSecretDelivery,
+  SandboxSecretsCapabilitiesResponse,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   EnvironmentCloudError,
@@ -37,7 +38,10 @@ import {
   useEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
-import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
+import {
+  useCanEditConfigurationNow,
+  useLiveFlag,
+} from "@/components/settings/environment/configuration-source";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
@@ -171,15 +175,29 @@ interface SecretsCloudRead<T> {
   readonly canAsk: boolean;
 }
 
+// `auth` is the sign-in the read goes through; the key hash keys it by instance.
+function secretsCloudQueryKey(
+  key: readonly unknown[],
+  auth: unknown,
+): readonly unknown[] {
+  return [...key, auth, ENVIRONMENT_CLOUD_QUERY_SCOPE];
+}
+
 function useSecretsCloudQuery<T>(input: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly keyOf: (
     environmentId: string,
     viewerId: string,
   ) => readonly unknown[];
-  readonly read: (cloud: EnvironmentCloud, environmentId: string) => Promise<T>;
+  /** `previous` is this key's last answer, kept through failures. */
+  readonly read: (
+    cloud: EnvironmentCloud,
+    environmentId: string,
+    previous: T | undefined,
+  ) => Promise<T>;
   readonly enabled: boolean;
 }): SecretsCloudRead<T> {
+  const queryClient = useQueryClient();
   const { environmentId, resolved } = useSecretsEnvironment(
     usePoolTierHostClient(input.client),
   );
@@ -191,17 +209,15 @@ function useSecretsCloudQuery<T>(input: {
   const canAsk = auth !== null && viewerId.length > 0 && authorized;
   const query = useQuery<T, HostRpcError>(
     queryOptions<T, HostRpcError>({
-      // `auth` is the sign-in the read goes through; the key hash keys it by instance.
-      queryKey: [
-        ...input.keyOf(environmentId ?? "", viewerId),
+      queryKey: secretsCloudQueryKey(
+        input.keyOf(environmentId ?? "", viewerId),
         auth,
-        ENVIRONMENT_CLOUD_QUERY_SCOPE,
-      ],
+      ),
       meta: {
         ...stampHostRpcMethod(undefined, SECRETS_READ_METHOD),
         ...signInReadMeta(viewerId, null),
       },
-      queryFn: () =>
+      queryFn: (context) =>
         withHostQueryErrorBoundary(SECRETS_READ_METHOD, async () => {
           cloudVerdictPreflight(SECRETS_READ_METHOD)();
           if (auth === null)
@@ -210,6 +226,7 @@ function useSecretsCloudQuery<T>(input: {
             return await input.read(
               auth.environmentCloud(),
               requireEnvironmentId(environmentId),
+              queryClient.getQueryData<T>(context.queryKey),
             );
           } catch (error) {
             throw environmentCloudHostError(SECRETS_READ_METHOD, error);
@@ -224,10 +241,15 @@ function useSecretsCloudQuery<T>(input: {
 export interface EnvironmentSecretsWriter {
   /**
    * The environment takes keys by name and value, by a read this session can
-   * still ask: a session that cannot ask takes no cached answer.
+   * still ask: a session that cannot ask takes no cached answer. A viewer
+   * learns it only from a server that says so whoever asks.
    */
   readonly environmentKeys: boolean;
-  /** The environment takes keys by name and value, and this viewer may add them. */
+  /**
+   * This viewer may change keys: the live role allows it and the server's
+   * last answer did not refuse this viewer. A stale role that still reads as
+   * an editor gets nothing the server refused.
+   */
   readonly enabled: boolean;
   /**
    * No answer has arrived for this viewer and environment, and this session
@@ -237,34 +259,138 @@ export interface EnvironmentSecretsWriter {
   readonly waiting: boolean;
 }
 
+interface SecretsCapabilities {
+  /** This read's answer; `null` from a server with no capabilities read. */
+  readonly answer: SandboxSecretsCapabilitiesResponse | null;
+  /**
+   * The server's last explicit word for this sign-in, viewer and environment
+   * refused this viewer the right to change keys.
+   */
+  readonly refused: boolean;
+}
+
+/**
+ * Only a server that takes keys speaks to this viewer: it grants, or it
+ * refuses on an environment that takes keys. Keys turned off for everyone,
+ * a server that does not say, or no capabilities read at all keeps the last
+ * explicit word: a writer's chosen form keeps its draft, and a refused
+ * viewer stays refused.
+ */
+async function readCapabilities(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  previous: SecretsCapabilities | undefined,
+): Promise<SecretsCapabilities> {
+  const answer = await readSecretsCapabilities(cloud, environmentId);
+  if (answer?.environmentSecretsWrite === true) {
+    return { answer, refused: false };
+  }
+  if (answer?.environmentSecretsEnabled === true) {
+    return { answer, refused: true };
+  }
+  return { answer, refused: previous?.refused === true };
+}
+
+function useSecretsCapabilitiesRead(
+  client: HostClient<HostRpcRegistry>,
+): SecretsCloudRead<SecretsCapabilities> {
+  return useSecretsCloudQuery({
+    client,
+    keyOf: settingsDetailsQueryKeys.secretCapabilities,
+    read: readCapabilities,
+    enabled: true,
+  });
+}
+
 /**
  * Only a capabilities read that succeeded turns the form on: a failed read,
  * or a failed refresh of a cached answer, keeps the released form, as does a
- * server with no capabilities read.
+ * server with no capabilities read. The write gate is the server's last
+ * explicit word on this viewer, whichever form was chosen.
  */
 export function useEnvironmentSecretsWriter(
   client: HostClient<HostRpcRegistry>,
   canEdit: boolean,
 ): EnvironmentSecretsWriter {
-  const capabilities = useSecretsCloudQuery({
-    client,
-    keyOf: settingsDetailsQueryKeys.secretCapabilities,
-    read: readSecretsCapabilities,
-    enabled: true,
-  });
-  const { query, canAsk } = capabilities;
-  const environmentKeys =
-    canAsk &&
-    query.status === "success" &&
-    query.data?.environmentSecretsWrite === true;
+  const { query, canAsk, naming } = useSecretsCapabilitiesRead(client);
+  const answer =
+    canAsk && query.status === "success" ? query.data.answer : null;
   return {
-    environmentKeys,
-    enabled: canEdit && environmentKeys,
+    environmentKeys:
+      answer?.environmentSecretsWrite === true ||
+      answer?.environmentSecretsEnabled === true,
+    enabled: canEdit && !(canAsk && query.data?.refused === true),
     waiting:
       canAsk &&
       query.status === "pending" &&
-      (query.fetchStatus !== "idle" || capabilities.naming),
+      (query.fetchStatus !== "idle" || naming),
   };
+}
+
+/**
+ * A promotion to editor asks for capabilities again: the last answer was read
+ * under the old role, and its refusal holds until the new one arrives. One
+ * caller per page owns this, so a promotion sends one read. A first read
+ * still out was asked under the old role, and a refetch would only join it:
+ * the new read follows its answer, for a promotion still in force on a page
+ * still open.
+ */
+export function useSecretsCapabilitiesAfterPromotion(
+  client: HostClient<HostRpcRegistry>,
+  canEdit: boolean,
+): void {
+  const { query, canAsk, naming } = useSecretsCapabilitiesRead(client);
+  const { refetch } = query;
+  const firstReadOut =
+    query.data === undefined && query.fetchStatus === "fetching";
+  const editorBefore = useRef(canEdit);
+  // Each role change ends the promotion before it; unmounting reads false.
+  const roleChanges = useRef(0);
+  const editorNow = useLiveFlag(canEdit);
+  useEffect(() => {
+    if (canEdit !== editorBefore.current) roleChanges.current += 1;
+    const promoted = canEdit && !editorBefore.current;
+    editorBefore.current = canEdit;
+    if (!promoted || !canAsk || naming) return;
+    if (!firstReadOut) {
+      void refetch();
+      return;
+    }
+    const promotion = roleChanges.current;
+    void refetch().then(() => {
+      if (editorNow() && roleChanges.current === promotion) void refetch();
+    });
+  }, [canEdit, canAsk, naming, refetch, firstReadOut, editorNow]);
+}
+
+/**
+ * The writer's `enabled` as it is at dispatch, for the environment a write
+ * names then: the live role, and the server's last explicit word on this
+ * viewer. A write that names no environment has no answer to consult.
+ * False once unmounted.
+ */
+export function useSecretsMayWriteNow(): (
+  environmentId: string | null,
+) => boolean {
+  const queryClient = useQueryClient();
+  const auth = useHostBinding()?.auth ?? null;
+  const viewerId = useCloudChatViewerId();
+  const mayEditNow = useCanEditConfigurationNow();
+  return useCallback(
+    (environmentId: string | null) =>
+      mayEditNow() &&
+      (environmentId === null ||
+        queryClient.getQueryData<SecretsCapabilities>(
+          secretsCloudQueryKey(
+            settingsDetailsQueryKeys.secretCapabilities(
+              environmentId,
+              viewerId,
+            ),
+            auth,
+          ),
+        )?.refused !== true),
+    [queryClient, auth, viewerId, mayEditNow],
+  );
 }
 
 interface EnvironmentSecretsForm {
@@ -350,8 +476,8 @@ type SecretWriteEffect = "wrote" | "conflict" | "nothing";
  * answer settles the press; the computers and the list catch up after it, so
  * a slow or failed refresh never holds Applying or touches the answer. A
  * thrown answer may have landed, so it is followed as a write. Nothing is
- * sent once the press's owner has unmounted or lost the right to change the
- * configuration, however soon after the press.
+ * sent once the press's owner has unmounted or lost the right to change keys,
+ * by role or by the server's answer, however soon after the press.
  */
 function useSecretsCloudWrite<TInput, TOutcome>(input: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -370,7 +496,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
-  const mayEditNow = useCanEditConfigurationNow();
+  const mayWriteNow = useSecretsMayWriteNow();
   return usePressCapturedMutation<
     TOutcome | SecretRefused,
     HostRpcError,
@@ -389,7 +515,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
             throw hostClientUnavailableError("environment.secrets.create");
           }
           const envId = requireEnvironmentId(environmentId);
-          if (!mayEditNow()) throw new Error(input.failedText);
+          if (!mayWriteNow(envId)) throw new Error(input.failedText);
           let effect: SecretWriteEffect = "wrote";
           try {
             const outcome = await refusedWhenInvalid(() =>

@@ -8,6 +8,7 @@ import {
   invalidateEnvironmentReads,
 } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
+import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -18,7 +19,6 @@ import {
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { removalWithFailures } from "@/components/settings/secrets/secret-removal-lines";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
-import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 
 /** Pending host copies only: broker cleanup slots are not hosts. */
@@ -78,7 +78,7 @@ function hasKnownCleanupFailure(
  */
 export function useSecretRemovalRetry(): DetailsItemRetry {
   const queryClient = useQueryClient();
-  const mayEditNow = useCanEditConfigurationNow();
+  const mayWriteNow = useSecretsMayWriteNow();
   // One mutation keeps the reads and destroy in sequence, with a shared
   // pending/refusal state.
   const retry = useSecretsOperationMutation<string | null, DetailsSubject>({
@@ -92,9 +92,9 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
       // The button may have rendered before the completion reached its list.
       // A fresh terminal answer is authoritative and must never re-run Remove.
       if (versions.removal?.outcome === "destroyed") return null;
-      // The viewer may have lost the right to change the list during the read,
-      // or the Retry's owner may be gone.
-      if (!mayEditNow()) return null;
+      // The viewer may have lost the right to change keys during the read, by
+      // role or by a newer capabilities answer, or the Retry's owner may be gone.
+      if (!mayWriteNow(subject.environmentId)) return null;
       const before = waitingHosts(versions.removal);
       const current = versions.versions.find((version) => version.current);
       if (current === undefined) {

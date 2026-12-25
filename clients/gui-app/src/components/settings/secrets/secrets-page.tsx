@@ -22,6 +22,7 @@ import { useSecretsFocusKeeper } from "@/components/settings/secrets/use-secrets
 import {
   useEnvironmentSecretsForm,
   useEnvironmentSecretsWriter,
+  useSecretsCapabilitiesAfterPromotion,
   type EnvironmentSecretsWriter,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import {
@@ -336,6 +337,7 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
   const list = useEnvironmentSecretsQuery(configurationClient);
   const canEdit = useCanEditConfiguration();
   const writer = useEnvironmentSecretsWriter(configurationClient, canEdit);
+  useSecretsCapabilitiesAfterPromotion(configurationClient, canEdit);
   const viewerId = useCloudChatViewerId();
   const configurationKey = useConfigurationKey();
   const visit = `${viewerId}:${configurationKey}`;
@@ -349,10 +351,12 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
   const form = chosen ?? firstForm(writer, timedOutVisit === visit);
   if (chosen === null && form !== null) setChoice({ visit, form });
   // Keep the last answer beside a refetch error instead of replacing its rows
-  // with an empty claim while their completion is still unknown.
+  // with an empty claim while their completion is still unknown. Until the
+  // released form is confirmed, a sign-in's credential is not listed: it
+  // never shows only to go when the new list is chosen.
   const { secrets, removing } = secretRows(
     list.data,
-    form === "environment" ? isEnvironmentListedSecret : isListedSecret,
+    form === "released" ? isListedSecret : isEnvironmentListedSecret,
   );
   const access = useEnvironmentSecretsForm(
     configurationClient,
@@ -389,7 +393,7 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
           client={configurationClient}
           hostName={props.hostName}
           configurationName={audience.name}
-          readOnly={!canEdit}
+          readOnly={!writer.enabled}
           secrets={secrets}
           removing={removing}
           accessById={access.accessById}
@@ -404,7 +408,7 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
           hostId={props.hostId}
           hostName={props.hostName}
           emptyText={props.emptyText}
-          canEdit={form !== null && canEdit}
+          canEdit={form !== null && writer.enabled}
           visit={visit}
           secrets={secrets}
           removing={removing}
