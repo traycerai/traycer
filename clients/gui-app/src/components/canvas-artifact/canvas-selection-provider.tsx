@@ -369,8 +369,11 @@ export function CanvasSelectionProvider(
               return;
             const commented = commentedElement(draft, { artifactId, registry });
             const selected = useCanvasSelectionStore.getState();
-            if (commented === null) selected.clear();
-            else selected.select(commented);
+            // Another view's comment must not leave its outline to this view,
+            // or closing that comment's box could not take it away.
+            if (commented === null || !ownsAnchoredDraft(draft, owner))
+              selected.clear();
+            if (commented !== null) selected.select(commented);
           });
       });
     },

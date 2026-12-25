@@ -2996,11 +2996,15 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               state.mobileSecondaryTileByTabId;
             const slots = next === null ? others : { ...others, [tabId]: next };
             const canvas = state.canvasByTabId[tabId];
+            const epicId = state.tabsById[tabId]?.epicId;
             const evicted =
               canvas !== undefined &&
+              epicId !== undefined &&
               held?.transient === true &&
               held.instanceId !== next?.instanceId &&
-              held.instanceId !== selectMobileTile(canvas)?.ref.instanceId
+              held.instanceId !== selectMobileTile(canvas)?.ref.instanceId &&
+              // A comment half written in it would go too, so it stays open.
+              held.instanceId !== tileWithUnsentWords(epicId)
                 ? held.instanceId
                 : null;
             return {

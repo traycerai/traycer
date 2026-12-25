@@ -37,6 +37,7 @@ import {
 } from "@/stores/sync/surface-sync-store";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -967,6 +968,68 @@ describe("<MobileEpicTileView />", () => {
       expect(slot()).toEqual({ instanceId: "inst-6", transient: true });
       expect(canvasOf().tilesByInstanceId["inst-3"]).toBeDefined();
     });
+
+    // A tile nobody asked to keep leaves the task's list as it leaves the
+    // second slot, unless a comment is half written in it.
+    it("takes a transient second tile off the canvas when its side is closed", () => {
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      open("open-from-spec-1", spec(4));
+      fireEvent.click(screen.getByTestId("mobile-secondary-tile-close"));
+      expect(canvasOf().tilesByInstanceId["inst-4"]).toBeUndefined();
+    });
+
+    it.each([
+      {
+        way: "its side is closed",
+        leave: () =>
+          fireEvent.click(screen.getByTestId("mobile-secondary-tile-close")),
+      },
+      {
+        way: "another preview takes the slot",
+        leave: () => open("open-from-spec-1", spec(5)),
+      },
+    ])(
+      "keeps a transient second tile and the comment half written in it, unasked, when $way",
+      ({ leave }) => {
+        const words = {
+          type: "doc",
+          content: [{ type: "text", text: "half" }],
+        };
+        seed(twoPaneCanvas("pane-A"));
+        renderView();
+        open("open-from-spec-1", spec(4));
+        expect(slot()).toEqual({ instanceId: "inst-4", transient: true });
+        onTestFinished(() => useAnchoredDraftStore.getState().clearDrafts());
+        act(() =>
+          useAnchoredDraftStore.getState().setDraft("epic-1", {
+            draftId: "draft-1",
+            tileId: "inst-4",
+            artifactId: "spec-4",
+            artifactType: "file",
+            anchor: { kind: "artifact" },
+            quotedText: "",
+            rect: { x: 10, y: 10, width: 100, height: 20 },
+            selection: null,
+            retargeted: false,
+            content: words,
+          }),
+        );
+        const confirm = vi.spyOn(window, "confirm");
+        onTestFinished(() => confirm.mockRestore());
+
+        leave();
+
+        expect(confirm).not.toHaveBeenCalled();
+        expect(
+          collectPanes(canvasOf().root).flatMap((pane) => pane.tabInstanceIds),
+        ).toContain("inst-4");
+        expect(canvasOf().tilesByInstanceId["inst-4"]).toBeDefined();
+        expect(
+          useAnchoredDraftStore.getState().byEpicId["epic-1"]?.content,
+        ).toEqual(words);
+      },
+    );
 
     it("goes back to one tile, with the Split offered again, when the second is closed", () => {
       seed(twoPaneCanvas("pane-A"));

@@ -3120,6 +3120,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
         <DeletedArtifactBody
           removal={removal}
           onClose={() => {
+            if (!mayCloseTiles(tabId, [activeTab.instanceId])) return;
             navigateNested(
               epicId,
               tabId,

@@ -32,14 +32,18 @@ export function getActiveTileOwner(): ActiveTileOwner | null {
 
 /**
  * Whether an Escape is for the views in that tile. The views in every pane of a
- * split task hear the key.
+ * split task hear the key. It is for none of them while the reader is in a pane
+ * with nothing open: the tiles are there and no overlay is, yet none is active.
  */
 export function takesEscape(tileInstanceId: string | null): boolean {
-  const active = getActiveTileOwner();
+  if (tileInstanceId === null) return true;
+  const { activeOwner, ownerBlocker, targetsByTileInstanceId } =
+    useTileFindStore.getState();
+  if (activeOwner !== null)
+    return activeOwner.tileInstanceId === tileInstanceId;
   return (
-    tileInstanceId === null ||
-    active === null ||
-    active.tileInstanceId === tileInstanceId
+    ownerBlocker !== null ||
+    targetsByTileInstanceId[tileInstanceId] === undefined
   );
 }
 

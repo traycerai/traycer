@@ -28,6 +28,13 @@ vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
+// The artifacts the loaded task no longer holds; their tabs say they are gone.
+const deleted = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useEpicArtifact: (id: string) => (deleted.has(id) ? null : { id }),
+  useEpicSnapshotLoaded: () => true,
+}));
 
 const EPIC_ID = "epic-strip";
 const WORDS = {
@@ -117,6 +124,7 @@ function answerDiscardQuestion(discard: boolean) {
 }
 
 afterEach(() => {
+  deleted.clear();
   cleanup();
   useAnchoredDraftStore.getState().clearDrafts();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -204,5 +212,27 @@ describe("<TabGroupView /> with a comment half written in one of its tabs", () =
 
     expect(confirm).not.toHaveBeenCalled();
     expect(openTiles(tabId)).toEqual(left);
+  });
+
+  it("asks before Close on a deleted artifact's body drops the words, and keeps the tab on Cancel", () => {
+    deleted.add(MIDDLE.id);
+    const tabId = renderPane();
+    fireEvent.click(tab(MIDDLE));
+    const confirm = answerDiscardQuestion(false);
+    const close = () =>
+      fireEvent.click(screen.getByTestId("deleted-node-close"));
+
+    close();
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(openTiles(tabId)).toEqual(["left", "middle", "right"]);
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.content).toEqual(
+      WORDS,
+    );
+
+    confirm.mockReturnValue(true);
+    close();
+
+    expect(openTiles(tabId)).toEqual(["left", "right"]);
   });
 });

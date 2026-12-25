@@ -72,8 +72,8 @@ interface LaggingSchedulerWindow extends Window {
   __deferredPassiveTurns?: () => number;
 }
 
-function board(page: Page, title: string) {
-  return page.frameLocator(`iframe[title="${title}"]`);
+function board(within: Page | Locator, title: string) {
+  return within.frameLocator(`iframe[title="${title}"]`);
 }
 
 function canvasSurface(page: Page) {
@@ -177,12 +177,12 @@ async function clickWhenBoardOwnsPoint(
 
 /** The centre of an element of a board's page, where the canvas draws it. */
 async function pointOnBoard(
-  page: Page,
+  within: Page | Locator,
   title: string,
   selector: string,
 ): Promise<{ readonly x: number; readonly y: number }> {
-  const frameBox = await boxOf(page.locator(`iframe[title="${title}"]`));
-  const inBoard = await board(page, title)
+  const frameBox = await boxOf(within.locator(`iframe[title="${title}"]`));
+  const inBoard = await board(within, title)
     .locator(selector)
     .evaluate((element) => {
       const rect = element.getBoundingClientRect();
@@ -651,10 +651,10 @@ test.describe("per-board Play vs. editing", () => {
 
 /** How far the one selection outline is centred from `point`, on the screen. */
 async function selectionDistanceFrom(
-  page: Page,
+  within: Page | Locator,
   point: { readonly x: number; readonly y: number },
 ): Promise<number> {
-  const outline = page.locator("[data-canvas-selection-outline].ring-1");
+  const outline = within.locator("[data-canvas-selection-outline].ring-1");
   if ((await outline.count()) !== 1) return Number.POSITIVE_INFINITY;
   const box = await boxOf(outline);
   return Math.hypot(
@@ -4354,13 +4354,6 @@ test.describe("a comment with words in it, and a press outside its box", () => {
     await writeInBox(page);
   }
 
-  async function writeOnElement(page: Page, selector: string): Promise<void> {
-    await commentsToggle(page).click();
-    const at = await pointOnBoard(page, "A", selector);
-    await page.mouse.click(at.x, at.y);
-    await writeInBox(page);
-  }
-
   test("on the canvas's own controls asks nothing, and the press acts", async ({
     page,
   }) => {
@@ -4450,31 +4443,61 @@ test.describe("a comment with words in it, and a press outside its box", () => {
     ).toHaveCount(1);
   });
 
-  test("puts the outline back on the board element commented on, once a pick of another is cancelled", async ({
-    page,
-  }) => {
-    await open(page);
-    await writeOnElement(page, '[data-tid="name"]');
-    const questions = cancelQuestions(page);
-    const commented = await pointOnBoard(page, "A", '[data-tid="name"]');
-    const other = await pointOnBoard(page, "A", '[data-tid="token"]');
-
-    await page.mouse.click(other.x, other.y);
-
-    await expect.poll(() => questions.length).toBe(1);
-    await expect
-      .poll(() => selectionDistanceFrom(page, commented))
-      .toBeLessThan(2);
-  });
-
-  test("asks nothing for a press in another pane that shows the canvas, and the press acts there", async ({
-    page,
-  }) => {
+  /** The canvas twice, side by side. */
+  async function openTwoPanes(page: Page): Promise<Locator> {
     await serveBoardsFromPage(page, "");
     await page.goto(`${fixture("canvas-play")}?twoPanes`);
     await page.waitForFunction(
       () => (window as ProbeWindow).__playProbe?.ready === true,
     );
+    return page.locator("[data-fixture-pane]");
+  }
+
+  for (const pick of [
+    { where: "its own pane", picking: 0 },
+    { where: "the other pane", picking: 1 },
+  ])
+    test(`puts the outline back after a cancelled pick in ${pick.where}, and takes it away with the box`, async ({
+      page,
+    }) => {
+      const panes = await openTwoPanes(page);
+      const writing = panes.nth(0);
+      const picking = panes.nth(pick.picking);
+      for (const pane of pick.picking === 0 ? [writing] : [writing, picking])
+        await pane.getByRole("button", { name: "Comments" }).click();
+      const element = await pointOnBoard(writing, "A", '[data-tid="name"]');
+      await page.mouse.click(element.x, element.y);
+      await writeInBox(page);
+      const questions: string[] = [];
+      let discard = false;
+      page.on("dialog", (dialog) => {
+        questions.push(dialog.message());
+        return discard ? dialog.accept() : dialog.dismiss();
+      });
+      const commented = await pointOnBoard(picking, "A", '[data-tid="name"]');
+      const other = await pointOnBoard(picking, "A", '[data-tid="token"]');
+
+      await page.mouse.click(other.x, other.y);
+
+      await expect.poll(() => questions.length).toBe(1);
+      await expect
+        .poll(() => selectionDistanceFrom(picking, commented))
+        .toBeLessThan(2);
+
+      discard = true;
+      await page.getByRole("button", { name: "Cancel" }).click();
+
+      await expect.poll(() => questions.length).toBe(2);
+      await expect(commentField(page)).toHaveCount(0);
+      await expect(
+        page.locator("[data-canvas-selection-outline].ring-1"),
+      ).toHaveCount(0);
+    });
+
+  test("asks nothing for a press in another pane that shows the canvas, and the press acts there", async ({
+    page,
+  }) => {
+    const panes = await openTwoPanes(page);
     // Below the boards, in both panes.
     await page.evaluate(() =>
       (window as ProbeWindow).__playProbe?.addNote("sticky", {
@@ -4487,7 +4510,6 @@ test.describe("a comment with words in it, and a press outside its box", () => {
         text: "Ship it",
       }),
     );
-    const panes = page.locator("[data-fixture-pane]");
     const noteIn = (pane: number) =>
       panes.nth(pane).locator('.react-flow__node[data-id="note:sticky"]');
     await panes.nth(0).getByRole("button", { name: "Comments" }).click();
