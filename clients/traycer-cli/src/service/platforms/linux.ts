@@ -9,6 +9,7 @@ import {
 import { noteStopTargetProgress, runAtStopTargetEdge } from "../stop-target";
 import { guardedHostStop } from "../guarded-host-stop";
 import { dirname, isAbsolute } from "node:path";
+import { readLiveSupervisorRun } from "../../host/live-supervisor-run";
 import {
   publishedHostProcessGone,
   readHostPidMetadata,
@@ -59,6 +60,9 @@ import type {
 } from "../index";
 import { atServiceInstallEdge, atServiceSpawnEdge } from "../spawn-edge";
 import {
+  CRASH_REPORT_SCAN_TIMEOUT_MS,
+  STDERR_END_WAIT_TIMEOUT_MS,
+  STDERR_FLUSH_TIMEOUT_MS,
   SYSTEMCTL_CALL_TIMEOUT_MS,
   SYSTEMCTL_JOB_TIMEOUT_MS,
 } from "../spawn-edge-bounds";
@@ -247,6 +251,7 @@ async function installService(
   if (options.enableLinger) {
     await tryEnableLinger(run);
   }
+  await letEndingRunEnd(options.label, run);
   // The install edge: the grant is published here, in front of the unit
   // write, so a publication that cannot be made leaves the unit file, its
   // enablement and a running host exactly as they were. The reachability
@@ -336,6 +341,43 @@ async function installService(
       tolerateNonZeroExit: false,
     },
   ).catch(registrationFailed);
+}
+
+/** How long a supervisor can outlive its host: its report scan and its stderr. */
+const ENDING_RUN_WAIT_MS =
+  CRASH_REPORT_SCAN_TIMEOUT_MS +
+  STDERR_FLUSH_TIMEOUT_MS +
+  STDERR_END_WAIT_TIMEOUT_MS;
+
+/**
+ * Waits for a run of the unit whose host has already ended. `enable --now`
+ * starts nothing on a unit that is still active, so a supervisor that exits
+ * right after it left the install reporting success with the host off.
+ *
+ * Only a supervisor that has recorded itself, and so has spawned a host, is
+ * waited for, and only while no live host is published. That is also true of a
+ * host still booting and of a relaunch, which this cannot tell from an end. So
+ * the wait is short, and a run that outlasts it stays as it is: its supervisor
+ * is there to bring the host up. In front of the install edge, off the grant's
+ * clock.
+ */
+async function letEndingRunEnd(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<void> {
+  if ((await readLiveSupervisorRun(label.environment)) === null) return;
+  const deadline = performance.now() + ENDING_RUN_WAIT_MS;
+  const before = await readUnitRunState(label, run, ENDING_RUN_WAIT_MS);
+  if (before?.activeState !== "active") return;
+  for (;;) {
+    const published = await readHostPidMetadata(label.environment);
+    if (published !== null && !publishedHostProcessGone(published)) return;
+    const remainingMs = Math.ceil(deadline - performance.now());
+    if (remainingMs <= 0) return;
+    await sleep(Math.min(FORCE_STOP_POLL_MS, remainingMs));
+    const state = await readUnitRunState(label, run, remainingMs);
+    if (state !== null && unitRunEnded(state, before)) return;
+  }
 }
 
 async function tryEnableLinger(run: ProcessRunner): Promise<void> {
@@ -709,6 +751,26 @@ export function linuxPlainStopFailure(
   });
 }
 
+/**
+ * The host stopped as asked, and its supervisor may not have exited yet: a
+ * start that finds the unit still `active` starts nothing. One that finds it
+ * `deactivating` is queued by systemd behind that end.
+ */
+async function letStoppedHostsRunEnd(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<void> {
+  const stopped = await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS);
+  if (stopped?.activeState !== "active") return;
+  await waitForUnitRunEnd(
+    label,
+    run,
+    (state) =>
+      state.activeState === "deactivating" || unitRunEnded(state, stopped),
+    "The host stopped, but its background service did not finish stopping.",
+  );
+}
+
 async function stopService(
   label: ServiceLabel,
   run: ProcessRunner,
@@ -733,6 +795,7 @@ async function stopService(
       restartCause,
     ))
   ) {
+    await letStoppedHostsRunEnd(label, run);
     return;
   }
   const before = await readHostPidMetadataEvidence(label.environment);
@@ -1192,6 +1255,26 @@ async function readUnitRunState(
  * Asks the running host to stop for a restart and waits until that run of the
  * unit has ended. `false` when the host could not be asked; a run that does
  * not end throws.
+ */
+async function stopRunForCooperativeRestart(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<boolean> {
+  const asked = await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS);
+  if (!(await tryCooperativeServiceStop(label.environment, "restart", null))) {
+    return false;
+  }
+  await waitForUnitRunEnd(
+    label,
+    run,
+    (state) => unitRunEnded(state, asked),
+    "The host's background service did not finish stopping before the restart.",
+  );
+  return true;
+}
+
+/**
+ * Whether the run of the unit read `before` has ended.
  *
  * The host stopping for a restart leaves its supervisor to exit 77, and under
  * `Restart=on-failure` systemd starts the next run itself: the unit goes from
@@ -1203,39 +1286,41 @@ async function readUnitRunState(
  * The caller's start then joins the waiting relaunch, which still runs out
  * `RestartSec`, or finds the unit running.
  */
-async function stopRunForCooperativeRestart(
+function unitRunEnded(
+  state: UnitRunState,
+  before: UnitRunState | null,
+): boolean {
+  const invocationId = before?.invocationId ?? "";
+  return (
+    state.activeState === "inactive" ||
+    state.activeState === "failed" ||
+    state.subState.startsWith("auto-restart") ||
+    (invocationId !== "" &&
+      state.invocationId !== "" &&
+      state.invocationId !== invocationId)
+  );
+}
+
+/** Polls the unit until `ended`; past systemd's own bound it throws `message`. */
+async function waitForUnitRunEnd(
   label: ServiceLabel,
   run: ProcessRunner,
-): Promise<boolean> {
-  const asked = await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS);
-  if (!(await tryCooperativeServiceStop(label.environment, "restart", null))) {
-    return false;
-  }
-  const askedInvocationId = asked?.invocationId ?? "";
+  ended: (state: UnitRunState) => boolean,
+  message: string,
+): Promise<void> {
   const deadline = performance.now() + SYSTEMCTL_JOB_TIMEOUT_MS;
   for (;;) {
     const remainingMs = Math.ceil(deadline - performance.now());
     if (remainingMs <= 0) {
       throw cliError({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        message:
-          "The host's background service did not finish stopping before the restart.",
+        message,
         details: { unit: unitName(label) },
         exitCode: 1,
       });
     }
     const state = await readUnitRunState(label, run, remainingMs);
-    if (
-      state !== null &&
-      (state.activeState === "inactive" ||
-        state.activeState === "failed" ||
-        state.subState.startsWith("auto-restart") ||
-        (askedInvocationId !== "" &&
-          state.invocationId !== "" &&
-          state.invocationId !== askedInvocationId))
-    ) {
-      return true;
-    }
+    if (state !== null && ended(state)) return;
     await sleep(Math.min(FORCE_STOP_POLL_MS, remainingMs));
   }
 }

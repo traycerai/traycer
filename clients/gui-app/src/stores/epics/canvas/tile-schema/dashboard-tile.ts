@@ -5,27 +5,34 @@ import type { DashboardTileRef } from "../types";
 import type { TileSchema } from "./index";
 import { readTileInstanceId } from "./instance-id";
 
+interface DashboardTileTarget {
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly dashboardTabId: string | null;
+}
+
+/** One dashboard tile per task, on every host the task lives on. */
+export function dashboardTileId(epicId: string): string {
+  return `dashboard:${encodeURIComponent(epicId)}`;
+}
+
 function dashboardRef(
-  epicId: string,
-  hostId: string,
+  target: DashboardTileTarget,
   instanceId: string,
 ): DashboardTileRef {
-  // The dashboard follows the task across hosts, so a move keeps its tab identity.
   return {
     type: TILE_KIND_DASHBOARD,
-    id: `dashboard:${encodeURIComponent(epicId)}`,
+    id: dashboardTileId(target.epicId),
     name: "Dashboard",
-    epicId,
-    hostId,
+    ...target,
     instanceId,
   };
 }
 
 export function makeDashboardTileRef(
-  epicId: string,
-  hostId: string,
+  target: DashboardTileTarget,
 ): DashboardTileRef {
-  return dashboardRef(epicId, hostId, uuidv4());
+  return dashboardRef(target, uuidv4());
 }
 
 export const dashboardTileSchema: TileSchema<DashboardTileRef> = {
@@ -40,8 +47,14 @@ export const dashboardTileSchema: TileSchema<DashboardTileRef> = {
     )
       return null;
     return dashboardRef(
-      value.epicId,
-      value.hostId,
+      {
+        epicId: value.epicId,
+        hostId: value.hostId,
+        dashboardTabId:
+          typeof value.dashboardTabId === "string"
+            ? value.dashboardTabId
+            : null,
+      },
       readTileInstanceId(value.instanceId),
     );
   },

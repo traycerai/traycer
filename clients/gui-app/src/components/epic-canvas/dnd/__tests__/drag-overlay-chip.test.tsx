@@ -283,6 +283,13 @@ describe("<EpicRootDragOverlayContent />", () => {
         name: "New thread",
         hostId: "host-1",
       },
+      "chat-opening": {
+        type: "chat-opening",
+        id: "chat-opening-1",
+        instanceId: "opening",
+        name: "Fix the build",
+        hostId: "host-1",
+      },
       blank: makeBlankTileRef(),
       "browser-session": makeBrowserSessionTileRef({
         hostId: "host-1",
@@ -305,7 +312,11 @@ describe("<EpicRootDragOverlayContent />", () => {
         hostId: "host-1",
       }),
       "comm-graph": makeCommGraphTileRef("epic-1"),
-      dashboard: makeDashboardTileRef("epic-1", "host-1"),
+      dashboard: makeDashboardTileRef({
+        epicId: "epic-1",
+        hostId: "host-1",
+        dashboardTabId: null,
+      }),
       "deleted-artifacts": makeDeletedArtifactsTileRef("epic-1", "host-1"),
       "published-chat": publishedChat,
       "agent-conversation": makeAgentConversationTileRef({
