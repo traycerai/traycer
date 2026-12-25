@@ -16,6 +16,7 @@ import {
   withLiveTitles,
   type NeedsYouReason,
 } from "@/stores/notifications/needs-you-items";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 
 /**
  * `selectNeedsYouItems` / `needsYouReasonOf`: the pure selector behind
@@ -152,6 +153,54 @@ describe("selectNeedsYouItems", () => {
       () => null,
     );
     expect(interview[0]?.ask).toBe("Question waiting");
+  });
+
+  it.each([
+    {
+      cause: "credits" as const,
+      account: null,
+      ask: "Out of credits",
+    },
+    {
+      cause: "sign_in" as const,
+      account: "Priya’s Account",
+      ask: "Sign-in to Priya’s Account ran out",
+    },
+    { cause: "sign_in" as const, account: null, ask: "Its sign-in ran out" },
+  ])("asks '$ask' for a bot kept from answering", ({ cause, account, ask }) => {
+    const row = rowFromHostEntry(
+      botServiceEntry({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        updatedAt: 1_000,
+        stop: { cause, account },
+      }),
+    );
+
+    expect(
+      selectNeedsYouItems([row], () => null).map((item) => [
+        item.reason,
+        item.ask,
+      ]),
+    ).toEqual([[cause, ask]]);
+  });
+
+  it("makes no item of a post that did not go out", () => {
+    const rows = (["post_failed", "credits"] as const).map((cause) =>
+      rowFromHostEntry({
+        ...botServiceEntry({
+          epicId: "epic-1",
+          chatId: "chat-1",
+          updatedAt: 1_000,
+          stop: { cause, account: null },
+        }),
+        readAt: 1_000,
+      }),
+    );
+
+    expect(
+      selectNeedsYouItems(rows, () => null).map((item) => item.reason),
+    ).toEqual(["credits"]);
   });
 
   it("reads taskTitle from the row's title", () => {
