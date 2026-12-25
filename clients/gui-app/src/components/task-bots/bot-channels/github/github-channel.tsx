@@ -35,6 +35,7 @@ import type {
   GithubChosenReach,
   GithubMenuAccount,
 } from "./github-repositories-menu";
+import type { GithubEventTriggers } from "./use-github-bot";
 import type { GithubTrip, GithubTrips } from "./use-github-trip";
 
 /** A name to change, in one account or in all that share it. */
@@ -52,6 +53,8 @@ export function GithubChannel(props: {
   readonly bot: ConnectorBotKey;
   readonly standing: GithubBotStanding;
   readonly view: GithubDrawnRow;
+  /** Null while they aren't read. */
+  readonly triggers: GithubEventTriggers | null;
   /** The accounts the bot can answer in. */
   readonly accounts: readonly GithubMenuAccount[];
   readonly scopeKind: string;
@@ -160,6 +163,7 @@ export function GithubChannel(props: {
           bot={bot}
           standing={standing}
           addresses={addresses}
+          triggers={props.triggers}
           accounts={props.accounts}
           scopeKind={props.scopeKind}
           locked={locked}

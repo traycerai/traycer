@@ -1,5 +1,8 @@
 import { useQueries } from "@tanstack/react-query";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import {
   canEditSource,
@@ -7,9 +10,18 @@ import {
   mayChangeConfiguration,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import {
+  UNKEYED_BOT,
+  useBotConnectorBindings,
+} from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { scopeOptionsQuery } from "@/hooks/bot-triggers/use-bot-connector-options";
-import { unnamedPlace } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  advertisementsFromDescriptors,
+  eventBindings,
+  unnamedPlace,
+  type BotTriggerServiceAdvertisement,
+} from "@/hooks/bot-triggers/bot-trigger-model";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useConnectorServices,
@@ -223,16 +235,42 @@ export function githubBotNames(
   }));
 }
 
-/** The bot's triggers on GitHub. Null while they aren't read. */
-export function useGithubBotTriggers(
+/** What starts the bot on GitHub without its name, as its Triggers list it. */
+export interface GithubEventTriggers {
+  readonly accounts: readonly BotTriggerServiceAdvertisement[];
+  readonly bindings: readonly ConnectorBindingDetails[];
+  /** Whether the server can pause one. */
+  readonly supportsPause: boolean;
+}
+
+/** Null while they aren't read. */
+export function useGithubEventTriggers(
   /** Null for a bot that can have none, so nothing is read. */
   bot: ConnectorBotKey | null,
+): GithubEventTriggers | null {
+  const list = useBotConnectorBindings(bot).data;
+  const descriptors = useBotTriggerDescriptorsQuery(
+    bot ?? UNKEYED_BOT,
+    bot !== null,
+  ).data;
+  if (list === undefined || descriptors === undefined) return null;
+  const accounts = advertisementsFromDescriptors(descriptors.providers).filter(
+    ({ provider }) => provider === "github",
+  );
+  return {
+    accounts,
+    bindings: eventBindings(accounts, list.bindings),
+    supportsPause: list.supportsPause,
+  };
+}
+
+/** How many of them run. Null while they aren't read. */
+export function githubTriggerCounts(
+  triggers: GithubEventTriggers | null,
 ): GithubBotTriggers | null {
-  const bindings = useBotConnectorBindings(bot).data?.bindings;
-  if (bindings === undefined) return null;
-  const own = bindings.filter(({ provider }) => provider === "github");
-  const paused = own.filter((binding) => binding.paused).length;
-  return { on: own.length - paused, paused };
+  if (triggers === null) return null;
+  const paused = triggers.bindings.filter((binding) => binding.paused).length;
+  return { on: triggers.bindings.length - paused, paused };
 }
 
 /**

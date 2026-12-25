@@ -67,6 +67,10 @@ const ADDED_REPOSITORY: ProposedRepository = {
 };
 const MANAGE_URL =
   "https://github.com/organizations/acme/settings/installations/1";
+const ACME_ACCOUNT = githubAccount(1, {
+  accountLogin: "acme",
+  manageUrl: MANAGE_URL,
+});
 const REACH_PATH_SUFFIX =
   "/connector-installs/github/reach/acme/billing" as const;
 
@@ -218,28 +222,35 @@ describe("GitHub repository proposal card", () => {
     {
       name: "a chat viewer",
       directory: proposalDirectory,
+      accounts: [ACME_ACCOUNT],
       canEdit: true,
       viewer: true,
     },
     {
       name: "a non-editor",
       directory: proposalDirectory,
+      accounts: [ACME_ACCOUNT],
       canEdit: false,
       viewer: false,
     },
     {
       name: "a team viewer",
       directory: teamViewerDirectory,
+      accounts: [ACME_ACCOUNT],
+      canEdit: true,
+      viewer: false,
+    },
+    {
+      name: "a team viewer with no account connected",
+      directory: teamViewerDirectory,
+      accounts: [],
       canEdit: true,
       viewer: false,
     },
   ])(
     "shows $name only the title with nothing to press and asks nothing of the reach route",
     async (access) => {
-      harness.servicesRoute = () =>
-        githubServices([
-          githubAccount(1, { accountLogin: "acme", manageUrl: MANAGE_URL }),
-        ]);
+      harness.servicesRoute = () => githubServices(access.accounts);
       const reachCalls = installReachTransport(access.directory, () =>
         jsonResponse(200, { reached: true }),
       );
@@ -262,6 +273,7 @@ describe("GitHub repository proposal card", () => {
       const requestsBefore = harness.transport?.requests.length;
       await returnToApp(live);
       expect(harness.transport?.requests.length).toBe(requestsBefore);
+      expect(screen.getByText("Add billing to acme")).toBeTruthy();
       expect(screen.queryAllByRole("button")).toEqual([]);
       expect(screen.queryByText("GitHub")).toBeNull();
       expect(screen.queryByText("Added")).toBeNull();

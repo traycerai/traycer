@@ -36,8 +36,9 @@ import {
   githubBotNames,
   githubMenuAccounts,
   githubScopeKind,
+  githubTriggerCounts,
   useGithubBotReach,
-  useGithubBotTriggers,
+  useGithubEventTriggers,
   useGithubConnector,
   useGithubInEnvironment,
 } from "./use-github-bot";
@@ -109,7 +110,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
       add.forget();
   });
   const reachSave = useGithubReachSave(bot, botId, service, stored);
-  const triggers = useGithubBotTriggers(
+  const triggers = useGithubEventTriggers(
     hasAccounts(service, environment.github) ? bot : null,
   );
   if (service === null || (removalsOnly && !service.answers)) return NOTHING;
@@ -124,7 +125,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
       adding: add.pending,
       saving: reachSave.pending,
     }),
-    triggers,
+    triggers: githubTriggerCounts(triggers),
   };
   const view = githubBotRowView(standing);
   const connectInSettings = (connected: () => void): void =>
@@ -197,6 +198,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
         bot={bot}
         standing={standing}
         view={view}
+        triggers={triggers}
         accounts={githubMenuAccounts(service)}
         scopeKind={githubScopeKind(service)}
         canEdit={canEdit}

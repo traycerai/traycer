@@ -9,6 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import {
   BASE,
+  GITHUB,
+  GITHUB_EVENTS,
+  GITHUB_ROW,
   LINEAR,
   STAMP,
   cancelForm,
@@ -69,6 +72,45 @@ describe("what a new trigger's form opens with", () => {
     await openService("Linear");
     expect(isChecked(box("Push"))).toBe(false);
     expect(saveButton().disabled).toBe(true);
+  });
+});
+
+describe("an event that is offered no longer", () => {
+  const GITHUB_ONLY = {
+    ...BASE,
+    services: [{ ...GITHUB, descriptor: GITHUB_EVENTS }],
+  };
+
+  it("isn't in a new trigger's form", async () => {
+    mount(createServer({}), GITHUB_ONLY);
+
+    await openService("GitHub (acme-org)");
+
+    expect(box("New pull requests")).toBeTruthy();
+    expect(
+      screen.queryByRole("checkbox", { name: "Failed check suites" }),
+    ).toBeNull();
+  });
+
+  it("stays in the form of a trigger that has it, also once it is unticked", async () => {
+    const server = createServer({
+      bindings: [
+        {
+          ...GITHUB_ROW,
+          triggers: [{ kind: "check_suite_failed", parameters: {} }],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, GITHUB_ONLY);
+    await openEdit(user, "Repo One");
+    expect(isChecked(box("Failed check suites"))).toBe(true);
+
+    await user.click(box("Failed check suites"));
+    expect(isChecked(box("Failed check suites"))).toBe(false);
+    await user.click(box("Failed check suites"));
+
+    expect(isChecked(box("Failed check suites"))).toBe(true);
   });
 });
 

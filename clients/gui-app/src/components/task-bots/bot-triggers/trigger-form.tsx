@@ -194,11 +194,16 @@ function TriggerEvents(props: {
   readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
 }) {
   const { source, value } = props;
-  const { counted } = triggerServiceForm(source.provider);
+  const { counted, retired } = triggerServiceForm(source.provider);
+  // What the trigger had when the form opened, so an unticked event stays.
+  const [had] = useState(() => value.triggers.map(({ kind }) => kind));
   return (
     <div className="flex flex-col gap-1">
       {props.descriptor.triggers
-        .filter((def) => !def.addressesBot)
+        .filter(
+          ({ kind, addressesBot }) =>
+            !addressesBot && (!retired.includes(kind) || had.includes(kind)),
+        )
         .map((definition) => {
           const { kind } = definition;
           const trigger = value.triggers.find((item) => item.kind === kind);

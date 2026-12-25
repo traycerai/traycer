@@ -8,6 +8,7 @@ import {
   allPlacesLabel,
   placeKind,
   scopeLabels,
+  triggerServiceForm,
 } from "@/hooks/bot-triggers/trigger-form-services";
 import {
   listedEntriesOf,
@@ -17,6 +18,7 @@ import {
 import {
   useBotTriggerScopeOptions,
   useNextPages,
+  type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import { choicesAtPlace } from "@/hooks/bot-triggers/use-listed-choices";
 
@@ -29,7 +31,7 @@ export function useTriggerText(input: {
   readonly read: boolean;
 }): {
   readonly lines: readonly string[];
-  /** Why it can't start the bot any more: its filter names something gone. */
+  /** Why it can't start the bot any more: it names something gone. */
   readonly gone: string | null;
 } {
   const { bot, binding, descriptor, read } = input;
@@ -42,11 +44,7 @@ export function useTriggerText(input: {
     enabled: read && !everywhere,
   });
   const listed = places.options.find(({ key }) => key === scopeKey);
-  // Every row reads the later pages for itself, so only one without a name does.
-  useNextPages(
-    places,
-    listed === undefined && shownLabel(binding.scopeName ?? "", "") === "",
-  );
+  useNextPages(places, listed === undefined && needsWholeList(binding));
   const filter = listedFilterOf(binding);
   const entries = listedEntriesOf(binding);
   const choices = useBotTriggerScopeOptions({
@@ -59,19 +57,48 @@ export function useTriggerText(input: {
     filter === null
       ? []
       : choicesAtPlace(filter, entries, choices.whole, scopeKey).entries;
+  const place = everywhere
+    ? allPlacesLabel(descriptor)
+    : shownLabel(
+        listed?.label ?? binding.scopeName ?? "",
+        `1 ${scopeLabels(placeKind(descriptor)).name.toLowerCase()}`,
+      );
   return {
     lines: triggerLines({
       binding,
       descriptor,
-      place: everywhere
-        ? allPlacesLabel(descriptor)
-        : shownLabel(
-            listed?.label ?? binding.scopeName ?? "",
-            `1 ${scopeLabels(placeKind(descriptor)).name.toLowerCase()}`,
-          ),
+      place,
       listedName: (entry) =>
         stored.find((choice) => choice.stored === entry)?.label ?? null,
     }),
-    gone: stored.some((choice) => choice.gone) ? (filter?.gone ?? null) : null,
+    gone: stored.some((choice) => choice.gone)
+      ? (filter?.gone ?? null)
+      : placeGoneLine(binding, places.whole, place),
   };
+}
+
+/**
+ * Every row reads the later pages for itself, so only one that lacks its name
+ * does, or one that says when its place is gone.
+ */
+function needsWholeList({
+  provider,
+  scopeName,
+}: ConnectorBindingDetails): boolean {
+  return (
+    triggerServiceForm(provider).placeGone !== null ||
+    shownLabel(scopeName ?? "", "") === ""
+  );
+}
+
+/** Why a trigger's place no longer sends events, once the whole list lacks it. */
+function placeGoneLine(
+  { provider, scopeKey }: ConnectorBindingDetails,
+  whole: BotTriggerScopeOptions["whole"],
+  place: string,
+): string | null {
+  const { placeGone } = triggerServiceForm(provider);
+  if (placeGone === null || whole === null || scopeKey === ALL_SCOPE)
+    return null;
+  return whole.some(({ key }) => key === scopeKey) ? null : placeGone(place);
 }

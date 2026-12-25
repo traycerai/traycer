@@ -191,7 +191,12 @@ interface ServerState extends PlacesState {
   channels: BotChannel[];
   bindings: Array<
     ConnectorBindingWrite &
-      Partial<Pick<ConnectorBindingDetails, "paused" | "origin">>
+      Partial<
+        Pick<
+          ConnectorBindingDetails,
+          "paused" | "origin" | "receiverChatId" | "scopeName"
+        >
+      >
   >;
   supportsPause: boolean;
   options: Array<{ key: string; label: string }>;
@@ -218,6 +223,8 @@ interface ServerState extends PlacesState {
   bindingsFailure: BotConnectorSettingsFailure | null;
   bindingUpdateFailure: BotConnectorSettingsFailure | null;
   bindingCreateFailure: BotConnectorSettingsFailure | null;
+  /** Fails each bindings.state with this, storing nothing. */
+  bindingStateFailure: BotConnectorSettingsFailure | null;
   /** The first created rule lands, but its answer is lost. */
   bindingCreateAnswerLost: boolean;
   audienceFailure: BotConnectorSettingsFailure | null;
@@ -254,6 +261,8 @@ interface ServerState extends PlacesState {
   bindingUpdateGate: Promise<void> | null;
   /** Holds each bindings.create until it settles. */
   bindingCreateGate: Promise<void> | null;
+  /** Holds each bindings.state until it settles. */
+  bindingStateGate: Promise<void> | null;
   /** Holds each audience save until it settles. */
   audienceUpdateGate: Promise<void> | null;
   /** When set, the bindings read lists only the rows of this install. */
@@ -574,6 +583,7 @@ function answerBindingState(
   state: ServerState,
   write: ConnectorBindingStateWrite,
 ): BotConnectorSettingsResult {
+  if (state.bindingStateFailure !== null) return state.bindingStateFailure;
   const current = state.bindings.find((row) => row.id === write.bindingId);
   if (current === undefined) return { kind: "not_found" };
   if (current.updatedAt !== write.updatedAt) return { kind: "stale" };
@@ -1263,6 +1273,7 @@ export function createServer(init: Partial<ServerState>): Server {
     bindingsFailure: null,
     bindingUpdateFailure: null,
     bindingCreateFailure: null,
+    bindingStateFailure: null,
     bindingCreateAnswerLost: false,
     audienceFailure: null,
     audienceUpdateFailure: null,
@@ -1278,6 +1289,7 @@ export function createServer(init: Partial<ServerState>): Server {
     channelUpdateGate: null,
     bindingUpdateGate: null,
     bindingCreateGate: null,
+    bindingStateGate: null,
     audienceUpdateGate: null,
     listedInstall: null,
     onBindingUpdateFailure: null,
@@ -1408,6 +1420,8 @@ function otherGate(
   switch (request.op) {
     case "bindings.create":
       return state.bindingCreateGate;
+    case "bindings.state":
+      return state.bindingStateGate;
     case "chat-services.list":
       return state.chatServicesGate;
     case "places.list":

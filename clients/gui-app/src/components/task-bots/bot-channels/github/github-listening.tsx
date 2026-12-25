@@ -28,6 +28,8 @@ import {
   type GithubChosenReach,
   type GithubMenuAccount,
 } from "./github-repositories-menu";
+import { GithubTriggers } from "./github-triggers";
+import type { GithubEventTriggers } from "./use-github-bot";
 
 const ROW = "flex min-w-0 items-center gap-3 px-3.5 py-2.5";
 
@@ -46,6 +48,8 @@ export function GithubListening(
   props: MentionsProps & {
     readonly standing: GithubBotStanding;
     readonly addresses: readonly string[];
+    /** Null while they aren't read. */
+    readonly triggers: GithubEventTriggers | null;
     /** Null for a sheet, and while the row is being drawn. */
     readonly anchor: HTMLElement | null;
     readonly onRename: (name: GithubBotName) => void;
@@ -133,6 +137,11 @@ export function GithubListening(
             {...props}
             reach={reach}
             address={named ? null : (addresses.at(0) ?? null)}
+          />
+          <GithubTriggers
+            bot={bot}
+            triggers={props.triggers}
+            locked={props.locked}
           />
           <GithubConversations
             bot={bot}

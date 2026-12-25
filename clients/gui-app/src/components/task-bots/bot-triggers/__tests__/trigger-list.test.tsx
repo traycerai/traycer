@@ -975,4 +975,56 @@ describe("Trigger list place names", () => {
       ),
     ).toHaveLength(1);
   });
+
+  const GONE_REPOSITORY: ConnectorBindingDetails = {
+    ...GITHUB_ROW,
+    scopeKey: "repo:9",
+    scopeName: "acme/docs",
+  };
+  const GONE_PROJECT: ConnectorBindingDetails = {
+    ...sentryRow("project:999", [{ kind: "issue.created", parameters: {} }]),
+    scopeName: "Billing",
+  };
+
+  it("says that a repository isn't connected, and nothing about a Sentry project", async () => {
+    const server = createServer({ bindings: [GONE_REPOSITORY, GONE_PROJECT] });
+    const queryClient = mountSection(server, {
+      ...BASE,
+      services: [GITHUB, SENTRY_FORM],
+    });
+
+    await screen.findByText("acme/docs isn’t connected");
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    expect(
+      screen.getAllByRole("alert").map((line) => line.textContent),
+    ).toEqual(["acme/docs isn’t connected"]);
+    expect(screen.getByText("Billing · Issue created")).toBeTruthy();
+  });
+
+  it("reads the later pages for a named repository, and not for a named project", async () => {
+    const later = deferred();
+    const server = createServer({
+      bindings: [GONE_REPOSITORY, GONE_PROJECT],
+      optionsCursor: "page-2",
+      laterOptions: [{ key: "repo:3", label: "Repo Three" }],
+      optionsHolds: [later.promise],
+    });
+    mountSection(server, { ...BASE, services: [GITHUB, SENTRY_FORM] });
+    const laterReads = () =>
+      only(server, "options.list")
+        .filter(({ query }) => query.cursor !== undefined)
+        .map(({ query }) => query.provider);
+    await waitFor(() => {
+      expect(laterReads()).toEqual(["github"]);
+    });
+    expect(screen.queryByText("acme/docs isn’t connected")).toBeNull();
+
+    later.resolve();
+
+    await screen.findByText("acme/docs isn’t connected");
+    expect(laterReads()).toEqual(["github"]);
+  });
 });

@@ -32,21 +32,22 @@ function besideReceiver(
 }
 
 /** Who gets the messages, by the name the task's own chat list has. */
-function Receiver(props: {
+export function ReceiverLine(props: {
   readonly bot: ConnectorBotKey;
-  readonly row: ConnectorPlaceRow;
-  readonly threadForm: ThreadForm;
+  /** Null for the bot itself. */
+  readonly receiverChatId: string | null;
+  readonly beside: string | null;
+  /** `beside` may be cut. */
+  readonly cut: boolean;
 }): ReactNode {
-  const { bot, row } = props;
+  const { bot, beside, cut } = props;
   const leaveSettings = use(LeaveBotSettingsContext);
-  const chatId = row.receiverChatId ?? bot.botChatId;
+  const chatId = props.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = besideReceiver(row, props.threadForm);
-  const thread = row.thread !== null;
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
       <TaskChatMark
@@ -62,9 +63,9 @@ function Receiver(props: {
           type="button"
           className={cn(
             "ml-1.5 min-w-0 truncate text-foreground underline decoration-foreground/35 underline-offset-3 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:py-1",
-            // A count is never cut, and a thread's place is cut before its
-            // receiver, which leaves room for its mark alone.
-            thread && "max-w-[calc(100%-1.25rem)] shrink-0",
+            // What may be cut is cut before the receiver, which leaves room
+            // for its mark alone.
+            cut && "max-w-[calc(100%-1.25rem)] shrink-0",
           )}
           onClick={() =>
             leaveSettings(() => openTaskChat(bot.taskId, chatId, null))
@@ -79,7 +80,7 @@ function Receiver(props: {
         <span
           className={cn(
             "whitespace-pre",
-            thread ? "min-w-0 truncate" : "shrink-0",
+            cut ? "min-w-0 truncate" : "shrink-0",
           )}
         >
           {` · ${beside}`}
@@ -120,7 +121,13 @@ export function ListeningRow(props: {
           {rowTitle(row)}
         </div>
         {untouched ? null : (
-          <Receiver bot={bot} row={row} threadForm={props.thread} />
+          <ReceiverLine
+            bot={bot}
+            receiverChatId={row.receiverChatId}
+            beside={besideReceiver(row, props.thread)}
+            // A count is never cut, a thread's place is.
+            cut={row.thread !== null}
+          />
         )}
         {row.setBy === null ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">

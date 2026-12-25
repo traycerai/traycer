@@ -551,7 +551,7 @@ describe("Triggers reads", () => {
 
     await openEdit(user, "1 repository");
     await waitFor(() => {
-      expect(placeControl("github").textContent).toBe("repo:1");
+      expect(placeControl("github").textContent).toBe("Repository 1");
     });
     expect(
       only(server, "options.list").map((request) => request.query.cursor),

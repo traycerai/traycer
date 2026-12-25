@@ -116,6 +116,33 @@ export const PUSH_WITH_MENTION_DESCRIPTOR: ConnectorBindingSchema = {
   ],
 };
 
+function githubEvent(
+  kind: string,
+  label: string,
+  addressesBot: boolean,
+): ConnectorBindingSchema["triggers"][number] {
+  return {
+    kind,
+    label,
+    sender: "either",
+    requiresExistingConversation: false,
+    addressesBot,
+    parameters: [],
+  };
+}
+
+/** GitHub's events, with the mention that Channels answers for. */
+export const GITHUB_EVENTS: ConnectorBindingSchema = {
+  scopeKinds: ["repo"],
+  triggers: [
+    githubEvent("mention", "Mention", true),
+    githubEvent("pull_request_opened", "New pull requests", false),
+    githubEvent("issue_opened", "New issues", false),
+    githubEvent("check_suite_failed", "Failed check suites", false),
+  ],
+  mentionScope: { key: "all", label: "All repositories", narrowKind: "repo" },
+};
+
 export const LINEAR: BotTriggerServiceAdvertisement = {
   provider: "linear",
   installKey: "L1",

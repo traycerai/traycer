@@ -12,6 +12,7 @@ export const GITHUB_BOT_COPY = {
   nameCount: (count: number) => `${count} names`,
   conversations: (count: number) =>
     count === 1 ? "1 conversation" : `${count} conversations`,
+  allIn: (account: string) => `All in ${account}`,
   onlyIn: (repository: string) => `only in ${repository}`,
   notConnected: (repository: string) => `${repository} isn’t connected`,
   severalNotConnected: (count: number) =>
@@ -20,6 +21,9 @@ export const GITHUB_BOT_COPY = {
   copyAddress: (address: string) => `Copy ${address}`,
   changeName: "Change name",
   removeFrom: "Remove from GitHub",
+
+  triggerOn: "On",
+  triggerPaused: "Paused",
 
   nameTitle: "Name on GitHub",
   nameTitleIn: (account: string) => `Name in ${account}`,
