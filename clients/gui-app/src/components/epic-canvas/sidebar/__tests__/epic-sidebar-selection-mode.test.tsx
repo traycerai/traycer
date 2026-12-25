@@ -824,11 +824,6 @@ function recordPreparedOpen(
   return null;
 }
 
-// An embedded page's frame follows the real canvas store, which stands in here.
-vi.mock("@/components/sandbox/sandbox-frame", () => ({
-  SandboxFrame: () => null,
-}));
-
 vi.mock("@/stores/epics/canvas/store", () => ({
   findOpenArtifactInTab: (_tabId: string, nodeId: string) =>
     testState.openArtifactById[nodeId] ?? null,
