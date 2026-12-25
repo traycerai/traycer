@@ -104,10 +104,11 @@ export function useDashboardWorkList(input: {
         ),
     });
   }, [epicId, queryClient]);
+  // Only a list that was open read newer work than the figures.
   const drop = useCallback(() => {
     left.current = null;
-    close();
-  }, [close]);
+    if (request !== null) close();
+  }, [close, request]);
   return useMemo(
     () => ({
       shown,

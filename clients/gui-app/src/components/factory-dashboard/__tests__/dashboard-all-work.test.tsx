@@ -174,6 +174,19 @@ describe("the dashboard's list of all work", () => {
     );
   });
 
+  it("reads nothing again when the tab row is used with no list open", async () => {
+    const user = userEvent.setup();
+    const { lists, answered } = renderShared();
+    await figure("revised");
+    await answered();
+    const asked = lists.length;
+
+    await user.click(screen.getByRole("tab", { name: "Usage" }));
+    await answered();
+
+    expect(lists).toHaveLength(asked);
+  });
+
   it("opens on revised work, and goes back to the figure that was pressed", async () => {
     const user = userEvent.setup();
     renderShared();

@@ -1,5 +1,6 @@
 import {
   act,
+  cleanup,
   fireEvent,
   screen,
   waitFor,
@@ -301,6 +302,44 @@ describe("a work item's history", () => {
         "This artifact is no longer in the task.",
       ),
     );
+  });
+
+  it("drops an artifact's late answer once its dashboard closed", async () => {
+    const failed = vi.spyOn(toast, "error");
+    const { promise: lookup, resolve: answer } = Promise.withResolvers<{
+      readonly artifact: null;
+    }>();
+    const { answered } = renderWorkDashboard({
+      age: "current",
+      tabs: BUILT_IN_TABS,
+      overrides: {
+        "host.work.items.read": ({ itemId }) => {
+          const read = workItemAnswer(itemId);
+          return {
+            ...read,
+            item: {
+              ...read.item,
+              kind: "artifact",
+              result: {
+                type: "artifact",
+                path: `.traycer/epics/${DASHBOARD_EPIC_ID}/artifacts/notes`,
+              },
+            },
+          };
+        },
+        "epic.resolveArtifactByPath": () => lookup,
+      },
+    });
+    const region = await openByDefects();
+    fireEvent.click(
+      within(region).getByRole("button", { name: "Open artifact" }),
+    );
+
+    cleanup();
+    answer({ artifact: null });
+    await answered();
+
+    expect(failed).not.toHaveBeenCalled();
   });
 
   it("shows the history without reasons on an older computer", async () => {
