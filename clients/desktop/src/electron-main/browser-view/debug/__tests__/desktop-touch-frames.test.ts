@@ -3954,6 +3954,20 @@ describe("the number Chromium is told a finger by", () => {
       ]);
     });
 
+    it("nudges a moved higher finger whose nearer place matches where it was last told", async () => {
+      const { step, sent } = await drawnFingers(0.5);
+
+      await step("touchStart", [onPage(1, 100)]);
+      await step("touchStart", move(100, 120));
+      await step("touchMove", move(100, 121));
+      await step("touchMove", move(102, 140));
+
+      expect(sent().slice(-2)).toEqual([
+        { type: "touchMove", fingers: [at(0, 100), at(1, 121)] },
+        { type: "touchMove", fingers: [at(0, 102), at(1, 121.0625)] },
+      ]);
+    });
+
     it("tells a third finger nearer to the lowest too", async () => {
       const { step, sent } = await drawnFingers(0.5);
       const third = onPage(3, 80);

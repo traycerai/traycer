@@ -9,6 +9,7 @@ import type { CourierExchangePeers } from "@/components/courier/courier-bot-exch
 import {
   courierRowPlaces,
   exchangeChatIdsOf,
+  isLeftOutAt,
 } from "@/components/courier/courier-transcript-projection";
 import {
   courierGreetingEndRowId,
@@ -303,7 +304,8 @@ export function visibleSandboxLineEnd(
  * next drawn row, or where a visible sandbox line ends when that is later: a
  * line reaches past rows drawn between its sandboxes. Stops at the first
  * unhydrated ordinal too, so unloaded agent chatter is never dragged into
- * hydration.
+ * hydration, but not at a row the Focused index leaves out: a line joins past
+ * it.
  */
 export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
   readonly range: OrdinalRange | null;
@@ -313,6 +315,7 @@ export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
   readonly sandboxLineEnd: number;
   readonly transcript: TranscriptWindow | null;
   readonly dependentOmittedRowIds: ReadonlySet<string>;
+  readonly exchangePeers: CourierExchangePeers;
 }): OrdinalRange | null {
   const {
     range,
@@ -320,6 +323,7 @@ export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
     sandboxLineEnd,
     transcript,
     dependentOmittedRowIds,
+    exchangePeers,
   } = input;
   if (range === null || transcript === null) return range;
   const omittedEnd = dependentOmittedRowIds.size === 0 ? 0 : nextDrawnOrdinal;
@@ -330,6 +334,7 @@ export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
   const { rowIdAt } = courierRowPlaces(transcript);
   let extendedTo = range.toOrdinal;
   for (let ordinal = range.toOrdinal; ordinal < end; ordinal += 1) {
+    if (isLeftOutAt(transcript, ordinal, exchangePeers)) continue;
     const rowId = rowIdAt(ordinal);
     if (rowId === undefined || !freshSpanNamesRow(transcript, ordinal, rowId)) {
       break;

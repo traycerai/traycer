@@ -1,16 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
+  canAskForRow,
   coldJumpOrdinal,
   hostLocatorForJumpTarget,
   isComposerPendingApproval,
   isStreamingInterviewBlock,
   landingBlockIdForJumpTarget,
+  landingOfJumpTarget,
+  locatedLanding,
   messageIdForBlock,
+  messageIdForTranscriptTarget,
+  messageJumpRowId,
   planSegmentIdForApproval,
   receiptAnchorBlockId,
   resolveApprovalJumpLanding,
   resolveRequestJumpTarget,
+  scrollRequestRowToLoad,
   sentMessageAnchorId,
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import type {
@@ -24,6 +30,12 @@ import {
   emptyTranscriptWindow,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type {
+  ChatLocateRowAnswer,
+  LocatedRow,
+} from "@/hooks/chats/use-chat-locate-row";
+import type { ChatMessageScrollRequest } from "@/components/chat/chat-messages";
 
 /**
  * Which cross-tile jump targets this client can place, and which it must ask
@@ -142,7 +154,7 @@ function toolSegment(input: {
 
 function subagentSegment(input: {
   readonly id: string;
-  readonly children: ReadonlyArray<ToolSegment>;
+  readonly children: SubagentSegment["children"];
 }): SubagentSegment {
   return {
     id: input.id,
@@ -973,5 +985,350 @@ describe("a `person-reply` jump target", () => {
 
     expect(ask([])).toEqual({ kind: "message", messageId: RECORD });
     expect(ask(slicedRecord([personSend("send-1", FIRST, 1)], []))).toBeNull();
+  });
+});
+
+function focusedWindowNaming(rowIds: readonly string[]): TranscriptWindow {
+  return { ...windowNaming(rowIds), focused: { ruleVersion: 1 } };
+}
+
+describe("hostLocatorForJumpTarget: a `block` target that a held row holds", () => {
+  const BLOCK_ID = "held-block";
+  const card = subagentSegment({ id: BLOCK_ID, children: [] });
+  const tool = toolSegment({ id: BLOCK_ID, agentMessageReceipt: null });
+
+  function locatorFor(
+    transcriptWindow: TranscriptWindow,
+    segment: MessageSegment,
+  ) {
+    return hostLocatorForJumpTarget({
+      target: { kind: "block", blockId: BLOCK_ID },
+      transcriptWindow,
+      messages: [messageWithSegments("m-1", [segment])],
+      pendingInterviewBlockId: null,
+    });
+  }
+
+  it.each([
+    { name: "a helper's card", segment: card },
+    {
+      name: "a helper's card nested in another card",
+      segment: subagentSegment({ id: "outer", children: [card] }),
+    },
+  ])("asks the host in a Focused window for $name", ({ segment }) => {
+    expect(locatorFor(focusedWindowNaming(["m-1"]), segment)).toEqual({
+      kind: "block",
+      blockId: BLOCK_ID,
+    });
+  });
+
+  it("does not ask for a helper's card in a window of every row", () => {
+    expect(locatorFor(windowNaming(["m-1"]), card)).toBeNull();
+  });
+
+  it("does not ask for a tool's block in a Focused window", () => {
+    expect(locatorFor(focusedWindowNaming(["m-1"]), tool)).toBeNull();
+  });
+});
+
+describe("a `message` jump in a window of the Focused index", () => {
+  const RECORD_ID = "record-1";
+  const EARLIER_ROW_ID = "assistant:turn-1:slice:0";
+  const LAST_ROW: LocatedRow = {
+    rowId: "assistant:turn-1:slice:1",
+    blockId: null,
+  };
+  /** The record's listed rows: its last one is hidden, so not among them. */
+  const HELD = [
+    renderedRow({ id: EARLIER_ROW_ID, persistentMessageId: RECORD_ID }),
+  ];
+
+  function jumpRow(input: {
+    readonly transcriptWindow: TranscriptWindow;
+    readonly messageId: string;
+    readonly located: ChatLocateRowAnswer;
+    readonly landed: LocatedRow | null;
+    readonly locateGivenUp: boolean;
+  }): string | null {
+    return messageJumpRowId({ messages: HELD, ...input });
+  }
+
+  it("lands on the host's row, not an earlier listed row of the same record", () => {
+    expect(
+      jumpRow({
+        transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+        messageId: RECORD_ID,
+        located: { status: "hidden", row: LAST_ROW, lastListedOrdinal: 0 },
+        landed: LAST_ROW,
+        locateGivenUp: false,
+      }),
+    ).toBe(LAST_ROW.rowId);
+  });
+
+  it("waits while the host has not answered", () => {
+    expect(
+      jumpRow({
+        transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+        messageId: RECORD_ID,
+        located: { status: "waiting" },
+        landed: null,
+        locateGivenUp: false,
+      }),
+    ).toBeNull();
+  });
+
+  it.each<{ name: string; located: ChatLocateRowAnswer }>([
+    { name: "does not answer", located: { status: "waiting" } },
+    {
+      name: "names a row that does not load",
+      located: { status: "found", ordinal: 1, row: LAST_ROW },
+    },
+  ])(
+    "falls back to the held rows when the host $name in time",
+    ({ located }) => {
+      expect(
+        jumpRow({
+          transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+          messageId: RECORD_ID,
+          located,
+          landed: null,
+          locateGivenUp: true,
+        }),
+      ).toBe(EARLIER_ROW_ID);
+    },
+  );
+
+  it("lands on the host's row though the wait for it is over", () => {
+    expect(
+      jumpRow({
+        transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+        messageId: RECORD_ID,
+        located: { status: "hidden", row: LAST_ROW, lastListedOrdinal: 0 },
+        landed: LAST_ROW,
+        locateGivenUp: true,
+      }),
+    ).toBe(LAST_ROW.rowId);
+  });
+
+  it("falls back to the held rows when the host has no such row", () => {
+    expect(
+      jumpRow({
+        transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+        messageId: RECORD_ID,
+        located: { status: "missing", cause: "absent" },
+        landed: null,
+        locateGivenUp: false,
+      }),
+    ).toBe(EARLIER_ROW_ID);
+  });
+
+  it("needs no host for a row drawn under its own id", () => {
+    expect(
+      jumpRow({
+        transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+        messageId: EARLIER_ROW_ID,
+        located: { status: "waiting" },
+        landed: null,
+        locateGivenUp: false,
+      }),
+    ).toBe(EARLIER_ROW_ID);
+  });
+
+  it("resolves among the held rows in a window of every row", () => {
+    expect(
+      jumpRow({
+        transcriptWindow: windowNaming([EARLIER_ROW_ID]),
+        messageId: RECORD_ID,
+        located: { status: "waiting" },
+        landed: null,
+        locateGivenUp: false,
+      }),
+    ).toBe(messageIdForTranscriptTarget(HELD, RECORD_ID));
+  });
+
+  it("asks the host although a held row carries the record", () => {
+    expect(
+      hostLocatorForJumpTarget({
+        target: { kind: "message", messageId: RECORD_ID },
+        transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+        messages: HELD,
+        pendingInterviewBlockId: null,
+      }),
+    ).toEqual({ kind: "message", messageId: RECORD_ID });
+  });
+
+  it("does not ask the host for a record drawn under its own id", () => {
+    expect(
+      hostLocatorForJumpTarget({
+        target: { kind: "message", messageId: RECORD_ID },
+        transcriptWindow: focusedWindowNaming([]),
+        messages: [
+          renderedRow({ id: RECORD_ID, persistentMessageId: RECORD_ID }),
+        ],
+        pendingInterviewBlockId: null,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("locatedLanding", () => {
+  const ROW: LocatedRow = { rowId: "row-1", blockId: "tool-1" };
+  const listed: ChatLocateRowAnswer = {
+    status: "found",
+    ordinal: 1,
+    row: ROW,
+  };
+
+  it("waits for a listed row to be loaded", () => {
+    expect(locatedLanding(listed, [])).toBeNull();
+  });
+
+  it("lands on a listed row once it is loaded", () => {
+    expect(
+      locatedLanding(listed, [
+        renderedRow({ id: ROW.rowId, persistentMessageId: null }),
+      ]),
+    ).toEqual(ROW);
+  });
+
+  it("lands on a hidden row, which is never loaded", () => {
+    expect(
+      locatedLanding(
+        { status: "hidden", row: ROW, lastListedOrdinal: null },
+        [],
+      ),
+    ).toEqual(ROW);
+  });
+});
+
+/** A window of the Focused index whose one row is listed as `focusedClass`. */
+function focusedWindowListing(
+  rowId: string,
+  focusedClass: "drawn" | "none",
+): TranscriptWindow {
+  return {
+    ...focusedWindowNaming([rowId]),
+    skeleton: [{ ...skeletonEntry(rowId, 0), focusedClass }],
+  };
+}
+
+describe("scrollRequestRowToLoad", () => {
+  const request: ChatMessageScrollRequest = {
+    kind: "message",
+    messageId: "row-1",
+    blockId: null,
+    requestId: 1,
+  };
+
+  it("waits for nothing once the row is held", () => {
+    expect(
+      scrollRequestRowToLoad(
+        request,
+        [renderedRow({ id: "row-1", persistentMessageId: null })],
+        windowNaming(["row-0", "row-1"]),
+      ),
+    ).toBeNull();
+  });
+
+  it("names the ordinal of a listed row that is not loaded", () => {
+    expect(
+      scrollRequestRowToLoad(request, [], windowNaming(["row-0", "row-1"])),
+    ).toEqual({ ordinal: 1 });
+  });
+
+  it("keeps waiting while the index is still arriving", () => {
+    expect(
+      scrollRequestRowToLoad(request, [], {
+        ...windowNaming(["row-0"]),
+        skeletonComplete: false,
+      }),
+    ).toEqual({ ordinal: null });
+  });
+
+  it("waits for nothing when a complete index has no such row", () => {
+    expect(
+      scrollRequestRowToLoad(request, [], windowNaming(["row-0"])),
+    ).toBeNull();
+  });
+  it("waits for nothing for a row that has left the Focused view", () => {
+    expect(
+      scrollRequestRowToLoad(
+        request,
+        [],
+        focusedWindowListing("row-1", "none"),
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("landingOfJumpTarget", () => {
+  const rowId = chatTranscriptEventRowId("event-1");
+
+  function landingListedAs(focusedClass: "drawn" | "none"): LocatedRow | null {
+    return landingOfJumpTarget({
+      target: { kind: "event", eventId: "event-1" },
+      messages: [],
+      transcriptWindow: focusedWindowListing(rowId, focusedClass),
+      located: { status: "waiting" },
+      locateGivenUp: false,
+    });
+  }
+
+  it("lands on a row that has left the Focused view, which is never loaded", () => {
+    expect(landingListedAs("none")).toEqual({ rowId, blockId: null });
+  });
+
+  it("waits for a listed row that is still to be loaded", () => {
+    expect(landingListedAs("drawn")).toBeNull();
+  });
+});
+
+describe("canAskForRow", () => {
+  const computer = {
+    connectionStatus: "open",
+    servedFromPool: false,
+    poolSubscriptionId: null,
+    computerOutOfReach: false,
+  } as const;
+  const pool = {
+    ...computer,
+    servedFromPool: true,
+    poolSubscriptionId: "subscription-1",
+  } as const;
+
+  it.each([
+    { name: "a connected computer", input: computer, can: true },
+    {
+      name: "a computer whose stream is at rest",
+      input: { ...computer, connectionStatus: "closed" as const },
+      can: false,
+    },
+    {
+      name: "a computer whose stream is reconnecting",
+      input: { ...computer, connectionStatus: "reconnecting" as const },
+      can: false,
+    },
+    {
+      name: "a computer that is out of reach",
+      input: { ...computer, computerOutOfReach: true },
+      can: false,
+    },
+    {
+      name: "the pool, for a computer that is out of reach",
+      input: { ...pool, computerOutOfReach: true },
+      can: true,
+    },
+    {
+      name: "the pool with its stream closed",
+      input: { ...pool, connectionStatus: "closed" as const },
+      can: false,
+    },
+    {
+      name: "the pool before its subscription answered",
+      input: { ...pool, poolSubscriptionId: null },
+      can: false,
+    },
+  ])("says $can for $name", ({ input, can }) => {
+    expect(canAskForRow(input)).toBe(can);
   });
 });

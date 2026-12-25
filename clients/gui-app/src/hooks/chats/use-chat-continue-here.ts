@@ -25,6 +25,7 @@ import {
   patchCachedCloudChatOwnerHost,
   replaceMovedChatTabsInEpic,
 } from "@/lib/chats/chat-tab-ownership";
+import { transcriptIndexToOpen } from "@/lib/chats/transcript-index-to-open";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import { chatContinueMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
@@ -395,7 +396,19 @@ export function useChatMove(args: {
       chatId,
       sourceHostId,
     );
-    const sourceState = sourceHandle?.store.getState() ?? null;
+    // The rows on screen are carried: those of the view the chat is shown in,
+    // or the session's while that view is still loading behind them.
+    const shown = transcriptIndexToOpen({
+      epicId,
+      chatId,
+      hostId: sourceHostId,
+    });
+    const shownState =
+      sourceHandle?.transcripts?.storeOf(shown).getState() ?? null;
+    const sourceState =
+      shownState?.snapshotLoaded === true
+        ? shownState
+        : (sourceHandle?.store.getState() ?? null);
     beginChatLiveMove({
       epicId,
       chatId,

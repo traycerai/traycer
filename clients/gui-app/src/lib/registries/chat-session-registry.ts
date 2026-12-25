@@ -106,6 +106,7 @@ import {
   BROWSER_STREAM_FLUSH_TIMERS,
   createStreamFlushCoordinator,
 } from "@/stores/chats/stream-flush-coordinator";
+import { transcriptIndexToOpen } from "@/lib/chats/transcript-index-to-open";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { setEpicChatWorkProbe } from "@/stores/epics/open-epic/session-registry";
 import { subscribeAgentActivity } from "@/stores/agent-activity-store";
@@ -1836,35 +1837,20 @@ function useChatSessionBinding(
     // transport of ours exists to wake.
     let boundStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null =
       null;
+    // The socket of the transcript window opened beside the session's own,
+    // which a wake reaches too.
+    let windowStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null =
+      null;
     let activeHandle: ChatSessionStoreHandle | null = null;
     const readsComputerExpectation = !fromPool && expectation !== null;
-    const factory: ChatStreamClientFactory = (
-      factoryEpicId,
-      factoryChatId,
-      storeCallbacks,
-    ) => {
-      const callbacks: ChatStreamCallbacks = {
-        ...storeCallbacks,
-        onConnectionStatus: (status, reason, retryCause, continuity) => {
-          // Before the store hears of it, which would tell the person. A
-          // replaced stream reports only its own plain close, so it never ends
-          // the session of the one that replaced it.
-          if (
-            status === "closed" &&
-            reason?.kind === "fatalError" &&
-            activeHandle !== null &&
-            registry.endLeftSandboxSession(activeHandle, reason.details)
-          ) {
-            return;
-          }
-          storeCallbacks.onConnectionStatus(
-            status,
-            reason,
-            retryCause,
-            continuity,
-          );
-        },
-      };
+    const openStream = (
+      [
+        factoryEpicId,
+        factoryChatId,
+        callbacks,
+      ]: Parameters<ChatStreamClientFactory>,
+      bind: (ws: IHostStreamClient<HostStreamRpcRegistry>) => void,
+    ): ChatStreamClientHandle => {
       if (streamClientFactoryOverride !== null) {
         return streamClientFactoryOverride(
           factoryEpicId,
@@ -1881,7 +1867,7 @@ function useChatSessionBinding(
         openTransport,
         servingHostId,
         (ws) => {
-          boundStreamClient = ws;
+          bind(ws);
           // The pool is never pinned: it states the owner the read is
           // qualified by, unpinned, so a pool below 1.49 never receives it.
           // Read when this client is built: a fresh instance states its
@@ -1968,8 +1954,45 @@ function useChatSessionBinding(
           result.client.queuedWorktreeIntentProtocolSupported(),
         accessPublicationProtocolSupported: () =>
           result.client.accessPublicationProtocolSupported(),
+        focusedIndexProtocolSupported: () =>
+          result.client.focusedIndexProtocolSupported(),
       };
     };
+    const factory: ChatStreamClientFactory = (
+      factoryEpicId,
+      factoryChatId,
+      storeCallbacks,
+    ) => {
+      const callbacks: ChatStreamCallbacks = {
+        ...storeCallbacks,
+        onConnectionStatus: (status, reason, retryCause, continuity) => {
+          // Before the store hears of it, which would tell the person. A
+          // replaced stream reports only its own plain close, so it never ends
+          // the session of the one that replaced it.
+          if (
+            status === "closed" &&
+            reason?.kind === "fatalError" &&
+            activeHandle !== null &&
+            registry.endLeftSandboxSession(activeHandle, reason.details)
+          ) {
+            return;
+          }
+          storeCallbacks.onConnectionStatus(
+            status,
+            reason,
+            retryCause,
+            continuity,
+          );
+        },
+      };
+      return openStream([factoryEpicId, factoryChatId, callbacks], (ws) => {
+        boundStreamClient = ws;
+      });
+    };
+    const windowFactory: ChatStreamClientFactory = (...stream) =>
+      openStream(stream, (ws) => {
+        windowStreamClient = ws;
+      });
 
     // Decided on the host the stream is opened on, never the chat's own: a
     // chat at rest is served by the pool, which presents the sign-in.
@@ -2028,10 +2051,12 @@ function useChatSessionBinding(
             // demanding a re-dial, and the probe-first flavour answers a
             // live-but-stuck socket with nothing.
             wakeTransport: () => {
-              boundStreamClient?.reconnectAll(CHAT_SESSION_WAKE_REASON, {
-                probeFirst: false,
-                wakeProbe: null,
-              });
+              for (const client of [boundStreamClient, windowStreamClient]) {
+                client?.reconnectAll(CHAT_SESSION_WAKE_REASON, {
+                  probeFirst: false,
+                  wakeProbe: null,
+                });
+              }
             },
             // The same socket the wake above reaches, asked instead whether it
             // is worth waking. `?? false` covers both "no transport of ours"
@@ -2070,7 +2095,13 @@ function useChatSessionBinding(
                       : { requiredHandshake: recoveryHandshake }),
                   },
                 }
-              : {}),
+              : {
+                  // The pool serves a chat at rest in its full index only.
+                  transcriptViews: {
+                    opensIn: transcriptIndexToOpen({ epicId, chatId, hostId }),
+                    streamClientFactory: windowFactory,
+                  },
+                }),
           }),
       );
       activeHandle = next;

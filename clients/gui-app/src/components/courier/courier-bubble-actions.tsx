@@ -45,9 +45,9 @@ import {
 
 /**
  * Off a touch screen: shown while the pointer is anywhere on the bubble's row
- * of the list ({@link ROW_BOX}), over the bubble (`data-courier-bubble-box`)
- * or over the capsule on its edge, unless a menu opened from
- * another bubble's actions is open in the pane ({@link MENU_OPEN}); while a
+ * of the list ({@link POINTED}), the bubble and the capsule on its edge
+ * included, unless a menu opened from another bubble's actions is open in the
+ * pane ({@link MENU_OPEN}); while a
  * key's focus is on the bubble or on one of its actions; and while a menu
  * opened from one of them is open. A click leaves nothing that shows them:
  * the bubble takes focus from a click, and only a key's focus
@@ -59,9 +59,7 @@ import {
  */
 const SHOWN_WHILE_POINTED = cn(
   "pointer-events-none opacity-0 transition-opacity duration-100 ease-in motion-reduce:transition-none",
-  "not-in-[[data-courier-menu-open]]:group-has-[[data-courier-bubble-box]:hover]/courier-bubble:[&_button]:pointer-events-auto not-in-[[data-courier-menu-open]]:group-has-[[data-courier-bubble-box]:hover]/courier-bubble:opacity-100 not-in-[[data-courier-menu-open]]:group-has-[[data-courier-bubble-box]:hover]/courier-bubble:duration-140 not-in-[[data-courier-menu-open]]:group-has-[[data-courier-bubble-box]:hover]/courier-bubble:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:[&_button]:pointer-events-auto not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:opacity-100 not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:duration-140 not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "not-in-[[data-courier-menu-open]]:hover:[&_button]:pointer-events-auto not-in-[[data-courier-menu-open]]:hover:opacity-100 not-in-[[data-courier-menu-open]]:hover:duration-140 not-in-[[data-courier-menu-open]]:hover:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
+  "not-in-[[data-courier-menu-open]]:data-courier-pointed:[&_button]:pointer-events-auto not-in-[[data-courier-menu-open]]:data-courier-pointed:opacity-100 not-in-[[data-courier-menu-open]]:data-courier-pointed:duration-140 not-in-[[data-courier-menu-open]]:data-courier-pointed:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
   "group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:[&_button]:pointer-events-auto group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:duration-140 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
   "has-[:focus-visible]:[&_button]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:duration-140 has-[:focus-visible]:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
   "has-data-[state=open]:[&_button]:pointer-events-auto has-data-[state=open]:opacity-100 has-data-[state=open]:duration-140 has-data-[state=open]:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
@@ -175,13 +173,24 @@ const BUBBLE_BOX = "[data-courier-bubble-box]";
 
 /**
  * The box around a row of a bot's conversation (`ChatTimelineRow`), which
- * {@link SHOWN_WHILE_POINTED} reads hovered (`in-[…]`): as wide as the list
- * and with no gap to the next row's, so the pointer is on one row wherever it
- * is level with it, beside the reading column too. A row holds at most one
- * bubble: a bot's turn is cut into a row per text block
+ * shows its bubble's actions while the pointer is on it ({@link POINTED}): as
+ * wide as the list and with no gap to the next row's, so the pointer is on
+ * one row wherever it is level with it, beside the reading column too. A row
+ * holds at most one bubble: a bot's turn is cut into a row per text block
  * (`assistantTurnPartCuts`).
  */
 const ROW_BOX = "[data-courier-row-box]";
+
+/**
+ * Set while the pointer is on a bubble's row, on the three elements that look
+ * different then and on no other: the capsule, the bubble's box (its outline,
+ * courier-cards.tsx) and the list's item around the row, which stands over
+ * the rows around it (`index.css`). Where no capsule is drawn, on the
+ * bubble's box alone. A `:hover` rule that reaches them from
+ * the row's box makes the browser style everything in the row again, which
+ * for a long answer is most of a task switch.
+ */
+const POINTED = "data-courier-pointed";
 
 /**
  * Set on the pane while a menu opened from a bubble's actions is open there:
@@ -189,6 +198,88 @@ const ROW_BOX = "[data-courier-row-box]";
  * pointer until it closes.
  */
 const MENU_OPEN = "data-courier-menu-open";
+
+/** Whether the pointer is on one of these elements. */
+function isPointedAt(from: ReadonlyArray<HTMLElement | null>): boolean {
+  return from.some((element) => element?.matches(":hover") === true);
+}
+
+/**
+ * Calls `enter` as the pointer comes onto these elements and `leave` as it
+ * goes off them, not as it goes from one of them to another. Returns what
+ * ends that.
+ */
+function followPointer(
+  from: ReadonlyArray<HTMLElement | null>,
+  enter: () => void,
+  leave: () => void,
+): () => void {
+  const staysPointed = ({ relatedTarget }: MouseEvent): boolean =>
+    relatedTarget instanceof Node &&
+    from.some((element) => element?.contains(relatedTarget) === true);
+  const entered = (event: MouseEvent): void => {
+    if (!staysPointed(event)) enter();
+  };
+  const left = (event: MouseEvent): void => {
+    if (!staysPointed(event)) leave();
+  };
+  const cameBack = (): void => {
+    if (isPointedAt(from)) enter();
+  };
+  // Mouse events, as pointer events say the pointer left a row as soon as
+  // something of it is dragged. A drag that ends off the row says nothing,
+  // nor does the pointer coming straight back from there.
+  const dropped = (): void => {
+    if (isPointedAt(from)) return;
+    leave();
+    for (const element of from) {
+      element?.addEventListener("mousemove", cameBack, { once: true });
+    }
+  };
+  for (const element of from) {
+    element?.addEventListener("mouseenter", entered);
+    element?.addEventListener("mouseleave", left);
+    element?.addEventListener("dragend", dropped);
+  }
+  return () => {
+    for (const element of from) {
+      element?.removeEventListener("mouseenter", entered);
+      element?.removeEventListener("mouseleave", left);
+      element?.removeEventListener("dragend", dropped);
+      element?.removeEventListener("mousemove", cameBack);
+    }
+  };
+}
+
+/**
+ * Marks the bubble's box while the pointer is on its row, for a bubble that
+ * draws no capsule: a mouse in a narrow window brightens its outline too.
+ */
+function useMarkPointedBubble(bubble: HTMLElement | null): void {
+  useLayoutEffect(() => {
+    const row = bubble?.closest<HTMLElement>(ROW_BOX) ?? null;
+    const box =
+      bubble?.closest(BUBBLE_GROUP)?.querySelector(BUBBLE_BOX) ?? null;
+    if (row === null || box === null) return;
+    const mark = (pointed: boolean): void => {
+      box.toggleAttribute(POINTED, pointed);
+    };
+    mark(isPointedAt([row]));
+    const stop = followPointer(
+      [row],
+      () => {
+        mark(true);
+      },
+      () => {
+        mark(false);
+      },
+    );
+    return () => {
+      stop();
+      mark(false);
+    };
+  }, [bubble]);
+}
 
 /** A menu opened from a bubble's actions, open now. */
 const OPEN_MENU = "[data-courier-line] [data-state=open]";
@@ -217,6 +308,7 @@ export function CourierBubbleLine(props: {
   readonly column: HTMLElement | null;
 }): ReactNode {
   const touch = useCourierTouchLine();
+  useMarkPointedBubble(touch && props.actions !== null ? props.bubble : null);
   if (props.actions === null) return null;
   if (touch) {
     return (
@@ -260,8 +352,17 @@ function CourierBubbleCapsule(props: {
     }
     const group = column.closest(BUBBLE_GROUP);
     const box = group?.querySelector<HTMLElement>(BUBBLE_BOX) ?? null;
-    const rowBox = column.closest(ROW_BOX);
+    const rowBox = column.closest<HTMLElement>(ROW_BOX);
+    // Drawn outside a list, a bubble has no row: it and its capsule stand in.
+    const pointedFrom = rowBox === null ? [box, line] : [rowBox];
     const row = column.closest<HTMLElement>("[data-row-key]");
+    const pointedParts = [line, box, rowBox?.parentElement ?? null];
+    const setPointed = (pointed: boolean): void => {
+      for (const part of pointedParts) part?.toggleAttribute(POINTED, pointed);
+    };
+    // Before anything is measured, so that a capsule drawn anew under a
+    // resting pointer is there at once instead of fading in.
+    setPointed(isPointedAt(pointedFrom));
     // Its place for the hover under way: off the top edge's first corner
     // while that would stand over a control.
     let place: CapsulePlace = "edge";
@@ -376,6 +477,7 @@ function CourierBubbleCapsule(props: {
     });
     const enter = (): void => {
       settle(true);
+      setPointed(true);
       scroller ??= line.closest<HTMLElement>(SCROLLER);
       scroller?.addEventListener("scroll", onScroll, { passive: true });
       content.observe(bubble, {
@@ -385,6 +487,7 @@ function CourierBubbleCapsule(props: {
       });
     };
     const leave = (): void => {
+      setPointed(false);
       scroller?.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(frame);
       frame = 0;
@@ -401,15 +504,14 @@ function CourierBubbleCapsule(props: {
     // a capsule placed under a pointer already resting on its row, which no
     // pointer entered: it follows the scroll from then on as well.
     function recheck(): void {
-      if (rowBox?.matches(":hover") === true) enter();
+      if (isPointedAt(pointedFrom)) enter();
     }
     let released = 0;
     const release = (): void => {
       cancelAnimationFrame(released);
       released = requestAnimationFrame(recheck);
     };
-    rowBox?.addEventListener("pointerenter", enter);
-    rowBox?.addEventListener("pointerleave", leave);
+    const stopFollowing = followPointer(pointedFrom, enter, leave);
     line.addEventListener("focusin", focused);
     box?.addEventListener("focusin", focused);
     line.addEventListener("focusout", release);
@@ -436,8 +538,7 @@ function CourierBubbleCapsule(props: {
       menus.disconnect();
       // A line removed with its menu open hands the pane back once it is gone.
       queueMicrotask(markMenuOpen);
-      rowBox?.removeEventListener("pointerenter", enter);
-      rowBox?.removeEventListener("pointerleave", leave);
+      stopFollowing();
       line.removeEventListener("focusin", focused);
       line.removeEventListener("focusout", release);
       box?.removeEventListener("focusout", release);

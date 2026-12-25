@@ -31,6 +31,7 @@ const MINIMAL_DETAILS: CourierMessageDetails = {
   sentByStartedAgent: false,
   turn: null,
   openInDetailedView: null,
+  detailedRowId: null,
 };
 
 interface MountedOverlay {

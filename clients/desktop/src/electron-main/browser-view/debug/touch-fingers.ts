@@ -394,13 +394,10 @@ export class TouchFingers {
     const placedAnew = this.canJump()
       ? places
       : places.filter((point) => !isNear(before.get(point.id)?.place, point));
-    const lowest = lowestOf(placedAnew);
     const placed = new Map(
       nearer(placedAnew, scale).map((point) => [
         point.id,
-        point.id === lowest.id
-          ? this.beside(lowest, before.get(lowest.id)?.told)
-          : point,
+        this.beside(point, before.get(point.id)?.told),
       ]),
     );
     const touchPoints = places.map(

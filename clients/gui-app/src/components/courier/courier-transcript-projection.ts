@@ -15,6 +15,8 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
+  focusedIndexLeavesOut,
+  isRowLeftOut,
   skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -283,6 +285,8 @@ function courierDayStarts(
  * name yet takes its place from its block. A live row neither names is drawn
  * after every row they do, so it follows one of those rows when every row
  * after that one is loaded; nothing is known to be next to anything after it.
+ * A row the Focused index leaves out draws nothing, loaded or not, so it keeps
+ * no two rows apart.
  * While the index is replaced, a place past the old one that has no name yet is
  * such a live row too: the new count already has it.
  * Asked only for rows that could join, so the loaded rows are listed once, at
@@ -291,6 +295,7 @@ function courierDayStarts(
 export function courierRowsAdjacent(
   messages: readonly ChatMessage[],
   transcriptWindow: TranscriptWindow | null,
+  exchangePeers: CourierExchangePeers,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
   const { rowCount, carriedSkeleton } = transcriptWindow;
@@ -306,6 +311,7 @@ export function courierRowsAdjacent(
     if (to === from + 1) return true;
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
+      if (isLeftOutAt(transcriptWindow, ordinal, exchangePeers)) continue;
       const rowId = rowIdAt(ordinal);
       if (rowId === undefined ? !addedSince(ordinal) : !loaded.has(rowId))
         return false;
@@ -747,6 +753,49 @@ export function courierHidesUnloadedRow(
     requestIdOfAnswerMessage(entry.rowId) === null &&
     !isBotGreetingMessageId(entry.rowId)
   );
+}
+
+/**
+ * Whether the Focused index leaves out the row at `ordinal`, loaded or not.
+ * While the index is replaced, the old one says it for a place the new one has
+ * not come to yet.
+ */
+export function isLeftOutAt(
+  window: TranscriptWindow,
+  ordinal: number,
+  exchangePeers: CourierExchangePeers,
+): boolean {
+  const entry = window.skeleton[ordinal] ?? window.carriedSkeleton[ordinal];
+  return (
+    window.focused !== null &&
+    entry !== undefined &&
+    focusedIndexLeavesOut(entry, exchangePeers)
+  );
+}
+
+/**
+ * `rows` without the ones that left the Focused view while this window held
+ * them, loaded or live. A window keeps the body a row had when it left, also
+ * while its index is replaced: the old index then says it for a row the new
+ * one has not come to yet.
+ */
+export function withoutRowsLeftOut(
+  rows: ReadonlyArray<ChatMessage>,
+  window: TranscriptWindow | null,
+): ReadonlyArray<ChatMessage> {
+  if (window === null || window.focused === null) return rows;
+  const ordinals = skeletonOrdinalByRowId(window.skeleton);
+  const carriedOrdinals = skeletonOrdinalByRowId(window.carriedSkeleton);
+  const leftOut = (row: ChatMessage): boolean => {
+    const ordinal = ordinals.get(row.id);
+    if (ordinal !== undefined) return isRowLeftOut(window, ordinal);
+    const carried = carriedOrdinals.get(row.id);
+    return (
+      carried !== undefined &&
+      window.carriedSkeleton[carried]?.focusedClass === "none"
+    );
+  };
+  return rows.some(leftOut) ? rows.filter((row) => !leftOut(row)) : rows;
 }
 
 /** What a row's projection reads beyond the row itself. */

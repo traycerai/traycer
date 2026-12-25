@@ -17,6 +17,7 @@ import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useHostClient } from "@/lib/host";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { assistantTabsOf } from "@/stores/tabs/assistant-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { HeaderTab } from "@/stores/tabs/types";
@@ -36,16 +37,18 @@ export interface TracyEntry {
 
 /**
  * Whether Tracy's row is drawn. The assistant is a person's, so there is none
- * signed out or on a team's computer. An open Tracy tab keeps the row on a
- * team's computer or set to Hidden: it is the only one that stands for that tab.
+ * signed out or on a team's computer. An open Tracy tab keeps the row with
+ * Tracy off, on a team's computer or set to Hidden: it is the only one that
+ * stands for that tab.
  */
 function useTracyDrawn(open: boolean): boolean {
   const assistantTaskId = useAssistantTaskId();
+  const tracyOn = useSettingsStore((state) => state.tracyEnabled);
   const shown = useRegionShown("tracyTab");
   const ghost = useRegionGhost("tracyTab");
   const onTeamComputer = useHostOwnerTeamId(useEffectiveHostId()) !== null;
   if (assistantTaskId === null) return false;
-  return open || ((shown || ghost) && !onTeamComputer);
+  return open || (tracyOn && (shown || ghost) && !onTeamComputer);
 }
 
 /** Tracy's row, and the open tabs without the ones that row draws. */

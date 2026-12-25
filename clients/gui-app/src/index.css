@@ -545,10 +545,10 @@
   transition: z-index 0s linear 100ms;
 }
 
+[data-chat-transcript] div[data-courier-pointed]:has(> [data-courier-row-box]),
 [data-chat-transcript]
   div:has(
     > [data-courier-row-box]:is(
-      :hover,
       :focus-within,
       :has([data-courier-line] [data-state="open"])
     )
@@ -562,16 +562,20 @@
    menu is in it; the item's containment is the virtual list's own inline
    style, hence `!important`. */
 @supports not (overflow-clip-margin: 1.5rem) {
+  [data-chat-transcript]
+    div[data-courier-pointed]
+    > [data-courier-row-box]
+    > [data-row-key],
   [data-courier-row-box]:is(
-      :hover,
       :focus-within,
       :has([data-courier-line] [data-state="open"])
     )
     > [data-row-key],
   [data-chat-transcript]
+    div[data-courier-pointed]:has(> [data-courier-row-box]),
+  [data-chat-transcript]
     div:has(
       > [data-courier-row-box]:is(
-        :hover,
         :focus-within,
         :has([data-courier-line] [data-state="open"])
       )
