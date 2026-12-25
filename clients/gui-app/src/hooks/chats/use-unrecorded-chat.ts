@@ -60,21 +60,27 @@ export function useUnrecordedChat(chat: OpenChat): {
     // What is on screen stays there, also when the chat's record goes.
     !drawn &&
     conversationWanted &&
-    ownerUserId !== undefined &&
-    ownerUserId !== viewerUserId;
+    isOthers(ownerUserId, viewerUserId);
   const late = useLoadDeadline(
     asked && snapshotLoaded ? chatId : null,
     ANSWER_WAIT_MS,
   );
   const awaited = asked && !late;
-  if (snapshotLoaded && !awaited && !drawn) setDrawn(true);
+  const drawnNow = snapshotLoaded && !awaited;
+  if (drawnNow && !drawn) setDrawn(true);
   const [drawnBefore, setDrawnBefore] = useState(false);
-  const drawnUnstated =
-    record === null && snapshotLoaded && stated === undefined && !awaited;
+  const drawnUnstated = drawnNow && record === null && stated === undefined;
   if (drawnUnstated && !drawnBefore) setDrawnBefore(true);
   // A record draws the chat as what it is, whatever was drawn until then.
   if (record !== null && drawnBefore) setDrawnBefore(false);
   return { stated, awaited, drawnBefore };
+}
+
+function isOthers(
+  ownerUserId: string | undefined,
+  viewerUserId: string,
+): boolean {
+  return ownerUserId !== undefined && ownerUserId !== viewerUserId;
 }
 
 /**
