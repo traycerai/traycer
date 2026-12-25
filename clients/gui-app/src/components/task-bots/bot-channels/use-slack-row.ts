@@ -65,7 +65,7 @@ function pageOf(
   }
 }
 
-function slackIn(
+export function slackIn(
   services: readonly ChatService[] | null | undefined,
 ): ChatService | null {
   return services?.find(({ provider }) => provider === "slack") ?? null;

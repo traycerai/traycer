@@ -1,11 +1,13 @@
 import { useCallback } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
+import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { owningBotId } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
+import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /** The bot a chat speaks for in a service: the chat itself, or the bot its thread or worker belongs to. */
@@ -32,10 +34,25 @@ export function outsideBotOf(
 /** The bot of the chat a tile draws; `null` outside one, or while the task has not loaded the bot. */
 export function useOutsideBot(): OutsideBot | null {
   const session = useChatTileSession();
-  const taskId = session?.epicId ?? null;
   const address = session?.address ?? null;
-  const chatId =
-    address === null || typeof address === "string" ? address : address.chatId;
+  return useBotOfChat(
+    session?.epicId ?? null,
+    address === null || typeof address === "string" ? address : address.chatId,
+  );
+}
+
+/** The same for a transcript, also where the person reads it without a session of the chat. */
+export function useTranscriptBot(): OutsideBot | null {
+  return useBotOfChat(
+    useMaybeOpenEpicId(),
+    useMaybeChatTranscript()?.chatId ?? null,
+  );
+}
+
+function useBotOfChat(
+  taskId: string | null,
+  chatId: string | null,
+): OutsideBot | null {
   return useMaybeEpicStore(
     useShallow(
       useCallback(

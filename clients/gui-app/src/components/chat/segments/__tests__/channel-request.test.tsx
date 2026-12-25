@@ -8,6 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
@@ -20,6 +21,7 @@ import {
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { SlackChatServer } from "@/components/chat/__tests__/slack-chat-server";
 import {
   proposalFindText,
@@ -139,9 +141,12 @@ const ASKED = { state: "asked", name: null, url: null } as const;
 interface View {
   readonly courierSkin: boolean;
   readonly canEdit: boolean;
+  /** Whether the person has the chat open on its computer, not just to read. */
+  readonly session: boolean;
 }
 
-const CONVERSATION: View = { courierSkin: true, canEdit: true };
+const CONVERSATION: View = { courierSkin: true, canEdit: true, session: true };
+const READER: View = { courierSkin: true, canEdit: false, session: false };
 
 /** `segment` in a turn of the bot Reviewer's chat. */
 function mount(
@@ -173,37 +178,49 @@ function mount(
         <BotConnectorSettingsClientContext value={server}>
           <EpicSessionContext value={handle}>
             <ChatTileSessionContext
-              value={{ epicId: EPIC_ID, address: BOT_ID, hostId: HOST_ID }}
+              value={
+                view.session
+                  ? { epicId: EPIC_ID, address: BOT_ID, hostId: HOST_ID }
+                  : null
+              }
             >
               <ProposalEditContext value={view.canEdit}>
-                <CourierSkinContext value={view.courierSkin}>
-                  <TooltipProvider delayDuration={0}>
-                    <ChatExpansionTestProviders tileInstanceId="request-test">
-                      <AssistantMessageBody
-                        turnId={null}
-                        segments={[segment]}
-                        backgroundToolBlockIds={new Set<string>()}
-                        runState={null}
-                        messageId="assistant:request"
-                        elapsedStartedAt={0}
-                        turnHasOnlyAutonomousResumeSegments={false}
-                        autonomousResumeOwed={false}
-                        foldedBackgroundEvents={undefined}
-                        showCompletionFooter={false}
-                        pausedDurationMs={0}
-                        pausedSinceMs={null}
-                        completedAt={null}
-                        stopped={null}
-                        meta={null}
-                        manualRungAnchorId={null}
-                        routingSettledNoticeId={null}
-                        nextStepActions={null}
-                        forkAction={null}
-                        interviewDeliveryRetry={null}
-                      />
-                    </ChatExpansionTestProviders>
-                  </TooltipProvider>
-                </CourierSkinContext>
+                <ChatTranscriptProvider
+                  value={{
+                    chatId: BOT_ID,
+                    hostId: HOST_ID,
+                    payerHostId: null,
+                  }}
+                >
+                  <CourierSkinContext value={view.courierSkin}>
+                    <TooltipProvider delayDuration={0}>
+                      <ChatExpansionTestProviders tileInstanceId="request-test">
+                        <AssistantMessageBody
+                          turnId={null}
+                          segments={[segment]}
+                          backgroundToolBlockIds={new Set<string>()}
+                          runState={null}
+                          messageId="assistant:request"
+                          elapsedStartedAt={0}
+                          turnHasOnlyAutonomousResumeSegments={false}
+                          autonomousResumeOwed={false}
+                          foldedBackgroundEvents={undefined}
+                          showCompletionFooter={false}
+                          pausedDurationMs={0}
+                          pausedSinceMs={null}
+                          completedAt={null}
+                          stopped={null}
+                          meta={null}
+                          manualRungAnchorId={null}
+                          routingSettledNoticeId={null}
+                          nextStepActions={null}
+                          forkAction={null}
+                          interviewDeliveryRetry={null}
+                        />
+                      </ChatExpansionTestProviders>
+                    </TooltipProvider>
+                  </CourierSkinContext>
+                </ChatTranscriptProvider>
               </ProposalEditContext>
             </ChatTileSessionContext>
           </EpicSessionContext>
@@ -618,23 +635,48 @@ describe("a request to add the bot to Slack", () => {
 
   it("draws nothing for a dismissed request in the Detailed view", () => {
     mount(new SlackChatServer(NONE), proposal("slack", ASKED, true), {
+      ...CONVERSATION,
       courierSkin: false,
-      canEdit: true,
     });
 
     expect(screen.queryByText("Dismissed")).toBeNull();
     expect(sentence("Add @Reviewer to Slack")).toBeNull();
   });
 
-  it("shows somebody who may not edit the sentence alone, asking the server nothing", async () => {
+  it("shows somebody who may not edit the sentence alone where the server names nobody", async () => {
     const server = new SlackChatServer(NONE);
     const segment = proposal("slack", ASKED, false);
-    mount(server, segment, { courierSkin: true, canEdit: false });
-    await act(() => Promise.resolve());
+    mount(server, segment, { ...CONVERSATION, canEdit: false });
+    await waitFor(() => expect(server.serviceRequests).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
     expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
     expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
+    expect(server.base.requests).toEqual([]);
+    expectFoundOnce(segment);
+  });
+
+  it("tells somebody who only reads the chat who can connect Slack, with the request to copy", async () => {
+    const user = userEvent.setup();
+    const server = new SlackChatServer(NONE);
+    server.service = {
+      ...server.service,
+      whoCanConnect: "Dana Reed",
+      requestText: "Please connect Slack to our team.",
+    };
+    const segment = proposal("slack", ASKED, false);
+    mount(server, segment, READER);
+
+    await screen.findByText("Dana Reed can connect Slack");
+    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
+    await user.click(button("Copy request"));
+
+    await screen.findByRole("button", { name: "Copied" });
+    expect(await navigator.clipboard.readText()).toBe(
+      "Please connect Slack to our team.",
+    );
+    expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(server.base.requests).toEqual([]);
     expectFoundOnce(segment);
   });

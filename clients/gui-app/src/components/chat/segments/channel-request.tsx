@@ -3,12 +3,19 @@ import { ArrowUpRight, X } from "lucide-react";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
-import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
+import {
+  outsideBotName,
+  useOutsideBot,
+  useTranscriptBot,
+} from "@/components/chat/outside-bot";
 import type {
   ServiceRowBot,
   ServiceRowView,
 } from "@/components/chat/service-rows/service-row-view";
-import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
+import {
+  ServiceRequestReader,
+  ServiceRowFor,
+} from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
 import { Button } from "@/components/ui/button";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -38,8 +45,10 @@ interface ChannelRequestProps {
  */
 export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const { catalogueId, channel, renderRequest } = props;
-  const bot = useOutsideBot();
-  const rowBot = useServiceRowBot();
+  const ownBot = useOutsideBot();
+  const readBot = useTranscriptBot();
+  const bot = ownBot ?? readBot;
+  const rowBot = useServiceRowBot(bot);
   const canEdit = useCanEditProposals();
   const service = connectorCatalogueName(catalogueId);
   if (service === null) return null;
@@ -64,15 +73,24 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
           footer: null,
         })
       : null;
-  if (!canEdit || rowBot === null)
-    return renderRequest({
-      kind: "Connector",
-      readOnly: !canEdit,
-      subject: `Add ${name} to ${service}`,
-      verdict: null,
-      body: <ChannelAsk {...card} />,
-      footer: null,
-    });
+  if (!canEdit || rowBot === null) {
+    const ask = (footer: ReactNode): ReactNode =>
+      renderRequest({
+        kind: "Connector",
+        readOnly: !canEdit,
+        subject: `Add ${name} to ${service}`,
+        verdict: null,
+        body: <ChannelAsk {...card} />,
+        footer,
+      });
+    return rowBot === null ? (
+      ask(null)
+    ) : (
+      <ServiceRequestReader catalogueId={catalogueId} bot={rowBot.key}>
+        {ask}
+      </ServiceRequestReader>
+    );
+  }
   return <OpenChannelRequest {...card} rowBot={rowBot} />;
 }
 
