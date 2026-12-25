@@ -283,7 +283,7 @@ function ExistingTrigger(props: {
   const webhook = binding.provider === "webhook";
   const label = props.namesHeld
     ? unreadScopeLabel(binding.provider, descriptor, draft.scopeKey)
-    : scopeLabel(binding.provider, props.options, draft.scopeKey);
+    : scopeLabel(binding.provider, descriptor, props.options, draft.scopeKey);
   const mentions = mixedMentions(descriptor, binding);
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
@@ -937,12 +937,17 @@ function mixedMentions(
 
 function scopeLabel(
   provider: ConnectorProviderId,
+  descriptor: ConnectorBindingSchema,
   options: BotTriggerScopeOptions["options"],
   key: string,
 ): string {
   if (provider === "webhook") return "Incoming webhook";
   const match = options.find((option) => option.key === key);
-  return shownLabel(match?.label ?? "", unnamedPlace(provider, key));
+  const unnamed =
+    key === ALL_SCOPE
+      ? allPlacesLabel(descriptor)
+      : unnamedPlace(provider, key);
+  return shownLabel(match?.label ?? "", unnamed);
 }
 
 /** What a row watches, where the place's name is not read: never its key. */

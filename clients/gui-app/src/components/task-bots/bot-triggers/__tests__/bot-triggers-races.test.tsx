@@ -401,7 +401,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
 });
 
 describe("Triggers scope labels", () => {
-  it("shows an option whose label sanitizes to nothing as its key", async () => {
+  it("shows an option whose label sanitizes to nothing as a count, not its key", async () => {
     const server = createServer({
       options: [{ key: "repo:2", label: "‮ \n\t" }],
     });
@@ -410,20 +410,20 @@ describe("Triggers scope labels", () => {
 
     openCombobox("Scope");
 
-    expect(screen.getByRole("option", { name: "repo:2" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "1 repository" })).toBeTruthy();
   });
 
-  it("shows a stored scope the loaded page does not list by its key", async () => {
+  it("shows a stored scope the loaded page does not list without its key", async () => {
     const missing = { ...MAIN_ONLY, scopeKey: "repo:9" };
     const server = createServer({ bindings: [missing] });
     mount(server, BASE);
     await scopeLoaded("Linear");
 
-    expect(screen.getByText("repo:9")).toBeTruthy();
+    expect(screen.getByText("1 repository")).toBeTruthy();
     expect(branchInput().value).toBe("main");
   });
 
-  it("shows a stored scope whose label sanitizes to nothing by its key", async () => {
+  it("shows a stored scope whose label sanitizes to nothing without its key", async () => {
     const server = createServer({
       bindings: [{ ...MAIN_ONLY, scopeKey: "repo:2" }],
       options: [
@@ -434,7 +434,7 @@ describe("Triggers scope labels", () => {
     mount(server, BASE);
     await scopeLoaded("Linear");
 
-    expect(screen.getByText("repo:2")).toBeTruthy();
+    expect(screen.getByText("1 repository")).toBeTruthy();
   });
 });
 

@@ -603,7 +603,7 @@ function ProposalAccount({
       <SelectContent>
         {view.accounts.map((row) => (
           <SelectItem key={row.installKey} value={row.installKey}>
-            {row.accountDisplayName ?? row.installKey}
+            {row.accountDisplayName ?? "1 account"}
           </SelectItem>
         ))}
       </SelectContent>
