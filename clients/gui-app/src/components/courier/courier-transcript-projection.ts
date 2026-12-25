@@ -8,7 +8,11 @@ import {
   personMessageOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
-import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  assistantRowId,
+  assistantRowTurnKey,
+  chatTranscriptEventRowId,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   skeletonOrdinalByRowId,
@@ -279,6 +283,8 @@ function courierDayStarts(
  * name yet takes its place from its block. A live row neither names is drawn
  * after every row they do, so it follows one of those rows when every row
  * after that one is loaded; nothing is known to be next to anything after it.
+ * While the index is replaced, a place past the old one that has no name yet is
+ * such a live row too: the new count already has it.
  * Asked only for rows that could join, so the loaded rows are listed once, at
  * the first question.
  */
@@ -287,7 +293,9 @@ export function courierRowsAdjacent(
   transcriptWindow: TranscriptWindow | null,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
-  const { rowCount } = transcriptWindow;
+  const { rowCount, carriedSkeleton } = transcriptWindow;
+  const addedSince = (ordinal: number): boolean =>
+    carriedSkeleton.length > 0 && ordinal >= carriedSkeleton.length;
   let loaded: ReadonlySet<string> | null = null;
   const { ordinalOf, rowIdAt } = courierRowPlaces(transcriptWindow);
   return (earlier, later) => {
@@ -299,7 +307,8 @@ export function courierRowsAdjacent(
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
       const rowId = rowIdAt(ordinal);
-      if (rowId === undefined || !loaded.has(rowId)) return false;
+      if (rowId === undefined ? !addedSince(ordinal) : !loaded.has(rowId))
+        return false;
     }
     return true;
   };
@@ -333,11 +342,20 @@ export function courierRowPlaces(
       ? ordinal
       : undefined;
   };
+  const namedAt = (rowId: string): number | undefined =>
+    skeletonOrdinalByRowId(skeleton).get(rowId) ??
+    blockRows().ordinalByRowId.get(rowId) ??
+    carriedOrdinalOf(rowId);
   return {
-    ordinalOf: (rowId) =>
-      skeletonOrdinalByRowId(skeleton).get(rowId) ??
-      blockRows().ordinalByRowId.get(rowId) ??
-      carriedOrdinalOf(rowId),
+    ordinalOf: (rowId) => {
+      const turnKey = assistantRowTurnKey(rowId);
+      return (
+        namedAt(rowId) ??
+        // A message that steers a running turn cuts it at once, and only the
+        // next index names the pieces: until then they stand where it stood.
+        (turnKey === null ? undefined : namedAt(assistantRowId(turnKey)))
+      );
+    },
     rowIdAt,
   };
 }
