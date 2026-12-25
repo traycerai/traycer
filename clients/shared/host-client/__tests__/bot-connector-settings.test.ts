@@ -157,7 +157,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-triggers",
+        "connector-usage-appearance,connector-usage-triggers,connector-usage-computer,connector-trigger-answers",
     });
   });
 
@@ -295,6 +295,10 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
       BOT_QUERY,
     );
+    expect(sent[0]?.request.headers).toMatchObject({
+      "x-traycer-host-capabilities":
+        "connector-usage-computer,connector-trigger-answers",
+    });
   });
 
   it("reads a proposal decision with proposalRef and requires matching receipt evidence", async () => {
@@ -1904,6 +1908,92 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
     ]);
     expect(await levelsSent(undefined)).toEqual([]);
   });
+
+  it("sends the services and priorities a count is narrowed to", async () => {
+    const { query } = await sendOne(json(200, { counts: [] }), {
+      op: "counts.list",
+      query: {
+        ...BOT,
+        provider: "pagerduty",
+        installKey: "P1",
+        scopeKeys: ["all"],
+        want: "week",
+        serviceIds: ["service-a", "service-b"],
+        priorityIds: ["priority-1"],
+      },
+    });
+
+    expect(query.filter(([key]) => /^(service|priority)/u.test(key))).toEqual([
+      ["serviceId", "service-a"],
+      ["serviceId", "service-b"],
+      ["priorityId", "priority-1"],
+    ]);
+  });
+
+  it("reads a page of what a service sent a bot, asking before a cursor only when given one", async () => {
+    const event = {
+      deliveryId: "delivery-a",
+      at: STAMP,
+      title: "Checkout is failing",
+      level: "high",
+      place: null,
+    };
+    const asked = {
+      ...BOT,
+      environmentId: "env-1",
+      provider: "pagerduty",
+      installKey: "P1",
+    } as const;
+    const page = json(200, {
+      received: [{ ...event, newerField: true }],
+      next: "cursor-2",
+    });
+
+    expect(await sendOne(page, { op: "received.list", query: asked })).toEqual({
+      result: {
+        kind: "ok",
+        answer: {
+          op: "received.list",
+          page: { received: [event], next: "cursor-2" },
+        },
+      },
+      method: "GET",
+      path: "/api/connector-bindings/received",
+      query: Object.entries(asked),
+      body: null,
+    });
+    const later = await sendOne(page, {
+      op: "received.list",
+      query: { ...asked, before: "cursor-2" },
+    });
+    expect(later.query).toContainEqual(["before", "cursor-2"]);
+  });
+
+  it.each([
+    [403, {}, { kind: "forbidden" }],
+    [
+      200,
+      { received: [{ deliveryId: "delivery-a" }] },
+      { kind: "unavailable" },
+    ],
+  ])(
+    "answers a refused or unreadable page of received events (%i) without one",
+    async (status, body, expected) => {
+      const { transport } = transportAnswering(json(status, body));
+
+      expect(
+        await call(transport, {
+          op: "received.list",
+          query: {
+            ...BOT,
+            environmentId: "env-1",
+            provider: "pagerduty",
+            installKey: "P1",
+          },
+        }),
+      ).toEqual(expected);
+    },
+  );
 
   it("lists what a bot may do without asking", async () => {
     expect(
