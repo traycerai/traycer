@@ -77,7 +77,7 @@ export function useApplyRequestedConnectorsPage(): void {
       .getState()
       .requestReveal("mcp-servers", connectorAnchor(requested.catalogueId));
     const reread = rereadConnectors(queries, requested.environmentId);
-    // A row has no "Add to a bot" while it is read again.
+    // The choice opens on what is there now, not on what was read before.
     if (requested.addToBot === true)
       void reread.then(() => requestBotChoice(requested));
   }, [data, isError, isPending, queries, requested]);

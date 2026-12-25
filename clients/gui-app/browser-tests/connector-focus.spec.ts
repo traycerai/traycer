@@ -38,7 +38,14 @@ function buttonIn(page: Page, id: string, name: string): Locator {
 }
 
 const tile = (page: Page, id: string, name: string): Locator =>
-  buttonIn(page, id, `Connect ${name}`);
+  connector(page, id).getByRole("button", {
+    name: `Connect ${name}`,
+    exact: true,
+    includeHidden: true,
+  });
+
+const yoursTab = (page: Page, count: number): Locator =>
+  page.getByRole("tab", { name: `Your connectors ${String(count)}` });
 
 const more = (page: Page, id: string, name: string): Locator =>
   buttonIn(page, id, `More for ${name}`);
@@ -84,13 +91,13 @@ test("Turn on keeps focus on the row, on its menu", async ({ page }) => {
 });
 
 for (const service of SERVICES) {
-  test(`disconnecting ${service.disconnects} hands focus to its tile`, async ({
+  test(`disconnecting ${service.disconnects} hands focus to your connectors' tab`, async ({
     page,
   }) => {
     await disconnect(page, service.id, service.name);
     await answer(page);
 
-    await expect(tile(page, service.id, service.name)).toBeFocused();
+    await expect(yoursTab(page, 5)).toBeFocused();
   });
 }
 
