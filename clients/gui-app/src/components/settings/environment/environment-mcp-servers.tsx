@@ -754,9 +754,9 @@ function DisconnectServiceDialog(props: {
       onOpenChange={props.onClose}
       title={disconnectTitle(disconnect.name)}
       description={disconnectReach(
-        personal,
-        name,
+        { personal, name },
         disconnect.name,
+        disconnect.ends.catalogueId,
         disconnect.bots?.length ?? null,
       )}
       cascadeSummary={null}

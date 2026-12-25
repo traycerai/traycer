@@ -361,6 +361,10 @@ export class ConnectorListWorld {
       }
       return jsonEnvironmentAnswer({});
     }
+    if (route === "connector-services/pagerduty/webhook/switch-on") {
+      this.change("pagerduty", { reason: null });
+      return jsonEnvironmentAnswer({});
+    }
     if (route === "items/mcp_server")
       return jsonEnvironmentAnswer({
         item: null,
