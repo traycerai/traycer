@@ -75,8 +75,8 @@ export interface SkillChangeStanding {
    * or declining it: that change says what became of it, where both are shown.
    */
   readonly onlyDecides: boolean;
-  /** The version it accepted as it was; `null` for none, or while not known. */
-  readonly accepts: string | null;
+  /** It waited for a decision, though it can have been live here at once. */
+  readonly waited: boolean;
 }
 
 /** Where a change stands before anything is read: what its stamp says. */
@@ -146,7 +146,7 @@ export function standingOf(
         : null,
     reviewable: false,
     onlyDecides: false,
-    accepts: null,
+    waited: change.waiting,
   };
   const entry = history?.versions.find(
     ({ version }) => version === change.version,
@@ -159,13 +159,13 @@ export function standingOf(
       entry,
     );
   const settled = entry?.settled;
+  const waited = entry !== undefined && entry.decided !== null;
   // A merge changed the skill itself, as any other update.
-  if (!change.settles || settled === null) return applied;
+  if (!change.settles || settled === null) return { ...applied, waited };
   return {
     ...applied,
     outcome: decidedAs(settled),
     onlyDecides: true,
-    accepts: settled?.took === "request" ? settled.request : null,
   };
 }
 

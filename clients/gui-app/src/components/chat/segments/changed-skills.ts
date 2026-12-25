@@ -36,14 +36,11 @@ export function madeChanges(
   run: readonly SkillChangeStanding[],
 ): readonly SkillChangeStanding[] {
   return run.filter(
-    ({ onlyDecides, accepts, change: { skillId } }, index) =>
+    ({ onlyDecides, change: { skillId } }, index) =>
       !onlyDecides ||
-      !run.slice(0, index).some(
-        // One that was live here at once can still have waited for others.
-        ({ change }) =>
-          change.skillId === skillId &&
-          (change.waiting || change.version === accepts),
-      ),
+      !run
+        .slice(0, index)
+        .some(({ change, waited }) => waited && change.skillId === skillId),
   );
 }
 
