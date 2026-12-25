@@ -133,6 +133,8 @@ export function DiscordFailed(props: {
 /** A row while Discord's page is open in the browser. */
 export function DiscordTrip(props: {
   readonly trip: NonNullable<DiscordListing["trip"]>;
+  /** The window holds every control. */
+  readonly held: boolean;
 }): ReactNode {
   const { view, tryAgain, leave } = props.trip;
   /** The approval whose code is being typed. The next one starts without. */
@@ -170,8 +172,8 @@ export function DiscordTrip(props: {
           entering ? null : (
             <>
               <AttemptWaysOn
-                locked={false}
-                cancelLocked={false}
+                locked={props.held}
+                cancelLocked={props.held}
                 look="row"
                 view={view}
                 onEnterCode={() => setTyping(view.phase)}
@@ -179,7 +181,7 @@ export function DiscordTrip(props: {
               />
               {cancels ? (
                 <CancelButton
-                  disabled={phase === "cancelling"}
+                  disabled={phase === "cancelling" || props.held}
                   onCancel={leave}
                 />
               ) : null}
@@ -190,7 +192,7 @@ export function DiscordTrip(props: {
       {entering ? (
         <ConnectorRowPanel>
           <ReturnCodeEntry
-            locked={false}
+            locked={props.held}
             look="row"
             view={view}
             name={NAME}

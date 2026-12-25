@@ -25,6 +25,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import { DiscordTrip } from "@/components/settings/environment/discord-connection-row";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   createServer,
@@ -290,6 +291,33 @@ async function finishPage(server: string): Promise<void> {
   discord.finish(server);
   act(() => discordPage.starts[0].onEnd("connected"));
 }
+
+describe("a trip to Discord's page while the window holds every control", () => {
+  it.each([true, false])("holds its ways on: %s", async (held) => {
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    const view: ReturnView = {
+      ...failedTrip({}),
+      state: { kind: "waiting", copied: false },
+      failure: null,
+    };
+    render(
+      <DiscordTrip
+        trip={{ view, serverId: null, tryAgain: vi.fn(), leave: vi.fn() }}
+        held={held}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const offered = await screen.findAllByRole("button");
+    expect(offered.length).toBeGreaterThan(1);
+    expect(offered.map((button) => button.hasAttribute("disabled"))).toEqual(
+      offered.map(() => held),
+    );
+  });
+});
 
 describe("connecting Discord from the list", () => {
   it("adds the picked bot to the server that Discord's page ends in", async () => {

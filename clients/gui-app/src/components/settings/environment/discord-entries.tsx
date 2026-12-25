@@ -42,7 +42,7 @@ export function discordEntryRows(
       Number(first.serverId === joined?.serverId),
   );
   return [
-    ...(coming ? [comingRow(discord)] : []),
+    ...(coming ? [comingRow(discord, page)] : []),
     ...discord.waits.map((wait) => ({
       key: `${DISCORD}:${wait.id}`,
       serverName: null,
@@ -61,8 +61,13 @@ export function discordEntryRows(
 }
 
 /** What an add or a trip shows in its row, or null once that is over. */
-function workIn({ failed, trip }: DiscordListing, serverId: string | null) {
-  if (trip?.serverId === serverId) return <DiscordTrip trip={trip} />;
+function workIn(
+  { failed, trip }: DiscordListing,
+  serverId: string | null,
+  held: boolean,
+) {
+  if (trip?.serverId === serverId)
+    return <DiscordTrip trip={trip} held={held} />;
   if (failed?.serverId === serverId) return <DiscordFailed {...failed} />;
   return null;
 }
@@ -78,7 +83,10 @@ function attemptIn(
   return trip === null && adding?.serverId === serverId ? "adding" : null;
 }
 
-function comingRow(discord: DiscordListing): DiscordEntryRow {
+function comingRow(
+  discord: DiscordListing,
+  page: ConnectorListPage,
+): DiscordEntryRow {
   return {
     key: DISCORD,
     serverName: null,
@@ -86,7 +94,7 @@ function comingRow(discord: DiscordListing): DiscordEntryRow {
     attempt: attemptIn(discord, null),
     awaitsAdmin: false,
     connected: false,
-    content: workIn(discord, null) ?? <DiscordComing />,
+    content: workIn(discord, null, page.held) ?? <DiscordComing />,
   };
 }
 
@@ -97,7 +105,7 @@ function serverRow(
   coming: boolean,
 ): DiscordEntryRow {
   const { serverId } = server;
-  const work = workIn(discord, serverId);
+  const work = workIn(discord, serverId, page.held);
   const refused =
     discord.joined?.serverId === serverId && discord.joined.refused !== null;
   const arrived = !coming && discord.arrived === serverId;
