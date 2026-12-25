@@ -15,7 +15,11 @@ import {
   saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
-import { GITHUB_DESCRIPTOR } from "./bot-settings-dialog-trigger-support";
+import {
+  GITHUB_DESCRIPTOR,
+  SENTRY_NEW_ISSUE_DESCRIPTOR,
+  formSaveButton,
+} from "./bot-settings-dialog-trigger-support";
 import { useEffect } from "react";
 import {
   createMemoryHistory,
@@ -64,6 +68,10 @@ import {
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSystemTabModalController } from "@/stores/tabs/use-system-tab-modal";
 import { connectorVisit } from "./connector-settings-visit-mock";
+import {
+  choosePlace,
+  openService,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 
 setupDialogChannelsHooks();
 
@@ -80,7 +88,7 @@ async function editTriggerService(
   const service = await within(dialog).findByTestId(
     `bot-trigger-service-${provider}`,
   );
-  await user.click(within(service).getByRole("button", { name: "Edit" }));
+  await user.click(within(service).getByRole("button", { name: /^Edit / }));
   return service;
 }
 
@@ -242,7 +250,7 @@ describe("the bot settings dialog's Triggers section", () => {
       name: "New Linear trigger",
     });
     expect(
-      await within(trigger).findByRole("combobox", { name: "Scope" }),
+      await within(trigger).findByTestId("bot-trigger-scope-linear"),
     ).toBeTruthy();
     expect(
       within(returnedDialog).queryByRole("button", { name: "Connect Linear" }),
@@ -366,7 +374,7 @@ describe("the bot settings dialog's Triggers section", () => {
     },
   );
 
-  it("sends a trigger edit on the dialog Save and closes", async () => {
+  it("sends a trigger edit on its form's Save and closes the form", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       bindings: [LINEAR_ROW],
@@ -381,13 +389,12 @@ describe("the bot settings dialog's Triggers section", () => {
       name: "Branch",
     });
     fireEvent.change(branch, { target: { value: "release" } });
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
+    await user.click(formSaveButton());
 
     await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      expect(
+        within(dialog).queryByRole("group", { name: "Edit Linear trigger" }),
+      ).toBeNull();
     });
     expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
     expect(opsOf(server, "bindings.update")).toEqual([
@@ -710,6 +717,98 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(useBotSettingsDialogStore.getState().target).toBe(opening);
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
+});
+
+describe("closing the window over a new Sentry trigger", () => {
+  async function openNewSentryTrigger(server: Server): Promise<HTMLElement> {
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const form = await openService("Sentry");
+    await waitFor(() => {
+      expect(formSaveButton()).toHaveProperty("disabled", false);
+    });
+    return form;
+  }
+
+  function sentryServer(
+    failure: Server["state"]["bindingCreateFailure"],
+  ): Server {
+    return createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [SENTRY_NEW_ISSUE_DESCRIPTOR],
+      options: [{ key: "project:123", label: "Inbox" }],
+      bindingCreateFailure: failure,
+    });
+  }
+
+  const question = { name: "Save changes to Triage Bot?" };
+
+  it("closes without asking while the form holds only what it opened with", async () => {
+    const server = sentryServer(null);
+    const user = userEvent.setup();
+    await openNewSentryTrigger(server);
+
+    await user.keyboard("{Escape}");
+
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    expect(screen.queryByRole("dialog", question)).toBeNull();
+    expect(opsOf(server, "bindings.create")).toEqual([]);
+  });
+
+  it.each([
+    { answer: "stores it", failure: null },
+    { answer: "fails", failure: { kind: "unavailable" } as const },
+  ])(
+    "asks after a change, and Save sends the trigger when the server $answer",
+    async ({ failure }) => {
+      const server = sentryServer(failure);
+      const user = userEvent.setup();
+      await openNewSentryTrigger(server);
+      await choosePlace(user, "sentry", "Inbox");
+      await user.click(screen.getByRole("tab", { name: "Profile" }));
+
+      await user.keyboard("{Escape}");
+      const asked = await screen.findByRole("dialog", question);
+      await user.click(within(asked).getByRole("button", { name: /^Save/ }));
+
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.create")).toMatchObject([
+          {
+            binding: {
+              provider: "sentry",
+              installKey: "S1",
+              scopeKey: "project:123",
+              triggers: [{ kind: "issue.created", parameters: {} }],
+            },
+          },
+        ]);
+        expect(screen.queryByRole("dialog", question)).toBeNull();
+      });
+      if (failure === null) {
+        await waitFor(() => {
+          expect(useBotSettingsDialogStore.getState().target).toBeNull();
+        });
+        return;
+      }
+      expect(
+        screen
+          .getByRole("tab", { name: "Triggers" })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      const form = within(
+        screen.getByRole("group", { name: "New Sentry trigger" }),
+      );
+      expect(form.getByTestId("bot-trigger-scope-sentry").textContent).toBe(
+        "Inbox",
+      );
+      expect(
+        form
+          .getByRole("checkbox", { name: "Issue created" })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(form.getByText("Couldn't save")).toBeTruthy();
+    },
+  );
 });
 
 /**

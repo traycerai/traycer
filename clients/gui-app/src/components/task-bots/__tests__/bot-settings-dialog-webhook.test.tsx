@@ -28,6 +28,11 @@ import {
   openBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  cancelForm,
+  openService,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { SENTRY_NEW_ISSUE_DESCRIPTOR } from "./bot-settings-dialog-trigger-support";
 
 const WEBHOOK_DESCRIPTOR: ConnectorTriggerDescriptor = {
   provider: "webhook",
@@ -502,4 +507,32 @@ it("blocks Save only for the issuing bot and keeps a late key out of a reopened 
   );
   expect(screen.queryByTestId("bot-webhook-key")).toBeNull();
   expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
+});
+
+it("keeps the webhook's address and one-time key after another service's form was opened and closed", async () => {
+  const user = userEvent.setup();
+  const server = createServer({
+    descriptors: [WEBHOOK_DESCRIPTOR, SENTRY_NEW_ISSUE_DESCRIPTOR],
+    nextWebhook: FIRST_WEBHOOK,
+    options: [],
+  });
+  openDialogAtTab(server, OWNER_ID, false, "triggers");
+  await user.click(await screen.findByTestId("bot-webhook-create"));
+  await waitForInstalledWebhook(server, FIRST_WEBHOOK.installKey);
+  expect(screen.getByTestId("bot-webhook-key").textContent).toBe(
+    FIRST_WEBHOOK.key,
+  );
+
+  await openService("Sentry");
+  // The list, webhook and all, is out of sight while the form is open.
+  expect(screen.queryByRole("group", { name: "Webhook" })).toBeNull();
+  await cancelForm(user);
+
+  const webhook = within(screen.getByRole("group", { name: "Webhook" }));
+  expect(webhook.getByTestId("bot-webhook-url").textContent).toBe(
+    FIRST_WEBHOOK.url,
+  );
+  expect(webhook.getByTestId("bot-webhook-key").textContent).toBe(
+    FIRST_WEBHOOK.key,
+  );
 });

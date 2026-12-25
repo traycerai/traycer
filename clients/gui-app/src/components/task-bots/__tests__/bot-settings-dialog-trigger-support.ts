@@ -1,5 +1,5 @@
 import { KEY, PUSH_SCHEMA } from "./bot-settings-dialog-channels-support";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -41,6 +41,33 @@ function githubBinding(id: string, installKey: string): ConnectorBindingWrite {
     provider: "github",
     installKey,
   };
+}
+
+/** A named Sentry install offering the event a new trigger starts with. */
+export const SENTRY_NEW_ISSUE_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  ...SENTRY_DESCRIPTOR,
+  bindingSchema: {
+    ...SENTRY_DESCRIPTOR.bindingSchema,
+    triggers: [
+      {
+        kind: "issue.created",
+        label: "Issue created",
+        sender: "system",
+        requiresExistingConversation: false,
+        addressesBot: false,
+        parameters: [],
+      },
+    ],
+  },
+  installs: [{ installKey: "S1", accountDisplayName: "acme" }],
+};
+
+/** The open trigger form's own Save. */
+export function formSaveButton(): HTMLElement {
+  const form = screen.getByRole("group", {
+    name: /^(New|Edit) .+ trigger$/,
+  });
+  return within(form).getByRole("button", { name: /^Save/ });
 }
 
 export const G1_ROW = githubBinding("g1", "G1");

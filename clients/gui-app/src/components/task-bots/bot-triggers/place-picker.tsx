@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import {
   FailedLine,
@@ -20,9 +20,10 @@ import {
   unnamedPlace,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import { scopeLabels } from "@/hooks/bot-triggers/trigger-form-services";
-import type {
-  BotTriggerScopeOption,
-  BotTriggerScopeOptions,
+import {
+  useNextPages,
+  type BotTriggerScopeOption,
+  type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import {
   useWeekCounts,
@@ -47,6 +48,8 @@ export function PlacePicker(props: {
   /** What the service calls a place, as its descriptor names the kind. */
   readonly kind: string;
   readonly scopeKey: string | null;
+  /** The trigger is saved already, and keeps a place that is no longer listed. */
+  readonly saved: boolean;
   /** An event is ticked and no place is chosen, which keeps Save off. */
   readonly missing: boolean;
   readonly scope: BotTriggerScopeOptions;
@@ -63,23 +66,19 @@ export function PlacePicker(props: {
     key,
     label: shownLabel(label, unnamedPlace(provider, key)),
   }));
+  const { known, unlisted } = useStoredPlace(provider, scopeKey, scope, listed);
   if (
     scope.status === "ready" &&
     listed.length === 0 &&
     !scope.hasMore &&
-    (scopeKey === null || scopeKey === ALL_SCOPE)
+    (scopeKey === null || scopeKey === ALL_SCOPE || !props.saved)
   )
     return (
       <p role="status" className="text-ui-xs text-muted-foreground">
         No {labels.plural} available. Check your access.
       </p>
     );
-  const chosen = chosenPlace(provider, scopeKey, scope, listed);
-  // A place the service doesn't list any more is still what the trigger has.
-  const places =
-    chosen === null || listed.some(({ key }) => key === chosen.key)
-      ? listed
-      : [chosen, ...listed];
+  const chosen = known ?? unlisted;
   const text =
     chosen?.label ??
     (scopeKey === null ? labels.prompt : `Loading ${labels.plural}`);
@@ -88,7 +87,7 @@ export function PlacePicker(props: {
       <SelectTrigger
         popup="dialog"
         size="sm"
-        className="w-full"
+        className="w-full pointer-coarse:min-h-11"
         disabled={props.disabled}
         aria-label={`${labels.name}: ${text}`}
         aria-invalid={props.missing}
@@ -104,7 +103,7 @@ export function PlacePicker(props: {
         className="w-(--radix-popover-trigger-width)"
       >
         <PlaceList
-          places={places}
+          places={unlisted === null ? listed : [unlisted, ...listed]}
           chosen={chosen?.key ?? null}
           plural={labels.plural}
           scope={scope}
@@ -119,18 +118,26 @@ export function PlacePicker(props: {
   );
 }
 
-/** The trigger's place by name; null while that name is still being read. */
-function chosenPlace(
+/**
+ * The place a trigger has: as the service lists it, or by its number where the
+ * whole list was read without it. Neither while its name is still being read,
+ * which can take later pages.
+ */
+function useStoredPlace(
   provider: ConnectorProviderId,
   scopeKey: string | null,
   scope: BotTriggerScopeOptions,
   listed: readonly Place[],
-): Place | null {
-  if (scopeKey === null) return null;
-  const place = listed.find(({ key }) => key === scopeKey);
-  if (place !== undefined) return place;
-  if (scope.status === "loading") return null;
-  return { key: scopeKey, label: unnamedPlace(provider, scopeKey) };
+): { readonly known: Place | null; readonly unlisted: Place | null } {
+  const known = listed.find(({ key }) => key === scopeKey) ?? null;
+  const missing = scopeKey !== null && known === null;
+  const seeking = missing && scope.hasMore && !scope.moreFailed;
+  useNextPages(scope, seeking);
+  const unlisted =
+    missing && !seeking && scope.status !== "loading"
+      ? { key: scopeKey, label: unnamedPlace(provider, scopeKey) }
+      : null;
+  return { known, unlisted };
 }
 
 function PlaceList(props: {
@@ -158,7 +165,8 @@ function PlaceList(props: {
     if (left <= NEXT_PAGE_MARGIN_PX) void scope.loadMore();
   }
   // A search can leave too few rows to scroll, with matches on later pages.
-  useLayoutEffect(loadNearEnd);
+  // After layout effects: the options' own drops any page asked for before it.
+  useEffect(loadNearEnd);
 
   const rested = useDebouncedValue(firstRow, SCROLL_REST_MS);
   const weeks = useWeekCounts(
@@ -201,6 +209,7 @@ function PlaceList(props: {
                 <CommandItem
                   key={key}
                   value={key}
+                  className="pointer-coarse:min-h-11"
                   data-checked={key === chosen}
                   aria-checked={key === chosen}
                   onSelect={() => props.onPick(key)}
@@ -239,7 +248,8 @@ function PlacesRead(props: {
   readonly empty: boolean;
 }) {
   const { plural, scope } = props;
-  if (scope.status === "loading" || props.waiting)
+  const again = scope.status === "unavailable" && scope.refreshing;
+  if (scope.status === "loading" || again || props.waiting)
     return <LoadingLine text={`Loading ${plural}`} className="px-3 py-2" />;
   if (scope.status === "unavailable" || scope.moreFailed) {
     const retry = scope.moreFailed ? () => void scope.loadMore() : scope.retry;
@@ -247,7 +257,17 @@ function PlacesRead(props: {
       <div className="flex flex-col items-start gap-1 px-3 py-2">
         <FailedLine text={`Couldn't load ${plural}`} className={undefined} />
         {retry === null ? null : (
-          <Button type="button" variant="link" size="inline" onClick={retry}>
+          <Button
+            type="button"
+            variant="link"
+            size="inline"
+            className="pointer-coarse:min-h-11"
+            onClick={retry}
+            onKeyDown={(event) => {
+              // The list takes Enter for the place its cursor is on.
+              if (event.key === "Enter") event.stopPropagation();
+            }}
+          >
             Try again
           </Button>
         )}

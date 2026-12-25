@@ -13,6 +13,7 @@ import {
   G1_ROW,
   G2_ROW,
   chooseScope,
+  formSaveButton,
 } from "./bot-settings-dialog-trigger-support";
 import {
   act,
@@ -25,6 +26,7 @@ import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
+  buttonOf,
   createServer,
   DISABLED_SLACK,
   opsOf,
@@ -280,11 +282,11 @@ describe("bot settings dialog trigger drafts", () => {
 
     const dialog = await screen.findByRole("dialog");
     const card = within(dialog).getByRole("group", {
-      name: "GitHub (acme-org)",
+      name: "New GitHub (acme-org) trigger",
     });
-    await within(card).findByRole("combobox", { name: "Scope" });
+    await within(card).findByTestId("bot-trigger-scope-github");
     await user.click(within(card).getByRole("checkbox", { name: "Push" }));
-    expect(saveButton().disabled).toBe(true);
+    expect(buttonOf(formSaveButton()).disabled).toBe(true);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
 
     const reads = opsOf(server, "bindings.list").length;
@@ -298,11 +300,12 @@ describe("bot settings dialog trigger drafts", () => {
     await waitFor(() => {
       expect(opsOf(server, "bindings.list")).toHaveLength(reads + 1);
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(buttonOf(formSaveButton()).disabled).toBe(true);
     held.resolve();
     server.state.bindingsGate = null;
     await within(dialog).findByText("Couldn't load Triggers.");
-    expect(saveButton().disabled).toBe(true);
+    // No form is drawn over a failed read, so there is nothing to press.
+    expect(within(dialog).queryByRole("group", { name: /^New / })).toBeNull();
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);

@@ -1,6 +1,5 @@
 import {
   deferred,
-  host,
   OWNER_ID,
   KEY,
   dialogState,
@@ -12,11 +11,14 @@ import {
 import {
   SENTRY_DESCRIPTOR,
   chooseScope,
+  formSaveButton,
 } from "./bot-settings-dialog-trigger-support";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
+  choosePlace,
+  openPlaces,
   openService,
   stored,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
@@ -373,11 +375,8 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     });
     const user = userEvent.setup();
     openDialog(server, OWNER_ID, false);
-    await openHandAuthoredTrigger(
-      user,
-      await screen.findByRole("dialog"),
-      "GitLab",
-    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
     const card = within(await screen.findByRole("group", { name: "GitLab" }));
 
     expect(await card.findByText("Project 42")).toBeTruthy();
@@ -400,10 +399,12 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await screen.findByRole("dialog"),
       "GitLab",
     );
-    const card = within(await screen.findByRole("group", { name: "GitLab" }));
-    const scope = await card.findByRole("combobox", { name: "Scope" });
-    await chooseScope(user, scope, "Project 43");
-    await chooseScope(user, scope, "acme/web");
+    const card = within(
+      await screen.findByRole("group", { name: "New GitLab trigger" }),
+    );
+    const scope = await card.findByTestId("bot-trigger-scope-gitlab");
+    await choosePlace(user, "gitlab", "Project 43");
+    await choosePlace(user, "gitlab", "acme/web");
     await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
 
     server.state.options = [{ key: "project:43", label: "" }];
@@ -412,7 +413,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     await waitFor(() => expect(scope.textContent).toBe("Project 44"));
   });
 
-  it("offers More instead of an empty notice when the first project is on the next page", async () => {
+  it("reads on to the next page, with no empty notice, when the first project is there", async () => {
     const server = createServer({
       channels: [],
       descriptors: [GITLAB_DESCRIPTOR],
@@ -426,13 +427,14 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await screen.findByRole("dialog"),
       "GitLab",
     );
-    const card = within(await screen.findByRole("group", { name: "GitLab" }));
-    const more = await card.findByRole("button", { name: "More" });
+    const card = within(
+      await screen.findByRole("group", { name: "New GitLab trigger" }),
+    );
+    await openPlaces(user, "gitlab");
+    expect(
+      await screen.findByRole("option", { name: "Later project" }),
+    ).toBeTruthy();
     expect(card.queryByText(/No projects available/)).toBeNull();
-    await user.click(more);
-    const scope = await card.findByRole("combobox", { name: "Scope" });
-    await waitFor(() => expect(scope.textContent).toBe("Later project"));
-    expect(card.queryByRole("button", { name: "More" })).toBeNull();
   });
 
   it.each<{
@@ -715,10 +717,6 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
   ])(
     "has $notes note after its save, when the server then $after",
     async ({ gitlabConnected, notes }) => {
-      // The host refuses the new look, which keeps the dialog open after the
-      // trigger's save without reading any connector setting again.
-      host.methods.add("epic.setChatAppearance");
-      host.appearanceUpdated = false;
       const server = createServer({
         channels: [],
         descriptors: [LISTED_GITLAB],
@@ -728,29 +726,19 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
         options: [],
       });
       const user = userEvent.setup();
-      openDialogAtTab(server, OWNER_ID, false, "profile");
+      openDialog(server, OWNER_ID, false);
 
-      const dialog = await screen.findByRole("dialog");
-      const mascots = await within(dialog).findAllByRole("button", {
-        name: /^Mascot: /,
-      });
-      const other = mascots.find(
-        (mascot) => mascot.getAttribute("aria-pressed") === "false",
-      );
-      if (other === undefined) throw new Error("no other mascot colour");
-      await user.click(other);
-      await triggersTab(user);
+      const dialog = await triggersTab(user);
       await within(dialog).findByText("Not connected");
-      await user.click(within(dialog).getByRole("button", { name: "Edit" }));
+      await user.click(within(dialog).getByRole("button", { name: /^Edit / }));
       await user.click(
         within(dialog).getByRole("checkbox", { name: "Issue closed" }),
       );
 
       server.state.gitlabConnected = gitlabConnected;
-      await user.click(saveButton());
+      await user.click(formSaveButton());
       await waitFor(() => {
         expect(opsOf(server, "bindings.update")).toHaveLength(1);
-        expect(host.appearanceWrites).toBe(1);
         expect(dialogState.queryClient.isMutating()).toBe(0);
         expect(dialogState.queryClient.isFetching()).toBe(0);
       });
@@ -941,15 +929,17 @@ describe("one Save that changes a GitLab trigger", () => {
       const card = within(
         await within(dialog).findByRole("group", { name: service }),
       );
-      await user.click(card.getByRole("button", { name: "Edit" }));
-      await user.click(card.getByRole("checkbox", { name: event }));
+      await user.click(card.getByRole("button", { name: /^Edit / }));
+      await user.click(within(dialog).getByRole("checkbox", { name: event }));
       expect(dialogState.queryClient.getQueryState(count)?.isInvalidated).toBe(
         false,
       );
-      await user.click(saveButton());
+      await user.click(formSaveButton());
 
       await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+        expect(
+          within(dialog).queryByRole("group", { name: /^Edit / }),
+        ).toBeNull();
         expect(opsOf(server, "bindings.update")).toHaveLength(1);
         expect(dialogState.queryClient.isMutating()).toBe(0);
         expect(dialogState.queryClient.isFetching()).toBe(0);

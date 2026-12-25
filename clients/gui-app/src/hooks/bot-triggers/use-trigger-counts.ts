@@ -5,7 +5,6 @@ import {
 } from "@tanstack/react-query";
 import {
   CONNECTOR_COUNT_LIMIT,
-  CONNECTOR_COUNT_SCOPES,
   type ConnectorBotKey,
   type ConnectorCountsQuery,
   type ConnectorScopeCounts,
@@ -18,7 +17,6 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
-import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 /** The connection whose numbers are asked for, by the bot that asks. */
@@ -33,47 +31,20 @@ const COUNT_FRESH_MS = 5 * 60_000;
 
 type CountsWant = ConnectorCountsQuery["want"];
 
-type Batch = {
-  readonly scopeKeys: string[];
-  readonly answer: Promise<ReadonlyArray<ConnectorScopeCounts>>;
-};
-
-/** The requests still taking places, by who asks and for what. */
-const openBatches = new Map<string, Batch>();
-
-/** One place's numbers, asked together with every place asked for at once. */
+/**
+ * One place's numbers. Each place asks for itself: a number takes a second or
+ * two, and none waits for the slowest.
+ */
 async function readScopeCounts(
   viewer: BotConnectorViewer,
-  { bot, provider, installKey }: TriggerCountSource,
+  { bot, ...of }: TriggerCountSource,
   want: CountsWant,
   scopeKey: string,
 ): Promise<ConnectorScopeCounts | null> {
-  const of = { provider, installKey, want };
-  const id = hashAppQueryKey(
-    botConnectorQueryKeys.counts(viewer, bot, { ...of, scopeKey: "" }),
-  );
-  let batch = openBatches.get(id);
-  if (
-    batch === undefined ||
-    batch.scopeKeys.length === CONNECTOR_COUNT_SCOPES
-  ) {
-    const scopeKeys: string[] = [];
-    const opened: Batch = {
-      scopeKeys,
-      answer: Promise.resolve().then(async () => {
-        if (openBatches.get(id) === opened) openBatches.delete(id);
-        const { counts } = await sendBotConnectorRead(viewer, {
-          op: "counts.list",
-          query: { ...bot, ...of, scopeKeys },
-        });
-        return counts;
-      }),
-    };
-    openBatches.set(id, opened);
-    batch = opened;
-  }
-  batch.scopeKeys.push(scopeKey);
-  const counts = await batch.answer;
+  const { counts } = await sendBotConnectorRead(viewer, {
+    op: "counts.list",
+    query: { ...bot, ...of, want, scopeKeys: [scopeKey] },
+  });
   return counts.find((row) => row.scopeKey === scopeKey) ?? null;
 }
 

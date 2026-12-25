@@ -615,6 +615,40 @@ describe("a bot whose sandbox was removed", () => {
     expect(opsOf(server, "mention-name.update")).toEqual([]);
   });
 
+  it("opens no trigger form, and still removes a stored trigger from its row", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      descriptors: connectedServer().state.descriptors,
+      bindings: [G1_ROW],
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
+    const user = userEvent.setup();
+
+    const edit = await within(triggers).findByRole("button", {
+      name: /^Edit /,
+    });
+    await user.click(edit);
+    expect(buttonOf(edit).disabled).toBe(true);
+    expect(
+      within(triggers).queryByRole("group", { name: / trigger$/ }),
+    ).toBeNull();
+    expect(
+      within(triggers).queryByRole("button", { name: "Add by hand" }),
+    ).toBeNull();
+
+    await user.click(
+      within(triggers).getByRole("button", { name: /^Remove / }),
+    );
+    await user.click(within(triggers).getByRole("button", { name: /^Save/ }));
+
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.remove")).toMatchObject([
+        { query: { bindingId: "g1" } },
+      ]);
+    });
+  });
+
   it("does not offer to take the events from a trigger that also has a mention", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     const [github] = connectedServer().state.descriptors;
@@ -647,14 +681,15 @@ describe("a bot whose sandbox was removed", () => {
     });
     openDialogAtTab(server, OWNER_ID, false, "triggers");
     const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
-    const user = userEvent.setup();
 
-    await user.click(
-      await within(triggers).findByRole("button", { name: "Edit" }),
-    );
-
-    const remove = within(triggers).getByRole("button", { name: "Remove" });
+    const remove = await within(triggers).findByRole("button", {
+      name: /^Remove /,
+    });
     expect(buttonOf(remove).disabled).toBe(true);
+    expect(
+      buttonOf(within(triggers).getByRole("button", { name: /^Edit / }))
+        .disabled,
+    ).toBe(true);
   });
 
   it("turns Telegram off without the Slack that was never saved", async () => {

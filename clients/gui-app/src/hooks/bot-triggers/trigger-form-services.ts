@@ -95,10 +95,14 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
             fix: "Add Traycer in Sentry",
             none: "No rule sends to Traycer",
           },
-          store: ({ key, label }) => sentryRuleById(key, label),
+          // The server lists a rule under `id:<id>`, a saved entry without its name.
+          store: ({ key, label }) => {
+            const { id } = readSentryRule(key);
+            return id === null ? label : sentryRuleById(id, label);
+          },
           read: (entry) => {
             const { id, name } = readSentryRule(entry);
-            return { key: id, label: name };
+            return { key: id === null ? null : `id:${id}`, label: name };
           },
         },
       },

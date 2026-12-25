@@ -1,20 +1,21 @@
 import { useState, type Ref } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
-import { connectorCatalogueIdForProvider } from "@traycer/protocol/environment/connector-catalogue";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import { PlacePicker } from "@/components/task-bots/bot-triggers/place-picker";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import {
   FixedChoiceField,
   ListedChoiceField,
 } from "@/components/task-bots/bot-triggers/trigger-choice-field";
-import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
+import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
-  serviceLabels,
   shownLabel,
   triggerParameterLabel,
   withParameter,
@@ -37,6 +38,8 @@ import {
   useWeekCounts,
   type TriggerCountSource,
 } from "@/hooks/bot-triggers/use-trigger-counts";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { cn } from "@/lib/utils";
 
 /** What the form holds: where the trigger listens, and to which events. */
 export type TriggerFormValue = {
@@ -68,6 +71,9 @@ export function TriggerForm(props: {
   const { controller, onRemove, service, source, value } = rest;
   const { descriptor } = service;
   const disabled = controller.saving || !controller.canEdit;
+  // A phone's two buttons share the row, under a line for a failed save.
+  const phone = useBotEditorSheet();
+  const footButton = cn("pointer-coarse:min-h-11", phone && "flex-1");
   return (
     <div
       ref={rootRef}
@@ -83,7 +89,7 @@ export function TriggerForm(props: {
             type="button"
             size="sm"
             variant="ghost"
-            className="ml-auto"
+            className="ml-auto pointer-coarse:min-h-11"
             disabled={disabled}
             data-testid={`bot-trigger-remove-${rest.idPrefix}`}
             onClick={onRemove}
@@ -96,6 +102,7 @@ export function TriggerForm(props: {
         provider={service.provider}
         kind={placeKind(descriptor)}
         scopeKey={value.scopeKey}
+        saved={onRemove !== null}
         missing={value.triggers.length > 0 && value.scopeKey === null}
         scope={rest.scope}
         places={rest.places}
@@ -116,12 +123,16 @@ export function TriggerForm(props: {
       />
       <div className="flex flex-wrap items-center justify-end gap-2">
         {controller.saveFailed ? (
-          <FailedLine text="Couldn't save" className="mr-auto" />
+          <FailedLine
+            text="Couldn't save"
+            className={phone ? "basis-full" : "mr-auto"}
+          />
         ) : null}
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant={phone ? "outline" : "ghost"}
+          className={footButton}
           disabled={controller.saving}
           onClick={rest.onClose}
         >
@@ -130,6 +141,7 @@ export function TriggerForm(props: {
         <Button
           type="button"
           size="sm"
+          className={footButton}
           disabled={!controller.canSave || disabled}
           onClick={() => void controller.save()}
         >
@@ -151,24 +163,12 @@ function FormTitle(props: {
   readonly service: BotTriggerServiceAdvertisement;
 }) {
   const { service } = props;
-  const { provider, account } = serviceLabels(service);
+  const account = connectorHeaderLabel(service.accountName ?? "");
   return (
     <>
-      <span
-        aria-hidden
-        className="flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground/6"
-      >
-        <ConnectorMarkImage
-          id={
-            connectorCatalogueIdForProvider(service.provider) ??
-            service.provider
-          }
-          className="size-4"
-          fallback={<ExternalProviderMark provider={service.provider} />}
-        />
-      </span>
+      <TriggerServiceMark provider={service.provider} />
       <span className="shrink-0 text-ui-sm font-medium text-foreground">
-        {provider}
+        {connectorProviderLabel(service.provider)}
       </span>
       {account === "" ? null : (
         <span className="min-w-0 truncate text-ui-sm text-muted-foreground">
@@ -281,7 +281,7 @@ function EventCount(props: {
       : sumCounts(only.map((level) => byLevel?.[level]));
   if (count === undefined || count === null) return null;
   return (
-    <span className="shrink-0 text-ui-sm text-muted-foreground tabular-nums">
+    <span className="shrink-0 text-ui-sm text-muted-foreground">
       {count} last week
     </span>
   );
@@ -361,7 +361,12 @@ function ParameterField(props: {
         scopeKey={scopeKey}
       />
     ) : (
-      <ListedChoiceField {...field} choices={choices} source={source} />
+      <ListedChoiceField
+        {...field}
+        choices={choices}
+        source={source}
+        scopeKey={scopeKey}
+      />
     );
   }
   return (
