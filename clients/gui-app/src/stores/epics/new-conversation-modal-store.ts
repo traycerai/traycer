@@ -259,12 +259,11 @@ interface NewConversationModalStore {
     seedWorkspace: LandingDraftWorkspaceSnapshot,
     folderPath: string,
   ) => void;
-  /**
-   * Drops the modal's own workspace, so the draft reads its host's seed
-   * again: a sandbox handoff, whose new host has none of the folders picked
-   * on the old one.
-   */
-  readonly clearWorkspace: (epicId: string) => void;
+  /** `null` drops the modal's own workspace: the draft reads its host's seed again. */
+  readonly setWorkspace: (
+    epicId: string,
+    workspace: LandingDraftWorkspaceSnapshot | null,
+  ) => void;
   readonly clearDraft: (epicId: string, press: WritePress | null) => void;
   /**
    * Records, under the signed-in account, or drops the draft's returned
@@ -554,11 +553,11 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           applyNewChatLocalPatch(epicId, { workspace }, false),
         );
       },
-      clearWorkspace: (epicId) => {
+      setWorkspace: (epicId, workspace) => {
         const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-        if (current.workspace === null) return;
+        if (current.workspace === workspace) return;
         notifyDraftLocalEdit(
-          applyNewChatLocalPatch(epicId, { workspace: null }, false),
+          applyNewChatLocalPatch(epicId, { workspace }, false),
         );
       },
       clearDraft: (epicId, press) => {
@@ -916,6 +915,28 @@ export function recordNewChatAuthoredEdit(epicId: string): void {
         [epicId]: { ...patch, draftEditId },
       },
     }));
+}
+
+/**
+ * Call it before main is asked to put a message back: main decides by the
+ * draft it holds, and the last keys and picks here may not be in it. This
+ * window can still show the draft the message left in, `sentDraftId`, which
+ * must not be saved again.
+ */
+export function recordNewChatEditsSinceSend(
+  epicId: string,
+  userId: string | null,
+  sentDraftId: string | null,
+): void {
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  if (draft === undefined || draft.draftId === sentDraftId) return;
+  if (
+    isNewConversationDraftBegun(draft, userId) ||
+    draft.keptWorkspace !== undefined ||
+    draft.placedHost !== undefined
+  )
+    recordNewChatAuthoredEdit(epicId);
 }
 
 function persistedPatch(
