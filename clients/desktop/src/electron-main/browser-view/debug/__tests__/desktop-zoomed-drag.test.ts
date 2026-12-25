@@ -1640,6 +1640,155 @@ describe("what may want the drag", () => {
   });
 });
 
+describe("the line a drag began along", () => {
+  interface Steps {
+    readonly count: number;
+    readonly x: number;
+    readonly y: number;
+  }
+  const SLANTED_UP = { x: 4, y: -8 };
+
+  /** What the wheels turned in all, in the page's pixels. */
+  function turned(page: DragPage): Place {
+    return page.wheels.reduce(
+      (sum, wheel) => ({ x: sum.x + wheel.deltaX, y: sum.y + wheel.deltaY }),
+      { x: 0, y: 0 },
+    );
+  }
+
+  /** A finger that lands and then goes on by `path`, a step each 16 ms. */
+  async function follow(page: DragPage, path: readonly Steps[]): Promise<void> {
+    let place = at(300);
+    await page.step("touchStart", [place]);
+    for (const { count, x, y } of path)
+      for (let step = 0; step < count; step += 1) {
+        place = { x: place.x + x, y: place.y + y };
+        await vi.advanceTimersByTimeAsync(16);
+        await page.step("touchMove", [place]);
+      }
+  }
+
+  function panningUpright(): Element {
+    const box = child(document.body);
+    box.setAttribute("style", "touch-action: pan-y");
+    return box;
+  }
+
+  // The page moves by half of the finger's way, less the first 15 px of it.
+  it.each([
+    {
+      name: "keeps the page off the way across under a finger that goes up at an angle",
+      path: [{ count: 10, ...SLANTED_UP }],
+      under: () => child(document.body),
+      expected: { x: 0, y: 33 },
+    },
+    {
+      name: "keeps the page off the way up under a finger that goes across at an angle",
+      path: [{ count: 10, x: -8, y: 4 }],
+      under: () => child(document.body),
+      expected: { x: 33, y: 0 },
+    },
+    {
+      name: "follows a finger that goes nearly as far across as up",
+      path: [{ count: 6, x: -6, y: -7 }],
+      under: () => child(document.body),
+      expected: { x: 13, y: 15 },
+    },
+    {
+      name: "keeps the page off the way across of a first short step, too",
+      path: [
+        { count: 1, x: -6, y: -5 },
+        { count: 1, x: -6, y: -40 },
+      ],
+      under: () => child(document.body),
+      expected: { x: 0, y: 15 },
+    },
+    {
+      name: "follows a finger whose first step goes far both ways",
+      path: [
+        { count: 1, x: -20, y: -40 },
+        { count: 1, x: -10, y: -20 },
+      ],
+      under: () => child(document.body),
+      expected: { x: 12, y: 23 },
+    },
+    {
+      // 80 px across, the first 16 of them before it is off the line.
+      name: "frees the page once the finger leaves the line, and gives back nothing of before",
+      path: [
+        { count: 5, ...SLANTED_UP },
+        { count: 10, x: -8, y: 0 },
+      ],
+      under: () => child(document.body),
+      expected: { x: 32, y: 13 },
+    },
+    {
+      name: "counts the finger's first steps, before it is a drag, as part of the way",
+      path: [
+        { count: 2, x: -4, y: -6 },
+        { count: 6, x: -7, y: 0 },
+      ],
+      under: () => child(document.body),
+      expected: { x: 14, y: 1 },
+    },
+    {
+      name: "stays free when the finger goes on along the line it left",
+      path: [
+        { count: 5, ...SLANTED_UP },
+        { count: 10, x: -8, y: 0 },
+        { count: 3, ...SLANTED_UP },
+      ],
+      under: () => child(document.body),
+      expected: { x: 26, y: 25 },
+    },
+    {
+      name: "never frees the way a `touch-action` refuses",
+      path: [
+        { count: 5, ...SLANTED_UP },
+        { count: 10, x: -8, y: 0 },
+      ],
+      under: panningUpright,
+      expected: { x: 0, y: 13 },
+    },
+  ])("$name", async ({ path, under, expected }) => {
+    const page = new DragPage();
+    page.under = under();
+
+    await follow(page, path);
+
+    expect(turned(page)).toEqual(expected);
+  });
+
+  it("glides along it only", async () => {
+    const page = new DragPage();
+    await follow(page, [{ count: 10, ...SLANTED_UP }]);
+    page.wheels.length = 0;
+
+    await page.lift();
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(turned(page).x).toBe(0);
+    expect(turned(page).y).toBeGreaterThan(0);
+  });
+
+  it("decides whether a list with room sideways gets the drag, not a bend after it", async () => {
+    const page = new DragPage();
+    const list = scroller(document.body, "overflow-x: auto", 0);
+    Object.defineProperties(list, {
+      scrollHeight: { value: 100 },
+      scrollWidth: { value: 500 },
+    });
+    page.under = child(list);
+
+    await follow(page, [
+      { count: 1, x: 0, y: -9 },
+      { count: 1, x: -13, y: -6 },
+    ]);
+
+    expect(page.cancels).toHaveLength(1);
+  });
+});
+
 describe("the glide after a taken drag", () => {
   it.each([{ speed: 1 }, { speed: 2 }])(
     "starts at the finger's $speed px/ms and dies out",

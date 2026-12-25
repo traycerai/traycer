@@ -10,6 +10,7 @@ import {
   UndeliveredNotice,
 } from "@/components/chat/segments/request-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { requestCardFindUnitId } from "@/components/chat/segments/request-card-text";
 import { useRequestAnswerDownLink } from "@/components/chat/segments/request-answer-links";
 import {
   RequestAsk,
@@ -32,6 +33,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { SecretEnvironment } from "@/hooks/environment/team/use-requested-secret";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
 /**
@@ -87,9 +89,10 @@ function SettledSecretCard(props: {
   const saved = settlement.outcome === "provided";
   const skipped = settlement.outcome === "declined";
   const detailed = !useCourierSkin();
+  const find = useCardFind(props.requestId);
   return (
     <RequestShell
-      find={null}
+      find={find}
       label="Secret request from the agent"
       kind="Secret"
       askedAt={null}
@@ -144,7 +147,7 @@ function SettledSecretCard(props: {
         </>
       }
     >
-      <SecretAsk secret={secret} />
+      <SecretAsk requestId={props.requestId} secret={secret} />
       <Input
         variant="inset"
         type="password"
@@ -162,18 +165,30 @@ function SettledSecretCard(props: {
 const SAVED_MASK = "••••••••••••";
 
 /** What a secret card asks: the name, and the agent's reason. */
-function SecretAsk(props: { readonly secret: ChatRequestSecret }): ReactNode {
-  const { secret } = props;
+function SecretAsk(props: {
+  readonly requestId: string;
+  readonly secret: ChatRequestSecret;
+}): ReactNode {
+  const { requestId, secret } = props;
   return (
     <>
       <RequestAsk>
         The agent needs{" "}
-        <span className="font-mono text-code-sm [overflow-wrap:anywhere]">
+        <span
+          data-chat-find-unit={requestCardFindUnitId(requestId, "asked")}
+          className="font-mono text-code-sm [overflow-wrap:anywhere]"
+        >
           {secret.name}
         </span>
       </RequestAsk>
       {secret.reason.length === 0 ? null : (
-        <RequestWhy>{secret.reason}</RequestWhy>
+        <RequestWhy>
+          <span
+            data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+          >
+            {secret.reason}
+          </span>
+        </RequestWhy>
       )}
     </>
   );
@@ -194,6 +209,7 @@ function OpenSecretCard(props: {
   const [value, setValue] = useState("");
   const [pressed, setPressed] = useState<"save" | "skip" | null>(null);
   const live = session.live;
+  const find = useCardFind(requestId);
   // Per card, not per request: two tiles can show the same request.
   const formId = useId();
   const canAnswer = live !== null && session.isOwner && session.supported;
@@ -209,7 +225,7 @@ function OpenSecretCard(props: {
   const spinning = busy ? pressed : null;
   const shell = (body: ReactNode, footer: ReactNode): ReactNode => (
     <RequestShell
-      find={null}
+      find={find}
       label="Secret request from the agent"
       kind="Secret"
       askedAt={props.askedAt}
@@ -217,7 +233,7 @@ function OpenSecretCard(props: {
       footer={footer}
       settled={null}
     >
-      <SecretAsk secret={secret} />
+      <SecretAsk requestId={requestId} secret={secret} />
       {body}
     </RequestShell>
   );
