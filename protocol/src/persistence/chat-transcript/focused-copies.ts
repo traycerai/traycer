@@ -605,6 +605,22 @@ function messageNoteCopy(note: ExternalMessageNote): ExternalMessageNote {
       };
       return copy;
     }
+    case "events_ended": {
+      const copy: NoteOf<"events_ended"> = {
+        kind: "events_ended",
+        reason: note.reason,
+        at: note.at,
+      };
+      return copy;
+    }
+    case "account_changed": {
+      const copy: NoteOf<"account_changed"> = {
+        kind: "account_changed",
+        from: note.from,
+        to: note.to,
+      };
+      return copy;
+    }
   }
 }
 
