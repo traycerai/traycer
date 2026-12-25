@@ -23,8 +23,10 @@ export const TEAM_ENVIRONMENT_OWNER_ID = "env-team-1";
 
 export const environmentListTestState: {
   data: EnvironmentListResponseV11 | undefined;
+  readonly listeners: Set<() => void>;
 } = {
   data: undefined,
+  listeners: new Set(),
 };
 
 /**

@@ -19,7 +19,6 @@ import {
 import { toast } from "sonner";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
-import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { SentChatMessage } from "@/components/share-on-x/sent-messages";
 import { useWokenSandboxStore } from "@/stores/sandboxes/woken-sandbox-store";
@@ -350,34 +349,18 @@ describe("a message held for a chat its running host dropped, which the host the
 describe("a message sent to a chat the pool serves because its host dropped the records", () => {
   it.each([
     {
-      cause: "no saved starter",
-      source: {
-        ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
-        starterUserId: null,
-      },
-      environmentList: TEAM_ENVIRONMENT_LIST_RESPONSE,
-    },
-    {
-      cause: "a system starter",
-      source: {
-        ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
-        starterUserId: SYSTEM_ACTOR_ID,
-      },
-      environmentList: TEAM_ENVIRONMENT_LIST_RESPONSE,
-    },
-    {
-      cause: "a different saved starter",
-      source: {
-        ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
-        starterUserId: "creator-elsewhere",
-      },
-      environmentList: TEAM_ENVIRONMENT_LIST_RESPONSE,
-    },
-    {
-      cause: "an owner outside the answered team list",
+      cause: "a team the viewer is not in",
       source: {
         ownerUserId: "env-team-not-listed",
         starterUserId: SAVED_CREATOR_USER_ID,
+      },
+      environmentList: TEAM_ENVIRONMENT_LIST_RESPONSE,
+    },
+    {
+      cause: "another person's own chat",
+      source: {
+        ownerUserId: "another-person",
+        starterUserId: "another-person",
       },
       environmentList: TEAM_ENVIRONMENT_LIST_RESPONSE,
     },
@@ -457,6 +440,49 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
     expect(streams.flatMap(sendFramesOf)).toHaveLength(1);
     expect(hydrates).toHaveLength(1);
+  });
+
+  it("parks for a team member who did not start the chat, and sends the message once", async () => {
+    await mountOnThePool(POOL_VIEWER_ACCESS, {
+      ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
+      starterUserId: "creator-elsewhere",
+    });
+    putInComposer(FIRST_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(pendingRows()).toHaveLength(1);
+    });
+    await answerHydrate(0);
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    openStream(
+      streams[1],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => {
+      expect(sendFramesOf(streams[1])).toHaveLength(1);
+    });
+    await settleLegendList();
+
+    expect(sendFramesOf(streams[1])).toHaveLength(1);
+    expect(sendFramesOf(streams[0])).toEqual([]);
+  });
+
+  it("gives the box when the list of teams answers, without a new open", async () => {
+    environmentListTestState.data = undefined;
+    await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+
+    act(() => {
+      environmentListTestState.data = TEAM_ENVIRONMENT_LIST_RESPONSE;
+      for (const listener of environmentListTestState.listeners) listener();
+    });
+
+    expect(await screen.findByTestId("composer-editor")).not.toBeNull();
+    expect(streams).toHaveLength(1);
   });
 
   it("is drawn as pending, sent once by the host after it answers, and read back as sent", async () => {

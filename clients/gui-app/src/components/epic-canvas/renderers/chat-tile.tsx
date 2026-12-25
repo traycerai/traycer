@@ -438,14 +438,9 @@ import {
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useEpicChatStarter } from "@/hooks/chats/use-epic-chat-starter";
+import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
-import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
-import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import { EVICTED_SEND_FAILED_MESSAGE } from "@/lib/chats/evicted-chat-refusal";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -469,7 +464,7 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
-import { useHostBinding, useOptionalHostClient } from "@/lib/host";
+import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
   ChatTileSessionContext,
@@ -6808,69 +6803,14 @@ function useChatTileSessionViewModel(
   }, [dropArmedEvictedSend, holdsMessage]);
   const isAtRest =
     props.restingSandbox !== undefined || evictedSend?.served === true;
-  const cloudChatClient = useOptionalHostClient();
-  const atRestCloudChats = useCloudChatList({
-    client: cloudChatClient,
-    taskId: currentEpicId,
-    enabled: isAtRest,
-  });
-  const environmentChatRows = useEnvironmentArmChats(
-    isAtRest ? currentEpicId : "",
-  );
-  const cloudChat = useMemo(() => {
-    const namesThisChat = (chat: CloudChatSummary): boolean =>
-      chat.identity.taskId === currentEpicId &&
-      chat.identity.chatId === node.id &&
-      chat.identity.ownerUserId === state.chat?.userId &&
-      chat.ownerHostId === activeHostId;
-    if (props.cloudChat !== undefined && namesThisChat(props.cloudChat)) {
-      return props.cloudChat;
-    }
-    const viewerRow = atRestCloudChats.data?.chats.find(namesThisChat);
-    if (viewerRow?.creatorUserId !== undefined) return viewerRow;
-    return environmentChatRows.find(namesThisChat) ?? viewerRow;
-  }, [
-    activeHostId,
-    atRestCloudChats.data,
-    currentEpicId,
-    environmentChatRows,
-    node.id,
-    props.cloudChat,
-    state.chat?.userId,
-  ]);
-  const recordedStarter = useEpicChatStarter(
-    currentEpicId,
-    state.chat?.userId ?? null,
-    chatHostId,
-    node.id,
-  );
-  const teamEnvironments = useEnvironmentListQuery(isAtRest);
   // This only chooses local capture while the read-only pool serves the chat.
   // The host's fresh access verdict still decides whether a captured send goes.
-  const heldCreatorMatchesViewer =
-    teamEnvironments.data?.environments.some(
-      (environment) =>
-        environment.ownerKind === "organization" &&
-        environment.environmentId === state.chat?.userId,
-    ) === true &&
-    recordedStarter !== null &&
-    recordedStarter !== SYSTEM_ACTOR_ID &&
-    recordedStarter === profile?.userId;
-  const canParkCreatorMessage =
+  const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, isAtRest);
+  const canParkMessage =
     isAtRest &&
     !inputClosed &&
-    profile !== null &&
-    (!isPoolAtRest ||
-      handle.poolOwnerUserId === profile.userId ||
-      (handle.poolOwnerUserId !== undefined &&
-        handle.poolOwnerUserId === state.chat?.userId &&
-        (heldCreatorMatchesViewer ||
-          (cloudChat !== undefined &&
-            cloudChat.identity.ownerUserId === handle.poolOwnerUserId &&
-            cloudChat.creatorUserId === profile.userId)))) &&
-    (cloudChat === undefined
-      ? heldCreatorMatchesViewer || state.chat?.userId === profile.userId
-      : cloudChatBelongsToViewer(cloudChat, profile.userId));
+    ownerAdmitsViewer &&
+    (!isPoolAtRest || handle.poolOwnerUserId === state.chat?.userId);
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
@@ -6886,7 +6826,7 @@ function useChatTileSessionViewModel(
         );
       }
       const liveVerdict = effectiveChatAccessVerdict(liveState);
-      if (liveVerdict.kind !== "allowed" && !canParkCreatorMessage) {
+      if (liveVerdict.kind !== "allowed" && !canParkMessage) {
         return false;
       }
       if (activeEditingQueueItemId !== null) {
@@ -6986,7 +6926,7 @@ function useChatTileSessionViewModel(
       node.instanceId,
       profile,
       handle.store,
-      canParkCreatorMessage,
+      canParkMessage,
       opening,
       openingChat,
       steerByDefault,
@@ -7078,7 +7018,7 @@ function useChatTileSessionViewModel(
     startAsleepSandbox,
   });
   // Over a sleeping sandbox these send as the message box does there.
-  const sendsHeld = sandboxSleeps && canParkCreatorMessage;
+  const sendsHeld = sandboxSleeps && canParkMessage;
   const takesSends =
     !inputClosed &&
     !turnStopBusy &&
@@ -7499,8 +7439,7 @@ function useChatTileSessionViewModel(
     state.snapshotLoaded &&
     profile !== null &&
     state.subscriberMayAct !== true;
-  const readsOnly =
-    (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage;
+  const readsOnly = (accessFlags.isViewer || restingViewer) && !canParkMessage;
   const sandboxesReadOnly = servedByPool || ownerAnswer !== true;
   const lowerAccess = useMemo(
     () => ({
