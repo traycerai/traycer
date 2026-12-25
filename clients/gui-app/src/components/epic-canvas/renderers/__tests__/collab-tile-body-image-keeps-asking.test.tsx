@@ -88,7 +88,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     // Only selectors that would need unrelated store content stay overridden:
     // a full state-lane snapshot for `snapshotLoaded`, and comment-room
     // durability, which this suite never seeds and never asserts on.
-    useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useEpicCommentsHaveNoUsableRoom: () => false,
   };
 });
@@ -513,11 +513,7 @@ function tileElement(handle: OpenedStoreForTest): ReactElement {
 
 /** What the person sees where the image node is. */
 function imageState():
-  | "waiting"
-  | "unavailable"
-  | "undecodable"
-  | "shown"
-  | "no image node" {
+  "waiting" | "unavailable" | "undecodable" | "shown" | "no image node" {
   if (screen.queryByText("Waiting for image sync") !== null) return "waiting";
   if (screen.queryByText("Image is unavailable") !== null) return "unavailable";
   if (screen.queryByText("Couldn't display this image.") !== null) {
