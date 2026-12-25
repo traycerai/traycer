@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_LIST_COPY,
-  connectedWithBots,
   connectorAddress,
   connectorFailureLine,
   connectorTileParts,
@@ -652,17 +651,6 @@ describe("connectorAddress", () => {
 
   it("is empty for a server with no address", () => {
     expect(http(null)).toBe("");
-  });
-});
-
-describe("connectedWithBots", () => {
-  it.each([
-    ["sam-acme", 0, "Connected · sam-acme"],
-    ["sam-acme", 1, "Connected · sam-acme · 1 bot"],
-    ["sam-acme", 3, "Connected · sam-acme · 3 bots"],
-    [null, 3, "Connected · 3 bots"],
-  ])("reads for %s with %i bots", (account, bots, line) => {
-    expect(connectedWithBots(account, bots)).toBe(line);
   });
 });
 

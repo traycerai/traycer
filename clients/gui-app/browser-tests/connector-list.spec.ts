@@ -366,7 +366,7 @@ test("a row's ⋯ menu works from the keyboard and gets focus back", async ({
   await more.press("Enter");
   await expect(item(page, "Tools")).toBeFocused();
   await page.keyboard.press("ArrowDown");
-  await expect(item(page, "Disconnect")).toBeFocused();
+  await expect(item(page, "Disconnect for Acme Team")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(more).toBeFocused();
   await expect(page.getByRole("menu")).toHaveCount(0);
@@ -374,7 +374,7 @@ test("a row's ⋯ menu works from the keyboard and gets focus back", async ({
   await page.keyboard.press("Enter");
   await expect(item(page, "Tools")).toBeFocused();
   await page.keyboard.press("ArrowDown");
-  await expect(item(page, "Disconnect")).toBeFocused();
+  await expect(item(page, "Disconnect for Acme Team")).toBeFocused();
   await page.keyboard.press("Enter");
   // Disconnect asks first, with focus on the way out.
   const dialog = page.getByRole("dialog").or(page.getByRole("alertdialog"));

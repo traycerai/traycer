@@ -16,6 +16,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -59,6 +60,8 @@ function noneToPick(bots: PickableBots): boolean {
  */
 export function AddToBotPicker(props: {
   readonly title: string;
+  /** Whether the menu shows its title, for a button that doesn't say it. */
+  readonly headed: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly bots: PickableBots;
@@ -106,6 +109,11 @@ export function AddToBotPicker(props: {
           aria-labelledby={undefined}
           className="w-auto max-w-72 min-w-56"
         >
+          {props.headed ? (
+            <DropdownMenuLabel>
+              <span className="tracking-normal normal-case">{title}</span>
+            </DropdownMenuLabel>
+          ) : null}
           <PickerMenu bots={bots} onPick={onPick} onNewBot={onNewBot} />
         </DropdownMenuContent>
       </DropdownMenu>

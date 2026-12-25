@@ -1560,9 +1560,10 @@ function gitlabFailureOf(
 ): BotConnectorSettingsFailure | null {
   const parsed = gitlabFailureBodySchema.safeParse(body);
   if (!parsed.success) return null;
-  if (status === 422 && parsed.data.code === GITLAB_NAME_INVALID)
+  const { code } = parsed.data;
+  if (status === 422 && code === GITLAB_NAME_INVALID)
     return { kind: "gitlab_name_invalid" };
-  return status === 503 && parsed.data.code === GITLAB_UNAVAILABLE
+  return status === 503 && code === GITLAB_UNAVAILABLE
     ? { kind: "gitlab_unavailable" }
     : null;
 }

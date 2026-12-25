@@ -253,16 +253,22 @@ describe("the bots GitLab's row opens", () => {
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual(["Copy @reviewer-acme", "Remove from GitLab"]);
+    const asked = (): readonly string[] => client.sent.map(({ op }) => op);
+    expect(asked()).toContain("gitlab.get");
+    expect(asked()).not.toContain("bindings.list");
+    expect(asked()).not.toContain("descriptors.list");
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Remove from GitLab" }),
     );
     const question = await screen.findByRole("dialog", {
       name: "Remove Bot 0 from GitLab?",
     });
-    expect(question.textContent).toContain(
-      "Its trigger stops. @reviewer-acme stays in acme on GitLab",
+    await waitFor(() =>
+      expect(question.textContent).toContain(
+        "Its trigger stops. @reviewer-acme stays in acme on GitLab",
+      ),
     );
-    expect(client.sent.map(({ op }) => op)).not.toContain("gitlab.remove");
+    expect(asked()).not.toContain("gitlab.remove");
 
     fireEvent.click(within(question).getByRole("button", { name: "Remove" }));
 

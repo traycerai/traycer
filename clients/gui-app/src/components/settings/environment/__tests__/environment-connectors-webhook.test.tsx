@@ -85,7 +85,6 @@ vi.mock("@/lib/bots-in-tasks/start-thread", async (importOriginal) => ({
 const TASK = "webhook-task";
 const ASSISTANT_TASK = assistantTaskIdFor(TEAM_TEST_VIEWER);
 const HOSTS_PATH = "/api/v3/environments/env-a/hosts";
-const HOSTS_UNREAD = "Couldn’t load the hosts.";
 const closeSettings = vi.fn();
 
 interface HostRow {
@@ -198,6 +197,8 @@ function holdFirstCount(usage: Usage) {
 /** Answers the usage read with whatever `webhooks` or `pending` holds then. */
 class Usage implements BotConnectorSettingsClient {
   webhooks: ConnectorUsageResponse["webhooks"] = webhooksOf([]);
+  /** The bots this person may change, by their titles. */
+  editable: readonly string[] = [];
   refused = false;
   pending: Promise<ConnectorUsageResponse["webhooks"]> | null = null;
   reads = 0;
@@ -218,6 +219,17 @@ class Usage implements BotConnectorSettingsClient {
   async send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
+    if (request.op === "bots.list")
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          bots: this.editable.map((title) => ({
+            ...usageBot(title),
+            taskTitle: "Launch plan",
+          })),
+        },
+      };
     if (request.op !== "usage.list") return { kind: "not_found" };
     this.reads += 1;
     if (this.refused) return { kind: "not_found" };
@@ -234,6 +246,11 @@ class Usage implements BotConnectorSettingsClient {
       },
     };
   }
+}
+
+/** What a picker's row says of a bot. */
+function rowOf(title: string): string {
+  return `${title}Launch plan`;
 }
 
 /** The task open on screen, its chats answered, holding these bots by host. */
@@ -335,14 +352,6 @@ async function searchbox(): Promise<HTMLElement> {
   return screen.getByRole("searchbox", { name: "Search connectors" });
 }
 
-/** What the open picker offers, in order. */
-async function offered(): Promise<string[]> {
-  const menu = await screen.findByRole("menu");
-  return within(menu)
-    .getAllByRole("menuitem")
-    .map((item) => item.textContent);
-}
-
 function menuItemTexts(): string[] {
   return within(screen.getByRole("menu"))
     .getAllByRole("menuitem")
@@ -390,18 +399,25 @@ describe("Webhook in Connectors", () => {
     ).toBeNull();
   });
 
-  it("offers the open task's bots under its name, then New bot, and keeps the search", async () => {
-    openTask({ "Release bot": "host-a", "Docs bot": "host-a" });
+  it("offers every bot the person may change, over its task's name, then New bot, and keeps the search", async () => {
     const page = await mountPage("editor", "/");
+    page.usage.editable = ["Docs bot", "Release bot"];
     page.show();
     await userEvent.type(await searchbox(), "webhook");
 
     await userEvent.click(await webhookTile());
 
-    const items = await offered();
-    expect(items.slice(0, -1).sort()).toEqual(["Docs bot", "Release bot"]);
-    expect(items.at(-1)).toBe("New bot");
-    const heading = within(screen.getByRole("menu")).getByText("Launch plan");
+    await screen.findByRole("menu", { name: "Add a webhook to" });
+    await waitForOffer(() =>
+      expect(menuItemTexts()).toEqual([
+        rowOf("Docs bot"),
+        rowOf("Release bot"),
+        "New bot",
+      ]),
+    );
+    const heading = within(screen.getByRole("menu")).getByText(
+      "Add a webhook to",
+    );
     expect(heading.classList.contains("normal-case")).toBe(true);
     // The page is hidden from role queries while the menu holds it.
     expect(screen.getByRole("searchbox", { hidden: true })).toHaveProperty(
@@ -410,36 +426,29 @@ describe("Webhook in Connectors", () => {
     );
   });
 
-  it("leaves Settings for the chosen bot's task and asks to add a webhook there", async () => {
-    openTask({ "Release bot": "host-a" });
-    setSystemTabModalApi({
-      ...systemTabModalApiFixture(() => undefined),
-      active: { kind: "settings", section: "mcp-servers" },
-      close: closeSettings,
-    });
+  it("opens the chosen bot over Settings, adding a webhook", async () => {
     const page = await mountPage("editor", "/");
+    page.usage.editable = ["Release bot"];
     page.show();
     await userEvent.click(await webhookTile());
 
     await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Release bot" }),
+      await screen.findByRole("menuitem", { name: /^Release bot/ }),
     );
 
-    expect(closeSettings).toHaveBeenCalledTimes(1);
-    expect(opened.tabs).toHaveBeenCalledExactlyOnceWith({ epicId: TASK });
-    expect(useBotSettingsDialogStore.getState().pendingUsage).toMatchObject({
-      bot: {
-        taskId: TASK,
-        botOwnerKey: TEAM_TEST_VIEWER,
-        botChatId: "Release bot",
-      },
+    expect(opened.tabs).not.toHaveBeenCalled();
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: TASK,
+      botOwnerKey: TEAM_TEST_VIEWER,
+      botChatId: "Release bot",
       initialTab: "triggers",
       webhook: { kind: "add" },
     });
+    const opener = useBotSettingsDialogStore.getState().target?.opener;
+    expect(opener?.textContent).toBe("Webhook");
   });
 
-  it("waits for the environment's computers before offering any bot, then offers only bots on them", async () => {
-    openTask({ "Listed bot": "host-b", "Elsewhere bot": "host-a" });
+  it("waits for the environment's computers when there is no bot to pick, then goes on to a new one", async () => {
     let answerHosts: (rows: readonly HostRow[]) => void = () => undefined;
     const hostsRead = new Promise<readonly HostRow[]>((resolve) => {
       answerHosts = resolve;
@@ -452,11 +461,8 @@ describe("Webhook in Connectors", () => {
     await userEvent.click(await webhookTile());
 
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getByTestId("muted-agent-spinner")).toBeTruthy();
-    expect(menuItemTexts()).toEqual([""]);
-    expect(
-      within(menu).getByRole("menuitem").getAttribute("aria-disabled"),
-    ).toBe("true");
+    expect(within(menu).getByTestId("bots-to-pick-loading")).toBeTruthy();
+    expect(within(menu).queryAllByRole("menuitem")).toEqual([]);
 
     await act(async () => {
       answerHosts([{ hostId: "host-b", hostKind: "personal" }]);
@@ -464,9 +470,9 @@ describe("Webhook in Connectors", () => {
     });
 
     await waitForOffer(() =>
-      expect(menuItemTexts()).toEqual(["Listed bot", "New bot"]),
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
     );
-    expect(within(menu).queryByTestId("muted-agent-spinner")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("starts a new bot in the open task on the environment's computers, this computer first and sandboxes last", async () => {
@@ -483,17 +489,16 @@ describe("Webhook in Connectors", () => {
         request,
       ),
     );
+    page.usage.editable = ["Release bot"];
     page.show();
     await userEvent.click(await webhookTile());
+    await waitForOffer(() =>
+      expect(page.harness.queryClient.isFetching()).toBe(0),
+    );
 
-    await screen.findByRole("menu");
-    await waitForOffer(() => {
-      expect(
-        within(screen.getByRole("menu")).queryByTestId("muted-agent-spinner"),
-      ).toBeNull();
-      expect(menuItemTexts()).toEqual(["New bot"]);
-    });
-    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "New bot" }),
+    );
 
     expect(opened.newBot).toHaveBeenCalledExactlyOnceWith(
       TASK,
@@ -504,36 +509,28 @@ describe("Webhook in Connectors", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
-  it("offers no New bot without a computer in the directory, and No bots available with no bot either", async () => {
-    openTask({ "Teammate bot": "host-teammate" });
+  it("offers no New bot without a computer in the directory, and says so with no bot either", async () => {
     const page = await mountPage("editor", "/");
     page.harness.cloudResponses.set(`GET ${HOSTS_PATH}`, (request) =>
       hostsAnswer([{ hostId: "host-teammate", hostKind: "personal" }], request),
     );
+    page.usage.editable = ["Release bot"];
     page.show();
     await userEvent.click(await webhookTile());
 
     await screen.findByRole("menu");
     await waitForOffer(() => {
-      expect(
-        within(screen.getByRole("menu")).queryByTestId("muted-agent-spinner"),
-      ).toBeNull();
-      expect(menuItemTexts()).toEqual(["Teammate bot"]);
+      expect(page.harness.queryClient.isFetching()).toBe(0);
+      expect(menuItemTexts()).toEqual([rowOf("Release bot")]);
     });
 
-    act(() => {
-      useEpicCanvasStore.getState().closeTabsForEpics([TASK]);
-    });
+    page.usage.editable = [];
+    await page.reread();
 
-    expect(menuItemTexts()).toEqual(["No bots available"]);
-    expect(
-      screen
-        .getByRole("menuitem", { name: "No bots available" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+    expect(await screen.findByText("No bots you can edit.")).toBeTruthy();
   });
 
-  it("shows its loading row with no New bot while the open task is still loading, then offers New bot", async () => {
+  it("waits with no bot to pick while the open task is still loading, then begins one there", async () => {
     const tabId = useEpicCanvasStore
       .getState()
       .openEpicTab(TASK, "Launch plan");
@@ -545,9 +542,8 @@ describe("Webhook in Connectors", () => {
     await waitForOffer(() =>
       expect(page.harness.queryClient.isFetching()).toBe(0),
     );
-    expect(within(menu).getByText("Launch plan")).toBeTruthy();
-    expect(within(menu).getByTestId("muted-agent-spinner")).toBeTruthy();
-    expect(menuItemTexts()).toEqual([""]);
+    expect(within(menu).getByTestId("bots-to-pick-loading")).toBeTruthy();
+    expect(opened.newBot).not.toHaveBeenCalled();
 
     const task = warmTask(TASK, []);
     act(() => {
@@ -557,8 +553,8 @@ describe("Webhook in Connectors", () => {
         permissionRole: "owner",
       });
     });
-    expect(within(menu).getByTestId("muted-agent-spinner")).toBeTruthy();
-    expect(menuItemTexts()).toEqual([""]);
+    expect(within(menu).getByTestId("bots-to-pick-loading")).toBeTruthy();
+    expect(opened.newBot).not.toHaveBeenCalled();
 
     act(() => {
       task.store.setState({
@@ -568,14 +564,14 @@ describe("Webhook in Connectors", () => {
         permissionRole: "owner",
       });
     });
-    expect(within(menu).getByTestId("muted-agent-spinner")).toBeTruthy();
-    expect(menuItemTexts()).toEqual([""]);
+    expect(within(menu).getByTestId("bots-to-pick-loading")).toBeTruthy();
+    expect(opened.newBot).not.toHaveBeenCalled();
 
     act(() => {
       task.store.setState({ chatRecordListAuthoritative: true });
     });
-    expect(within(menu).queryByTestId("muted-agent-spinner")).toBeNull();
-    expect(menuItemTexts()).toEqual(["New bot"]);
+    expect(opened.newBot).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("starts a new task when the open one is the assistant's, which holds one bot", async () => {
@@ -584,12 +580,13 @@ describe("Webhook in Connectors", () => {
     page.harness.cloudResponses.set(`GET ${HOSTS_PATH}`, (request) =>
       hostsAnswer([{ hostId: WINDOW_HOST_ID, hostKind: "personal" }], request),
     );
+    page.usage.editable = ["Tracy"];
     page.show();
     await userEvent.click(await webhookTile());
 
     await screen.findByRole("menu");
     await waitForOffer(() =>
-      expect(menuItemTexts()).toEqual(["Tracy", "New bot"]),
+      expect(menuItemTexts()).toEqual([rowOf("Tracy"), "New bot"]),
     );
     await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
 
@@ -615,16 +612,13 @@ describe("Webhook in Connectors", () => {
     page.show();
     await userEvent.click(await webhookTile());
 
-    await screen.findByRole("menu");
-    await waitForOffer(() => expect(menuItemTexts()).toEqual(["New bot"]));
-    expect(screen.getByRole("menu").textContent).toBe("New bot");
-    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
-
-    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    await waitForOffer(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
     expect(opened.newBot).not.toHaveBeenCalled();
   });
 
-  it("offers only New bot, with no heading, and opens a new task begun with the service when none is open", async () => {
+  it("goes straight to a new task begun with the service when there is no bot and no task is open", async () => {
     setSystemTabModalApi({
       ...systemTabModalApiFixture(() => undefined),
       active: { kind: "settings", section: "mcp-servers" },
@@ -634,12 +628,7 @@ describe("Webhook in Connectors", () => {
     page.show();
     await userEvent.click(await webhookTile());
 
-    await screen.findByRole("menu");
-    await waitForOffer(() => expect(menuItemTexts()).toEqual(["New bot"]));
-    expect(screen.getByRole("menu").textContent).toBe("New bot");
-    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
-
-    expect(closeSettings).toHaveBeenCalledTimes(1);
+    await waitForOffer(() => expect(closeSettings).toHaveBeenCalledTimes(1));
     expect(opened.newBot).not.toHaveBeenCalled();
     const drafts = useLandingDraftStore.getState().drafts;
     expect(drafts).toHaveLength(1);
@@ -662,6 +651,7 @@ describe("Webhook in Connectors", () => {
   it("counts the bots that have a webhook and keeps the count over an unread one", async () => {
     const page = await mountPage("editor", "/");
     page.usage.webhooks = webhooksOf(["one"]);
+    page.usage.editable = ["one"];
     page.show();
     expect(await screen.findByText("1 bot")).toBeTruthy();
 
@@ -677,11 +667,10 @@ describe("Webhook in Connectors", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "More for Webhook" }),
     );
-    expect(await offered()).toEqual(["New bot"]);
-    const heading = within(screen.getByRole("menu")).getByText(
-      "Add a webhook to",
+    await screen.findByRole("menu", { name: "Add a webhook to" });
+    await waitForOffer(() =>
+      expect(menuItemTexts()).toEqual([rowOf("one"), "New bot"]),
     );
-    expect(heading.classList.contains("normal-case")).toBe(true);
   });
 
   it("opens its bots from the same button as a connector's row, each with its Edit", async () => {
@@ -734,14 +723,18 @@ describe("Webhook in Connectors", () => {
   });
 
   it("waits for the first count when Settings opens at Webhook, opens on the row and stays open across rereads", async () => {
-    openTask({ "Release bot": "host-a" });
     openSettingsAtWebhook();
     const page = await mountPage("editor", "/");
+    page.usage.editable = ["Release bot"];
     const held = holdFirstCount(page.usage);
-    const seenMenus: string[] = [];
+    const seenOnTile: boolean[] = [];
     const observer = new MutationObserver(() => {
-      for (const menu of document.body.querySelectorAll('[role="menu"]')) {
-        seenMenus.push(menu.textContent);
+      for (const _menu of document.body.querySelectorAll('[role="menu"]')) {
+        seenOnTile.push(
+          document.querySelector(
+            'li[data-connector="webhook"] [data-connector-menu]',
+          ) === null,
+        );
       }
     });
     observer.observe(document.body, { childList: true, subtree: true });
@@ -757,9 +750,7 @@ describe("Webhook in Connectors", () => {
 
       const menu = await screen.findByRole("menu");
       expect(within(menu).getByText("Add a webhook to")).toBeTruthy();
-      expect(seenMenus.some((text) => text.includes("Launch plan"))).toBe(
-        false,
-      );
+      expect(seenOnTile).not.toContain(true);
       expect(screen.getByRole("searchbox", { hidden: true })).toHaveProperty(
         "value",
         "webhook",
@@ -786,9 +777,9 @@ describe("Webhook in Connectors", () => {
   });
 
   it("keeps the search the person changes before the first count, and opens no menu", async () => {
-    openTask({ "Release bot": "host-a" });
     openSettingsAtWebhook();
     const page = await mountPage("editor", "/");
+    page.usage.editable = ["Release bot"];
     const held = holdFirstCount(page.usage);
     page.show();
     const search = await searchbox();
@@ -803,9 +794,9 @@ describe("Webhook in Connectors", () => {
   });
 
   it("drops the request to open at Webhook when the person leaves before the first count", async () => {
-    openTask({ "Release bot": "host-a" });
     openSettingsAtWebhook();
     const page = await mountPage("editor", "/");
+    page.usage.editable = ["Release bot"];
     const held = holdFirstCount(page.usage);
     const first = page.show();
     expect(await searchbox()).toHaveProperty("value", "webhook");
@@ -822,30 +813,28 @@ describe("Webhook in Connectors", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("says the hosts couldn't be loaded when the host list fails", async () => {
-    openTask({ "Release bot": "host-a" });
+  it("offers the bots alone when the host list fails", async () => {
     const page = await mountPage("editor", "/");
     page.harness.cloudResponses.set(`GET ${HOSTS_PATH}`, () =>
       authnAnswer(500, {}),
     );
+    page.usage.editable = ["Release bot"];
     page.show();
     await userEvent.click(await webhookTile());
 
-    const menu = await screen.findByRole("menu");
-    await waitForOffer(() => expect(menuItemTexts()).toEqual([HOSTS_UNREAD]));
-    expect(within(menu).queryByTestId("muted-agent-spinner")).toBeNull();
-    expect(
-      within(menu).getByRole("menuitem").getAttribute("aria-disabled"),
-    ).toBe("true");
+    await screen.findByRole("menu");
+    await waitForOffer(() => {
+      expect(page.harness.queryClient.isFetching()).toBe(0);
+      expect(menuItemTexts()).toEqual([rowOf("Release bot")]);
+    });
   });
 
   it.each([
     { list: "names this computer", listed: [WINDOW_HOST_ID, "host-a"] },
     { list: "leaves this computer out", listed: ["host-a"] },
   ])(
-    "says the hosts couldn't be loaded, and keeps the other bots, when this computer's status fails and the Personal list $list",
+    "still offers New bot when this computer's status fails and the Personal list $list",
     async ({ listed }) => {
-      openTask({ "Release bot": "host-a" });
       const page = await mountPersonalPageWithUnreadComputer();
       page.harness.cloudResponses.set(
         "GET /api/v3/environments/env-personal/hosts",
@@ -855,37 +844,28 @@ describe("Webhook in Connectors", () => {
             request,
           ),
       );
+      page.usage.editable = ["Release bot"];
       page.show();
       await userEvent.click(await webhookTile());
 
-      const menu = await screen.findByRole("menu");
+      await screen.findByRole("menu");
       await waitForOffer(() =>
-        expect(menuItemTexts()).toEqual([
-          "Release bot",
-          HOSTS_UNREAD,
-          "New bot",
-        ]),
+        expect(menuItemTexts()).toEqual([rowOf("Release bot"), "New bot"]),
       );
-      expect(within(menu).queryByTestId("muted-agent-spinner")).toBeNull();
-      expect(
-        screen
-          .getByRole("menuitem", { name: HOSTS_UNREAD })
-          .getAttribute("aria-disabled"),
-      ).toBe("true");
     },
   );
 
   it("opens on the tile when Settings opens at Webhook and the count read is refused", async () => {
-    openTask({ "Release bot": "host-a" });
     openSettingsAtWebhook();
     const page = await mountPage("editor", "/");
     page.usage.refused = true;
+    page.usage.editable = ["Release bot"];
     page.show();
 
     const menu = await screen.findByRole("menu", undefined, {
       timeout: 10_000,
     });
-    expect(within(menu).getByText("Launch plan")).toBeTruthy();
+    expect(within(menu).getByText("Add a webhook to")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Webhook", hidden: true }),
     ).toBeTruthy();

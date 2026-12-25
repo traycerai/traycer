@@ -71,9 +71,11 @@ export function useGitlabTriggers(
     ];
   });
   const unread = isError && !isFetching ? "failed" : "reading";
+  // Until the descriptors are read, a trigger on the bot's name counts too.
+  const known = descriptors.isLoading ? "reading" : "done";
   return {
     rows,
-    read: data === undefined ? unread : "done",
+    read: data === undefined ? unread : known,
     retryRead: () => void refetch(),
     supportsPause: data?.supportsPause === true,
   };

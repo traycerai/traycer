@@ -7,6 +7,7 @@ import {
   gitlabFailureLine,
   gitlabHandle,
   gitlabView,
+  type GitlabBot,
   type GitlabConnection,
 } from "@/components/task-bots/bot-channels/gitlab/gitlab-channel-model";
 import { GitlabRemoveQuestion } from "@/components/task-bots/bot-channels/gitlab/gitlab-remove-question";
@@ -14,6 +15,7 @@ import { useGitlabTriggers } from "@/components/task-bots/bot-channels/gitlab/us
 import {
   useBotGitlabQuery,
   useBotGitlabWrites,
+  type BotGitlabWrites,
 } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
@@ -68,6 +70,30 @@ export function GitlabUsingBotLine(props: {
   );
 }
 
+/** Drawn from the first press on: its reads would be made for every bot. */
+function RemoveQuestion(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly connection: GitlabConnection | null;
+  readonly onGitlab: GitlabBot;
+  readonly writes: BotGitlabWrites;
+  readonly open: boolean;
+  readonly askedFrom: HTMLElement | null;
+  readonly onClose: () => void;
+}): ReactNode {
+  const triggers = useGitlabTriggers(botKey(props.bot), props.connection);
+  return (
+    <GitlabRemoveQuestion
+      open={props.open}
+      writes={props.writes}
+      bot={props.onGitlab}
+      name={props.bot.title}
+      triggers={triggers}
+      returnFocusTo={props.askedFrom}
+      onClose={props.onClose}
+    />
+  );
+}
+
 /** What can be done with a bot on GitLab beside opening its settings. */
 export function GitlabUsingBotMenu(props: {
   readonly bot: ConnectorUsageBot;
@@ -75,11 +101,13 @@ export function GitlabUsingBotMenu(props: {
   const { title, canEdit } = props.bot;
   const key = botKey(props.bot);
   const { data } = useBotGitlabQuery(key, true);
-  const triggers = useGitlabTriggers(key, data?.connection ?? null);
   // An older server doesn't say who may change it; it refuses the write then.
   const removable = canEdit !== false;
   const writes = useBotGitlabWrites(key, removable);
-  const [askedFrom, setAskedFrom] = useState<HTMLElement | null>(null);
+  const [question, setQuestion] = useState<{
+    readonly open: boolean;
+    readonly askedFrom: HTMLElement | null;
+  } | null>(null);
   const { copy } = useClipboardCopy({
     resetMs: 2_000,
     onSuccess: null,
@@ -87,6 +115,7 @@ export function GitlabUsingBotMenu(props: {
   });
   const bot = data?.bot ?? null;
   if (bot === null) return null;
+  const asking = question?.open === true && removable;
   const handle = gitlabHandle(bot);
   const item = { opensPanel: false, apart: false };
   const items: ConnectorMenuItem[] = [];
@@ -102,7 +131,7 @@ export function GitlabUsingBotMenu(props: {
       ...item,
       label: "Remove from GitLab",
       destructive: true,
-      onSelect: setAskedFrom,
+      onSelect: (askedFrom) => setQuestion({ open: true, askedFrom }),
     });
   return (
     <>
@@ -112,15 +141,17 @@ export function GitlabUsingBotMenu(props: {
         pending={writes.holder !== null}
         held={false}
       />
-      <GitlabRemoveQuestion
-        open={askedFrom !== null && removable}
-        writes={writes}
-        bot={bot}
-        name={title}
-        triggers={triggers}
-        returnFocusTo={askedFrom}
-        onClose={() => setAskedFrom(null)}
-      />
+      {question === null ? null : (
+        <RemoveQuestion
+          bot={props.bot}
+          connection={data?.connection ?? null}
+          onGitlab={bot}
+          writes={writes}
+          open={asking}
+          askedFrom={question.askedFrom}
+          onClose={() => setQuestion({ ...question, open: false })}
+        />
+      )}
     </>
   );
 }

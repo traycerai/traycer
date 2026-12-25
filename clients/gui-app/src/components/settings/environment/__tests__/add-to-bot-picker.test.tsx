@@ -72,6 +72,7 @@ function Owner(props: {
   return (
     <AddToBotPicker
       title="Add a bot to GitLab"
+      headed={false}
       open={open}
       onOpenChange={setOpen}
       bots={props.bots}

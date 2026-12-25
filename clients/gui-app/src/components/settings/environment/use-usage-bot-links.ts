@@ -4,6 +4,7 @@ import {
   openBotOverSettings,
   useBotSettingsDialogStore,
   type BotSettingsTarget,
+  type BotWebhookOpening,
   type TriggersOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
@@ -22,8 +23,18 @@ interface UsageBotLinks {
     opener: HTMLElement | null,
     triggersOn: TriggersOpening | null,
   ) => void;
+  /** Opens a bot's Triggers over Settings at its webhooks. */
+  readonly editWebhooks: (
+    bot: ConnectorUsageBot,
+    webhook: BotWebhookOpening,
+    opener: HTMLElement | null,
+  ) => void;
   /** Opens one of a task's chats. */
   readonly openChat: (taskId: string, chatId: string) => void;
+}
+
+function releaseOf(opener: HTMLElement | null): (() => void) | null {
+  return opener === null ? null : returnToConnector(opener);
 }
 
 /** The ways from a connector's page to the bots that use it. */
@@ -38,8 +49,19 @@ export function useUsageBotLinks(): UsageBotLinks {
         bot,
         initialTab: tab,
         triggersOn,
+        webhook: null,
         opener,
-        releaseAnchor: opener === null ? null : returnToConnector(opener),
+        releaseAnchor: releaseOf(opener),
+      });
+    },
+    editWebhooks: (bot, webhook, opener) => {
+      openBotOverSettings({
+        bot,
+        initialTab: "triggers",
+        triggersOn: null,
+        webhook,
+        opener,
+        releaseAnchor: releaseOf(opener),
       });
     },
     openChat: (taskId, chatId) => {

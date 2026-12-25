@@ -88,7 +88,6 @@ export interface PendingUsage {
   readonly bot: ConnectorBotKey;
   readonly initialTab: "channels" | "triggers";
   readonly adding: ConnectorProviderId | null;
-  readonly webhook?: BotWebhookOpening;
   readonly opener: HTMLElement | null;
 }
 
@@ -141,21 +140,6 @@ export function openBotAdding(
     opener: null,
   } as const;
   return requestUsage(request) ? request : null;
-}
-
-/** {@link openBotWebhook} for a bot whose task may still be opening. */
-export function openUsageBotWebhook(
-  bot: ConnectorBotKey,
-  webhook: BotWebhookOpening,
-  opener: HTMLElement,
-): boolean {
-  return requestUsage({
-    bot,
-    initialTab: "triggers",
-    adding: null,
-    webhook,
-    opener,
-  });
 }
 
 function requestUsage(pendingUsage: PendingUsage): boolean {
@@ -212,7 +196,7 @@ export function settleUsageBotSettings(
     useBotSettingsDialogStore.setState({ pendingUsage: null });
     return;
   }
-  const { bot, initialTab, adding, webhook, opener } = request;
+  const { bot, initialTab, adding, opener } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
@@ -220,7 +204,6 @@ export function settleUsageBotSettings(
     usageTabId: tabId,
     initialTab,
     ...(adding === null ? {} : { adding }),
-    ...(webhook === undefined ? {} : { webhook }),
     opener,
     view: "settings",
     releaseAnchor: null,
@@ -266,12 +249,14 @@ export function openBotOverSettings(request: {
   readonly bot: ConnectorUsageBot;
   readonly initialTab: "channels" | "triggers";
   readonly triggersOn: TriggersOpening | null;
+  readonly webhook: BotWebhookOpening | null;
   readonly opener: HTMLElement | null;
   /** Called once the bot has closed and given focus back. */
   readonly releaseAnchor: (() => void) | null;
 }): void {
   if (useBotSettingsDialogStore.getState().target !== null) return;
-  const { bot, initialTab, triggersOn, opener, releaseAnchor } = request;
+  const { bot, initialTab, triggersOn, webhook, opener, releaseAnchor } =
+    request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
@@ -280,6 +265,7 @@ export function openBotOverSettings(request: {
     view: "settings",
     initialTab,
     triggersOn,
+    ...(webhook === null ? {} : { webhook }),
     opener,
     releaseAnchor,
   });

@@ -59,7 +59,6 @@ export const CONNECTOR_LIST_COPY = {
   addAsCustom: (text: string) => `Add “${text}” as custom`,
   more: (name: string) => `More for ${name}`,
   bots: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
-  newBot: "New bot",
   inTheApp: "In the Traycer app",
   getTheApp: "Get the app",
   connected: (place: string | null) => withPlace("Connected", place),
@@ -131,17 +130,6 @@ export const CONNECTOR_LIST_COPY = {
 
 function withPlace(line: string, place: string | null): string {
   return place === null ? line : `${line} · ${place}`;
-}
-
-/** A connected service's line where the row names its bots' number too. */
-export function connectedWithBots(
-  account: string | null,
-  bots: number,
-): string {
-  const line = CONNECTOR_LIST_COPY.connected(account);
-  return bots === 0
-    ? line
-    : `${line} · ${bots === 1 ? "1 bot" : `${bots} bots`}`;
 }
 
 /**

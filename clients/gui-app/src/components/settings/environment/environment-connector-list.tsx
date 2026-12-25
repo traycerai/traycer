@@ -329,7 +329,7 @@ function webhookEntry(
     ...picker,
     service: WEBHOOK_SERVICE,
     held: page.held,
-    canEdit: page.canEdit && page.environmentId !== null,
+    environmentId: page.canEdit ? page.environmentId : null,
   };
   return {
     key: id,
