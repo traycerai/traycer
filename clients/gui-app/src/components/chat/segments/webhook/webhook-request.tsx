@@ -19,7 +19,7 @@ export function WebhookRequest(props: {
   readonly senderFindUnitId: string | undefined;
   readonly contentFindUnitId: string | undefined;
 }): ReactNode {
-  const { fields, name, noText, text, title, whole } = props.parts;
+  const { fields, name, noText, revealed, text, title } = props.parts;
   const [open, setOpen] = useState(false);
   const wholeId = useId();
   return (
@@ -63,14 +63,16 @@ export function WebhookRequest(props: {
           <p className="m-0 text-muted-foreground">{WEBHOOK_REQUEST_NO_TEXT}</p>
         ) : null}
         {text === null ? null : (
-          // Show all adds the rest below: what the box showed stays where it
-          // is, so a word found in it is still painted while the body is open.
+          // Show all adds the remainder below and drops the ellipsis as a
+          // sibling node so the preview's own text node and its find highlight
+          // stay untouched.
           <p dir="auto" className="m-0 whitespace-pre-wrap">
             {text}
+            {revealed !== null && !open ? "…" : null}
           </p>
         )}
       </div>
-      {whole === null ? null : (
+      {revealed === null ? null : (
         <div
           data-mobile-shell-touch-scope=""
           data-find-skip=""
@@ -99,7 +101,7 @@ export function WebhookRequest(props: {
             hidden={!open}
             className="m-0 max-w-full min-w-0 font-mono text-code-sm wrap-anywhere whitespace-pre-wrap"
           >
-            {open ? whole : null}
+            {open ? revealed : null}
           </pre>
         </div>
       )}

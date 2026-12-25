@@ -118,27 +118,39 @@ describe("WebhookRequest", () => {
     {
       size: "many lines",
       raw: Array.from({ length: 30 }, (_, line) => `disk ${line}`).join("\n"),
-      start: `${Array.from({ length: 8 }, (_, line) => `disk ${line}`).join("\n")}…`,
+      start: Array.from({ length: 8 }, (_, line) => `disk ${line}`).join("\n"),
+      rest: Array.from({ length: 22 }, (_, line) => `disk ${line + 8}`).join(
+        "\n",
+      ),
     },
     {
       size: "one very long line",
       raw: "x".repeat(700),
-      start: `${"x".repeat(600)}…`,
+      start: "x".repeat(600),
+      rest: "x".repeat(100),
     },
   ])(
-    "keeps the start of $size in place, with the whole under it",
-    async ({ raw, start }) => {
+    "keeps the start of $size in place, with the rest under it",
+    async ({ raw, start, rest }) => {
       const user = userEvent.setup();
       show(plain(raw));
 
-      const preview = exact(start);
+      const preview = exact(`${start}…`);
       expect(preview.hidden).toBe(false);
 
-      await user.click(screen.getByRole("button", { name: "Show all" }));
+      const toggle = screen.getByRole("button", { name: "Show all" });
+      await user.click(toggle);
       expect(preview.hidden).toBe(false);
-      expect(preview.compareDocumentPosition(exact(raw))).toBe(
+      expect(preview.textContent).toBe(start);
+      const revealed = exact(rest);
+      expect(revealed.tagName).toBe("PRE");
+      expect(preview.compareDocumentPosition(revealed)).toBe(
         Node.DOCUMENT_POSITION_FOLLOWING,
       );
+
+      await user.click(toggle);
+      expect(preview.textContent).toBe(`${start}…`);
+      expect(revealed.hidden).toBe(true);
     },
   );
 

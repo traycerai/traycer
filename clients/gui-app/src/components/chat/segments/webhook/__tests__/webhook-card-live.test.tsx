@@ -90,6 +90,34 @@ describe("WebhookCardLive, asking", () => {
     expect(writes().slice(0, 2)).toEqual([create, create]);
   });
 
+  it("keeps Always allow for Try again when an Allow press is held back", async () => {
+    const user = userEvent.setup();
+    const gate = hold();
+    server.holds["webhooks.create"] = gate.held;
+    server.failures["webhooks.create"] = { kind: "not_found" };
+    mount({});
+
+    const alwaysAllow = button("Always allow");
+    const allow = button("Allow");
+    act(() => {
+      alwaysAllow.click();
+      allow.click();
+    });
+    await gate.release();
+    await screen.findByRole("status");
+
+    delete server.holds["webhooks.create"];
+    delete server.failures["webhooks.create"];
+    await user.click(button("Try again"));
+
+    await card("Webhook added", "Alerts");
+    const create = {
+      op: "webhooks.create",
+      write: { ...ADD_WRITE, keyKind: "key", always: true },
+    };
+    expect(writes()).toEqual([create, create, { ...TOLD, action: "allowed" }]);
+  });
+
   it("asks every time for a webhook without a key", async () => {
     const user = userEvent.setup();
     mount({ stamp: stamp({ kind: "no-key" }) });
@@ -183,6 +211,21 @@ describe("WebhookCardLive, asking", () => {
     expect(maybeButton("Not now")).toBeNull();
   });
 
+  it("adds without telling a computer that lacks the call", async () => {
+    const user = userEvent.setup();
+    state.settles = false;
+    mount({});
+
+    await user.click(button("Allow"));
+
+    expect(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    ).toBeTruthy();
+    expect(writes()).toEqual([
+      { op: "webhooks.create", write: { ...ADD_WRITE, keyKind: "key" } },
+    ]);
+  });
+
   it("keeps the answers when Not now does not get through", async () => {
     const user = userEvent.setup();
     mount({});
@@ -256,6 +299,30 @@ describe("WebhookCardLive, resuming", () => {
         },
       },
       { ...TOLD, action: "allowed" },
+    ]);
+  });
+
+  it("resumes without telling a computer that lacks the call", async () => {
+    const user = userEvent.setup();
+    state.settles = false;
+    mount({ stamp: RESUME, webhooks: [PAUSED] });
+
+    await vi.waitFor(() =>
+      expect(button("Resume").hasAttribute("disabled")).toBe(false),
+    );
+    await user.click(button("Resume"));
+
+    expect(await screen.findByText("Resumed")).toBeTruthy();
+    expect(writes()).toEqual([
+      {
+        op: "bindings.state",
+        write: {
+          ...BOT,
+          bindingId: ALERTS_ID,
+          paused: false,
+          updatedAt: PAUSED.updatedAt,
+        },
+      },
     ]);
   });
 

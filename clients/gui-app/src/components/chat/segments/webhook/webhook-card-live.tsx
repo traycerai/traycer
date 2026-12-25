@@ -81,7 +81,7 @@ export function WebhookCardLive(props: CardProps): ReactNode {
         view={webhookCardView({
           stamp: props.stamp,
           known: { kind: "unknown" },
-          running,
+          running: props.stamp.forkedWithoutAnswer === true ? false : running,
         })}
         section={undefined}
         receiver={null}

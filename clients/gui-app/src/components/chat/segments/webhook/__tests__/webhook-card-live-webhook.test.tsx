@@ -17,6 +17,7 @@ import {
   button,
   calls,
   card,
+  chatStore,
   hold,
   maybeButton,
   mount,
@@ -274,6 +275,18 @@ describe("WebhookCardLive, without the list", () => {
     expect(screen.getByRole("status").textContent).toBe(
       "Couldn’t add the webhook · no connection",
     );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("shows an adding card in a fork as failed even while the fork runs", () => {
+    chatStore.setState({ runStatus: "running" });
+    mount({ stamp: stamp({ state: "adding", forkedWithoutAnswer: true }) });
+
+    expect(screen.getByRole("status").textContent).toBe(
+      "Couldn’t add the webhook",
+    );
+    expect(screen.queryByText("Adding")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(calls).toEqual([]);
   });

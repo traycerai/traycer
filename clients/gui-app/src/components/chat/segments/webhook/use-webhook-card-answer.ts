@@ -108,9 +108,9 @@ export function useWebhookCardAnswer(input: {
     );
   };
   // The webhook is as the person asked whether or not the computer takes this:
-  // an older one refuses it.
+  // an older one lacks the call.
   const settled = (): WebhookStamp => {
-    void tellSettled();
+    if (settles) void tellSettled();
     return {
       ...stamp,
       kind: stamp.kind === "ask" ? "added" : stamp.kind,
@@ -133,10 +133,10 @@ export function useWebhookCardAnswer(input: {
     tellSettled,
     askedAlways,
     allow: (always) => {
-      setAskedAlways(always);
       press(
         "allow",
         async () => {
+          setAskedAlways(always);
           const { name, instruction, receiverChatId } = stamp;
           const added = {
             ...bot,
