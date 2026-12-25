@@ -1016,6 +1016,35 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
     expect(await journalKeys()).toHaveLength(1);
   });
 
+  it("does not ask when a computer can't find the task while the open questions are still being read", async () => {
+    await loseAccessWhileCloudIsAway();
+    const registry = __getOpenEpicRegistryForTests();
+    const read = registry.tasksWithOpenAccessQuestion.bind(registry);
+    const slow = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<readonly string[]>();
+    const spy = vi
+      .spyOn(registry, "tasksWithOpenAccessQuestion")
+      .mockImplementation(async (userId) => {
+        const open = await read(userId);
+        held.resolve(open);
+        await slow.promise;
+        return open;
+      });
+    cleanups.push(() => spy.mockRestore());
+    mocks.poolReady.current = true;
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await restartApp("user-1");
+    expect(await held.promise).toEqual([EPIC_ID]);
+
+    const handle = openTask({ owner: VIEWER });
+    await emitSignalAndWaitClose(handle, UNAVAILABLE);
+    slow.resolve();
+    await settleAnswers();
+
+    expect(asked).not.toHaveBeenCalled();
+    expect(await journalKeys()).toHaveLength(1);
+  });
+
   it("asks nothing after a restart about a task whose drafts have all arrived", async () => {
     const registry = __getOpenEpicRegistryForTests();
     registry.openAccessQuestion("user-1", EPIC_ID);

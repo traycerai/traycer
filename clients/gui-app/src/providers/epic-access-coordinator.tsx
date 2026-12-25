@@ -228,6 +228,17 @@ export function EpicAccessCoordinator() {
     // The one check per task whose answer still counts. Any newer loss and a
     // task that opens again end it.
     const currentPoolChecks = new Map<string, PendingPoolCheck>();
+    // Questions ended here, which a read of the device begun before may still
+    // report as open.
+    const endedQuestions = new Set<string>();
+    const keepAccessQuestion = (userId: string, epicId: string): void => {
+      endedQuestions.delete(JSON.stringify([userId, epicId]));
+      registry.openAccessQuestion(userId, epicId);
+    };
+    const endAccessQuestion = (userId: string, epicId: string): void => {
+      endedQuestions.add(JSON.stringify([userId, epicId]));
+      registry.closeAccessQuestion(userId, epicId);
+    };
     let unsubscribePoolWake: (() => void) | null = null;
     let poolFlushInFlight = false;
     let poolFlushQueued = false;
@@ -292,7 +303,7 @@ export function EpicAccessCoordinator() {
         const result = tasks[epicId];
         if (isFoundTaskContext(result)) {
           pendingPoolChecks.delete(epicId);
-          registry.closeAccessQuestion(entry.userId, epicId);
+          endAccessQuestion(entry.userId, epicId);
         } else if (isDeniedTaskContext(result)) {
           pendingPoolChecks.delete(epicId);
           registry.purgeEpicDrafts(
@@ -384,7 +395,11 @@ export function EpicAccessCoordinator() {
             return;
           const disposalGeneration = registry.getDisposalGeneration();
           for (const epicId of epicIds) {
-            if (pendingPoolChecks.has(epicId)) continue;
+            if (
+              pendingPoolChecks.has(epicId) ||
+              endedQuestions.has(JSON.stringify([userId, epicId]))
+            )
+              continue;
             pendingPoolChecks.set(epicId, { userId, disposalGeneration });
           }
           ensurePoolWake();
@@ -410,7 +425,7 @@ export function EpicAccessCoordinator() {
       const result = tasks?.[epicId];
       if (isFoundTaskContext(result)) {
         dropPendingPoolCheck(epicId);
-        registry.closeAccessQuestion(entry.userId, epicId);
+        endAccessQuestion(entry.userId, epicId);
         return;
       }
       if (hasHealthyLiveSession(epicId, entry.userId)) {
@@ -428,7 +443,7 @@ export function EpicAccessCoordinator() {
       }
       pendingPoolChecks.set(epicId, entry);
       // An answer to an earlier check may have closed it on the device.
-      registry.openAccessQuestion(entry.userId, epicId);
+      keepAccessQuestion(entry.userId, epicId);
       ensurePoolWake();
     };
 
@@ -592,7 +607,7 @@ export function EpicAccessCoordinator() {
       dropPendingPoolCheck(epicId);
       // An earlier refusal's question must not decide over what stays now.
       if (reason.kind === "unavailable" && viewerUserId !== null)
-        registry.closeAccessQuestion(viewerUserId, epicId);
+        endAccessQuestion(viewerUserId, epicId);
       if (queryClient !== undefined && viewerUserId !== null) {
         if (deleted) {
           removeDeletedSessionFromHistory(
@@ -647,7 +662,7 @@ export function EpicAccessCoordinator() {
         );
       }
       if (lost.keptDrafts !== null) {
-        registry.openAccessQuestion(lost.keptDrafts.entry.userId, epicId);
+        keepAccessQuestion(lost.keptDrafts.entry.userId, epicId);
         scheduleDraftVerification(
           epicId,
           lost.keptDrafts.entry,
@@ -856,7 +871,7 @@ export function EpicAccessCoordinator() {
         // A computer that lets the person in answers an open question.
         const noteAccess = (role: OpenEpicState["permissionRole"]): void => {
           if (role !== null && handle.userId !== null)
-            registry.closeAccessQuestion(handle.userId, epicId);
+            endAccessQuestion(handle.userId, epicId);
         };
         noteAccess(initialState.permissionRole);
         const unsubscribe = handle.store.subscribe((state, prev) => {
