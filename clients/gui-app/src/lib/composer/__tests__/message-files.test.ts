@@ -430,6 +430,36 @@ describe("supplyMessageFiles", () => {
       expect(put).not.toHaveBeenCalled();
     },
   );
+
+  it("returns ended instead of failed when the sign-in ends while an upload is running", async () => {
+    const file = await deviceFile("a.txt");
+    const putStarted = Promise.withResolvers<void>();
+    const finishPut = Promise.withResolvers<{ ok: true }>();
+    const question = fakeQuestion().mockResolvedValue({
+      missing: [file.hash],
+      unread: [],
+    });
+    const put = vi.fn<PutFileBlob>().mockImplementation(() => {
+      putStarted.resolve();
+      return finishPut.promise;
+    });
+    const writePress = testWritePress();
+
+    const outcome = supplyMessageFiles({
+      content: docOfDeviceFiles([file]),
+      target: targetOn(PERSON_HOST, question),
+      readHeld: () => Promise.resolve(file.bytes),
+      put,
+      press: writePress.press,
+      signal: null,
+    });
+    await putStarted.promise;
+    writePress.end();
+    finishPut.resolve({ ok: true });
+
+    await expect(outcome).resolves.toEqual({ kind: "ended" });
+    expect(question).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("an upload already running", () => {
@@ -451,8 +481,13 @@ describe("an upload already running", () => {
   }
 
   /** Every step of a second send up to the upload is an already-settled promise. */
-  function reachTheUpload(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, 0));
+  async function reachTheUpload(): Promise<void> {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
   }
 
   it("is waited for by a second send of the file", async () => {

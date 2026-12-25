@@ -377,7 +377,36 @@ export function useEnvironmentSecretsWriter(
 export function useSecretsReachComputers(
   client: HostClient<HostRpcRegistry>,
 ): boolean {
-  const { query, canAsk } = useSecretsCapabilitiesRead(client);
+  return givesSecretsToComputers(useSecretsCapabilitiesRead(client));
+}
+
+/**
+ * {@link useSecretsReachComputers} for one environment, whichever the page is
+ * on. `null` asks nothing, and says no.
+ */
+export function useEnvironmentSecretsReachComputers(
+  environmentId: string | null,
+): boolean {
+  return givesSecretsToComputers(
+    useSecretsCapabilitiesOf({ environmentId, resolved: true }),
+  );
+}
+
+/**
+ * {@link useEnvironmentSecretsReachComputers} for a screen that must not settle
+ * before the answer: `null` while the first read is still out.
+ */
+export function useEnvironmentSecretsReachComputersOnceRead(
+  environmentId: string,
+): boolean | null {
+  const read = useSecretsCapabilitiesOf({ environmentId, resolved: true });
+  return read.query.isLoading ? null : givesSecretsToComputers(read);
+}
+
+export function givesSecretsToComputers({
+  query,
+  canAsk,
+}: SecretsCloudRead<SecretsCapabilities>): boolean {
   return (
     canAsk && query.data?.answer?.environmentSecretsReachComputers === true
   );
@@ -610,7 +639,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
               );
             }
             if (effect === "wrote" || effect === "listed") {
-              void handOver(envId).catch(ignoreError);
+              handOver(envId);
             }
           }
         },

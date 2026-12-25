@@ -1,5 +1,9 @@
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import {
+  deliverStartPageOpening,
+  markStartPageSending,
+} from "@/lib/sandboxes/start-page-opening";
+import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -285,11 +289,13 @@ import {
   toastSendRefusal,
 } from "@/lib/host-error-toast";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import { useTabsStore } from "@/stores/tabs/store";
+import { flattenStripItemRefs } from "@/stores/tabs/layout";
+import { readTabStripLayout, useTabsStore } from "@/stores/tabs/store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { toast } from "sonner";
 import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
+import { showNewTaskOpening } from "@/lib/sandboxes/opening-send-start";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
   readLandingWorkspaceContext,
@@ -1660,6 +1666,7 @@ export function useLandingComposerActions(
         // (turn-overlap) and any fallback `send`; the host dedupes on them.
         const now = Date.now();
         const userId = profile?.userId ?? null;
+        const sentTask = { epicId, chatId, hostId: activeHostId, userId };
         const initialMessage =
           userId !== null
             ? {
@@ -1799,6 +1806,8 @@ export function useLandingComposerActions(
         const placeLandedEpic = (
           settlement: DraftSubmissionSettlement,
         ): void => {
+          // The placement takes the Start page away, with what was typed there.
+          deliverStartPageOpening(attempt.draftId, sentTask);
           // The task's surface has shown this tab's record since the press;
           // the placement opens that record rather than a new one.
           const landed = runtime.pendingTask.landed(attempt);
@@ -2264,6 +2273,7 @@ export function useLandingComposerActions(
               stopUnissued(null);
               return;
             }
+            markStartPageSending(attempt.draftId, sentTask);
             dispatchClearRevision = clearRevisionAtDispatch();
             if (confirmedSourceLost()) {
               stopUnissued(null);
@@ -3574,6 +3584,7 @@ export function useLandingComposerActions(
         }
       };
       if (!placeTask()) return null;
+      showNewTaskOpening(handed.sendId, tabId);
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
         desktop.consumptionState() === "consumed" &&
@@ -3661,21 +3672,34 @@ export function useLandingComposerActions(
           if (discarded) forgetCreate();
         });
       };
-      const presentReturn = (): void => {
-        if (!authorized()) return;
-        try {
-          // A moved or edited tab keeps its session and placement metadata.
-          if (
-            ownsTaskSync() &&
-            discardUnissued?.() &&
-            originCurrent() &&
-            ownsTaskSync()
-          )
-            forgetCreate();
-        } finally {
-          if (authorized()) toast(returnedSandboxMessageLine(true));
-        }
-      };
+      /** The unused tab goes, and the draft the person sees next takes its place. */
+      const presentReturn = (draftId: string): void =>
+        onceReturnedDraftHeld(draftId, tabId, (shown) => {
+          if (!authorized()) return;
+          const slot = epicStripIndex(tabId);
+          let reopened = false;
+          try {
+            // A moved or edited tab keeps its session and placement metadata.
+            if (
+              ownsTaskSync() &&
+              discardUnissued?.() &&
+              originCurrent() &&
+              ownsTaskSync()
+            ) {
+              forgetCreate();
+              if (shown) {
+                openLandingDraft(navigate, draftId);
+                reopened = true;
+                tabCommandCoordinator.placeSourceRefAtStripIndex({
+                  ref: { kind: "draft", id: draftId },
+                  targetIndex: slot,
+                });
+              }
+            }
+          } finally {
+            if (authorized()) toast(returnedSandboxMessageLine(!reopened));
+          }
+        });
       /** The team sandbox to attach after create, unless the created task already has that team. */
       const attachTeamAfterCreate = (
         createdOwner: EpicCreateOwner | null,
@@ -3696,13 +3720,11 @@ export function useLandingComposerActions(
         const draftId = await handoff.recoverUnissued();
         if (!authorized()) return;
         // `null`: main could not take it back yet, and its driver will.
-        if (draftId !== null) {
-          if (epicTabFocused(tabId))
-            openReturnedDraft(navigate, draftId, tabId, () => {
-              if (sameAccount()) toastSavedInDrafts(draftId);
-            });
-          else toastSavedInDrafts(draftId);
-        }
+        if (draftId !== null)
+          onceReturnedDraftHeld(draftId, tabId, (shown) => {
+            if (shown) openLandingDraft(navigate, draftId);
+            else if (sameAccount()) toastSavedInDrafts(draftId);
+          });
         // While the message isn't back, no line may offer another Send of it.
         // The FORBIDDEN lines do; the one for an old host doesn't.
         toastSendRefusal(
@@ -3734,12 +3756,12 @@ export function useLandingComposerActions(
           logLandingSendStop("settle-skipped", launchChecks("return-unissued"));
           return;
         }
-        let saved = false;
+        let draftId: string | null = null;
         try {
-          saved = (await desktop.recoverUnissued()) !== null;
+          draftId = await desktop.recoverUnissued();
         } finally {
           if (args.stagedRecoveryCurrent()) {
-            if (saved) presentReturn();
+            if (draftId !== null) presentReturn(draftId);
             else reportHeld("recover-unissued-held");
           }
         }
@@ -4201,28 +4223,35 @@ function epicTabFocused(tabId: string): boolean {
   return focused?.kind === "epic" && focused.id === tabId;
 }
 
+/** Where the tab of a task is in the strip; -1 for one that has none. */
+function epicStripIndex(tabId: string): number {
+  return readTabStripLayout().items.findIndex((item) =>
+    flattenStripItemRefs(item).some(
+      (ref) => ref.kind === "epic" && ref.id === tabId,
+    ),
+  );
+}
+
 /**
- * Opens a draft main gave back as soon as this window holds its row, while
- * the task that lost its message is still the tab the person looks at.
- * `onLeft` runs instead once they have moved to another tab.
+ * Calls `then` once this window holds the row of a draft main gave back, with
+ * `shown` while the task that lost its message is still the tab the person
+ * looks at. Without `shown`, and at once, when they have moved to another tab.
  */
-function openReturnedDraft(
-  navigate: UseNavigateResult<string>,
+function onceReturnedDraftHeld(
   draftId: string,
   epicTabId: string,
-  onLeft: () => void,
+  then: (shown: boolean) => void,
 ): void {
   let stop: () => void = () => undefined;
-  const openOnceHeld = (): void => {
-    const focused = epicTabFocused(epicTabId);
+  const settle = (): void => {
+    const shown = epicTabFocused(epicTabId);
     const { drafts } = useLandingDraftStore.getState();
-    if (focused && !drafts.some((draft) => draft.id === draftId)) return;
+    if (shown && !drafts.some((draft) => draft.id === draftId)) return;
     stop();
-    if (focused) openLandingDraft(navigate, draftId);
-    else onLeft();
+    then(shown);
   };
-  stop = useLandingDraftStore.subscribe(openOnceHeld);
-  openOnceHeld();
+  stop = useLandingDraftStore.subscribe(settle);
+  settle();
 }
 
 /** Publish only into the slot whose exact draft the handoff consumed. */

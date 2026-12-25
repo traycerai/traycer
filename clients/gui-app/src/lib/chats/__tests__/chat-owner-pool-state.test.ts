@@ -246,12 +246,18 @@ describe("how a person's own sandbox's chat is read", () => {
   });
 
   it.each([
-    { kind: "a team's sandbox", row: teamSandboxEntry, pool: true },
+    { kind: "a chat on Traycer cloud itself", row: poolEntry, pool: true },
     { kind: "a build with no pool", row: hostRow("suspended"), pool: false },
-  ])("leaves $kind as it was", ({ row, pool }) => {
+  ])("reads no copy for $kind", ({ row, pool }) => {
     world.pool = pool;
 
     expect(read(row)).toBe("legacy");
+  });
+
+  it("reads a team's sandbox by the same rule", () => {
+    listSays("suspended");
+
+    expect(read({ ...teamSandboxEntry, hostId: HOST_ID })).toBe("offline");
   });
 
   it("answers again when only the sandbox list changes", () => {

@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import {
-  captureChatTimelineVisibleRows,
-  clearChatTimelineVisibleRows,
-  PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE,
+  holdOffscreenRowWidths,
+  releaseRowWidths,
 } from "@/components/chat/chat-timeline-panel-resize-snapshot";
 import {
   beginPanelResizeInteraction,
@@ -31,9 +30,21 @@ function rectOf(top: number, height: number): DOMRect {
   };
 }
 
+/** What a style sheet gives every row: the width a row computes to on its own. */
+function setListWidth(px: number): void {
+  document.head.querySelector("[data-list-width]")?.remove();
+  const sheet = document.createElement("style");
+  sheet.setAttribute("data-list-width", "");
+  sheet.textContent = `[data-row-key] { width: ${String(px)}px; }`;
+  document.head.append(sheet);
+}
+
 function makeRow(id: string, top: number, height: number): HTMLElement {
   const row = document.createElement("div");
   row.setAttribute("data-message-id", id);
+  row.setAttribute("data-row-key", id);
+  // As React writes it, which a drag must leave alone.
+  row.style.maxWidth = "900px";
   row.getBoundingClientRect = () => rectOf(top, height);
   return row;
 }
@@ -47,111 +58,142 @@ function makeScroller(viewportHeight: number): HTMLElement {
 
 afterEach(() => {
   document.body.replaceChildren();
+  document.head.querySelector("[data-list-width]")?.remove();
 });
 
-describe("captureChatTimelineVisibleRows", () => {
-  it("marks only rows whose rect intersects the scrollable node's viewport, boundary-inclusive", () => {
+describe("holdOffscreenRowWidths", () => {
+  it("holds only rows whose rect misses the scrollable node's viewport, boundary-inclusive", () => {
+    setListWidth(640);
     const scroller = makeScroller(300); // viewport 0..300
     const above = makeRow("above", -150, 100); // -150..-50, fully above
     const straddleTop = makeRow("straddle-top", -50, 100); // -50..50, straddles top edge
     const visible = makeRow("visible", 100, 80); // 100..180, fully inside
     const straddleBottom = makeRow("straddle-bottom", 280, 100); // 280..380, straddles bottom edge
     const below = makeRow("below", 400, 100); // 400..500, fully below
-    for (const row of [above, straddleTop, visible, straddleBottom, below]) {
+    const rows = [above, straddleTop, visible, straddleBottom, below];
+    for (const row of rows) scroller.appendChild(row);
+
+    holdOffscreenRowWidths(scroller);
+
+    expect(rows.map((row) => row.style.width)).toEqual([
+      "640px",
+      "",
+      "",
+      "",
+      "640px",
+    ]);
+    // A list that grows no longer reaches the held rows.
+    setListWidth(800);
+    expect(rows.map((row) => getComputedStyle(row).width)).toEqual([
+      "640px",
+      "800px",
+      "800px",
+      "800px",
+      "640px",
+    ]);
+    expect(rows.map((row) => row.style.maxWidth)).toEqual(
+      rows.map(() => "900px"),
+    );
+  });
+
+  it("reads every row before it writes the first width", () => {
+    setListWidth(640);
+    const scroller = makeScroller(300);
+    const rows = [400, 500, 600].map((top) => makeRow(String(top), top, 100));
+    const heldAtRead: number[] = [];
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect();
+      row.getBoundingClientRect = () => {
+        heldAtRead.push(rows.filter((r) => r.style.width !== "").length);
+        return rect;
+      };
       scroller.appendChild(row);
     }
 
-    captureChatTimelineVisibleRows(scroller);
+    holdOffscreenRowWidths(scroller);
 
-    expect(above.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
-    expect(straddleTop.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(
-      true,
-    );
-    expect(visible.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
-    expect(
-      straddleBottom.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE),
-    ).toBe(true);
-    expect(below.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+    expect(heldAtRead).toEqual([0, 0, 0]);
+    expect(rows.map((row) => row.style.width)).toEqual(rows.map(() => "640px"));
   });
 
-  it("only marks rows within the given scrollable node's own subtree", () => {
+  it("only holds rows within the given scrollable node's own subtree", () => {
+    setListWidth(640);
     const scrollerA = makeScroller(300);
     const scrollerB = makeScroller(300);
-    const rowA = makeRow("a", 0, 100);
-    const rowB = makeRow("b", 0, 100);
+    const rowA = makeRow("a", 400, 100);
+    const rowB = makeRow("b", 400, 100);
     scrollerA.appendChild(rowA);
     scrollerB.appendChild(rowB);
 
-    captureChatTimelineVisibleRows(scrollerA);
+    holdOffscreenRowWidths(scrollerA);
 
-    expect(rowA.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
-    expect(rowB.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+    expect(rowA.style.width).toBe("640px");
+    expect(rowB.style.width).toBe("");
   });
 
-  it("is synchronous (no observer/subscription indirection to await)", () => {
+  it("leaves an element that only names a message, such as the minimap's marks, alone", () => {
     const scroller = makeScroller(300);
-    const row = makeRow("sync", 0, 100);
-    scroller.appendChild(row);
+    const mark = makeRow("mark", 400, 100);
+    mark.removeAttribute("data-row-key");
+    scroller.appendChild(mark);
 
-    captureChatTimelineVisibleRows(scroller);
+    holdOffscreenRowWidths(scroller);
 
-    // No await/flush between the call above and this assertion - a real
-    // subscription (ResizeObserver, rAF, timer) would not have fired yet.
-    expect(row.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
+    expect(mark.style.width).toBe("");
   });
 
-  it("is self-healing: a stale marker on a row that has since scrolled offscreen is removed by the next capture, with no clear in between (review F1)", () => {
+  it("is self-healing: a width left on a row is taken off before the next capture reads it", () => {
+    setListWidth(640);
     const scroller = makeScroller(300); // viewport 0..300
-    const row = makeRow("row", 0, 100); // starts visible
-    scroller.appendChild(row);
+    const nowOnScreen = makeRow("now-on-screen", 400, 100);
+    const stillOffscreen = makeRow("still-off-screen", 500, 100);
+    scroller.append(nowOnScreen, stillOffscreen);
 
-    captureChatTimelineVisibleRows(scroller);
-    expect(row.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
+    holdOffscreenRowWidths(scroller);
+    expect(nowOnScreen.style.width).toBe("640px");
+    expect(stillOffscreen.style.width).toBe("640px");
 
-    // Row scrolls below the viewport; nothing ever clears its marker.
-    row.getBoundingClientRect = () => rectOf(1000, 100);
+    // The list grew and one row scrolled in; nothing ever released the widths.
+    setListWidth(800);
+    nowOnScreen.getBoundingClientRect = () => rectOf(0, 100);
 
-    captureChatTimelineVisibleRows(scroller);
+    holdOffscreenRowWidths(scroller);
 
-    expect(row.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+    expect(nowOnScreen.style.width).toBe("");
+    expect(stillOffscreen.style.width).toBe("800px");
   });
 });
 
-describe("clearChatTimelineVisibleRows", () => {
-  it("removes every marker set within the node's subtree, nothing more", () => {
+describe("releaseRowWidths", () => {
+  it("releases every row within the node's subtree, and nothing but the width", () => {
+    setListWidth(640);
     const scroller = makeScroller(300);
-    const marked1 = makeRow("m1", 0, 100);
-    const marked2 = makeRow("m2", 50, 100);
-    scroller.appendChild(marked1);
-    scroller.appendChild(marked2);
-    captureChatTimelineVisibleRows(scroller);
-    expect(marked1.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
-    expect(marked2.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
+    const rows = [makeRow("r1", 400, 100), makeRow("r2", 500, 100)];
+    scroller.append(...rows);
+    holdOffscreenRowWidths(scroller);
+    expect(rows.map((row) => row.style.width)).toEqual(["640px", "640px"]);
 
-    clearChatTimelineVisibleRows(scroller);
+    releaseRowWidths(scroller);
 
-    expect(marked1.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(
-      false,
-    );
-    expect(marked2.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(
-      false,
-    );
+    expect(rows.map((row) => row.style.width)).toEqual(["", ""]);
+    expect(rows.map((row) => row.style.maxWidth)).toEqual(["900px", "900px"]);
   });
 
-  it("does not touch markers outside the given scrollable node", () => {
+  it("does not touch rows outside the given scrollable node", () => {
+    setListWidth(640);
     const scrollerA = makeScroller(300);
     const scrollerB = makeScroller(300);
-    const rowA = makeRow("a", 0, 100);
-    const rowB = makeRow("b", 0, 100);
+    const rowA = makeRow("a", 400, 100);
+    const rowB = makeRow("b", 400, 100);
     scrollerA.appendChild(rowA);
     scrollerB.appendChild(rowB);
-    captureChatTimelineVisibleRows(scrollerA);
-    captureChatTimelineVisibleRows(scrollerB);
+    holdOffscreenRowWidths(scrollerA);
+    holdOffscreenRowWidths(scrollerB);
 
-    clearChatTimelineVisibleRows(scrollerA);
+    releaseRowWidths(scrollerA);
 
-    expect(rowA.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
-    expect(rowB.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
+    expect(rowA.style.width).toBe("");
+    expect(rowB.style.width).toBe("640px");
   });
 });
 
@@ -160,14 +202,15 @@ describe("end-to-end recovery through the real registry (review F1)", () => {
     document.documentElement.classList.remove(PANEL_RESIZING_CLASS);
   });
 
-  it("a marker surviving a participant's thrown clear does not survive the NEXT capture", () => {
+  it("a width surviving a participant's thrown clear does not survive the NEXT capture", () => {
+    setListWidth(640);
     const scroller = makeScroller(300); // viewport 0..300
-    const row = makeRow("row", 0, 100); // starts visible
+    const row = makeRow("row", 400, 100); // starts below the viewport
     scroller.appendChild(row);
 
     let clearCallCount = 0;
     const unregister = registerPanelResizeParticipant({
-      capture: () => captureChatTimelineVisibleRows(scroller),
+      capture: () => holdOffscreenRowWidths(scroller),
       clear: () => {
         clearCallCount += 1;
         if (clearCallCount === 1) {
@@ -175,28 +218,26 @@ describe("end-to-end recovery through the real registry (review F1)", () => {
           // isolate - this drag's clear never actually runs.
           throw new Error("clear boom (simulated failure)");
         }
-        clearChatTimelineVisibleRows(scroller);
+        releaseRowWidths(scroller);
       },
     });
     onTestFinished(unregister);
 
-    // Drag 1: row visible -> marked. Its clear() throws; the registry
+    // Drag 1: row out of view -> held. Its clear() throws; the registry
     // isolates the failure (class lifecycle still completes normally, per
-    // the existing isolation pins) but the marker is never actually
-    // cleared as a side effect.
+    // the existing isolation pins) but the width stays as a side effect.
     const stop1 = beginPanelResizeInteraction(1, () => undefined);
-    expect(row.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
+    expect(row.style.width).toBe("640px");
     stop1();
-    expect(row.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(true);
+    expect(row.style.width).toBe("640px");
 
-    // Row scrolls below the viewport before the next drag starts.
-    row.getBoundingClientRect = () => rectOf(1000, 100);
+    // Row scrolls into the viewport before the next drag starts.
+    row.getBoundingClientRect = () => rectOf(0, 100);
 
-    // Drag 2: recapture. The stale marker must not survive into this
-    // drag's freeze - self-healing capture removes it even though nothing
-    // ever successfully cleared it.
+    // Drag 2: the row is on screen now and must follow the drag, even though
+    // nothing ever released it.
     const stop2 = beginPanelResizeInteraction(2, () => undefined);
-    expect(row.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+    expect(row.style.width).toBe("");
     stop2();
   });
 });

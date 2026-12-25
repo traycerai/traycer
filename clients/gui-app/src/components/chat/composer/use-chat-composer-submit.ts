@@ -125,7 +125,7 @@ function defaultSteerOrNextTurn(input: {
 /**
  * Gives the computer that is to run the message its files, or answers `null`
  * while the message would be held for one: it takes that step on delivery. A
- * side chat never waits.
+ * side chat waits, unsent, for a sleeping sandbox alone.
  */
 export type ComposerFilesSupply = (
   content: JsonContent,

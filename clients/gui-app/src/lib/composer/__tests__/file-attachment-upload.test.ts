@@ -31,6 +31,7 @@ import {
   readFileAttachmentUploadStatus,
   refuseFileAttachment,
   resumeFileAttachmentUpload,
+  settleKeptFileAttachment,
   showRemoteAttachRefusedToast,
   showTooManyFilesToast,
   subscribeFileAttachmentUploads,
@@ -40,8 +41,13 @@ import {
   type FileUploadGate,
   type PutFileBlob,
 } from "@/lib/composer/file-attachment-upload";
+import {
+  fakeDraftImagesMain,
+  installDesktopDraftImages,
+} from "@/lib/composer/__tests__/fake-draft-images-main";
 import { type ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
 import {
+  ensureMeasuredImageSizes,
   getImageBytes,
   sessionHashKeys,
   sha256Hex,
@@ -553,6 +559,60 @@ describe("the device's copy of an attached file", () => {
     expect(put).toHaveBeenCalledTimes(1);
     expect(settle).toHaveBeenCalledWith(attrs.id, { kind: "stored" });
     expect(await getImageBytes(attrs.hash)).toBeUndefined();
+  });
+
+  it("settles the node stored once an in-flight device copy finishes", async () => {
+    await ensureMeasuredImageSizes();
+    const main = fakeDraftImagesMain();
+    const gate = Promise.withResolvers<void>();
+    main.putGate = gate.promise;
+    const hadRunnerHost = Object.hasOwn(globalThis, "runnerHost");
+    const previousRunnerHost: unknown = Reflect.get(globalThis, "runnerHost");
+    installDesktopDraftImages(main);
+    const held = heldPut();
+    onTestFinished(() => {
+      gate.resolve();
+      held.release();
+      if (hadRunnerHost)
+        Reflect.set(globalThis, "runnerHost", previousRunnerHost);
+      else Reflect.deleteProperty(globalThis, "runnerHost");
+    });
+
+    const { attrs } = await attach({
+      file: uniqueFile("slow-copy.txt"),
+      hostId: freshHostId("host"),
+      put: held.put,
+    });
+    const settle = recordingSettle();
+    const settling = settleKeptFileAttachment(attrs, settle);
+
+    expect(settle).not.toHaveBeenCalled();
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("uploading");
+
+    gate.resolve();
+    await settling;
+
+    expect(settle).toHaveBeenCalledWith(attrs.id, { kind: "stored" });
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("stored");
+  });
+
+  it("does not settle the node when keeping the device copy fails", async () => {
+    vi.spyOn(FakeIDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new DOMException("no room", "QuotaExceededError");
+    });
+    const held = heldPut();
+    onTestFinished(() => held.release());
+    const { attrs } = await attach({
+      file: uniqueFile("failed-copy.txt"),
+      hostId: freshHostId("host"),
+      put: held.put,
+    });
+    const settle = recordingSettle();
+
+    await settleKeptFileAttachment(attrs, settle);
+
+    expect(settle).not.toHaveBeenCalled();
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("uploading");
   });
 });
 

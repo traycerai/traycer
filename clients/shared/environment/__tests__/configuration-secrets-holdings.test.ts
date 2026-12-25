@@ -16,6 +16,7 @@ const CURRENT = {
 const ACCESS = {
   accessMode: "environment",
   destinationPatterns: ["api.stripe.com"],
+  computerRelease: "released",
 };
 
 afterEach(() => {
@@ -32,7 +33,7 @@ function answerWith(body: unknown): string[] {
 }
 
 describe("the holdings read of a requested secret", () => {
-  it("asks for the access fields without the removed keys, and keeps who holds what and where it may go", async () => {
+  it("asks for the access fields without the removed keys, and keeps who holds what, where it may go and whether computers get it", async () => {
     const urls = answerWith({
       secrets: [{ ...CURRENT, ...ACCESS, updatedAt: 1 }],
     });
@@ -43,9 +44,18 @@ describe("the holdings read of a requested secret", () => {
     );
 
     expect(urls).toEqual([
-      "https://authn.example.test/api/v3/environments/team-a/secrets?include=access&omit=removed",
+      "https://authn.example.test/api/v3/environments/team-a/secrets?include=access,computers&omit=removed",
     ]);
     expect(holdings).toEqual([{ ...CURRENT, ...ACCESS }]);
+  });
+
+  it("reads an older server's row without its variables as giving none", async () => {
+    const { variables: _left, ...older } = CURRENT;
+    answerWith({ secrets: [older] });
+
+    await expect(
+      listSecretHoldings(createEnvironmentCloud("test-bearer"), "team-a"),
+    ).resolves.toEqual([{ ...CURRENT, variables: [] }]);
   });
 
   it("reads an older server's rows, which have no access fields", async () => {

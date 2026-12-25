@@ -2,6 +2,7 @@ import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import {
   boxSandboxOf,
+  UNREACHABLE_SANDBOX_COPY_NOTICE,
   footerReplacesBox,
   resolveChatSandbox,
   type ChatSandboxState,
@@ -16,6 +17,7 @@ import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import {
   useChatSandboxStart,
   useHeldChatMessage,
+  type ChatSandboxStart,
 } from "@/hooks/sandboxes/use-chat-sandbox-start";
 import {
   use,
@@ -292,7 +294,7 @@ interface PublishedChatOwner {
   readonly hostName: string | null;
   readonly sandboxState: ChatSandboxState;
   readonly sandbox: ChatSandboxView;
-  readonly startSandbox: () => void;
+  readonly startSandbox: ChatSandboxStart["start"];
   readonly lockFacts: PublishedCopyOwnerFacts;
 }
 
@@ -331,6 +333,7 @@ function usePublishedChatOwner(
     cloudChat?.creatorUserId ?? node.ownerUserId,
   );
   const start = useChatSandboxStart(
+    { epicId, chatId: node.chatId },
     sandboxState,
     useHeldChatMessage(epicId, node.chatId),
   );
@@ -419,7 +422,7 @@ function copyReadOnlyNotice(
   if (boxSandboxOf(owner.sandbox) !== undefined) return null;
   if (line?.place === "slot") return line.text;
   if (line?.state.kind === "unreachable")
-    return "This conversation stays readable while its sandbox reconnects.";
+    return UNREACHABLE_SANDBOX_COPY_NOTICE;
   return copyNotice;
 }
 

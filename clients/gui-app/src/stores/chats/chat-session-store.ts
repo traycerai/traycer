@@ -806,6 +806,15 @@ export function connectionChatAccessVerdict(
     : PENDING_CHAT_ACCESS_VERDICT;
 }
 
+/** Whether a verdict ends a send, instead of leaving it to wait. */
+export function accessRefusesSend(verdict: ChatAccessVerdict): boolean {
+  return (
+    verdict.kind === "refused" &&
+    verdict.code !== "read-only-pool" &&
+    verdict.code !== "updating"
+  );
+}
+
 /**
  * The chat role fact in force, kept across a reconnect as
  * {@link effectiveChatAccessVerdict} is; `pending` only before any answer.

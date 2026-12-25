@@ -208,6 +208,18 @@ export class BrowserFrameRoutes {
   }
 
   /**
+   * Records the tab's own frame, for a tab no navigation and no tree read has
+   * named it for. False when another one is recorded.
+   */
+  recordRootFrame(frameId: string): boolean {
+    if (this.frameRouteById.size === 0) {
+      this.frameRouteById.set(frameId, { kind: "root", parentFrameId: null });
+      this.topologyRevision += 1;
+    }
+    return this.frameRouteById.get(frameId)?.kind === "root";
+  }
+
+  /**
    * Records `frameId` under `parentFrameId` as its `Page.frameAttached`
    * would, for a frame an element's `DOM.describeNode` names in
    * `sessionId`'s document: a frame attached before the Page domain was

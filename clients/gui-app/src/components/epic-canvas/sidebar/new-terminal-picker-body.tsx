@@ -453,6 +453,7 @@ function useTerminalStagedLaunch(input: {
     ownerId: null,
     claimsSend: false,
     chooseAnotherHostLabel,
+    onChooseModel: undefined,
   });
   return {
     staging,

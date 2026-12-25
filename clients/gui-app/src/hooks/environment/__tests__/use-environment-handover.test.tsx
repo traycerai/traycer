@@ -1,4 +1,4 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -33,7 +33,11 @@ vi.mock("@/lib/host", async (original) => ({
     },
   }),
 }));
-import { useEnvironmentCloudOperation } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentCloudMutation,
+  useEnvironmentCloudOperation,
+} from "@/hooks/environment/use-environment-cloud";
+import { environmentMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const put = {
@@ -129,35 +133,48 @@ describe("environment hand-over", () => {
     ).rejects.toBeDefined();
     expect(f.scoped).not.toHaveBeenCalled();
   });
-  it("waits for the host answer before resolving the write", async () => {
-    let release: (value: { applied: boolean }) => void = () => {};
-    let started: () => void = () => {};
-    const sent = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    f.scoped.mockImplementation(() => {
-      started();
-      return new Promise((resolve) => {
-        release = resolve;
+  it.each(["host-a", "host-b"])(
+    "settles the write while the answers are still out: %s",
+    async (active) => {
+      f.active = active;
+      const unanswered = () => new Promise(() => undefined);
+      f.scoped.mockImplementation(unanswered);
+      f.other.mockImplementation(unanswered);
+      const { result } = renderHook(() => useEnvironmentCloudOperation(), {
+        wrapper,
       });
+
+      expect(
+        await result.current()("environment.configuration.items.put", put),
+      ).toEqual({ outcome: "saved", revision: null, refusedAt: null });
+
+      expect(f.scoped).toHaveBeenCalledOnce();
+    },
+  );
+  it("settles a page's item save while the answer is still out", async () => {
+    f.scoped.mockImplementation(() => new Promise(() => undefined));
+    const queries = new QueryClient();
+    const { result } = renderHook(
+      () =>
+        useEnvironmentCloudMutation({
+          method: "environment.configuration.items.put",
+          mutationKey: environmentMutationKeys.configurationItemsPut(),
+          errorMessage: null,
+          invalidateMethods: [],
+        }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queries}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await act(async () => {
+      await result.current.mutateAsync(put);
     });
-    const { result } = renderHook(() => useEnvironmentCloudOperation(), {
-      wrapper,
-    });
-    let settled = false;
-    const write = result
-      .current()("environment.configuration.items.put", put)
-      .then((value) => {
-        settled = true;
-        return value;
-      });
-    await sent;
-    expect(settled).toBe(false);
-    release({ applied: true });
-    expect(await write).toEqual({
-      outcome: "saved",
-      revision: null,
-      refusedAt: null,
+
+    expect(f.scoped).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
+      environmentId: "env-1",
     });
   });
 });

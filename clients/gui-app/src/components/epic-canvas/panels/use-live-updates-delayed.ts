@@ -3,7 +3,13 @@ import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-l
 import type { EpicSyncPillState } from "@/lib/epic-sync-pill-state";
 
 const CLOUD_UP_STATES: ReadonlySet<EpicSyncPillState> =
-  new Set<EpicSyncPillState>(["synced", "syncing", "hostPending", "connected"]);
+  new Set<EpicSyncPillState>([
+    "synced",
+    "syncing",
+    "reloading",
+    "hostPending",
+    "connected",
+  ]);
 
 /**
  * Inbound live-invalidation delay plane: stays quiet for

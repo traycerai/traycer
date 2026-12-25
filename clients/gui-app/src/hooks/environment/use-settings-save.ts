@@ -49,7 +49,7 @@ import { invalidateConfigurationReads } from "@/hooks/environment/environment-ho
 import {
   beginEnvironmentItemWriteForHost,
   useEnvironmentCloud,
-  useEnvironmentHandOver,
+  useAwaitedEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -60,7 +60,7 @@ import {
   type PendingSettingsSave,
   type ServiceSave,
 } from "@/lib/environment/settings-save-follow";
-import type { EnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
+import type { AwaitedEnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
 import { staleWriteMessage } from "@/lib/environment/stale-write";
 import type { SettingsSaveOrigin } from "@/lib/environment/settings-save-origin";
 import { environmentQueryKeys } from "@/lib/query-keys";
@@ -194,7 +194,7 @@ interface SaveScope {
   readonly runsPersonal: boolean;
   /** True when a pack policy save originated from an editable Personal or Team pool page. */
   readonly fromPoolPage: boolean;
-  readonly handOver: EnvironmentHandOver;
+  readonly handOver: AwaitedEnvironmentHandOver;
   /** The requester host, which names the item of an act only it can name. */
   readonly client: HostClient<HostRpcRegistry>;
 }
@@ -688,7 +688,7 @@ function useSaveScope(
     : (poolEnvironmentId ?? environment?.environmentId ?? null);
   const fromPoolPage = poolEnvironmentId !== null;
   const runsPersonal = environment?.ownerKind === "user";
-  const handOver = useEnvironmentHandOver();
+  const handOver = useAwaitedEnvironmentHandOver();
   const viewerId = useCloudChatViewerId();
   const source = useEnvironmentCloud();
   const queryClient = useQueryClient();
