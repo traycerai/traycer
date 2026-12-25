@@ -89,15 +89,19 @@ function wordsOf(text: string): ReadonlyArray<string> {
   return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-/** HTML, a character reference, a footnote, or the start of an id. */
-const DRAWN_AS_OTHER_WORDS = /[<&]|\[\^|[0-9a-f]{8}/i;
+/**
+ * HTML, a character reference, a footnote, the start of an id, or a link that
+ * ends inside a word (`[plug-in](url)s`): drawn as something other than its
+ * source.
+ */
+const DRAWN_OTHERWISE = /[<&]|\[\^|[0-9a-f]{8}|[)\]][*_~`]*[\p{L}\p{N}]/iu;
 
 /**
- * Whether the drawn text of `block` can hold every one of `words`. A block that
- * is drawn as something other than its source is always read.
+ * Whether the drawn text of `block` can hold every one of `words`. A block
+ * drawn otherwise than its source is always read.
  */
 function mayHoldWords(block: string, words: ReadonlyArray<string>): boolean {
-  if (DRAWN_AS_OTHER_WORDS.test(block)) return true;
+  if (DRAWN_OTHERWISE.test(block)) return true;
   const source = block.replace(MARKS, "").toLowerCase();
   return words.every((word) => source.includes(word));
 }
