@@ -8125,7 +8125,11 @@ describe("local multiplexed RemoteSession transport", () => {
   /** An open stream on a local connection whose socket can refuse a message. */
   async function openLocalStream() {
     const order: string[] = [];
-    const connection = { mayContinue: true, refusesMessages: false };
+    const connection = {
+      mayContinue: true,
+      refusesMessages: false,
+      refusesQuestions: false,
+    };
     const message = Promise.withResolvers<void>();
     const factory = createAdmissionSocketFactory(
       (socket, open) =>
@@ -8142,6 +8146,8 @@ describe("local multiplexed RemoteSession transport", () => {
         ),
       (socket, received) => {
         if (received.type === MuxFrameType.SUBSCRIBE) {
+          if (connection.refusesQuestions) throw new Error("socket is closing");
+          order.push(`question ${JSON.stringify(received.json)}`);
           const snapshot = encodeMuxFrame({
             type: MuxFrameType.STREAM_FRAME,
             streamId: received.streamId,
@@ -8190,10 +8196,8 @@ describe("local multiplexed RemoteSession transport", () => {
         recoverFatal: () => "none",
       }),
     );
-    const stream = new RemoteStreamClient(session).subscribe(
-      "cursor.subscribe",
-      { cursor: null },
-    );
+    const client = new RemoteStreamClient(session);
+    const stream = client.subscribe("cursor.subscribe", { cursor: null });
     const opened = Promise.withResolvers<void>();
     const lost = Promise.withResolvers<void>();
     stream.onServerFrame(() => undefined);
@@ -8209,9 +8213,11 @@ describe("local multiplexed RemoteSession transport", () => {
     });
     session.start();
     await opened.promise;
+    order.length = 0;
     return {
       order,
       connection,
+      ask: (cursor: number) => client.subscribe("cursor.subscribe", { cursor }),
       send: () =>
         stream.sendClientFrame({ kind: "noop", hasBinaryPayload: false }, null),
       message: message.promise,
@@ -8231,22 +8237,49 @@ describe("local multiplexed RemoteSession transport", () => {
     expect(local.order).toEqual(["message", "sender returned", "queued work"]);
   });
 
+  it("asks all that one call asks before work it had already queued, in that order", async () => {
+    const local = await openLocalStream();
+
+    queueMicrotask(() => local.order.push("queued work"));
+    local.ask(1);
+    local.send();
+    local.ask(2);
+    local.order.push("sender returned");
+    await Promise.resolve();
+
+    expect(local.order).toEqual([
+      expect.stringContaining('"cursor":1'),
+      "message",
+      expect.stringContaining('"cursor":2'),
+      "sender returned",
+      "queued work",
+    ]);
+  });
+
   it.each([
     {
       name: "the socket refuses the message",
       stop: { mayContinue: true, refusesMessages: true },
+      send: "message",
+    },
+    {
+      name: "the socket refuses the question that opens another stream",
+      stop: { mayContinue: true, refusesQuestions: true },
+      send: "question",
     },
     {
       name: "the connection may no longer write",
       stop: { mayContinue: false, refusesMessages: false },
+      send: "message",
     },
   ])(
     "loses the connection once, and only after the sender returned, when $name",
-    async ({ stop }) => {
+    async ({ stop, send }) => {
       const local = await openLocalStream();
 
       Object.assign(local.connection, stop);
-      local.send();
+      if (send === "message") local.send();
+      else local.ask(1);
       local.order.push("sender returned");
       await local.lost;
       await Promise.resolve();
