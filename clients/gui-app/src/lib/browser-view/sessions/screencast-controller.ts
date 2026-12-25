@@ -1174,6 +1174,8 @@ interface NativeFinger {
   readonly startX: number;
   readonly startY: number;
   readonly landedAt: number;
+  /** Whether a field of the page had focus by then, or null if not known. */
+  readonly landedWithFieldFocus: boolean | null;
   readonly localFocus: LocalTouchFocus;
   readonly imeFocus: PressImeFocus;
   lastX: number;
@@ -7149,10 +7151,23 @@ export function createScreencastController(options: {
           Number.EPSILON);
 
   /**
+   * What the menu of a long press that marked `selection` is for, or null where
+   * its finger marks no more: in a field that had focus before, a phone moves
+   * the caret instead.
+   */
+  const heldTextTarget = (
+    touch: NativeFinger,
+    selection: ScreencastTouchSelection,
+  ): "text" | "editable" | null => {
+    if (!selection.editable) return "text";
+    return touch.landedWithFieldFocus === false ? "editable" : null;
+  };
+
+  /**
    * The end of the selection that a finger drags on from the text it was held
    * on. A page keeps an older selection and reports it with every scroll, so
    * only one this finger's own long press made counts: its menu's box is then
-   * the text under the landing.
+   * the text under the landing, or the field.
    */
   const heldTextHandle = (
     touch: NativeFinger,
@@ -7162,9 +7177,8 @@ export function createScreencastController(options: {
     if (
       touch.contact.secondFinger ||
       touch.contact.movedOnPage ||
-      menu?.target !== "text" ||
       selection === null ||
-      selection.editable
+      menu?.target !== heldTextTarget(touch, selection)
     )
       return null;
     const { rect } = menu;
@@ -7302,6 +7316,7 @@ export function createScreencastController(options: {
       startX: event.clientX,
       startY: event.clientY,
       landedAt: event.timeStamp,
+      landedWithFieldFocus: textFocusEditable,
       lastX: event.clientX,
       lastY: event.clientY,
       localFocus: {

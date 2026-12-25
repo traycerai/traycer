@@ -1221,6 +1221,73 @@ describe("a finger held on text that then moves", () => {
     expect(pointerTypes(mounted)).toEqual(["touchStart", "touchMove"]);
   });
 
+  const FIELD_SELECTION = { ...SELECTION, editable: true } as const;
+
+  /** The page's own report of whether one of its fields has focus. */
+  function reportFocus(mounted: MountedController, editable: boolean): void {
+    mounted.controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 1,
+        documentRevision: VIEW.documentRevision,
+        settledTapId: null,
+        editable,
+      }),
+    );
+  }
+
+  it("drags the selection's end in a field that its long press focused", () => {
+    const mounted = mountPhone();
+    mounted.controller.noteTextFocusReady(true);
+    reportFocus(mounted, false);
+    fingerDown(mounted, 1, LANDING);
+    reportFocus(mounted, true);
+    report(mounted, editableMenuFrame(VIEW), FIELD_SELECTION);
+    moveFinger(mounted, RIGHT);
+
+    expect(handles(mounted)).toEqual([
+      { which: "end", phase: "start", x: 25, y: 40 },
+      { which: "end", phase: "move", x: 125, y: 40 },
+    ]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  it.each([
+    {
+      when: "a field had focus as the finger landed",
+      focus: true,
+      menu: editableMenuFrame(VIEW),
+      selection: FIELD_SELECTION,
+    },
+    {
+      when: "the page has not said whether a field has focus",
+      focus: null,
+      menu: editableMenuFrame(VIEW),
+      selection: FIELD_SELECTION,
+    },
+    {
+      when: "a field's menu is up and the selection is not in a field",
+      focus: false,
+      menu: editableMenuFrame(VIEW),
+      selection: SELECTION,
+    },
+    {
+      when: "a text's menu is up and the selection is in a field",
+      focus: false,
+      menu: TEXT_MENU,
+      selection: FIELD_SELECTION,
+    },
+  ])("scrolls as before when $when", ({ focus, menu, selection }) => {
+    const mounted = mountPhone();
+    mounted.controller.noteTextFocusReady(true);
+    if (focus !== null) reportFocus(mounted, focus);
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, menu, selection);
+    moveFinger(mounted, RIGHT);
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchMove"]);
+  });
+
   it("leaves both fingers on the page when a second one is down", () => {
     const mounted = mountPhone();
     fingerDown(mounted, 1, LANDING);
