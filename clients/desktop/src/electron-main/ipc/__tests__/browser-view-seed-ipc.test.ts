@@ -505,6 +505,7 @@ async function removeFromHomePartition(
       capturedAt: Date.now(),
       removalId: null,
     },
+    false,
   );
 }
 

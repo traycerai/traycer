@@ -52,6 +52,7 @@ const primaryDelta = {
   issuedAt: 1_000,
   removalId: "primary-removal-1",
   removalsOnly: false,
+  justUsed: false,
 } as const;
 
 const remotePartitionDelta = {
@@ -62,12 +63,13 @@ const remotePartitionDelta = {
   removedKeys: [removedWithDigest],
   capturedAt: 2_000,
   removalId: "removal-1",
+  justUsed: false,
 } as const;
 
 describe("browser.sessions@2.7 contract", () => {
   it("keeps 2.7 frozen and preserves the 2.8 hybrid identity line", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(13);
     expect(line.versions[6].contract).toBe(browserSessionsV26);
     expect(line.versions[7].contract).toBe(browserSessionsV27);
     expect(line.versions[8].contract).toBe(browserSessionsV28);
@@ -125,11 +127,15 @@ describe("browser.sessions@2.7 contract", () => {
   });
 
   it("keeps the digest and the removal id off the frozen 2.6 and older lines, and projects them away for them", () => {
-    const { removalId: _removalId, ...remotePartitionDeltaV26 } =
-      remotePartitionDelta;
+    const {
+      removalId: _removalId,
+      justUsed: _justUsed,
+      ...remotePartitionDeltaV26
+    } = remotePartitionDelta;
     const {
       removalId: _primaryRemovalId,
       removalsOnly: _removalsOnly,
+      justUsed: _primaryJustUsed,
       ...primaryDeltaV26
     } = primaryDelta;
     for (const [frame, frozen] of [
@@ -183,6 +189,7 @@ describe("browser.sessions@2.7 contract", () => {
     const {
       removalId: _removalId,
       removalsOnly: _removalsOnly,
+      justUsed: _justUsed,
       ...unnamed
     } = primaryDelta;
     expect(

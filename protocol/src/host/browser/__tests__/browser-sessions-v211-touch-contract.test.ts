@@ -40,7 +40,7 @@ describe("browser.sessions@2.11 desktop touch contract", () => {
   it("registers 2.11 desktop touch minor and V2.11 CDP command kinds", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
     expect(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR).toBe(11);
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(13);
     expect(line.versions[11]?.contract).toBe(browserSessionsV211);
     expect(browserSessionsV211.schemaVersion).toEqual({ major: 2, minor: 11 });
     expect(BROWSER_CDP_V211_COMMAND_KINDS).toEqual([
@@ -72,7 +72,7 @@ describe("browser.sessions@2.11 desktop touch contract", () => {
         result: { ...baseResult.result, touch },
       } as const;
 
-      const parsed = browserSessionsV211.clientFrameSchema.parse(withTouch);
+      const parsed = browserSessionsClientFrameSchema.parse(withTouch);
       expect(parsed).toEqual(withTouch);
       expect(
         browserSessionsV210.clientFrameSchema.safeParse(withTouch).success,
@@ -104,7 +104,7 @@ describe("browser.sessions@2.11 desktop touch contract", () => {
       baseResult,
     );
 
-    const failureResult = browserSessionsV211.clientFrameSchema.parse({
+    const failureResult = browserSessionsClientFrameSchema.parse({
       ...baseResult,
       result: { ok: false, message: "viewport failed" },
     });
@@ -151,7 +151,7 @@ describe("browser.sessions@2.11 desktop touch contract", () => {
         result,
       } as const;
 
-      const parsed = browserSessionsV211.clientFrameSchema.parse(frame);
+      const parsed = browserSessionsClientFrameSchema.parse(frame);
       expect(parsed).toEqual(frame);
       expect(
         browserSessionsV210.clientFrameSchema.safeParse(frame).success,

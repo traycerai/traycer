@@ -25,6 +25,7 @@ import {
   cookieKeyId,
 } from "../storage/browser-storage-state";
 import { SiteRemovalMarks } from "../storage/site-removal-marks";
+import { isSiteJustUsed } from "../storage/site-use";
 import type { RemoteEgressMode } from "./remote-destination";
 import {
   REMOTE_CONNECT_TIMEOUT_MS,
@@ -84,6 +85,8 @@ export interface RemotePartitionObservedDelta {
   readonly hostId: string;
   readonly partition: string;
   readonly delta: BrowserRemotePartitionCookiesDelta;
+  /** Whether the person had just used the site in this partition. */
+  readonly justUsed: boolean;
 }
 
 export interface RemoteNetworksDeps {
@@ -921,6 +924,7 @@ export class RemoteNetworks {
     hostId: string,
     partition: string,
     delta: BrowserRemotePartitionCookiesDelta,
+    justUsed: boolean,
   ): Promise<void> {
     // The partition's observer marks a removal as the jar performs it; a
     // removal is marked here too, as it is sent. Marked whether or not it can
@@ -936,6 +940,7 @@ export class RemoteNetworks {
       hostId,
       partition,
       delta,
+      justUsed,
     });
     if (sent) return Promise.resolve();
     const queued = recordPendingRemotePartitionRemovals({
@@ -1002,6 +1007,7 @@ export class RemoteNetworks {
             record.hostId,
             record.partition,
             delta,
+            false,
           ),
       ),
     );
@@ -1251,9 +1257,10 @@ export class RemoteNetworks {
       onSiteRemoval: (site) => {
         this.siteRemovals.mark(siteRemovalKey(userId, target.hostId, site));
       },
-      emit: (delta: BrowserPrimaryProfileDelta) => {
+      isJustUsed: (site) => isSiteJustUsed(partition, site),
+      emit: (delta: BrowserPrimaryProfileDelta, _removals, justUsed) => {
         if (this.observers.get(partition)?.observer !== observer) return;
-        void this.dispatchOrQueueDelta(userId, target.hostId, partition, {
+        const observed: BrowserRemotePartitionCookiesDelta = {
           domain: delta.domain,
           cookies: delta.cookies,
           // A remote partition's removal carries no grace mark: its homes
@@ -1268,7 +1275,14 @@ export class RemoteNetworks {
           ),
           capturedAt: delta.issuedAt,
           removalId: null,
-        });
+        };
+        void this.dispatchOrQueueDelta(
+          userId,
+          target.hostId,
+          partition,
+          observed,
+          justUsed,
+        );
       },
     });
     const record: PartitionObserverRecord = {
@@ -1445,6 +1459,7 @@ export async function clearRemoteSiteForUser(
             entry.hostId,
             entry.partition,
             delta,
+            false,
           );
           return;
         }

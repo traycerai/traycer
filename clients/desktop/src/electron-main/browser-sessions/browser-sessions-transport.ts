@@ -49,7 +49,6 @@ import {
   createRemoteHostTransport,
   type RemoteHostTransport,
 } from "@traycer-clients/shared/host-transport/remote/index";
-import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
   opensReleasedWay,
   releasedSignOnForLocalRow,
@@ -499,11 +498,9 @@ export function openBrowserSessionsTransport(
   // host-requested captures), so it is built only for a target PROVEN to be
   // one of the person's own hosts - an allowlist, never a fall-through, since
   // a fall-through hands the jar to every kind nobody thought about. A
-  // sandbox's kernel would hold the Noise session before any
-  // application-level refusal could run, so no jar transport is ever built
-  // for one: the renderer reads a sandbox's browser sessions over its own
-  // jar-free stream instead (`useBrowserSessions`). The server pool serves no
-  // `browser.*` at all.
+  // sandbox's stream carries it only once its host has accepted this desktop
+  // (`openedJarAuthorized` in `browser-sessions-owner.ts`). The server pool
+  // serves no `browser.*` at all.
   const lane = jarTransportLane(target);
   if (lane === null || target.websocketUrl === null) {
     return null;
@@ -686,8 +683,8 @@ function ignoreHostTokenState(): void {}
 
 /**
  * Which jar transport `target` may have, or `null` for none. The two lanes
- * are the whole allowlist: this machine's own host, and a registry host that
- * is a well-formed personal remote. Team-owned computers never receive the jar.
+ * are the whole allowlist: this machine's own host, and a registry host no
+ * team owns.
  */
 function jarTransportLane(target: HostDirectoryEntry):
   | { readonly kind: "local" }
@@ -700,11 +697,7 @@ function jarTransportLane(target: HostDirectoryEntry):
   if (target.kind === "local") {
     return { kind: "local" };
   }
-  if (
-    target.kind === "remote" &&
-    isRemoteHostDirectoryEntry(target) &&
-    isPersonalRemoteHost(target)
-  ) {
+  if (target.kind === "remote" && isRemoteHostDirectoryEntry(target)) {
     return { kind: "personal-remote", entry: target };
   }
   return null;

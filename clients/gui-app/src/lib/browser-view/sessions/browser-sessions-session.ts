@@ -16,6 +16,7 @@ import type {
 import {
   browserSessionsError,
   browserSessionsLifecycle,
+  isBrowserSessionsRefusedByMain,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -40,9 +41,17 @@ export interface BrowserSessionsSessionCallbacks {
   readonly onTabReleased: (capability: BrowserViewNativeTabCapability) => void;
 }
 
-export interface BrowserSessionsSession {
+interface BrowserSessionsStream {
   send(frame: BrowserSessionsUxClientFrame): void;
   close(): void;
+}
+
+export interface BrowserSessionsSession extends BrowserSessionsStream {
+  /**
+   * A place may have freed in main: a stream this renderer holds itself,
+   * because main turned it away, is offered to main again.
+   */
+  askMainAgain(): void;
 }
 
 export interface BrowserSessionsSessionArgs {
@@ -54,6 +63,8 @@ export interface BrowserSessionsSessionArgs {
    */
   readonly userId: string | null;
   readonly browserView: BrowserViewBridge | null;
+  /** Whether the stream goes to this machine's own host, which only main opens. */
+  readonly isOwnHost: boolean;
   readonly openTransport: (hostId: string) => DurableStreamTransport;
   readonly callbacks: BrowserSessionsSessionCallbacks;
 }
@@ -62,7 +73,8 @@ export interface BrowserSessionsSessionArgs {
  * One `browser.sessions` stream as this renderer sees it.
  *
  * Two implementations, and which one you get is decided by whether this shell
- * has a desktop bridge:
+ * has a desktop bridge, and whether main takes the stream (see
+ * {@link openRemoteSession}):
  *
  *  - DESKTOP: main owns the socket and every cookie-bearing frame on it, and
  *    this renderer holds an IPC-backed view of the UX projection (H10).
@@ -77,21 +89,118 @@ export function openBrowserSessionsSession(
   args: BrowserSessionsSessionArgs,
 ): BrowserSessionsSession {
   const browserView = args.browserView;
-  if (browserView === null) return openDirectSession(args);
+  if (browserView === null) return withoutMain(openDirectSession(args));
   if (args.userId === null) {
     // UX only: main reads the signed-in user itself and would simply answer
     // nothing, so asking before this renderer knows who it is would spend an
     // IPC and show `connecting` either way. The coordinator restarts when the
     // identity arrives.
-    return { send: () => undefined, close: () => undefined };
+    return withoutMain({ send: () => undefined, close: () => undefined });
   }
-  return openIpcSession(browserView, args);
+  return args.isOwnHost
+    ? withoutMain(openIpcSession(browserView, args))
+    : openRemoteSession(browserView, args);
+}
+
+function withoutMain(stream: BrowserSessionsStream): BrowserSessionsSession {
+  return { ...stream, askMainAgain: () => undefined };
+}
+
+/**
+ * Another machine's stream: main's, or this renderer's own while main turns it
+ * away, because the window holds its allowance or main does not know a
+ * just-created machine yet. An own stream carries no login and draws no native
+ * tab, so the tile keeps its picture. Main is asked again whenever a place may
+ * have freed and each time the own stream connects, and takes over only once
+ * its stream is live.
+ */
+function openRemoteSession(
+  browserView: BrowserViewBridge,
+  args: BrowserSessionsSessionArgs,
+): BrowserSessionsSession {
+  let main: BrowserSessionsStream | null = null;
+  let own: BrowserSessionsStream | null = null;
+  let closed = false;
+
+  const openMain = (): void => {
+    const end = (): void => {
+      main?.close();
+      main = null;
+    };
+    const onStatus = (status: BrowserSessionsStatus): void => {
+      if (own === null) {
+        if (
+          status.lifecycle !== "failed" ||
+          !isBrowserSessionsRefusedByMain(status.errorMessage)
+        ) {
+          args.callbacks.onStatus(status);
+          return;
+        }
+        end();
+        openOwn();
+        return;
+      }
+      if (
+        status.lifecycle === "failed" ||
+        status.lifecycle === "closed" ||
+        status.lifecycle === "unsupported"
+      ) {
+        end();
+        return;
+      }
+      if (status.lifecycle !== "live") return;
+      own.close();
+      own = null;
+      // What was asked on the own stream ends with it.
+      args.callbacks.onStatus({
+        ...status,
+        lifecycle: "connecting",
+        continuity: null,
+      });
+      args.callbacks.onStatus(status);
+    };
+    main = openIpcSession(browserView, {
+      ...args,
+      callbacks: { ...args.callbacks, onStatus },
+    });
+  };
+
+  const askMainAgain = (): void => {
+    if (!closed && own !== null && main === null) openMain();
+  };
+
+  const openOwn = (): void => {
+    if (closed) return;
+    own = openDirectSession({
+      ...args,
+      callbacks: {
+        ...args.callbacks,
+        onStatus: (status) => {
+          args.callbacks.onStatus(status);
+          if (status.lifecycle === "live") askMainAgain();
+        },
+      },
+    });
+  };
+
+  openMain();
+  return {
+    send: (frame) => {
+      (own ?? main)?.send(frame);
+    },
+    close: () => {
+      closed = true;
+      own?.close();
+      main?.close();
+    },
+    askMainAgain,
+  };
 }
 
 function openIpcSession(
   browserView: BrowserViewBridge,
   args: BrowserSessionsSessionArgs,
-): BrowserSessionsSession {
+): BrowserSessionsStream {
   const key = args.key;
   let closed = false;
   const subscription = browserView.onSessionsStreamEvent((envelope) => {
@@ -155,7 +264,7 @@ function openIpcSession(
 
 function openDirectSession(
   args: BrowserSessionsSessionArgs,
-): BrowserSessionsSession {
+): BrowserSessionsStream {
   const transport = args.openTransport(args.key.hostId);
   let stream: BrowserSessionsStreamClient | null = null;
   try {

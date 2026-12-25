@@ -22,6 +22,7 @@ import {
   type BrowserSessionsStatus,
 } from "@/lib/browser-view/sessions/browser-sessions-session";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import { BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE } from "@traycer-clients/shared/platform/browser-view";
 import { epicScope } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
 const KEY: BrowserSessionsStreamKey = {
@@ -99,6 +100,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
       key: KEY,
       userId: "user-1",
       browserView: bridge,
+      isOwnHost: true,
       openTransport: () => {
         throw new Error("the IPC path must never open its own transport");
       },
@@ -186,6 +188,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
       key: KEY,
       userId: "user-1",
       browserView: bridge,
+      isOwnHost: true,
       openTransport: () => {
         throw new Error("unused on the IPC path");
       },
@@ -238,6 +241,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
       key: KEY,
       userId: "user-1",
       browserView: bridge,
+      isOwnHost: true,
       openTransport: () => {
         throw new Error("unused on the IPC path");
       },
@@ -349,6 +353,7 @@ describe("openBrowserSessionsSession on a shell with no browserView bridge", () 
       key: KEY,
       userId: "user-1",
       browserView: null,
+      isOwnHost: false,
       openTransport: () => transport,
       callbacks,
     });
@@ -392,6 +397,7 @@ describe("openBrowserSessionsSession on a shell with no browserView bridge", () 
       key: KEY,
       userId: "user-1",
       browserView: null,
+      isOwnHost: false,
       openTransport: () => transport,
       callbacks,
     });
@@ -417,6 +423,7 @@ describe("openBrowserSessionsSession reports the negotiated reopenTabHere capabi
       key: KEY,
       userId: "user-1",
       browserView: null,
+      isOwnHost: false,
       openTransport: () => ({ wsStreamClient: client, close: () => undefined }),
       callbacks: { ...callbacks, onStatus: (status) => statuses.push(status) },
     });
@@ -435,5 +442,65 @@ describe("openBrowserSessionsSession reports the negotiated reopenTabHere capabi
 
   it("is false on a connection that negotiated 2.4", () => {
     expect(statusAfterHandshake(4).supportsReopenTabHere).toBe(false);
+  });
+});
+
+describe("openBrowserSessionsSession for another machine main turns away", () => {
+  it("opens its own stream, asks main again, and hands over only once main is live", () => {
+    const bridge = new FakeBrowserViewBridge({});
+    const fake = fakeHostStreamClient();
+    let ownTransportClosed = false;
+    const { statuses, callbacks } = recordingCallbacks();
+    const session = openBrowserSessionsSession({
+      key: KEY,
+      userId: "user-1",
+      browserView: bridge,
+      isOwnHost: false,
+      openTransport: () => ({
+        wsStreamClient: fake.client,
+        close: () => {
+          ownTransportClosed = true;
+        },
+      }),
+      callbacks,
+    });
+    const emitMain = (
+      lifecycle: BrowserSessionsLifecycle,
+      errorMessage: string | null,
+    ): void => {
+      bridge.emitSessionsStreamEvent({
+        key: KEY,
+        event: {
+          kind: "status",
+          lifecycle,
+          errorMessage,
+          continuity: null,
+          remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: false,
+        },
+      });
+    };
+
+    emitMain("failed", BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE);
+    // The refusal is main's own business: the tile does not hear it.
+    expect(statuses).toEqual([]);
+    expect(bridge.closeSessionsStreamCalls).toEqual([KEY]);
+
+    fake.emitStatus("open", null, null);
+    expect(statuses.map((status) => status.lifecycle)).toEqual(["live"]);
+    expect(bridge.openSessionsStreamCalls).toEqual([KEY, KEY]);
+
+    emitMain("connecting", null);
+    expect(statuses.map((status) => status.lifecycle)).toEqual(["live"]);
+    expect(ownTransportClosed).toBe(false);
+
+    emitMain("live", null);
+    expect(ownTransportClosed).toBe(true);
+    expect(statuses.map((status) => status.lifecycle)).toEqual([
+      "live",
+      "connecting",
+      "live",
+    ]);
+    session.close();
   });
 });

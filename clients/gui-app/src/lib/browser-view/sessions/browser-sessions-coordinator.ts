@@ -439,6 +439,8 @@ interface BrowserSessionsCoordinator {
    * calls it, keyed by coordinator.
    */
   captureTabPreview: (tabId: string) => Promise<BrowserTabPreview>;
+  /** See {@link BrowserSessionsSession.askMainAgain}. */
+  askMainAgain: () => void;
   upsertConsumer: (
     consumerId: symbol,
     runtime: BrowserSessionsCoordinatorRuntime,
@@ -602,6 +604,7 @@ export function acquireBrowserSessionsCoordinator(args: {
  */
 function retryFailedCoordinators(): void {
   for (const coordinator of [...browserSessionsCoordinators.values()]) {
+    coordinator.askMainAgain();
     if (coordinator.state.lifecycle !== "failed") continue;
     if (coordinator.sweptSinceFailure) continue;
     // Set BEFORE the retry: `retry()` restarts a stream and is free to publish
@@ -639,6 +642,7 @@ function retryCapRefusedCoordinators(): void {
   // Materialized first: `retry()` restarts a stream, and a restart is free to
   // publish synchronously into whatever this iteration would visit next.
   for (const coordinator of [...browserSessionsCoordinators.values()]) {
+    coordinator.askMainAgain();
     if (coordinator.state.lifecycle !== "failed") continue;
     if (!isBrowserSessionsWindowCapRefusal(coordinator.state.errorMessage)) {
       continue;
@@ -1391,6 +1395,7 @@ function createBrowserSessionsCoordinator(args: {
       },
       userId: runtime.userId,
       browserView: runtime.browserView,
+      isOwnHost: runtime.localHostId === args.owner.hostId,
       openTransport: runtime.openTransport,
       callbacks: {
         onStatus,
@@ -1422,6 +1427,7 @@ function createBrowserSessionsCoordinator(args: {
     owner: args.owner,
     scope: args.scope,
     captureTabPreview,
+    askMainAgain: () => session?.askMainAgain(),
     // Starts connecting, so there is no failure episode to have swept yet.
     sweptSinceFailure: false,
     state: {
