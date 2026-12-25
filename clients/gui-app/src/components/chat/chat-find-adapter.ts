@@ -789,6 +789,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
    */
   private endSearch(requestId: number, matchCase: boolean): void {
     this.dropPendingWork();
+    this.clearHighlight();
     this.indexDemand.setSearch(null);
     this.indexAnswer = CHAT_FIND_INDEX_ABSENT;
     this.placement = FULLY_LOADED_TRANSCRIPT;
@@ -815,10 +816,14 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.notify();
   }
 
+  /**
+   * Leaves what is painted: a search that finds a loaded match paints over it.
+   * Taken off first, a line shown whole for the match (`showWholeLine`) would
+   * be cut again until then, and the page would move at every key.
+   */
   private dropPendingWork(): void {
     this.clearReveal();
     this.cancelScheduledPaint();
-    this.clearHighlight();
     this.activeMatchDismissed = false;
     this.pendingIndexJump = null;
     this.awaitingOlderPage = null;
