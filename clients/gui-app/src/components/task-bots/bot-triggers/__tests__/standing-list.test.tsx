@@ -389,10 +389,12 @@ describe("Without asking", () => {
   it("comes after the triggers in the Triggers section", async () => {
     drawSection();
 
-    const service = await screen.findByTestId("bot-trigger-service-linear");
+    const triggers = await screen.findByRole("list", {
+      name: "Event triggers",
+    });
     const list = await screen.findByRole("region", { name: "Without asking" });
 
-    expect(service.compareDocumentPosition(list)).toBe(
+    expect(triggers.compareDocumentPosition(list)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
   });

@@ -460,7 +460,9 @@ for (const size of [WIDE, PHONE]) {
 
     test("a stored trigger to edit", async ({ page }, info) => {
       const dialog = await openTriggers(page, size, "stored");
-      const edit = dialog.getByRole("button", { name: "Edit All projects" });
+      const edit = dialog.getByRole("button", {
+        name: /^Edit Sentry, All projects/,
+      });
       await expect(edit).toBeVisible();
       await shoot(page, info, `${prefix}-list`);
       await edit.click();
@@ -745,7 +747,9 @@ for (const size of [WIDE, PHONE]) {
       await shoot(page, info, `${prefix}-add`);
       if (size.touch) await expectTouchHeights(add);
       await add.click();
-      const row = dialog.getByRole("group", { name: "PagerDuty" });
+      const row = dialog
+        .getByRole("list", { name: "Event triggers" })
+        .getByRole("listitem");
       await expect(row.getByText("High and low urgency")).toBeVisible();
       if (!size.touch)
         await expect(
@@ -777,6 +781,34 @@ for (const size of [WIDE, PHONE]) {
         await shoot(page, info, `${prefix}-row-${scene}`);
         await expectWhole(text);
       });
+
+    test("a row says where answers go and when an incident last came", async ({
+      page,
+    }, info) => {
+      const dialog = await openTriggers(page, size, "pagerduty-incident");
+      const row = dialog
+        .getByRole("list", { name: "Event triggers" })
+        .getByRole("listitem");
+      const last = row.getByRole("button", { name: /^Last incident /u });
+      await expect(last).toBeVisible();
+      await expect(
+        row.getByText("Answers: a note on the incident"),
+      ).toBeVisible();
+      await expect(row.getByText(/By hand/u)).toHaveCount(0);
+      await shoot(page, info, `${prefix}-row-incident`);
+      await expectInside(row);
+      await last.click();
+      await expect(
+        page.getByRole("dialog", { name: "What Incident triage received" }),
+      ).toBeVisible();
+    });
+
+    test("a paused row says Paused", async ({ page }, info) => {
+      const dialog = await openTriggers(page, size, "pagerduty-paused");
+      await expect(dialog.getByText("Paused", { exact: true })).toBeVisible();
+      await expect(dialog.getByText(/Last incident/u)).toHaveCount(0);
+      await shoot(page, info, `${prefix}-row-paused`);
+    });
 
     for (const [scene, line] of [
       ["unread", "A priority filter is on"],

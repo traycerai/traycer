@@ -1059,6 +1059,7 @@ describe("ChatDraftTile: a draft's files", () => {
           askedChatIds.push(params.chatId);
           return { missing: stored ? [] : [file.hash], unread: [] };
         },
+        "drafts.readFile": () => ({ ok: false, reason: "missing" }),
         "drafts.putBlob": () => {
           stored = true;
           return { ok: true };

@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
 import { Button } from "@/components/ui/button";
 import {
   AddToBotPicker,
@@ -57,6 +58,8 @@ const SURFACES: readonly Shape[] = [
 interface Given {
   readonly bots: PickableBots;
   readonly newBot: boolean;
+  /** The bots that have the connector; null for a picker without a search. */
+  readonly taken?: readonly PickableBot[] | null;
   /** Whether the picker is open from the start, with no press. */
   readonly startOpen: boolean;
 }
@@ -65,6 +68,7 @@ interface Given {
 function Owner(props: {
   readonly startOpen: boolean;
   readonly bots: PickableBots;
+  readonly taken: readonly PickableBot[] | null;
   readonly onPick: (bot: PickableBot, button: HTMLElement | null) => void;
   readonly onNewBot: ((button: HTMLElement | null) => void) | null;
 }) {
@@ -75,6 +79,9 @@ function Owner(props: {
       open={open}
       onOpenChange={setOpen}
       bots={props.bots}
+      taken={
+        props.taken === null ? null : new Set(props.taken.map(usageBotKey))
+      }
       onPick={props.onPick}
       onNewBot={props.onNewBot}
     >
@@ -91,6 +98,7 @@ function mount(given: Given) {
     <Owner
       startOpen={given.startOpen}
       bots={bots}
+      taken={given.taken ?? null}
       onPick={onPick}
       onNewBot={given.newBot ? onNewBot : null}
     />
@@ -383,4 +391,83 @@ describe("the bot picker's rows", () => {
       "Triage botUntitled task",
     );
   });
+});
+
+describe.each([
+  { surface: "popover", phone: false, search: "combobox", row: "option" },
+  { surface: "sheet", phone: true, search: "searchbox", row: "button" },
+])("the bot picker with a search, as a $surface", ({ phone, search, row }) => {
+  const OTHER = pickable("c", "Triage bot", "Sort the inbox");
+
+  async function open(taken: readonly PickableBot[], newBot: boolean) {
+    viewport.phone = phone;
+    const picker = mount({
+      bots: ready([FIRST, OTHER]),
+      newBot,
+      taken,
+      startOpen: false,
+    });
+    await userEvent.click(picker.button);
+    const opened = within(
+      screen.getByRole("dialog", { name: "Add a bot to GitLab" }),
+    );
+    return { ...picker, opened, field: opened.getByRole(search) };
+  }
+
+  it("finds a bot by its name or its task, and picks it", async () => {
+    const { button, field, onPick, opened } = await open([], true);
+
+    await userEvent.type(field, "INBOX");
+    expect(opened.queryByRole(row, { name: /Build bot/u })).toBeNull();
+    await userEvent.clear(field);
+    await userEvent.type(field, "triage");
+    await userEvent.click(opened.getByRole(row, { name: /Triage bot/u }));
+
+    expect(onPick).toHaveBeenCalledOnce();
+    expect(onPick.mock.calls[0][0]).toBe(OTHER);
+    expect(onPick.mock.calls[0][1]).toBe(button);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("ticks a bot that has the connector, and picks only the others", async () => {
+    const { onPick, opened } = await open([FIRST], true);
+    const has = opened.getByRole(row, { name: /Build bot.*Added/u });
+
+    fireEvent.click(has);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(opened.queryByRole(row, { name: /Triage bot.*Added/u })).toBeNull();
+
+    await userEvent.click(opened.getByRole(row, { name: /Triage bot/u }));
+    expect(onPick.mock.calls.map(([bot]) => bot)).toEqual([OTHER]);
+  });
+
+  it("goes on to a new bot when every bot has the connector", async () => {
+    const { button, onNewBot, onPick, opened } = await open(
+      [FIRST, OTHER],
+      true,
+    );
+    expect(opened.getAllByRole(row, { name: /Added/u })).toHaveLength(2);
+    expect(onNewBot).not.toHaveBeenCalled();
+
+    await userEvent.click(opened.getByRole(row, { name: "New bot" }));
+
+    expect(onNewBot.mock.calls).toEqual([[button]]);
+    expect(onPick).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it.each([true, false])(
+    "says that no bot matches, with New bot still there: %s",
+    async (newBot) => {
+      const { field, opened } = await open([], newBot);
+
+      await userEvent.type(field, "zebra");
+
+      expect(opened.getByText("No bots match “zebra”")).toBeTruthy();
+      expect(opened.queryByText("No bots you can edit.")).toBeNull();
+      expect(opened.queryAllByRole(row, { name: "New bot" })).toHaveLength(
+        newBot ? 1 : 0,
+      );
+    },
+  );
 });

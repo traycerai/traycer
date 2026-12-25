@@ -120,11 +120,12 @@ function proposalServicesOf(
   if (!services.isViewAllowed() || services.accessRefused) {
     return { kind: "closed" };
   }
-  if (services.isPending) return { kind: "pending" };
-  if (services.isError || services.data === undefined) {
-    return { kind: "closed" };
+  // A read that fails takes the card away from nobody: it stands on the last
+  // list, and only a sign-in under way waits for a good one.
+  if (services.data !== undefined) {
+    return { kind: "success", connectors: services.data.connectors };
   }
-  return { kind: "success", connectors: services.data.connectors };
+  return { kind: services.isPending ? "pending" : "closed" };
 }
 
 function proposalPlacementRead(
@@ -419,16 +420,21 @@ function proposalReturnPresentation(input: {
   readonly connection: ReturnView | null;
   readonly view: ProposalCardView;
   readonly services: ProposalServicesRead;
+  /** The last read failed, so `services` may be an older list. */
+  readonly readFailed: boolean;
   readonly locked: boolean;
 }) {
-  const { connection, view, services, locked } = input;
+  const { connection, view, services, readFailed, locked } = input;
   const active = connection !== null && connection.state.kind !== "failed";
   return {
     active,
+    /** A sign-in under way brings its own news, but no list it can't read. */
+    waitsForList: !active || readFailed,
     connected: !active && !connection?.github && view.kind === "connected",
     controls:
       (active || connection?.github || view.kind !== "connected") &&
       !locked &&
+      !readFailed &&
       services.kind === "success"
         ? connection
         : null,
@@ -764,6 +770,7 @@ function LiveCard(
     connection,
     view,
     services,
+    readFailed: connectorServices.isError,
     locked,
   });
   const connectedBy = useConnectedBy(
@@ -787,8 +794,10 @@ function LiveCard(
     setRefusal(null);
 
   useConnectorServicesWatch(
-    connectorServices.refetch,
-    !connecting && !presentation.active && isUndecided(view, environmentId),
+    environmentId,
+    !connecting &&
+      isUndecided(view, environmentId) &&
+      presentation.waitsForList,
   );
 
   function onDismiss(): void {

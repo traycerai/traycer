@@ -5,6 +5,7 @@ import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/
 import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
+  connectorComputersOff,
   connectorShortName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
@@ -23,6 +24,7 @@ import {
   connectorWebhookStopped,
   type ConnectorApprovalWait,
 } from "./connector-approval";
+import { useAddedBot } from "./connector-added-bot";
 import { FailureActions, FailureNote } from "./connector-attempt";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
@@ -34,6 +36,7 @@ import {
   serverActionOffered,
   slackStanding,
   takesBots,
+  type ConnectorBots,
   type ConnectorListing,
   type RenderedConnectorRows,
   type SlackStanding,
@@ -131,19 +134,34 @@ function stoppedLine(listing: ConnectorListing): string {
     : COPY.webhookOff(name);
 }
 
+/** Names the account, or the computers whose bots can't answer now. */
+function connectedStanding(
+  listing: ConnectorListing,
+  usedBy: ConnectorBots | null,
+  address: string | null,
+): StandingLine {
+  const off =
+    usedBy !== null && listing.catalogueId === "pagerduty"
+      ? connectorComputersOff(listedBots(usedBy)?.bots ?? [])
+      : null;
+  if (off !== null) return { tone: "waiting", line: COPY.connected(off) };
+  return {
+    tone: "done",
+    line: COPY.connected(connectorShownAccount(listing.service) ?? address),
+  };
+}
+
 function standingLine(
   listing: ConnectorListing,
   slack: SlackStanding,
+  usedBy: ConnectorBots | null,
 ): StandingLine | null {
   if (slack.request !== null || slack.connectAgain)
     return slackLine(listing, slack);
   const address = ownAddress(listing);
   switch (listing.standing) {
     case "connected":
-      return {
-        tone: "done",
-        line: COPY.connected(connectorShownAccount(listing.service) ?? address),
-      };
+      return connectedStanding(listing, usedBy, address);
     case "unfinished":
       return { tone: "waiting", line: COPY.unfinished };
     case "lost":
@@ -382,6 +400,29 @@ function webhookTurnOn(
     : null;
 }
 
+function headWraps(
+  listing: ConnectorListing,
+  difference: ConnectorDifference | undefined,
+  addToTeam: string | undefined,
+): boolean {
+  return (
+    difference !== undefined ||
+    addToTeam !== undefined ||
+    listing.standing === "stopped"
+  );
+}
+
+function addedRowClass(added: unknown): string | undefined {
+  return added === null ? undefined : "connector-row-connected";
+}
+
+function closedRowBots(
+  usedBy: ConnectorBots,
+  listed: unknown,
+): ConnectorBots | null {
+  return listed === null ? usedBy : null;
+}
+
 /** Someone who may only read the tools there has nothing a write could hold. */
 function menuHeld(
   page: ConnectorListPage,
@@ -403,6 +444,7 @@ function SettledRow(
   const { service, catalogueId, name } = listing;
   const usedBy = connectorBots(service, page.usage);
   const [open, setOpen] = useRowPanel(usedBy);
+  const adding = useAddedBot(usedBy, () => setOpen("bots"));
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
@@ -415,17 +457,19 @@ function SettledRow(
     onIssue: page.onIssue,
   });
   return (
-    <>
+    // The same short tint as a connector that was just connected.
+    <div className={addedRowClass(adding.added)}>
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={
-          difference !== undefined ||
-          addToTeam !== undefined ||
-          listing.standing === "stopped"
-        }
+        wraps={headWraps(listing, difference, addToTeam)}
         status={
-          <Standing listing={listing} page={page} refusal={webhook.refusal} />
+          <Standing
+            listing={listing}
+            page={page}
+            refusal={webhook.refusal}
+            usedBy={closedRowBots(usedBy, listed)}
+          />
         }
         actions={
           <>
@@ -447,6 +491,7 @@ function SettledRow(
               usedBy={usedBy}
               catalogueId={catalogueId}
               canEdit={givesBots}
+              adding={adding}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -508,6 +553,7 @@ function SettledRow(
             usedBy={listed}
             catalogueId={catalogueId}
             canEdit={givesBots}
+            adding={adding}
           />
         )}
         {open === "tools" && hasTools ? (
@@ -523,7 +569,7 @@ function SettledRow(
           />
         ) : null}
       </ConnectorRowPanel>
-    </>
+    </div>
   );
 }
 
@@ -531,6 +577,7 @@ function Standing(
   props: SettledRowProps & {
     /** What Switch on was just refused for, which says more than the standing. */
     readonly refusal: ConnectorFailureLine | null;
+    readonly usedBy: ConnectorBots | null;
   },
 ): ReactNode {
   const { listing, page, refusal } = props;
@@ -538,7 +585,7 @@ function Standing(
   const slack = slackStanding(listing, page.slack);
   const standing =
     refusal === null
-      ? standingLine(listing, slack)
+      ? standingLine(listing, slack, props.usedBy)
       : ({ tone: "failed", line: refusal.line } as const);
   return (
     <>

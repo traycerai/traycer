@@ -121,23 +121,12 @@ export function shownDraft(
   touch: BindingTouch | null,
 ): ExistingBindingDraft {
   const draft = applyBindingTouch(binding, touch);
-  return touch === null || touch.removed || !touchesContent(touch)
+  return touch === null
     ? draft
     : {
         ...draft,
         triggers: withFiltersShared(binding.provider, draft.triggers),
       };
-}
-
-function touchesContent(
-  touch: Extract<BindingTouch, { readonly removed: false }>,
-): boolean {
-  return (
-    touch.scopeKey !== null ||
-    touch.kindsOn.length > 0 ||
-    touch.kindsOff.length > 0 ||
-    Object.keys(touch.parameters).length > 0
-  );
 }
 
 function valuesDiffer(

@@ -29,7 +29,7 @@ import {
 } from "@/components/courier/courier-reply-quote";
 import {
   useChatQuoteJump,
-  useReplyQuoteAnsweredBy,
+  useReplyQuoteSettlement,
   useReplyQuotePersonAuthor,
 } from "@/components/chat/chat-quote-jump";
 import {
@@ -428,7 +428,13 @@ function ExternalMessageView(props: ExternalMessageProps): ReactNode {
     );
   }
   const line = externalBatchLine(message);
-  if (line === null) return <ExternalMessageDisplayView {...props} />;
+  if (line === null) {
+    return (
+      <CourierOtherPersonContext value>
+        <ExternalMessageDisplayView {...props} />
+      </CourierOtherPersonContext>
+    );
+  }
   return (
     <ExternalBatchDisplayView
       message={message}
@@ -1244,8 +1250,8 @@ function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
   const marks = useCourierThreadMarks();
   const detailed = useInDetailedView();
   const people = useQuotedAnswerPeople();
-  const answeredBy = useReplyQuoteAnsweredBy(useChatQuoteJump(), messageId);
-  if (detailed) return quotedAnswererOf(answeredBy, people);
+  const settlement = useReplyQuoteSettlement(useChatQuoteJump(), messageId);
+  if (detailed) return quotedAnswererOf(settlement, people);
   if (
     messageId === null ||
     marks === null ||

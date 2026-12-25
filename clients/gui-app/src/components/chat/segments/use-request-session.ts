@@ -20,6 +20,7 @@ import {
   isChatRunInProgress,
   pendingRequestInterruptId,
   type ChatSessionState,
+  type RequestDecision,
 } from "@/stores/chats/chat-session-store";
 
 /**
@@ -185,6 +186,7 @@ type CardSessionSlice = Pick<
   | "settledRequests"
   | "pendingActions"
   | "acceptedActions"
+  | "errorNotices"
   | "access"
   | "runStatus"
   | "requestsProtocolSupported"
@@ -201,6 +203,7 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
   settledRequests: new Map(),
   pendingActions: {},
   acceptedActions: {},
+  errorNotices: [],
   access: null,
   runStatus: "idle",
   requestsProtocolSupported: false,
@@ -212,6 +215,99 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
   messages: [],
   worktreeBinding: null,
 }));
+
+/**
+ * What became of a `requestDecide` sent by this window:
+ * - `"accepted"`: the host accepted this window's decision.
+ * - `"rejected"`: the host refused it, or the request was already closed or
+ *   settled before it could be sent; `settled` is how it settled when known.
+ * - `"unknown"`: the chat disconnected or closed before an answer arrived, so
+ *   the host may have taken the decision.
+ */
+export type RequestDecisionOutcome =
+  | { readonly kind: "accepted" }
+  | {
+      readonly kind: "rejected";
+      readonly settled: ChatRequestSettlement | null;
+    }
+  | { readonly kind: "unknown" };
+
+interface LiveRequestState {
+  readonly open: boolean;
+  readonly settled: ChatRequestSettlement | null;
+}
+
+function liveRequestState(
+  state: Pick<ChatSessionState, "pendingRequests" | "settledRequests">,
+  requestId: string,
+): LiveRequestState {
+  const settled = state.settledRequests.get(requestId) ?? null;
+  const live =
+    state.pendingRequests.find((request) => request.id === requestId) ?? null;
+  const current = settled ?? live?.settlement ?? null;
+  return { open: live !== null && current === null, settled: current };
+}
+
+function readDecisionOutcome(
+  state: Pick<
+    ChatSessionState,
+    | "pendingRequests"
+    | "settledRequests"
+    | "pendingActions"
+    | "acceptedActions"
+    | "errorNotices"
+  >,
+  requestId: string,
+  actionId: string,
+): RequestDecisionOutcome | null {
+  if (Object.hasOwn(state.acceptedActions, actionId)) {
+    return { kind: "accepted" };
+  }
+  if (Object.hasOwn(state.pendingActions, actionId)) {
+    return null;
+  }
+  const { settled } = liveRequestState(state, requestId);
+  // A reconnect drops a sent decision without a refusal, and the request may
+  // read settled by that very decision: only a refusal or a No says it lost.
+  if (
+    settled?.outcome === "denied" ||
+    state.errorNotices.some((notice) => notice.clientActionId === actionId)
+  ) {
+    return { kind: "rejected", settled };
+  }
+  return { kind: "unknown" };
+}
+
+function confirmDecisionInStore(
+  store: {
+    getState(): CardSessionSlice;
+    subscribe(listener: (state: CardSessionSlice) => void): () => void;
+  },
+  requestId: string,
+  decision: RequestDecision,
+): Promise<RequestDecisionOutcome> {
+  const before = liveRequestState(store.getState(), requestId);
+  if (!before.open) {
+    return Promise.resolve({ kind: "rejected", settled: before.settled });
+  }
+  const actionId = store.getState().decideRequest(requestId, decision, null);
+  if (actionId === null) {
+    return Promise.resolve({
+      kind: "rejected",
+      settled: liveRequestState(store.getState(), requestId).settled,
+    });
+  }
+  const immediate = readDecisionOutcome(store.getState(), requestId, actionId);
+  if (immediate !== null) return Promise.resolve(immediate);
+  return new Promise((resolve) => {
+    const unsubscribe = store.subscribe((next) => {
+      const outcome = readDecisionOutcome(next, requestId, actionId);
+      if (outcome === null) return;
+      unsubscribe();
+      resolve(outcome);
+    });
+  });
+}
 
 /** What the chat's live session says about one request, for its card. */
 export interface RequestSession<K extends ChatRequest["kind"]> {
@@ -230,6 +326,14 @@ export interface RequestSession<K extends ChatRequest["kind"]> {
   readonly supported: boolean;
   readonly requestAnswer: ChatSessionState["requestAnswer"];
   readonly decideRequest: ChatSessionState["decideRequest"];
+  /**
+   * Sends a permission decision only while the request is still open in the
+   * live store, and resolves once the host accepts or refuses it.
+   */
+  readonly confirmDecision: (
+    requestId: string,
+    decision: RequestDecision,
+  ) => Promise<RequestDecisionOutcome>;
   readonly provideRequestSecret: ChatSessionState["provideRequestSecret"];
   readonly interruptRequestNow: ChatSessionState["interruptRequestNow"];
   readonly worktreeBinding: ChatSessionState["worktreeBinding"];
@@ -357,6 +461,8 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     supported,
     requestAnswer,
     decideRequest,
+    confirmDecision: (targetRequestId, decision) =>
+      confirmDecisionInStore(store, targetRequestId, decision),
     provideRequestSecret,
     interruptRequestNow,
     worktreeBinding,

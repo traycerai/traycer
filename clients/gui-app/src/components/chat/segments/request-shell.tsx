@@ -133,7 +133,10 @@ export interface RequestSettledHead {
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
 export function RequestShell(props: {
-  /** A proposal whose decision the viewer cannot read is informational. */
+  /**
+   * Drawn without "Needs you": a proposal whose decision the viewer cannot
+   * read, or a request that was answered and stays open.
+   */
   readonly readOnly?: boolean;
   /** The section's accessible name. */
   readonly label: string;

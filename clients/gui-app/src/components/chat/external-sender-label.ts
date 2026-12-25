@@ -125,6 +125,29 @@ function timeSpan(firstAt: number, lastAt: number): string {
   return first === last ? first : `${first} to ${last}`;
 }
 
+/** The service and what people call the event there, "Sentry · CHECKOUT-42". */
+export function externalEventName(
+  sender: ExternalMessage["sender"],
+  event: ExternalEvent,
+): string {
+  const reference = connectorHeaderLabel(event.reference ?? "");
+  return [
+    connectorHeaderLabel(connectorProviderLabel(sender.provider)),
+    reference.length > 0 ? reference : connectorHeaderLabel(event.title),
+  ]
+    .filter((part) => part.length > 0)
+    .join(" · ");
+}
+
+/** Whether a row draws what a trigger brought, which no person here wrote. */
+export function drawsExternalEvent(message: ChatMessage): boolean {
+  const external = message.externalMessage;
+  return (
+    external !== undefined &&
+    (external.event !== undefined || external.sender.displayName === null)
+  );
+}
+
 /** The two lines an event's card shows, each on one line of plain text. */
 export interface ExternalEventLines {
   readonly title: string;

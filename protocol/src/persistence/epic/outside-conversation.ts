@@ -282,6 +282,10 @@ export type ConnectorLine = z.infer<typeof connectorLineSchema>;
 /**
  * A change in a service that waits for a person's yes. Every word is the
  * server's. `always`: the action a person can allow for good, and its button.
+ * `acceptsAlways`: true when the computer accepts `decision: "allowAlways"`
+ * after the app saves the standing yes and records `always` on the finished
+ * line even when the change fails or goes unanswered; absent on an older
+ * computer, which accepts only `"allowOnce"`.
  */
 export const chatRequestChangeSchema = lazySchema(() =>
   z.object({
@@ -292,6 +296,7 @@ export const chatRequestChangeSchema = lazySchema(() =>
     always: z
       .object({ action: outsideIdSchema, label: outsideTextSchema })
       .nullable(),
+    acceptsAlways: z.boolean().optional().catch(undefined),
   }),
 );
 export type ChatRequestChange = z.infer<typeof chatRequestChangeSchema>;

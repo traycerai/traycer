@@ -1,9 +1,22 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { createPageFindAdapter } from "@/components/epic-canvas/tile-find/page-find-adapter";
 import {
   TileFindContext,
   type TileFindContextValue,
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TileFindBar } from "@/components/epic-canvas/tile-find/tile-find-bar";
+import {
+  TilePageFindContext,
+  type TilePageFind,
+} from "@/components/epic-canvas/tile-find/tile-page-find-context";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { cn } from "@/lib/utils";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -31,14 +44,29 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
   const activeAdapterRef = useRef<TileFindAdapter | null>(null);
   const adapterRegistrationIdRef = useRef(0);
   const mountedRef = useRef(false);
+  const [barHost, setBarHost] = useState<HTMLElement | null>(null);
+  const pageFind = useMemo<TilePageFind | null>(
+    () =>
+      node.type === "html" || node.type === "canvas"
+        ? {
+            adapter: createPageFindAdapter({
+              tileInstanceId: node.instanceId,
+              tileKind: node.type,
+            }),
+            setBarHost,
+          }
+        : null,
+    [node.instanceId, node.type],
+  );
   const defaultAdapter = useMemo(
     () =>
+      pageFind?.adapter ??
       createUnavailableTileFindAdapter({
         tileInstanceId: node.instanceId,
         tileKind: node.type,
         message: null,
       }),
-    [node.instanceId, node.type],
+    [node.instanceId, node.type, pageFind],
   );
 
   const unregisterCurrentTarget = useCallback((): void => {
@@ -117,6 +145,19 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
     }
   }, [defaultAdapter, node.instanceId, registerAdapterTarget]);
 
+  // A canvas has the bar only in a board's full view, which takes it in.
+  const overlayBar =
+    node.type === "canvas" ? null : (
+      <TileFindBar tileInstanceId={node.instanceId} />
+    );
+  const placedBar =
+    barHost === null
+      ? overlayBar
+      : createPortal(
+          <TileFindBar tileInstanceId={node.instanceId} placement="row" />,
+          barHost,
+        );
+
   return (
     <TileFindContext.Provider value={contextValue}>
       <div
@@ -133,10 +174,8 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
         {node.type === "comm-graph" ? (
           <TileFindBar tileInstanceId={node.instanceId} placement="row" />
         ) : null}
-        {children}
-        {node.type === "comm-graph" ? null : (
-          <TileFindBar tileInstanceId={node.instanceId} />
-        )}
+        <TilePageFindContext value={pageFind}>{children}</TilePageFindContext>
+        {node.type === "comm-graph" ? null : placedBar}
       </div>
     </TileFindContext.Provider>
   );

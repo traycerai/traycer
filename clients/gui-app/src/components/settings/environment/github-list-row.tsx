@@ -212,6 +212,7 @@ function GithubSettledHead(
               usedBy={usedBy}
               catalogueId="github"
               canEdit={page.canEdit}
+              adding={null}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -241,6 +242,7 @@ function GithubSettledHead(
             usedBy={listed}
             catalogueId="github"
             canEdit={page.canEdit}
+            adding={null}
           />
         </ConnectorRowPanel>
       )}

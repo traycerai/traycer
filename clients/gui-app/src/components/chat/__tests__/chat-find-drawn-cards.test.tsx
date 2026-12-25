@@ -19,6 +19,7 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { deriveInterviewCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import {
   buildChatFindRows,
+  chatFindA2ASendBodyUnitId,
   chatFindMessageContentUnitId,
   chatFindSegmentUnitId,
   type ChatFindUnit,
@@ -595,6 +596,7 @@ describe("a trigger line's counted words and its drawn ones", () => {
     [false, true].flatMap((isBot) => [
       {
         isBot,
+        onReply: false,
         line: {
           kind: "watching" as const,
           provider: "sentry",
@@ -605,6 +607,7 @@ describe("a trigger line's counted words and its drawn ones", () => {
       },
       {
         isBot,
+        onReply: false,
         line: {
           kind: "receiver" as const,
           provider: "sentry",
@@ -614,6 +617,7 @@ describe("a trigger line's counted words and its drawn ones", () => {
       },
       {
         isBot,
+        onReply: true,
         line: {
           kind: "receiver" as const,
           provider: "sentry",
@@ -623,11 +627,18 @@ describe("a trigger line's counted words and its drawn ones", () => {
       },
     ]),
   )("agree on “$counted” (bot conversation: $isBot)", (input) => {
-    // A line stands under its reply; one that leads a turn is drawn by the row.
-    const message = assistant([
-      personSend("reply", "Done", 1),
-      tool({ connectorLine: input.line }),
-    ]);
+    // A line stands under its reply; a hand-back line rides on the reply itself.
+    const message = assistant(
+      input.onReply
+        ? [{ ...personSend("reply", "Done", 1), connectorLine: input.line }]
+        : [
+            personSend("reply", "Done", 1),
+            tool({
+              toolName: "traycer_propose_trigger",
+              connectorLine: input.line,
+            }),
+          ],
+    );
     const shown = input.isBot
       ? projectCourierTranscript({
           messages: [message],
@@ -663,7 +674,13 @@ describe("a trigger line's counted words and its drawn ones", () => {
       </DetailedBotContext.Provider>,
       input.isBot,
     );
-    const lineUnitId = chatFindConnectorLineUnitId("tool-1");
+    const replyUnitId = input.isBot
+      ? chatFindSegmentUnitId("reply")
+      : chatFindA2ASendBodyUnitId("reply");
+    const replyLineSegmentId = input.isBot ? "reply:line" : "reply";
+    const lineUnitId = chatFindConnectorLineUnitId(
+      input.onReply ? replyLineSegmentId : "tool-1",
+    );
     const units = buildChatFindRows(shown, TILE_INSTANCE_ID, new Set(), {
       ...PLAIN_FIND_RENDERING,
       isBotConversationRow: () => input.isBot,
@@ -672,12 +689,22 @@ describe("a trigger line's counted words and its drawn ones", () => {
         ...PLAIN_FIND_RENDERING.courierNames,
         botName: "Incident triage",
       },
-    })
-      .flatMap((row) => row.units)
-      .filter((unit) => unit.unitId === lineUnitId);
+    }).flatMap((row) => row.units);
     openForMatches(units);
 
-    expectUnits(units, { [lineUnitId]: input.counted }, []);
+    expectUnits(
+      units,
+      { [replyUnitId]: "Done", [lineUnitId]: input.counted },
+      [],
+    );
+    if (!input.isBot && !input.onReply) {
+      expect(
+        queryMountedChatFindUnit(
+          document.body,
+          chatFindSegmentUnitId("tool-1"),
+        ),
+      ).toBeNull();
+    }
   });
 });
 

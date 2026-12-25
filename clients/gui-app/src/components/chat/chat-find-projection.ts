@@ -40,6 +40,7 @@ import {
 } from "@/components/chat/segments/proposal-card-text";
 import {
   answeredCallSubject,
+  changeCardFindTexts,
   approvalReasonFindUnitId,
   decidedApprovalCall,
   denialNote,
@@ -117,6 +118,7 @@ import {
   connectorLineText,
   courierConnectorLineOf,
   drawnConnectorLine,
+  isTriggerConnectorLineOnly,
   type DrawnConnectorLine,
 } from "@/components/courier/courier-connector-lines";
 import { drawnPlaceLine } from "@/components/courier/courier-places";
@@ -710,11 +712,14 @@ function requestCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.kind === "approval" && segment.request !== undefined) {
-    const { requestId, settlement } = segment.request;
+    const { change, requestId, settlement } = segment.request;
     const subject = { kind: "tool", segment } as const;
     return {
       cardId: requestId,
-      texts: permissionCardFindTexts(requestId, subject, settlement),
+      texts:
+        change === undefined
+          ? permissionCardFindTexts(requestId, subject, settlement)
+          : changeCardFindTexts(requestId, change),
     };
   }
   if (segment.kind === "file_change" && segment.request !== undefined) {
@@ -1281,6 +1286,12 @@ function segmentSearchUnits(
               ],
       }),
       nextStepsSearchUnit(segment, parentChain),
+      connectorLineSearchUnit(
+        segment.id,
+        drawnConnectorLine(segment.connectorLine),
+        reading,
+        parentChain,
+      ),
     ]);
   }
   const card = requestCard(segment, reading) ?? textCard(segment, reading);
@@ -1548,6 +1559,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   if (dashboardPreviewRequestId(segment) !== null) return [];
   // A place given to an agent names what others wrote or are called.
   if (drawnPlaceLine(segment.connectorLine) !== null) return [];
+  // A trigger's quiet line draws no tool card of its own; `connectorLineSearchUnit` counts the line.
+  if (isTriggerConnectorLineOnly(segment)) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

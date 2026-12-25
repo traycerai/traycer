@@ -141,7 +141,9 @@ describe("where focus goes", () => {
       expect(screen.queryByRole("group", { name: /^Edit / })).toBeNull();
     });
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Edit Inbox" }),
+      screen.getByRole("button", {
+        name: "Edit Sentry, Inbox, Issue created · All levels, Issue resolved",
+      }),
     );
   });
 
@@ -153,6 +155,9 @@ describe("where focus goes", () => {
 
     await user.click(within(form).getByRole("button", { name: "Remove" }));
 
+    await waitFor(() => {
+      expect(screen.queryByRole("list", { name: "Event triggers" })).toBeNull();
+    });
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Add by hand" }),
     );
@@ -167,7 +172,9 @@ describe("where focus goes", () => {
     await cancelForm(user);
 
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Edit Inbox" }),
+      screen.getByRole("button", {
+        name: "Edit Sentry, Inbox · Issue created, All levels",
+      }),
     );
   });
 });
@@ -230,7 +237,6 @@ describe("a stored trigger's place", () => {
     expect(placeControl("sentry")).toHaveProperty("disabled", true);
 
     await user.click(within(form).getByRole("button", { name: "Remove" }));
-    await user.click(saveButton());
 
     await waitFor(() => {
       expect(only(server, "bindings.update")).toHaveLength(1);

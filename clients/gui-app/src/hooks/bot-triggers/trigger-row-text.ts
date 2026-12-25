@@ -25,11 +25,7 @@ export type SharedRowText = {
   readonly lines: readonly string[];
 };
 
-/**
- * One line of events and one of filters. Events that were stored with filters
- * of their own each say theirs.
- */
-export function sharedRowText(input: {
+interface SharedRow {
   readonly shared: SharedTriggerFilters;
   readonly descriptor: ConnectorBindingSchema;
   readonly scopeKey: string;
@@ -37,7 +33,42 @@ export function sharedRowText(input: {
   readonly list: Pick<BotTriggerScopeOptions, "options" | "whole">;
   /** The choices only the service can name; null while they aren't known. */
   readonly named: readonly TriggerChoice[] | null;
-}): SharedRowText {
+}
+
+/** The IDs in a trigger that only its service can name. */
+export function idsToName(
+  shared: SharedTriggerFilters | undefined,
+  { scopeKey, triggers }: Pick<SharedRow, "scopeKey" | "triggers">,
+): {
+  readonly places: readonly string[];
+  readonly priorities: readonly string[];
+} {
+  if (shared === undefined) return { places: [], priorities: [] };
+  // Each event for itself: one stored without a filter doesn't hide the others'.
+  const stored = triggers.map((trigger) => sharedValues(shared, [trigger]));
+  const once = (ids: readonly string[]) => [...new Set(ids)];
+  return {
+    places: once(
+      stored.flatMap((values) => chosenPlaces(shared, scopeKey, values) ?? []),
+    ),
+    priorities: once(stored.flatMap(({ priorityIds }) => priorityIds ?? [])),
+  };
+}
+
+/** {@link sharedRowText} as a list draws it: where, and to which events, first. */
+export function sharedRowLines(input: SharedRow): readonly string[] {
+  const { places, lines } = sharedRowText(input);
+  if (!filtersAreShared(input.shared, input.triggers))
+    return [places, ...lines];
+  const [events, ...filters] = lines;
+  return [`${places} · ${events}`, ...filters];
+}
+
+/**
+ * One line of events and one of filters. Events that were stored with filters
+ * of their own each say theirs.
+ */
+export function sharedRowText(input: SharedRow): SharedRowText {
   const { shared, descriptor, scopeKey, triggers, list, named } = input;
   const kind = placeKind(descriptor);
   const placesOf = (some: readonly TriggerDraft[]): string => {

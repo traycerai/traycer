@@ -50,7 +50,7 @@ async function tileHoldingMessage() {
         hostId: mockLocalHostEntry.hostId,
         served: true,
         held: true,
-        reopenRefusedHost: null,
+        hostRefuses: false,
       }),
     { wrapper: Wrapper },
   );

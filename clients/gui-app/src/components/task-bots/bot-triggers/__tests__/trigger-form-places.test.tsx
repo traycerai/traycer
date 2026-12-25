@@ -108,11 +108,11 @@ describe("the places of a project list", () => {
       options: PROJECTS,
       optionsCursor: "next",
       laterOptions: [{ key: "project:789", label: "Billing" }],
-      optionsHolds: [later.promise],
+      optionsHolds: [later.promise, later.promise],
     });
     const user = userEvent.setup();
     mount(server, SENTRY_ONLY);
-    await openEdit(user, "Project 789");
+    await openEdit(user, "1 project");
 
     await waitFor(() => {
       expect(placeControl("sentry").textContent).toBe("Loading projects");
@@ -131,14 +131,14 @@ describe("the places of a project list", () => {
       options: PROJECTS,
       optionsCursor: "next",
       laterOptions: [{ key: "project:900", label: "Billing" }],
-      optionsHolds: [later.promise],
+      optionsHolds: [later.promise, later.promise],
     });
     const user = userEvent.setup();
     mount(server, SENTRY_ONLY);
-    await openEdit(user, "Project 789");
+    await openEdit(user, "1 project");
 
     await waitFor(() => {
-      expect(laterPageReads(server)).toHaveLength(1);
+      expect(laterPageReads(server)).toHaveLength(2);
     });
     expect(placeControl("sentry").textContent).toBe("Loading projects");
     later.resolve();

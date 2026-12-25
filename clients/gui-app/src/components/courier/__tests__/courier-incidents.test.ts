@@ -155,7 +155,10 @@ function folded(ended: number) {
       },
     ],
   };
-  const messages = [...endedFirst(incidentsAt(1, [0, 1, 2, 3]), ended), work];
+  return foldedRows([...endedFirst(incidentsAt(1, [0, 1, 2, 3]), ended), work]);
+}
+
+function foldedRows(messages: ReadonlyArray<ChatMessage>) {
   const joined = joinIncidentsAcrossRows(messages, whole);
   return foldOutsideExchanges({
     rows: transcriptListRows({
@@ -166,9 +169,49 @@ function folded(ended: number) {
       oldHistory: null,
     }),
     turnEvents: outsideTurnEvents(messages),
+    waitingEvents: new Set(),
     openEvents: new Set(),
+    closedEvents: new Set(),
+    before: null,
+    isOnScreen: () => false,
+    followsEnd: true,
   }).rows;
 }
+
+describe("an incident the bot answered, with a newer one after it", () => {
+  const answer: ChatMessage = {
+    ...makeMessageAt(8, "assistant", STORM_AT + MINUTE),
+    id: "assistant:answer",
+    segments: [
+      {
+        ...sendTool("answer", "On it."),
+        answersEvent: { messageId: "message-1" },
+      },
+    ],
+  };
+  const newer = incidentsAt(2, [30]);
+
+  it("stays in full while it is open", () => {
+    expect(
+      foldedRows([...incidentsAt(1, [0]), answer, ...newer]).map(
+        (row) => row.kind === "hydrated" && row.outsideFold,
+      ),
+    ).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("folds once it is finished, named by the service", () => {
+    const rows = foldedRows([
+      ...endedFirst(incidentsAt(1, [0]), 1),
+      answer,
+      ...newer,
+    ]);
+
+    expect(rows).toHaveLength(2);
+    expect(
+      rows[0].kind === "hydrated" && rows[0].outsideFold?.head?.label,
+    ).toBe("PagerDuty");
+  });
+});
 
 describe("a card of many incidents and its fold", () => {
   it("stays in full while only the first of four has ended", () => {

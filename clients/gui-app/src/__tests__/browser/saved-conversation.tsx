@@ -72,7 +72,14 @@ interface SavedConversationProps {
   readonly botName: string;
   readonly kind: ChatTitleKind;
   readonly messages: ReadonlyArray<Message>;
+  readonly hidden: HiddenChat | null;
 }
+
+/**
+ * How the app hides a chat: `kept` leaves its box laid out (another tab of its
+ * pane), `collapsed` takes the box away (another task).
+ */
+export type HiddenChat = "kept" | "collapsed";
 
 function makeMeta() {
   return {
@@ -100,7 +107,7 @@ function makeMeta() {
 }
 
 function Conversation(props: SavedConversationProps): ReactNode {
-  const { botName, messages } = props;
+  const { botName, messages, hidden } = props;
   const detailed = PARAMS.get("detailed") === "1";
   const rendered = useRenderedMessages(
     {
@@ -142,6 +149,10 @@ function Conversation(props: SavedConversationProps): ReactNode {
           data-chat-keyboard-scroll-scope=""
           data-active="true"
           data-testid="chat-tile"
+          style={{
+            visibility: hidden === "kept" ? "hidden" : undefined,
+            display: hidden === "collapsed" ? "none" : undefined,
+          }}
         >
           <TileMinimapScope tileInstanceId={INSTANCE_ID}>
             <CourierConversationScope
@@ -170,7 +181,7 @@ function Conversation(props: SavedConversationProps): ReactNode {
                 getMessageActions={() => null}
                 nextStepActions={null}
                 instanceId={INSTANCE_ID}
-                visible
+                visible={hidden === null}
                 systemOverlayActive={false}
                 scrollRequest={null}
                 onScrollRequestSettled={null}

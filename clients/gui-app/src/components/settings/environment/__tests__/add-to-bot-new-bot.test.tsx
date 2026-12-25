@@ -1,0 +1,483 @@
+import { useState, type ReactNode } from "react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import { historyTask } from "@/components/epics/__tests__/history-item-fixture";
+import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  requestBotChoice,
+  useConnectorsPageStore,
+} from "@/stores/settings/connectors-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { AddToBotButton } from "../add-to-bot-button";
+import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
+import type { ConnectorUse } from "../connector-list-model";
+import { NewBotWindowHost } from "../new-bot-window";
+
+const USER_ID = "user-new-bot";
+
+const TASK: HistoryItem = historyTask("task-release", "Ship the release", {
+  permissionRole: "owner",
+});
+
+const USING_BOT: ConnectorUsageBot = {
+  taskId: "task-a",
+  botOwnerKey: "owner-a",
+  botChatId: "chat-a",
+  title: "Build bot",
+};
+
+const EDITABLE_BOT: ConnectorEditableBot = {
+  ...USING_BOT,
+  taskTitle: "Checkout",
+};
+
+const fakes = vi.hoisted(() => ({
+  searches: [] as UseHistoryQueryParams[],
+}));
+
+vi.mock("@/hooks/home/use-history-query", () => ({
+  useHistoryQuery: (params: UseHistoryQueryParams) => {
+    fakes.searches.push(params);
+    return {
+      data: { items: [TASK] },
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      isPending: false,
+      cloudPagePending: false,
+      error: null,
+      fetchNextPage: vi.fn<() => void>(),
+      refetch: () => Promise.resolve(undefined),
+    };
+  },
+}));
+
+vi.mock("@/hooks/environment/use-configuration-host-list-query", () => ({
+  useConfigurationHostListQuery: () => ({
+    data: { hosts: [{ hostId: "host-a", reachable: true }] },
+    error: null,
+  }),
+}));
+
+vi.mock("@/lib/composer/composer-host-snapshot", () => ({
+  readComposerHostIdSnapshot: () => "host-a",
+}));
+
+vi.mock("@/components/task-bots/use-usage-bot-status", () => ({
+  useHeldTaskStatus: () => "ready",
+}));
+
+vi.mock("../held-task-session", () => ({
+  HeldTaskSession: (props: { readonly children: ReactNode }) => props.children,
+}));
+
+function botServer(bots: readonly ConnectorEditableBot[]) {
+  const askedEnvironments: string[] = [];
+  const signIn = { identity: USER_ID, session: 1, credential: 1 };
+  const answer: BotConnectorSettingsResult = {
+    kind: "ok",
+    answer: { op: "bots.list", bots: [...bots] },
+  };
+  const client: BotConnectorSettingsClient = {
+    signIn: () => signIn,
+    subscribe: () => () => undefined,
+    send: (request) => {
+      if (request.op === "bots.list") {
+        askedEnvironments.push(request.query.environmentId);
+        return Promise.resolve(answer);
+      }
+      return Promise.resolve({ kind: "not_found" });
+    },
+  };
+  return { client, askedEnvironments };
+}
+
+function idle(queryClient: QueryClient): Promise<void> {
+  if (queryClient.isFetching() === 0) return Promise.resolve();
+  return new Promise<void>((done) => {
+    const stop = queryClient.getQueryCache().subscribe(() => {
+      if (queryClient.isFetching() > 0) return;
+      stop();
+      notifyManager.schedule(done);
+    });
+  });
+}
+
+let activeQueryClient: QueryClient | null = null;
+
+async function draw(
+  editableBots: readonly ConnectorEditableBot[],
+  view: () => ReactNode,
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  activeQueryClient = queryClient;
+  const server = botServer(editableBots);
+  const router = createRouter({
+    routeTree: createRootRoute({ component: view }),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <BotConnectorSettingsClientContext value={server.client}>
+        <RouterProvider router={router} />
+      </BotConnectorSettingsClientContext>
+    </QueryClientProvider>,
+  );
+  await act(() => idle(queryClient));
+  return { server, queryClient };
+}
+
+function usedBy(
+  environmentId: string,
+  bots: readonly ConnectorUsageBot[],
+): ConnectorUse {
+  return {
+    environmentId,
+    installKey: "install-sentry",
+    connectedBy: null,
+    bots,
+  };
+}
+
+const addButton = (): HTMLElement =>
+  screen.getByRole("button", { name: "Add to a bot" });
+
+const firstMessage = (): HTMLTextAreaElement =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "First message" });
+
+const lastEnvironmentIds = (): readonly string[] | undefined =>
+  fakes.searches[fakes.searches.length - 1]?.search.environmentIds;
+
+beforeEach(() => {
+  fakes.searches.length = 0;
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: USER_ID, userName: "Owner", email: "owner@example.com" },
+    contextMetadata: { userId: USER_ID, username: "Owner" },
+  });
+  useSettingsStore.setState({ defaultPermission: "auto" });
+});
+
+afterEach(() => {
+  cleanup();
+  closeBotSettings();
+  activeQueryClient?.clear();
+  activeQueryClient = null;
+  useConnectorsPageStore.setState({ botChoice: null });
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
+});
+
+describe("making a new bot from Add to a bot", () => {
+  it.each([
+    {
+      site: "an unused Sentry row",
+      environmentId: "env-sentry-unused",
+      renderRow: (environmentId: string): ReactNode => (
+        <ConnectorBotsButton
+          usedBy={usedBy(environmentId, [])}
+          catalogueId="sentry"
+          canEdit
+          expanded={false}
+          onToggle={() => undefined}
+          adding={null}
+        />
+      ),
+    },
+    {
+      site: "a Sentry row's bot list",
+      environmentId: "env-sentry-listed",
+      renderRow: (environmentId: string): ReactNode => (
+        <ConnectorBotList
+          usedBy={usedBy(environmentId, [USING_BOT])}
+          catalogueId="sentry"
+          canEdit
+          adding={null}
+        />
+      ),
+    },
+  ])(
+    "opens NewBotWindow for the row's environment from $site and prefills Sentry's message",
+    async ({ environmentId, renderRow }) => {
+      await draw([EDITABLE_BOT], () => (
+        <NewBotWindowHost>{renderRow(environmentId)}</NewBotWindowHost>
+      ));
+
+      await userEvent.click(addButton());
+      const menu = screen.getByRole("menu", { name: "Add Sentry to a bot" });
+      await userEvent.click(
+        within(menu).getByRole("menuitem", { name: "New bot" }),
+      );
+
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(
+        screen.getByRole("dialog", { name: "New bot: choose a task" }),
+      ).toBeTruthy();
+      expect(lastEnvironmentIds()).toEqual([environmentId]);
+
+      await userEvent.click(
+        screen.getByRole("button", { name: "Ship the release" }),
+      );
+
+      expect(firstMessage().value).toBe("Look into every new Sentry issue");
+    },
+  );
+
+  it("opens NewBotWindow with an empty message box for a non-Sentry connector", async () => {
+    await draw([EDITABLE_BOT], () => (
+      <NewBotWindowHost>
+        <AddToBotButton
+          title="Add Linear to a bot"
+          environmentId="env-linear"
+          catalogueId="linear"
+          triggersOn={null}
+          variant="default"
+          size="default"
+          using={[]}
+          adding={null}
+        />
+      </NewBotWindowHost>
+    ));
+
+    await userEvent.click(addButton());
+    const menu = screen.getByRole("menu", { name: "Add Linear to a bot" });
+    await userEvent.click(
+      within(menu).getByRole("menuitem", { name: "New bot" }),
+    );
+
+    expect(
+      screen.getByRole("dialog", { name: "New bot: choose a task" }),
+    ).toBeTruthy();
+    expect(lastEnvironmentIds()).toEqual(["env-linear"]);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Ship the release" }),
+    );
+
+    expect(firstMessage().value).toBe("");
+  });
+
+  it("still opens NewBotWindow when every bot has PagerDuty already, and gives the focus back", async () => {
+    await draw([EDITABLE_BOT], () => (
+      <NewBotWindowHost>
+        <ConnectorBotList
+          usedBy={usedBy("env-pagerduty", [USING_BOT])}
+          catalogueId="pagerduty"
+          canEdit
+          adding={null}
+        />
+      </NewBotWindowHost>
+    ));
+    const button = addButton();
+    await userEvent.click(button);
+    const picker = within(
+      screen.getByRole("dialog", { name: "Add PagerDuty to a bot" }),
+    );
+    expect(
+      picker
+        .getByRole("option", { name: /Build bot.*Added/u })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await userEvent.click(picker.getByRole("option", { name: "New bot" }));
+
+    const dialog = screen.getByRole("dialog", {
+      name: "New bot: choose a task",
+    });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(lastEnvironmentIds()).toEqual(["env-pagerduty"]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Ship the release" }),
+    );
+    expect(firstMessage().value).toBe("Look into every new PagerDuty incident");
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("skips the picker and opens NewBotWindow immediately when the environment has no editable bots", async () => {
+    const { server } = await draw([], () => (
+      <NewBotWindowHost>
+        <ConnectorBotsButton
+          usedBy={usedBy("env-empty", [])}
+          catalogueId="sentry"
+          canEdit
+          expanded={false}
+          onToggle={() => undefined}
+          adding={null}
+        />
+      </NewBotWindowHost>
+    ));
+
+    await userEvent.click(addButton());
+
+    expect(server.askedEnvironments).toEqual(["env-empty"]);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(
+      screen.getByRole("dialog", { name: "New bot: choose a task" }),
+    ).toBeTruthy();
+    expect(lastEnvironmentIds()).toEqual(["env-empty"]);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Ship the release" }),
+    );
+
+    expect(firstMessage().value).toBe("Look into every new Sentry issue");
+  });
+
+  it("returns focus to the pressed Add to a bot button when Escape closes NewBotWindow", async () => {
+    await draw([EDITABLE_BOT], () => (
+      <NewBotWindowHost>
+        <ConnectorBotList
+          usedBy={usedBy("env-focus", [USING_BOT])}
+          catalogueId="sentry"
+          canEdit
+          adding={null}
+        />
+      </NewBotWindowHost>
+    ));
+    const button = addButton();
+
+    await userEvent.click(button);
+    await userEvent.click(
+      within(screen.getByRole("menu")).getByRole("menuitem", {
+        name: "New bot",
+      }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "New bot: choose a task",
+    });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("opens no choice of a bot over NewBotWindow, and opens it again once that is closed", async () => {
+    await draw([EDITABLE_BOT], () => (
+      <NewBotWindowHost>
+        <ConnectorBotList
+          usedBy={usedBy("env-asked", [USING_BOT])}
+          catalogueId="sentry"
+          canEdit
+          adding={null}
+        />
+      </NewBotWindowHost>
+    ));
+    const askForChoice = () =>
+      act(() => {
+        requestBotChoice({
+          environmentId: "env-asked",
+          catalogueId: "sentry",
+          addToBot: true,
+          act: useSettingsEnvironmentPickStore.getState().acts,
+        });
+      });
+    await userEvent.click(addButton());
+    await userEvent.click(
+      within(screen.getByRole("menu")).getByRole("menuitem", {
+        name: "New bot",
+      }),
+    );
+
+    askForChoice();
+
+    expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    askForChoice();
+
+    expect(
+      screen.getByRole("menu", { name: "Add Sentry to a bot" }),
+    ).toBeTruthy();
+  });
+
+  it("keeps NewBotWindow and typed text intact when AddToBotButton unmounts on a redraw", async () => {
+    let redraw: (next: {
+      readonly era: number;
+      readonly bots: readonly ConnectorUsageBot[];
+    }) => void = () => undefined;
+
+    function LiveRow(): ReactNode {
+      const [row, setRow] = useState<{
+        readonly era: number;
+        readonly bots: readonly ConnectorUsageBot[];
+      }>({ era: 1, bots: [] });
+      redraw = setRow;
+      return (
+        <div key={row.era}>
+          <ConnectorBotsButton
+            usedBy={usedBy("env-redraw", row.bots)}
+            catalogueId="sentry"
+            canEdit
+            expanded={false}
+            onToggle={() => undefined}
+            adding={null}
+          />
+        </div>
+      );
+    }
+
+    await draw([], () => (
+      <NewBotWindowHost>
+        <LiveRow />
+      </NewBotWindowHost>
+    ));
+
+    await userEvent.click(addButton());
+    await userEvent.click(
+      screen.getByRole("button", { name: "Ship the release" }),
+    );
+    await userEvent.type(firstMessage(), " right now");
+    expect(firstMessage().value).toBe(
+      "Look into every new Sentry issue right now",
+    );
+
+    act(() => {
+      redraw({ era: 2, bots: [USING_BOT] });
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "Add to a bot", hidden: true }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "1 bot", hidden: true }),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: /New bot/u })).toBeTruthy();
+    expect(firstMessage().value).toBe(
+      "Look into every new Sentry issue right now",
+    );
+  });
+});

@@ -498,7 +498,7 @@ describe("Adding PagerDuty to a bot from its row", () => {
     fireEvent.click(button);
 
     expect(
-      await screen.findByRole("menu", { name: "Add PagerDuty to a bot" }),
+      await screen.findByRole("dialog", { name: "Add PagerDuty to a bot" }),
     ).toBeTruthy();
   });
 });
