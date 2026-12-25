@@ -54,11 +54,9 @@ const MAX_TEST_WORKERS = Math.min(
 // walk its page chain; the compiler memoized that walk on the environment and
 // host alone, so a page that answered re-rendered the hook and got back the
 // first render's cursors - a team's second page was never asked for.
-// `useChatServingHostId` (chat-serving-witness) and `useServedAtRest`
-// (sandbox-tile-state-frame) discarded or only branched on the witness's
-// verdict and then memoized `chatServingHostId(..., witness, ...)` on the
-// witness's stable identity, so a frame that moved a chat from at rest to
-// live left the compiled hook on its first answer.
+// `chat-serving-witness`: a hook that memoizes on the witness's stable
+// identity instead of the state read from it keeps its first answer, so a
+// frame that moves a chat never reaches the compiled hook.
 // The rest are one class, swept together: a render read of something that
 // changes inside an object whose identity does not - a module registry entry,
 // a query cache, a host client, a requester, a kept-alive engine - which the

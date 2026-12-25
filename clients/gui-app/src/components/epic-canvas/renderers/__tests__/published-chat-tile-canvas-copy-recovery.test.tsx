@@ -11,6 +11,7 @@ import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
 
 installPublishedChatTileHooks(undefined);
 
@@ -31,6 +32,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     renderCanvas,
     renegotiateCurrentPoolSession,
     restoreCanvasOwner,
+    seedOwnerRecord,
     startDeferredPoolCopyRead,
     waitForCanvasHandle,
   } = canvas;
@@ -425,6 +427,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
   it("recovers an evicted chat on its ready computer when the pool cannot serve its index", async () => {
     createCanvasAuthority("ready");
+    handleHostIds.set(canvas.session, OWNER_NODE.hostId);
+    seedOwnerRecord("u-1", OWNER_NODE.hostId);
     canvas.session.store.setState({
       evictedChatIds: new Set([OWNER_NODE.id]),
     });
@@ -449,8 +453,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
     renderCanvas();
     await advanceLegendListTime(0);
 
-    // A saved chat without an owner tag uses the shared registry slot on either peer.
-    const poolHandle = await waitForCanvasHandle(node, "owner");
+    // The tile tags itself with the owner on record, so the pool's session is its own.
+    const poolHandle = await waitForCanvasHandle(node, "pool");
     expect(poolHandle.servingHostId).toBe(POOL_HOST_ID);
     const poolCallbacks = canvas.canvasStreamCallbacks.at(0);
     const poolHandshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
