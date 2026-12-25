@@ -128,7 +128,7 @@ export function ServiceRowButton({
       {...props}
       variant={quiet ? "muted" : "outline"}
       size={phone ? "touch" : "sm"}
-      className={cn(quiet && (phone ? "-mx-2" : "-mx-2.5"))}
+      className={cn(quiet && "-mx-2", quiet && !phone && "sm:-mx-2.5")}
     />
   );
 }
