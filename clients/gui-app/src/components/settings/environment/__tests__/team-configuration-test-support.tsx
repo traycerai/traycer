@@ -1455,7 +1455,9 @@ export function mountTeamPageThroughBoundary(
   };
 }
 
-function teamEnvironmentList(role: TeamPageRole): EnvironmentListResponseV11 {
+export function teamEnvironmentList(
+  role: TeamPageRole,
+): EnvironmentListResponseV11 {
   return {
     environments: [
       {
