@@ -28,7 +28,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * What `row` shows after its receiver: what came in, or where a thread is when
- * its title doesn't say.
+ * its title doesn't say. Telegram names who set the level there instead, and
+ * one line has no room for a count as well.
  */
 function besideReceiver(
   row: ConnectorPlaceRow,
@@ -38,7 +39,7 @@ function besideReceiver(
   const inPlace = threadPlace(row);
   if (inPlace !== null)
     return listeningWords(provider).threadOf === null ? `in ${inPlace}` : null;
-  return posts === null ? null : postsIn24h(posts);
+  return posts === null || provider === "telegram" ? null : postsIn24h(posts);
 }
 
 /** Who set `row`'s level: "Set by Mia Chen". */

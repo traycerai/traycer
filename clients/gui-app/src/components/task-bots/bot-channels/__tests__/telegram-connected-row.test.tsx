@@ -467,6 +467,9 @@ describe("listening in Telegram", () => {
         places: [
           {
             ...LAUNCH,
+            level: "everything",
+            // The line has no room for this count.
+            posts: { count: 214, more: false },
             receiverChatId: "agent-1",
             setBy: { how: "set", ...by },
           },

@@ -329,24 +329,26 @@ function EditorControls(
           onChange={telegram.setEnabled}
         />
       ) : null}
-      <ServiceRowActions
-        provider="telegram"
-        handle={handle}
-        actions={[
-          ...(phone && live ? [{ ...open, external: true }] : []),
-          rowAction(Copy, `Copy ${handle}`, () => clipboard.copy(handle)),
-          rowAction(Link, "Copy bot link", () =>
-            clipboard.copy(connected.openLink),
-          ),
-          ...(live ? [{ ...add, external: true }] : []),
-          {
-            ...rowAction(Trash2, "Remove", () => setQuestion("asked")),
-            destructive: true,
-            disabled: locked || telegram.removing,
-          },
-        ]}
-        setButton={setMoreButton}
-      />
+      <div className="-mr-1.5 -ml-1 flex items-center">
+        <ServiceRowActions
+          provider="telegram"
+          handle={handle}
+          actions={[
+            ...(phone && live ? [{ ...open, external: true }] : []),
+            rowAction(Copy, `Copy ${handle}`, () => clipboard.copy(handle)),
+            rowAction(Link, "Copy bot link", () =>
+              clipboard.copy(connected.openLink),
+            ),
+            ...(live ? [{ ...add, external: true }] : []),
+            {
+              ...rowAction(Trash2, "Remove", () => setQuestion("asked")),
+              destructive: true,
+              disabled: locked || telegram.removing,
+            },
+          ]}
+          setButton={setMoreButton}
+        />
+      </div>
       <ConfirmDestructiveDialog
         open={
           question === "asked" ||

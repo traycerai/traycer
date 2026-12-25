@@ -287,6 +287,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
+// A new function would start a new runtime, and its sign-in, with each scene.
+const noRemoteHosts = () =>
+  Promise.resolve({ kind: "hosts" as const, entries: [] });
 const queryClient = createPageQueryClient();
 const signedIn = base.signInFixture();
 useAuthStore.setState({
@@ -343,7 +346,7 @@ export function ConnectorProposalFixture(): ReactNode {
           messengerFactory={messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={noRemoteHosts}
           fallback={null}
         >
           <TooltipProvider>
