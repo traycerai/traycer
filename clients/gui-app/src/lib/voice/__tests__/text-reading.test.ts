@@ -35,10 +35,10 @@ describe("createTextReading", () => {
       over: true,
     },
     {
-      said: "a reworded middle and the same end",
+      said: "a reworded middle, though the end is the same",
       text: "The build finished and every check on the branch is green.",
       pieces: ["The build is done and each check on the branch is green."],
-      over: true,
+      over: false,
     },
     {
       said: "a reading cut short",
@@ -95,4 +95,32 @@ describe("createTextReading", () => {
 
     expect(reading.isOver()).toBe(over);
   });
+
+  it.each([
+    {
+      number: "123, which no words are taken for",
+      text: "The release code is 123. One two three.",
+      first: "The release code is one two three",
+      then: ". One two three.",
+      over: false,
+    },
+    {
+      number: "12, read in words",
+      text: "The release code is 12. Twelve.",
+      first: "The release code is twelve",
+      then: ". Twelve.",
+      over: true,
+    },
+  ])(
+    "is not over where the end's words first stand for a number: $number",
+    ({ text, first, then, over }) => {
+      const reading = createTextReading(text);
+
+      reading.hear(first);
+      expect(reading.isOver()).toBe(false);
+      reading.hear(then);
+
+      expect(reading.isOver()).toBe(over);
+    },
+  );
 });

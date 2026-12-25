@@ -14,6 +14,9 @@ import {
   serveList,
   dial,
   dialLive,
+  dialLiveExpiringIn,
+  hearVoiceWithLevelDetection,
+  remoteSpeaking,
   disconnect,
   driver,
   endCall,
@@ -65,10 +68,13 @@ import {
   CALL_HOLD_LINE,
   callFailureLine,
   callUnreachableLine,
+  REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS,
+  REMINT_BEFORE_EXPIRY_MS,
 } from "@/lib/voice/call";
 import {
   CONFIRM_WINDOW_MS,
   MAX_DELIVERY_ATTEMPTS,
+  OUTPUT_HANGOVER_MS,
 } from "@/lib/voice/scheduler";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
@@ -535,25 +541,42 @@ onBothLists("holding the floor during a turn ($list)", ({ focused }) => {
     ]);
   });
 
-  it("says nothing more for a reply the voice reads in other words on every attempt", async () => {
+  it("says the unread line in the place of the reply it is about, ahead of the next one", async () => {
+    const server = await askedAndRunning();
+    botSays(server, "refused", "Green across the board");
+    botSays(server, "behind", "Lint is clean too");
+    await untilQuiet();
+
+    for (let attempt = 0; attempt < MAX_DELIVERY_ATTEMPTS; attempt += 1) {
+      refuseLastLine();
+    }
+    voiceSays(CALL_UNREAD_REPLY_LINE);
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual([
+      ...Array.from(
+        { length: MAX_DELIVERY_ATTEMPTS },
+        () => "Green across the board",
+      ),
+      CALL_UNREAD_REPLY_LINE,
+      "Lint is clean too",
+    ]);
+  });
+
+  it("says nothing more for a reply the voice reads in other words", async () => {
     const server = await askedAndRunning();
     botSays(server, "figure", "100");
     endTurn(server, "turn-1", sentMessages(server)[0].messageId, "completed");
     await untilQuiet();
 
-    for (let attempt = 0; attempt < MAX_DELIVERY_ATTEMPTS; attempt += 1) {
-      voiceSays("One hundred.");
-      await advance(CONFIRM_WINDOW_MS);
-    }
-
-    const attempts = Array.from({ length: MAX_DELIVERY_ATTEMPTS }, () => "100");
-    expect(appendedTexts()).toEqual(attempts);
-    expect(phase()).toBe("live");
+    voiceSays("One hundred.");
+    await advance(CONFIRM_WINDOW_MS * MAX_DELIVERY_ATTEMPTS);
+    expect(appendedTexts()).toEqual(["100"]);
 
     botSays(server, "next", "Green");
     await untilQuiet();
 
-    expect(appendedTexts()).toEqual([...attempts, "Green"]);
+    expect(appendedTexts()).toEqual(["100", "Green"]);
   });
 
   it("says the unread line once for a reply the voice never says anything for", async () => {
@@ -597,6 +620,72 @@ onBothLists("holding the floor during a turn ($list)", ({ focused }) => {
     await readAll();
 
     expect(appendedTexts()).toEqual(["Hello"]);
+  });
+});
+
+describe("renewing a session before it expires", () => {
+  const UNTIL_DUE_MS = 60_000;
+  const EXPIRES_IN_MS = REMINT_BEFORE_EXPIRY_MS + UNTIL_DUE_MS;
+  const REPLY = "The build passed and the deploy is done";
+
+  /** The voice is part way through a reply, and its sound goes on. */
+  async function reading(): Promise<void> {
+    await dialLiveExpiringIn(CALL, EXPIRES_IN_MS);
+    botSays(chat(CALL.chatId), "long", REPLY);
+    hearVoiceWithLevelDetection();
+    remoteSpeaking(true);
+    voiceSays("The build passed");
+    expect(appendedTexts()).toEqual([REPLY]);
+  }
+
+  it("renews at once when due with nothing being said", async () => {
+    await dialLiveExpiringIn(CALL, EXPIRES_IN_MS);
+
+    await advance(UNTIL_DUE_MS - 1);
+    expect(world().mint).toHaveBeenCalledTimes(1);
+    await advance(1);
+
+    expect(world().mint).toHaveBeenCalledTimes(2);
+    expect(phase()).toBe("live");
+  });
+
+  it("waits for a reading to be over, and does not hand the reply over again", async () => {
+    await reading();
+
+    await advance(UNTIL_DUE_MS + 30_000);
+    expect(world().mint).toHaveBeenCalledTimes(1);
+    voiceSays(" and the deploy is done");
+    remoteSpeaking(false);
+    await advance(OUTPUT_HANGOVER_MS);
+
+    expect(world().mint).toHaveBeenCalledTimes(2);
+    expect(phase()).toBe("live");
+    expect(await spoken()).toEqual([]);
+  });
+
+  it("renews during a reading at the latest time, and hands the reply cut off over again", async () => {
+    await reading();
+
+    await advance(EXPIRES_IN_MS - REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS - 1);
+    expect(world().mint).toHaveBeenCalledTimes(1);
+    await advance(1);
+
+    expect(world().mint).toHaveBeenCalledTimes(2);
+    expect(phase()).toBe("live");
+    expect(await spoken()).toEqual([REPLY]);
+  });
+
+  it("goes on with a new session when the vendor closes in the last minute, the renewal still waiting", async () => {
+    await reading();
+    await advance(EXPIRES_IN_MS - 40_000);
+    expect(world().mint).toHaveBeenCalledTimes(1);
+
+    act(() => events().onClosed("vendor"));
+    await settle();
+
+    expect(world().mint).toHaveBeenCalledTimes(2);
+    expect(phase()).toBe("live");
+    expect(await spoken()).toEqual([REPLY]);
   });
 });
 
