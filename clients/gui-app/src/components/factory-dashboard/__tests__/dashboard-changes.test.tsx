@@ -224,6 +224,53 @@ describe("a computer from before requests", () => {
   });
 });
 
+it("a chart's menu saves nothing while another change is saved", async () => {
+  const { page, task } = await openWork(DASHBOARD_METHODS, (host) =>
+    host.agentEdits(
+      "agent-boot",
+      [{ op: "renameTab", tabId: "work", title: "Results" }],
+      [
+        {
+          action: "renamed",
+          tabId: "work",
+          tabTitle: "Results",
+          widgetId: null,
+          widgetTitle: null,
+        },
+      ],
+    ),
+  );
+  const release = task.holdWrites();
+  await page.user.click(await screen.findByRole("button", { name: "Undo" }));
+  await page.user.click(
+    screen.getByRole("button", { name: "Menu of Revised" }),
+  );
+  await page.user.click(
+    screen.getByRole("menuitem", { name: "Move or resize" }),
+  );
+  await screen.findByRole("menuitem", { name: "Move earlier" });
+  const off = () =>
+    [
+      ...screen.getAllByRole("menuitem"),
+      ...screen.getAllByRole("menuitemradio"),
+    ]
+      .filter((entry) => entry.getAttribute("aria-disabled") === "true")
+      .map((entry) => entry.textContent);
+
+  expect(off()).toEqual([
+    "Pin to Overview",
+    "Hide",
+    "Move earlier",
+    "Move later",
+    "Quarter width",
+    "Half width",
+    "Full width",
+  ]);
+
+  release();
+  await waitFor(() => expect(off()).toEqual([]));
+});
+
 describe("a layout copied here from another task", () => {
   it("is announced as that, with one Undo, and never as an agent's work", async () => {
     const revised = BUILT_IN_TABS.flatMap((tab) => tab.effective).find(

@@ -301,6 +301,8 @@ export function controller(): TabStripController {
     activeItemId: world.active,
     homeTabDrawn: false,
     homeIsActive: false,
+    tracy: null,
+    tracyItemIds: new Set(),
     isEmptyLanding: false,
     dropIndicatorIndex: null,
     dragSourceItemId: null,

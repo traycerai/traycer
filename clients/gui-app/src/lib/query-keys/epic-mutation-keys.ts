@@ -1,5 +1,7 @@
 export const epicMutationKeys = {
   create: () => ["epic.create"] as const,
+  openAssistant: () => ["epic.openAssistant"] as const,
+  findTask: () => ["epic.getTaskContexts"] as const,
   batchDelete: () => ["epic.batchDelete"] as const,
   discardCreated: () => ["epic.discardCreated"] as const,
   sweepWorktrees: () => ["epic.sweepWorktrees"] as const,

@@ -8,6 +8,10 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { TileOpenGesture } from "@/lib/canvas/tile-open/intent";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
+import {
+  FINGER_ARTIFACT_RESULT_CLASS,
+  useArtifactTreeSurface,
+} from "./artifact-tree-surface";
 import type {
   ArtifactTypeHit,
   ArtifactTypeResults,
@@ -227,12 +231,16 @@ function TypeResultRow(props: {
   readonly onActivateIndex: () => void;
 }) {
   const { hit, active, stale, combobox } = props;
+  const fingerSized = useArtifactTreeSurface()?.revealRowControls ?? false;
   const title = displayTitle(hit.title, hit.kind);
   const breadcrumb = hit.breadcrumb.join(" › ");
   return (
     <li
       role={combobox ? "presentation" : undefined}
-      className="flex min-w-0 items-start"
+      className={cn(
+        "flex min-w-0",
+        fingerSized ? "items-center" : "items-start",
+      )}
     >
       <button
         type="button"
@@ -243,6 +251,7 @@ function TypeResultRow(props: {
         tabIndex={combobox ? -1 : undefined}
         className={cn(
           "min-w-0 flex-1 cursor-pointer rounded-md px-2 py-1.5 text-left focus-visible:ring-2 focus-visible:ring-ring",
+          fingerSized && FINGER_ARTIFACT_RESULT_CLASS,
           active ? "bg-accent" : "hover:bg-accent/50",
           stale && "opacity-60",
         )}

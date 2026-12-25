@@ -126,7 +126,7 @@ export function NewSkillsSettings(props: {
           // One raised from here arrives from there too, and does not go by this.
           status={
             writable
-              ? "A new skill raised from here as a pull request starts with agents proposing."
+              ? "A new skill raised from here as a pull request starts on Auto-update, agents propose."
               : undefined
           }
           controlSpansLine

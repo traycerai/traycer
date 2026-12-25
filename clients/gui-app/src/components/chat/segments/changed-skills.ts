@@ -135,6 +135,13 @@ interface SkillsSentence {
   readonly rest: string;
 }
 
+/**
+ * The room a name takes in a line: what the other words leave, up to its own
+ * width. It grows from a small start, because a least width to shrink to would
+ * leave a gap behind a shorter name.
+ */
+export const NAME_ROOM = "min-w-0 max-w-max shrink-0 grow basis-11";
+
 function skillsSentence(skills: readonly ChangedSkill[]): SkillsSentence {
   return skills.length === 1
     ? oneSkillSentence(skills[0])
