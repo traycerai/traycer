@@ -51,6 +51,7 @@ import {
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const WAITING_POLL_MS = 3_000;
+const UNSETTLED_POLL_MS = 15_000;
 const MINUTE_MS = 60_000;
 const CODE_LIFE_MS = 10 * MINUTE_MS;
 
@@ -63,6 +64,24 @@ function otherBotReads(
       isBotConnectorRead(query.queryKey, scope, bot) &&
       query.queryKey[1] !== "telegram",
   };
+}
+
+/**
+ * How soon to read again: something in Telegram can still change what the row
+ * shows. While the window is hidden only a code that is out is followed; the
+ * person's return reads the rest.
+ */
+function askAgainIn(
+  answer: TelegramChannelResponse | undefined,
+): number | false {
+  if (answer === undefined) return false;
+  const { state, notices } = answer;
+  if (state.kind === "waiting") return WAITING_POLL_MS;
+  const unsettled =
+    state.kind === "ran_out" ||
+    state.kind === "unfinished" ||
+    notices.length > 0;
+  return unsettled && !document.hidden ? UNSETTLED_POLL_MS : false;
 }
 
 export function botTelegramQueryOptions(args: {
@@ -96,9 +115,7 @@ export function botTelegramQueryOptions(args: {
     // groups, so every look at the row asks again.
     staleTime: 0,
     refetchInterval: (query) =>
-      !writing && query.state.data?.state.kind === "waiting"
-        ? WAITING_POLL_MS
-        : false,
+      writing ? false : askAgainIn(query.state.data),
     // The person is in Telegram meanwhile, or on their phone.
     refetchIntervalInBackground: true,
   });

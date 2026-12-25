@@ -443,6 +443,26 @@ describe("listening in Telegram", () => {
     ).toBe("Telegram");
   });
 
+  it("leaves out who can message where the server can't say it for Telegram", async () => {
+    const view = mountConnected(CONNECTED, {});
+    view.server.state.serviceAudience = null;
+
+    const panel = await openListening(view);
+
+    expect(
+      opsOf(view.server, "service-audience.get").map(
+        ({ query }) => query.provider,
+      ),
+    ).toEqual(["telegram"]);
+    expect(opsOf(view.server, "audience.get")).toEqual([]);
+    expect(within(panel).queryByRole("radiogroup")).toBeNull();
+    // Its section is hidden while its frame holds nothing.
+    expect(
+      within(panel).getByText("Who can message").nextElementSibling
+        ?.childElementCount,
+    ).toBe(0);
+  });
+
   it("saves a level as Telegram's", async () => {
     const view = mountConnected(CONNECTED, {});
     view.server.state.places = placesPage({ places: [LAUNCH] });

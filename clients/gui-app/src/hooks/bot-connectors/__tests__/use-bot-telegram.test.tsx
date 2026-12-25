@@ -66,6 +66,11 @@ const CANNOT_READ: TelegramChannelResponse = {
   ...CONNECTED,
   notices: [{ kind: "cannot_read_groups" }],
 };
+const REJOIN: TelegramChannelResponse = {
+  ...CONNECTED,
+  notices: [{ kind: "rejoin_groups", count: 2 }],
+};
+const MINUTE = 60_000;
 
 let queryClient: QueryClient;
 let runnerHost: MockRunnerHost;
@@ -198,6 +203,95 @@ describe("reading a bot's Telegram", () => {
     const reads = opsOf(server, "telegram.get").length;
     await advance(30_000);
     expect(opsOf(server, "telegram.get")).toHaveLength(reads);
+  });
+
+  it.each([
+    ["a code that ran out", RAN_OUT],
+    ["an unfinished bot", UNFINISHED],
+    ["groups to be added to again", REJOIN],
+    ["groups it can't read", CANNOT_READ],
+  ])(
+    "asks again every fifteen seconds about %s, until the answer has nothing left to change",
+    async (_name, telegram) => {
+      vi.useFakeTimers();
+      const server = createTelegramServer({ telegram });
+      const { result } = mountHook(server, EDITOR);
+      await advance(1);
+      expect(result.current.standing).toEqual(telegram.state);
+
+      await advance(14_990);
+      expect(opsOf(server, "telegram.get")).toHaveLength(1);
+      server.state.telegram = CONNECTED;
+      await advance(20);
+      expect(opsOf(server, "telegram.get")).toHaveLength(2);
+      expect(result.current.standing).toEqual(CONNECTED.state);
+      expect(result.current.notices).toEqual([]);
+
+      await advance(MINUTE);
+      expect(opsOf(server, "telegram.get")).toHaveLength(2);
+    },
+  );
+
+  it("does not ask again about a bot that isn't there", async () => {
+    vi.useFakeTimers();
+    const server = createTelegramServer({});
+    mountHook(server, EDITOR);
+
+    await advance(MINUTE);
+
+    expect(opsOf(server, "telegram.get")).toHaveLength(1);
+  });
+
+  it("stops asking about a code that ran out while the window is hidden, and starts again on the return", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const server = createTelegramServer({ telegram: RAN_OUT });
+    mountHook(server, EDITOR);
+    const reads = () => opsOf(server, "telegram.get").length;
+    await advance(1);
+
+    hidden.mockReturnValue(true);
+    // The read that was already due still goes.
+    await advance(15_010);
+    const whileHidden = reads();
+    await advance(MINUTE);
+    expect(reads()).toBe(whileHidden);
+
+    hidden.mockReturnValue(false);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await advance(1);
+    expect(reads()).toBe(whileHidden + 1);
+    await advance(15_010);
+    expect(reads()).toBe(whileHidden + 2);
+  });
+
+  it("goes on following a code that waits while the window is hidden", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const server = createTelegramServer({ telegram: WAITING });
+    mountHook(server, EDITOR);
+    await advance(1);
+
+    await advance(3_010);
+    await advance(3_010);
+
+    expect(opsOf(server, "telegram.get")).toHaveLength(3);
+  });
+
+  it("asks no more about a code that ran out once unmounted", async () => {
+    vi.useFakeTimers();
+    const server = createTelegramServer({ telegram: RAN_OUT });
+    const { unmount } = mountHook(server, EDITOR);
+    await advance(1);
+    await advance(15_010);
+    expect(opsOf(server, "telegram.get")).toHaveLength(2);
+
+    unmount();
+    await advance(MINUTE);
+
+    expect(opsOf(server, "telegram.get")).toHaveLength(2);
   });
 
   it("reads again on focus and on an unlocked resume, and not once unmounted", async () => {
@@ -600,8 +694,6 @@ describe("codes", () => {
 });
 
 describe("a renewal that is still out when the code ends", () => {
-  const MINUTE = 60_000;
-
   /** Ten minutes after the claim, the renewal sent at nine has no answer yet. */
   async function endedWhileRenewed() {
     vi.useFakeTimers();
