@@ -279,6 +279,15 @@ describe("askedPost", () => {
     });
   });
 
+  it("reads the question for hearing more in a place", () => {
+    expect(
+      askedPost(
+        "mcp__traycer_a2a__traycer_watch",
+        "Read every message in #run-3?",
+      ),
+    ).toEqual({ question: "Read every message in #run-3?", sends: null });
+  });
+
   it.each<[string, string | null, string | null]>([
     [
       "another server's traycer_post",
@@ -287,7 +296,7 @@ describe("askedPost", () => {
     ],
     [
       "another tool with such a description",
-      "mcp__traycer_a2a__traycer_watch",
+      "mcp__traycer_a2a__traycer_places",
       "Post in #run-4?\n\nDeployed.",
     ],
     [

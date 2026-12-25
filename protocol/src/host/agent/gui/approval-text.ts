@@ -145,7 +145,10 @@ function singleDetailText(detail: ToolInputDetail | null): string | null {
 /** How Codex names a call of any tool of the Traycer server. */
 const CODEX_TRAYCER_CALL = "mcp:traycer_a2a";
 
-/** The question a host asks before a bot posts in a chat service. */
+/**
+ * The question a host asks before a bot posts in a chat service, or hears more
+ * there.
+ */
 export interface AskedPost {
   /** "Post in #run-4?" */
   readonly question: string;
@@ -154,19 +157,20 @@ export interface AskedPost {
 }
 
 /**
- * The question in a `traycer_post` approval's description: its first line, and
- * under a blank line all that the call sends. Null for any other call, and
- * from a host that asks no question.
+ * The question in a `traycer_post` or `traycer_watch` approval's description:
+ * its first line, and under a blank line all that a post sends. Null for any
+ * other call, and from a host that asks no question.
  */
 export function askedPost(
   toolName: string | null,
   description: string | null,
 ): AskedPost | null {
+  const tool = toolName === null ? null : traycerToolName(toolName);
   if (
-    toolName === null ||
     description === null ||
     (toolName !== CODEX_TRAYCER_CALL &&
-      traycerToolName(toolName) !== "traycer_post")
+      tool !== "traycer_post" &&
+      tool !== "traycer_watch")
   ) {
     return null;
   }
