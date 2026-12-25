@@ -174,6 +174,8 @@ export type PullRequest = {
   readonly number: number;
   readonly url: string;
   readonly by: Author;
+  /** A server from before bots shared a pull request leaves it out. */
+  readonly alsoBy?: readonly Author[];
   readonly at: number;
 };
 
@@ -520,6 +522,29 @@ export function pullRequestEvent(fields: {
   };
 }
 
+/** A change a later bot put on pull request `number` of `acme/skills`, as `activity` sends it. */
+export function laterSave(fields: {
+  readonly at: number;
+  readonly number: number;
+  readonly skillId: string;
+  readonly name: string;
+  readonly by: Author;
+}): {
+  readonly at: number;
+  readonly number: number;
+  readonly skillId: string;
+  readonly name: string;
+  readonly by: Author;
+  readonly repository: string;
+  readonly url: string;
+} {
+  return {
+    ...fields,
+    repository: "acme/skills",
+    url: `https://github.com/acme/skills/pull/${String(fields.number)}`,
+  };
+}
+
 /** One skill in an `activity` answer. Changes are newest first, and at least one. */
 export function activitySkill(fields: {
   readonly skillId: string;
@@ -798,6 +823,8 @@ export class SkillStoreShell {
     readonly skills: readonly unknown[];
     /** What happened to pull requests; a case that leaves it out has none. */
     readonly pullRequests?: readonly unknown[];
+    /** What later bots put on them; a case that leaves it out has none. */
+    readonly laterSaves?: readonly unknown[];
     /** What admins decided; a case that leaves it out has none. */
     readonly decisions?: readonly unknown[];
   } = () => ({

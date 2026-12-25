@@ -245,11 +245,13 @@ const waitingChangeSchema = z.object({
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 
-/** A pull request still open in a followed skill's repository: who proposed the change, and when. */
+/** A pull request still open in a followed skill's repository: who raised it, and when. */
 const skillPullRequestSchema = z.object({
   number: z.number(),
   url: z.string(),
   by: authorSchema,
+  /** The others whose changes are on it. A server from before agents shared one leaves them out. */
+  alsoBy: z.array(authorSchema).default([]),
   at: z.number(),
 });
 export type SkillPullRequest = z.infer<typeof skillPullRequestSchema>;
@@ -566,9 +568,12 @@ const notRaisedProblemSchema = z.discriminatedUnion("kind", [
     in: z.enum(["environment", "repository"]),
   }),
   z.object({
-    kind: z.enum(["already_proposed", "already_merged"]),
+    kind: z.literal("already_proposed"),
     number: z.number(),
+    /** The person raised it. */
+    mine: z.boolean().default(true),
   }),
+  z.object({ kind: z.literal("already_merged"), number: z.number() }),
   z.object({ kind: z.literal("busy") }),
 ]);
 
@@ -689,6 +694,13 @@ const pullRequestEventSchema = z.object({
 });
 export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
 
+/** A change another agent put on such a pull request after it was raised. */
+const pullRequestSaveSchema = pullRequestEventSchema.omit({
+  kind: true,
+  mine: true,
+});
+export type PullRequestSave = z.infer<typeof pullRequestSaveSchema>;
+
 /**
  * An admin's decision on a change that waited. One press can settle several,
  * each a decision of its own at the same moment. An accepted one that changed
@@ -728,6 +740,8 @@ export const skillActivitySchema = z.object({
   seenUpTo: z.number().nullable(),
   skills: z.array(activitySkillSchema),
   pullRequests: z.array(pullRequestEventSchema).default([]),
+  /** Newest first. */
+  laterSaves: z.array(pullRequestSaveSchema).default([]),
   decisions: z.array(skillDecisionSchema).default([]),
 });
 export type SkillActivity = z.infer<typeof skillActivitySchema>;
