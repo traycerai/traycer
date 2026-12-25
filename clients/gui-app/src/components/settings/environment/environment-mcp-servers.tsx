@@ -9,7 +9,10 @@ import {
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
-import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import {
+  useConnectorUsageQuery,
+  type ConnectorUsageRead,
+} from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
 import {
@@ -158,7 +161,11 @@ import {
 } from "./teams-connection-model";
 import { TeamsVisitStanding } from "./teams-connection-row";
 import { DISCONNECT_FAILED } from "./use-server-writes";
-import { useTeamsListing, type TeamsListingRead } from "./use-teams-listing";
+import {
+  useTeamsListing,
+  type TeamsListing,
+  type TeamsListingRead,
+} from "./use-teams-listing";
 
 interface ConnectorVisit {
   readonly catalogueId: string;
@@ -531,8 +538,6 @@ interface ServiceDisconnect {
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
-  /** What it costs, where the service has its own words for it. */
-  readonly reach: string | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -600,6 +605,8 @@ function EditingDialog(props: {
 
 function ConnectorWriteDialogs(props: {
   readonly disconnect: ServiceDisconnect | null;
+  readonly teams: TeamsListing | null;
+  readonly usage: ConnectorUsageRead;
   readonly onCloseDisconnect: () => void;
   readonly adding: CustomConnector | null;
   /** The services the form offers in place of a custom connector. */
@@ -663,6 +670,8 @@ function ConnectorWriteDialogs(props: {
       {disconnect !== null ? (
         <DisconnectServiceDialog
           disconnect={disconnect}
+          teams={props.teams}
+          usage={props.usage}
           onClose={props.onCloseDisconnect}
         />
       ) : null}
@@ -711,6 +720,8 @@ function disconnectName(
 
 function DisconnectServiceDialog(props: {
   readonly disconnect: ServiceDisconnect;
+  readonly teams: TeamsListing | null;
+  readonly usage: ConnectorUsageRead;
   readonly onClose: () => void;
 }): ReactNode {
   const { disconnect } = props;
@@ -737,9 +748,11 @@ function DisconnectServiceDialog(props: {
       open
       onOpenChange={props.onClose}
       title={disconnectTitle(disconnect.name)}
-      description={
-        disconnect.reach ?? disconnectReach(personal, name, disconnect.name)
-      }
+      description={teamsDisconnectReach(
+        ownTeamsConnection(props.teams, disconnect.ends.catalogueId),
+        teamsBots(props.usage),
+        disconnectReach(personal, name, disconnect.name),
+      )}
       cascadeSummary={null}
       actionLabel="Disconnect"
       isPending={false}
@@ -853,6 +866,7 @@ function EnvironmentMcpServers({
   const teamsRead = useTeamsListing({
     environmentId: teamsEnvironmentId(visit, environmentId),
     canEdit,
+    refetchServices: refetchConnectorServices,
     onIssue: setIssue,
   });
   const teams = teamsRead.listing;
@@ -1188,7 +1202,6 @@ function EnvironmentMcpServers({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
-        reach: teamsDisconnectReach(ownTeams, teamsBots(usage)),
         opener,
         send,
       });
@@ -1201,7 +1214,6 @@ function EnvironmentMcpServers({
       ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
-      reach: null,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1331,7 +1343,6 @@ function EnvironmentMcpServers({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
-        reach: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");
@@ -1431,6 +1442,8 @@ function EnvironmentMcpServers({
   const writeDialogs = (
     <ConnectorWriteDialogs
       disconnect={disconnect}
+      teams={teams}
+      usage={usage}
       onCloseDisconnect={() => setDisconnect(null)}
       adding={adding}
       offered={offeredServices(

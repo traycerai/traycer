@@ -10,24 +10,28 @@ export function usageBotKey(bot: ConnectorUsageBot): string {
   return JSON.stringify([bot.taskId, bot.botOwnerKey, bot.botChatId]);
 }
 
-/**
- * The bots in Teams, through the shared app or one of their own. Null where
- * they can't all be told, or none can have an app of its own.
- */
-export function teamsUsageBots(
-  usage: ConnectorUsageResponse,
-): readonly ConnectorUsageBot[] | null {
+/** The bots in Teams, through the shared app or one of their own. */
+export interface TeamsUsage {
+  readonly bots: readonly ConnectorUsageBot[];
+  /** Bots that `bots` doesn't name. Null where the server doesn't count them. */
+  readonly more: number | null;
+}
+
+/** Null where they can't be read, or none can have an app of its own. */
+export function teamsUsage(usage: ConnectorUsageResponse): TeamsUsage | null {
   const rows = usage.installs.filter(({ provider }) => provider === "teams");
-  if (
-    !rows.some(({ installKey }) => installKey === TEAMS_OWN_APPS_USAGE_KEY) ||
-    rows.some(({ complete }) => !complete)
-  )
-    return null;
-  return [
-    ...new Map(
-      rows.flatMap(({ bots }) => bots.map((bot) => [usageBotKey(bot), bot])),
-    ).values(),
-  ];
+  const own = rows.find(
+    ({ installKey }) => installKey === TEAMS_OWN_APPS_USAGE_KEY,
+  );
+  if (!own?.complete || rows.some(({ complete }) => !complete)) return null;
+  return {
+    bots: [
+      ...new Map(
+        rows.flatMap(({ bots }) => bots.map((bot) => [usageBotKey(bot), bot])),
+      ).values(),
+    ],
+    more: own.more ?? null,
+  };
 }
 
 /**
@@ -53,8 +57,8 @@ export function connectorUsageBots(
   )
     return null;
   // No install that the list names counts the bots with apps of their own.
-  const teams = provider === "teams" ? teamsUsageBots(usage) : null;
-  if (teams !== null) return teams;
+  const teams = provider === "teams" ? teamsUsage(usage) : null;
+  if (teams !== null) return teams.bots;
   const rows = usage.installs.filter(
     (row) =>
       row.provider === provider &&

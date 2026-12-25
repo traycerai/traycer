@@ -1,14 +1,15 @@
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
-import type {
-  TeamsConnection,
-  TeamsRequest,
+import {
+  TEAMS_OWN_APPS_USAGE_KEY,
+  type TeamsConnection,
+  type TeamsRequest,
 } from "@traycer/protocol/environment/connector-teams-app";
 import {
-  teamsUsageBots,
+  teamsUsage,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
-import type { ConnectorListing } from "./connector-list-model";
+import { botCount, type ConnectorListing } from "./connector-list-model";
 import type { ConnectorTone } from "./connector-list-row";
 
 /** A connection that has a row. Without one, Teams is a tile. */
@@ -49,6 +50,18 @@ export function ownTeamsConnection(
     : teamsRowConnection(teams.connection);
 }
 
+/** The shared app works. A bot with an app of its own needs a new Connect. */
+export function onlySharedTeams(
+  teams: { readonly connection: TeamsConnection } | null,
+  { key, standing }: ConnectorListing,
+): boolean {
+  return (
+    key === "teams" &&
+    standing === "connected" &&
+    teams?.connection.state === "not_connected"
+  );
+}
+
 /**
  * The list where bots' own apps decide how Teams stands. Nothing offers Teams
  * before its connection is read: a press would connect the shared app.
@@ -58,25 +71,41 @@ export function ownAppsListings(
   /** Null where Teams is the shared app's. */
   connection: TeamsConnection | "unread" | null,
 ): readonly ConnectorListing[] {
-  if (connection === null) return listings;
-  return listings.flatMap((listing) => {
-    if (listing.key !== "teams") return [listing];
-    if (connection === "unread") return [];
-    // The shared app keeps its bots, and new ones still need this connection.
-    return connection.state === "not_connected" &&
-      listing.standing === "connected"
-      ? [{ ...listing, standing: "unfinished" }]
-      : [listing];
-  });
+  return connection === "unread"
+    ? listings.filter(({ key }) => key !== "teams")
+    : listings;
 }
 
-/** "unread" when they couldn't be read. Null while they are. */
-type TeamsBots = readonly ConnectorUsageBot[] | "unread" | null;
+export interface TeamsBots {
+  readonly bots: readonly ConnectorUsageBot[] | "unread";
+  /** Bots that `bots` doesn't name. Null where the server doesn't count them. */
+  readonly more: number | null;
+}
 
-/** The bots in Teams, through the shared app or one of their own. */
-export function teamsBots(usage: ConnectorUsageRead): TeamsBots {
+const UNREAD: TeamsBots = { bots: "unread", more: null };
+
+/** The bots in Teams, through the shared app or one of their own. Null while they are read. */
+export function teamsBots(usage: ConnectorUsageRead): TeamsBots | null {
   if (usage === "loading") return null;
-  return (usage && teamsUsageBots(usage)) ?? "unread";
+  return (usage && teamsUsage(usage)) ?? UNREAD;
+}
+
+/**
+ * The shared app's bots while bots' own apps have no connection yet. Null
+ * where no shared app is known.
+ */
+export function sharedTeamsBots(usage: ConnectorUsageRead): TeamsBots | null {
+  if (usage === "loading") return null;
+  const shared = usage?.installs.find(
+    ({ provider, installKey }) =>
+      provider === "teams" && installKey !== TEAMS_OWN_APPS_USAGE_KEY,
+  );
+  if (shared === undefined) return null;
+  return shared.complete ? { bots: shared.bots, more: null } : UNREAD;
+}
+
+export function noTeamsBots(read: TeamsBots | null): boolean {
+  return read?.bots.length === 0 && read.more === 0;
 }
 
 type SignInMissing = Pick<
@@ -120,7 +149,7 @@ function approvedLine({ name, request }: SignInMissing, full: boolean): string {
 
 export function teamsStanding(
   connection: TeamsRowConnection,
-  bots: TeamsBots,
+  bots: TeamsBots | null,
 ): TeamsStanding {
   switch (connection.state) {
     case "asked": {
@@ -158,10 +187,7 @@ export function teamsStanding(
         };
       return {
         tone: "done",
-        line:
-          Array.isArray(bots) && bots.length === 0
-            ? `${connected} · No bots yet`
-            : connected,
+        line: noTeamsBots(bots) ? `${connected} · No bots yet` : connected,
         request: null,
         signIn: null,
       };
@@ -178,21 +204,36 @@ function removesApps(connection: TeamsRowConnection): boolean {
   );
 }
 
-/** What Disconnect does to the bots there. Null where there are none. */
+/** What Disconnect does to the bots there. */
 export function teamsDisconnectReach(
   connection: TeamsRowConnection | null,
-  bots: TeamsBots,
-): string | null {
-  if (connection === null) return null;
-  const names =
-    bots === null || bots === "unread" ? null : bots.map(({ title }) => title);
-  if (names?.length === 0) return null;
-  const who = names === null ? "Its bots" : namesInSentence(names);
-  if (names?.length === 1)
-    return removesApps(connection)
+  read: TeamsBots | null,
+  /** The sentence of a service that has no words of its own. */
+  everyBot: string,
+): string {
+  // Until bots can have apps of their own, only the shared app's bots stop.
+  if (connection?.state !== "connected") return everyBot;
+  const removes = removesApps(connection);
+  if (read === null || read.bots === "unread")
+    return whatEnds("Its bots", false, removes);
+  const { bots, more } = read;
+  const total = bots.length + (more ?? 0);
+  if (total === 0) return everyBot;
+  const names = namesInSentence(
+    bots.map(({ title }) => title),
+    more ?? 0,
+  );
+  return more === null
+    ? `${everyBot} Among them: ${names}.`
+    : whatEnds(names, total === 1, removes);
+}
+
+function whatEnds(who: string, one: boolean, removes: boolean): string {
+  if (one)
+    return removes
       ? `${who} leaves Teams. Added again, it starts with no teams.`
       : `${who} stops answering in Teams. Its app stays there until an admin deletes it.`;
-  return removesApps(connection)
+  return removes
     ? `${who} leave Teams. Added again, they start with no teams.`
     : `${who} stop answering in Teams. Their apps stay there until an admin deletes them.`;
 }
@@ -201,10 +242,11 @@ const NAMED_BOTS = 3;
 // "Reviewer, Support and Release notes", without a comma before "and".
 const botNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
-function namesInSentence(names: readonly string[]): string {
-  const more = names.length - NAMED_BOTS;
+function namesInSentence(names: readonly string[], more: number): string {
+  const named = names.slice(0, NAMED_BOTS);
+  const rest = names.length - named.length + more;
   return botNames.format([
-    ...names.slice(0, NAMED_BOTS),
-    ...(more > 0 ? [`${more} more ${more === 1 ? "bot" : "bots"}`] : []),
+    ...named,
+    ...(rest > 0 ? [botCount(rest, named.length > 0)] : []),
   ]);
 }

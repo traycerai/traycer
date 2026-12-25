@@ -8,12 +8,14 @@ import { Button } from "@/components/ui/button";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
-import type { ConnectorBots } from "./connector-list-model";
+import { botCount, type ConnectorBots } from "./connector-list-model";
 import { useOpenConnectorBot } from "./use-open-connector-bot";
 
 /** Opens the list of the bots that use a connector. */
 export function ConnectorBotsButton(props: {
   readonly bots: ConnectorBots;
+  /** Bots that `bots` doesn't name. */
+  readonly more: number;
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
@@ -30,7 +32,7 @@ export function ConnectorBotsButton(props: {
       aria-expanded={expanded}
       onClick={props.onToggle}
     >
-      {bots.length === 1 ? "1 bot" : `${bots.length} bots`}
+      {botCount(bots.length + props.more, false)}
       <Chevron aria-hidden />
     </Button>
   );
@@ -63,13 +65,16 @@ function UsageBotMascot(props: { readonly bot: ConnectorUsageBot }): ReactNode {
 /** The bots that use a connector, each with the way to its settings. */
 export function ConnectorBotList(props: {
   readonly bots: readonly ConnectorUsageBot[];
+  /** Bots that `bots` doesn't name. */
+  readonly more: number;
   readonly catalogueId: string | null;
 }): ReactNode {
+  const { bots, more } = props;
   const busy = useBotSettingsDialogStore((state) => state.target !== null);
   const edit = useOpenConnectorBot(props.catalogueId);
   return (
     <ul className="min-w-0 divide-y border-t">
-      {props.bots.map((bot) => (
+      {bots.map((bot) => (
         <li
           key={usageBotKey(bot)}
           className="flex min-w-0 items-center gap-2 py-2"
@@ -89,6 +94,11 @@ export function ConnectorBotList(props: {
           </Button>
         </li>
       ))}
+      {more === 0 ? null : (
+        <li className="py-2 text-ui-sm text-muted-foreground">
+          {botCount(more, bots.length > 0)}
+        </li>
+      )}
     </ul>
   );
 }

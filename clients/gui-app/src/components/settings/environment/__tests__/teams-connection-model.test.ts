@@ -11,10 +11,13 @@ import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-
 import type { ConnectorListing } from "../connector-list-model";
 import type { ConnectorTone } from "../connector-list-row";
 import {
+  onlySharedTeams,
   ownAppsListings,
+  sharedTeamsBots,
   teamsBots,
   teamsDisconnectReach,
   teamsStanding,
+  type TeamsBots,
   type TeamsRowConnection,
 } from "../teams-connection-model";
 
@@ -29,7 +32,6 @@ interface Standing {
   } | null;
   readonly signIn: string | null;
 }
-type Bots = readonly ConnectorUsageBot[] | "unread" | null;
 
 function request(ask: TeamsRequest["ask"]): TeamsRequest {
   return { ask, link: "https://app.example.test/approve" };
@@ -72,6 +74,10 @@ function standing(
   return { tone, line, request: asked, signIn: button };
 }
 
+function read(bots: TeamsBots["bots"], more: number | null): TeamsBots {
+  return { bots, more };
+}
+
 const toSend = (
   ask: TeamsRequest["ask"],
   approved: boolean,
@@ -82,7 +88,7 @@ describe("teamsStanding", () => {
     readonly [
       label: string,
       connection: TeamsRowConnection,
-      bots: Bots,
+      bots: TeamsBots | null,
       expected: Standing,
     ]
   >([
@@ -102,6 +108,18 @@ describe("teamsStanding", () => {
       { state: "asked", answer: "waiting", request: request("submit") },
       null,
       standing("asked", "Waiting for approval", toSend("submit", false), null),
+    ],
+    [
+      "asked, for someone who can't copy the request",
+      { state: "asked", answer: "waiting", request: null },
+      null,
+      standing("asked", "Waiting for approval", null, null),
+    ],
+    [
+      "turned down, for someone who can't copy the request",
+      { state: "asked", answer: "refused", request: null },
+      null,
+      standing("asked", "Request turned down", null, null),
     ],
     [
       "turned down",
@@ -144,6 +162,17 @@ describe("teamsStanding", () => {
       ),
     ],
     [
+      "approved, and somebody else has to sign in without a request to copy",
+      { state: "sign_in", ...signIn("approved", "Priya", false) },
+      null,
+      standing(
+        "asked",
+        "Approved · Priya still has to sign in",
+        null,
+        "Sign in",
+      ),
+    ],
+    [
       "approved, and an unnamed admin has to sign in",
       { state: "sign_in", ...signIn("approved", null, true) },
       null,
@@ -157,19 +186,31 @@ describe("teamsStanding", () => {
     [
       "connected with bots",
       connected({}),
-      [bot("a")],
+      read([bot("a")], 0),
       standing("done", "Connected · Acme", null, null),
     ],
     [
       "connected without bots",
       connected({}),
-      [],
+      read([], 0),
       standing("done", "Connected · Acme · No bots yet", null, null),
+    ],
+    [
+      "connected with bots the viewer can't see",
+      connected({}),
+      read([], 1),
+      standing("done", "Connected · Acme", null, null),
+    ],
+    [
+      "connected, and the server doesn't count every bot",
+      connected({}),
+      read([], null),
+      standing("done", "Connected · Acme", null, null),
     ],
     [
       "connected with unread bots",
       connected({}),
-      "unread",
+      read("unread", null),
       standing("done", "Connected · Acme", null, null),
     ],
     [
@@ -184,7 +225,7 @@ describe("teamsStanding", () => {
         access: "each",
         fullAsked: { answer: "waiting", request: request("full") },
       }),
-      [],
+      read([], 0),
       standing(
         "done",
         "Connected · Acme · Full access asked for",
@@ -193,12 +234,21 @@ describe("teamsStanding", () => {
       ),
     ],
     [
+      "full access asked for, without a request to copy",
+      connected({
+        access: "each",
+        fullAsked: { answer: "waiting", request: null },
+      }),
+      read([], 0),
+      standing("done", "Connected · Acme · Full access asked for", null, null),
+    ],
+    [
       "full access turned down",
       connected({
         access: "each",
         fullAsked: { answer: "refused", request: request("full") },
       }),
-      [],
+      read([], 0),
       standing(
         "done",
         "Connected · Acme · Full access turned down",
@@ -209,7 +259,7 @@ describe("teamsStanding", () => {
     [
       "full access approved and the viewer's sign-in missing",
       connected({ signIn: signIn("approved", null, false) }),
-      [],
+      read([], 0),
       standing(
         "asked",
         "Connected · Acme · Full access approved",
@@ -220,7 +270,7 @@ describe("teamsStanding", () => {
     [
       "full access approved and somebody else's sign-in missing",
       connected({ signIn: signIn("approved", "Priya", true) }),
-      [],
+      read([], 0),
       standing(
         "asked",
         "Connected · Acme · Full access approved · Priya still has to sign in",
@@ -231,7 +281,7 @@ describe("teamsStanding", () => {
     [
       "connected with an ended sign-in",
       connected({ signIn: signIn("ended", "Priya", true) }),
-      [bot("a")],
+      read([bot("a")], 0),
       standing(
         "attention",
         "Connected · Acme · Priya's sign-in ended",
@@ -251,70 +301,105 @@ describe("teamsDisconnectReach", () => {
   const full = connected({});
   const less = connected({ access: "each" });
   const ended = connected({ signIn: signIn("ended", null, false) });
+  const EVERY_BOT = "Bots in Acme stop working with Teams.";
   const ONE_STOPS =
     "Reviewer stops answering in Teams. Its app stays there until an admin deletes it.";
 
   it.each<
     readonly [
       label: string,
-      connection: Connected,
-      bots: Bots,
-      expected: string | null,
+      connection: TeamsRowConnection | null,
+      bots: TeamsBots | null,
+      expected: string,
     ]
   >([
     [
       "one bot, full access",
       full,
-      named.slice(0, 1),
+      read(named.slice(0, 1), 0),
       "Reviewer leaves Teams. Added again, it starts with no teams.",
     ],
     [
       "two bots",
       full,
-      named.slice(0, 2),
+      read(named.slice(0, 2), 0),
       "Reviewer and Support leave Teams. Added again, they start with no teams.",
     ],
     [
       "three bots",
       full,
-      named.slice(0, 3),
+      read(named.slice(0, 3), 0),
       "Reviewer, Support and Release notes leave Teams. Added again, they start with no teams.",
     ],
     [
       "four bots",
       full,
-      named.slice(0, 4),
+      read(named.slice(0, 4), 0),
       "Reviewer, Support, Release notes and 1 more bot leave Teams. Added again, they start with no teams.",
     ],
     [
       "five bots",
       full,
-      named,
+      read(named, 0),
       "Reviewer, Support, Release notes and 2 more bots leave Teams. Added again, they start with no teams.",
     ],
-    ["one bot, less access", less, named.slice(0, 1), ONE_STOPS],
+    [
+      "five bots, and two that aren't named",
+      full,
+      read(named, 2),
+      "Reviewer, Support, Release notes and 4 more bots leave Teams. Added again, they start with no teams.",
+    ],
+    [
+      "one bot, and one that isn't named",
+      less,
+      read(named.slice(0, 1), 1),
+      "Reviewer and 1 more bot stop answering in Teams. Their apps stay there until an admin deletes them.",
+    ],
+    [
+      "only a bot that isn't named",
+      full,
+      read([], 1),
+      "1 bot leaves Teams. Added again, it starts with no teams.",
+    ],
+    [
+      "bots, where the server doesn't count every one",
+      full,
+      read(named.slice(0, 2), null),
+      `${EVERY_BOT} Among them: Reviewer and Support.`,
+    ],
+    ["one bot, less access", less, read(named.slice(0, 1), 0), ONE_STOPS],
     [
       "two bots, less access",
       less,
-      named.slice(0, 2),
+      read(named.slice(0, 2), 0),
       "Reviewer and Support stop answering in Teams. Their apps stay there until an admin deletes them.",
     ],
-    ["one bot, sign-in ended", ended, named.slice(0, 1), ONE_STOPS],
+    ["one bot, sign-in ended", ended, read(named.slice(0, 1), 0), ONE_STOPS],
     [
       "unread bots",
       full,
-      "unread",
+      read("unread", null),
       "Its bots leave Teams. Added again, they start with no teams.",
     ],
-    ["no bots", full, [], null],
+    ["no bots", full, read([], 0), EVERY_BOT],
+    [
+      "the shared app's bots, while the connection is asked for",
+      { state: "asked", answer: "waiting", request: request("full") },
+      read(named, null),
+      EVERY_BOT,
+    ],
+    ["another service", null, null, EVERY_BOT],
   ])("says what it costs: %s", (_label, connection, bots, expected) => {
-    expect(teamsDisconnectReach(connection, bots)).toBe(expected);
+    expect(teamsDisconnectReach(connection, bots, EVERY_BOT)).toBe(expected);
   });
 });
 
 type Install = ConnectorUsageResponse["installs"][number];
 
-function counted(installKey: string, bots: ConnectorUsageBot[]): Install {
+function counted(
+  installKey: string,
+  bots: ConnectorUsageBot[],
+): Extract<Install, { complete: true }> {
   return {
     provider: "teams",
     installKey,
@@ -343,13 +428,19 @@ function usage(installs: Install[]): ConnectorUsageResponse {
 
 describe("teamsBots", () => {
   it("counts the shared app's bots and the own apps' bots, each once", () => {
-    const read = usage([
+    const answer = usage([
       counted("shared", [bot("a"), bot("b")]),
-      counted(TEAMS_OWN_APPS_USAGE_KEY, [bot("b"), bot("c")]),
+      { ...counted(TEAMS_OWN_APPS_USAGE_KEY, [bot("b"), bot("c")]), more: 2 },
       { ...counted("slack-install", [bot("d")]), provider: "slack" },
     ]);
 
-    expect(teamsBots(read)).toEqual([bot("a"), bot("b"), bot("c")]);
+    expect(teamsBots(answer)).toEqual(read([bot("a"), bot("b"), bot("c")], 2));
+  });
+
+  it("doesn't know of others where the server doesn't count them", () => {
+    expect(teamsBots(usage([counted(TEAMS_OWN_APPS_USAGE_KEY, [])]))).toEqual(
+      read([], null),
+    );
   });
 
   it.each([
@@ -366,12 +457,38 @@ describe("teamsBots", () => {
         counted(TEAMS_OWN_APPS_USAGE_KEY, [bot("a")]),
       ]),
     ],
-  ])("is unread where %s", (_label, read) => {
-    expect(teamsBots(read)).toBe("unread");
+  ])("is unread where %s", (_label, answer) => {
+    expect(teamsBots(answer)).toEqual(read("unread", null));
   });
 
   it("is null while they load", () => {
     expect(teamsBots("loading")).toBeNull();
+  });
+});
+
+describe("sharedTeamsBots", () => {
+  it.each([
+    [
+      "its own bots alone",
+      usage([
+        counted(TEAMS_OWN_APPS_USAGE_KEY, [bot("a")]),
+        counted("shared", [bot("b")]),
+      ]),
+      read([bot("b")], null),
+    ],
+    [
+      "that they couldn't be read",
+      usage([uncounted("shared")]),
+      read("unread", null),
+    ],
+    [
+      "nothing where there is no shared app",
+      usage([{ ...counted("slack-install", [bot("d")]), provider: "slack" }]),
+      null,
+    ],
+    ["nothing while they load", "loading" as const, null],
+  ])("gives %s", (_label, answer, expected) => {
+    expect(sharedTeamsBots(answer)).toEqual(expected);
   });
 });
 
@@ -397,8 +514,6 @@ function listing(
 describe("ownAppsListings", () => {
   const slack = listing("slack", "connected");
   const shared = [slack, listing("teams", "connected")];
-  const absent = [slack, listing("teams", "absent")];
-  const notConnected = { state: "not_connected", askName: null } as const;
 
   it("leaves Teams out while the connection is unread", () => {
     expect(ownAppsListings(shared, "unread")).toEqual([slack]);
@@ -408,17 +523,34 @@ describe("ownAppsListings", () => {
     expect(ownAppsListings(shared, null)).toBe(shared);
   });
 
-  it("calls the shared app unfinished where the new connection is missing", () => {
-    expect(ownAppsListings(shared, notConnected)).toEqual([
-      slack,
-      { ...listing("teams", "connected"), standing: "unfinished" },
-    ]);
+  it("lists Teams once the connection is read", () => {
+    expect(ownAppsListings(shared, connected({}))).toBe(shared);
   });
+});
+
+describe("onlySharedTeams", () => {
+  const notConnected = { state: "not_connected", askName: null } as const;
 
   it.each([
-    ["the shared app is not connected either", absent, notConnected],
-    ["the new connection is there", shared, connected({})],
-  ])("leaves the row as it is where %s", (_label, listings, connection) => {
-    expect(ownAppsListings(listings, connection)).toEqual(listings);
+    [
+      "is the shared app alone",
+      listing("teams", "connected"),
+      notConnected,
+      true,
+    ],
+    ["isn't connected at all", listing("teams", "absent"), notConnected, false],
+    [
+      "has the new connection",
+      listing("teams", "connected"),
+      connected({}),
+      false,
+    ],
+    ["is another service", listing("slack", "connected"), notConnected, false],
+  ] as const)("knows a row that %s", (_label, row, connection, only) => {
+    expect(onlySharedTeams({ connection }, row)).toBe(only);
+  });
+
+  it("isn't so on a server without own apps", () => {
+    expect(onlySharedTeams(null, listing("teams", "connected"))).toBe(false);
   });
 });

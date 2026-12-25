@@ -195,6 +195,7 @@ function GithubSettledHead(
           <>
             <ConnectorBotsButton
               bots={bots}
+              more={0}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -220,7 +221,7 @@ function GithubSettledHead(
       />
       {open === "bots" && Array.isArray(bots) ? (
         <ConnectorRowPanel>
-          <ConnectorBotList bots={bots} catalogueId="github" />
+          <ConnectorBotList bots={bots} more={0} catalogueId="github" />
         </ConnectorRowPanel>
       ) : null}
     </>

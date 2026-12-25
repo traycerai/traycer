@@ -19,7 +19,9 @@ import {
 import type { ConnectorListPage } from "./connector-settled-row";
 import { useKnownConfigurationName } from "./mcp-servers-model";
 import {
+  noTeamsBots,
   ownTeamsConnection,
+  sharedTeamsBots,
   teamsBots,
   teamsStanding,
   type TeamsRowConnection,
@@ -44,14 +46,15 @@ interface TeamsRowProps {
 export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   const { listing, page, connection } = props;
   const { name } = listing;
-  const read = teamsBots(page.usage);
+  const connected = connection.state === "connected";
+  const read = connected ? teamsBots(page.usage) : sharedTeamsBots(page.usage);
   const standing = teamsStanding(connection, read);
-  // What needs somebody takes the bots' place on the row.
+  // What needs somebody takes the bots' place on a connected row.
   const counted =
-    connection.state === "connected" &&
-    standing.request === null &&
-    standing.signIn === null;
-  const bots = counted && read?.length !== 0 ? read : null;
+    !connected || (standing.request === null && standing.signIn === null);
+  const more = read?.more ?? 0;
+  const bots =
+    counted && read !== null && read.bots.length + more > 0 ? read.bots : null;
   const [open, setOpen] = useRowPanel(bots);
   return (
     <>
@@ -72,6 +75,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
           <>
             <ConnectorBotsButton
               bots={bots}
+              more={more}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -79,7 +83,8 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
               <TeamsActions
                 {...props}
                 standing={standing}
-                empty={counted ? read?.length === 0 : false}
+                empty={connected && counted && noTeamsBots(read)}
+                sharedApp={!connected && read !== null}
               />
             ) : null}
           </>
@@ -87,7 +92,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
       />
       <ConnectorRowPanel>
         {open === "bots" && Array.isArray(bots) ? (
-          <ConnectorBotList bots={bots} catalogueId={TEAMS} />
+          <ConnectorBotList bots={bots} more={more} catalogueId={TEAMS} />
         ) : null}
       </ConnectorRowPanel>
     </>
@@ -132,6 +137,8 @@ function TeamsActions(
     readonly standing: TeamsStanding;
     /** Connected, and no bot is in Teams yet. */
     readonly empty: boolean;
+    /** The shared app works on while the new connection is asked for. */
+    readonly sharedApp: boolean;
   },
 ): ReactNode {
   const { listing, page, teams, connection, standing } = props;
@@ -182,6 +189,14 @@ function TeamsActions(
               <X />
             </Button>
           )}
+          {props.sharedApp ? (
+            <TeamsMenu
+              service={listing.service}
+              page={page}
+              changing={teams.changing}
+              items={[]}
+            />
+          ) : null}
         </>
       )}
     </>
@@ -214,6 +229,49 @@ function PickBot(props: {
   );
 }
 
+function menuItem(
+  label: string,
+  onSelect: ConnectorMenuItem["onSelect"],
+): ConnectorMenuItem {
+  return { label, opensPanel: false, destructive: false, onSelect };
+}
+
+/** The "⋯", which ends with Disconnect. */
+function TeamsMenu(props: {
+  readonly service: EnvironmentConnectorSummary | undefined;
+  readonly page: ConnectorListPage;
+  readonly changing: boolean;
+  readonly items: readonly ConnectorMenuItem[];
+}): ReactNode {
+  const { service, page, changing } = props;
+  const environment = useKnownConfigurationName();
+  const personal = useConfigurationIsPersonal();
+  const disconnect =
+    personal || environment === null
+      ? COPY.disconnect
+      : `${COPY.disconnect} for ${environment}`;
+  return (
+    <ConnectorMenu
+      name="Teams"
+      items={[
+        ...props.items,
+        ...(service === undefined
+          ? []
+          : [
+              {
+                ...menuItem(disconnect, (menu) =>
+                  page.onDisconnect(service, menu),
+                ),
+                destructive: true,
+              },
+            ]),
+      ]}
+      pending={changing || page.disconnectingKey === TEAMS}
+      held={page.held || changing}
+    />
+  );
+}
+
 function ConnectedActions(props: {
   readonly teams: TeamsListing;
   readonly connection: Extract<TeamsRowConnection, { state: "connected" }>;
@@ -224,40 +282,16 @@ function ConnectedActions(props: {
 }): ReactNode {
   const { teams, connection, service, page, empty } = props;
   const { environmentId } = page;
-  const environment = useKnownConfigurationName();
-  const personal = useConfigurationIsPersonal();
   const [picking, setPicking] = useState(false);
-  const item = (
-    label: string,
-    onSelect: ConnectorMenuItem["onSelect"],
-  ): ConnectorMenuItem => ({
-    label,
-    opensPanel: false,
-    destructive: false,
-    onSelect,
-  });
   const items: readonly ConnectorMenuItem[] = [
-    ...(AddToBot === null ? [] : [item(ADD_A_BOT, () => setPicking(true))]),
+    ...(AddToBot === null ? [] : [menuItem(ADD_A_BOT, () => setPicking(true))]),
     ...(connection.access === "each" && connection.signIn === null
       ? [
           connection.fullAsked === null
-            ? item("Ask for full access", () => teams.change("ask_full"))
-            : item(CANCEL_REQUEST, () => teams.change("cancel")),
+            ? menuItem("Ask for full access", () => teams.change("ask_full"))
+            : menuItem(CANCEL_REQUEST, () => teams.change("cancel")),
         ]
       : []),
-    ...(service === undefined
-      ? []
-      : [
-          {
-            ...item(
-              personal || environment === null
-                ? COPY.disconnect
-                : `${COPY.disconnect} for ${environment}`,
-              (menu) => page.onDisconnect(service, menu),
-            ),
-            destructive: true,
-          },
-        ]),
   ];
   return (
     <>
@@ -270,11 +304,11 @@ function ConnectedActions(props: {
         />
       ) : null}
       <span className="relative inline-flex">
-        <ConnectorMenu
-          name="Teams"
+        <TeamsMenu
+          service={service}
+          page={page}
+          changing={teams.changing}
           items={items}
-          pending={teams.changing || page.disconnectingKey === TEAMS}
-          held={props.held}
         />
         {AddToBot === null || environmentId === null ? null : (
           <AddToBot

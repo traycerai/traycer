@@ -18,6 +18,7 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -49,6 +50,7 @@ import {
 import {
   mountConnectorReturns,
   wireJson,
+  wireRefusal,
   type ConnectorReturnWire,
   type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
@@ -158,6 +160,22 @@ const SHARED_APP: EnvironmentConnectorSummary = {
   teamsAddUrl: "https://teams.microsoft.com/l/app/x",
 };
 
+const AWAITING_APPROVAL: EnvironmentConnectorSummary = {
+  ...SHARED_APP,
+  events: {
+    status: "awaiting_approval",
+    installs: (SHARED_APP.events?.installs ?? []).map((install) => ({
+      ...install,
+      status: "awaiting_approval",
+    })),
+  },
+};
+const OTHER_ORGANIZATION = "Sign in with the organization that's connected";
+/** The person signed in with another organization than the one connected. */
+const refusedTrip: Partial<ConnectorReturnWireOptions> = {
+  prepare: () => wireRefusal(409, "connector_account_mismatch", null),
+};
+
 function request(ask: TeamsRequest["ask"]): TeamsRequest {
   return { ask, link: LINK };
 }
@@ -190,6 +208,44 @@ function connectionAnswer(
   );
 }
 
+type Usage = ConnectorUsageResponse["installs"];
+
+/** What the server holds, which a test can change while the page is open. */
+interface Held {
+  connection: TeamsConnection | null;
+  service: EnvironmentConnectorSummary;
+}
+
+/** The server counts bots' own apps once they can be connected. */
+function usageOf(held: Held, { bots, more, sharedBots }: PageOptions): Usage {
+  const own: Usage =
+    held.connection?.state === "connected"
+      ? [
+          {
+            provider: "teams",
+            installKey: "own-apps",
+            complete: true,
+            total: bots.length,
+            bots,
+            ...(more === null ? {} : { more }),
+          },
+        ]
+      : [];
+  const shared: Usage =
+    sharedBots === null
+      ? []
+      : [
+          {
+            provider: "teams",
+            installKey: "shared-install",
+            complete: true,
+            total: sharedBots.length,
+            bots: sharedBots,
+          },
+        ];
+  return [...own, ...shared];
+}
+
 class UsageClient implements BotConnectorSettingsClient {
   private readonly signInValue: BotConnectorSignIn = {
     identity: TEAM_TEST_VIEWER,
@@ -197,7 +253,7 @@ class UsageClient implements BotConnectorSettingsClient {
     credential: 1,
   };
 
-  constructor(private readonly bots: ConnectorUsageBot[]) {}
+  constructor(private readonly installs: () => Promise<Usage>) {}
 
   signIn(): BotConnectorSignIn {
     return this.signInValue;
@@ -207,26 +263,17 @@ class UsageClient implements BotConnectorSettingsClient {
     return () => undefined;
   }
 
-  send(call: BotConnectorSettingsRequest): Promise<BotConnectorSettingsResult> {
-    if (call.op !== "usage.list") return Promise.resolve({ kind: "not_found" });
-    return Promise.resolve({
+  async send(
+    call: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    if (call.op !== "usage.list") return { kind: "not_found" };
+    return {
       kind: "ok",
       answer: {
         op: "usage.list",
-        usage: {
-          environmentId: "env-a",
-          installs: [
-            {
-              provider: "teams",
-              installKey: "own-apps",
-              complete: true,
-              total: this.bots.length,
-              bots: this.bots,
-            },
-          ],
-        },
+        usage: { environmentId: "env-a", installs: await this.installs() },
       },
-    });
+    };
   }
 }
 
@@ -267,19 +314,30 @@ interface PageOptions {
   readonly connection: TeamsConnection | null;
   readonly service: EnvironmentConnectorSummary;
   readonly bots: ConnectorUsageBot[];
+  /** Bots the answer counts without naming. `null`: the server counts none. */
+  readonly more: number | null;
+  /** `null`: there is no shared app. */
+  readonly sharedBots: ConnectorUsageBot[] | null;
+  /** Holds the answer about the bots back. */
+  readonly usageReady: Promise<void>;
   readonly viewer: "editor" | "viewer" | "personal";
   readonly returns: Partial<ConnectorReturnWireOptions>;
   /** The settings page, or the chat's Connect card for Teams. */
   readonly surface: "settings" | "chat";
+  readonly onReturn: (connected: boolean) => void;
 }
 
 const PAGE: PageOptions = {
   connection: NOT_CONNECTED,
   service: NO_SHARED_APP,
   bots: [],
+  more: 0,
+  sharedBots: null,
+  usageReady: Promise.resolve(),
   viewer: "editor",
   returns: {},
   surface: "settings",
+  onReturn: () => undefined,
 };
 
 function source(viewer: PageOptions["viewer"]) {
@@ -291,13 +349,14 @@ function source(viewer: PageOptions["viewer"]) {
 
 async function mount(over: Partial<PageOptions>) {
   const options = { ...PAGE, ...over };
-  const held = { connection: options.connection };
+  const { connection, service } = options;
+  const held: Held = { connection, service };
   const harness = mountEnvPage({
     servers: () => [],
     hostServers: [],
     revision: () => "1",
     mcpServers: () => ({ servers: [] }),
-    services: () => ({ connectors: [options.service] }),
+    services: () => ({ connectors: [held.service] }),
   });
   harness.cloudResponses.set(`GET ${CONNECTION_PATH}`, () =>
     held.connection === null
@@ -318,7 +377,12 @@ async function mount(over: Partial<PageOptions>) {
     routeTree: createRootRoute({
       component: () => (
         <BotConnectorSettingsClientContext
-          value={new UsageClient(options.bots)}
+          value={
+            new UsageClient(async () => {
+              await options.usageReady;
+              return usageOf(held, options);
+            })
+          }
         >
           <ConfigurationSourceContext.Provider value={source(options.viewer)}>
             <EnvironmentMcpServersPage
@@ -327,7 +391,7 @@ async function mount(over: Partial<PageOptions>) {
                   ? {
                       environmentId: "env-a",
                       catalogueId: "teams",
-                      onReturn: () => undefined,
+                      onReturn: options.onReturn,
                     }
                   : undefined
               }
@@ -346,7 +410,7 @@ async function mount(over: Partial<PageOptions>) {
 interface Page {
   readonly harness: TeamPageHarness;
   readonly wire: ConnectorReturnWire;
-  readonly held: { connection: TeamsConnection | null };
+  readonly held: Held;
 }
 
 /** The page once Teams is listed and every read has ended. */
@@ -528,7 +592,33 @@ describe("Teams with a sign-in missing", () => {
 
     expect(offeredBy(row())).toEqual(["Copy request", "Cancel request"]);
   });
+
+  it.each<readonly [string, TeamsConnection, string]>([
+    [
+      "asked",
+      { state: "asked", answer: "waiting", request: null },
+      "Waiting for approval",
+    ],
+    [
+      "sign_in",
+      { state: "sign_in", reason: "approved", name: "Priya", request: null },
+      "Approved · Priya still has to sign in",
+    ],
+  ])(
+    "shows %s without Copy request or Cancel when the viewer can't change connectors",
+    async (_label, connection, line) => {
+      await ready({ connection, viewer: "viewer" });
+
+      expect(standingOf(row())).toBe(line);
+      expect(offeredBy(row())).toEqual([]);
+    },
+  );
 });
+
+/** The question Disconnect asks first. */
+function disconnectQuestion() {
+  return within(screen.getByRole("dialog", { name: "Disconnect Teams?" }));
+}
 
 describe("Teams that is connected", () => {
   const connectedRow = async (over: Partial<PageOptions>) =>
@@ -599,9 +689,7 @@ describe("Teams that is connected", () => {
 
       expect(menuOf(row())).toContain(label);
       await press("Teams", label);
-      const question = within(
-        screen.getByRole("dialog", { name: "Disconnect Teams?" }),
-      );
+      const question = disconnectQuestion();
       expect(
         question.getByText(
           "Reviewer, Support and Docs leave Teams. Added again, they start with no teams.",
@@ -627,6 +715,62 @@ describe("Teams that is connected", () => {
       ]);
     },
   );
+
+  it("counts the bots the server doesn't name, in the list and in the question", async () => {
+    await connectedRow({ bots: BOTS.slice(0, 2), more: 2 });
+
+    expect(standingOf(row())).toBe("Connected · Acme Corp");
+    fireEvent.click(rowButtonNamed("4 bots"));
+    expect(within(row()).getByText("2 more bots")).toBeTruthy();
+    await press("Teams", "Disconnect for Acme");
+
+    expect(
+      disconnectQuestion().getByText(
+        "Reviewer, Support and 2 more bots leave Teams. Added again, they start with no teams.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("claims no empty connection where the server doesn't count every bot", async () => {
+    await connectedRow({ more: null });
+
+    expect(standingOf(row())).toBe("Connected · Acme Corp");
+  });
+
+  it("names the bots in the question once they are read", async () => {
+    const usage = Promise.withResolvers<void>();
+    const page = await mount({
+      connection: connected({}),
+      bots: BOTS,
+      usageReady: usage.promise,
+    });
+    await press("Teams", "Disconnect for Acme");
+    const question = disconnectQuestion();
+    expect(question.getByText(/^Its bots leave Teams\./)).toBeTruthy();
+
+    await act(async () => {
+      usage.resolve();
+      await usage.promise;
+    });
+    await settled(page.harness);
+
+    expect(
+      question.getByText(/^Reviewer, Support and Docs leave Teams\./),
+    ).toBeTruthy();
+  });
+
+  it("says why signing in again failed", async () => {
+    await connectedRow({
+      connection: connected({
+        signIn: { reason: "ended", name: null, request: null },
+      }),
+      returns: refusedTrip,
+    });
+
+    await press("Teams", "Sign in again");
+
+    await waitFor(() => expect(standingOf(row())).toBe(OTHER_ORGANIZATION));
+  });
 
   it("shows someone who can't change connectors the line and the bots alone", async () => {
     await connectedRow({ bots: BOTS, viewer: "viewer" });
@@ -691,35 +835,126 @@ describe("a connection that can't be read", () => {
 });
 
 describe("the shared app with no connection for own apps", () => {
-  it("says setup is unfinished and reconnects with the own-apps trip", async () => {
+  it("is connected, and reconnects with the own-apps trip", async () => {
     const page = await ready({ service: SHARED_APP });
 
-    expect(standingOf(row())).toBe("Setup not finished");
-    expect(offeredBy(row())).not.toContain("Add to a team");
+    expect(standingOf(row())).toBe("Connected · Acme");
+    expect(offeredBy(row())).toEqual(["Reconnect", "Disconnect"]);
 
     await press("Teams", "Reconnect");
 
     expect(await approvalsStarted(page)).toMatchObject(tripFor("full"));
   });
+
+  it("says why reconnecting failed", async () => {
+    await ready({ service: SHARED_APP, returns: refusedTrip });
+
+    await press("Teams", "Reconnect");
+
+    await waitFor(() => expect(standingOf(row())).toBe(OTHER_ORGANIZATION));
+  });
+
+  it("shows someone who can't change connectors the line alone", async () => {
+    await ready({ service: SHARED_APP, viewer: "viewer" });
+
+    expect(standingOf(row())).toBe("Connected · Acme");
+    expect(offeredBy(row())).toEqual([]);
+  });
+
+  it("keeps its bots and Disconnect while the new connection is asked for", async () => {
+    await ready({
+      connection: ASKED,
+      service: AWAITING_APPROVAL,
+      sharedBots: BOTS,
+    });
+
+    expect(standingOf(row())).toBe("Waiting for a Global admin");
+    expect(offeredBy(row())).toEqual([
+      "Copy request",
+      "Ask for less access",
+      "Cancel request",
+      "Disconnect for Acme",
+    ]);
+    fireEvent.click(rowButtonNamed("3 bots"));
+    expect(within(row()).getByText("Support")).toBeTruthy();
+    await press("Teams", "Disconnect for Acme");
+
+    expect(
+      disconnectQuestion().getByText("Bots in Acme stop working with Teams."),
+    ).toBeTruthy();
+  });
+
+  it("keeps Disconnect even when the shared app has no bots yet", async () => {
+    await ready({
+      connection: ASKED,
+      service: AWAITING_APPROVAL,
+      sharedBots: [],
+    });
+
+    expect(offeredBy(row())).toEqual([
+      "Copy request",
+      "Ask for less access",
+      "Cancel request",
+      "Disconnect for Acme",
+    ]);
+  });
+
+  it("offers no Disconnect where only the new connection is asked for", async () => {
+    await ready({ connection: ASKED, service: AWAITING_APPROVAL });
+
+    expect(offeredBy(row())).toEqual([
+      "Copy request",
+      "Ask for less access",
+      "Cancel request",
+    ]);
+  });
+});
+
+describe("an administrator's approval while the page is open", () => {
+  /** The approval lands, and the person comes back to the window. */
+  async function approve({ held, harness }: Page): Promise<void> {
+    held.connection = connected({});
+    held.service = SHARED_APP;
+    await act(async () => {
+      window.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    });
+    await settled(harness);
+  }
+
+  it("reads the services and the bots again", async () => {
+    const page = await ready({ connection: ASKED, service: AWAITING_APPROVAL });
+
+    await approve(page);
+
+    await waitFor(() =>
+      expect(standingOf(row())).toBe("Connected · Acme Corp · No bots yet"),
+    );
+  });
+
+  it("ends the chat's Connect card", async () => {
+    const onReturn = vi.fn<(connected: boolean) => void>();
+    const page = await mount({
+      connection: ASKED,
+      service: AWAITING_APPROVAL,
+      surface: "chat",
+      onReturn,
+    });
+    await screen.findByText("Waiting for a Global admin");
+    await settled(page.harness);
+
+    await approve(page);
+
+    await waitFor(() => expect(onReturn.mock.calls).toEqual([[true]]));
+  });
 });
 
 describe("the chat's Connect card for Teams", () => {
-  const awaitingApproval: EnvironmentConnectorSummary = {
-    ...SHARED_APP,
-    events: {
-      status: "awaiting_approval",
-      installs: (SHARED_APP.events?.installs ?? []).map((install) => ({
-        ...install,
-        status: "awaiting_approval",
-      })),
-    },
-  };
-
   /** The card once it can continue and every read has ended. */
   async function card(connection: TeamsConnection | null): Promise<Page> {
     const page = await mount({
       connection,
-      service: awaitingApproval,
+      service: AWAITING_APPROVAL,
       surface: "chat",
     });
     await screen.findByRole("button", { name: "Continue in browser" });

@@ -38,6 +38,7 @@ import type {
 } from "./environment-host-controls-model";
 import { GitlabProjects } from "./gitlab-projects";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { onlySharedTeams } from "./teams-connection-model";
 import { useRowPanel } from "./use-row-panel";
 import type { TeamsListing } from "./use-teams-listing";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
@@ -350,6 +351,7 @@ function SettledRow(
             )}
             <ConnectorBotsButton
               bots={bots}
+              more={0}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -371,7 +373,11 @@ function SettledRow(
               page={page}
               // Adding a team doesn't repair a lapsed Microsoft sign-in, which
               // reads the same as no team yet.
-              variant={addToTeam === undefined ? "default" : "outline"}
+              variant={
+                addToTeam === undefined && listing.standing !== "connected"
+                  ? "default"
+                  : "outline"
+              }
             />
             <ConnectorMenu
               name={name}
@@ -394,7 +400,7 @@ function SettledRow(
           held={page.held}
         />
         {open === "bots" && Array.isArray(bots) ? (
-          <ConnectorBotList bots={bots} catalogueId={catalogueId} />
+          <ConnectorBotList bots={bots} more={0} catalogueId={catalogueId} />
         ) : null}
         {open === "tools" && hasTools ? (
           <ConnectorToolsPanel
@@ -494,13 +500,12 @@ function ConnectButton(
 ): ReactNode {
   const { listing, page } = props;
   const { standing } = listing;
+  const reconnects =
+    standing === "unfinished" || onlySharedTeams(page.teams, listing);
   if (
     !page.canEdit ||
     page.environmentId === null ||
-    !(
-      standing === "unfinished" ||
-      (standing === "signed-out" && serverActionOffered(listing))
-    )
+    !(reconnects || (standing === "signed-out" && serverActionOffered(listing)))
   )
     return null;
   return (
@@ -510,7 +515,7 @@ function ConnectButton(
       disabled={page.held || listing.blocked}
       onClick={(event) => page.onPress(listing, event.currentTarget)}
     >
-      {standing === "unfinished" ? COPY.reconnect : COPY.connect}
+      {reconnects ? COPY.reconnect : COPY.connect}
     </Button>
   );
 }

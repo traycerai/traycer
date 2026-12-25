@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { connectorUsageResponseSchema } from "../connector-bindings";
 import type { EnvironmentConnectorSummary } from "../connector-installs";
-import { connectorUsageBots } from "../connector-usage";
+import { connectorUsageBots, teamsUsage } from "../connector-usage";
 
 const ENVIRONMENT_ID = "env_01J0000000000000000000000A";
 const INSTALL_KEY = "slack-install";
@@ -327,5 +327,23 @@ describe("connector usage projection", () => {
         installs: [{ ...incompleteRow, more: 1 }],
       }).success,
     ).toBe(false);
+
+    expect(teamsUsage(usage([completeRow]))).toEqual({
+      bots: [BOT],
+      more: 3,
+    });
+    expect(
+      teamsUsage(
+        usage([
+          {
+            provider: "teams",
+            installKey: "own-apps",
+            complete: true,
+            bots: [BOT],
+            total: 1,
+          },
+        ]),
+      ),
+    ).toEqual({ bots: [BOT], more: null });
   });
 });

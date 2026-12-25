@@ -79,10 +79,13 @@ function ConnectorBots(props: {
     <>
       <ConnectorBotsButton
         bots={bots}
+        more={0}
         expanded={open}
         onToggle={() => setOpen(!open)}
       />
-      {open ? <ConnectorBotList bots={bots} catalogueId={catalogueId} /> : null}
+      {open ? (
+        <ConnectorBotList bots={bots} more={0} catalogueId={catalogueId} />
+      ) : null}
     </>
   );
 }

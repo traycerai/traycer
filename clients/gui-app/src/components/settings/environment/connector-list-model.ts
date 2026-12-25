@@ -19,6 +19,7 @@ import {
   CONNECTOR_LIST_SERVICES,
   connectorAddress,
   connectorFailureLine,
+  connectorFullName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
@@ -556,6 +557,7 @@ export function connectorListings(input: {
             ),
           words: [
             name,
+            connectorFullName(id) ?? "",
             category ?? "",
             ...accountWords(standing, service),
             ...serverWords(unfinished),
@@ -649,6 +651,11 @@ export function attemptFailure(
     failure ?? { code: "unknown", reason: null, approvalUrl: null },
     connector,
   );
+}
+
+/** `more`: they follow bots that are named. */
+export function botCount(count: number, more: boolean): string {
+  return `${count} ${more ? "more " : ""}${count === 1 ? "bot" : "bots"}`;
 }
 
 /** "unread" when the bots couldn't be read. Null where there are none to show. */

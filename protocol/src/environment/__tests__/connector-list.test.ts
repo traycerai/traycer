@@ -150,6 +150,11 @@ const CASES: ReadonlyArray<
     retriable("Choose the workspace that is already connected"),
   ],
   [
+    failure("connector_account_mismatch", {}),
+    TEAMS,
+    retriable("Sign in with the organization that's connected"),
+  ],
+  [
     failure("connector_link_unavailable", {}),
     SLACK,
     retriable("The connector changed while you were connecting"),

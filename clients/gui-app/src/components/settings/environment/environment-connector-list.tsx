@@ -45,6 +45,7 @@ import {
 } from "./connector-settled-row";
 import { GithubListRow } from "./github-list-row";
 import {
+  onlySharedTeams,
   ownTeamsConnection,
   type TeamsRowConnection,
 } from "./teams-connection-model";
@@ -277,6 +278,17 @@ function ownTeams(
   return teams === null || connection === null ? null : { teams, connection };
 }
 
+/** The row offers no Connect whose failure it would have to show. */
+function nothingToConnect(
+  listing: ConnectorListing,
+  { teams }: ConnectorListPage,
+  own: OwnTeams | null,
+): boolean {
+  return own === null
+    ? listing.standing === "connected" && !onlySharedTeams(teams, listing)
+    : worksWithoutSignIn(own.connection);
+}
+
 function listingEntry(
   listing: ConnectorListing,
   page: ConnectorListPage,
@@ -291,7 +303,7 @@ function listingEntry(
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
   // A failed attempt took nothing from a connector that is still connected.
-  const shown = failed && connected ? null : attempt;
+  const shown = failed && nothingToConnect(listing, page, own) ? null : attempt;
   const entry = {
     key,
     name,
@@ -365,10 +377,12 @@ function standingRank(standing: ConnectorListing["standing"]): number {
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;
 }
 
+function worksWithoutSignIn(connection: TeamsRowConnection): boolean {
+  return connection.state === "connected" && connection.signIn === null;
+}
+
 function teamsRank(connection: TeamsRowConnection): number {
-  return connection.state === "connected" && connection.signIn === null
-    ? SETTLED
-    : NEEDS_THE_PERSON;
+  return worksWithoutSignIn(connection) ? SETTLED : NEEDS_THE_PERSON;
 }
 
 /** The organization is found by its name while the row shows it. */

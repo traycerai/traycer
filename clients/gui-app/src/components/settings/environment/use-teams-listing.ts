@@ -1,9 +1,11 @@
 import { useEffect, useEffectEvent, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type {
   TeamsConnection,
   TeamsConnectionAction,
 } from "@traycer/protocol/environment/connector-teams-app";
+import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import {
   useTeamsConnectionChange,
   useTeamsConnectionQuery,
@@ -44,13 +46,37 @@ export interface TeamsListingRead {
   readonly retry: () => void;
 }
 
+/**
+ * An administrator can approve while the page is open. The services and the
+ * bots there, read before that, don't know the connection.
+ */
+function useRereadOnChange(
+  state: TeamsConnection["state"] | undefined,
+  refetchServices: () => Promise<void>,
+): void {
+  const queries = useQueryClient();
+  const seen = useRef(state);
+  const reread = useEffectEvent(() => {
+    void refetchServices();
+    void invalidateBotConnectorSettings(queries);
+  });
+  useEffect(() => {
+    if (state === undefined) return;
+    const before = seen.current;
+    seen.current = state;
+    if (before !== undefined && before !== state) reread();
+  }, [state]);
+}
+
 export function useTeamsListing(args: {
   readonly environmentId: string | null;
   readonly canEdit: boolean;
+  readonly refetchServices: () => Promise<void>;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): TeamsListingRead {
   const { environmentId, canEdit, onIssue } = args;
   const query = useTeamsConnectionQuery(environmentId);
+  useRereadOnChange(query.data?.state, args.refetchServices);
   const change = useTeamsConnectionChange(useLiveFlag(canEdit));
   const slot = useWriteSlot<TeamsConnectionAction["action"]>();
   const openBot = useOpenConnectorBot("teams");
