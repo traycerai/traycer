@@ -81,6 +81,8 @@ export type DesktopTabPinch =
   | "waits"
   /** It zooms, once their page leaves them. */
   | "takes"
+  /** As "takes", but its own page has not said yet whether it allows a pinch. */
+  | "asks"
   /** The page allows no pinch, so it never takes them. */
   | "leaves"
   /** Nor does Chromium: the style where they landed gives them to the page. */
@@ -939,33 +941,48 @@ export class DesktopTouchFrames implements WindowTouchTab {
       ...point,
       id: numbers.get(point.id) ?? point.id,
     }));
+    const isPairStep = numbered.length === 2;
+    const isPairedMove = type === "touchMove" && isPaired;
     // Once Chromium scrolls, it asks the page nothing about a second finger.
-    const isAnew =
-      type === "touchStart" &&
-      numbered.length === 2 &&
-      this.embedScroll.hasTaken();
-    if (isAnew) this.embedScroll.landAnew();
+    // From an older host nobody can tell yet whether the two will pinch.
+    if (type === "touchStart" && isPairStep && this.embedScroll.hasTaken()) {
+      if (!isPaired) return this.landAnew(numbered, seconds, density, drawnAt);
+      this.embedScroll.join();
+    }
+    const landing =
+      isPairedMove &&
+      isPairStep &&
+      tabPinch === "takes" &&
+      this.embedScroll.hasJoined()
+        ? this.landAnew(
+            this.embedScroll.places(),
+            this.toldAt ?? seconds,
+            density,
+            drawnAt,
+          )
+        : [];
     const told = this.embedScroll.tell(type, numbered, seconds, density);
     this.fingers.drawnAt(drawnAt);
     const since = this.toldAt ?? told.seconds;
     this.toldAt = told.seconds;
     // A page that keeps both fingers hears where they are from the first move.
     const mayScroll = tabPinch !== "keeps" && !this.embedScroll.hasPair();
-    if (type === "touchMove" && isPaired) {
+    if (isPairedMove) {
       const { seconds } = told;
       const parts = this.fingers.takeInParts(
         told.points,
         this.pinned?.kind === "oopif",
         mayScroll,
       );
-      if (seconds === null || since === null) return parts;
+      if (seconds === null || since === null) return [...landing, ...parts];
       // At one time, Chromium could not tell how fast the fingers go.
-      return parts.map((part, index) => ({
+      const timed = parts.map((part, index) => ({
         ...part,
         timestamp:
           seconds -
           ((seconds - since) * (parts.length - 1 - index)) / parts.length,
       }));
+      return [...landing, ...timed];
     }
     // One left of a pinch that the tab took is to stand.
     const places =
@@ -977,20 +994,39 @@ export class DesktopTouchFrames implements WindowTouchTab {
         : told.points;
     const before =
       type === "touchEnd" ? this.fingers.beforeLift(told.points) : null;
-    const steps = isAnew
-      ? this.fingers.landAnew(places)
-      : [
-          this.fingers.take(
-            type,
-            type === "touchStart" && isPaired && mayScroll
-              ? this.fingers.joinStraight(told.points)
-              : places,
-          ),
-        ];
+    const step = this.fingers.take(
+      type,
+      type === "touchStart" && isPaired && mayScroll
+        ? this.fingers.joinStraight(told.points)
+        : places,
+    );
+    if (type === "touchStart")
+      this.noteLanding(this.fingers.lastPage(), step.touchPoints);
+    return [...(before === null ? [] : [before]), step].map((sent) =>
+      told.seconds === null ? sent : { ...sent, timestamp: told.seconds },
+    );
+  }
+
+  /**
+   * Ends Chromium's scroll of the embedded page and lands its two fingers at
+   * `places` once more, so that the page is asked about both. Where its style
+   * refuses a pinch, Chromium begins no other scroll with them.
+   */
+  private landAnew(
+    places: readonly DesktopTouchPoint[],
+    seconds: number | null,
+    density: number,
+    drawnAt: number,
+  ): readonly DesktopTouchStep[] {
+    this.embedScroll.landAnew();
+    const told = this.embedScroll.tell("touchStart", places, seconds, density);
+    this.fingers.drawnAt(drawnAt);
+    this.toldAt = told.seconds;
+    const steps = this.fingers.landAnew(told.points);
     for (const step of steps)
       if (step.type === "touchStart")
         this.noteLanding(this.fingers.lastPage(), step.touchPoints);
-    return [...(before === null ? [] : [before]), ...steps].map((step) =>
+    return steps.map((step) =>
       told.seconds === null ? step : { ...step, timestamp: told.seconds },
     );
   }
@@ -998,7 +1034,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
   /** Whether the tab takes at this step what Chromium took from an embedded page. */
   private takesPair(tabPinch: DesktopTabPinch): boolean {
     return (
-      tabPinch === "takes" &&
+      (tabPinch === "takes" || tabPinch === "asks") &&
       this.pinned?.kind === "oopif" &&
       !this.embedScroll.hasKept() &&
       this.embedScroll.hasTakenPair()
