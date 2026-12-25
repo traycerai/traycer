@@ -12,6 +12,8 @@ export interface ListeningWords {
   readonly search: { readonly placeholder: string; readonly label: string };
   /** A conversation with one person. */
   readonly direct: string;
+  /** One message of it. */
+  readonly directMessage: string;
   /** Between a place and the chat it was given to. */
   readonly givenTo: string;
   /**
@@ -31,6 +33,7 @@ const COMMON: Omit<ListeningWords, "title"> = {
   places: "Channels",
   search: { placeholder: "Search", label: "Search channels and threads" },
   direct: "direct message",
+  directMessage: "a direct message",
   givenTo: "→",
   threadOf: null,
 };
@@ -46,6 +49,7 @@ const TELEGRAM: ListeningWords = {
   places: "Groups",
   search: { placeholder: "Search groups", label: "Search groups" },
   direct: "private chat",
+  directMessage: "a message in a private chat",
   givenTo: "›",
   threadOf: "›",
 };

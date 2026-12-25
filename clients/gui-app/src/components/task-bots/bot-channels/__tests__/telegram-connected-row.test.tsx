@@ -1,4 +1,11 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
 import {
@@ -336,6 +343,38 @@ describe("listening in Telegram", () => {
       ).not.toBeNull();
     },
   );
+
+  it("finds a topic by its group and its name together", async () => {
+    const view = mountConnected(CONNECTED, {});
+    const topic = { ...DEPLOY, inPlace: "Support" };
+    view.server.state.places = placesPage({
+      counts: { places: 1, threads: 2 },
+    });
+    view.server.state.allPlaces = {
+      root: placesPage({
+        places: [placeRow({ place: "-100", name: "Support", kind: "group" })],
+        threads: [
+          { ...topic, name: "Exports" },
+          { ...topic, thread: "8", name: "Imports" },
+        ],
+      }),
+    };
+    const panel = await openListening(view);
+    await view.user.click(
+      await within(panel).findByRole("button", { name: /Support/ }),
+    );
+
+    fireEvent.change(
+      await within(panel).findByRole("textbox", { name: "Search groups" }),
+      { target: { value: "support › exp" } },
+    );
+
+    expect(
+      within(panel)
+        .getAllByRole("combobox")
+        .map((level) => level.getAttribute("aria-label")),
+    ).toEqual(["What it hears in Support › Exports"]);
+  });
 
   /** Groups the bot is in, whose names come with the full list. */
   function inGroups(

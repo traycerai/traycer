@@ -258,13 +258,15 @@ function levelWords(
 
 /** " in #eng", or nothing where the message names no place. */
 function inPlace(
-  place: Pick<OutsidePlace, "kind" | "name"> | undefined,
+  place:
+    | Pick<ExternalMessagePlace, "kind" | "name" | "threadTitle">
+    | undefined,
   provider: string,
 ): string {
   if (place === undefined) return "";
   if (place.kind === "direct")
     return ` in a ${listeningWords(provider).direct}`;
-  return ` in ${placeName(outsidePlaceLabel(place, provider), place.kind)}`;
+  return ` in ${placeName(messagePlaceLabel(place, provider), place.kind)}`;
 }
 
 function messageIn(
@@ -272,7 +274,7 @@ function messageIn(
   provider: string,
 ): string {
   return place?.kind === "direct"
-    ? `a ${listeningWords(provider).direct}`
+    ? listeningWords(provider).directMessage
     : `a message${inPlace(place, provider)}`;
 }
 
@@ -296,7 +298,7 @@ export function heardPlace(
   if (place === undefined) return placeName("", null);
   if (place.thread !== null) {
     const title = connectorHeaderLabel(place.threadTitle ?? "");
-    return `${title.length === 0 ? "a thread" : `“${title}”`}${inPlace(place, provider)}`;
+    return `${title.length === 0 ? "a thread" : `“${title}”`}${inPlace({ ...place, threadTitle: null }, provider)}`;
   }
   return place.kind === "direct"
     ? `${listeningWords(provider).direct}s`

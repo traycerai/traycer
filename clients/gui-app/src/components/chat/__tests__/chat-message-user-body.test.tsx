@@ -3218,6 +3218,53 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       },
       line: "Priya Shah · Support",
     },
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in a private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+        note: { kind: "deleted" as const },
+      },
+      line: "Priya Shah deleted a message in a private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "group" as const, name: "Launch team" },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in Launch team",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in Support › Exports",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+        note: { kind: "level" as const, level: "everything" as const },
+      },
+      line: "Priya Shah set “Exports” in Support to All messages",
+    },
   ])("says in Telegram's words $line", ({ external, line }) => {
     render(
       <UserMessageBody
@@ -3352,6 +3399,18 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       place: { ...PLACE, thread: "thread-1", threadTitle: null },
       line: "Priya Shah set a thread in #eng to Everything",
       words: false,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, kind: "direct", name: "Priya Shah" },
+      line: "Priya Shah edited a direct message",
+      words: true,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, thread: "thread-1", threadTitle: "Exports" },
+      line: "Priya Shah edited a message in #eng",
+      words: true,
     },
   ])("says $line", ({ note, place, line, words }) => {
     expect(headLine(outsideMessage({ note, place: place ?? PLACE }))).toBe(

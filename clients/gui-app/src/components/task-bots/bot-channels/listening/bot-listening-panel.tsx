@@ -9,6 +9,7 @@ import { ConnectorMarkImage } from "@/components/settings/environment/connector-
 import { ChannelSubmenu } from "@/components/task-bots/bot-channels/channel-submenu";
 import { ListeningLevelSelect } from "@/components/task-bots/bot-channels/listening/listening-level-select";
 import {
+  namedThread,
   rowName,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
@@ -476,8 +477,9 @@ function AllPlaces(props: PlacesProps): ReactNode {
   const locked = props.locked || pages[0].canEdit === false;
   const text = search.trim().toLowerCase();
   const found = (row: ConnectorPlaceRow): boolean =>
-    rowName(row).toLowerCase().includes(text) ||
-    threadPlace(row)?.toLowerCase().includes(text) === true;
+    [rowName(row), threadPlace(row), namedThread(row, provider)].some(
+      (name) => name?.toLowerCase().includes(text) === true,
+    );
   const groups = [
     {
       label: words.places,
