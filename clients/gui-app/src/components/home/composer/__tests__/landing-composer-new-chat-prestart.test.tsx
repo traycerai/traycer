@@ -1,4 +1,5 @@
 import { act, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clearPrestartHosts,
@@ -13,13 +14,18 @@ import {
   mountComposer,
   payloadAt,
   selectCodexHarness,
+  setCodexProviderQuery,
   sharedComposerMocks,
   typeComposerContent,
+  updateProvidersQuery,
+  useDictationSession,
 } from "./landing-composer-real-actions-harness";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { deferred } from "@/components/home/__tests__/use-landing-composer-actions.fixture";
+import { sendDraftOnceReady } from "@/hooks/composer/use-send-once-ready";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
-const { createEpic } = sharedComposerMocks();
+const { createEpic, host } = sharedComposerMocks();
 
 const pins = { held: 0 };
 let client = new FakePrestartClient("landing-client");
@@ -119,4 +125,83 @@ describe("the Start page composer's early agent", () => {
     });
     expect(pins.held).toBe(0);
   });
+});
+
+describe("a message the Start page composer was asked to send", () => {
+  it.each([
+    {
+      way: "types into it",
+      change: async (editor: HTMLElement) => {
+        await userEvent.type(editor, " there");
+      },
+      sentFragment: "there",
+    },
+    {
+      way: "formats it with Ctrl+B",
+      change: async (editor: HTMLElement) => {
+        await userEvent.click(editor);
+        await userEvent.keyboard("{Control>}a{/Control}{Control>}b{/Control}");
+      },
+      sentFragment: '"type":"bold"',
+    },
+    {
+      way: "starts to dictate into it",
+      change: () => {
+        act(() => useDictationSession.setState({ open: true }));
+        act(() => useDictationSession.setState({ open: false }));
+        return Promise.resolve();
+      },
+      sentFragment: "hello",
+    },
+  ])(
+    "stays in the box once the person $way, and Send sends what is there",
+    async ({ change, sentFragment }) => {
+      host.realBody = true;
+      const draftId = "draft-asked-to-send";
+      useLandingDraftStore.getState().createDraftWithId(draftId, null);
+      useLandingDraftStore.getState().setDraftContent(
+        draftId,
+        {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "hello" }] },
+          ],
+        },
+        null,
+      );
+      // The list of accounts cannot be read, which holds Send.
+      updateProvidersQuery({
+        providers: undefined,
+        status: "error",
+        fetching: false,
+        stale: false,
+      });
+      mountComposer(draftId, null);
+      selectCodexHarness();
+      const editor = await screen.findByTestId("composer-editor");
+      // The button is drawn anew, and marked off in ARIA, while it says why.
+      const send = () => screen.getByRole("button", { name: "Send" });
+      act(() => sendDraftOnceReady(draftId, "full_access"));
+      expect(send().getAttribute("aria-disabled")).toBe("true");
+
+      await change(editor);
+      act(() => setCodexProviderQuery("success", false));
+      await waitFor(() =>
+        expect(send().getAttribute("aria-disabled")).toBeNull(),
+      );
+      expect(createEpic).not.toHaveBeenCalled();
+
+      await userEvent.click(send());
+      await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+      expect(
+        JSON.stringify(
+          payloadAt(createEpic.mock.calls[0]?.[0], [
+            "chat",
+            "initialMessage",
+            "content",
+          ]),
+        ),
+      ).toContain(sentFragment);
+    },
+  );
 });

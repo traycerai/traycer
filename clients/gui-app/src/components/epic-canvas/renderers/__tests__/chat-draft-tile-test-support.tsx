@@ -9,6 +9,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { vi } from "vitest";
+import { create } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { CreateChatThread } from "@traycer/protocol/host/epic/unary-schemas";
@@ -30,19 +31,36 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
+import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
 
 const seam = vi.hoisted(
-  (): { latestProps: ComposerBodyProps | null; mounts: number } => ({
+  (): {
+    latestProps: ComposerBodyProps | null;
+    mounts: number;
+    /** Draws the real composer, editor and all, in place of the stub. */
+    realBody: boolean;
+  } => ({
     latestProps: null,
     mounts: 0,
+    realBody: false,
   }),
 );
 
 /** What the stubbed `ComposerBody` was last given, and how often it mounted. */
 export const bodySeam = seam;
 
-vi.mock("@/components/home/composer/composer-body", async () => {
+/** The speech session the composer reads. */
+export const useDictationSeam = create<{
+  readonly dictationControl: ComposerDictationControl | null;
+  readonly dictationSessionOpen: boolean;
+}>(() => ({ dictationControl: null, dictationSessionOpen: false }));
+
+vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
   const React = await import("react");
+  const actual =
+    await importOriginal<
+      typeof import("@/components/home/composer/composer-body")
+    >();
   return {
     ComposerBody: (props: ComposerBodyProps) => {
       seam.latestProps = props;
@@ -54,6 +72,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
       const box = React.isValidElement<{ readonly content: JsonContent }>(strip)
         ? strip.props.content
         : null;
+      if (seam.realBody) return React.createElement(actual.ComposerBody, props);
       return React.createElement(
         "div",
         null,
@@ -86,8 +105,9 @@ vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
 
 vi.mock("@/hooks/composer/use-composer-dictation", () => ({
   useComposerDictation: () => ({
-    dictationControl: null,
+    ...useDictationSeam(),
     dictationPreparing: null,
+    cancelDictation: () => undefined,
   }),
 }));
 
@@ -450,6 +470,8 @@ export function startDraftTileCase(): void {
   locks = installFakeWebLocks();
   seam.latestProps = null;
   seam.mounts = 0;
+  seam.realBody = false;
+  useDictationSeam.setState(useDictationSeam.getInitialState(), true);
 }
 
 export function endDraftTileCase(): void {

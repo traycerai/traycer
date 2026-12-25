@@ -19,9 +19,11 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { deriveInterviewCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import {
   buildChatFindRows,
+  chatFindA2ASendBodyUnitId,
   chatFindMessageContentUnitId,
   chatFindSegmentUnitId,
   type ChatFindUnit,
+  chatFindConnectorLineUnitId,
 } from "@/components/chat/chat-find";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -36,7 +38,11 @@ import {
   questionLabelFindUnitId,
   questionTitleFindUnitId,
 } from "@/components/chat/segments/question-find-units";
+import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { DetailedBotContext } from "@/components/courier/detailed-bot-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -525,6 +531,49 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ]);
   });
 
+  it.each([
+    {
+      dismissed: false,
+      isBot: false,
+      counted: "Sentry\nAcme web\nError, Fatal",
+    },
+    {
+      dismissed: false,
+      isBot: true,
+      counted: "Sentry\nAcme web\nError, Fatal",
+    },
+    {
+      dismissed: true,
+      isBot: true,
+      counted: "Sentry\nAcme web · Sentry issue created\nError, Fatal",
+    },
+  ])(
+    "agree on a trigger to resume (dismissed: $dismissed, bot conversation: $isBot)",
+    ({ dismissed, isBot, counted }) => {
+      const message = assistant([
+        tool({
+          triggerProposal: {
+            ...rule,
+            filters: { levels: ["error", "fatal"] },
+            heldBecause: "paused",
+            scopeLabel: "Acme web",
+            installSnapshot: { state: "disconnected" },
+            dismissed,
+          },
+        }),
+      ]);
+      drawAssistant(message, isBot);
+      const units = unitsOf([message], isBot);
+      openForMatches(units);
+
+      expectUnits(units, { [unitId]: counted }, [
+        "Resume trigger",
+        "Dismissed",
+        "Level",
+      ]);
+    },
+  );
+
   // Only its provider knows what such a card calls the event.
   it.each([false, true])(
     "leave out the event of a trigger the person can act on (bot conversation: %o)",
@@ -556,6 +605,124 @@ describe("a proposal card's counted words and its drawn ones", () => {
       expect(queryMountedChatFindUnit(document.body, unitId)).toBeNull();
     },
   );
+});
+
+describe("a trigger line's counted words and its drawn ones", () => {
+  it.each(
+    [false, true].flatMap((isBot) => [
+      {
+        isBot,
+        onReply: false,
+        line: {
+          kind: "watching" as const,
+          provider: "sentry",
+          bindingId: "binding-1",
+          line: "Watching new issues in Sentry",
+        },
+        counted: "Watching new issues in Sentry",
+      },
+      {
+        isBot,
+        onReply: false,
+        line: {
+          kind: "receiver" as const,
+          provider: "sentry",
+          receiver: { chatId: "worker-1", name: "Sentry triage" },
+        },
+        counted: "Sentry › Sentry triage",
+      },
+      {
+        isBot,
+        onReply: true,
+        line: {
+          kind: "receiver" as const,
+          provider: "sentry",
+          receiver: null,
+        },
+        counted: "Sentry › Incident triage",
+      },
+    ]),
+  )("agree on “$counted” (bot conversation: $isBot)", (input) => {
+    // A line stands under its reply; a hand-back line rides on the reply itself.
+    const message = assistant(
+      input.onReply
+        ? [{ ...personSend("reply", "Done", 1), connectorLine: input.line }]
+        : [
+            personSend("reply", "Done", 1),
+            tool({
+              toolName: "traycer_propose_trigger",
+              connectorLine: input.line,
+            }),
+          ],
+    );
+    const shown = input.isBot
+      ? projectCourierTranscript({
+          messages: [message],
+          judgingApprovalIds: new Set(),
+          exchangePeers: new Map(),
+        })
+      : [message];
+    // With a bot to open, the line is the button a bot's conversation draws.
+    draw(
+      <DetailedBotContext.Provider
+        value={{
+          chatId: REQUEST_IDS.chatId,
+          botChatId: REQUEST_IDS.chatId,
+          botName: "Incident triage",
+        }}
+      >
+        <TriggerProposalContext.Provider
+          value={{
+            bot: {
+              taskId: REQUEST_IDS.epicId,
+              botOwnerKey: "owner-1",
+              botChatId: REQUEST_IDS.chatId,
+            },
+            hostId: "host-a",
+            canEdit: true,
+            publishedCopy: false,
+            connecting: false,
+            connect: () => undefined,
+            confirmation: () => null,
+          }}
+        >
+          {assistantBody(shown[0])}
+        </TriggerProposalContext.Provider>
+      </DetailedBotContext.Provider>,
+      input.isBot,
+    );
+    const replyUnitId = input.isBot
+      ? chatFindSegmentUnitId("reply")
+      : chatFindA2ASendBodyUnitId("reply");
+    const replyLineSegmentId = input.isBot ? "reply:line" : "reply";
+    const lineUnitId = chatFindConnectorLineUnitId(
+      input.onReply ? replyLineSegmentId : "tool-1",
+    );
+    const units = buildChatFindRows(shown, TILE_INSTANCE_ID, new Set(), {
+      ...PLAIN_FIND_RENDERING,
+      isBotConversationRow: () => input.isBot,
+      shownPath: (path) => path.replace(`${WORKSPACE}/`, ""),
+      courierNames: {
+        ...PLAIN_FIND_RENDERING.courierNames,
+        botName: "Incident triage",
+      },
+    }).flatMap((row) => row.units);
+    openForMatches(units);
+
+    expectUnits(
+      units,
+      { [replyUnitId]: "Done", [lineUnitId]: input.counted },
+      [],
+    );
+    if (!input.isBot && !input.onReply) {
+      expect(
+        queryMountedChatFindUnit(
+          document.body,
+          chatFindSegmentUnitId("tool-1"),
+        ),
+      ).toBeNull();
+    }
+  });
 });
 
 describe("a decided approval's counted words and its drawn ones", () => {
