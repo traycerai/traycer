@@ -40,7 +40,10 @@ function chunkOf(
   return null;
 }
 
-/** The file of `start` and every file it imports, directly or not. */
+/**
+ * The file of `start`, every file it imports, directly or not, and their
+ * stylesheets.
+ */
 function staticFiles(
   bundle: OutputBundle,
   start: Rolldown.OutputChunk,
@@ -49,6 +52,8 @@ function staticFiles(
   const add = (chunk: Rolldown.OutputChunk): void => {
     if (files.has(chunk.fileName)) return;
     files.add(chunk.fileName);
+    for (const fileName of chunk.viteMetadata?.importedCss ?? [])
+      files.add(fileName);
     for (const fileName of chunk.imports) {
       const imported = bundle[fileName];
       if (imported?.type === "chunk") add(imported);
@@ -85,9 +90,11 @@ export default defineConfig((): UserConfig => {
   const rendererApp = normalizePath(
     resolve(__dirname, "src", "renderer-shell", "renderer-app.tsx"),
   );
-  const taskPage = normalizePath(
-    resolve(guiAppRoot, "src/components/epic-tabs/epic-surface.tsx"),
-  );
+  // The pages a window can start on: a task, or the Start Page.
+  const firstPages = [
+    "src/components/epic-tabs/epic-surface.tsx",
+    "src/components/home/landing-draft-surface.tsx",
+  ].map((page) => normalizePath(resolve(guiAppRoot, page)));
   // Each root takes its static dependencies, except those already taken
   // by a higher-priority root. Keeping those trees together avoids splitting
   // cycles while giving Chromium several scripts to compile in parallel.
@@ -145,21 +152,24 @@ export default defineConfig((): UserConfig => {
             if (app === null) return [];
             // Fetch and parse alongside preference IPC. The dynamic import
             // still evaluates the app only after the preference store opens.
-            const files = [app.fileName];
-            // The task page is wanted as soon as a restored task's tab is
-            // drawn, and its message box waits for it: fetched only then, it
-            // queues behind everything the starting window does. These files
-            // too run only when the app imports them.
-            const page = chunkOf(bundle, taskPage);
-            if (page !== null) {
-              const appFiles = staticFiles(bundle, app);
+            // First in the list: the first picture waits for it.
+            const files = new Set([app.fileName]);
+            // The page in front is wanted as soon as its tab is drawn:
+            // fetched only then, it queues behind everything the starting
+            // window does. These files too run only when the app imports them.
+            const appFiles = staticFiles(bundle, app);
+            for (const module of firstPages) {
+              const page = chunkOf(bundle, module);
+              if (page === null) continue;
               for (const fileName of staticFiles(bundle, page))
-                if (!appFiles.has(fileName)) files.push(fileName);
+                if (!appFiles.has(fileName)) files.add(fileName);
             }
-            return files.map((fileName) => ({
+            return [...files].map((fileName) => ({
               tag: "link",
               attrs: {
-                rel: "modulepreload",
+                ...(fileName.endsWith(".css")
+                  ? { rel: "preload", as: "style" }
+                  : { rel: "modulepreload" }),
                 crossorigin: true,
                 href: `./${fileName}`,
               },

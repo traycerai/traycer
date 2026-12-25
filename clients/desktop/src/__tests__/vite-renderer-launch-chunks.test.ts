@@ -21,6 +21,12 @@ const TASK_PAGE = normalizePath(
     "../gui-app/src/components/epic-tabs/epic-surface.tsx",
   ),
 );
+const START_PAGE = normalizePath(
+  path.resolve(
+    DESKTOP_ROOT,
+    "../gui-app/src/components/home/landing-draft-surface.tsx",
+  ),
+);
 const FIXTURE_ROOT = normalizePath(
   path.join(RENDERER_ROOT, "__launch_fixture__"),
 );
@@ -66,6 +72,7 @@ describe("desktop renderer launch chunks", () => {
     // Shared with a lazy feature, so the task page needs it from a file of
     // its own.
     const pagePart = file("page-part.ts");
+    const pageStyle = file("page.css");
     const modules = new Map<string, string>([
       [
         entry,
@@ -74,6 +81,7 @@ Reflect.set(globalThis, "launchLazy", {
   a: () => import(${JSON.stringify(lazyA)}),
   b: () => import(${JSON.stringify(lazyB)}),
   page: () => import(${JSON.stringify(TASK_PAGE)}),
+  start: () => import(${JSON.stringify(START_PAGE)}),
 });
 void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
@@ -100,7 +108,12 @@ void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
       [
         TASK_PAGE,
-        `import { a } from ${JSON.stringify(sharedA)}; import { part } from ${JSON.stringify(pagePart)}; Reflect.set(globalThis, "taskPage", [a, part]);`,
+        `import { a } from ${JSON.stringify(sharedA)}; import { part } from ${JSON.stringify(pagePart)}; import ${JSON.stringify(pageStyle)}; Reflect.set(globalThis, "taskPage", [a, part]);`,
+      ],
+      [pageStyle, ".task-page { color: red; }"],
+      [
+        START_PAGE,
+        `import ${JSON.stringify(TASK_PAGE)}; Reflect.set(globalThis, "startPage", "start");`,
       ],
     ]);
     const loaded = await loadConfigFromFile(
@@ -194,7 +207,7 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
       true,
     );
     expect(
-      [lazyA, lazyB, TASK_PAGE, pagePart].some((id) =>
+      [lazyA, lazyB, TASK_PAGE, START_PAGE, pagePart].some((id) =>
         inClosure(appClosure, id),
       ),
     ).toBe(false);
@@ -209,16 +222,24 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
         /<link\b[^>]*rel="modulepreload"[^>]*href="\.\/([^"]+)"[^>]*>/g,
       ),
     ].map((match) => match[1]);
-    // The app and the task page, each file once and nothing that only another
-    // lazy feature needs.
-    expect(existsSync(TASK_PAGE)).toBe(true);
-    expect(chunkFor(pagePart)).not.toBe(chunkFor(TASK_PAGE));
-    for (const id of [RENDERER_APP, TASK_PAGE, pagePart])
-      expect(
-        hints.filter((fileName) => fileName === chunkFor(id).fileName),
-        `links to the file of ${id}`,
-      ).toHaveLength(1);
-    for (const lazy of [lazyAChunk, lazyBChunk])
-      expect(hints).not.toContain(lazy.fileName);
+    // The app first, then the pages a window can start on: each file once, and
+    // nothing that only another lazy feature needs.
+    expect([TASK_PAGE, START_PAGE].every((id) => existsSync(id))).toBe(true);
+    expect(hints[0]).toBe(appChunk.fileName);
+    const linked = [RENDERER_APP, TASK_PAGE, START_PAGE, pagePart].map(
+      (id) => chunkFor(id).fileName,
+    );
+    expect(new Set(linked).size).toBe(linked.length);
+    expect(hints.toSorted()).toEqual(linked.toSorted());
+
+    const styles = outputs
+      .map((output) => output.fileName)
+      .filter((fileName) => fileName.endsWith(".css"));
+    expect(styles).toHaveLength(1);
+    expect(
+      String(index.source).match(
+        /<link\b[^>]*rel="preload"[^>]*as="style"[^>]*href="\.\/[^"]+"[^>]*>/g,
+      ),
+    ).toEqual([expect.stringContaining(`href="./${styles[0]}"`)]);
   });
 });

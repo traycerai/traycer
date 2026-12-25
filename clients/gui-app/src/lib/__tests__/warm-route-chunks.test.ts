@@ -105,7 +105,7 @@ describe("warmRouteChunks", () => {
     expect([...imported].toSorted()).toEqual([...DESKTOP_MODULES].toSorted());
   });
 
-  it("warms every surface on desktop when the window has drawn before it is idle", async () => {
+  it("warms every surface on desktop in one idle moment when the window has drawn before it", async () => {
     const { warmRouteChunks, releaseTaskPageWarmUp } = await loadWarmer(
       false,
       [],
@@ -113,7 +113,8 @@ describe("warmRouteChunks", () => {
 
     warmRouteChunks();
     releaseTaskPageWarmUp();
-    await vi.runAllTimersAsync();
+    // A busy window's next idle moment can be 2 s away.
+    await vi.runOnlyPendingTimersAsync();
     await settleImports();
 
     expect([...imported].toSorted()).toEqual([...DESKTOP_MODULES].toSorted());

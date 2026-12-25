@@ -97,7 +97,6 @@ export function RootComponent() {
   // answer too, and outside HostReadyGate like the bridges below. Self-gated
   // on the shell capability, so every other shell attaches nothing.
   useStatusBarTapScrollToTop();
-  useEffect(releaseTaskPageWarmUp, []);
 
   return (
     <>
@@ -265,6 +264,9 @@ export function RootSurface(props: {
    */
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
+  // Here and not in the root, which is also drawn while `HostReadyGate` still
+  // holds the tabs back.
+  useEffect(releaseTaskPageWarmUp, []);
   // One quit bridge for every shell, mounted above the split: sign-in and the
   // tour render without `AppShell`, and keeping a single bridge mounted across
   // shell transitions preserves its lifecycle readiness and snapshot state

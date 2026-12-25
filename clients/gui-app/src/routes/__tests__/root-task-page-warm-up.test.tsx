@@ -1,6 +1,7 @@
-// The desktop warms the task page up only once the window has drawn: the app's
-// root says so, also while the gate still holds the page back.
-import { cleanup, render } from "@testing-library/react";
+// The desktop warms the task page up only once the window has drawn. The app's
+// root is drawn before that too, while the gate still waits for the computer.
+import { act, cleanup, render } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
@@ -11,6 +12,7 @@ import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host
 
 const seen = vi.hoisted(() => ({
   binding: null as object | null,
+  gateOpen: false,
   imported: [] as string[],
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -33,9 +35,29 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
     readonly select: (state: object) => unknown;
   }): unknown =>
     options.select({ location: { pathname: "/", search: {} }, matches: [] }),
+  Outlet: () => <p>First screen</p>,
 }));
 vi.mock("@/components/layout/host-ready-gate", () => ({
-  HostReadyGate: () => null,
+  HostReadyGate: (props: { readonly children: ReactNode }) =>
+    seen.gateOpen ? props.children : null,
+}));
+// Beside the drawn screen and not part of it.
+vi.mock("@/components/layout/host-readiness-controller", () => ({
+  HostScopeReady: () => null,
+}));
+vi.mock("@/components/onboarding/first-task-guide", () => ({
+  FirstTaskImportBridge: () => null,
+}));
+vi.mock("@/components/layout/bridges/quit-intercept-bridge", () => ({
+  QuitInterceptBridge: () => null,
+}));
+vi.mock("@/hooks/organization/organization-provider", () => ({
+  OrganizationProvider: (props: { readonly children: ReactNode }) =>
+    props.children,
+}));
+vi.mock("@/components/diff-worker-pool-provider", () => ({
+  DiffWorkerPoolProvider: (props: { readonly children: ReactNode }) =>
+    props.children,
 }));
 
 // Every warmed module, each recording that it ran.
@@ -72,23 +94,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("lets the task page be warmed up once the app's root is drawn", async () => {
+it("lets the task page be warmed up once the gate has opened on the first screen", async () => {
   seen.binding = createFakeSandboxBinding();
-  warmRouteChunks();
-  await vi.waitFor(() => expect(seen.imported).toContain("epics layout"));
-  await vi.dynamicImportSettled();
-  expect(seen.imported).toEqual(["epics layout"]);
-
-  render(
-    <RunnerHostProvider
-      runnerHost={createFakeRunnerHost({ hostLifecycle: null })}
-    >
-      <QueryClientProvider client={new QueryClient()}>
+  const runnerHost = createFakeRunnerHost({ hostLifecycle: null });
+  const queryClient = new QueryClient();
+  const root = () => (
+    <RunnerHostProvider runnerHost={runnerHost}>
+      <QueryClientProvider client={queryClient}>
         <RootComponent />
       </QueryClientProvider>
-    </RunnerHostProvider>,
+    </RunnerHostProvider>
   );
+  warmRouteChunks();
+  await vi.waitFor(() => expect(seen.imported).toContain("epics layout"));
 
+  const view = render(root());
+  await act(() => vi.dynamicImportSettled());
+  expect(view.queryByText("First screen")).toBeNull();
+  expect(seen.imported).toEqual(["epics layout"]);
+
+  seen.gateOpen = true;
+  view.rerender(root());
+  expect(view.getByText("First screen")).not.toBeNull();
   await vi.waitFor(() =>
     expect(seen.imported.toSorted()).toEqual([
       "Start Page",
