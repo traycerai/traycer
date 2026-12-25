@@ -3,8 +3,10 @@ import type { EnvironmentMovePersonal } from "@traycer/protocol/host/environment
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { PATH_ID_PATTERN } from "../host-client/path-id";
 import { profileRecordsSessionResponseSchema } from "../host-client/profile-record-actions";
-import { readConfigurationItems } from "./configuration-settings";
-import { listSecrets } from "./configuration-secrets";
+import {
+  readConfigurationItems,
+  readConnectorSecrets,
+} from "./configuration-settings";
 import {
   errorBodyCode,
   type EnvironmentCloud,
@@ -54,7 +56,7 @@ export async function readPersonalForMove(
     );
     const [read, secrets, records] = await Promise.all([
       readConfigurationItems(cloud, environmentId, []),
-      listSecrets(cloud, environmentId),
+      readConnectorSecrets(cloud, environmentId, null),
       sendSettings(
         cloud,
         "GET",
@@ -67,7 +69,7 @@ export async function readPersonalForMove(
       .map(({ kind, key, os, value }) => ({ kind, key, os, value }));
     if (items.length > PERSONAL_FOR_MOVE_MAX_ITEMS || !cloud.onOriginSignIn())
       return null;
-    const personal = { items, holdsSecrets: secrets.secrets.length > 0 };
+    const personal = { items, holdsSecrets: secrets.length > 0 };
     if (records.status === 404 && errorBodyCode(records.body) === null)
       return { environmentId, comparison: { personal } };
     const list = parseSettings(records, profileRecordsSessionResponseSchema);

@@ -59,10 +59,22 @@ interface Drawn {
 }
 
 function draw(initial: Props, opening: ViewOpening) {
+  return drawOn("a computer", initial, opening);
+}
+
+function drawOn(
+  device: "a computer" | "a phone",
+  initial: Props,
+  opening: ViewOpening,
+) {
+  const newestFirst = device === "a phone";
   const renders: Drawn[] = [];
   const rendered = renderHook(
     ({ handle, wanted }: Props) => {
-      const drawn = useTranscriptOnScreen(handle, wanted, null, opening);
+      const drawn = useTranscriptOnScreen(handle, wanted, null, {
+        opening,
+        newestFirst,
+      });
       renders.push(drawn);
       return drawn;
     },
@@ -257,6 +269,32 @@ describe("useTranscriptOnScreen", () => {
     },
   );
 
+  it.each(["detailed", "focused"] as const)(
+    "waits on a phone for the newest rows of a chat that opens, and for the place after a switch from %s",
+    (from) => {
+      const to = other(from);
+      const chat = chatOf(60, () => false);
+      const harness = createHarness(from, true);
+      const { handle } = harness;
+      const drawn = drawOn("a phone", { handle, wanted: from }, AT_ROW_5);
+
+      act(() => deliver(streamAt(harness.session, 0), from, chat, 30));
+
+      expect(drawn.result.current).toMatchObject({ index: from, loaded: true });
+
+      drawn.rerender({ handle, wanted: to });
+      const beside = streamAt(harness.beside, 0);
+      act(() => deliver(beside, to, chat, 30));
+
+      expect(drawn.result.current).toMatchObject({ index: from, loaded: true });
+
+      act(() => answerLastAsk(beside, chat));
+
+      expect(drawn.result.current).toMatchObject({ index: to, loaded: true });
+      handle.dispose();
+    },
+  );
+
   it("draws a chat that opens in Detailed at a saved place with its snapshot", () => {
     const harness = createHarness("detailed", true);
     const { handle } = harness;
@@ -285,7 +323,7 @@ describe("useTranscriptOnScreen", () => {
         handle,
         detailed ? "detailed" : "focused",
         null,
-        AT_THE_NEWEST,
+        { opening: AT_THE_NEWEST, newestFirst: false },
       );
       renders.push({ ...drawn, detailed });
       return { ...drawn, detailed };
@@ -746,7 +784,10 @@ describe("useTranscriptOnScreen", () => {
       ruleVersion: BOTS_VIEW_RULE_VERSION,
     });
     const { result } = renderHook(() =>
-      useTranscriptOnScreen(handle, "detailed", carried, AT_THE_NEWEST),
+      useTranscriptOnScreen(handle, "detailed", carried, {
+        opening: AT_THE_NEWEST,
+        newestFirst: false,
+      }),
     );
     expect(result.current.index).toBe("focused");
 

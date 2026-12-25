@@ -54,6 +54,8 @@ interface FirstScreen {
  */
 interface OldestHeld {
   readonly store: StoreApi<ChatSessionState>;
+  /** The screen of another place starts anew. */
+  readonly opening: ViewOpening;
   readonly epoch: number;
   readonly ordinal: number;
 }
@@ -75,14 +77,17 @@ export function useFirstScreenLoaded(
   store: StoreApi<ChatSessionState>,
   view: FirstScreenView,
 ): boolean {
-  const { standing } = view;
+  const { standing, opening } = view;
   // In an object, because a bound store is a function, which `setSettled` would
   // call for the next state.
   const [settled, setSettled] = useState<{
     readonly store: StoreApi<ChatSessionState>;
   } | null>(null);
   const [oldestHeld, setOldestHeld] = useState<OldestHeld | null>(null);
-  const held = oldestHeld?.store === store ? oldestHeld : null;
+  const held =
+    oldestHeld?.store === store && oldestHeld.opening === opening
+      ? oldestHeld
+      : null;
   const waits = standing === "unknown" || settled?.store !== store;
   const screen = useStoreWithEqualityFn(
     store,
@@ -97,7 +102,7 @@ export function useFirstScreenLoaded(
   );
   const { chatLoaded, loaded, fromOrdinal, toOrdinal, heldOrdinals } = screen;
   if (waits && loaded) setSettled({ store });
-  const nowHeld = oldestHeldOf(store, screen, held);
+  const nowHeld = oldestHeldOf(store, opening, screen, held);
   if (!shallow(oldestHeld, nowHeld)) setOldestHeld(nowHeld);
 
   // A layout effect, so that its end does not take back the range the list
@@ -253,12 +258,13 @@ function opensAtTheNewest({ savedPlace, oldHistory }: ViewOpening): boolean {
 
 function oldestHeldOf(
   store: StoreApi<ChatSessionState>,
+  opening: ViewOpening,
   { loaded, heldOrdinals, epoch }: FirstScreen,
   held: OldestHeld | null,
 ): OldestHeld | null {
   if (loaded) return null;
   const ordinal = heldOrdinals.at(0);
-  return ordinal === undefined ? held : { store, epoch, ordinal };
+  return ordinal === undefined ? held : { store, opening, epoch, ordinal };
 }
 
 /** Whether no range serves the row a body, nor did one it was rewritten from. */

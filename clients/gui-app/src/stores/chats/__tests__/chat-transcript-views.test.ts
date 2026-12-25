@@ -14,6 +14,7 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
+import { setDraftTargetsGoneListener } from "@/lib/drafts/draft-local-edits";
 import { holdDetailedRow } from "@/stores/chats/hold-detailed-row";
 import { loadDetailedFromMessage } from "@/stores/chats/load-detailed-from-message";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
@@ -454,8 +455,16 @@ const QUESTION_ENDS: ReadonlyArray<
 
 describe("transcript views: the answers a person is drafting", () => {
   const drafted = () => readInterviewDraftSnapshot(CHAT_ADDRESS, QUESTION_ID);
+  /** How often the question's drafts were called gone, wherever they are saved. */
+  let calledGone = 0;
 
   beforeEach(() => {
+    calledGone = 0;
+    setDraftTargetsGoneListener(({ includes }) => {
+      if (includes({ ...CHAT_ADDRESS, blockId: QUESTION_ID }, null)) {
+        calledGone += 1;
+      }
+    });
     useInterviewDraftStore.getState().saveDraft(CHAT_ADDRESS, QUESTION_ID, {
       pageIndex: 0,
       answers: [{ selected: [], otherText: "typed", otherSelected: true }],
@@ -463,6 +472,7 @@ describe("transcript views: the answers a person is drafting", () => {
   });
 
   afterEach(() => {
+    setDraftTargetsGoneListener(null);
     useInterviewDraftStore.setState({ draftsByAddress: {} });
   });
 
@@ -479,9 +489,11 @@ describe("transcript views: the answers a person is drafting", () => {
 
       end(streamAt(harness.beside, 0).callbacks);
       expect(drafted()?.answers[0].otherText).toBe("typed");
+      expect(calledGone).toBe(0);
 
       end(streamAt(harness.session, 0).callbacks);
       expect(drafted()).toBeNull();
+      expect(calledGone).toBe(1);
       harness.handle.dispose();
     },
   );

@@ -162,7 +162,7 @@ function sentSince(
 }
 
 /** Those of `ordinals` that need a read, or that one has seated. */
-function withoutDrawnRows(
+export function withoutDrawnRows(
   window: TranscriptWindow,
   ordinals: readonly number[],
 ): readonly number[] {

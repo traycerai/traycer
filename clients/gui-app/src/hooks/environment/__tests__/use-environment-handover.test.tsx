@@ -34,8 +34,10 @@ vi.mock("@/lib/host", async (original) => ({
   }),
 }));
 import {
+  beginEnvironmentCloudOperation,
+  useEnvironmentCloud,
   useEnvironmentCloudMutation,
-  useEnvironmentCloudOperation,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -49,6 +51,11 @@ const put = {
   revision: null,
   from: null,
 };
+function useOperation() {
+  const source = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
+  return () => beginEnvironmentCloudOperation(source, handOver);
+}
 function wrapper({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={new QueryClient()}>
@@ -70,7 +77,7 @@ describe("environment hand-over", () => {
     "sends to scoped and active hosts: %s",
     async (active) => {
       f.active = active;
-      const { result } = renderHook(() => useEnvironmentCloudOperation(), {
+      const { result } = renderHook(() => useOperation(), {
         wrapper,
       });
       const answer = await result.current()(
@@ -81,6 +88,7 @@ describe("environment hand-over", () => {
         outcome: "saved",
         revision: null,
         refusedAt: null,
+        movedTo: null,
       });
       expect(f.scoped).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
         environmentId: "env-1",
@@ -91,17 +99,22 @@ describe("environment hand-over", () => {
   it.each(["reject", "not applied"])("keeps the write on %s", async (mode) => {
     if (mode === "reject") f.scoped.mockRejectedValue(new Error("offline"));
     else f.scoped.mockResolvedValue({ applied: false });
-    const { result } = renderHook(() => useEnvironmentCloudOperation(), {
+    const { result } = renderHook(() => useOperation(), {
       wrapper,
     });
     expect(
       await result.current()("environment.configuration.items.put", put),
-    ).toEqual({ outcome: "saved", revision: null, refusedAt: null });
+    ).toEqual({
+      outcome: "saved",
+      revision: null,
+      refusedAt: null,
+      movedTo: null,
+    });
     expect(f.toast).not.toHaveBeenCalled();
   });
   it("does not hand over a read", async () => {
     f.transport.mockResolvedValue({ status: 200, text: '{"items":[]}' });
-    const { result } = renderHook(() => useEnvironmentCloudOperation(), {
+    const { result } = renderHook(() => useOperation(), {
       wrapper,
     });
     expect(
@@ -113,19 +126,19 @@ describe("environment hand-over", () => {
   });
   it("hands over a refused write and preserves its answer", async () => {
     f.transport.mockResolvedValue({ status: 403, text: "{}" });
-    const { result } = renderHook(() => useEnvironmentCloudOperation(), {
+    const { result } = renderHook(() => useOperation(), {
       wrapper,
     });
     expect(
       await result.current()("environment.configuration.items.put", put),
-    ).toEqual({ outcome: "forbidden", refusedAt: null });
+    ).toEqual({ outcome: "forbidden", refusedAt: null, movedTo: null });
     expect(f.scoped).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
       environmentId: "env-1",
     });
   });
   it("does not hand over when authn throws", async () => {
     f.transport.mockRejectedValue(new Error("offline"));
-    const { result } = renderHook(() => useEnvironmentCloudOperation(), {
+    const { result } = renderHook(() => useOperation(), {
       wrapper,
     });
     await expect(
@@ -140,13 +153,18 @@ describe("environment hand-over", () => {
       const unanswered = () => new Promise(() => undefined);
       f.scoped.mockImplementation(unanswered);
       f.other.mockImplementation(unanswered);
-      const { result } = renderHook(() => useEnvironmentCloudOperation(), {
+      const { result } = renderHook(() => useOperation(), {
         wrapper,
       });
 
       expect(
         await result.current()("environment.configuration.items.put", put),
-      ).toEqual({ outcome: "saved", revision: null, refusedAt: null });
+      ).toEqual({
+        outcome: "saved",
+        revision: null,
+        refusedAt: null,
+        movedTo: null,
+      });
 
       expect(f.scoped).toHaveBeenCalledOnce();
     },

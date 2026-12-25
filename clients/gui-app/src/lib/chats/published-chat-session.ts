@@ -510,6 +510,7 @@ export function publishedChatSessionState(
     readOlderFocusedRows: () => "done",
     transcriptReadsSettled: true,
     sendMessage: () => null,
+    retryUnsentMessage: () => false,
     returnSeededUserMessage: () => undefined,
     sendSeededUserMessage: () => null,
     deleteMessageSuffix: () => null,

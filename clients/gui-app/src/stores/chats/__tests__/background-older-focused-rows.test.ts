@@ -13,6 +13,7 @@ import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { setMobileApp } from "@/lib/mobile-app";
 import { loadTranscriptInBackground } from "@/stores/chats/background-transcript";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { MAX_OUTSTANDING_HYDRATION_REQUESTS } from "@/stores/chats/recovery-ledger";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   isOrdinalSeated,
@@ -164,6 +165,19 @@ function send(store: StoreApi<ChatSessionState>): void {
   if (sent === null) throw new Error("the send was refused");
 }
 
+function turnIs(session: FakeStream, running: boolean): void {
+  session.callbacks.onTurnStateChanged({
+    kind: "turnStateChanged",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    runStatus: running ? "running" : "idle",
+    activeTurn: running ? runningActiveTurn() : null,
+    turnInProgress: running,
+    sendWouldQueue: running,
+  });
+}
+
 describe("the older Focused rows behind the person", () => {
   it("are read upward, every page, before Detailed is opened", () => {
     const transcript = pagedChat();
@@ -286,19 +300,7 @@ describe("the older Focused rows behind the person", () => {
       0,
     );
     views.rest("detailed");
-    const turnIs = (running: boolean): void => {
-      session.callbacks.onTurnStateChanged({
-        kind: "turnStateChanged",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        runStatus: running ? "running" : "idle",
-        activeTurn: running ? runningActiveTurn() : null,
-        turnInProgress: running,
-        sendWouldQueue: running,
-      });
-    };
-    turnIs(true);
+    turnIs(session, true);
     // A row arrives without its body, so Detailed loses the screen it had.
     streamAt(harness.beside, 0).callbacks.onIndexChanged(
       indexChanged({
@@ -326,7 +328,7 @@ describe("the older Focused rows behind the person", () => {
     );
     expect(openBehind).not.toHaveBeenCalled();
 
-    turnIs(false);
+    turnIs(session, false);
     rest(2_000);
     rest(0);
     expect(openBehind.mock.calls).toEqual([["detailed"]]);
@@ -495,5 +497,145 @@ describe("the older Focused rows behind the person", () => {
 
     expect(stream.ranges).toHaveLength(1);
     expect(harness.beside.opened).toHaveLength(0);
+  });
+});
+
+describe("the stream of Detailed behind the person", () => {
+  const ROWS = 20;
+  const grown = chatOf(ROWS + 40, () => false);
+
+  /** Focused held whole, and Detailed opened behind it but not answered. */
+  function openedBehind(turn: "running" | "ended") {
+    const { harness, stream, under } = focusedOnScreen(
+      chatOf(ROWS, () => false),
+      0,
+    );
+    if (turn === "running") turnIs(stream, true);
+    rest(2_000);
+    rest(0);
+    expect(harness.beside.opened).toHaveLength(1);
+    let rowCount = ROWS;
+    return {
+      harness,
+      stream,
+      under,
+      behind: streamAt(harness.beside, 0),
+      focused: viewsOf(harness).storeOf("focused"),
+      /** The chat grows by one row, which comes without its body. */
+      grow: () => {
+        rowCount += 1;
+        stream.callbacks.onIndexChanged(
+          indexChanged({
+            epoch: 1,
+            rowCount,
+            indexRevision: rowCount - ROWS,
+            changes: [
+              { type: "appended", entries: [grown.entries[rowCount - 1]] },
+            ],
+          }),
+        );
+      },
+    };
+  }
+
+  /** Closed at once, and opened anew 2 s after the person's last read. */
+  function expectAnew(harness: Harness, behind: FakeStream): void {
+    expect(behind.closed).toBe(true);
+    rest(1_999);
+    expect(harness.beside.opened).toHaveLength(1);
+    rest(1);
+    rest(0);
+    expect(harness.beside.opened).toHaveLength(2);
+    expect(streamAt(harness.beside, 1).closed).toBe(false);
+  }
+
+  it("is closed by a scroll, and opened anew", () => {
+    const { harness, under, behind } = openedBehind("ended");
+    expect(behind.closed).toBe(false);
+    under.readerScrolled();
+    expectAnew(harness, behind);
+  });
+
+  it("stays open through a scroll once Detailed has its screen", () => {
+    const { harness, under, behind } = openedBehind("ended");
+    deliver(
+      behind,
+      "detailed",
+      chatOf(ROWS, () => false),
+      0,
+    );
+    under.readerScrolled();
+    rest(10_000);
+    expect(behind.closed).toBe(false);
+    expect(harness.beside.opened).toHaveLength(1);
+  });
+
+  it("is closed by a read of the newest row where no turn runs", () => {
+    const { harness, stream, behind, grow } = openedBehind("ended");
+    grow();
+    expect(stream.ranges).toHaveLength(1);
+    expect(behind.closed).toBe(true);
+
+    rest(10_000);
+    expect(harness.beside.opened).toHaveLength(1);
+    answerLastAsk(stream, grown);
+    rest(0);
+    expect(harness.beside.opened).toHaveLength(2);
+  });
+
+  it("stays open while a running turn grows, its reads unanswered", () => {
+    const { harness, stream, behind, grow } = openedBehind("running");
+    for (let row = 0; row < 40; row += 1) grow();
+    expect(stream.ranges.length).toBeGreaterThan(1);
+    expect(behind.closed).toBe(false);
+
+    turnIs(stream, false);
+    expect(behind.closed).toBe(false);
+    expect(harness.beside.opened).toHaveLength(1);
+  });
+
+  it("is closed by a read above a running turn", () => {
+    // More than the limit, so the oldest rows are not loaded.
+    const transcript = chatWithLongTexts(80, () => 100_000);
+    const { harness, stream } = focusedOnScreen(transcript, 75);
+    turnIs(stream, true);
+    rest(2_000);
+    answerPages(stream, transcript);
+    rest(0);
+    const behind = streamAt(harness.beside, 0);
+    expect(behind.closed).toBe(false);
+
+    viewsOf(harness).storeOf("focused").getState().holdTranscriptOrdinal(2);
+    expect(askAt(stream, -1).toOrdinal).toBe(2);
+    expect(behind.closed).toBe(true);
+  });
+
+  it("is closed by a jump to the newest row of a running turn", () => {
+    const { harness, stream, focused, behind, grow } = openedBehind("running");
+    grow();
+    expect(behind.closed).toBe(false);
+    focused.getState().requestTranscriptOrdinal(ROWS);
+    expect(behind.closed).toBe(true);
+
+    rest(10_000);
+    expect(harness.beside.opened).toHaveLength(1);
+    answerLastAsk(stream, grown);
+    rest(0);
+    expect(harness.beside.opened).toHaveLength(2);
+  });
+
+  it("waits for the read that takes over from ones never answered", () => {
+    const { harness, stream, behind, grow } = openedBehind("ended");
+    for (let row = 0; row <= MAX_OUTSTANDING_HYDRATION_REQUESTS; row += 1)
+      grow();
+    expect(behind.closed).toBe(true);
+    const widerRead = askAt(stream, -1);
+    for (const ask of stream.ranges.slice(0, -1)) answerAsk(stream, grown, ask);
+    rest(10_000);
+    expect(harness.beside.opened).toHaveLength(1);
+
+    answerAsk(stream, grown, widerRead);
+    rest(0);
+    expect(harness.beside.opened).toHaveLength(2);
   });
 });

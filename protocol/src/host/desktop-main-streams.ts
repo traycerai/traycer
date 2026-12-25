@@ -13,6 +13,7 @@ import {
   browserSessionsV210,
   browserSessionsV211,
   browserSessionsV212,
+  browserSessionsV213,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserSessionsV10 } from "@traycer/protocol/host/browser/contracts-v1";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
@@ -63,7 +64,7 @@ export const BROWSER_SESSIONS_STREAM_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -114,6 +115,7 @@ export const BROWSER_SESSIONS_STREAM_DEFINITION = {
         10: { contract: browserSessionsV210 },
         11: { contract: browserSessionsV211 },
         12: { contract: browserSessionsV212 },
+        13: { contract: browserSessionsV213 },
       },
     },
   },

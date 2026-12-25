@@ -12,15 +12,29 @@ import {
   answer,
   createHarness,
   inIndex,
+  oneRow,
   streamAt,
   viewsOf,
   type FakeStream,
   type Harness,
 } from "./chat-transcript-views-harness";
-import { chatOf, deliver, snapshotOf } from "./focused-exchange-chat-fixtures";
-import { hostSkeleton, type HostTranscript } from "./held-records-host-fixture";
+import {
+  answerLastAsk,
+  chatOf,
+  deliver,
+  snapshotOf,
+} from "./focused-exchange-chat-fixtures";
+import {
+  hostSkeleton,
+  hostSnapshot,
+  runningTurnTranscript,
+  type HostTranscript,
+} from "./held-records-host-fixture";
 
-/** A row kept loaded in the Detailed view wherever its index lists it. */
+/**
+ * The screen a jump opens on kept loaded in the Detailed view, wherever its
+ * index lists the jump's row.
+ */
 
 // Sixty rows with the newest twenty loaded: only a hold asks for an early one.
 const ROWS = 60;
@@ -61,6 +75,10 @@ function renumber(
   );
 }
 
+/** The screen that opens on the row at `ordinal`, one row of it above. */
+const screenOn = (ordinal: number): readonly number[] =>
+  Array.from({ length: 10 }, (_unused, at) => ordinal - 1 + at);
+
 /** Lets the hold follow the write it saw. */
 const followed = (): Promise<void> => Promise.resolve();
 
@@ -75,7 +93,7 @@ function heldRow() {
   const release = holdDetailedRow(views, ROW_ID);
   const store = () => views.storeOf("detailed");
   const held = () => store().getState().heldReadOrdinals;
-  expect(held()).toEqual([2]);
+  expect(held()).toEqual(screenOn(2));
   return { harness, stream, release, store, held };
 }
 
@@ -96,11 +114,11 @@ describe("holdDetailedRow", () => {
     renumber(stream, moved, 2);
     await followed();
 
-    expect(held()).toEqual([5]);
+    expect(held()).toEqual(screenOn(5));
     expect(
       stream.ranges
         .slice(asked)
-        .some((ask) => ask.fromOrdinal <= 5 && ask.toOrdinal >= 5),
+        .some((ask) => ask.fromOrdinal <= 4 && ask.toOrdinal >= 13),
     ).toBe(true);
     release();
     expect(held()).toEqual([]);
@@ -115,7 +133,7 @@ describe("holdDetailedRow", () => {
 
     renumber(stream, moved, 3);
     await followed();
-    expect(held()).toEqual([5]);
+    expect(held()).toEqual(screenOn(5));
   });
 
   it("keeps the hold through a rebuild of the same epoch", async () => {
@@ -131,8 +149,8 @@ describe("holdDetailedRow", () => {
     await followed();
 
     expect(seen.length).toBeGreaterThan(0);
-    for (const ordinals of seen) expect(ordinals).toEqual([2]);
-    expect(held()).toEqual([2]);
+    for (const ordinals of seen) expect(ordinals).toEqual(screenOn(2));
+    expect(held()).toEqual(screenOn(2));
   });
 
   it("holds nothing after a release that beats the move", async () => {
@@ -152,7 +170,7 @@ describe("holdDetailedRow", () => {
 
     renumber(stream, moved, 2);
     await followed();
-    expect(held()).toEqual([2, 5]);
+    expect(held()).toEqual([2, ...screenOn(5)]);
     release();
 
     expect(held()).toEqual([2]);
@@ -173,10 +191,37 @@ describe("holdDetailedRow", () => {
     deliver(streamAt(harness.beside, 0), "detailed", chat, TAIL_FROM);
     await followed();
 
-    expect(held()).toEqual([2]);
+    expect(held()).toEqual(screenOn(2));
     expect(sessionHeld()).toEqual([]);
     release();
     expect(held()).toEqual([]);
     expect(sessionHeld()).toEqual([]);
+  });
+
+  it("leaves out the rows it draws from a running turn below the row", () => {
+    const harness = createHarness("focused", true);
+    harnesses.push(harness);
+    const running = runningTurnTranscript([]);
+    answer(streamAt(harness.session, 0), inIndex("focused", oneRow("mine", 1)));
+    const views = viewsOf(harness);
+    views.open("detailed");
+    const stream = streamAt(harness.beside, 0);
+    answer(stream, hostSnapshot(running, 1));
+    const { getState } = views.storeOf("detailed");
+    const newest = [48, 49, 50, 51, 52, 53];
+    getState().holdTranscriptOrdinals(newest);
+    stream.callbacks.onSkeletonChunk(
+      hostSkeleton(running, 1, {
+        fromOrdinal: 0,
+        toOrdinal: running.rows.length,
+      }),
+    );
+    answerLastAsk(stream, running);
+
+    const release = holdDetailedRow(views, running.entries[39].rowId);
+
+    // 40 is the person's message the turn answers.
+    expect(getState().heldReadOrdinals).toEqual([...newest, 38, 39, 40]);
+    release();
   });
 });

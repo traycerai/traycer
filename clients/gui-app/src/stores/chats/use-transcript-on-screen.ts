@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -44,6 +45,17 @@ interface TranscriptOnScreen {
   readonly session: StoreApi<ChatSessionState>;
   /** Whether that view has the rows it opens on. */
   readonly loaded: boolean;
+}
+
+/** Where the wanted view opens. */
+interface WantedOpening {
+  readonly opening: ViewOpening;
+  /**
+   * Whether the list of a chat that opens shows its newest rows until those at
+   * the opening have loaded, as on a phone. Only those are waited for then. A
+   * view that takes the place of another one opens at its place.
+   */
+  readonly newestFirst: boolean;
 }
 
 /** What the transcript's list reads live: the session its rows come from. */
@@ -96,7 +108,7 @@ export function useTranscriptOnScreen(
   handle: ChatSessionStoreHandle,
   wanted: TranscriptIndex | null,
   carried: TranscriptWindow | null,
-  opening: ViewOpening,
+  { opening, newestFirst }: WantedOpening,
 ): TranscriptOnScreen {
   const views = handle.transcripts ?? null;
   const [drawn, setDrawn] = useState<DrawnTranscript>({
@@ -113,10 +125,14 @@ export function useTranscriptOnScreen(
     next,
   );
   const replaces = onScreen !== null && onScreen !== next;
+  const atTheNewest = useMemo(
+    () => ({ ...opening, savedPlace: null }),
+    [opening],
+  );
   useLateSwitch(handle, next, replaces, setDrawn);
   const nextLoaded = useFirstScreenLoaded(nextSession, {
     index: next,
-    opening,
+    opening: newestFirst && !replaces && !late ? atTheNewest : opening,
     replaces: replaces || late,
     standing: standingOf({ known: known !== null, behind, replaces, late }),
   });

@@ -473,6 +473,35 @@ describe("useFirstScreenLoaded for a Detailed view that replaces another", () =>
     expect(stream.ranges).toHaveLength(2);
   });
 
+  it("reads no rows between two places when the view opens at another one", () => {
+    const { stream, store } = beside(snapshotOf(chat, 54));
+    indexed(stream, chat, 0, 60);
+    const openingAt = (ordinal: number): ViewOpening => ({
+      savedPlace: {
+        mode: "free-scrolling",
+        anchorMessageId: chat.entries[ordinal].rowId,
+        anchorIndex: ordinal,
+        offset: 0,
+      },
+      oldHistory: null,
+    });
+    const { rerender } = renderHook(
+      ({ opening }: { readonly opening: ViewOpening }) =>
+        useFirstScreenLoaded(store, {
+          index: "detailed",
+          opening,
+          replaces: true,
+          standing: "current",
+        }),
+      { initialProps: { opening: openingAt(5) } },
+    );
+    expect(store.getState().heldReadOrdinals.at(0)).toBe(5);
+
+    rerender({ opening: openingAt(30) });
+
+    expect(store.getState().heldReadOrdinals.at(0)).toBe(30);
+  });
+
   it("reads that one screen first where nothing is in", () => {
     const { stream, store } = beside(snapshotOf(chat, 60));
     const { result } = switchTo(store);

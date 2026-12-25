@@ -31,6 +31,9 @@ import {
   around,
   emitPaged,
   expectLandedOn,
+  HELPER_ITEM,
+  HELPER_ROW,
+  helperChat,
   highlighted,
   HIDDEN_READ,
   jumpTo,
@@ -39,6 +42,7 @@ import {
   mountedRow,
   openedReads,
   personTurns,
+  pressHelper,
   rowOf,
   scrollTop,
   sends,
@@ -251,5 +255,45 @@ describe("a jump in the Focused view", () => {
         '[data-block-id="send-2"][data-navigation-highlighted="true"]',
       ),
     ).not.toBeNull();
+  });
+});
+
+describe("a press on a running helper that later turns hold again", () => {
+  async function openWithHelper(start: "hidden" | "drawn"): Promise<void> {
+    const messages = helperChat(start);
+    await openTile({ version: 1, state: "new" }, PLAIN);
+    emitPaged(
+      {
+        callbacks: chatHarness.callbacks(),
+        rangeRequests: chatHarness.rangeRequests,
+      },
+      { messages, skeleton: skeletonOf(messages), epoch: 1, focused: false },
+      0,
+      [HELPER_ITEM],
+    );
+    await settleLegendList();
+    setLegendListScrollContainerScrollHeightOverride(3_000);
+    await settleLegendList();
+  }
+
+  it("stays put when Focused hides the starting turn, then lands Detailed on it", async () => {
+    await openWithHelper("hidden");
+    const before = scrollTop();
+
+    await pressHelper();
+
+    expect(scrollTop()).toBe(before);
+    expect(highlighted()).toBe(0);
+
+    await showDetailed();
+    expectLandedOn(HELPER_ROW);
+  });
+
+  it("lands on the starting turn when Focused draws it", async () => {
+    await openWithHelper("drawn");
+
+    await pressHelper();
+
+    expectLandedOn(HELPER_ROW);
   });
 });

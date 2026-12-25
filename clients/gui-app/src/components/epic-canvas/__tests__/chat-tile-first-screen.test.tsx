@@ -3,13 +3,15 @@
  * screen: a Focused view keeps its loading state until they are loaded.
  */
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { act, screen, waitFor } from "@testing-library/react";
 import {
   advanceLegendListTime,
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import * as mobileViewport from "@/hooks/ui/use-mobile-viewport";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import {
   clearNewTaskBots,
@@ -28,9 +30,11 @@ import {
   emitPaged,
   mountedRow,
   personMessage,
+  scrollTop,
   skeletonOf,
   type PagedChat,
   type PagedStream,
+  wheelTo,
 } from "./chat-tile-focused-jump-scene";
 import { publishBot } from "./chat-tile-old-history-harness";
 import {
@@ -42,6 +46,11 @@ import {
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+
+// The phone's message box, with the theme it reads.
+vi.mock("@/components/home/mobile/composer-options-sheet", () => ({
+  ComposerOptionsSheet: () => null,
+}));
 
 const ROWS = 30;
 const NEWEST = ROWS - 1;
@@ -175,6 +184,7 @@ beforeEach(() => {
   streams.length = 0;
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   releaseRecordList();
   clearNewTaskBots();
   cleanUpQueueEditTileTest();
@@ -273,5 +283,121 @@ describe("a switch to Detailed whose stream does not answer", () => {
     expect(rowsOnScreen()).toEqual(
       expect.arrayContaining([rowId(NEWEST - 1), rowId(NEWEST)]),
     );
+  });
+});
+
+/** Answers every ask of `stream`, and those that follow, until none comes. */
+async function answerAll(stream: PagedStream, chat: PagedChat): Promise<void> {
+  await settleLegendList();
+  for (
+    let request = stream.rangeRequests.shift();
+    request !== undefined;
+    request = stream.rangeRequests.shift()
+  ) {
+    answerRange(stream, chat, request);
+    await settleLegendList();
+  }
+}
+
+/** The stream of the view just picked, or loading behind this one, sends its index. */
+function sendIndex(stream: PagedStream, chat: PagedChat): void {
+  act(() => {
+    stream.callbacks.onConnectionStatus("open", null, null, null);
+  });
+  emitPaged(stream, chat, NEWEST, []);
+}
+
+const ordinalsOf = (request: ChatLoadRangeRequest): readonly number[] => [
+  request.fromOrdinal,
+  request.toOrdinal,
+];
+
+describe("a switch by a reader who is scrolled up", () => {
+  /** Row 8 begins 40 px above the top, and row 15 is cut by the bottom. */
+  const SCROLLED_TO = 8 * 90 + 40;
+  const READING = [8, 9, 10, 11, 12, 13, 14, 15].map(rowId);
+
+  it.each([
+    { screenOf: "a computer", to: "Detailed", asked: [8, 17] },
+    { screenOf: "a computer", to: "Focused", asked: [7, 25] },
+    { screenOf: "a phone", to: "Detailed", asked: [8, 17] },
+    { screenOf: "a phone", to: "Focused", asked: [7, 25] },
+  ])(
+    "asks for the rows being read, draws them first and stays there: $screenOf, to $to",
+    async ({ screenOf, to, asked }) => {
+      vi.spyOn(mobileViewport, "useIsMobileViewport").mockReturnValue(
+        screenOf === "a phone",
+      );
+      const toFocused = to === "Focused";
+      setCourierDetailedView(CHAT_ARTIFACT.id, toFocused);
+      const from = botChat(!toFocused);
+      const stream = await openOnNewestRow(from);
+      await answerAll(stream, from);
+      await wheelTo(SCROLLED_TO);
+      await answerAll(stream, from);
+      expect(rowsOnScreen().toSorted()).toEqual(READING.toSorted());
+      const before = streams.length;
+
+      act(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, !toFocused);
+      });
+      const picked = streams[before];
+      const chat = botChat(toFocused);
+      sendIndex(picked, chat);
+
+      expect(picked.rangeRequests.map(ordinalsOf)).toEqual([asked]);
+      answerRange(picked, chat, picked.rangeRequests[0]);
+      expect(rowsOnScreen()).toEqual(READING);
+      expect(placeholdersOnScreen()).toBe(0);
+      expect(scrollTop()).toBe(SCROLLED_TO);
+
+      picked.rangeRequests.length = 0;
+      await answerAll(picked, chat);
+      expect(rowsOnScreen().toSorted()).toEqual(READING.toSorted());
+      expect(scrollTop()).toBe(SCROLLED_TO);
+    },
+  );
+});
+
+describe("a view loaded behind the one on screen", () => {
+  it("holds the newest rows for a reader at the end, though it was left further up itself", async () => {
+    saveChatTabState({
+      identity: {
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        hostId: CHAT_ARTIFACT.hostId,
+      },
+      mode: "free-scrolling",
+      anchorMessageId: rowId(SAVED),
+      anchorRowKey: rowId(SAVED),
+      anchorIndex: SAVED,
+      offset: 0,
+    });
+    const focused = botChat(true);
+    const stream = await openOnNewestRow(focused);
+    await answerAll(stream, focused);
+    // The chat has been quiet for long enough, and its older rows are read.
+    for (let waited = 0; streams.length < 2 && waited < 10; waited += 1) {
+      await advanceLegendListTime(1_000);
+      await answerAll(stream, focused);
+    }
+    const behind = streams[1];
+    const detailed = botChat(false);
+    sendIndex(behind, detailed);
+    expect(behind.rangeRequests.map(ordinalsOf)).toEqual([
+      [NEWEST - 9, NEWEST - 1],
+    ]);
+    await answerAll(behind, detailed);
+
+    act(() => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    });
+
+    expect(loadingState()).toBeNull();
+    await settleLegendList();
+    expect(rowsOnScreen()).toContain(rowId(NEWEST));
+    expect(placeholdersOnScreen()).toBe(0);
+    expect(behind.rangeRequests).toEqual([]);
   });
 });

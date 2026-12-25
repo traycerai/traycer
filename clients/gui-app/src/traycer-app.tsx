@@ -75,6 +75,7 @@ import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { SupportContextRegistryBridge } from "@/providers/support-context-registry-bridge";
 import { SupportEnvironmentBridge } from "@/providers/support-environment-bridge";
+import { SupportRotationsRead } from "@/providers/support-rotations-read";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeAuthSessionBridge } from "@/providers/windows-bridge-auth-session";
 import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
@@ -272,6 +273,9 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         that clears a refusal is heard while the error screen
                         is up, for as long as the runtime lives. */}
                       <DoorClearStatusRead />
+                      {/* As far up, so a report opened on the error screen
+                        still reads what it sends. */}
+                      <SupportRotationsRead />
                       <HostCompatibilityProvider>
                         <AppHostReadinessController
                           router={router}

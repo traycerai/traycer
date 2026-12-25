@@ -25,7 +25,10 @@ import {
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  type ChatTranscriptJumpTarget,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import {
   CHAT_ARTIFACT,
@@ -73,6 +76,20 @@ export function readBlock(
   };
 }
 
+/** A line of the bot's own work, where a long turn starts a new list row. */
+export function textBlock(
+  blockId: string,
+  at: number,
+): Record<string, unknown> {
+  return {
+    type: "text",
+    blockId,
+    status: "completed",
+    timestamp: at,
+    text: `Working on ${blockId}.`,
+  };
+}
+
 export function sends(from: number, count: number): Message[] {
   return Array.from({ length: count }, (_unused, offset) => {
     const index = from + offset;
@@ -90,11 +107,7 @@ export function personMessage(messageId: string, at: number): UserMessage {
   });
 }
 
-export function jumpTo(
-  target:
-    | { readonly kind: "message"; readonly messageId: string }
-    | { readonly kind: "block"; readonly blockId: string },
-): void {
+export function jumpTo(target: ChatTranscriptJumpTarget): void {
   act(() => {
     useChatTranscriptJumpStore
       .getState()
@@ -213,6 +226,80 @@ export function mixedTurn(): Message {
 
 export function around(turn: Message): Message[] {
   return [opening(), ...sends(0, 4), turn, ...sends(60, 10)];
+}
+
+const HELPER_BLOCK = "helper-block";
+/** The row of the turn that started the helper. */
+export const HELPER_ROW = "assistant:turn-message-helper";
+/** The last turn that holds a copy of the helper's block, and its row. */
+export const LAST_COPY_MESSAGE = "message-copy-2";
+export const LAST_COPY_ROW = "assistant:turn-message-copy-2";
+
+/** The helper's block; only the turn that started it holds its task. */
+export function helperBlock(
+  task: string | null,
+  at: number,
+): Record<string, unknown> {
+  return {
+    type: "subagent",
+    blockId: HELPER_BLOCK,
+    status: "streaming",
+    timestamp: at,
+    name: task === null ? null : "general",
+    agentType: null,
+    task,
+    progressUpdates: task === null ? ["Reading the notes"] : [],
+    result: null,
+    startedAt: at,
+  };
+}
+
+/** A turn after the helper's start: a send to the person, and a copy. */
+function copyTurn(messageId: string, at: number): Message {
+  return assistantRecord(messageId, at, [
+    sendBlock(`send-${messageId}`, at),
+    helperBlock(null, at + 1),
+  ]);
+}
+
+/**
+ * A chat whose helper outlived the turn that started it, so two later turns
+ * hold its block again. Focused hides the starting turn when the helper is all
+ * it holds, and draws it without the card when it also sent a message.
+ */
+export function helperChat(start: "hidden" | "drawn"): Message[] {
+  return [
+    opening(),
+    ...sends(0, 4),
+    personMessage("message-before-helper", 129),
+    assistantRecord("message-helper", 130, [
+      helperBlock("Check the notes", 130),
+      ...(start === "drawn" ? [sendBlock("send-helper", 131)] : []),
+    ]),
+    personMessage("message-before-copy-1", 134),
+    copyTurn("message-copy-1", 135),
+    personMessage("message-before-copy-2", 139),
+    copyTurn(LAST_COPY_MESSAGE, 140),
+    ...sends(60, 10),
+  ];
+}
+
+export const HELPER_ITEM: BackgroundItem = {
+  taskId: "task-helper",
+  kind: "subagent",
+  title: "Slow helper",
+  blockId: HELPER_BLOCK,
+  parentTaskId: null,
+  scheduledFor: null,
+};
+
+/** A press on the helper in the Background panel, the one item it lists. */
+export async function pressHelper(): Promise<void> {
+  fireEvent.click(
+    screen.getByRole("button", { name: /Background.*1 running/ }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Slow helper/ }));
+  await settleLegendList();
 }
 
 export function openedReads(): string[] {

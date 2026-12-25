@@ -153,6 +153,7 @@ import {
   type Dispatch,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
 } from "react";
 import {
   ChatOpencodeLineContext,
@@ -199,12 +200,19 @@ import type {
   OpenChatQueuedPromptItem,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBinding,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
   type ChatTranscriptLayoutHandle,
 } from "@/components/chat/chat-messages";
+import {
+  jumpLandingPlace,
+  jumpToOpenAt,
+} from "@/components/chat/chat-messages-scroll-helpers";
 import {
   isWaitingPersonSend,
   localSendHiddenPromptIds,
@@ -258,6 +266,7 @@ import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-se
 import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import {
   HeldSendContext,
+  UnsentSendContext,
   WaitingSendContext,
   type HeldSend,
 } from "@/components/chat/waiting-send-context";
@@ -461,7 +470,10 @@ import { useChatTranscriptIndex } from "@/hooks/chats/use-chat-transcript-index"
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
-import { peekSavedChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import {
+  peekSavedChatTabState,
+  type SavedChatTabScrollState,
+} from "@/stores/chats/chat-tab-state-cache";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import { useChatExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
@@ -472,11 +484,14 @@ import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subs
 import {
   coldJumpOrdinal,
   approvalPlanLanding,
+  canAskForRow,
+  heldRowOfBlock,
+  HELD_ROW_WAIT_MS,
   hostLocatorForJumpTarget,
-  messageIdForBlock,
   isStreamingInterviewBlock,
   landingOfJumpTarget,
   locatedLanding,
+  messageIdForBlock,
   resolveApprovalJumpLanding,
   resolveRequestJumpTarget,
   scrollRequestRowToLoad,
@@ -510,6 +525,10 @@ import {
   useRemoteSessionPollReadiness,
   type HostReachability,
 } from "@/hooks/agent/use-host-reachability";
+import {
+  useUnrecordedChat,
+  type StatedChat,
+} from "@/hooks/chats/use-unrecorded-chat";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -519,6 +538,15 @@ import {
   useEvictedChatSend,
   type EvictedChatSend,
 } from "@/hooks/chats/use-evicted-chat-send";
+import {
+  unsentMessageRow,
+  useUnsentMessages,
+  useUnsentSends,
+} from "@/hooks/chats/use-unsent-messages";
+import {
+  unsentFolders,
+  type UnsentMessage,
+} from "@/stores/chats/unsent-message-store";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
 import { useOpenChangeHost } from "./use-open-change-host";
 import {
@@ -618,6 +646,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   createOpenChatRows,
   OpenChatRowsContext,
+  type OpenChatRows,
 } from "@/providers/open-chat-rows-context";
 import {
   selectOpeningHandoff,
@@ -720,6 +749,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import {
   messageFiles,
   NO_FILES,
+  type SendableContent,
   sendableOrTold,
   suppliedOrTold,
   type SuppliedFiles,
@@ -906,6 +936,12 @@ interface ChatTileProps {
 interface ChatTileSessionViewProps {
   readonly titleOwner?: ChatTitleOwner;
   readonly cloudChat?: CloudChatSummaryV13;
+  /** What a live chat with no record in the task is, as {@link useUnrecordedChat} says. */
+  readonly statedChat?: StatedChat;
+  /** {@link statedChat} is on its way: which view to draw is not known yet. */
+  readonly statedChatAwaited?: boolean;
+  /** The transcript was on screen before {@link statedChat} was known. */
+  readonly drawnBeforeStated?: boolean;
   readonly onRetryPublishedRead?: () => void;
   readonly ownerHostId?: string;
   /** The person whose chat a published copy is, as its tile names them. */
@@ -1901,6 +1937,13 @@ function useSettleLiveChatMove(input: {
   ]);
 }
 
+function openChatRowsOrNull(
+  rows: OpenChatRows,
+  fatalClose: ChatSessionState["fatalClose"],
+): OpenChatRows | null {
+  return fatalClose === null ? rows : null;
+}
+
 function LiveChatTile(props: ChatTileProps) {
   const chipIdentityMismatch = useAgentChipIdentityMismatch(
     props.node.instanceId,
@@ -1969,6 +2012,14 @@ function LiveChatTile(props: ChatTileProps) {
     parked,
     composing: useComposedWordHolds(composition.composing),
     arrival,
+  });
+  const unrecordedChat = useUnrecordedChat({
+    epicId,
+    chatId: node.id,
+    hostId: tabHostId,
+    ownerUserId: routingOwnerUserId ?? snapshotOwnerUserId ?? undefined,
+    record: chatRecord,
+    snapshotLoaded,
   });
   const onSandbox = useSandboxHostListed(tabHostId);
   // The session this tile acquired, for the transcript's own readers of it.
@@ -2243,10 +2294,13 @@ function LiveChatTile(props: ChatTileProps) {
                     >
                       <ChatTileCompositionContext value={composition}>
                         <OpenChatRowsContext
-                          value={fatalClose === null ? chatRows : null}
+                          value={openChatRowsOrNull(chatRows, fatalClose)}
                         >
                           <ChatTileSessionView
                             titleOwner={titleOwner}
+                            statedChat={unrecordedChat.stated}
+                            statedChatAwaited={unrecordedChat.awaited}
+                            drawnBeforeStated={unrecordedChat.drawnBefore}
                             handle={handle}
                             node={node}
                             viewTabId={viewTabId}
@@ -2919,22 +2973,29 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
     props.handle.store,
     (s) => s.retirementHold?.kind === "previous_run",
   );
+  const statedChat = props.cloudChat ?? props.statedChat;
   const cloudHistoryContext =
     useMemo((): PublishedCloudChatHistoryInfo | null => {
       if (
-        props.cloudChat === undefined &&
+        statedChat === undefined &&
         props.onRetryPublishedRead === undefined
       ) {
         return null;
       }
       return {
         chatId: props.node.id,
-        chatKind: props.cloudChat?.chatKind,
-        threadOf: props.cloudChat?.threadOf,
-        oldHistory: props.cloudChat?.oldHistory,
+        chatKind: statedChat?.chatKind,
+        threadOf: statedChat?.threadOf,
+        oldHistory: statedChat?.oldHistory,
+        drawnBefore: props.drawnBeforeStated,
         restartRead: props.onRetryPublishedRead,
       };
-    }, [props.cloudChat, props.node.id, props.onRetryPublishedRead]);
+    }, [
+      statedChat,
+      props.drawnBeforeStated,
+      props.node.id,
+      props.onRetryPublishedRead,
+    ]);
   return (
     <ChatSessionHandleContext value={props.handle}>
       <PublishedCloudChatHistoryContext value={cloudHistoryContext}>
@@ -2996,6 +3057,51 @@ function readOpenPoolSubscription(state: ChatSessionState): string | null {
   return state.connectionStatus === "open"
     ? state.poolSnapshotSubscriptionId
     : null;
+}
+
+function useCanAskHost(
+  handle: ChatSessionStoreHandle,
+  computerOutOfReach: boolean,
+): boolean {
+  const servedFromPool = handle.servingHostId === POOL_HOST_ID;
+  return useStore(handle.store, (s) =>
+    canAskForRow({
+      connectionStatus: s.connectionStatus,
+      servedFromPool,
+      poolSubscriptionId: s.poolSnapshotSubscriptionId,
+      computerOutOfReach,
+    }),
+  );
+}
+
+/**
+ * Whether a jump stops waiting for the host. The clock is the tile's own: a
+ * request to a peer that went silent settles only after its dials run out,
+ * which can outlast the jump.
+ */
+function useLocateGivenUp(args: {
+  readonly canAsk: boolean;
+  readonly jump: ChatTranscriptJumpRequest | undefined;
+  /** What the host is asked for, or `null` while it is asked for nothing. */
+  readonly target: TranscriptRowLocator | null;
+  readonly status: ChatLocateRowAnswer["status"];
+}): boolean {
+  const { canAsk, jump, status, target } = args;
+  const wait =
+    jump === undefined || target === null
+      ? null
+      : `${String(jump.requestId)}:${status}`;
+  const [spentWait, setSpentWait] = useState<string | null>(null);
+  useEffect(() => {
+    if (wait === null) return;
+    const timer = setTimeout(() => {
+      setSpentWait(wait);
+    }, HELD_ROW_WAIT_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [wait]);
+  return !canAsk || (wait !== null && spentWait === wait);
 }
 
 const LOCATE_WAITING: ChatLocateRowAnswer = { status: "waiting" };
@@ -3168,12 +3274,8 @@ function useReadViewOpening(
   const { currentEpicId } = props;
   const { id: chatId, instanceId } = props.node;
   const hostId = useTabHostId();
-  // On a phone the list keeps its newest rows on screen until the saved ones
-  // have loaded.
-  const opensAtSavedPlace = !useIsMobileViewport();
   const oldHistory = useDrawnOldHistory(chatId, courierSkin);
   return useCallback(() => {
-    if (!opensAtSavedPlace) return { savedPlace: null, oldHistory };
     const view = chatViewPersistenceIdentity(
       { tileInstanceId: instanceId, epicId: currentEpicId, chatId, hostId },
       courierSkin,
@@ -3182,15 +3284,52 @@ function useReadViewOpening(
       savedPlace: pendingHydrationRestore(view) ?? peekSavedChatTabState(view),
       oldHistory,
     };
-  }, [
-    chatId,
-    courierSkin,
-    currentEpicId,
-    hostId,
-    instanceId,
-    oldHistory,
-    opensAtSavedPlace,
-  ]);
+  }, [chatId, courierSkin, currentEpicId, hostId, instanceId, oldHistory]);
+}
+
+/** Reads what the view that is not on screen would open on if it were picked. */
+function useReadPickedOpening(
+  props: Pick<ChatTileSessionViewProps, "currentEpicId" | "node">,
+  courierSkin: boolean,
+  onScreen: RefObject<ChatTranscriptLayoutHandle | null>,
+): () => ViewOpening {
+  const readOpening = useReadViewOpening(props, courierSkin);
+  return () => {
+    const opening = readOpening();
+    const place = onScreen.current?.placeForOtherView() ?? opening.savedPlace;
+    return { ...opening, savedPlace: place };
+  };
+}
+
+/**
+ * What the view of the chat to be drawn opens on: the row of a jump that is
+ * under way, or else the reader's place in that view. Rows at a place the jump
+ * leaves would only keep the view away.
+ */
+function useViewOpening(
+  props: Pick<ChatTileSessionViewProps, "currentEpicId" | "node">,
+  courierSkin: boolean,
+  issued: ChatMessageScrollRequest | null,
+): ViewOpening {
+  const readOpening = useReadViewOpening(props, courierSkin);
+  const opening = useMemo(() => readOpening(), [readOpening]);
+  const jump = jumpToOpenAt(issued);
+  return useMemo(() => {
+    if (jump === null) return opening;
+    const landing = jumpLandingPlace(jump.messageId, jump.messageId);
+    return {
+      ...opening,
+      // A view with no such row opens at the reader's place, as its list does.
+      savedPlace: { ...landing, standIns: rowsOfPlace(opening.savedPlace) },
+    };
+  }, [jump, opening]);
+}
+
+/** The row a place opens at, and those that stand in for it. */
+function rowsOfPlace(place: SavedChatTabScrollState | null): readonly string[] {
+  if (place?.mode !== "free-scrolling") return [];
+  const row = place.anchorRowKey ?? place.anchorMessageId;
+  return row === null ? [] : [row, ...(place.standIns ?? [])];
 }
 
 // Hiding and revealing switch the transcript store during render. Let React
@@ -3198,17 +3337,23 @@ function useReadViewOpening(
 function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const visible = useTileBodyVisible();
   const courierSkin = useCourierChatSkin(props.node.id);
-  const readOpening = useReadViewOpening(props, courierSkin);
-  const opening = useMemo(() => readOpening(), [readOpening]);
+  const [issuedScrollRequest, setIssuedScrollRequest] =
+    useState<IssuedScrollRequest | null>(null);
+  const opening = useViewOpening(
+    props,
+    courierSkin,
+    issuedScrollRequest?.request ?? null,
+  );
+  const wantedIndex = useChatTranscriptIndex(props.handle);
   const {
     index,
     session: transcriptSession,
     loaded: opensLoaded,
   } = useTranscriptOnScreen(
     props.handle,
-    useChatTranscriptIndex(props.handle),
+    props.statedChatAwaited === true ? null : wantedIndex,
     props.carriedMoveTranscript?.transcriptWindow ?? null,
-    opening,
+    { opening, newestFirst: useIsMobileViewport() },
   );
   const { store, reveal } = useSurfaceViewStore(
     transcriptSession,
@@ -3225,6 +3370,8 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
         transcriptSession={transcriptSession}
         transcriptStore={store}
         opensLoaded={opensLoaded}
+        issuedScrollRequest={issuedScrollRequest}
+        setIssuedScrollRequest={setIssuedScrollRequest}
         transcriptReveal={reveal}
       />
     </TranscriptOnScreenContext>
@@ -3244,6 +3391,11 @@ interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
   readonly transcriptStore: StoreApi<ChatSessionState>;
   /** Whether that view has the rows it opens on. */
   readonly opensLoaded: boolean;
+  /** The jump the transcript's list has not reported landed or dropped yet. */
+  readonly issuedScrollRequest: IssuedScrollRequest | null;
+  readonly setIssuedScrollRequest: Dispatch<
+    SetStateAction<IssuedScrollRequest | null>
+  >;
   readonly transcriptReveal: SurfaceReveal | null;
 }
 
@@ -3420,7 +3572,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     courierSkin,
     loaded: view.transcriptLoaded,
     surfaceVisible: view.surfaceVisible,
-    readOpening: useReadViewOpening(props, !courierSkin),
+    readOpening: useReadPickedOpening(
+      props,
+      !courierSkin,
+      view.transcriptLayoutHandleRef,
+    ),
   });
   const onVisibleOrdinalRangeChange = useCallback(
     (range: OrdinalRange | null): void => {
@@ -3518,10 +3674,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     epicId: view.currentEpicId,
     chatId: view.node.id,
   });
+  const canAskHost = useCanAskHost(
+    viewHandle,
+    attachmentScope.computerOutOfReach,
+  );
   const systemOverlayActive = useAnySystemOverlayActive();
   const { openTile } = useEpicTileNavigation();
-  const [issuedScrollRequest, setIssuedScrollRequest] =
-    useState<IssuedScrollRequest | null>(null);
+  const { issuedScrollRequest, setIssuedScrollRequest } = props;
   const transcriptEpoch = view.transcriptWindow?.epoch ?? 0;
   const focusedLocate = useFocusedLocate(
     view.transcriptWindow,
@@ -3561,7 +3720,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
       dropPressedBlock();
       setIssuedScrollRequest({ request, session: transcriptSession });
     },
-    [dropPressedBlock, transcriptSession],
+    [dropPressedBlock, setIssuedScrollRequest, transcriptSession],
   );
   // Open-as-chat: one subagent card's conversation drawn over the transcript.
   // Held here because both halves of the tile follow it - the transcript draws
@@ -3615,8 +3774,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
   // here so the two navigations behave identically.
-  // `locatedRowId` is the row the host located the block in, for a block the
-  // held rows do not have.
+  // `locatedRowId` is the row to land on when the held rows cannot place the
+  // block: what a parked jump found, or a held row the caller settles for.
   const scrollToBlock = useCallback(
     (
       blockId: string,
@@ -3634,7 +3793,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
         return;
       }
       clearComposerHighlight();
-      const messageId = messageIdForBlock(messages, blockId) ?? locatedRowId;
+      const messageId =
+        heldRowOfBlock(messages, blockId, inFocusedIndex) ?? locatedRowId;
       if (messageId === null) {
         // A reduced turn leaves out the blocks Focused does not draw, so a miss
         // among Focused rows is not yet "no loaded row has it": the host says
@@ -3673,7 +3833,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   );
   const scrollToTranscriptBlock = useCallback(
     (blockId: string, card: ChatScrollCardKind): void => {
-      scrollToBlock(blockId, card, NO_GLIDE, null);
+      // The block is in a row on screen, and "Open in Detailed view" needs its
+      // landing set before Detailed's first frame.
+      const heldRowId = messageIdForBlock(messagesRef.current, blockId);
+      scrollToBlock(blockId, card, NO_GLIDE, heldRowId);
     },
     [scrollToBlock],
   );
@@ -3683,9 +3846,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
         item,
         view.lower.backgroundItems ?? [],
       );
-      scrollToBlock(target.blockId, target.card, NO_GLIDE, null);
+      const heldRowId = canAskHost
+        ? null
+        : messageIdForBlock(messagesRef.current, target.blockId);
+      scrollToBlock(target.blockId, target.card, NO_GLIDE, heldRowId);
     },
-    [scrollToBlock, view.lower.backgroundItems],
+    [canAskHost, scrollToBlock, view.lower.backgroundItems],
   );
   // Anchor on a message rather than on a card. The transcript's scroll request
   // wants a message id either way; `blockId: null` says "there is no card to
@@ -3832,7 +3998,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
         current?.request.requestId === requestId ? null : current,
       );
     },
-    [onScrollRequestSettled],
+    [onScrollRequestSettled, setIssuedScrollRequest],
   );
   // ...and a landing whose surface never reports (unmounted mid-flight, or a
   // request that never found its row) must not hold the ordinal forever.
@@ -3885,6 +4051,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     target: hostLocatorTarget,
     epoch: transcriptEpoch,
     focused: focusedLocate,
+  });
+  const locateGivenUp = useLocateGivenUp({
+    canAsk: canAskHost,
+    jump: transcriptJump,
+    target: hostLocatorTarget,
+    status: locateAnswer.status,
   });
   const holdRowInDetailed = useHoldRowInDetailed(viewHandle);
   const scrollRequest = useScrollRequestForView({
@@ -3981,6 +4153,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
       messages: view.messages,
       transcriptWindow: view.transcriptWindow,
       located,
+      locateGivenUp,
     });
     if (landing === null) {
       // Unresolved, and on the windowed line that is routinely because the
@@ -4039,6 +4212,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     // the two target kinds that need it - exactly as `view.messages` is for
     // every other kind.
     locateAnswer,
+    locateGivenUp,
     poolStream,
     pendingComposerInterviewBlockId,
     props.node.id,
@@ -4295,85 +4469,95 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                             >
                               <ChatQuoteJumpContext value={quoteJump}>
                                 <HeldSendContext value={view.heldSends}>
-                                  <WaitingSendContext value={view.waitingSend}>
-                                    <ChatSessionMessagesSurface
-                                      readerSession={readerSession}
-                                      oldHistory={oldHistory}
-                                      workerSkillChanges={
-                                        view.workerSkillChanges
-                                      }
-                                      snapshotLoaded={view.transcriptLoaded}
-                                      opening={view.drawsOpening}
-                                      messageInput={
-                                        view.lower.access.messageInput
-                                      }
-                                      thinkingTokensSource={view.handle.store}
-                                      connectionStatus={view.connectionStatus}
-                                      fatalClose={view.fatalClose}
-                                      preSnapshotRetries={
-                                        view.preSnapshotRetries
-                                      }
-                                      onRetry={view.onChatRetryFromUser}
-                                      preContent={view.preContent}
-                                      restoreContext={view.restoreContext}
-                                      node={view.node}
-                                      taskTitle={view.taskTitle}
-                                      epicId={view.currentEpicId}
-                                      viewTabId={view.viewTabId}
-                                      tabHostId={view.tabHostId}
-                                      ownerUserId={
-                                        view.lower.access.ownerUserId
-                                      }
-                                      workspaceRoots={view.linkResolutionRoots}
-                                      messages={view.messages}
-                                      activeTurnId={view.activeTurnId}
-                                      transcriptWindow={view.transcriptWindow}
-                                      holdTranscriptOrdinal={
-                                        holdTranscriptOrdinal
-                                      }
-                                      onRowsDrawn={onRowsDrawn}
-                                      onReaderMoved={onReaderScrolled}
-                                      transcriptJumpPending={
-                                        transcriptJump !== undefined
-                                      }
-                                      onVisibleOrdinalRangeChange={
-                                        onVisibleOrdinalRangeChange
-                                      }
-                                      onFindReadOrdinalChange={
-                                        onFindReadOrdinalChange
-                                      }
-                                      baselineEpoch={
-                                        view.transcriptBaselineEpoch
-                                      }
-                                      layoutHandleRef={
-                                        view.transcriptLayoutHandleRef
-                                      }
-                                      hydrationSequence={
-                                        view.transcriptHydrationSequence
-                                      }
-                                      coldRewrittenMessageIds={
-                                        view.coldRewrittenMessageIds
-                                      }
-                                      backgroundItems={
-                                        view.lower.backgroundItems
-                                      }
-                                      scrollRequest={scrollRequest}
-                                      onScrollRequestSettled={
-                                        onSurfaceScrollRequestSettled
-                                      }
-                                      surfaceVisible={view.surfaceVisible}
-                                      systemOverlayActive={systemOverlayActive}
-                                      getMessageActions={view.getMessageActions}
-                                      nextStepActions={view.nextStepActions}
-                                      planActions={view.planActions}
-                                      composerOverlayHeight={
-                                        lowerSurfacesElement === null
-                                          ? 0
-                                          : lowerSurfacesHeight
-                                      }
-                                      subagentDrillIn={subagentDrillIn}
-                                    />
-                                  </WaitingSendContext>
+                                  <UnsentSendContext value={view.unsentSends}>
+                                    <WaitingSendContext
+                                      value={view.waitingSend}
+                                    >
+                                      <ChatSessionMessagesSurface
+                                        readerSession={readerSession}
+                                        oldHistory={oldHistory}
+                                        workerSkillChanges={
+                                          view.workerSkillChanges
+                                        }
+                                        snapshotLoaded={view.transcriptLoaded}
+                                        opening={view.drawsOpening}
+                                        messageInput={
+                                          view.lower.access.messageInput
+                                        }
+                                        thinkingTokensSource={view.handle.store}
+                                        connectionStatus={view.connectionStatus}
+                                        fatalClose={view.fatalClose}
+                                        preSnapshotRetries={
+                                          view.preSnapshotRetries
+                                        }
+                                        onRetry={view.onChatRetryFromUser}
+                                        preContent={view.preContent}
+                                        restoreContext={view.restoreContext}
+                                        node={view.node}
+                                        taskTitle={view.taskTitle}
+                                        epicId={view.currentEpicId}
+                                        viewTabId={view.viewTabId}
+                                        tabHostId={view.tabHostId}
+                                        ownerUserId={
+                                          view.lower.access.ownerUserId
+                                        }
+                                        workspaceRoots={
+                                          view.linkResolutionRoots
+                                        }
+                                        messages={view.messages}
+                                        activeTurnId={view.activeTurnId}
+                                        transcriptWindow={view.transcriptWindow}
+                                        holdTranscriptOrdinal={
+                                          holdTranscriptOrdinal
+                                        }
+                                        onRowsDrawn={onRowsDrawn}
+                                        onReaderMoved={onReaderScrolled}
+                                        transcriptJumpPending={
+                                          transcriptJump !== undefined
+                                        }
+                                        onVisibleOrdinalRangeChange={
+                                          onVisibleOrdinalRangeChange
+                                        }
+                                        onFindReadOrdinalChange={
+                                          onFindReadOrdinalChange
+                                        }
+                                        baselineEpoch={
+                                          view.transcriptBaselineEpoch
+                                        }
+                                        layoutHandleRef={
+                                          view.transcriptLayoutHandleRef
+                                        }
+                                        hydrationSequence={
+                                          view.transcriptHydrationSequence
+                                        }
+                                        coldRewrittenMessageIds={
+                                          view.coldRewrittenMessageIds
+                                        }
+                                        backgroundItems={
+                                          view.lower.backgroundItems
+                                        }
+                                        scrollRequest={scrollRequest}
+                                        onScrollRequestSettled={
+                                          onSurfaceScrollRequestSettled
+                                        }
+                                        surfaceVisible={view.surfaceVisible}
+                                        systemOverlayActive={
+                                          systemOverlayActive
+                                        }
+                                        getMessageActions={
+                                          view.getMessageActions
+                                        }
+                                        nextStepActions={view.nextStepActions}
+                                        planActions={view.planActions}
+                                        composerOverlayHeight={
+                                          lowerSurfacesElement === null
+                                            ? 0
+                                            : lowerSurfacesHeight
+                                        }
+                                        subagentDrillIn={subagentDrillIn}
+                                      />
+                                    </WaitingSendContext>
+                                  </UnsentSendContext>
                                 </HeldSendContext>
                               </ChatQuoteJumpContext>
                             </ChatViewerContext>
@@ -4813,10 +4997,14 @@ type GatedChatSend = {
 };
 
 // The folders a gated send would commit: the chat's staged pick for a send,
-// or, for a queued message's edit, that message's own folders as saving it
+// the message's own for one sent again from its "Not sent" copy, or, for a queued message's edit, that message's own folders as saving it
 // would leave them. `messageId` tells a row that began from one removed.
 type GatedSendFolders =
   | { readonly kind: "staged" }
+  | {
+      readonly kind: "unsent";
+      readonly worktreeIntent: WorktreeIntent | null;
+    }
   | {
       readonly kind: "queue-edit";
       readonly queueItemId: string;
@@ -6022,15 +6210,27 @@ function useChatTileSessionViewModel(
   // A parked message reads as any send on its way. Handing it to the session
   // swaps this row for the store's own in one commit.
   const parkedEvictedSends = props.evictedSend?.parked;
-  const pendingUserMessages = useMemo(
-    () =>
-      pendingRowsWithParked(
-        state.pendingUserMessages,
-        parkedEvictedSends,
-        profile?.userId,
-      ),
-    [parkedEvictedSends, profile?.userId, state.pendingUserMessages],
-  );
+  const unsentMessages = useUnsentMessages({
+    state,
+    userId: profile?.userId ?? null,
+    epicId: currentEpicId,
+    chatId: node.id,
+  });
+  const pendingUserMessages = useMemo(() => {
+    const pending = pendingRowsWithParked(
+      state.pendingUserMessages,
+      parkedEvictedSends,
+      profile?.userId,
+    );
+    return unsentMessages.length === 0
+      ? pending
+      : [...unsentMessages.map(unsentMessageRow), ...pending];
+  }, [
+    parkedEvictedSends,
+    profile?.userId,
+    state.pendingUserMessages,
+    unsentMessages,
+  ]);
   const setupCardWindows = useMemo(
     () =>
       setupCardWindowsWithOwnedEvents(
@@ -7010,8 +7210,11 @@ function useChatTileSessionViewModel(
   // `null` when the queued message whose edit it judges has left the queue.
   const judgeGatedSend = useCallback(
     (folders: GatedSendFolders): GatedSendJudgement | null => {
-      const binding = state.worktreeBinding;
-      if (folders.kind === "staged") {
+      if (folders.kind !== "queue-edit") {
+        const binding =
+          folders.kind === "staged"
+            ? state.worktreeBinding
+            : handle.store.getState().worktreeBinding;
         const stagedKey: WorktreeStagingKey = {
           surface: "owner",
           hostId: activeHostId,
@@ -7019,7 +7222,10 @@ function useChatTileSessionViewModel(
           ownerKind: "chat",
           ownerId: node.id,
         };
-        const draft = readStagedWorktreeIntent(stagedKey);
+        const draft =
+          folders.kind === "staged"
+            ? readStagedWorktreeIntent(stagedKey)
+            : folders.worktreeIntent;
         // A person's send while a turn runs never stops it, in any view: its
         // host runs it once the turn has ended, so, as for a queued row, its
         // disclosure leaves the turn out.
@@ -7157,6 +7363,59 @@ function useChatTileSessionViewModel(
     },
     [judgeGatedSend, node.id],
   );
+
+  const sendUnsent = useCallback(
+    (
+      message: UnsentMessage,
+      content: SendableContent,
+    ): boolean | Promise<boolean> =>
+      submitThroughRebindGate({
+        submit: {
+          content,
+          files: NO_FILES,
+          contentText: "",
+          attachments: [],
+          settings: message.settings,
+          deliveryPolicy: message.deliveryPolicy,
+          restore: { content, browserAnnotations: [] },
+          restartConfirmed: false,
+        },
+        fromEviction: false,
+        dispatch: () =>
+          !personWriteBlockedNow() &&
+          handle.store
+            .getState()
+            .retryUnsentMessage(message.messageId, content),
+        refusal: NO_LIVE_SEND_REFUSAL,
+        folders: {
+          kind: "unsent",
+          worktreeIntent: unsentFolders(message, viewModelHostId),
+        },
+      }).accepted,
+    [
+      handle.store,
+      personWriteBlockedNow,
+      submitThroughRebindGate,
+      viewModelHostId,
+    ],
+  );
+  const supplyUnsentFiles = useCallback(
+    (content: Parameters<ChatFilesSupply>[0]) =>
+      supplyChatFiles(content, takeWritePress()),
+    [supplyChatFiles, takeWritePress],
+  );
+  const unsentSends = useUnsentSends({
+    messages: unsentMessages,
+    handle,
+    hostId: viewModelHostId,
+    epicId: currentEpicId,
+    chatId: node.id,
+    canAct: canAct && !isCopy && !taskMoving,
+    draftTarget: restoreDraftTarget,
+    isQueueEditOpen,
+    supplyFiles: supplyUnsentFiles,
+    send: sendUnsent,
+  });
 
   const submitBoundSandboxMessage = useBoundSandboxSend({
     epicId: currentEpicId,
@@ -8465,6 +8724,7 @@ function useChatTileSessionViewModel(
   const transcriptLoaded =
     opensLoaded &&
     transcript.snapshotLoaded &&
+    props.statedChatAwaited !== true &&
     (isCopy || chatHostId !== laneHostId || !viewPending);
   return {
     handle,
@@ -8560,6 +8820,7 @@ function useChatTileSessionViewModel(
     steerRestart,
     waitingSend,
     heldSends,
+    unsentSends,
     teardownCommit: {
       open: teardownDialog !== null,
       choice: teardownDialog?.choice ?? "submit",

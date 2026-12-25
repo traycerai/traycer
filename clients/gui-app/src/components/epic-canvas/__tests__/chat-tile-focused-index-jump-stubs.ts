@@ -6,10 +6,26 @@ import { vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
-const held = vi.hoisted((): { client: HostClient<HostRpcRegistry> | null } => ({
-  client: null,
-}));
-export const tabHost: { client: HostClient<HostRpcRegistry> | null } = held;
+interface TabHost {
+  client: HostClient<HostRpcRegistry> | null;
+  /** Whether the app has already found the host's computer out of reach. */
+  unreachable: boolean;
+}
+const held = vi.hoisted((): TabHost => ({ client: null, unreachable: false }));
+export const tabHost: TabHost = held;
+vi.mock("@/hooks/agent/use-host-reachability", async (importActual) => {
+  const actual =
+    await importActual<typeof import("@/hooks/agent/use-host-reachability")>();
+  return {
+    ...actual,
+    useHostReachability: (hostId: string) => {
+      const real = actual.useHostReachability(hostId);
+      return held.unreachable
+        ? { status: "unreachable", hostLabel: "Computer" }
+        : real;
+    },
+  };
+});
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => held.client,
 }));

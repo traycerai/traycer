@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
+  canAskForRow,
   coldJumpOrdinal,
   hostLocatorForJumpTarget,
   isComposerPendingApproval,
@@ -153,7 +154,7 @@ function toolSegment(input: {
 
 function subagentSegment(input: {
   readonly id: string;
-  readonly children: ReadonlyArray<ToolSegment>;
+  readonly children: SubagentSegment["children"];
 }): SubagentSegment {
   return {
     id: input.id,
@@ -991,6 +992,45 @@ function focusedWindowNaming(rowIds: readonly string[]): TranscriptWindow {
   return { ...windowNaming(rowIds), focused: { ruleVersion: 1 } };
 }
 
+describe("hostLocatorForJumpTarget: a `block` target that a held row holds", () => {
+  const BLOCK_ID = "held-block";
+  const card = subagentSegment({ id: BLOCK_ID, children: [] });
+  const tool = toolSegment({ id: BLOCK_ID, agentMessageReceipt: null });
+
+  function locatorFor(
+    transcriptWindow: TranscriptWindow,
+    segment: MessageSegment,
+  ) {
+    return hostLocatorForJumpTarget({
+      target: { kind: "block", blockId: BLOCK_ID },
+      transcriptWindow,
+      messages: [messageWithSegments("m-1", [segment])],
+      pendingInterviewBlockId: null,
+    });
+  }
+
+  it.each([
+    { name: "a helper's card", segment: card },
+    {
+      name: "a helper's card nested in another card",
+      segment: subagentSegment({ id: "outer", children: [card] }),
+    },
+  ])("asks the host in a Focused window for $name", ({ segment }) => {
+    expect(locatorFor(focusedWindowNaming(["m-1"]), segment)).toEqual({
+      kind: "block",
+      blockId: BLOCK_ID,
+    });
+  });
+
+  it("does not ask for a helper's card in a window of every row", () => {
+    expect(locatorFor(windowNaming(["m-1"]), card)).toBeNull();
+  });
+
+  it("does not ask for a tool's block in a Focused window", () => {
+    expect(locatorFor(focusedWindowNaming(["m-1"]), tool)).toBeNull();
+  });
+});
+
 describe("a `message` jump in a window of the Focused index", () => {
   const RECORD_ID = "record-1";
   const EARLIER_ROW_ID = "assistant:turn-1:slice:0";
@@ -1191,6 +1231,7 @@ describe("landingOfJumpTarget", () => {
       messages: [],
       transcriptWindow: focusedWindowListing(rowId, focusedClass),
       located: { status: "waiting" },
+      locateGivenUp: false,
     });
   }
 
@@ -1200,5 +1241,55 @@ describe("landingOfJumpTarget", () => {
 
   it("waits for a listed row that is still to be loaded", () => {
     expect(landingListedAs("drawn")).toBeNull();
+  });
+});
+
+describe("canAskForRow", () => {
+  const computer = {
+    connectionStatus: "open",
+    servedFromPool: false,
+    poolSubscriptionId: null,
+    computerOutOfReach: false,
+  } as const;
+  const pool = {
+    ...computer,
+    servedFromPool: true,
+    poolSubscriptionId: "subscription-1",
+  } as const;
+
+  it.each([
+    { name: "a connected computer", input: computer, can: true },
+    {
+      name: "a computer whose stream is at rest",
+      input: { ...computer, connectionStatus: "closed" as const },
+      can: false,
+    },
+    {
+      name: "a computer whose stream is reconnecting",
+      input: { ...computer, connectionStatus: "reconnecting" as const },
+      can: false,
+    },
+    {
+      name: "a computer that is out of reach",
+      input: { ...computer, computerOutOfReach: true },
+      can: false,
+    },
+    {
+      name: "the pool, for a computer that is out of reach",
+      input: { ...pool, computerOutOfReach: true },
+      can: true,
+    },
+    {
+      name: "the pool with its stream closed",
+      input: { ...pool, connectionStatus: "closed" as const },
+      can: false,
+    },
+    {
+      name: "the pool before its subscription answered",
+      input: { ...pool, poolSubscriptionId: null },
+      can: false,
+    },
+  ])("says $can for $name", ({ input, can }) => {
+    expect(canAskForRow(input)).toBe(can);
   });
 });

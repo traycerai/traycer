@@ -7,7 +7,11 @@ import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { configurationProviderItemsKey } from "@/hooks/environment/team/use-provider-items-query";
-import { refreshConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
+import { noteItemSaved } from "@/lib/environment/revision-reads";
 import {
   useEnvironmentCloud,
   useEnvironmentCloudMutation,
@@ -85,6 +89,7 @@ export function useConfigurationProfileEnablement(
     if (pressed === undefined) return;
     const { key } = pressed;
     const cloud = cloudSource === null ? null : cloudSource();
+    let stored = false;
     const send = async (
       left: SavedRevision | null,
     ): Promise<SavedRevision | null> => {
@@ -95,15 +100,18 @@ export function useConfigurationProfileEnablement(
       const now = listed(key);
       const item =
         now === undefined || now.revision < pressed.revision ? pressed : now;
-      const result = await put.mutateAsync({
+      const write = {
         environmentId,
-        kind: "managed_profile",
+        kind: "managed_profile" as const,
         key,
         os: null,
         value: { ...releasedManagedProfileValue(item.value), enabled },
         revision: Math.max(item.revision, left?.revision ?? 0),
         from: null,
-      });
+      };
+      const result = await put.mutateAsync(write);
+      noteItemSaved(queries, write, result.movedTo);
+      stored = result.outcome === "saved";
       onOutcome(result);
       return result.outcome === "saved" ? { revision: result.revision } : null;
     };
@@ -121,9 +129,12 @@ export function useConfigurationProfileEnablement(
         }),
       reread: () =>
         items.ask(() =>
-          refreshConfigurationReads(queries, environmentId, [
-            "environment.configuration.items",
-          ]),
+          refreshReadsAfterItemWrite(
+            queries,
+            environmentId,
+            stored,
+            ITEM_READS,
+          ),
         ),
     });
   };

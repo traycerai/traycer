@@ -13,6 +13,7 @@ import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import {
   changedSkills,
   madeChanges,
+  NAME_ROOM,
   skillsLineWords,
   type ChangedSkill,
 } from "./changed-skills";
@@ -20,6 +21,7 @@ import { ChangedSkillsMenu } from "./changed-skills-menu";
 import { SkillWorkerLink, WorkerChangesButton } from "./skill-workers";
 import { namesOnLine, useKeepDrawnNames } from "./skills-line-find";
 import type {
+  AcceptedProposal,
   AgentSkillChange,
   SkillChangeStanding,
   SkillHome,
@@ -47,12 +49,21 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * Where the changes say which workers made them, the sentence starts with
  * them: a single one by name, which opens its chat, or how many, which opens
  * each of their changes, by whom and when.
+ *
+ * It draws nothing while it has nothing to tell: its only change accepted one
+ * that has a line of its own, which says so, or what it decided is still read.
  */
 export function SkillsLine(props: {
   /** The line's segment id, which stays as later changes join the line. */
   readonly lineId: string;
   /** In order, and all made in one environment. */
   readonly changes: readonly AgentSkillChange[];
+  /**
+   * Whether this conversation has, or may be about to have, a line of its own
+   * for a change that was accepted, which then says so. `null` where an accept
+   * is told where it was made.
+   */
+  readonly drawsProposal: ((proposal: AcceptedProposal) => boolean) | null;
 }): ReactNode {
   const home = useSkillHome(props.changes);
   return (
@@ -60,6 +71,7 @@ export function SkillsLine(props: {
       key={home?.environment.environmentId}
       lineId={props.lineId}
       changes={props.changes}
+      drawsProposal={props.drawsProposal}
       home={home}
     />
   );
@@ -68,16 +80,22 @@ export function SkillsLine(props: {
 function SkillsLineAt(props: {
   readonly lineId: string;
   readonly changes: readonly AgentSkillChange[];
+  readonly drawsProposal: ((proposal: AcceptedProposal) => boolean) | null;
   readonly home: SkillHome | null;
 }): ReactNode {
-  const { lineId, changes, home } = props;
+  const { lineId, changes, drawsProposal, home } = props;
   const [menuOpen, setMenuOpen] = useState(false);
-  const made = madeChanges(useSkillChangeStandings(changes, home));
+  const made = madeChanges(
+    useSkillChangeStandings(changes, home).filter(
+      ({ accepted }) => accepted === null || drawsProposal?.(accepted) !== true,
+    ),
+  );
   const skills = changedSkills(made);
   const found = namesOnLine(made, skills);
   useKeepDrawnNames(changes, found);
   const find = useCardFind(lineId);
   const findUnitId = chatFindSegmentUnitId(lineId);
+  if (made.length === 0) return null;
   const counts = skills.length > 1;
   const byWorkers = workersBehind(made).length > 0;
   const open = counts ? () => setMenuOpen(true) : skillOpener(home, skills[0]);
@@ -232,14 +250,17 @@ function SkillsLineWords(props: {
         <Sparkles className="size-3.5 shrink-0" aria-hidden />
       ) : null}
       {skills.length === 1 ? (
-        <span className="flex min-w-8 shrink-9999">
-          {/* A long name gives way before the words after it do. */}
-          <span className="max-w-80 min-w-8 shrink-99 truncate text-foreground/75">
-            {named}
+        // One part of the sentence: what follows the name brings its own space
+        // or comma, so it takes the row's gap back.
+        <span className="contents">
+          <span className={cn("flex", NAME_ROOM)}>
+            <span className="max-w-80 min-w-0 truncate text-foreground/75">
+              {named}
+            </span>
           </span>
           <span
             data-find-skip=""
-            className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+            className="-ml-1 min-w-0 shrink-9999 overflow-hidden text-ellipsis whitespace-pre"
           >
             {rest}
           </span>

@@ -271,6 +271,7 @@ export function scene(
     messages,
     workerSkillChanges: NO_WORKER_CHANGES,
     scrollRequest: null,
+    boundWhenWindowed: false,
     transcriptWindow: null,
     heightCap: null,
     courierSkin: true,

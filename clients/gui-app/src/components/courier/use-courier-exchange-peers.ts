@@ -60,7 +60,7 @@ export type PeersState = TaskChatCensusState &
  * entries are equal, so a task update that moves no bot or thread hands the
  * projection the same map.
  */
-function exchangePeersSelector(
+export function exchangePeersSelector(
   ownChat: string | null,
   ownBot: string | null,
 ): (state: PeersState) => CourierExchangePeers {

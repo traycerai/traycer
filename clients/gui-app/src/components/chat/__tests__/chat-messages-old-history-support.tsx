@@ -54,6 +54,8 @@ export interface SceneProps {
   readonly windowedHostId: string | null;
   /** The row find asks to have hydrated, as the tile hands it to the session store. */
   readonly onFindReadOrdinalChange: (ordinal: number | null) => void;
+  /** Whether a windowed list is bound to its host, which mounts find's index sources. */
+  readonly boundWhenWindowed: boolean;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly scrollRequest: ChatMessageScrollRequest | null;
   readonly oldHistory: ChatOldHistory | null;
@@ -84,7 +86,7 @@ function noMessageActions(): null {
 function Scene(props: SceneProps): ReactElement {
   const drillIn = useSubagentDrillIn(true);
   // The windowed line reads a host connection these tests do not provide.
-  const windowed = props.transcriptWindow !== null;
+  const unbound = props.transcriptWindow !== null && !props.boundWhenWindowed;
   const workerSkillChanges = useMemo(
     () =>
       workerSkillChangesByTurn(
@@ -130,8 +132,8 @@ function Scene(props: SceneProps): ReactElement {
                   taskTitle="Old bot"
                   taskId={props.chatId}
                   epicId={props.epicId}
-                  hostId={windowed ? props.windowedHostId : props.hostId}
-                  payerHostId={windowed ? null : props.hostId}
+                  hostId={unbound ? props.windowedHostId : props.hostId}
+                  payerHostId={unbound ? null : props.hostId}
                   messages={messages}
                   transcriptWindow={props.transcriptWindow}
                   onVisibleOrdinalRangeChange={

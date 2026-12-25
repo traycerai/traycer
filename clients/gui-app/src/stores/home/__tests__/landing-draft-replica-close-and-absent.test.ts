@@ -849,7 +849,9 @@ describe("landing draft store: accountFollowsDefault across an own echo and a pe
       .getState()
       .drafts.find((entry) => entry.id === id);
     if (draft === undefined) throw new Error("expected a draft to acknowledge");
-    landingDraftRememberSynced(id, revision, draft.generation, "host-a");
+    landingDraftRememberSynced(id, revision, draft.generation, {
+      ownerHostId: "host-a",
+    });
     const acked = useLandingDraftStore
       .getState()
       .drafts.find((entry) => entry.id === id);
@@ -944,12 +946,9 @@ describe("landing draft store: accountFollowsDefault across an own echo and a pe
     expect(held.hostRevision).toBe(ownRevision + 1);
     expect(held.ownerHostId).toBe("host-a");
 
-    landingDraftRememberSynced(
-      "echo-clamped",
-      ownRevision,
-      held.generation,
-      "host-a",
-    );
+    landingDraftRememberSynced("echo-clamped", ownRevision, held.generation, {
+      ownerHostId: "host-a",
+    });
     const acked = useLandingDraftStore
       .getState()
       .drafts.find((draft) => draft.id === "echo-clamped");

@@ -15,7 +15,8 @@ import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-mo
  * - `waiting`: in the agent's queue while the agent does nothing, as when the
  *   queue is paused.
  * - `working`: the agent is on it.
- * - `answered`: the agent finished without a preview or a refusal.
+ * - `noPreview`: the agent does nothing, and there is no preview or refusal.
+ *   It may have answered in the chat or never started: the app cannot tell.
  * - `failed`: the agent said why it cannot be done.
  */
 export type RequestPhase =
@@ -23,7 +24,7 @@ export type RequestPhase =
   | "queued"
   | "waiting"
   | "working"
-  | "answered"
+  | "noPreview"
   | "failed";
 
 /**
@@ -80,7 +81,7 @@ function sentPhase(sentAt: number, standing: RequestStanding): RequestPhase {
       ? "queued"
       : "working";
   const quietSince = Math.max(sentAt, idleSince ?? 0);
-  return now - quietSince < REQUEST_ANSWER_GRACE_MS ? "working" : "answered";
+  return now - quietSince < REQUEST_ANSWER_GRACE_MS ? "working" : "noPreview";
 }
 
 /** The tab a request's bar is on; `null` for a new tab, which has none yet. */

@@ -1,12 +1,15 @@
+import { withoutDrawnRows } from "@/stores/chats/background-transcript";
 import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
+import { jumpLandingPlace } from "@/components/chat/chat-messages-scroll-helpers";
+import { openingScreenOrdinals } from "@/stores/chats/opening-screen";
 import { skeletonOrdinalByRowId } from "@/stores/chats/transcript-window";
 
 /**
- * Loads `rowId` in the window of a chat's Detailed view, opening that window
- * if it is not open yet, and keeps the row until the returned release. The row
- * is asked for as soon as that window's index lists it. A window holds a row
- * by its number, which another index can give to another row, so the hold moves
- * with the row and ends while no index lists it.
+ * Loads the screen a jump to `rowId` opens the Detailed view of a chat on,
+ * opening that view's window if it is not open yet, and keeps those rows until
+ * the returned release. They are asked for as soon as that window's index lists
+ * the row. A window holds a row by its number, which another index can give to
+ * another row, so the hold moves with the row and ends while no index lists it.
  */
 export function holdDetailedRow(
   views: ChatTranscriptViews,
@@ -31,7 +34,24 @@ export function holdDetailedRow(
     if (released || ordinal === (held?.ordinal ?? null)) return;
     letGo();
     if (ordinal === null) return;
-    const release = store.getState().holdTranscriptOrdinal(ordinal);
+    const state = store.getState();
+    const { transcriptWindow } = state;
+    const screen = openingScreenOrdinals({
+      window: transcriptWindow,
+      index: "detailed",
+      opening: {
+        savedPlace: jumpLandingPlace(rowId, rowId),
+        oldHistory: null,
+      },
+      screenHeightPx: window.innerHeight,
+      exchangePeers: transcriptWindow.exchangePeers,
+    });
+    // Every change to a running turn would bring all of it along again for a
+    // row of it that is held.
+    const around = withoutDrawnRows(transcriptWindow, screen ?? []);
+    const release = state.holdTranscriptOrdinals([
+      ...new Set([...around, ordinal]),
+    ]);
     held = { ordinal, release };
   };
   // Moved after the write that listed the row, which has to finish first.

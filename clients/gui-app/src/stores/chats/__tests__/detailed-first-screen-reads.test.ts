@@ -1,13 +1,24 @@
 import { afterEach, expect, it } from "vitest";
 import {
+  answer,
   createHarness,
   streamAt,
   viewsOf,
   type FakeStream,
   type Harness,
 } from "./chat-transcript-views-harness";
-import { askAt, chatOf, deliver } from "./focused-exchange-chat-fixtures";
-import { hostAnswer } from "./held-records-host-fixture";
+import {
+  answerLastAsk,
+  askAt,
+  chatOf,
+  deliver,
+} from "./focused-exchange-chat-fixtures";
+import {
+  hostAnswer,
+  hostSkeleton,
+  hostSnapshot,
+  runningTurnTranscript,
+} from "./held-records-host-fixture";
 
 const harnesses: Harness[] = [];
 
@@ -17,16 +28,24 @@ afterEach(() => {
 
 const CHAT = chatOf(80, () => false);
 
-/** The Detailed window beside a Focused session, no row of it loaded. */
-function detailedBeside() {
+/** The Detailed window beside a Focused session, not answered yet. */
+function openedBeside() {
   const harness = createHarness("focused", true);
   harnesses.push(harness);
   deliver(streamAt(harness.session, 0), "focused", CHAT, 0);
   const views = viewsOf(harness);
   views.open("detailed");
-  const stream = streamAt(harness.beside, 0);
-  deliver(stream, "detailed", CHAT, 80);
-  return { stream, state: () => views.storeOf("detailed").getState() };
+  return {
+    stream: streamAt(harness.beside, 0),
+    state: () => views.storeOf("detailed").getState(),
+  };
+}
+
+/** That window with its index, and no row of it loaded. */
+function detailedBeside() {
+  const opened = openedBeside();
+  deliver(opened.stream, "detailed", CHAT, 80);
+  return opened;
 }
 
 /** The host has every row asked for incomplete, as in a turn being written. */
@@ -63,4 +82,18 @@ it("reads nothing more while no row of the first screen is complete and none is 
   answerIncomplete(stream);
 
   expect(stream.ranges).toHaveLength(asked);
+});
+
+it("leaves the reads unsettled until the first screen is in, though a turn runs", () => {
+  const host = runningTurnTranscript([]);
+  const { stream, state } = openedBeside();
+  answer(stream, hostSnapshot(host, 1));
+  stream.callbacks.onSkeletonChunk(
+    hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+  );
+  expect(askAt(stream, -1).toOrdinal).toBe(host.rows.length - 1);
+  expect(state().transcriptReadsSettled).toBe(false);
+
+  answerLastAsk(stream, host);
+  expect(state().transcriptReadsSettled).toBe(true);
 });

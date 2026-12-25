@@ -3,7 +3,7 @@ import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-c
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { transcriptRowBodyDigests } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   focusedRowBodies,
   focusedTurnBody,
@@ -1661,7 +1661,7 @@ function toolCard(segment: ToolSegment): unknown {
             title: segment.artifact.title,
           },
     skillChange: segment.skillChange,
-    dashboardRequestId: dashboardPreviewRequestId(segment),
+    dashboardPreview: dashboardPreviewCall(segment),
     sandbox: segment.sandbox,
     sandboxSetupProposal: segment.sandboxSetupProposal,
     connectorProposal: segment.connectorProposal,

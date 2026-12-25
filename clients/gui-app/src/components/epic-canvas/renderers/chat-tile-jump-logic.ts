@@ -1,6 +1,7 @@
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { StreamConnectionStatus } from "@traycer/protocol/host-transport/stream-session";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type {
   ChatMessage as ChatMessageModel,
@@ -57,16 +58,69 @@ import {
  */
 export const TRANSCRIPT_JUMP_TTL_MS = 30_000;
 
+/**
+ * How long a jump that could land on a held row waits for the host to name a
+ * better one, and then again for that row to load.
+ */
+export const HELD_ROW_WAIT_MS = 2_000;
+
+/** Whether the peer that serves the transcript can be asked for a row now. */
+export function canAskForRow(input: {
+  readonly connectionStatus: StreamConnectionStatus;
+  readonly servedFromPool: boolean;
+  readonly poolSubscriptionId: string | null;
+  readonly computerOutOfReach: boolean;
+}): boolean {
+  if (input.connectionStatus !== "open") return false;
+  return input.servedFromPool
+    ? input.poolSubscriptionId !== null
+    : !input.computerOutOfReach;
+}
+
 export function messageIdForBlock(
   messages: ReadonlyArray<ChatMessageModel>,
   blockId: string,
 ): string | null {
-  const owner = messages.find((message) =>
+  return messageHoldingBlock(messages, blockId)?.id ?? null;
+}
+
+function messageHoldingBlock(
+  messages: ReadonlyArray<ChatMessageModel>,
+  blockId: string,
+): ChatMessageModel | undefined {
+  return messages.find((message) =>
     message.segments.some((segment) =>
       segmentContainsBlockId(segment, blockId),
     ),
   );
-  return owner?.id ?? null;
+}
+
+/**
+ * The held row a jump to a block lands on, or `null` for the host to say.
+ *
+ * A helper that outlives its turn is held under one block id by every turn it
+ * reported in, and the first of them is the one to land on. A Focused window
+ * lists neither the turns Focused hides nor the cards it leaves out of a turn
+ * it draws, so the first helper card held there can be a later turn's.
+ */
+export function heldRowOfBlock(
+  messages: ReadonlyArray<ChatMessageModel>,
+  blockId: string,
+  inFocusedIndex: boolean,
+): string | null {
+  const owner = messageHoldingBlock(messages, blockId);
+  if (owner === undefined) return null;
+  const isHelperCard = owner.segments.some((segment) =>
+    holdsHelperCard(segment, blockId),
+  );
+  return inFocusedIndex && isHelperCard ? null : owner.id;
+}
+
+function holdsHelperCard(node: SegmentBlockNode, blockId: string): boolean {
+  if (node.id === blockId) return "kind" in node && node.kind === "subagent";
+  return segmentBlockChildren(node).some((child) =>
+    holdsHelperCard(child, blockId),
+  );
 }
 
 /**
@@ -235,6 +289,8 @@ export function landingOfJumpTarget(input: {
   readonly messages: ReadonlyArray<ChatMessageModel>;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly located: ChatLocateRowAnswer;
+  /** The host cannot be asked, or has had its time: a held row will do. */
+  readonly locateGivenUp: boolean;
 }): LocatedRow | null {
   const { located, messages, target } = input;
   const landed = locatedLanding(located, messages);
@@ -249,6 +305,7 @@ function landingRowIdForJumpTarget(input: {
   readonly messages: ReadonlyArray<ChatMessageModel>;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly located: ChatLocateRowAnswer;
+  readonly locateGivenUp: boolean;
   readonly landed: LocatedRow | null;
   readonly blockId: string | null;
 }): string | null {
@@ -269,9 +326,18 @@ function landingRowIdForJumpTarget(input: {
       return rowId !== null && held(rowId) ? rowId : null;
     }
     default:
-      return blockId === null
-        ? null
-        : (messageIdForBlock(messages, blockId) ?? landed?.rowId ?? null);
+      if (blockId === null) return null;
+      return (
+        heldRowOfBlock(
+          messages,
+          blockId,
+          transcriptWindow !== null && transcriptWindow.focused !== null,
+        ) ??
+        landed?.rowId ??
+        (input.locateGivenUp || input.located.status === "missing"
+          ? messageIdForBlock(messages, blockId)
+          : null)
+      );
   }
 }
 
@@ -725,11 +791,12 @@ export function hostLocatorForJumpTarget(input: {
   const { messages, pendingInterviewBlockId, target, transcriptWindow } = input;
   if (transcriptWindow === null) return null;
   if (target.kind === "block") {
-    return hostLocatorForBlockTarget(
+    return hostLocatorForBlockTarget({
       messages,
       pendingInterviewBlockId,
-      target.blockId,
-    );
+      blockId: target.blockId,
+      inFocusedIndex: transcriptWindow.focused !== null,
+    });
   }
   if (target.kind === "sent-message") {
     return sentMessageAnchorId(messages, target) === null
@@ -771,18 +838,20 @@ export function hostLocatorForJumpTarget(input: {
   return null;
 }
 
-function hostLocatorForBlockTarget(
-  messages: ReadonlyArray<ChatMessageModel>,
-  pendingInterviewBlockId: string | null,
-  blockId: string,
-): TranscriptRowLocator | null {
+function hostLocatorForBlockTarget(input: {
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly pendingInterviewBlockId: string | null;
+  readonly blockId: string;
+  readonly inFocusedIndex: boolean;
+}): TranscriptRowLocator | null {
+  const { blockId, inFocusedIndex, messages, pendingInterviewBlockId } = input;
   if (
     pendingInterviewBlockId === blockId ||
     isStreamingInterviewBlock(messages, blockId)
   ) {
     return null;
   }
-  return messageIdForBlock(messages, blockId) === null
+  return heldRowOfBlock(messages, blockId, inFocusedIndex) === null
     ? { kind: "block", blockId }
     : null;
 }
