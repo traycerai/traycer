@@ -13,8 +13,8 @@ export const REST_MS = 80;
  * Runs in every frame of an embedded page, for the one around the finger's can
  * be the one that scrolls. It reports the finger's landing, that Chromium took
  * the finger, a scroll the finger can have caused, and that the page keeps a
- * pinch. Pages also scroll by themselves, and one that handles the finger is
- * never taken.
+ * pinch, by a script or by its style. Pages also scroll by themselves, and one
+ * that handles the finger is never taken.
  */
 const EMBED_SCROLL_SOURCE = `(() => {
   const report = globalThis.${EMBED_SCROLL_BINDING};
@@ -31,15 +31,15 @@ const EMBED_SCROLL_SOURCE = `(() => {
   let finger = null;
   let told = false;
   let isKept = false;
-  const tellKept = () => {
+  const tellKept = (word) => {
     isKept = true;
-    report("kept");
+    report(word);
   };
   // A turn is a message and not a timer: Chromium slows those of a covered page.
   const { port1, port2 } = new MessageChannel();
   const heard = [];
   port1.onmessage = () => {
-    if (heard.shift()?.defaultPrevented) tellKept();
+    if (heard.shift()?.defaultPrevented) tellKept("kept");
   };
   const tellIfRefused = (event) => {
     heard.push(event);
@@ -85,13 +85,13 @@ const EMBED_SCROLL_SOURCE = `(() => {
     if (event.touches.length > 1) {
       report("joined");
       // Chromium takes no pinch where the style refuses it, and never says so.
-      // A frame inside the page can't see the style around it.
       const around = [...(finger?.places.keys() ?? []), ...event.composedPath()];
-      if (globalThis.parent !== globalThis.top || around.some(refusesPinch))
-        tellKept();
+      if (around.some(refusesPinch)) tellKept("refused");
+      // A frame inside the page can't see the style around it.
+      else if (globalThis.parent !== globalThis.top) tellKept("kept");
       // One refused landing keeps the pinch until the last finger has left.
       else if (finger?.landings.some((landing) => landing.defaultPrevented))
-        tellKept();
+        tellKept("kept");
       else tellIfRefused(event);
       finger?.landings.push(event);
       return;
@@ -167,6 +167,7 @@ export class EmbedScroll {
   private landed = 0;
   private isPairTaken = false;
   private isKept = false;
+  private isRefused = false;
   /** By number, the last place each finger was told at truly. */
   private origins: ReadonlyMap<number, DesktopTouchPoint> = new Map();
   private clock: { readonly at: number; readonly told: number } | null = null;
@@ -219,6 +220,7 @@ export class EmbedScroll {
     this.landed = 0;
     this.isPairTaken = false;
     this.isKept = false;
+    this.isRefused = false;
     this.origins = new Map();
     this.clock = null;
   }
@@ -251,6 +253,14 @@ export class EmbedScroll {
     return this.isKept;
   }
 
+  /**
+   * Whether its style keeps it, and no finger scrolled before the second one
+   * landed: Chromium then scrolls nothing for these fingers either.
+   */
+  hasRefused(): boolean {
+    return this.isRefused && !this.hasTaken();
+  }
+
   bindingCalled(sessionId: string, params: Record<string, unknown>): void {
     if (params["name"] !== EMBED_SCROLL_BINDING || sessionId !== this.sessionId)
       return;
@@ -259,8 +269,12 @@ export class EmbedScroll {
       this.landed += 1;
       this.isPairTaken = false;
       this.isKept = false;
+      this.isRefused = false;
     } else if (payload === "taken") this.isPairTaken = this.landed > 1;
-    else if (payload === "kept") this.isKept = this.landed > 1;
+    else if (payload === "kept" || payload === "refused") {
+      this.isKept = this.landed > 1;
+      this.isRefused = this.isKept && payload === "refused";
+    }
     // A busy page can still be telling of the gesture before this one.
     if (payload === "landed") this.told = "landed";
     else if (payload === "taken" && this.told === "landed") this.told = "taken";

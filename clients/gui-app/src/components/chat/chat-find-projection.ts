@@ -438,6 +438,10 @@ export function buildSubagentChatFindRows(
   ];
 }
 
+export function chatFindGoalUnitId(blockId: string): string {
+  return `goal:${blockId}`;
+}
+
 export function chatFindA2ASendBodyUnitId(segmentId: string): string {
   return `a2a-send:${segmentId}:body`;
 }
@@ -1123,6 +1127,9 @@ function segmentSearchUnits(
   if (segment.kind === "interview") {
     return interviewSearchUnits(segment, reading);
   }
+  if (segment.kind === "autonomous_resume") {
+    return goalUnits(segment, parentChain);
+  }
   if (segment.kind === "subagent") {
     const renderId = segment.id;
     return subagentSegmentSearchUnits({
@@ -1179,6 +1186,22 @@ function segmentSearchUnits(
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
   ]);
+}
+
+/** The goals a turn was started for, which the person wrote. */
+function goalUnits(
+  segment: Extract<MessageSegment, { kind: "autonomous_resume" }>,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ReadonlyArray<ChatFindUnit> {
+  return compactUnits(
+    segment.triggers.map(({ blockId, codexGoal }) =>
+      chatFindUnit({
+        unitId: chatFindGoalUnitId(blockId),
+        text: searchableLine(codexGoal?.objective ?? ""),
+        owningChain,
+      }),
+    ),
+  );
 }
 
 /** A decided approval's line, and the reason under it, which a match opens. */

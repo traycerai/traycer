@@ -78,6 +78,7 @@ import {
 
 const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
 const FRESH_VISIT_WORLD = "traycerFreshVisit";
+const BACKSPACE_KEY_CODE = 8;
 const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
 const CLEAR_DEVICE_METRICS = "Emulation.clearDeviceMetricsOverride";
 
@@ -217,6 +218,11 @@ export class BrowserDebugSession {
     readonly promise: Promise<void>;
   } | null = null;
   private touchStartHold: Promise<void> | null = null;
+  /**
+   * The last key sent went down, and its letter may follow. If the page refused
+   * the key, Blink drops the next character that comes, whichever it is.
+   */
+  private isLetterDue = false;
   /**
    * A clear of the phone density failed on a live attachment, so the page may
    * still carry it. The next clear, a disposal or the last lease's release
@@ -387,6 +393,11 @@ export class BrowserDebugSession {
 
   notifyTouchScrollStarted(): void {
     this.touchFrames.noteScroll();
+  }
+
+  /** As `notifyTouchScrollStarted`, but only where no style refuses it. */
+  notifyTouchScrollStepped(): void {
+    this.touchFrames.noteScrollStep();
   }
 
   notifyTouchNavigationStarted(): void {
@@ -1092,6 +1103,8 @@ export class BrowserDebugSession {
                 )
               : wheelScaledParams;
           const sessionId = route.sessionId ?? undefined;
+          if (method === "Input.dispatchKeyEvent")
+            this.isLetterDue = dispatchParams["type"] === "rawKeyDown";
           const answer = this.webContents.debugger.sendCommand(
             method,
             dispatchParams,
@@ -1271,6 +1284,11 @@ export class BrowserDebugSession {
               this.balanceFingerCount(plan, mappedPoints[0]);
             return this.untilDocumentEnds(sent, plan.sessionId);
           })
+          .then((answers) => {
+            if (plan.nextContactCount === 0)
+              this.endRefusedGlide(plan.sessionId);
+            return answers;
+          })
           .catch((error: unknown) => {
             const isChanged = isDocumentChanged(error);
             // Chromium took the step: with no finger left it is done.
@@ -1306,6 +1324,29 @@ export class BrowserDebugSession {
       this.isPhoneLayoutHeld(),
     );
     return { ...caughtUp, ...outcome };
+  }
+
+  /**
+   * Chromium glides from the last lift also where the page's style refuses the
+   * scroll. Nothing shows it, but the next tap would only stop it. A key ends
+   * a glide too, and no page hears this one: Blink drops a Backspace that comes
+   * as a character.
+   */
+  private endRefusedGlide(sessionId: string | undefined): void {
+    if (!this.touchFrames.isScrollRefused() || this.isLetterDue) return;
+    if (sessionId !== undefined) {
+      void this.webContents.debugger
+        .sendCommand(
+          "Input.dispatchKeyEvent",
+          { type: "char", windowsVirtualKeyCode: BACKSPACE_KEY_CODE },
+          sessionId,
+        )
+        .catch(() => undefined);
+      return;
+    }
+    // From the debugger it would go to an embedded page that has the keyboard.
+    if (!this.webContents.isDestroyed())
+      this.webContents.sendInputEvent({ type: "char", keyCode: "Backspace" });
   }
 
   /**
@@ -2498,6 +2539,7 @@ export class BrowserDebugSession {
     this.enablePromise = null;
     this.attachedBySession = false;
     this.attachmentGeneration += 1;
+    this.isLetterDue = false;
     this.forgetViewportDensityApplied();
     this.touchApplied = null;
     this.touchPending = null;
@@ -2603,6 +2645,7 @@ type BrowserDebugWebContents = Pick<
   | "reload"
   | "reloadIgnoringCache"
   | "getZoomFactor"
+  | "sendInputEvent"
 >;
 
 /** `Page.getNavigationHistory`, read for how its entries were made. */
