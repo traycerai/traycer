@@ -929,6 +929,35 @@ describe("connector return for bots' own Teams apps", () => {
   });
 });
 
+describe("connector return that an admin still has to approve", () => {
+  const returned = {
+    kind: "return",
+    scheme: "traycer",
+    attemptId: ATTEMPT_ID,
+    receipt: PROOF,
+    code: "ABCD1234",
+    expiresAtMs: 1_800_000_000_000,
+    copied: false,
+  };
+
+  it("says so only as false, which the lenient reader keeps and any other value it drops", () => {
+    const waiting = { ...returned, approved: false };
+    expect(connectorReturnReceiveAnswerSchema.parse(waiting)).toEqual(waiting);
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(waiting)).toEqual(
+      waiting,
+    );
+    for (const approved of [true, "no"]) {
+      const answer = { ...returned, approved };
+      expect(connectorReturnReceiveAnswerSchema.safeParse(answer).success).toBe(
+        false,
+      );
+      expect(
+        connectorReturnReceiveAnswerReaderSchema.parse(answer),
+      ).toStrictEqual({ ...returned, approved: undefined });
+    }
+  });
+});
+
 describe("connector return admin approval link", () => {
   const refusal = { kind: "refused", code: "service_permission", reason: null };
 

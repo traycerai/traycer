@@ -102,6 +102,7 @@ import {
   type LifecycleObserverHandle,
   type LifecycleObserverRuntime,
 } from "../host/lifecycle-observer";
+import { releaseUnusedHeap } from "../host/release-heap";
 import {
   createLifecycleTeardown,
   type LifecycleTeardownPlatform,
@@ -723,6 +724,12 @@ function describeHostStartAdmission(
 export interface RunHostStartDeps extends ResolveHostStartTargetDeps {
   /** Advisory work beside supervision, after the first admitted spawn. */
   readonly onHostStarted: (() => Promise<void>) | null;
+  /**
+   * Gives back the memory only a start needed (`releaseUnusedHeap`), once per
+   * start of a host. Synchronous, and must never throw. Injected so a test
+   * does not collect its whole worker's heap.
+   */
+  readonly releaseStartMemory: () => void;
   readonly admitHostStartSpawn: AdmitHostStartSpawn;
   readonly spawn: SpawnImpl;
   // Injected so tests can drive the "another host already owns this data
@@ -880,6 +887,7 @@ export interface RunHostStartDeps extends ResolveHostStartTargetDeps {
 
 const defaultRunDeps: RunHostStartDeps = {
   onHostStarted: null,
+  releaseStartMemory: releaseUnusedHeap,
   ...defaultDeps,
   admitHostStartSpawn: async (options, run, onAdmittedBeside, handoff) => {
     // A service controller that already owns the outer attempt capability
@@ -3194,6 +3202,11 @@ export async function runHostStart(
           );
         });
     }
+
+    // From here on this process only waits, so what the start needed would stay
+    // with it for as long as the host runs. After the observer's first tick,
+    // the last of the start's own work.
+    void observer?.firstTick.then(deps.releaseStartMemory);
 
     const ending = await childEnding;
     // Stamped HERE, at the child's death, not where uptime is finally compared.

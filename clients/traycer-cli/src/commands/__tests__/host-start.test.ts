@@ -672,6 +672,10 @@ function makeRunStubs(
     resumeCrashReports: async (environment) => {
       recorded.resumedCrashReports.push(environment);
     },
+    // Unset, a start collects this test worker's whole heap.
+    releaseStartMemory: () => {
+      recorded.sequence.push("release-start-memory");
+    },
     // Unset, a labelled start rewrites the developer's real service
     // definition.
     refreshServiceDefinitionAtStart: async (environment, serviceLabel) => {
@@ -9290,6 +9294,28 @@ describe("runHostStart - lifecycle observer and teardown", () => {
     expect(rig.counts.cancelled).toBe(1);
     expect(rig.counts.watchClosed).toBeGreaterThanOrEqual(1);
     expect(recorded.lifecycleRecordRemovals).toEqual([process.pid]);
+  });
+
+  it("gives the start's memory back once the first tick is done, and again when it starts another host", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const rig = makeLifecycleRig(deps, child, "linked");
+    const releases = () =>
+      recorded.sequence.filter((step) => step === "release-start-memory");
+    await startAndArm(rig);
+    await flush();
+    expect(releases()).toHaveLength(0);
+
+    await fireTick(rig);
+    await fireTick(rig);
+    expect(releases()).toHaveLength(1);
+
+    child.emit("exit", RESTART_EXIT_CODE, null);
+    await vi.waitFor(() => {
+      expect(recorded.spawnCalls).toHaveLength(2);
+      expect(releases()).toHaveLength(2);
+    });
+    child.emit("exit", 0, null);
+    await waitForExit(recorded);
   });
 
   // A foreground (ungranted) run is never adoptable (runIsAdoptable in

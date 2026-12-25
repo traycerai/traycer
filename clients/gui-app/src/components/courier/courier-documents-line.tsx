@@ -12,14 +12,16 @@ import {
 } from "@/components/courier/courier-documents";
 import { CourierDocumentOpenButton } from "@/components/courier/courier-document-open-button";
 import { CourierDocumentsList } from "@/components/courier/courier-documents-list";
+import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
-import { courierDocumentsRows } from "@/components/courier/courier-documents-rows";
+import { courierDocumentsLayout } from "@/components/courier/courier-documents-rows";
 import {
   sessionlessArtifactRowDisplay,
   type ArtifactRowDisplay,
 } from "@/components/chat/segments/use-artifact-row-display";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { useCourierDocumentDisplay } from "@/components/courier/use-courier-document-display";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -40,14 +42,16 @@ export function CourierDocumentsLine(props: {
   readonly lineId: string;
   readonly documents: CourierDocuments;
 }): ReactNode {
-  const [open, setOpen] = useCourierDisclosure(
+  const [chosenOpen, setOpen] = useCourierDisclosure(
     `courier-documents:${props.lineId}`,
   );
+  const find = useCardFind(props.lineId);
+  const open = chosenOpen || find?.forcedOpen === true;
   const listId = useId();
-  const rows = courierDocumentsRows(props.documents.documents);
+  const { documents } = props.documents;
+  const { rows, list } = courierDocumentsLayout(documents);
   if (rows.length === 0) return null;
   const stacked = rows.length > 1;
-  const { documents } = props.documents;
   return (
     <div
       data-courier-documents-line=""
@@ -73,11 +77,13 @@ export function CourierDocumentsLine(props: {
               : `Show these ${String(documents.length)} documents`
           }
           onClick={() => {
+            find?.release();
             setOpen(!open);
           }}
           className="absolute inset-0"
         />
         <div
+          data-chat-find-unit={courierLineFindUnitId(props.lineId)}
           className={cn(
             "pointer-events-none flex max-w-full min-w-0 flex-col items-start gap-1 px-1 py-1 text-left text-ui-sm text-muted-foreground",
             // Stacked on touch, each row is a finger's height, which its
@@ -93,9 +99,14 @@ export function CourierDocumentsLine(props: {
                 stacked && "pointer-coarse:min-h-11",
               )}
             >
-              <span className="shrink-0">{row.verb}</span>
+              <span data-find-skip="" className="shrink-0">
+                {row.verb}
+              </span>
               {"count" in row ? (
-                <span className="shrink-0 text-foreground/75 underline decoration-foreground/30 underline-offset-2">
+                <span
+                  data-find-skip=""
+                  className="shrink-0 text-foreground/75 underline decoration-foreground/30 underline-offset-2"
+                >
                   {row.count} {row.noun}
                 </span>
               ) : (
@@ -119,11 +130,7 @@ export function CourierDocumentsLine(props: {
         </div>
       </div>
       {open ? (
-        <CourierDocumentsList
-          id={listId}
-          lineId={props.lineId}
-          documents={documents}
-        />
+        <CourierDocumentsList id={listId} lineId={props.lineId} list={list} />
       ) : null}
     </div>
   );
@@ -145,17 +152,25 @@ function DocumentNames(props: {
         return (
           <Fragment key={document.artifactId}>
             {index > 0 && last && others === 0 ? (
-              <span className="shrink-0">and</span>
+              <span data-find-skip="" className="shrink-0">
+                and
+              </span>
             ) : null}
             <span className="inline-flex min-w-0 items-center">
               <DocumentName document={document} stacked={stacked} />
-              {comma ? <span className="shrink-0">,</span> : null}
+              {comma ? (
+                <span data-find-skip="" className="shrink-0">
+                  ,
+                </span>
+              ) : null}
             </span>
           </Fragment>
         );
       })}
       {others === 0 ? null : (
-        <span className="shrink-0">and {others} others</span>
+        <span data-find-skip="" className="shrink-0">
+          and {others} others
+        </span>
       )}
     </>
   );
