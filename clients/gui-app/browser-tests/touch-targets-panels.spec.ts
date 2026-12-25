@@ -313,7 +313,8 @@ test.describe("with a mouse", () => {
   }) => {
     await openPanel(page, "folders", 15);
     const row = page.getByTestId("recent-workspace-row").first();
-    await atRest(row.getByRole("button").first());
+    await expect(row).toBeVisible();
+    await waitForFiniteAnimations(page);
     const add = await hitAreaOf(row.getByRole("button", { name: /^Add/ }));
     const bin = await hitAreaOf(row.getByRole("button", { name: /^Forget/ }));
 
