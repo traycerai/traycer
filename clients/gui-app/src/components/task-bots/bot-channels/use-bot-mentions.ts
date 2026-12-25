@@ -331,9 +331,6 @@ export function useBotMentions(
     writes.push({
       phase: "mentions",
       field: "Channels",
-      activatesDestination: [...draft.changes.values()].some(
-        (item) => item.state !== "removed",
-      ),
       write: async () => {
         const saved = await Promise.all(
           [...draft.changes].map(async ([provider, change]) => {
