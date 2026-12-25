@@ -1,36 +1,37 @@
 import {
-  useCallback,
   useEffect,
-  useEffectEvent,
   useId,
   useRef,
   useState,
   type ClipboardEvent,
   type ReactNode,
+  type RefObject,
   type SyntheticEvent,
 } from "react";
-import { Eye, EyeOff } from "lucide-react";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SecretsFormSubmit } from "@/components/settings/secrets/secrets-list-layout";
+import { pendingFocusProps } from "@/components/settings/secrets/use-secrets-focus-keeper";
+import { SecretValueField } from "@/components/settings/secrets/secret-value-field";
+import {
+  useEscapeDismiss,
+  useHeldEnterIgnored,
+  useSecretValueDraft,
+  type SecretValueDraft,
+} from "@/components/settings/secrets/use-secret-value-draft";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
-import type { EnvironmentSecretsNetworkPolicyView } from "@/hooks/environment/team/use-environment-secret-access";
 import {
-  SECRET_DUPLICATE_NAME_MESSAGE,
   SECRET_NAME_GRAMMAR_MESSAGE,
   SECRET_VALUE_REQUIRED_MESSAGE,
   isValidSecretVariableName,
   parseSecretNamePaste,
 } from "@/lib/sandboxes/secret-value-editor-model";
-import { secretReplaceImpactLine } from "@/lib/sandboxes/secrets-page-copy";
-import { SecretInlineEditorEnvironmentCreateSection } from "@/components/settings/secrets/secret-inline-editor-environment-create";
+import {
+  SecretAddDomainLimits,
+  SecretAddLimitDomainsToggle,
+} from "@/components/settings/secrets/secret-inline-editor-environment-create";
 import { useDomainPatternRows } from "@/components/settings/secrets/secret-inline-editor-environment-draft";
+import { SECRET_REPLACE_ANYWAY_LABEL } from "@/lib/sandboxes/secrets-page-copy";
 
 export type SecretInlineEditorMode =
   | { readonly kind: "add" }
@@ -38,13 +39,15 @@ export type SecretInlineEditorMode =
       readonly kind: "replace";
       readonly secretId: string;
       readonly secretName: string;
-      readonly expectedVersionId: string | null;
+      readonly expectedVersionId: string;
+      /** The target is the value a stale answer named, chosen only by Save. */
+      readonly anyway: boolean;
     };
 
 export interface ExistingSecretLookupEntry {
   readonly secretId: string;
   readonly name: string;
-  readonly currentVersionId: string | null;
+  readonly currentVersionId: string;
 }
 
 export type SecretEditorProblem =
@@ -61,17 +64,15 @@ export type SecretEditorProblem =
 
 export interface SecretReplaceSubmission {
   readonly secretId: string;
-  readonly secretName: string;
   readonly expectedVersionId: string;
   readonly value: string;
 }
 
-export interface SecretInlineEditorProps {
+interface SecretInlineEditorProps {
   readonly mode: SecretInlineEditorMode;
-  readonly configurationName: string;
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
-  readonly existingSecrets: readonly ExistingSecretLookupEntry[];
   readonly isPending: boolean;
+  /** Opened by the person here: its first field takes focus. */
+  readonly focusOnOpen: boolean;
   readonly externalProblem: SecretEditorProblem | null;
   readonly onClearExternalProblem: () => void;
   readonly onCreateValue: (input: {
@@ -93,11 +94,7 @@ function problemField(
   return problem.kind === "validation" ? problem.field : "name";
 }
 
-function addProblem(
-  name: string,
-  value: string,
-  existingSecrets: readonly ExistingSecretLookupEntry[],
-): SecretEditorProblem | null {
+function addProblem(name: string, value: string): SecretEditorProblem | null {
   if (!isValidSecretVariableName(name)) {
     return {
       kind: "validation",
@@ -112,36 +109,16 @@ function addProblem(
       message: SECRET_VALUE_REQUIRED_MESSAGE,
     };
   }
-  const existing = existingSecrets.find((entry) => entry.name === name);
-  if (existing !== undefined) {
-    return {
-      kind: "duplicate",
-      message: SECRET_DUPLICATE_NAME_MESSAGE,
-      existing,
-    };
-  }
   return null;
 }
 
-function replaceProblem(
-  value: string,
-  expectedVersionId: string | null,
-): SecretEditorProblem | null {
-  if (value.length === 0) {
-    return {
-      kind: "validation",
-      field: "value",
-      message: SECRET_VALUE_REQUIRED_MESSAGE,
-    };
-  }
-  if (expectedVersionId === null) {
-    return {
-      kind: "validation",
-      field: null,
-      message: "Checking the current version before replacing.",
-    };
-  }
-  return null;
+function replaceProblem(value: string): SecretEditorProblem | null {
+  if (value.length > 0) return null;
+  return {
+    kind: "validation",
+    field: "value",
+    message: SECRET_VALUE_REQUIRED_MESSAGE,
+  };
 }
 
 const PATTERNS_PROBLEM: SecretEditorProblem = {
@@ -180,44 +157,35 @@ function ProblemAlert(props: {
 }
 
 function NameValueFields({
-  attachName,
-  attachValue,
+  nameRef,
+  valueRef,
   ...props
 }: {
   readonly replacing: boolean;
   readonly name: string;
-  readonly value: string;
-  readonly revealed: boolean;
+  readonly draft: SecretValueDraft;
   readonly disabled: boolean;
   readonly invalidField: "name" | "value" | null;
   readonly baseId: string;
-  readonly attachName: (node: HTMLInputElement | null) => void;
-  readonly attachValue: (node: HTMLInputElement | null) => void;
+  readonly nameRef: RefObject<HTMLInputElement | null>;
+  readonly valueRef: RefObject<HTMLInputElement | null>;
   readonly onNameChange: (next: string) => void;
   readonly onValueChange: (next: string) => void;
-  readonly onToggleReveal: () => void;
   readonly onNamePaste: (event: ClipboardEvent<HTMLInputElement>) => void;
 }): ReactNode {
   const problemId = `${props.baseId}-problem`;
-  const invalid = (field: "name" | "value") =>
-    props.invalidField === field
-      ? { "aria-invalid": true, "aria-describedby": problemId }
-      : {};
+  const nameInvalid = props.invalidField === "name";
   return (
     <>
-      <h2
-        className={
-          props.replacing ? "text-ui font-semibold text-foreground" : "sr-only"
-        }
-      >
+      <h2 className="sr-only">
         {props.replacing ? "Replace value" : "Add secret"}
       </h2>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${props.baseId}-name`}>Secret name</Label>
           <Input
             id={`${props.baseId}-name`}
-            ref={attachName}
+            ref={nameRef}
             font="mono"
             type="text"
             autoComplete="off"
@@ -228,61 +196,37 @@ function NameValueFields({
             value={props.name}
             readOnly={props.replacing}
             disabled={props.disabled}
-            {...invalid("name")}
+            aria-invalid={nameInvalid ? true : undefined}
+            aria-describedby={nameInvalid ? problemId : undefined}
             onChange={(event) => props.onNameChange(event.currentTarget.value)}
             onPaste={props.onNamePaste}
             data-testid="secret-editor-name"
           />
         </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${props.baseId}-value`}>
-            {props.replacing ? "New value" : "Value"}
-          </Label>
-          <InputGroup>
-            <InputGroupInput
-              id={`${props.baseId}-value`}
-              ref={attachValue}
-              size="default"
-              type={props.revealed ? "text" : "password"}
-              autoComplete="new-password"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              placeholder="Paste an API key or token"
-              value={props.value}
-              disabled={props.disabled}
-              {...invalid("value")}
-              onChange={(event) =>
-                props.onValueChange(event.currentTarget.value)
-              }
-              data-testid="secret-editor-value"
-            />
-            <InputGroupAddon align="inline-end">
-              <InputGroupButton
-                size="icon-xs"
-                disabled={props.disabled}
-                aria-label={props.revealed ? "Hide value" : "Show value"}
-                aria-pressed={props.revealed}
-                onClick={props.onToggleReveal}
-                data-testid="secret-editor-reveal"
-              >
-                {props.revealed ? (
-                  <EyeOff className="size-4" aria-hidden />
-                ) : (
-                  <Eye className="size-4" aria-hidden />
-                )}
-              </InputGroupButton>
-            </InputGroupAddon>
-          </InputGroup>
-        </div>
+        <SecretValueField
+          ref={valueRef}
+          id={`${props.baseId}-value`}
+          className="flex flex-col gap-1.5"
+          draft={props.draft}
+          disabled={props.disabled}
+          invalid={props.invalidField === "value"}
+          describedBy={problemId}
+          panelFocus={false}
+          onChange={props.onValueChange}
+        />
       </div>
     </>
   );
 }
 
-function EditorActionBar(props: {
+function submitLabel(replacing: boolean, anyway: boolean): string {
+  if (!replacing) return "Save secret";
+  return anyway ? SECRET_REPLACE_ANYWAY_LABEL : "Save";
+}
+
+function EditorButtons(props: {
   readonly replacing: boolean;
-  readonly configurationName: string;
+  readonly anyway: boolean;
   readonly emptyPageClear: boolean;
   readonly isPending: boolean;
   readonly canSubmit: boolean;
@@ -290,58 +234,78 @@ function EditorActionBar(props: {
   readonly onDismiss: (() => void) | null;
 }): ReactNode {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      {props.replacing ? (
-        <p
-          className="mr-auto text-ui-xs text-muted-foreground"
-          data-testid="secret-editor-replace-warning"
-        >
-          {secretReplaceImpactLine(props.configurationName)}
-        </p>
-      ) : null}
-      <div className="ml-auto flex items-center gap-2">
-        {props.onDismiss === null ? null : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={props.isPending}
-            onClick={props.onDismiss}
-            data-testid="secret-editor-cancel"
-          >
-            {props.emptyPageClear ? "Clear" : "Cancel"}
-          </Button>
-        )}
+    <div className="ml-auto flex items-center gap-2">
+      {props.onDismiss === null ? null : (
         <Button
-          type="submit"
-          variant="default"
+          type="button"
+          variant="ghost"
           size="sm"
-          disabled={!props.canSubmit}
-          data-testid="secret-editor-submit"
+          disabled={props.isPending}
+          onClick={props.onDismiss}
+          data-testid="secret-editor-cancel"
         >
-          {props.replacing ? "Replace value" : "Save secret"}
-          {props.isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-              tone="muted"
-            />
-          ) : null}
+          {props.emptyPageClear ? "Clear" : "Cancel"}
         </Button>
-      </div>
+      )}
+      <SecretsFormSubmit
+        type="submit"
+        variant="default"
+        pending={props.isPending}
+        ready={props.canSubmit}
+        onClick={undefined}
+        onKeyDown={undefined}
+        testId="secret-editor-submit"
+      >
+        {submitLabel(props.replacing, props.anyway)}
+      </SecretsFormSubmit>
     </div>
   );
 }
 
+/**
+ * Below the fields. Closed, Limit domains and the buttons share one line.
+ * Open, its section opens below it and the buttons move under the section.
+ * Every slot keeps its place either way, so the toggle is never remounted
+ * and keeps the focus it was clicked with.
+ */
+function EditorFooter(props: {
+  readonly limitsOpen: boolean;
+  /** Null while replacing. */
+  readonly toggle: ReactNode;
+  readonly limits: ReactNode;
+  readonly problem: ReactNode;
+  readonly buttons: ReactNode;
+}): ReactNode {
+  const open = props.limitsOpen;
+  return (
+    <>
+      {open ? null : props.problem}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        {props.toggle}
+        {open ? null : props.buttons}
+      </div>
+      {open ? props.limits : null}
+      {open ? props.problem : null}
+      {open ? props.buttons : null}
+    </>
+  );
+}
+
 function canSubmitEditor(
-  mode: SecretInlineEditorMode,
   name: string,
   value: string,
   isPending: boolean,
 ): boolean {
-  if (isPending || name.length === 0 || value.length === 0) return false;
-  return mode.kind === "add" || mode.expectedVersionId !== null;
+  return !isPending && name.length > 0 && value.length > 0;
+}
+
+/** The form's own problem first, then blocked patterns, then the page's. */
+function shownProblem(
+  local: SecretEditorProblem | null,
+  patternsBlocked: boolean,
+  external: SecretEditorProblem | null,
+): SecretEditorProblem | null {
+  return local ?? (patternsBlocked ? PATTERNS_PROBLEM : null) ?? external;
 }
 
 /** Nothing typed, no domain pattern row and no problem shown. */
@@ -360,8 +324,10 @@ function isUntouchedEditor(
 }
 
 /**
- * Add's two fields and optional domain limits, or one secret's Replace. The
- * value never leaves this form except in the submit callback.
+ * Add secret as the list's first row: two fields, Limit domains, Cancel and
+ * Save secret; a name the server answers is taken by an environment key can
+ * switch it to that key's Replace. The value never leaves this form except
+ * in the submit callback.
  */
 export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   const { mode, isPending } = props;
@@ -370,8 +336,8 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   const patterns = useDomainPatternRows([]);
   const modeName = mode.kind === "replace" ? mode.secretName : "";
   const [name, setName] = useState(modeName);
-  const [value, setValue] = useState("");
-  const [revealed, setRevealed] = useState(false);
+  const draft = useSecretValueDraft();
+  const { value } = draft;
   const [localProblem, setLocalProblem] = useState<SecretEditorProblem | null>(
     null,
   );
@@ -380,12 +346,6 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   const formRef = useRef<HTMLFormElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const valueRef = useRef<HTMLInputElement | null>(null);
-  const attachName = useCallback((node: HTMLInputElement | null) => {
-    nameRef.current = node;
-  }, []);
-  const attachValue = useCallback((node: HTMLInputElement | null) => {
-    valueRef.current = node;
-  }, []);
 
   // A name taken on Add switches to Replace and keeps the typed value.
   const modeIdentity = replacing ? `replace:${mode.secretId}` : "add";
@@ -393,29 +353,25 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   if (appliedMode !== modeIdentity) {
     setAppliedMode(modeIdentity);
     setName(modeName);
-    setRevealed(false);
+    draft.setRevealed(false);
     setLocalProblem(null);
-    if (!(appliedMode === "add" && replacing)) setValue("");
+    if (!(appliedMode === "add" && replacing)) draft.setValue("");
   }
 
+  // Replace is only ever chosen here; Add takes focus only when the person
+  // opened it, never when an emptied list did.
+  const { focusOnOpen } = props;
   useEffect(() => {
+    if (!replacing && !focusOnOpen) return;
     (replacing ? valueRef : nameRef).current?.focus({ preventScroll: true });
-  }, [modeIdentity, replacing]);
-
-  useEffect(() => {
-    const clearOnHide = (): void => {
-      setValue("");
-      setRevealed(false);
-    };
-    window.addEventListener("pagehide", clearOnHide);
-    return () => window.removeEventListener("pagehide", clearOnHide);
-  }, []);
+  }, [modeIdentity, replacing, focusOnOpen]);
 
   if (patternsBlocked && !patterns.incomplete) setPatternsBlocked(false);
-  const activeProblem =
-    localProblem ??
-    (patternsBlocked ? PATTERNS_PROBLEM : null) ??
-    props.externalProblem;
+  const activeProblem = shownProblem(
+    localProblem,
+    patternsBlocked,
+    props.externalProblem,
+  );
   const emptyPageClear = props.pageEmptyList && !replacing;
   // An untouched Add on an empty page has nothing to clear: no Clear is
   // drawn, and Escape is left to whatever is behind the form.
@@ -431,8 +387,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   };
 
   const dismiss = (): void => {
-    setValue("");
-    setRevealed(false);
+    draft.clear();
     if (!emptyPageClear) {
       props.onCancel();
       return;
@@ -444,18 +399,8 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     nameRef.current?.focus({ preventScroll: true });
   };
 
-  const onFormEscape = useEffectEvent((event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || isPending || pristine) return;
-    event.preventDefault();
-    event.stopPropagation();
-    dismiss();
-  });
-  useEffect(() => {
-    const form = formRef.current;
-    if (form === null) return;
-    form.addEventListener("keydown", onFormEscape);
-    return () => form.removeEventListener("keydown", onFormEscape);
-  }, []);
+  useEscapeDismiss(formRef, isPending || pristine ? null : dismiss);
+  useHeldEnterIgnored(formRef);
 
   const onNamePaste = (event: ClipboardEvent<HTMLInputElement>): void => {
     if (replacing || isPending) return;
@@ -473,9 +418,9 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
       return;
     }
     clearProblems();
-    setRevealed(false);
+    draft.setRevealed(false);
     setName(outcome.name);
-    setValue(outcome.value);
+    draft.setValue(outcome.value);
     valueRef.current?.focus({ preventScroll: true });
   };
 
@@ -485,8 +430,8 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     event.preventDefault();
     if (isPending) return;
     if (mode.kind === "replace") {
-      const problem = replaceProblem(value, mode.expectedVersionId);
-      if (problem !== null || mode.expectedVersionId === null) {
+      const problem = replaceProblem(value);
+      if (problem !== null) {
         setLocalProblem(problem);
         valueRef.current?.focus({ preventScroll: true });
         return;
@@ -494,13 +439,12 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
       setLocalProblem(null);
       props.onReplaceValue({
         secretId: mode.secretId,
-        secretName: mode.secretName,
         expectedVersionId: mode.expectedVersionId,
         value,
       });
       return;
     }
-    const problem = addProblem(trimmedName, value, props.existingSecrets);
+    const problem = addProblem(trimmedName, value);
     if (problem !== null) {
       setLocalProblem(problem);
       (problemField(problem) === "value" ? valueRef : nameRef).current?.focus({
@@ -527,54 +471,63 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
       noValidate
       ref={formRef}
       onSubmit={submit}
-      className="flex flex-col gap-3.5 rounded-xl border border-border/60 bg-card/40 p-4 sm:p-5"
+      className="col-span-full flex flex-col gap-3 py-4 pr-2 outline-none"
+      {...pendingFocusProps(isPending)}
       data-testid="secret-inline-editor"
     >
       <NameValueFields
         replacing={replacing}
         name={name}
-        value={value}
-        revealed={revealed}
+        draft={draft}
         disabled={isPending}
         invalidField={problemField(activeProblem)}
         baseId={baseId}
-        attachName={attachName}
-        attachValue={attachValue}
+        nameRef={nameRef}
+        valueRef={valueRef}
         onNameChange={(next) => {
           clearProblems();
           setName(next);
         }}
         onValueChange={(next) => {
           clearProblems();
-          setValue(next);
+          draft.setValue(next);
         }}
-        onToggleReveal={() => setRevealed((prior) => !prior)}
         onNamePaste={onNamePaste}
       />
-      {replacing ? null : (
-        <SecretInlineEditorEnvironmentCreateSection
-          environmentLabel={props.configurationName}
-          networkPolicy={props.networkPolicy}
-          patterns={patterns}
-          disabled={isPending}
-        />
-      )}
-      <ProblemAlert
-        problem={activeProblem}
-        messageId={`${baseId}-problem`}
-        onReplaceInstead={(existing) => {
-          clearProblems();
-          setRevealed(false);
-          props.onSwitchToReplace(existing);
-        }}
-      />
-      <EditorActionBar
-        replacing={replacing}
-        configurationName={props.configurationName}
-        emptyPageClear={emptyPageClear}
-        isPending={isPending}
-        canSubmit={canSubmitEditor(mode, trimmedName, value, isPending)}
-        onDismiss={pristine ? null : dismiss}
+      <EditorFooter
+        limitsOpen={!replacing && patterns.rows.length > 0}
+        toggle={
+          replacing ? null : (
+            <SecretAddLimitDomainsToggle
+              patterns={patterns}
+              disabled={isPending}
+            />
+          )
+        }
+        limits={
+          <SecretAddDomainLimits patterns={patterns} disabled={isPending} />
+        }
+        problem={
+          <ProblemAlert
+            problem={activeProblem}
+            messageId={`${baseId}-problem`}
+            onReplaceInstead={(existing) => {
+              clearProblems();
+              draft.setRevealed(false);
+              props.onSwitchToReplace(existing);
+            }}
+          />
+        }
+        buttons={
+          <EditorButtons
+            replacing={replacing}
+            anyway={mode.kind === "replace" && mode.anyway}
+            emptyPageClear={emptyPageClear}
+            isPending={isPending}
+            canSubmit={canSubmitEditor(trimmedName, value, isPending)}
+            onDismiss={pristine ? null : dismiss}
+          />
+        }
       />
     </form>
   );
