@@ -53,6 +53,7 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
 import { createAppQueryClient } from "@/lib/query-client";
 import { holdFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
@@ -62,6 +63,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
   ChatMessage,
   SubagentSegment,
@@ -83,10 +85,14 @@ import "@/index.css";
  *
  * `window.__chatCardProbe` is the spec's handle: it serves the pages, gives an
  * artifact a new head (a save), holds the blocker a pending approval holds,
- * and makes the next create fail. Counters live on `body` data attributes.
+ * makes the next create fail, reveals a comment thread and lists the artifacts
+ * opened in tiles. Counters live on `body` data attributes.
  *
- * `?tall` makes every page several transcript viewports tall, and `?nested`
- * puts card A's tool call inside a subagent card within another.
+ * `?tall` makes every page several transcript viewports tall, `?controls`
+ * gives it a link and a disclosure, `?nested` puts card A's tool call inside a
+ * subagent card within another, and `?last` makes it the chat's last message.
+ * `?late` has each page draw most of itself a moment after it has loaded, and
+ * `?gone` loses the files each card captured, so it shows the latest ones.
  */
 const EPIC_ID = "chat-card-epic";
 const CHAT_ID = "chat-card-chat";
@@ -96,6 +102,7 @@ const ENTRY_PATH = "index.html";
 const TURNS = 40;
 const CARD_A_MESSAGE = 3;
 const CARD_B_MESSAGE = 7;
+const LAST_MESSAGE = TURNS * 2 - 1;
 
 interface CardSpec {
   readonly id: string;
@@ -104,11 +111,19 @@ interface CardSpec {
   readonly sha: string;
 }
 
+const PARAMS = new URLSearchParams(window.location.search);
+const TALL_PAGES = PARAMS.has("tall");
+const PAGE_CONTROLS = PARAMS.has("controls");
+const NESTED_CARD = PARAMS.has("nested");
+const CARD_A_LAST = PARAMS.has("last");
+const LATE_PAGES = PARAMS.has("late");
+const CAPTURES_GONE = PARAMS.has("gone");
+
 const CARDS: readonly CardSpec[] = [
   {
     id: "report-a",
     title: "Report A",
-    messageIndex: CARD_A_MESSAGE,
+    messageIndex: CARD_A_LAST ? LAST_MESSAGE : CARD_A_MESSAGE,
     sha: "a".repeat(64),
   },
   {
@@ -120,8 +135,14 @@ const CARDS: readonly CardSpec[] = [
 ];
 
 const CAPTURED_AT = 1_000;
-const TALL_PAGES = new URLSearchParams(window.location.search).has("tall");
-const NESTED_CARD = new URLSearchParams(window.location.search).has("nested");
+/** A digest the fixture holds no bytes for. */
+const GONE_SHA = "d".repeat(64);
+
+/** Draws a screenful 300 ms after the page's load. */
+const LATE_SCRIPT = `<script>addEventListener("load",()=>setTimeout(()=>document.body.insertAdjacentHTML("beforeend",'<div style="height:900px">Drawn later</div>'),300))</script>`;
+
+/** A link that records being followed, and a disclosure that opens in place. */
+const CONTROLS_HTML = `<a id="link" href="#plain" onclick="document.body.dataset.followed='yes'">Read the paragraph</a><details id="more"><summary>More</summary>Detail</details>`;
 
 function pageHtml(title: string, version: number): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -130,7 +151,7 @@ body{font:16px/1.4 sans-serif;padding:8px 16px}
 #known,#plain{display:block;margin:0 0 8px;padding:12px 16px;background:#e8eef8}
 #plain{background:#f4f0e6}
 ${TALL_PAGES ? "body{min-height:1800px}" : ""}
-</style></head><body><h2 id="known" data-tid="known">${title} version ${String(version)}</h2><p id="plain">A paragraph with no comment id yet.</p></body></html>`;
+</style></head><body><h2 id="known" data-tid="known">${title} version ${String(version)}</h2>${PAGE_CONTROLS ? CONTROLS_HTML : ""}<p id="plain">A paragraph with no comment id yet.</p>${LATE_PAGES ? LATE_SCRIPT : ""}</body></html>`;
 }
 
 const bytesBySha = new Map<string, Uint8Array>();
@@ -209,7 +230,7 @@ for (const card of CARDS) {
     manifest: {
       files: {
         [ENTRY_PATH]: {
-          sha256: card.sha,
+          sha256: CAPTURES_GONE ? GONE_SHA : card.sha,
           byteLength: bytes.length,
           mediaType: "text/html",
         },
@@ -314,6 +335,13 @@ interface ChatCardProbe {
   readonly releaseBlocker: () => void;
   /** The next `epic.createCommentThread` rejects, once. */
   readonly failNextCreate: () => void;
+  /**
+   * Opens a comment thread on the artifact's heading, as a press on the thread
+   * elsewhere in the app does; `false` while no card can show it.
+   */
+  readonly revealThread: (artifactId: string) => boolean;
+  /** The ids of the artifacts that have a tile on a task's canvas. */
+  readonly openedArtifacts: () => readonly string[];
 }
 declare global {
   interface Window {
@@ -415,6 +443,33 @@ window.__chatCardProbe = {
   failNextCreate: () => {
     failCreateOnce = true;
   },
+  revealThread: (artifactId) => {
+    const threadId = `thread-on-${artifactId}`;
+    threadsByArtifact[artifactId] = [
+      {
+        threadId,
+        resolved: false,
+        createdAt: 1,
+        comments: [],
+        data: {
+          createdByUserId: "user-1",
+          anchorKind: "element",
+          artboard: ENTRY_PATH,
+          elementId: "known",
+          label: "Heading",
+        },
+      },
+    ];
+    publishThreads();
+    return revealCommentThreadAnchor(EPIC_ID, artifactId, threadId);
+  },
+  openedArtifacts: () =>
+    Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+      (canvas) =>
+        Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
+          tile?.type === "html" ? [tile.id] : [],
+        ),
+    ),
 };
 
 /** The card's own byte reads, which the page's frame is served from. */
