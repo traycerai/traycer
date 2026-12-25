@@ -1133,6 +1133,28 @@ describe.each([
 describe("an editor whose bot was once not found", () => {
   const NOT_FOUND = { kind: "not_found" } as const;
 
+  it("asks again on return only for someone who can edit the bot", async () => {
+    const server = createServer({
+      channelsFailure: NOT_FOUND,
+      descriptorsFailure: NOT_FOUND,
+    });
+    const { queryClient } = mount(server, { ...EDITABLE, canEdit: false });
+    await screen.findByText("channels failed");
+    await idle(queryClient);
+    const reads = opsOf(server, "channels.list").length;
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(screen.queryByText("Loading mentions…")).toBeNull();
+    await waitFor(() =>
+      expect(opsOf(server, "channels.list").length).toBeGreaterThan(reads),
+    );
+    await idle(queryClient);
+    expect(opsOf(server, "descriptors.list")).toHaveLength(1);
+  });
+
   it.each([
     ["from the start", true],
     ["after it had loaded", false],
