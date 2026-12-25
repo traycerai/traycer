@@ -244,7 +244,7 @@ function desktopTouchZoomSource(): string {
 
   const checkTouchAction = (clientX, clientY, mode) => {
     let el = deepElementFromPoint(clientX, clientY) || document.documentElement;
-    for (let cur = el; cur; cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null) {
+    for (let cur = el; cur; cur = cur.assignedSlot || cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null) {
       if (cur.nodeType !== 1) continue;
       const ta = (getComputedStyle(cur).touchAction || "auto").trim().toLowerCase();
       if (mode === "pinch") {
