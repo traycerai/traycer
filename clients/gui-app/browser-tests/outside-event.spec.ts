@@ -112,6 +112,9 @@ test("several events stand as one line that opens on a press", async ({
 
     await line.click();
     await expect(line).toHaveAttribute("aria-expanded", "true");
+    const links = page.getByRole("link");
+    await expect(links).toHaveCount(4);
+    await expect(page.locator("p").filter({ has: links })).toHaveCount(4);
     const last = page.getByText(/CHECKOUT-45/);
     await last.scrollIntoViewIfNeeded();
     await expect(last).toBeInViewport({ ratio: 0.99 });
@@ -121,4 +124,53 @@ test("several events stand as one line that opens on a press", async ({
     expect(await pageWidth(page)).toBeLessThanOrEqual(width);
     await saveShot(page, `missed-open-${String(width)}.png`);
   }
+});
+
+test("the trigger's row stands in the card, and a press pauses it", async ({
+  page,
+}) => {
+  const line = "All projects · Issue created · All levels";
+  for (const width of WIDTHS) {
+    await open(page, width, "scene=incident&detailed=0");
+    const card = page.getByTestId("external-event");
+    const pause = card.getByRole("button", { name: "Pause" });
+    await expect(pause).toBeVisible();
+    await expect(card.getByText(`Trigger · ${line}`)).toBeVisible();
+    await nextFrames(page, 2);
+
+    const cardBox = await card.boundingBox();
+    const buttonBox = await pause.boundingBox();
+    if (cardBox === null || buttonBox === null)
+      throw new Error("Missing card or button box");
+    expect(buttonBox.x).toBeGreaterThanOrEqual(cardBox.x);
+    expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(
+      cardBox.x + cardBox.width,
+    );
+    expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(
+      cardBox.y + cardBox.height,
+    );
+    if (width === 390) expect(buttonBox.height).toBeGreaterThanOrEqual(44);
+    expect(
+      await card.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
+    expect(await pageWidth(page)).toBeLessThanOrEqual(width);
+
+    await pause.click();
+    await expect(card.getByRole("button", { name: "Resume" })).toBeVisible();
+    await expect(card.getByText(`Trigger paused · ${line}`)).toBeVisible();
+    await saveShot(page, `paused-${String(width)}.png`);
+  }
+});
+
+test("a worker's chat draws no trigger row on the card", async ({ page }) => {
+  await open(page, 1152, "scene=worker&detailed=0");
+  const card = page.getByTestId("external-event");
+  await expect(card).toBeVisible();
+  await nextFrames(page, 2);
+  await expect(card.getByText(/^Trigger/)).toHaveCount(0);
+  await expect(
+    card.getByRole("button", { name: /^(Pause|Resume)$/ }),
+  ).toHaveCount(0);
 });

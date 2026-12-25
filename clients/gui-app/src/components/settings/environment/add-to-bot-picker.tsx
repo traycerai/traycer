@@ -1,4 +1,10 @@
-import { useRef, useState, type ReactElement, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { ChevronRight, Plus } from "lucide-react";
 import {
   usageBotKey,
@@ -43,12 +49,17 @@ function noneToPick(bots: PickableBots): boolean {
 
 /**
  * Picks the bot a connector is added to: a menu on the button, or a sheet on a
- * phone. The caller owns the button, the read of the bots and what a pick does.
- * A pick comes with the button, for a dialog it opens to give focus back to:
- * the pressed row is gone by then.
+ * phone. The caller owns the button, whether the picker is open, the read of
+ * the bots and what a pick does. A pick comes with the button, for a dialog it
+ * opens to give focus back to: the pressed row is gone by then.
+ *
+ * Without a bot to choose, a new one is all there is to press, so an open
+ * picker goes straight to it, whatever opened it.
  */
 export function AddToBotPicker(props: {
   readonly title: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
   readonly bots: PickableBots;
   readonly onPick: (bot: PickableBot, button: HTMLElement | null) => void;
   /** Null where a new bot can't be made from here. */
@@ -56,30 +67,35 @@ export function AddToBotPicker(props: {
   /** The button that opens the picker. */
   readonly children: ReactElement;
 }): ReactNode {
-  const { bots, title } = props;
+  const { bots, onOpenChange, title } = props;
   const phone = useIsMobileViewport();
-  const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  const newBot = props.onNewBot;
+  const straightToNew = props.open && newBot !== null && noneToPick(bots);
+  const open = props.open && !straightToNew;
+  // A closing picker is still drawn for a moment, and a press there is late.
   const onPick = (bot: PickableBot): void => {
-    setOpen(false);
+    if (!open) return;
+    onOpenChange(false);
     props.onPick(bot, button.current);
   };
-  const newBot = props.onNewBot;
+  const makeNew = (): void => {
+    onOpenChange(false);
+    newBot?.(button.current);
+  };
   const onNewBot =
     newBot === null
       ? null
       : (): void => {
-          setOpen(false);
-          newBot(button.current);
+          if (open) makeNew();
         };
-  function change(next: boolean): void {
-    // Without a bot to choose, a new one is all there is to press.
-    if (next && onNewBot !== null && noneToPick(bots)) onNewBot();
-    else setOpen(next);
-  }
+  const goStraightToNew = useEffectEvent(makeNew);
+  useEffect(() => {
+    if (straightToNew) goStraightToNew();
+  }, [straightToNew]);
   if (!phone)
     return (
-      <DropdownMenu open={open} onOpenChange={change}>
+      <DropdownMenu open={open} onOpenChange={onOpenChange}>
         <DropdownMenuTrigger ref={button} asChild>
           {props.children}
         </DropdownMenuTrigger>
@@ -94,7 +110,7 @@ export function AddToBotPicker(props: {
       </DropdownMenu>
     );
   return (
-    <Sheet open={open} onOpenChange={change}>
+    <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetTrigger ref={button} asChild>
         {props.children}
       </SheetTrigger>
@@ -119,7 +135,7 @@ function PickerMenu({ bots, onPick, onNewBot }: PickProps): ReactNode {
     <>
       {noneToPick(bots) && onNewBot === null ? (
         <div className="px-1.5 py-1 text-ui-sm text-muted-foreground">
-          No bots
+          No bots you can edit.
         </div>
       ) : null}
       {bots.kind === "ready" ? (
@@ -150,7 +166,7 @@ function PickerMenu({ bots, onPick, onNewBot }: PickProps): ReactNode {
       ) : null}
       {onNewBot === null ? null : (
         <>
-          {noneToPick(bots) ? null : <DropdownMenuSeparator />}
+          <DropdownMenuSeparator />
           <DropdownMenuItem className="gap-2" onSelect={onNewBot}>
             <NewBotLine />
           </DropdownMenuItem>
@@ -164,7 +180,7 @@ function PickerRows({ bots, onPick, onNewBot }: PickProps): ReactNode {
   return (
     <ul className="flex min-w-0 flex-col divide-y rounded-lg border">
       {noneToPick(bots) && onNewBot === null ? (
-        <li className="p-3 text-muted-foreground">No bots</li>
+        <li className="p-3 text-muted-foreground">No bots you can edit.</li>
       ) : null}
       {bots.kind === "ready" ? (
         bots.bots.map((bot) => (

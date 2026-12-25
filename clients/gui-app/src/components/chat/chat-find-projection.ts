@@ -49,6 +49,7 @@ import { genericToolImageCaption } from "@/components/chat/segments/image-result
 import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
   drawnExternalEvent,
   externalBatchLine,
@@ -733,7 +734,7 @@ function personMessageSearchUnits(
               unitId: chatFindMessageContentUnitId(message.id),
               text: personMessageText(
                 message,
-                message.structuredContent,
+                externalBatchContent(message.structuredContent),
                 rendering,
               ),
             },

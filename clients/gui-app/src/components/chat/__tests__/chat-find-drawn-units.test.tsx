@@ -25,6 +25,7 @@ import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-b
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
 import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -111,9 +112,24 @@ function drawUser(message: ChatMessageModel): void {
   draw(<UserMessageBody actions={null} message={message} />);
 }
 
+const REFUSED_LINE =
+  "CHECKOUT-43 · Error · Payment was refused https://acme.sentry.io/issues/43";
+const TIMED_OUT_LINE =
+  "CHECKOUT-44 · Error · Request timed out https://acme.sentry.io/issues/44";
+const BATCH_TEXT = `${REFUSED_LINE}\n${TIMED_OUT_LINE}`;
+
 function batchMessage(): ChatMessageModel {
   return userMessage({
-    content: "Payment was refused",
+    content: BATCH_TEXT,
+    structuredContent: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: BATCH_TEXT }],
+        },
+      ],
+    },
     externalMessage: {
       sender: { displayName: null, provider: "sentry" },
       replyable: false,
@@ -272,15 +288,25 @@ describe("the words around a message, counted and drawn", () => {
           url: null,
           reference: null,
           facts,
-          triggers: [],
+          triggers: [
+            { bindingId: "trigger-1", line: "All checkouts · Issue created" },
+          ],
           batch: null,
         },
       },
     });
-    drawUser(message);
+    draw(
+      <ChatTitleKindContext value="bot">
+        <UserMessageBody actions={null} message={message} />
+      </ChatTitleKindContext>,
+    );
 
     const unitId = chatFindMessageContentUnitId(message.id);
     expect([...countedUnits(message).keys()]).toEqual([unitId]);
+    screen.getByText("Trigger · All checkouts · Issue created");
+    expect(
+      drawnTextMatches(document.body, "All checkouts", false),
+    ).toHaveLength(0);
     expectUnit(message, unitId, words);
     expect(
       drawnTextMatches(document.body, "why is it red?", false),
@@ -301,7 +327,20 @@ describe("the words around a message, counted and drawn", () => {
     fireEvent.click(screen.getByRole("button", { name: /^4 issues/ }));
 
     expectUnit(message, sender, line);
-    expectUnit(message, content, "Payment was refused");
+    expectUnit(message, content, BATCH_TEXT);
+    // Words that run into the address, words inside it, and words that only
+    // meet across the line break.
+    for (const [query, matches] of [
+      ["refused https://acme", 1],
+      ["sentry.io/issues/4", 2],
+      ["issues/43CHECKOUT-44", 0],
+    ] as const) {
+      expect({
+        query,
+        counted: findTextMatches(BATCH_TEXT, query, false).length,
+        drawn: drawnTextMatches(drawnUnit(content), query, false).length,
+      }).toEqual({ query, counted: matches, drawn: matches });
+    }
   });
 
   it("opens a message about several events for a word only its text has", () => {
@@ -339,7 +378,7 @@ describe("the words around a message, counted and drawn", () => {
 
     act(() => forceOpen(matched[0].owningChain));
 
-    expectUnit(message, matched[0].unitId, "Payment was refused");
+    expectUnit(message, matched[0].unitId, BATCH_TEXT);
     expect(
       screen
         .getByRole("button", { name: /^4 issues/ })

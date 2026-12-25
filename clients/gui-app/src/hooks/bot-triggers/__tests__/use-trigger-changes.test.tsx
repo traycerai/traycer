@@ -54,15 +54,13 @@ interface Answers {
 
 /**
  * The shared fake server behind a client that can hold an answer and serves
- * what the fake does not: a restore, `standing.remove` and `restorable`.
+ * what the fake does not: a restore and `restorable`.
  */
 function clientOver(server: Server, answers: Answers) {
   const sent: BotConnectorSettingsRequest[] = [];
   const serve = async (
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
-    if (request.op === "standing.remove")
-      return { kind: "ok", answer: { op: "standing.remove" } };
     if (request.op === "bindings.restore") {
       const binding = answers.removed;
       if (binding === null) return { kind: "not_found" };
@@ -96,11 +94,8 @@ function clientOver(server: Server, answers: Answers) {
   };
 }
 
-/**
- * The hook mounted beside the bot's bindings read and a standing read, as a
- * surface that draws them holds them. `another` mounts a second place.
- */
-async function mount(bindings: ConnectorBindingDetails[]) {
+/** The fake server, and what a place that presses is mounted in. */
+function setUp(bindings: ConnectorBindingDetails[]) {
   const server = createServer({ bindings });
   const answers: Answers = {
     holds: new Map(),
@@ -120,16 +115,31 @@ async function mount(bindings: ConnectorBindingDetails[]) {
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>
   );
-  const standing = queryOptions({
-    queryKey: botConnectorQueryKeys.standing(readScope(fake.client), BOT),
+  return { server, answers, fake, queryClient, wrapper };
+}
+
+/**
+ * The hook mounted beside the bot's bindings read and another of its reads, as
+ * a surface that draws them holds them. `another` mounts a second place.
+ */
+async function mount(bindings: ConnectorBindingDetails[]) {
+  const { server, answers, fake, queryClient, wrapper } = setUp(bindings);
+  const webhook = queryOptions({
+    queryKey: botConnectorQueryKeys.webhook(readScope(fake.client), BOT),
     queryFn: () => true,
   });
+  /** What each render showed of b2: whether it waited, and its row. */
+  const b2: { waiting: boolean; paused: boolean | undefined }[] = [];
   const hook = renderHook(
-    () => ({
-      changes: useTriggerChanges(BOT),
-      list: useBotConnectorBindings(BOT),
-      standing: useQuery(standing),
-    }),
+    () => {
+      const changes = useTriggerChanges(BOT);
+      const list = useBotConnectorBindings(BOT);
+      b2.push({
+        waiting: changes.pending.has("b2"),
+        paused: list.data?.bindings.find(({ id }) => id === "b2")?.paused,
+      });
+      return { changes, list, webhook: useQuery(webhook) };
+    },
     { wrapper },
   );
   const settled = () =>
@@ -144,8 +154,9 @@ async function mount(bindings: ConnectorBindingDetails[]) {
     fake,
     hook,
     settled,
-    standingReads: () =>
-      queryClient.getQueryState(standing.queryKey)?.dataUpdateCount ?? 0,
+    b2,
+    webhookReads: () =>
+      queryClient.getQueryState(webhook.queryKey)?.dataUpdateCount ?? 0,
     rows: () => hook.result.current.list.data?.bindings,
     pending: () => [...hook.result.current.changes.pending],
     failed: () => [...hook.result.current.changes.failed],
@@ -203,7 +214,7 @@ describe("useTriggerChanges", () => {
   it("sends the second of two after the first is refused as stale, and asks the bot's reads again", async () => {
     const page = await mount([MAIN_ONLY, SECOND]);
     page.server.state.bindings = [{ ...MAIN_ONLY, updatedAt: LATER }, SECOND];
-    const standing = page.standingReads();
+    const webhooks = page.webhookReads();
     const lists = page.fake.sent("bindings.list").length;
 
     const answer = await page.apply({ op: "pause", bindingIds: ["b1", "b2"] });
@@ -218,7 +229,7 @@ describe("useTriggerChanges", () => {
       true,
     ]);
     expect(page.failed()).toEqual(["b1"]);
-    expect(page.standingReads()).toBeGreaterThan(standing);
+    expect(page.webhookReads()).toBeGreaterThan(webhooks);
     expect(page.fake.sent("bindings.list").length).toBeGreaterThan(lists);
   });
 
@@ -345,23 +356,6 @@ describe("useTriggerChanges", () => {
     });
   });
 
-  it("ends a standing permission and asks that read again, not the triggers", async () => {
-    const page = await mount([MAIN_ONLY]);
-    const action = { provider: "linear", action: "set_up" } as const;
-    const standing = page.standingReads();
-    const lists = page.fake.sent("bindings.list").length;
-
-    const answer = await page.apply({ op: "ask-again", action });
-    await page.settled();
-
-    expect(answer).toEqual({ saved: true, restorable: null });
-    expect(page.fake.sent("standing.remove").map(({ query }) => query)).toEqual(
-      [{ ...BOT, ...action }],
-    );
-    expect(page.standingReads()).toBe(standing + 1);
-    expect(page.fake.sent("bindings.list")).toHaveLength(lists);
-  });
-
   it("sends nothing when the person has signed out by the press", async () => {
     const page = await mount([MAIN_ONLY]);
     const { applyTriggerChange } = page.hook.result.current.changes;
@@ -375,5 +369,88 @@ describe("useTriggerChanges", () => {
 
     expect(answer).toEqual({ saved: false, restorable: null });
     expect(page.fake.all).toHaveLength(before);
+  });
+
+  it("keeps a trigger waiting until the list shows an answer that came after the list was read again", async () => {
+    const page = await mount([MAIN_ONLY, SECOND]);
+    // Answered from the server as it was when asked: b2 not paused yet.
+    const earlierRead = deferred();
+    page.server.state.listAnswerHold = earlierRead.promise;
+    await page.apply({ op: "pause", bindingIds: ["b1"] });
+    const write = deferred();
+    page.answers.holds.set("bindings.state", write.promise);
+    let press: Promise<TriggerChangeAnswer | null> | undefined;
+    act(() => {
+      press = page.hook.result.current.changes.applyTriggerChange({
+        op: "pause",
+        bindingIds: ["b2"],
+      });
+    });
+    await act(async () => {
+      earlierRead.resolve();
+      await earlierRead.promise;
+    });
+    await waitFor(() =>
+      expect(page.hook.result.current.list.isFetching).toBe(false),
+    );
+    const laterRead = deferred();
+    page.server.state.listAnswerHold = laterRead.promise;
+    const lists = page.fake.sent("bindings.list").length;
+
+    await act(async () => {
+      write.resolve();
+      await write.promise;
+    });
+    await waitFor(() =>
+      expect(page.fake.sent("bindings.list").length).toBeGreaterThan(lists),
+    );
+    // Draws what stands now, while the list is still being read.
+    page.hook.rerender();
+    await act(async () => {
+      laterRead.resolve();
+      await press;
+    });
+    await page.settled();
+
+    const since = page.b2.slice(page.b2.findIndex(({ waiting }) => waiting));
+    expect(
+      new Set(since.filter(({ waiting }) => !waiting).map((r) => r.paused)),
+    ).toEqual(new Set([true]));
+  });
+
+  it("reads the list itself where nothing shows it, and again for the next press", async () => {
+    const page = setUp([MAIN_ONLY]);
+    const hook = renderHook(() => useTriggerChanges(BOT), {
+      wrapper: page.wrapper,
+    });
+    const pause = async () => {
+      let answer: TriggerChangeAnswer | null = null;
+      await act(async () => {
+        answer = await hook.result.current.applyTriggerChange({
+          op: "pause",
+          bindingIds: ["b1"],
+        });
+      });
+      return answer;
+    };
+
+    expect(await pause()).toEqual({ saved: true, restorable: null });
+    const moved = "2026-12-12T11:00:00.000Z";
+    page.server.state.bindings = [{ ...MAIN_ONLY, updatedAt: moved }];
+    expect(await pause()).toEqual({ saved: true, restorable: null });
+
+    expect(
+      page.fake.sent("bindings.state").map(({ write }) => write.updatedAt),
+    ).toEqual([STAMP, moved]);
+  });
+
+  it("sends the write without reading a list that is on the screen again", async () => {
+    const page = await mount([MAIN_ONLY]);
+    const before = page.fake.all.length;
+
+    await page.apply({ op: "pause", bindingIds: ["b1"] });
+    await page.settled();
+
+    expect(page.fake.all.slice(before).at(0)?.op).toBe("bindings.state");
   });
 });
