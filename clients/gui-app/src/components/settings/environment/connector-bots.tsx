@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import {
   usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
+import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
 import { displayPersonName } from "@/lib/identity/person-name";
@@ -42,6 +45,7 @@ export function ConnectorBotsButton(props: {
       <AddToBotButton
         title={title}
         environmentId={usedBy.environmentId}
+        triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
         variant="default"
         size="default"
       />
@@ -122,6 +126,7 @@ export function ConnectorBotList(props: {
             <AddToBotButton
               title={title}
               environmentId={usedBy.environmentId}
+              triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
               variant="outline"
               size="sm"
             />
@@ -138,7 +143,7 @@ function UsingBot(props: {
   readonly installKey: string | null;
 }): ReactNode {
   const { bot, catalogueId } = props;
-  const { editing, edit } = useUsageBotLinks();
+  const { editing, opened, edit } = useUsageBotLinks();
   return (
     <li className="flex min-w-0 items-center gap-2 py-2">
       <UsageBotMascot bot={bot} />
@@ -171,14 +176,33 @@ function UsingBot(props: {
               bot,
               usesChannels(catalogueId) ? "channels" : "triggers",
               event.currentTarget,
+              null,
             )
           }
         >
           Edit
+          {opened?.taskId === bot.taskId &&
+          opened.botChatId === bot.botChatId ? (
+            <MutedAgentSpinner />
+          ) : null}
         </Button>
       )}
     </li>
   );
+}
+
+/** The new-trigger form a connector's "Add to a bot" opens on, if known. */
+function newTriggerOpening(
+  catalogueId: string | null,
+  installKey: string | null,
+): TriggersOpening | null {
+  if (installKey === null) return null;
+  const provider = connectorProviderIdSchema.safeParse(
+    connectorCatalogueProvider(catalogueId ?? ""),
+  );
+  return provider.success
+    ? { kind: "new", provider: provider.data, installKey }
+    : null;
 }
 
 /** Whether a bot meets a connector on its Channels tab, not on Triggers. */

@@ -4,6 +4,7 @@ import * as React from "react";
 import { Select as SelectPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
+import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { PopoverTrigger } from "@/components/ui/popover";
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react";
 import {
@@ -87,6 +88,12 @@ function SelectValue({
   return <SelectPrimitive.Value data-slot="select-value" {...props} />;
 }
 
+const SELECT_TRIGGERS = {
+  listbox: SelectPrimitive.Trigger,
+  dialog: PopoverTrigger,
+  menu: DropdownMenuTrigger,
+};
+
 function SelectTrigger({
   className,
   size = "default",
@@ -97,10 +104,13 @@ function SelectTrigger({
   // `xs` is the toolbar-chip step: three call sites were writing `text-ui-xs`
   // back on a `sm` trigger to get it.
   size?: "xs" | "sm" | "default";
-  /** Use the same closed control when a searchable picker opens a popover. */
-  popup?: "listbox" | "dialog";
+  /**
+   * Use the same closed control when a searchable picker opens a popover
+   * (`dialog`), or a list where any number can be ticked opens a `menu`.
+   */
+  popup?: keyof typeof SELECT_TRIGGERS;
 }) {
-  const Trigger = popup === "dialog" ? PopoverTrigger : SelectPrimitive.Trigger;
+  const Trigger = SELECT_TRIGGERS[popup];
   return (
     <Trigger
       data-slot="select-trigger"

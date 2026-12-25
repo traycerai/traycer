@@ -466,7 +466,7 @@ function EditableCard(props: EditableProps) {
           select={select}
           canPress={canPress}
           manage={(opener) =>
-            openBotTriggers(bot.taskId, bot.botChatId, opener)
+            openBotTriggers(bot.taskId, bot.botChatId, opener, null)
           }
           decline={showDismiss ? decline : null}
           connect={
