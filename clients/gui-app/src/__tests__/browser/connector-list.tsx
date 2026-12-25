@@ -21,6 +21,7 @@ import "@/index.css";
 import {
   ConnectorListWorld,
   ENVIRONMENT_ID,
+  EVERY_INCIDENT,
   HOST_ID,
   githubAccount,
   type AttemptAnswer,
@@ -263,6 +264,43 @@ const SCENES: Readonly<Record<string, () => void>> = {
       ["Incident triage", "On-call"],
       ["Code review", "Checkout"],
       ["Release notes", "Releases"],
+    ];
+  },
+  pagerDutyIncident: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.firstBotName = "Incident triage";
+    world.editable = [
+      ["Incident triage", "On-call"],
+      ["Code review", "Checkout"],
+    ];
+    const at = (minute: number) =>
+      new Date(new Date().setHours(14, minute, 0, 0)).toISOString();
+    world.botDetails = {
+      canEdit: true,
+      lastEvent: { at: at(31), chatId: "chat-0", deliveryId: "delivery-2" },
+      triggers: [
+        { bindingId: "binding-1", line: EVERY_INCIDENT, answers: null },
+      ],
+    };
+    // One incident, and an event that an older server sent.
+    world.received = [
+      ...["resolved", "acknowledged", "triggered"].map((happened, index) => ({
+        deliveryId: `delivery-${String(2 - index)}`,
+        at: at(31 - index * 4),
+        title: "Checkout is answering with errors",
+        kind: `incident.${happened}`,
+        level: "high",
+        place: "checkout-api",
+        chatId: "chat-0",
+      })),
+      {
+        deliveryId: "delivery-older",
+        at: at(2),
+        title: "Search is slow",
+        level: "low",
+        place: "search",
+        chatId: "chat-0",
+      },
     ];
   },
   unreadBots: () => {

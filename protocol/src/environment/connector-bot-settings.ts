@@ -575,6 +575,9 @@ const connectorReceivedEventSchema = lazySchema(() =>
     deliveryId: identifier,
     at: z.string().datetime({ offset: true }),
     title: z.string().min(1).max(2_048),
+    /** What happened, as a trigger names it: "incident.resolved". Absent where
+     * a service's events aren't told apart by it, and from an older server. */
+    kind: identifier.optional(),
     /** The service's own words: "high" and "checkout-api". */
     level: z.string().min(1).max(64).nullable(),
     place: z.string().min(1).max(255).nullable(),

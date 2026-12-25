@@ -1452,6 +1452,74 @@ for (const { surface, width, row, search: field } of [
     await expect(picker).toHaveCount(0);
   });
 
+for (const { surface, width, row } of [
+  { surface: "desktop", width: 1280, row: "option" },
+  { surface: "phone", width: 390, row: "button" },
+] as const) {
+  test(`Undo leaves PagerDuty's bots open while they are read again, ${surface}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    const pagerDuty = connector(page, "pagerduty");
+    const before = pagerDuty.getByText("Incident triage", { exact: true });
+    const added = pagerDuty.getByText("Code review", { exact: true });
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    await page
+      .getByRole("dialog", { name: "Add PagerDuty to a bot" })
+      .getByRole(row, { name: /^Code review/u })
+      .click();
+    const undo = buttonIn(page, "pagerduty", "Undo");
+    await expect(undo).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`undo-1-${surface}.png`) });
+    await hold(page, "bots usage.list");
+
+    await undo.click();
+
+    await expect(undo).toHaveCount(0);
+    await expect(before).toBeVisible();
+    await expect(added).toBeVisible();
+    await expect(buttonIn(page, "pagerduty", "2 bots")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await page.screenshot({ path: info.outputPath(`undo-2-${surface}.png`) });
+
+    await page.evaluate(() => window.__connectorList?.release());
+
+    await expect(added).toHaveCount(0);
+    await expect(before).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`undo-3-${surface}.png`) });
+  });
+
+  test(`each row a bot received from PagerDuty says what happened, ${surface}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await connector(page, "pagerduty")
+      .getByRole("button", { name: /^Last incident/u })
+      .click();
+    const list = page.getByRole("dialog", { name: /Incident triage/u });
+
+    await expect(list.getByRole("listitem")).toContainText([
+      "Resolved · High · checkout-api",
+      "Acknowledged · High · checkout-api",
+      "Triggered · High · checkout-api",
+      "Low · search",
+    ]);
+    for (const colorScheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.screenshot({
+        path: info.outputPath(`received-${surface}-${colorScheme}.png`),
+        animations: "disabled",
+      });
+    }
+  });
+}
+
 /** Ends the open PagerDuty attempt with a refusal. */
 async function refusePagerDuty(
   page: Page,
