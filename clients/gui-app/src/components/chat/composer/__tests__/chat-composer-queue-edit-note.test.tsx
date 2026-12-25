@@ -315,6 +315,7 @@ function mountEditingComposer(input: {
         steerProtocolSupported
         autoPermissionModeProtocolSupported={null}
         ultracodeProtocolSupported={false}
+        supplyFiles={() => null}
         getDraftBlobBridgeSupported={() => false}
         getActiveTurnForSteer={() => null}
         editingQueueItemId="queue-item-1"

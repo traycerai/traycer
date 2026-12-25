@@ -21,6 +21,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { usePendingThreadChangeStore } from "@/stores/comments/pending-thread-change-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef, TilePane } from "@/stores/epics/canvas/types";
 
@@ -208,6 +209,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   hostClientRef.current = null;
+  usePendingThreadChangeStore.getState().clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useCommentThreadsStore.setState({
     activeByEpicId: {},

@@ -992,6 +992,57 @@ describe("useAutoJudgeBilling", () => {
       });
     });
 
+    it("says no judge can run for a chat on a harness the host never judges on", () => {
+      autoJudgeGetData = {
+        selection: null,
+        effective: { source: "fallback" },
+      };
+      providersListData = { providers: [] };
+      harnessesData = {
+        harnesses: [{ ...harnessRow(false, null), canJudge: false }],
+      };
+      judgeModelsQueryMock.mockReturnValue(
+        judgeModelsAnswered([judgeModelRow("composer-model", null)]),
+      );
+
+      const { result } = renderHook(() =>
+        useAutoJudgeBilling(
+          "host-b",
+          CLAUDE_HARNESS_ID,
+          "composer-model",
+          null,
+        ),
+      );
+
+      expect(result.current).toEqual({ kind: "blocked" });
+    });
+
+    it("names the chat's own model for a harness the catalog has no row for", () => {
+      autoJudgeGetData = {
+        selection: null,
+        effective: { source: "fallback" },
+      };
+      providersListData = { providers: [] };
+      harnessesData = { harnesses: [] };
+      judgeModelsQueryMock.mockReturnValue(
+        judgeModelsAnswered([judgeModelRow("composer-model", null)]),
+      );
+
+      const { result } = renderHook(() =>
+        useAutoJudgeBilling(
+          "host-b",
+          CLAUDE_HARNESS_ID,
+          "composer-model",
+          null,
+        ),
+      );
+
+      expect(result.current).toMatchObject({
+        kind: "provider",
+        modelLabel: "composer-model",
+      });
+    });
+
     it("falls back to the composer's own selected model when the run harness names no judge default", () => {
       autoJudgeGetData = {
         selection: null,
