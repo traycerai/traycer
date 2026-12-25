@@ -1,9 +1,11 @@
 /** The toast for a call that stops by itself with no box on screen to say so. */
 import {
+  advance,
   CALL,
   dial,
   dialLive,
   endCall,
+  okMint,
   renew,
   setUpCall,
   settle,
@@ -110,6 +112,24 @@ describe("<CallOutcomeNotice />", () => {
         hostId: CALL.hostId,
       }),
     ]);
+  });
+
+  it("takes the notice down when the next call starts", async () => {
+    await dialLive(CALL);
+    await dropCall();
+    expect(screen.getByText(LOST)).not.toBeNull();
+    world().mint.mockImplementation(() => Promise.resolve(okMint("vs2")));
+
+    await dialLive(CALL);
+    // Sonner dismisses over two frames: well short of a toast's own lifetime.
+    await advance(500);
+
+    // jsdom can keep the element after sonner has marked it removed.
+    expect(
+      document.querySelectorAll(
+        '[data-sonner-toast]:not([data-removed="true"])',
+      ),
+    ).toHaveLength(0);
   });
 
   it("says nothing while a message box on screen shows the call", async () => {

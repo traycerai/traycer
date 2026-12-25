@@ -17,6 +17,7 @@ import {
 /**
  * Says how a call went when it stopped by itself with no message box on screen
  * to say so. A press returns to the conversation, whose box keeps the line.
+ * Both go when the next call starts.
  */
 export function CallOutcomeNotice(): null {
   const returnToCall = useReturnToCall();
@@ -31,7 +32,7 @@ export function CallOutcomeNotice(): null {
       state.sessionToken !== sessionToken ||
       !ownsLastCall(state)
     ) {
-      return;
+      return null;
     }
     const id = toast(
       <button
@@ -55,17 +56,27 @@ export function CallOutcomeNotice(): null {
           : undefined,
       },
     );
+    return id;
   });
 
   useEffect(() => {
     let stopWaiting = (): void => undefined;
+    let shown: string | number | null = null;
     const unsubscribe = useVoiceSessionStore.subscribe((state, previous) => {
-      if (state.phase !== "idle" || previous.phase === "idle") return;
+      const wasIdle = previous.phase === "idle";
+      if (state.phase !== "idle") {
+        // A press now would open the new call's conversation.
+        if (wasIdle && shown !== null) toast.dismiss(shown);
+        return;
+      }
+      if (wasIdle) return;
       // Read before the box trades its call bar for the line.
       if (callInBoxOnScreen()) return;
       stopWaiting();
       // A raised surface covers the notice too.
-      stopWaiting = onceNothingRaised(() => showOutcomeOf(state.sessionToken));
+      stopWaiting = onceNothingRaised(() => {
+        shown = showOutcomeOf(state.sessionToken);
+      });
     });
     return () => {
       unsubscribe();

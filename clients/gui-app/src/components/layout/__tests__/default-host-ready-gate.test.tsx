@@ -793,6 +793,22 @@ describe("<HostReadyGate />", () => {
     expect(end).toHaveBeenCalledExactlyOnceWith("unreachable");
   });
 
+  it("ends a running call as unreachable on /settings, where the app stays mounted with no host", () => {
+    const end = vi.fn();
+    useVoiceSessionStore.setState({
+      phase: "live",
+      driver: { start: vi.fn(), end, setMuted: vi.fn() },
+    });
+    routerState.pathname = "/settings/shell";
+    const harness = renderGate({ kind: "ready" }, PRESENTATION);
+    expect(end).not.toHaveBeenCalled();
+
+    harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
+
+    expect(screen.getByRole("main")).toBeTruthy();
+    expect(end).toHaveBeenCalledExactlyOnceWith("unreachable");
+  });
+
   describe("a person with no host, whose first host can be a sandbox", () => {
     afterEach(() => {
       sandboxes.catalogue = null;

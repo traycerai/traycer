@@ -906,10 +906,15 @@ export function DefaultHostReadyGate(props: {
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
   if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
     const cover = gateCoverReadiness(predicateInput);
+    // Settings stays open where the rest of the app does not; a call does not.
+    const blockedBehindSettings =
+      !sandboxBootstrap &&
+      gateBlocksApp({ ...predicateInput, bypassed: false });
     return (
       <>
         {props.children}
         {cover === null ? null : <EarlyAppTerminalCover readiness={cover} />}
+        {blockedBehindSettings ? <CallEndWithoutApp /> : null}
       </>
     );
   }
