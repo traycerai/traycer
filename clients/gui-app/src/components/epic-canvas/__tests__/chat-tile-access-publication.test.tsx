@@ -37,7 +37,6 @@ import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-
 import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
 import {
   liveCloneFixture,
-  SIGNED_OUT_AUTH,
   submitCapture,
 } from "./chat-tile-queue-edit-captures";
 
@@ -49,7 +48,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
       liveCloneFixture.current === null
         ? null
         : {
-            auth: SIGNED_OUT_AUTH,
             hostClient: liveCloneFixture.current.spine,
             directory: liveCloneFixture.current.directory,
           },

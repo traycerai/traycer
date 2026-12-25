@@ -1,5 +1,4 @@
 import type { buildChatFindRows } from "@/components/chat/chat-find";
-import { proposedEventLabel } from "@/components/chat/segments/trigger-proposal-policy";
 import type { ReferenceChipLabels } from "@/markdown/drawn-markdown";
 import { DrawnMarkdownTexts } from "@/markdown/drawn-markdown-text";
 
@@ -23,7 +22,6 @@ export const PLAIN_FIND_RENDERING: Parameters<typeof buildChatFindRows>[3] = {
   isBotConversationRow: () => false,
   markdownText: drawnMarkdownText,
   shownPath: (path) => path,
-  eventLabel: (proposal) => proposedEventLabel(proposal, undefined),
   courierNames: {
     ofChat: (chatId) => chatId,
     ofDocument: (document) => document.title ?? "",

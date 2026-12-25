@@ -15,7 +15,6 @@ import {
   createChatMutationTestState,
   tileSlashLookups,
   liveCloneFixture,
-  SIGNED_OUT_AUTH,
 } from "./chat-tile-queue-edit-captures";
 
 vi.mock(
@@ -72,7 +71,6 @@ vi.mock("@/lib/host", () => ({
     liveCloneFixture.current === null
       ? null
       : {
-          auth: SIGNED_OUT_AUTH,
           hostClient: liveCloneFixture.current.spine,
           directory: liveCloneFixture.current.directory,
         },

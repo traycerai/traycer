@@ -35,7 +35,6 @@ import {
 import {
   proposalFindText,
   proposalFindUnitId,
-  type ProposedEventLabelReader,
 } from "@/components/chat/segments/proposal-card-text";
 import {
   answeredCallSubject,
@@ -177,7 +176,6 @@ export interface ChatFindUnitReading {
   readonly markdownText: (markdown: string) => string;
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
-  readonly eventLabel: ProposedEventLabelReader;
   readonly courierNames: CourierNames;
 }
 
@@ -485,7 +483,7 @@ function chatFindUnitsForMessage(
         }
         const proposal =
           item.segment.kind === "tool"
-            ? proposalFindText(item.segment, true, rendering.eventLabel)
+            ? proposalFindText(item.segment, true)
             : null;
         if (proposal !== null) {
           const card = proposalCard(item.segment.id, proposal);
@@ -700,7 +698,7 @@ function toolCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = proposalFindText(segment, false, reading.eventLabel);
+    const proposal = proposalFindText(segment, false);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
   const { input, requestId, secret, settlement } = segment.request;

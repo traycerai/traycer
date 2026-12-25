@@ -270,14 +270,6 @@ const poolComposerActionsTestState = vi.hoisted(() => {
     // A class instance, as the app's auth is: query keys hold it.
     auth: Object.assign(new SignedInAuth(), {
       environmentCloud: () => ({ onOriginSignIn: () => true }),
-      currentAuthEra: () => ({
-        identity: account.user?.user.id ?? null,
-        credentialGeneration: 0,
-      }),
-      getRequestContextProvider: () => ({
-        onChange: () => () => undefined,
-        onBearerRotated: () => () => undefined,
-      }),
       fetchAuthenticatedUser: () => Promise.resolve(account.user),
       getTeamEnvironment:
         vi.fn<(teamId: string) => Promise<TeamEnvironmentFetchResult>>(),
