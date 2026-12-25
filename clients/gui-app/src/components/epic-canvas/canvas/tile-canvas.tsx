@@ -16,7 +16,10 @@ import {
   SplitContainer,
   type SplitPaneComponentProps,
 } from "@/components/epic-canvas/canvas/split-container";
-import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
+import {
+  useSnapshotLoading,
+  useSnapshotShown,
+} from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
 import {
@@ -29,6 +32,7 @@ import { EpicCanvasDragInteractionShield } from "@/components/epic-canvas/dnd/dr
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-sends";
+import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
@@ -59,21 +63,24 @@ export function TileCanvas(props: TileCanvasProps) {
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
-  const { snapshotLoaded, snapshotFetchError } = useSnapshotLoading();
+  const { snapshotFetchError } = useSnapshotLoading();
+  const shown = useSnapshotShown();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectShowsInitialChatHandoff(state, epicId, userId),
   );
   // Only the window that just sent a new task can show its first chat before
-  // the snapshot. A saved delivery in a reopened tab or a second window
-  // leaves the canvas on its ordinary loading path. Adding a chat to an
-  // existing task still uses its active handoff.
-  const renderLive = snapshotLoaded || hasActiveHandoff;
+  // the snapshot, also while that chat waits for its computer. A saved
+  // delivery in a reopened tab or a second window leaves the canvas on its
+  // ordinary loading path. Adding a chat to an existing task still uses its
+  // active handoff.
+  const holdsOpening = useTabOpeningSendIds(tabId).length > 0;
+  const renderLive = shown || hasActiveHandoff || holdsOpening;
   // Once the task's records are in, its canvas is drawn from them alone: a
   // first chat the person closed leaves the task's own empty canvas.
   const newTaskSent = useNewTaskHandoff(epicId) !== null;
   const holdsForEagerTab = hasActiveHandoff && !newTaskSent;
-  const openingTask = newTaskSent && !snapshotLoaded;
+  const openingTask = newTaskSent && !shown;
   return (
     <div
       className="canvas-token-scope relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas text-canvas-foreground"

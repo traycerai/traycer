@@ -140,12 +140,32 @@ describe("setProfileRecordEnabledViaHttp", () => {
   });
 
   it.each([
-    { stage: "GET", status: 403, expected: "forbidden" },
-    { stage: "GET", status: 409, expected: "failed" },
-    { stage: "PUT", status: 403, expected: "forbidden" },
-    { stage: "PUT", status: 409, expected: "conflict" },
+    { stage: "GET", status: 403, expected: { kind: "forbidden" } },
+    {
+      stage: "GET",
+      status: 409,
+      expected: { kind: "failed", mayHaveLanded: false },
+    },
+    { stage: "PUT", status: 403, expected: { kind: "forbidden" } },
+    { stage: "PUT", status: 409, expected: { kind: "conflict" } },
+    {
+      stage: "PUT",
+      status: 422,
+      expected: { kind: "failed", mayHaveLanded: false },
+    },
+    {
+      stage: "PUT",
+      status: 500,
+      expected: { kind: "failed", mayHaveLanded: true },
+    },
+    // A 200 whose body does not confirm the write.
+    {
+      stage: "PUT",
+      status: 200,
+      expected: { kind: "failed", mayHaveLanded: true },
+    },
   ] as const)(
-    "maps $stage refusal $status without retry",
+    "maps $stage answer $status without retry",
     async ({ stage, status, expected }) => {
       const fetchMock =
         stage === "GET"
@@ -168,10 +188,32 @@ describe("setProfileRecordEnabledViaHttp", () => {
         null,
       );
 
-      expect(result).toEqual({ kind: expected });
+      expect(result).toEqual(expected);
       expect(fetchMock).toHaveBeenCalledTimes(stage === "GET" ? 1 : 2);
     },
   );
+
+  it("may have landed when the write is sent and no answer comes", async () => {
+    const fetchMock = fetchMockFor(
+      response(200, JSON.stringify({ items: [managedProfile] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await setProfileRecordEnabledViaHttp(
+      AUTHN,
+      "session-token",
+      () => true,
+      ENVIRONMENT_ID,
+      HARNESS_ID,
+      PROFILE_ID,
+      false,
+      null,
+      null,
+    );
+
+    expect(result).toEqual({ kind: "failed", mayHaveLanded: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 
   it("reports a missing item as a conflict and does not write", async () => {
     const fetchMock = fetchMockFor(
@@ -218,7 +260,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       null,
     );
 
-    expect(result).toEqual({ kind: "failed" });
+    expect(result).toEqual({ kind: "failed", mayHaveLanded: false });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -291,7 +333,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       null,
       null,
     );
-    expect(malformed).toEqual({ kind: "failed" });
+    expect(malformed).toEqual({ kind: "failed", mayHaveLanded: false });
     expect(malformedFetch).toHaveBeenCalledTimes(1);
 
     const rejectedFetch = vi.fn(() =>
@@ -309,7 +351,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       null,
       null,
     );
-    expect(rejected).toEqual({ kind: "failed" });
+    expect(rejected).toEqual({ kind: "failed", mayHaveLanded: false });
     expect(rejectedFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -344,7 +386,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
     caller.abort();
 
     const result = await pending;
-    expect(result).toEqual({ kind: "failed" });
+    expect(result).toEqual({ kind: "failed", mayHaveLanded: false });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

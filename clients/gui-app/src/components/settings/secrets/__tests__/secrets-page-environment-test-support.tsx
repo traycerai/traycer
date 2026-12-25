@@ -72,6 +72,7 @@ import {
   sandboxSecretAccessPutRequestSchema,
   sandboxSecretValueCreateRequestSchema,
   type SandboxSecretAccessPutRequest,
+  type SandboxSecretComputers,
   type SandboxSecretDelivery,
   type SandboxSecretValueCreateRequest,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
@@ -170,6 +171,11 @@ export interface HarnessState {
   /** The list says when each current value was saved, if asked. */
   datesValues: boolean;
   capabilities: SecretsCapabilitiesAnswer;
+  /**
+   * What the list says computers get of a key, by its name; left out while
+   * the server gives no secret to computers, or when not asked for.
+   */
+  computers: Map<string, SandboxSecretComputers>;
   /** The connectors the configuration declares. */
   connectors: EnvironmentMcpServerDeclaration[];
   /** Each bulk Remove's secrets, as its body carried them. */
@@ -323,6 +329,10 @@ function pageList(state: HarnessState, url: URL) {
       ...(state.datesValues && includes.includes("version_dates")
         ? { currentVersionCreatedAt: VALUE_SAVED_AT }
         : {}),
+      ...(state.capabilities.environmentSecretsReachComputers === true &&
+      includes.includes("computers")
+        ? state.computers.get(secret.name)
+        : {}),
     })),
     removed: state.removed,
   };
@@ -364,10 +374,35 @@ export function setRoleUnknown(store: RoleStore, unknown: boolean): void {
   setRole(store, unknown ? null : undefined);
 }
 
+const PERSONAL_ENVIRONMENT = {
+  environmentId: ENV,
+  ownerKind: "user" as const,
+  ownerId: "user-me",
+  roomId: "room-secrets",
+  label: ENV_LABEL,
+  effectiveRole: "owner" as const,
+  kind: "personal" as const,
+  hostCount: 1,
+  providerHandle: null,
+};
+
+function teamOwned(label: string) {
+  return {
+    ownerKind: "organization" as const,
+    ownerId: "team-a",
+    label,
+    effectiveRole: "editor" as const,
+    kind: "team" as const,
+    providerHandle: "handle-a",
+  };
+}
+
 export function mountSecretsPage(options: {
   readonly source: ConfigurationSource;
   readonly capabilities?: Partial<SecretsCapabilitiesAnswer>;
   readonly secrets: FixtureSecret[];
+  /** The team's name, where a page says it; else the environment is Personal. */
+  readonly teamName?: string;
   readonly removed?: EnvironmentSecretsListResponseV12["removed"];
   readonly renderMode?: "panel" | "page" | "framed";
   readonly capabilitiesFail?: boolean;
@@ -380,6 +415,7 @@ export function mountSecretsPage(options: {
 }): MountedPage {
   const state: HarnessState = {
     datesValues: false,
+    computers: new Map(),
     connectors: [],
     removeBodies: [],
     removeOutcomes: new Map(),
@@ -430,17 +466,9 @@ export function mountSecretsPage(options: {
     "environment.list": () => {
       const answer = {
         environments: [
-          {
-            environmentId: ENV,
-            ownerKind: "user" as const,
-            ownerId: "user-me",
-            roomId: "room-secrets",
-            label: ENV_LABEL,
-            effectiveRole: "owner" as const,
-            kind: "personal" as const,
-            hostCount: 1,
-            providerHandle: null,
-          },
+          options.teamName === undefined
+            ? PERSONAL_ENVIRONMENT
+            : { ...PERSONAL_ENVIRONMENT, ...teamOwned(options.teamName) },
         ],
       };
       return state.environmentListGate === null

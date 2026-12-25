@@ -55,6 +55,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import {
+  useEpicShown,
   useEpicSnapshotLoaded,
   useEpicWriteCommands,
 } from "@/lib/epic-selectors";
@@ -456,6 +457,7 @@ export function TaskPanelMoreMenu(props: {
   // loads the durability legs are unset: "Storage status unknown" for the
   // second a task takes to open would be a warning about nothing.
   const snapshotLoaded = useEpicSnapshotLoaded();
+  const shown = useEpicShown();
   const durability = useEpicDurabilityPlane();
   return (
     <EpicConnectionStatusReader
@@ -467,7 +469,7 @@ export function TaskPanelMoreMenu(props: {
           epicId={props.epicId}
           tabId={props.tabId}
           titleRow={props.titleRow}
-          snapshotLoaded={snapshotLoaded}
+          shown={shown}
           status={status}
         />
       )}
@@ -476,7 +478,7 @@ export function TaskPanelMoreMenu(props: {
 }
 
 function TaskMuteIndicator({ epicId }: { readonly epicId: string }) {
-  return useEpicSnapshotLoaded() ? (
+  return useEpicShown() ? (
     <NotificationWatch
       surface="indicator"
       epicId={epicId}
@@ -579,10 +581,10 @@ function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly titleRow: boolean;
-  readonly snapshotLoaded: boolean;
+  readonly shown: boolean;
   readonly status: EpicConnectionStatus;
 }): ReactNode {
-  const { epicId, tabId, titleRow, snapshotLoaded, status } = props;
+  const { epicId, tabId, titleRow, shown, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useMoreMenuPlacement(titleRow);
@@ -610,7 +612,7 @@ function TaskPanelMoreMenuBody(props: {
   );
   return (
     <>
-      {titleRow && snapshotLoaded ? (
+      {titleRow && shown ? (
         <TaskTitleButtons
           epicId={epicId}
           tabId={tabId}
@@ -672,14 +674,14 @@ function TaskPanelMoreMenuBody(props: {
               chosenDialog.current = "write-commands";
             }}
           />
-          {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
+          {shown ? <EpicDurabilityRemediesMenuItem /> : null}
           {/* The chat in front's item heads its own group, and draws its
               separator only when it shows. */}
           {frontItems}
           {/* The music's group, while the Usage group, which carries the
               separator, is not drawn yet. */}
-          {snapshotLoaded ? null : <DropdownMenuSeparator />}
-          {snapshotLoaded ? (
+          {shown ? null : <DropdownMenuSeparator />}
+          {shown ? (
             <>
               <DropdownMenuSeparator />
               <NotificationWatch
@@ -690,6 +692,7 @@ function TaskPanelMoreMenuBody(props: {
               />
               {pinnableRow("dashboard")}
               <EpicUsageMenuItem
+                epicId={epicId}
                 onSelect={() => {
                   chosenDialog.current = "usage";
                 }}
@@ -704,7 +707,7 @@ function TaskPanelMoreMenuBody(props: {
       <span className="sr-only" role="status" aria-live="polite">
         {status.announcement}
       </span>
-      {snapshotLoaded ? (
+      {shown ? (
         <>
           {dialog === "dashboard" ? (
             <TaskDashboardMenuDialog
@@ -716,6 +719,7 @@ function TaskPanelMoreMenuBody(props: {
           ) : null}
           <EpicUsageMenuDialog
             epicId={epicId}
+            viewTabId={tabId}
             open={dialog === "usage"}
             onOpenChange={closeDialog}
           />

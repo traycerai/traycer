@@ -31,6 +31,7 @@ import {
   useProviderProfileEnablementPending,
   useProvidersSetProfileEnabledForClient,
 } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
+import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
 
 const auth = vi.hoisted(() => ({
   environmentCloud: () => ({ onOriginSignIn: () => true }),
@@ -858,8 +859,65 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     await waitFor(() =>
       expect(warning).toHaveBeenCalledExactlyOnceWith(
         "Saved. Host A hasn't picked up the change yet.",
+        { id: `save-not-picked-up:${HOST_A.hostId}` },
       ),
     );
+    warning.mockRestore();
+  });
+
+  it("gives the lines of two switches one failed read answered the same toast id", async () => {
+    const queryClient = createAppQueryClient();
+    const warning = vi.spyOn(toast, "warning");
+    auth.setProfileRecordEnabled.mockReset();
+    auth.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: findTestHost,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-record-enable-two",
+        handlers: {
+          "environment.readNow": () => ({ applied: false }),
+        },
+      }),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-record-enable-two",
+      }),
+    );
+    const clientA = spine.createRequester(HOST_A);
+    const listed = recordProvidersList(false).providers[0].profiles[0];
+    const profiles = ["work", "home"].map((profileId) => ({
+      ...listed,
+      profileId,
+      environmentProfileId: profileId,
+    }));
+    const switches = renderHook(
+      () =>
+        useAccountProfileSetEnabledForClient(clientA, "claude-code", {
+          profiles,
+          environmentId: "record-environment",
+        }),
+      { wrapper: wrapperFor(queryClient) },
+    );
+
+    act(() => {
+      for (const { profileId } of profiles)
+        switches.result.current.mutate({
+          providerId: "claude-code",
+          profileId,
+          enabled: true,
+        });
+    });
+
+    const line = [
+      "Saved. Host A hasn't picked up the change yet.",
+      { id: `save-not-picked-up:${HOST_A.hostId}` },
+    ];
+    await waitFor(() => expect(warning.mock.calls).toEqual([line, line]));
     warning.mockRestore();
   });
 
@@ -919,6 +977,7 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     await waitFor(() =>
       expect(warning).toHaveBeenCalledExactlyOnceWith(
         "Saved. Host B hasn't picked up the change yet.",
+        { id: `save-not-picked-up:${HOST_B.hostId}` },
       ),
     );
     expect(

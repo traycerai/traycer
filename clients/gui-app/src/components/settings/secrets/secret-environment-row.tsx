@@ -19,6 +19,7 @@ import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/e
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import { useSavedSecretComputers } from "@/components/settings/secrets/secret-computers";
 import { SecretInlineAccessEditor } from "@/components/settings/secrets/secret-inline-access-editor";
 import { SecretInlineDeletePanel } from "@/components/settings/secrets/secret-inline-delete-panel";
 import {
@@ -563,6 +564,8 @@ function NotRemovedLine(props: {
 function RowUnderLines(props: {
   readonly expanded: boolean;
   readonly line: string | null;
+  /** Why the environment's computers don't get the key; null when they do. */
+  readonly sandboxesOnly: string | null;
   readonly replacements: number;
   readonly error: string | null;
   readonly selection: SecretRowSelection | null;
@@ -592,6 +595,14 @@ function RowUnderLines(props: {
             data-testid="secret-row-usage"
           >
             {props.line}
+          </p>
+        ) : null}
+        {expanded && props.sandboxesOnly !== null ? (
+          <p
+            className="max-w-[72ch] text-ui-sm text-muted-foreground"
+            data-testid="secret-row-sandboxes-only"
+          >
+            {props.sandboxesOnly}
           </p>
         ) : null}
         {expanded && props.replacements > 0 ? (
@@ -650,6 +661,7 @@ function KeyRow(props: {
 }): ReactNode {
   const { row, access } = props;
   const { secret } = row;
+  const computers = useSavedSecretComputers(secret.secretId);
   const [panel, setPanel] = useState<RowPanel>(null);
   const [expanded, setExpanded] = useState(false);
   // Each accepted replace remounts the rotation status under the opened row.
@@ -828,7 +840,13 @@ function KeyRow(props: {
   };
 
   const replaced = replacements + row.replacedFromAdd;
-  const expandable = model.openedLine !== null || replaced > 0;
+  const expandable = [
+    model.openedLine !== null,
+    computers.sandboxesOnly !== null,
+    replaced > 0,
+  ].some(Boolean);
+  // What the row was opened for can go; it then closes, and stays closed if that comes back.
+  if (expanded && !expandable) setExpanded(false);
   const opened = expanded || panel !== null;
   const submitLocked = busy || !writable;
   return (
@@ -885,6 +903,7 @@ function KeyRow(props: {
         <RowUnderLines
           expanded={expanded}
           line={model.openedLine}
+          sandboxesOnly={computers.sandboxesOnly}
           replacements={replaced}
           error={accessError}
           selection={row.selection}
@@ -922,6 +941,7 @@ function KeyRow(props: {
             isPending={write.holder === "replace"}
             locked={submitLocked}
             problem={replacing.problem}
+            audience={computers.audience}
             onClearProblem={() =>
               setReplacing((prior) => ({ ...prior, problem: null }))
             }
@@ -958,6 +978,7 @@ function KeyRow(props: {
               row.configurationName,
               access.accessMode,
             )}
+            computersLines={computers.removeLines}
             usedBy={secretRemoveConnectorsLine(servers)}
             onOpenConnectors={() => {
               closePanel();

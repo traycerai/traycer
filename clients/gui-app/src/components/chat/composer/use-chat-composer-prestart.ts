@@ -84,7 +84,12 @@ export function useChatComposerPrestart(input: {
   }, [chatId]);
   const requestPrestart = useCallback(
     (settings: ChatRunSettings) => {
-      if (!focused || resting || prestartSupport !== true) return;
+      if (!focused) return;
+      if (resting) {
+        deferredChatIdRef.current = chatId;
+        return;
+      }
+      if (prestartSupport !== true) return;
       if (!storedDraft) return;
       if (
         readStagedWorktreeIntent({
