@@ -21,6 +21,7 @@ import {
   telegramRead,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { placesPage } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import {
   DESKTOP_EDITOR,
   mountTelegram,
@@ -229,6 +230,7 @@ describe("a connected bot's row", () => {
 
   it("opens what the bot answers, and whom, from its name", async () => {
     const view = mountConnected(CONNECTED, {});
+    view.server.state.places = placesPage({});
     view.server.state.people = [
       {
         person: "p1",
@@ -236,6 +238,7 @@ describe("a connected bot's row", () => {
         username: null,
         answer: "yes",
         answeredAt: null,
+        version: "1",
       },
     ];
     await drawn(view);
@@ -244,10 +247,8 @@ describe("a connected bot's row", () => {
       screen.getByRole("button", { name: "Telegram settings" }),
     );
 
-    const panel = screen.getByRole("dialog", { name: "Telegram" });
-    expect(
-      within(panel).getByText("Mentions, direct messages, replies"),
-    ).not.toBeNull();
+    const panel = screen.getByRole("dialog", { name: "Listening in Telegram" });
+    expect(await within(panel).findByText("Everywhere")).not.toBeNull();
     expect(within(panel).getByText("Who can message")).not.toBeNull();
     expect(await within(panel).findByText("Dana Reyes")).not.toBeNull();
   });

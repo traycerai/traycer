@@ -1,15 +1,13 @@
 import { useId, type ReactNode } from "react";
 import { EyeOff } from "lucide-react";
-import {
-  useChatSharingValue,
-  useOwnChatPrivateMark,
-} from "@/components/epic-canvas/sidebar/chat-row-actions";
-import { useBotPrivacy } from "@/components/task-bots/use-bot-privacy-control";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { useOwnChatPrivateMark } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  makeBotPrivateDescription,
+  type ChatCounts,
+} from "@/lib/chats/chat-privacy-hierarchy";
 import { PRIVATE_CHAT_TOOLTIP } from "@/lib/chats/chat-sharing-ux";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * Marks an own bot or thread row only its owner can see, on a task others are
@@ -39,28 +37,16 @@ export function PrivateChatMark(props: {
   );
 }
 
-/**
- * The bot settings' Privacy row: what the bot is and the control that flips
- * it, the same one its row menu offers. Absent where that menu offers none.
- */
+/** The Privacy row of Edit bot: what the bot is once saved, and its opposite. */
 export function BotPrivacyField(props: {
-  readonly epicId: string;
-  readonly chat: ChatProjection;
-  readonly canEditTask: boolean;
+  readonly isPrivate: boolean;
+  /** Its chats that go private with it, while that is not saved yet. */
+  readonly becomingPrivate: ChatCounts | null;
+  readonly disabled: boolean;
+  readonly onChange: (isPrivate: boolean) => void;
 }): ReactNode {
-  const sharing = useChatSharingValue(props.epicId);
+  const { isPrivate, becomingPrivate } = props;
   const captionId = useId();
-  const { control, confirm } = useBotPrivacy({
-    epicId: props.epicId,
-    sharing,
-    botId: props.chat.id,
-    botTitle: props.chat.title,
-    mayManage: props.chat.ownedByViewer && props.canEditTask,
-    onConfirmPresent: undefined,
-    onConfirmFocusReturned: undefined,
-  });
-  if (control === null) return confirm;
-  const isPrivate = control.action === "share";
   return (
     <div className="flex min-w-0 items-center justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -69,6 +55,9 @@ export function BotPrivacyField(props: {
           {isPrivate
             ? "Only you can see this bot and its threads."
             : "Collaborators on this task can view and clone this bot."}
+          {becomingPrivate === null
+            ? null
+            : ` ${makeBotPrivateDescription(becomingPrivate)}`}
         </span>
       </div>
       <Button
@@ -76,22 +65,12 @@ export function BotPrivacyField(props: {
         variant="outline"
         size="sm"
         aria-describedby={captionId}
-        disabled={control.disabled}
-        onClick={(event) => {
-          control.select(event.currentTarget);
-        }}
+        disabled={props.disabled}
+        onClick={() => props.onChange(!isPrivate)}
         data-testid="bot-settings-privacy-action"
       >
         {isPrivate ? "Share with task" : "Make private"}
-        {control.pending ? (
-          <AgentSpinningDots
-            className="ml-1"
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
       </Button>
-      {confirm}
     </div>
   );
 }

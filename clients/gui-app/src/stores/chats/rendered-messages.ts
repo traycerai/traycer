@@ -25,6 +25,7 @@ import type {
   ExternalReplyStamp,
   ToolCallPersonReaction,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { AnswersEvent } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   ChatActiveTurn,
   ChatApprovalState,
@@ -100,6 +101,7 @@ import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
+import { externalSenderName } from "@/components/chat/external-sender-label";
 import type {
   AssistantTurnMeta,
   AssistantMarkdownImageResolution,
@@ -406,10 +408,15 @@ function blockContentVersion(block: OpenContentBlock): number {
   // — this signature runs once per block per render during streaming.
   switch (block.type) {
     case "text":
-      return externalReplyVersion(
-        textBlockContentVersion(block),
-        block.externalReply,
+      return answersEventVersion(
+        externalReplyVersion(
+          textBlockContentVersion(block),
+          block.externalReply,
+        ),
+        block.answersEvent,
       );
+    case "interview":
+      return answersEventVersion(0, block.answersEvent);
     case "reasoning":
       return block.content.length;
     case "error":
@@ -439,6 +446,15 @@ function externalReplyVersion(
   return hashStringField(hashStringField(previous, stamp.sendId), stamp.status);
 }
 
+function answersEventVersion(
+  previous: number,
+  stamp: AnswersEvent | undefined,
+): number {
+  return stamp === undefined
+    ? previous
+    : hashStringField(previous, stamp.messageId);
+}
+
 /** A request stamp lands, and settles, without a status change. */
 function requestStampVersion(
   block: Extract<
@@ -462,8 +478,9 @@ function requestStampVersion(
  * and an async request stamp (`block.request`, which opens and settles without
  * a status change) land the same way and are included too. Dismissing a
  * connector proposal flips `dismissed` on the same block without a status
- * change, so that stamp is hashed too. Every other tool call keeps the cheap
- * `0`.
+ * change, so that stamp is hashed too, as are the stamps of a bot's outside
+ * conversations: a post goes from checking to posted or failed on a settled
+ * call. Every other tool call keeps the cheap `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -475,7 +492,13 @@ function toolCallBlockContentVersion(
   const triggerProposal =
     block.triggerProposal ?? block.deferredTriggerProposal;
   const requestVersion = requestStampVersion(block);
+  const outside = [
+    block.connectorPost,
+    block.connectorLine,
+    block.answersEvent,
+  ].filter((stamp) => stamp !== undefined);
   if (
+    outside.length === 0 &&
     delivery === null &&
     receipt === null &&
     proposal === undefined &&
@@ -497,6 +520,9 @@ function toolCallBlockContentVersion(
   }
   if (triggerProposal !== undefined) {
     hash = hashStringField(hash, JSON.stringify(triggerProposal));
+  }
+  if (outside.length > 0) {
+    hash = hashStringField(hash, JSON.stringify(outside));
   }
   if (requestVersion !== 0) {
     hash = hashNumberField(hash, requestVersion);
@@ -4361,9 +4387,7 @@ function renderUserMessage(
     completedAt: null,
     stopped: null,
     persistentMessageId: message.messageId,
-    senderLabel: ctx.resolveUserSenderLabel(message.sender),
-    ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
-    ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    ...userRowSenderFields(message, ctx),
     assistantMeta: null,
     statusLabel: null,
     agentSenderInfo: agentSenderInfoFromSender(message.sender),
@@ -4393,6 +4417,34 @@ function renderUserMessage(
           externalMessage: message.message,
         }
       : {}),
+  };
+}
+
+/**
+ * Who a user row names. The host stores a message from outside under the
+ * chat's owner, who did not write it, so its writer is read from the message:
+ * their name, no picture, and a key of their own where a member has their id.
+ */
+function userRowSenderFields(
+  message: OpenUserMessage,
+  ctx: RenderedMessagesDisplayContext,
+): Pick<ChatMessageModel, "senderLabel" | "senderAvatarUrl" | "senderUserId"> {
+  if (message.message.kind !== "external") {
+    return {
+      senderLabel: ctx.resolveUserSenderLabel(message.sender),
+      ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
+      ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    };
+  }
+  const { sender } = message.message;
+  const name = externalSenderName(sender);
+  return {
+    senderLabel: name,
+    ...senderUserIdField(
+      ctx.resolveUserSenderId === undefined
+        ? null
+        : `outside:${sender.accountId ?? name}`,
+    ),
   };
 }
 
@@ -5908,8 +5960,9 @@ function toolCallFeedbackDraftStamp(
 }
 
 /**
- * A tool call's question or secret stamp as a segment field: absent for a
- * call that asked for neither, and for a record from before the stamp.
+ * A tool call's request stamp as a segment field, where the call itself draws
+ * the card: a question, a secret, or more to hear in a place. Absent for a
+ * call that asked for none, and for a record from before the stamp.
  */
 function toolCallRequestField(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -5917,7 +5970,9 @@ function toolCallRequestField(
   const request: unknown = block.request;
   return request === undefined ||
     block.request === null ||
-    (block.request.input === null && block.request.secret === null)
+    (block.request.input === null &&
+      block.request.secret === null &&
+      block.request.listening === undefined)
     ? {}
     : { request: block.request };
 }
@@ -6045,6 +6100,18 @@ function toolCallSandboxField(
   return sandbox === null ? {} : { sandbox };
 }
 
+/** What a call did in a service outside, each field absent where it did none. */
+function toolCallOutsideFields(
+  block: Extract<OpenContentBlock, { type: "tool_call" }>,
+): Pick<ToolSegment, "connectorPost" | "connectorLine" | "answersEvent"> {
+  const { connectorPost, connectorLine, answersEvent } = block;
+  return {
+    ...(connectorPost === undefined ? {} : { connectorPost }),
+    ...(connectorLine === undefined ? {} : { connectorLine }),
+    ...(answersEvent === undefined ? {} : { answersEvent }),
+  };
+}
+
 /** A call's segment, with every stamp its block carries. */
 function toolCallSegment(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -6081,6 +6148,7 @@ function toolCallSegment(
     mcpApp: toolCallMcpAppStamp(block),
     feedbackDraft: toolCallFeedbackDraftStamp(block),
     ...toolCallRequestField(block),
+    ...toolCallOutsideFields(block),
     ...(block.sandboxSetupProposal === undefined
       ? {}
       : { sandboxSetupProposal: block.sandboxSetupProposal }),
@@ -6143,10 +6211,13 @@ const BLOCK_HANDLERS: {
       markdown: block.text,
       ...(block.externalReply === undefined
         ? {}
-        : {
-            externalReply: block.externalReply,
-            sentAt: block.timestamp,
-          }),
+        : { externalReply: block.externalReply }),
+      ...(block.answersEvent === undefined
+        ? {}
+        : { answersEvent: block.answersEvent }),
+      ...((block.externalReply ?? block.answersEvent) === undefined
+        ? {}
+        : { sentAt: block.timestamp }),
       ...(block.browserSession === undefined
         ? {}
         : { browserSession: block.browserSession }),
@@ -6321,6 +6392,9 @@ const BLOCK_HANDLERS: {
     error: block.error,
     delivery: block.delivery,
     forkedWithoutAnswer: block.metadata?.["forkedWithoutAnswer"] === true,
+    ...(block.answersEvent === undefined
+      ? {}
+      : { answersEvent: block.answersEvent }),
   }),
   // Artifact-operation cards render top-level regardless of the authoring agent
   // (main or subagent) and are intentionally NOT folded into a subagent's

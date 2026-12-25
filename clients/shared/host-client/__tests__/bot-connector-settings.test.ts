@@ -896,6 +896,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
         username: null,
         answer: "yes",
         answeredAt: STAMP,
+        version: "version-1",
       },
     ];
     const list = transportAnswering(json(200, { people }));
@@ -908,14 +909,17 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(
       await call(remove.transport, {
         op: "people.remove",
-        query: { ...query, person: "person-1" },
+        query: { ...query, person: "person-1", version: "version-1" },
       }),
     ).toEqual({ kind: "ok", answer: { op: "people.remove" } });
     expect(list.sent[0]?.request.method).toBe("GET");
     expect(remove.sent[0]?.request.method).toBe("DELETE");
     for (const { sent, person } of [
       { sent: list.sent, person: {} },
-      { sent: remove.sent, person: { person: "person-1" } },
+      {
+        sent: remove.sent,
+        person: { person: "person-1", version: "version-1" },
+      },
     ]) {
       expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/people");
       expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({

@@ -24,7 +24,7 @@ import { useCanEditProposals } from "./trigger-proposal-context";
 import {
   proposalDismissRequest,
   useProposalDismiss,
-} from "./use-connector-proposal-dismiss";
+} from "./use-proposal-dismiss";
 
 function groupLinkOf(standing: TelegramStanding | null): string | null {
   return standing?.kind === "connected" && standing.enabled

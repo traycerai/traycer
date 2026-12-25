@@ -12,6 +12,7 @@ import {
   type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   chatActivityIndicator,
@@ -296,7 +297,8 @@ function subscribeWaitingReasons(
 }
 
 /**
- * What each of `epicIds` has live chats waiting on the user for; an epic
+ * What each of `epicIds` has live chats waiting on the user for, or
+ * `"approval"` for one with a bot that a chat service keeps out; an epic
  * that is not waiting is absent. The batched form of
  * {@link useEpicWaitingReason}, for a surface that reads many tasks, which
  * cannot call a hook per task. Pass a stable list.
@@ -318,10 +320,19 @@ export function useEpicWaitingReasons(
     [epicIds],
   );
   const key = useSyncExternalStore(subscribe, getKey, () => "");
-  return useMemo(
-    () => (key === "" ? NO_WAITING_REASONS : waitingReasonsOf(epicIds)),
-    [epicIds, key],
-  );
+  const needsByTask = useBotServiceNeedsStore((state) => state.byTask);
+  return useMemo(() => {
+    const reasons = key === "" ? NO_WAITING_REASONS : waitingReasonsOf(epicIds);
+    const kept = epicIds.filter(
+      (id) => needsByTask.has(id) && !reasons.has(id),
+    );
+    return kept.length === 0
+      ? reasons
+      : new Map([
+          ...reasons,
+          ...kept.map((id): [string, EpicWaitingReason] => [id, "approval"]),
+        ]);
+  }, [epicIds, key, needsByTask]);
 }
 
 /** What this epic's live chats are waiting on the user for, if anything. */

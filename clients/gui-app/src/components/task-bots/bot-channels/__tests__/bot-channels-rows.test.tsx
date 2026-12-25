@@ -11,6 +11,7 @@ import type {
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  addTile,
   BOT,
   chatMention,
   connectRequests,
@@ -100,7 +101,7 @@ async function saveAndReread(
 }
 
 describe("the channel list", () => {
-  it("lists connected services first, each group in one order, with Connect on the rest", async () => {
+  it("draws the services the bot is in as rows in one order, and the rest as tiles to add", async () => {
     const server = createServer({
       channels: [
         TELEGRAM,
@@ -126,7 +127,7 @@ describe("the channel list", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const section = await sectionLoaded();
-    await screen.findByRole("button", { name: "Connect Discord" });
+    await screen.findByRole("button", { name: "Teams" });
 
     expect(
       within(section)
@@ -134,24 +135,21 @@ describe("the channel list", () => {
           /^(Slack|Discord|Teams|Telegram|GitHub|GitLab|Linear|Jira)$/,
         )
         .map((title) => title.textContent),
+    ).toEqual(["Teams", "Telegram", "GitLab", "Linear"]);
+    await addTile(user, "Slack");
+    expect(
+      within(screen.getByRole("group", { name: "Add" }))
+        .getAllByRole("button")
+        .map((tile) => tile.getAttribute("aria-label")),
     ).toEqual([
-      "Teams",
-      "Telegram",
-      "GitLab",
-      "Linear",
-      "Slack",
-      "Discord",
-      "GitHub",
-      "Jira",
+      "Add to Slack",
+      "Add to GitHub",
+      "Add to Jira",
+      "Add to Discord",
     ]);
-    for (const name of ["Slack", "Discord", "GitHub", "Jira"]) {
-      expect(
-        screen.getByRole("button", { name: `Connect ${name}` }).textContent,
-      ).toBe("Connect");
-    }
     expect(screen.getByRole("switch", { name: "Telegram" })).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Connect Discord" }));
+    await user.click(screen.getByRole("button", { name: "Add to Discord" }));
 
     expect(connectRequests).toEqual(["discord"]);
   });
@@ -163,7 +161,8 @@ describe("the channel list", () => {
       offered: false,
     },
     {
-      answer: "offers Connect for both when answered",
+      answer:
+        "offers a tile for both when answered, off for a person who cannot edit",
       chatMentions: [],
       offered: true,
     },
@@ -176,16 +175,15 @@ describe("the channel list", () => {
       descriptors: [UNCONNECTED_GITHUB],
       chatMentions,
     });
-    // An editor's Teams row also asks the bot's computer, which is not here.
     mount(server, { ...EDITABLE, canEdit: false });
     await sectionLoaded();
-    await screen.findByRole("button", { name: "Connect GitHub" });
+    await screen.findByRole("button", { name: "Add to GitHub" });
 
     for (const name of ["Discord", "Teams"]) {
       expect(screen.queryByText(name) !== null).toBe(offered);
-      expect(
-        screen.queryByRole("button", { name: `Connect ${name}` }) !== null,
-      ).toBe(offered);
+      const tile = screen.queryByRole("button", { name: `Add to ${name}` });
+      expect(tile !== null).toBe(offered);
+      expect(tile?.hasAttribute("disabled") ?? true).toBe(true);
     }
   });
 
@@ -198,17 +196,17 @@ describe("the channel list", () => {
       descriptors: [UNCONNECTED_GITHUB],
       chatMentions: [chatMention("discord")],
     });
+    const user = userEvent.setup();
     mount(server, EDITABLE);
     const section = await sectionLoaded();
 
     await screen.findByRole("switch", { name: "Discord" });
     expect(within(section).getAllByText("Discord")).toHaveLength(1);
-    expect(
-      screen.queryByRole("button", { name: "Connect Discord" }),
-    ).toBeNull();
+    await addTile(user, "Slack");
+    expect(screen.queryByRole("button", { name: "Add to Discord" })).toBeNull();
   });
 
-  it("takes a Connect press and a switch press while a mention name is being checked", async () => {
+  it("takes a tile press and a switch press while a mention name is being checked", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({
       ...EDITABLE_DISCORD,
@@ -233,7 +231,7 @@ describe("the channel list", () => {
     await user.type(input, "Helper{Enter}");
     await waitFor(() => expect(input.hasAttribute("disabled")).toBe(true));
 
-    await user.click(screen.getByRole("button", { name: "Connect Jira" }));
+    await user.click(await addTile(user, "Jira"));
     expect(connectRequests).toEqual(["jira"]);
     await user.click(switchNamed("Discord"));
     expect(isChecked(switchNamed("Discord"))).toBe(true);
@@ -326,7 +324,7 @@ describe("Discord and Teams rows", () => {
       await sectionLoaded();
       await screen.findByText(text);
       expect(
-        screen.queryByRole("button", { name: `Connect ${label}` }),
+        screen.queryByRole("button", { name: `Add to ${label}` }),
       ).toBeNull();
       await user.click(screen.getByRole("button", { name: `Copy ${copy}` }));
       expect(await navigator.clipboard.readText()).toBe(copy);
@@ -837,7 +835,7 @@ const TELEGRAM_WAITING = telegramRead({
   startedByName: "Sam",
 });
 
-function addTile(): HTMLElement | null {
+function telegramTile(): HTMLElement | null {
   return screen.queryByRole("button", { name: "Add to Telegram" });
 }
 
@@ -849,7 +847,7 @@ async function idle(queryClient: QueryClient): Promise<void> {
 }
 
 describe("Telegram's tile", () => {
-  it("is in the group Add, below the other services' rows, which keep theirs", async () => {
+  it("is in the group Add with the other services' tiles", async () => {
     mount(
       createServer({
         channels: [NOT_CONNECTED_SLACK, NOT_IN_TELEGRAM],
@@ -858,18 +856,14 @@ describe("Telegram's tile", () => {
       EDITABLE,
     );
     await sectionLoaded();
-    const tile = await screen.findByRole("button", { name: "Add to Telegram" });
-    const slack = screen.getByRole("button", { name: "Connect Slack" });
-    const github = screen.getByRole("button", { name: "Connect GitHub" });
-    const group = screen.getByRole("group", { name: "Add" });
+    await screen.findByRole("button", { name: "Add to Telegram" });
 
-    expect(group.contains(tile)).toBe(true);
-    for (const row of [slack, github]) {
-      expect(group.contains(row)).toBe(false);
-      expect(row.compareDocumentPosition(group)).toBe(
-        Node.DOCUMENT_POSITION_FOLLOWING,
-      );
-    }
+    const group = within(screen.getByRole("group", { name: "Add" }));
+    expect(
+      group
+        .getAllByRole("button")
+        .map((tile) => tile.getAttribute("aria-label")),
+    ).toEqual(["Add to Slack", "Add to GitHub", "Add to Telegram"]);
     expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
   });
 
@@ -881,11 +875,11 @@ describe("Telegram's tile", () => {
     );
     await sectionLoaded();
     const add = await screen.findByRole("button", { name: "Add" });
-    expect(addTile()).toBeNull();
+    expect(telegramTile()).toBeNull();
 
     await user.click(add);
 
-    expect(addTile()).not.toBeNull();
+    expect(telegramTile()).not.toBeNull();
   });
 
   it.each([
@@ -903,7 +897,7 @@ describe("Telegram's tile", () => {
     await waitFor(() => expect(opsOf(server, "telegram.get")).not.toEqual([]));
     await idle(queryClient);
 
-    expect(addTile()).toBeNull();
+    expect(telegramTile()).toBeNull();
   });
 });
 
@@ -954,7 +948,7 @@ describe("Telegram's first read failing", () => {
 
     expect(screen.queryByText(FAILED)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
-    expect(addTile()).toBeNull();
+    expect(telegramTile()).toBeNull();
   });
 
   it("says it once when the mentions failed too", async () => {

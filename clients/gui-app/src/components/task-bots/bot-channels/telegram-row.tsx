@@ -36,7 +36,6 @@ import {
   ServiceRow,
   ServiceRowActions,
   ServiceRowButton,
-  ServiceSheetTitle,
   type ServiceRowAction,
   type ServiceRowStatus,
 } from "./service-row";
@@ -208,11 +207,11 @@ export function TelegramRow(
         setPanel={setPanel}
       />
       {listening ? (
-        <ListeningPanel
+        <BotListeningPanel
           bot={props.bot}
-          botName={props.botName}
-          handle={handle}
+          provider="telegram"
           anchor={nameButton}
+          locked={locked}
           onClose={() => setPanel(null)}
         />
       ) : null}
@@ -270,34 +269,6 @@ function ConnectedControls(
         </TelegramPanel>
       ) : null}
     </>
-  );
-}
-
-function ListeningPanel(props: {
-  readonly bot: ConnectorBotKey;
-  readonly botName: string;
-  readonly handle: string;
-  readonly anchor: HTMLElement | null;
-  readonly onClose: () => void;
-}): ReactNode {
-  return (
-    <TelegramPanel
-      anchor={props.anchor}
-      title={
-        useBotEditorSheet() ? (
-          <ServiceSheetTitle provider="telegram" handle={props.handle} />
-        ) : (
-          <ChannelTitle provider="telegram" />
-        )
-      }
-      onClose={props.onClose}
-    >
-      <BotListeningPanel
-        bot={props.bot}
-        botName={props.botName}
-        provider="telegram"
-      />
-    </TelegramPanel>
   );
 }
 
