@@ -961,6 +961,21 @@ describe("MobilePushRegistration", () => {
     plugin.emitAction({ entryId: "entry-2", epicId: "epic-2", chatId: null });
     expect(received).toHaveLength(2);
   });
+
+  it("holds a press handed to it until the GUI subscribes", () => {
+    const { push } = controller({
+      plugin: fakePlugin({ permission: "denied", afterRequest: "denied" }),
+      registerResult: OK,
+      removeResult: OK,
+    });
+    const press = { kind: "chatLink" };
+
+    push.emitClick(press);
+    const received: unknown[] = [];
+    push.onClick((payload) => received.push(payload));
+
+    expect(received).toEqual([press]);
+  });
 });
 
 /**

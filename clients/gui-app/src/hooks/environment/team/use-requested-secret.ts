@@ -8,6 +8,7 @@ import {
 import { personalReadOnlyOnTeamComputer } from "@/components/settings/environment/configuration-source";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import {
+  givesSecretsToComputers,
   useSecretsCapabilitiesOf,
   type SecretsCapabilities,
   type SecretsCloudRead,
@@ -50,18 +51,25 @@ export type SecretPlace =
   | { readonly kind: "unknown" }
   /** The host is in no environment and keeps the value itself. */
   | { readonly kind: "this_machine" }
+  /** A computer whose programs get none of its environment's secrets. */
   | {
-      readonly kind: "computer";
+      readonly kind: "computer_without_secrets";
       readonly environment: SecretEnvironment;
     }
-  | {
-      readonly kind: "sandbox";
-      readonly environment: SecretEnvironment;
-      readonly right: SecretSaveRight;
-      /** Null before the first answer. */
-      readonly holdings: readonly SecretHolding[] | null;
-      readonly holdingsFailed: boolean;
-    };
+  | EnvironmentSecretPlace;
+
+/** A sandbox, or a computer, whose programs get its environment's secrets. */
+export interface EnvironmentSecretPlace {
+  readonly kind: "environment";
+  readonly host: "sandbox" | "computer";
+  readonly environment: SecretEnvironment;
+  readonly right: SecretSaveRight;
+  /** The environment gives its secrets to its computers too. */
+  readonly reachesComputers: boolean;
+  /** Null before the first answer. */
+  readonly holdings: readonly SecretHolding[] | null;
+  readonly holdingsFailed: boolean;
+}
 
 export interface RequestedSecretPlace {
   readonly place: SecretPlace;
@@ -71,10 +79,15 @@ export interface RequestedSecretPlace {
   readonly reread: () => void;
 }
 
-/** Where a secret asked for on `hostId` goes, asked while `enabled`. */
+/**
+ * Where a secret asked for on `hostId` goes, asked while `enabled`.
+ * `programsGetSecrets` is the host's own word, which only a computer's place
+ * needs: a sandbox's programs always get its environment's secrets.
+ */
 export function useRequestedSecretPlace(
   hostId: string | null,
   enabled: boolean,
+  programsGetSecrets: boolean,
 ): RequestedSecretPlace {
   const queryClient = useQueryClient();
   const binding = useHostBinding();
@@ -96,7 +109,8 @@ export function useRequestedSecretPlace(
     placement,
     environments.data?.environments,
   );
-  const environmentId = sandbox ? (environment?.environmentId ?? null) : null;
+  const environmentId =
+    sandbox || programsGetSecrets ? (environment?.environmentId ?? null) : null;
   const capabilities = useSecretsCapabilitiesOf({
     environmentId,
     resolved: enabled,
@@ -121,7 +135,7 @@ export function useRequestedSecretPlace(
   );
   const retry = useCallback(() => {
     if (environmentId === null) {
-      // Not only what failed: the sandbox may be newer than a list that was read.
+      // Not only what failed: the host may be newer than a list that was read.
       reread();
       return;
     }
@@ -148,9 +162,12 @@ export function useRequestedSecretPlace(
         (placement.environmentId === null || environments.data !== undefined);
       return { kind: waiting && !named ? "checking" : "unknown" };
     }
-    if (!sandbox) return { kind: "computer", environment };
+    if (environmentId === null) {
+      return { kind: "computer_without_secrets", environment };
+    }
     return {
-      kind: "sandbox",
+      kind: "environment",
+      host: sandbox ? "sandbox" : "computer",
       environment,
       right: personalReadOnlyOnTeamComputer(
         environment.personal ? "personal" : "team",
@@ -158,6 +175,7 @@ export function useRequestedSecretPlace(
       )
         ? "elsewhere"
         : saveRightOf(capabilities),
+      reachesComputers: givesSecretsToComputers(capabilities),
       holdings: holdings.data ?? null,
       holdingsFailed: holdings.isError,
     };

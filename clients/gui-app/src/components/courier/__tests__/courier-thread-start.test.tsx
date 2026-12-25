@@ -98,6 +98,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useHostBinding: () => hostList.binding,
 }));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => hostList.binding?.directory.findById() ?? null,
+}));
 vi.mock(
   "@traycer-clients/shared/host-client/host-connection-registry",
   async (importOriginal) => ({

@@ -331,7 +331,11 @@ function readBaseline(): WorkerBaseline {
     focusedInThisFile: false,
   };
   Object.defineProperty(holder, BASELINE_KEY, { value: created });
-  // Before the tracking: this listener is the worker's, not a file's to remove.
+  // Before the tracking: these listeners are the worker's, not a file's to
+  // remove. jsdom adds its own once, at the first selector it matches, and
+  // answers `:focus-visible` from the events they hear.
+  if (typeof document !== "undefined")
+    document.documentElement.matches(":focus-visible");
   scopeHasFocusToFile(created);
   trackTimers(created);
   trackChannels(created);

@@ -5,7 +5,10 @@ import { useHostBinding } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
-import { isChatGone } from "@/lib/notifications/is-chat-gone";
+import {
+  CHAT_GONE_WAIT_MS,
+  isChatGone,
+} from "@/lib/notifications/is-chat-gone";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
 import {
@@ -255,7 +258,13 @@ export function useNotificationActivationWithNavigate(
       const { epicId, chatId, ifGone } = payload;
       const viewerUserId = cloudChatViewerIdSnapshot();
       useNotificationOpeningStore.setState({ feedId });
-      void isChatGone({ queryClient, client, epicId, chatId }).then((gone) => {
+      void isChatGone({
+        queryClient,
+        client,
+        epicId,
+        chatId,
+        waitMs: CHAT_GONE_WAIT_MS,
+      }).then((gone) => {
         if (useNotificationOpeningStore.getState().feedId !== feedId) return;
         useNotificationOpeningStore.setState({ feedId: null });
         if (cloudChatViewerIdSnapshot() !== viewerUserId) return;

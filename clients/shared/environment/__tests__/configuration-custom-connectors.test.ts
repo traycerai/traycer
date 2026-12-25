@@ -280,6 +280,7 @@ describe("Saving a custom connector", () => {
         oauthConnected: false,
         oauthPresent: false,
         ownCredential: false,
+        hasCustomHeaders: false,
         item: { key: "Acme mcp", revision: 3, toolToggles: {}, offFor: [] },
       },
       definition: { ...CREATE.definition, name: "Acme mcp" },
