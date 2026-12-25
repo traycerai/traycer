@@ -178,16 +178,9 @@ import type { ChatForkMode } from "@/components/chat/chat-message";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import {
-  packAgentName,
-  useFollowedProviderPackGate,
-} from "@/hooks/providers/use-provider-pack-gate";
-import { providerPackSendOffReason } from "@/components/providers/provider-pack-readiness";
-import { useFollowedProvidersList } from "@/hooks/providers/use-providers-list-query";
-import type {
-  ProviderCliState,
-  ProvidersListResponse,
-} from "@traycer/protocol/host/provider-schemas";
-import type { RemovedProviderProfile } from "@/components/providers/provider-profile-model";
+  useFollowedAccounts,
+  type FollowedAccounts,
+} from "@/hooks/providers/use-providers-list-query";
 import { TombstonedProfileProvider } from "@/components/chat/tombstoned-profile-provider";
 import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas";
 import { importedProvenance } from "@traycer/protocol/persistence/epic/chat-events";
@@ -517,10 +510,7 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  GuiHarnessId,
-  HostRpcRegistry,
-} from "@traycer/protocol/host/index";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -843,7 +833,11 @@ import {
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
-import { ChatTileOnScreen } from "./chat-tile-on-screen";
+import { ChatTileOnScreen, type ChatTileInstalls } from "./chat-tile-on-screen";
+import {
+  useChatAgentInstall,
+  type ChatAgentInstall,
+} from "./use-chat-agent-install";
 import {
   DIFF_TILE_DND_TYPE,
   type EpicCanvasDiffTileDragData,
@@ -878,8 +872,7 @@ const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
  */
 const EMPTY_SETUP_CARD_WINDOWS: ReadonlyArray<SetupCardWindowIdentity> = [];
 const NO_OPENING_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
-const NO_PROVIDERS: ReadonlyArray<ProviderCliState> = [];
-const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
+const NO_ACCOUNTS: FollowedAccounts = { providers: [], removedProfiles: [] };
 
 /**
  * The sentence a person's write to the chat is refused with, or `null` while
@@ -910,16 +903,6 @@ function personWriteRefusalNotice(
     return chatPowersNotice("older", chatKind);
   }
   return "You don't have permission to send.";
-}
-
-function tombstonedProfileListProps(list: ProvidersListResponse | undefined): {
-  readonly providers: ReadonlyArray<ProviderCliState>;
-  readonly removedProfiles: readonly RemovedProviderProfile[];
-} {
-  return {
-    providers: list?.providers ?? NO_PROVIDERS,
-    removedProfiles: list?.removedProfiles ?? NO_REMOVED_PROFILES,
-  };
 }
 
 interface ChatTileProps {
@@ -2341,13 +2324,15 @@ function TileRemovedProfiles(props: {
   readonly hostId: string;
   readonly children: ReactNode;
 }): ReactNode {
-  const list = useFollowedProvidersList(
-    useTabHostClient(),
-    useShownOnce(useTileBodyVisible()),
-  );
+  const accounts =
+    useFollowedAccounts(
+      useTabHostClient(),
+      useShownOnce(useTileBodyVisible()),
+    ) ?? NO_ACCOUNTS;
   return (
     <TombstonedProfileProvider
-      {...tombstonedProfileListProps(list)}
+      providers={accounts.providers}
+      removedProfiles={accounts.removedProfiles}
       hostId={props.hostId}
     >
       {props.children}
@@ -4813,6 +4798,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
           surfaceAttention={view.surfaceAttention}
           dock={dock}
           commands={view.commandsScope}
+          installs={view.installs}
           otherView={otherView.work}
         />
       </ChatSurfaceAttentionContext>
@@ -6149,13 +6135,13 @@ function useChatTileSessionViewModel(
     snapshotLoaded: state.snapshotLoaded,
     missingWorktreePaths: effectiveMissingPaths,
   });
-  // The tile's own sends act on the serving host: its commands and its agents'
-  // installs are followed, and `ChatTileOnScreen` asks for them.
+  // The tile's own sends act on the serving host: its commands are followed,
+  // and `ChatTileOnScreen` asks for them.
   const ownSends = actsOnServingHost({
     isCopy,
     readOnlyNotice: props.readOnlyNotice,
   });
-  const followsSendLists = ownSends && shownOnce;
+  const followsCommands = ownSends && shownOnce;
   const displayContext = useMemo<SenderDisplayContext>(
     () => ({
       profile,
@@ -6704,21 +6690,20 @@ function useChatTileSessionViewModel(
     box: props.restingSandbox,
   });
   const { refusalNow: sandboxSendRefusalNow } = sandboxSend;
-  const sendWait = useTileSendWait({
-    keptPicks,
-    sandboxSend,
-    agentInstall: useChatAgentInstall(
-      tabHostClient,
-      nextStepSettings.harnessId,
-      followsSendLists,
-    ),
-  });
-  const { refusal: sendWaitsRefusal } = sendWait;
-  const { refusal: sendNowInstallRefusal } = useChatAgentInstall(
+  const agentInstall = useChatAgentInstall(
     tabHostClient,
-    sendNowSettings.harnessId,
-    followsSendLists,
+    nextStepSettings.harnessId,
   );
+  const sendWait = useTileSendWait({ keptPicks, sandboxSend, agentInstall });
+  const { refusal: sendWaitsRefusal } = sendWait;
+  const { refusal: sendNowInstallRefusal, drawn: sendNowInstall } =
+    useChatAgentInstall(tabHostClient, sendNowSettings.harnessId);
+  const [, drawInstallsAgain] = useReducer((draws: number) => draws + 1, 0);
+  const installs: ChatTileInstalls = {
+    nextStep: agentInstall.drawn,
+    sendNow: sendNowInstall,
+    onMoved: drawInstallsAgain,
+  };
   const sendNowRefusal = useCallback(
     () => sandboxSendRefusalNow() ?? sendNowInstallRefusal(),
     [sandboxSendRefusalNow, sendNowInstallRefusal],
@@ -6749,7 +6734,7 @@ function useChatTileSessionViewModel(
       enabled: ownSends,
       localCommands: NO_LOCAL_SLASH_COMMANDS,
     },
-    { enabled: false, subscribed: followsSendLists },
+    { enabled: false, subscribed: followsCommands },
   );
   // Null until loaded, which makes a `$` prompt stay plain text rather than
   // chip against a catalog we have not seen yet.
@@ -8804,6 +8789,7 @@ function useChatTileSessionViewModel(
     composerFocused,
     surfaceAttention,
     commandsScope,
+    installs,
     refreshMissingWorktreePaths: state.refreshMissingWorktreePaths,
     getMessageActions: messageActionsFor,
     nextStepActions,
@@ -9208,12 +9194,6 @@ function useViewSwitchFade(input: {
   return setNode;
 }
 
-interface ChatAgentInstall {
-  readonly installing: boolean;
-  readonly reason: string | null;
-  readonly refusal: () => string | null;
-}
-
 const AGENT_MODEL_LOADING =
   "The agent's model is loading — try again in a moment.";
 
@@ -9258,35 +9238,6 @@ function useTileSendWait(input: {
     reason,
     refusal,
   };
-}
-
-/**
- * Whether the chat's agent is still being installed on the tab's host. The
- * composer holds its Send for that; the sends that never touch it (next steps,
- * Implement, reactions, an edit's Save, a queued message's Send now) read it
- * here. `reason` is what their buttons say meanwhile; `refusal` answers it as of
- * the call, for a send confirmed in a dialog.
- */
-function useChatAgentInstall(
-  client: HostClient<HostRpcRegistry> | null,
-  harnessId: GuiHarnessId,
-  follows: boolean,
-): ChatAgentInstall {
-  const { blocked, preparing } = useFollowedProviderPackGate(
-    client,
-    harnessId,
-    follows,
-  );
-  const reason =
-    blocked && preparing !== null
-      ? providerPackSendOffReason(preparing, packAgentName(harnessId))
-      : null;
-  const liveReason = useRef(reason);
-  useLayoutEffect(() => {
-    liveReason.current = reason;
-  }, [reason]);
-  const refusal = useCallback(() => liveReason.current, []);
-  return { installing: blocked, reason, refusal };
 }
 
 function useChatTileComposerSettingsSeeds(input: {

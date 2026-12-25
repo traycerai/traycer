@@ -8,7 +8,10 @@ import { act, screen } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderManagedInstallState,
+  ProviderProfile,
+} from "@traycer/protocol/host/provider-schemas";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -20,7 +23,11 @@ import {
 } from "@/components/providers/__tests__/profile-pin-fixtures";
 import type { HostRpcRegistry } from "@/lib/host";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
-import { botSend, opening } from "./chat-tile-courier-reactions-fixtures";
+import {
+  assistantRecord,
+  botSend,
+  opening,
+} from "./chat-tile-courier-reactions-fixtures";
 import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import { emitMessages } from "./chat-tile-old-history-harness";
 import { tileHostClient } from "./chat-tile-queue-edit-captures";
@@ -133,8 +140,52 @@ function accounts(
   };
 }
 
+/** The same accounts, while the computer installs the chat's agent. */
+function installing(state: ProviderManagedInstallState): ProvidersList {
+  const list = accounts([WORK, OTHER], []);
+  return {
+    ...list,
+    providers: [
+      ...list.providers,
+      {
+        ...providerState({
+          providerId: "claude-code",
+          authStatus: "authenticated",
+          profiles: [],
+        }),
+        managedInstallState: state,
+      },
+    ],
+  };
+}
+
+const NEXT_STEP = "/implementation-validation all";
+
+/** The agent ends its turn with a step the person can send. */
+function offersNextStep(): Message {
+  return assistantRecord("next-steps", 200, [
+    {
+      type: "text",
+      blockId: "next-steps-block",
+      text: `<TRAYCER_NEXT_STEPS>\nDone.\n\n- [] ${NEXT_STEP}\n</TRAYCER_NEXT_STEPS>`,
+      status: "completed",
+      timestamp: 200,
+      providerNotice: null,
+    },
+  ]);
+}
+
+/** Whether the next step waits for the agent's install. */
+function nextStepWaits(): boolean {
+  const button = screen.getByRole("button", { name: NEXT_STEP });
+  return button.getAttribute("aria-disabled") === "true";
+}
+
 /** The tab's computer answers every open read of its accounts with `list`. */
-function answerAccounts(client: QueryClient, list: ProvidersList): void {
+async function answerAccounts(
+  client: QueryClient,
+  list: ProvidersList,
+): Promise<void> {
   const reads = client.getQueryCache().findAll({
     predicate: ({ queryKey }) => queryKey.includes("providers.list"),
   });
@@ -142,6 +193,8 @@ function answerAccounts(client: QueryClient, list: ProvidersList): void {
   act(() => {
     for (const { queryKey } of reads) client.setQueryData(queryKey, list);
   });
+  // An answer reaches the page in a later turn of the clock.
+  await settleLegendList();
 }
 
 /** The person's message, run on the account "Work". */
@@ -196,8 +249,7 @@ async function openChat(): Promise<QueryClient> {
   await screen.findByText("Host chat content");
   emitMessages([ranOnWork(FIRST_MESSAGE), botSend()]);
   await settleLegendList();
-  answerAccounts(queryClient, accounts([WORK, OTHER], []));
-  await settleLegendList();
+  await answerAccounts(queryClient, accounts([WORK, OTHER], []));
   await screen.findByText(FIRST_MESSAGE);
   keptChatsHost.takeReads();
   resetDraws();
@@ -247,25 +299,60 @@ describe("a chat's tile, when its task leaves the screen and returns", () => {
     const client = await openChat();
     expect(screen.queryByText(/Ran on/)).toBeNull();
     setEvictedTilePaneVisible(false);
-    answerAccounts(client, accounts([OTHER], [WORK.profileId]));
+    await answerAccounts(client, accounts([OTHER], [WORK.profileId]));
     resetDraws();
 
     showAndLookAtOnce(() => {
       expect(screen.getByText("Ran on Work (removed)")).toBeTruthy();
     });
-    expect(draws).toEqual({ ...NO_DRAWS, messages: 1 });
+    expect(draws).toEqual(NO_DRAWS);
+  });
+
+  it("is not drawn while its agent is downloaded behind the screen, and is ready at once", async () => {
+    const client = await openChat();
+    emitMessages([ranOnWork(FIRST_MESSAGE), botSend(), offersNextStep()]);
+    await settleLegendList();
+    expect(nextStepWaits()).toBe(false);
+    await answerAccounts(
+      client,
+      installing({ status: "downloading", percent: 10 }),
+    );
+    expect(nextStepWaits()).toBe(true);
+
+    setEvictedTilePaneVisible(false);
+    resetDraws();
+    await answerAccounts(
+      client,
+      installing({ status: "downloading", percent: 80 }),
+    );
+    await answerAccounts(client, installing({ status: "installed" }));
+    expect(draws).toEqual(NO_DRAWS);
+
+    showAndLookAtOnce(() => expect(nextStepWaits()).toBe(false));
+    expect(draws).toMatchObject({ tile: 0, body: 1 });
   });
 
   it("is not drawn for the end of a turn on its account, on screen or behind it", async () => {
     const client = await openChat();
     const usedAt = (at: number) =>
-      accounts([{ ...WORK, usageUpdatedAt: at }, OTHER], []);
+      accounts(
+        [
+          {
+            ...WORK,
+            usageUpdatedAt: at,
+            rateLimitStatus: "near_limit",
+            rateLimitLimitedScopes: [{ family: null, severity: "near_limit" }],
+          },
+          OTHER,
+        ],
+        [],
+      );
 
-    answerAccounts(client, usedAt(1_000));
+    await answerAccounts(client, usedAt(1_000));
     expect(draws).toEqual(NO_DRAWS);
 
     setEvictedTilePaneVisible(false);
-    answerAccounts(client, usedAt(2_000));
+    await answerAccounts(client, usedAt(2_000));
     expect(draws).toEqual(NO_DRAWS);
   });
 });

@@ -29,6 +29,17 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import { chatTileActivationQueryPolicy } from "./chat-tile-activation-query-policy";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
+import {
+  useAgentInstallMoved,
+  type DrawnAgentInstall,
+} from "./use-chat-agent-install";
+
+/** The installs that the tile's own sends wait for. */
+export interface ChatTileInstalls {
+  readonly nextStep: DrawnAgentInstall;
+  readonly sendNow: DrawnAgentInstall;
+  readonly onMoved: () => void;
+}
 
 interface ChatTileOnScreenProps {
   readonly handle: Pick<
@@ -54,6 +65,7 @@ interface ChatTileOnScreenProps {
     readonly profileId: string | null;
     readonly workingDirectories: ReadonlyArray<string>;
   };
+  readonly installs: ChatTileInstalls;
   /** The view of the chat that is not drawn, loaded while this one is seen. */
   readonly otherView: BackgroundTranscriptWork;
 }
@@ -143,6 +155,9 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
     enabled: asks.discoverActionSlashCommands,
     subscribed: asks.discoverActionSlashCommands,
   });
+  const { nextStep, sendNow, onMoved } = props.installs;
+  useAgentInstallMoved(client, nextStep, visible, onMoved);
+  useAgentInstallMoved(client, sendNow, visible, onMoved);
   useWorkerSkillChanges({
     taskId: epicId,
     chatId,

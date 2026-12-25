@@ -1,6 +1,8 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ProviderManagedInstallState } from "@traycer/protocol/host/provider-schemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
@@ -13,7 +15,9 @@ import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixtu
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import type { BackgroundTranscriptWork } from "@/hooks/chats/use-background-transcript";
 import type { MeasuredElement } from "@/hooks/ui/use-measured-element-height";
+import type { HostRpcRegistry } from "@/lib/host";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
+import { answersShown } from "@/lib/query/answers-shown";
 import { queryClient } from "@/lib/query-client";
 import {
   background,
@@ -24,6 +28,7 @@ import {
 } from "@/stores/chats/__tests__/background-transcript-fixtures";
 import { liveChatFolder } from "@/stores/chats/__tests__/live-chat-folder-fixtures";
 import { ChatTileOnScreen } from "../chat-tile-on-screen";
+import type { DrawnAgentInstall } from "../use-chat-agent-install";
 
 /**
  * What a chat's tile does only while it is on screen, by the part that does
@@ -80,6 +85,14 @@ const session = {
   setSurfaceAttending: vi.fn(),
 };
 const refreshMissingWorktreePaths = vi.fn();
+const drawInstallsAgain = vi.fn();
+/** The next steps' agent and the one of a queued message's Send now. */
+const BOTH_INSTALLS = 2;
+const INSTALLED: DrawnAgentInstall = {
+  harnessId: "claude",
+  installing: false,
+  reason: null,
+};
 const LOAD_BEHIND: BackgroundTranscriptWork["loadRef"] = { current: null };
 let attention = createChatSurfaceAttention(TAB);
 let views = background(focused(COMPLETE));
@@ -131,6 +144,11 @@ function tile(shown: Shown, chat: Tile): ReactElement {
               surfaceAttention={attention}
               dock={chat.dock}
               commands={COMMANDS}
+              installs={{
+                nextStep: INSTALLED,
+                sendNow: INSTALLED,
+                onMoved: drawInstallsAgain,
+              }}
               otherView={{
                 store: views.screenStore,
                 transcripts: views.transcripts,
@@ -163,6 +181,28 @@ async function asked(): Promise<ReadonlyArray<string>> {
     .takeReads()
     .map(({ method }) => method)
     .toSorted();
+}
+
+/** The chat's computer says how far the agent's install is. */
+async function answerInstall(
+  managedInstallState: ProviderManagedInstallState,
+): Promise<void> {
+  await act(async () => {
+    queryClient.setQueriesData<
+      ResponseOfMethod<HostRpcRegistry, "providers.list">
+    >(
+      { predicate: ({ queryKey }) => queryKey.includes("providers.list") },
+      (list) =>
+        list && {
+          ...list,
+          providers: list.providers.map((provider) => ({
+            ...provider,
+            managedInstallState,
+          })),
+        },
+    );
+    await answersShown();
+  });
 }
 
 const COMMANDS_READ = "agent.gui.listCommands";
@@ -282,6 +322,22 @@ describe("what a chat's tile does while it is on screen", () => {
     view.show(FOCUSED);
     deliver(120);
     expect(height).toBe(120);
+  });
+
+  it("has the tile drawn again as its agent's install moves on, while it is on screen", async () => {
+    const view = renderTile(BESIDE, CHAT);
+    await asked();
+    expect(drawInstallsAgain).not.toHaveBeenCalled();
+    await answerInstall({ status: "downloading", percent: 40 });
+    expect(drawInstallsAgain).toHaveBeenCalledTimes(BOTH_INSTALLS);
+
+    view.show(AWAY);
+    drawInstallsAgain.mockClear();
+    await answerInstall({ status: "downloading", percent: 60 });
+    expect(drawInstallsAgain).not.toHaveBeenCalled();
+
+    view.show(FOCUSED);
+    expect(drawInstallsAgain).toHaveBeenCalledTimes(BOTH_INSTALLS);
   });
 
   it("reads what a bot's workers changed in skills only while it is on screen", () => {

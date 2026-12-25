@@ -52,41 +52,51 @@ export function useProvidersListForClient(
   });
 }
 
-function withoutUsageTimes(list: ProvidersListResponse): ProvidersListResponse {
+/** Who the accounts of `providers.list` are, their usage left out. */
+export interface FollowedAccounts {
+  readonly providers: ReadonlyArray<
+    Pick<ProvidersListResponse["providers"][number], "providerId" | "profiles">
+  >;
+  readonly removedProfiles: NonNullable<
+    ProvidersListResponse["removedProfiles"]
+  >;
+}
+
+function accountsOf(list: ProvidersListResponse): FollowedAccounts {
   return {
-    ...list,
-    providers: list.providers.map((provider) => ({
-      ...provider,
-      profiles: provider.profiles.map((profile) => ({
+    providers: list.providers.map(({ providerId, profiles }) => ({
+      providerId,
+      profiles: profiles.map((profile) => ({
         ...profile,
         usageUpdatedAt: null,
+        rateLimitStatus: "unknown",
+        rateLimitLimitedScopes: null,
       })),
     })),
+    removedProfiles: list.removedProfiles ?? [],
   };
 }
 
 /**
- * `providers.list` as other readers' requests leave it, for a chat that stays
- * mounted behind the screen: it asks for nothing itself. Without the times the
- * accounts' usage last moved: those change at the end of every turn, and a
- * list that is equal without them stays the same object.
+ * The accounts of `providers.list` as other readers' requests leave it, for a
+ * chat that stays mounted behind the screen: it asks for nothing itself. A
+ * download moves the list many times and every turn moves an account's usage;
+ * the accounts without both stay the same object.
  */
-export function useFollowedProvidersList(
+export function useFollowedAccounts(
   client: HostClient<HostRpcRegistry> | null,
   follows: boolean,
-): ProvidersListResponse | undefined {
-  return useHostQuery<HostRpcRegistry, "providers.list", ProvidersListResponse>(
-    {
-      cacheKeyIdentity: undefined,
-      client,
-      method: "providers.list",
-      params: { native: null },
-      options: {
-        enabled: false,
-        subscribed: follows,
-        staleTime: PROVIDERS_LIST_REFRESH_MS,
-        select: withoutUsageTimes,
-      },
+): FollowedAccounts | undefined {
+  return useHostQuery<HostRpcRegistry, "providers.list", FollowedAccounts>({
+    cacheKeyIdentity: undefined,
+    client,
+    method: "providers.list",
+    params: { native: null },
+    options: {
+      enabled: false,
+      subscribed: follows,
+      staleTime: PROVIDERS_LIST_REFRESH_MS,
+      select: accountsOf,
     },
-  ).data;
+  }).data;
 }
