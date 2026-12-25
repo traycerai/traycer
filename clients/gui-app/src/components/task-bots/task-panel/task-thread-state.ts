@@ -54,7 +54,7 @@ export function newestStartedFirst(
  * An approval can be for any tool the bot calls, and the prompt's record does
  * not say which, so its word stays true for all of them.
  */
-const NEEDS_YOU_ASK = {
+const NEEDS_YOU_ASK: Readonly<Record<NeedsYouReason, string>> = {
   approval: "approve an action",
   reply: "a question",
   secret: "approve a secret",
@@ -62,8 +62,9 @@ const NEEDS_YOU_ASK = {
   sign_in: "sign in again",
   permissions: "allow new permissions",
   removed: "add it again",
-  request: "a request",
-} as const;
+  approved: "finish adding it",
+  turned_down: "request turned down",
+};
 
 /** What a bot waiting on the person asks of them: "a question". */
 export function needsYouAsk(reason: NeedsYouReason): string {

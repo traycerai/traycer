@@ -29,7 +29,7 @@ const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
 /** Opens the bot's settings the way "Add a bot to Slack" does. */
 function openToAdd(): void {
   act(() => {
-    const request = openBotAdding({ ...BOT, title: "Triage Bot" }, "slack");
+    const request = openBotAdding(BOT, "slack");
     if (request === null) throw new Error("settings are open already");
     settleUsageBotSettings(
       request,

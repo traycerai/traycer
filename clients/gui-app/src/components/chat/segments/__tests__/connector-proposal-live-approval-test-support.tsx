@@ -35,7 +35,7 @@ export type TeamRole = "editor" | "viewer";
  */
 export type TeamChat = "own" | "team" | "foreign" | "read";
 
-function teamDirectory(role: TeamRole): EnvironmentListResponseV11 {
+export function teamDirectory(role: TeamRole): EnvironmentListResponseV11 {
   return {
     environments: [
       {

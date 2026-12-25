@@ -228,7 +228,7 @@ export interface WireCall {
 }
 
 type WireAnswer = EnvironmentTransportAnswer;
-type MaybeAnswer = WireAnswer | Promise<WireAnswer> | null;
+type MaybeAnswer = WireAnswer | Promise<WireAnswer | null> | null;
 
 export interface ConnectorReturnWireOptions {
   /** The environment whose connect-return routes are served. */

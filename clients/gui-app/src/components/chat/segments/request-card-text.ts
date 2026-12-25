@@ -43,6 +43,14 @@ export type PermissionSubject =
     }
   | { readonly kind: "listening"; readonly listening: ChatRequestListening };
 
+/** What the card at an approval block is for: its call, or more to hear. */
+export function approvalSubject(segment: ApprovalSegment): PermissionSubject {
+  const listening = segment.request?.listening;
+  return listening === undefined
+    ? { kind: "tool", segment }
+    : { kind: "listening", listening };
+}
+
 /** What a request to hear more asks for, "#sentry-alerts: Everything". */
 export function listeningAsk(listening: ChatRequestListening): string {
   const { provider, place, thread, threadTitle } = listening;

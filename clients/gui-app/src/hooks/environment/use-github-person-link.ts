@@ -29,7 +29,10 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-function openCloud(source: EnvironmentCloudSource | null): EnvironmentCloud {
+/** The cloud on the sign-in current now, for one operation. */
+export function openCloud(
+  source: EnvironmentCloudSource | null,
+): EnvironmentCloud {
   if (source === null)
     throw new EnvironmentCloudError(
       "no_response",

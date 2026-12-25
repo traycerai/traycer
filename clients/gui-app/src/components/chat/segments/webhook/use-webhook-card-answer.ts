@@ -9,7 +9,7 @@ import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/tri
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import { webhookFailure } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
 import {
-  isBotConnectorNotFound,
+  botConnectorRefusal,
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotWebhookWriteMutation } from "@/hooks/bot-connectors/use-bot-webhooks";
@@ -165,7 +165,7 @@ export function useWebhookCardAnswer(input: {
           await add(bindingId).catch((error: unknown) => {
             // Only a refused id is replaced: an add whose answer was lost may
             // have landed, and the same id then gives the same webhook.
-            if (!isBotConnectorNotFound(error)) throw error;
+            if (botConnectorRefusal(error) !== "not_found") throw error;
             return add(secondWebhookBindingId(bindingId));
           });
           return settled();

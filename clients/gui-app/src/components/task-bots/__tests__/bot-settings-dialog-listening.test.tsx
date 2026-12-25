@@ -2,9 +2,13 @@
  * `openBotListening`: the bot's settings opened on Channels with what it hears
  * beside them.
  */
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import {
+  TEAMS_PAGE_CHOICES,
+  TEAMS_PAGE_STATES,
+} from "@/__tests__/browser/bot-teams-app-states";
 import {
   DISABLED_SLACK,
   createServer,
@@ -17,6 +21,8 @@ import {
 import {
   openBotListening,
   openBotSettings,
+  openBotTeamsList,
+  setBotSettingsAside,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
@@ -51,6 +57,7 @@ function listeningServer(): Server {
       name: "Triage Bot",
       openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
     },
+    teamsApp: TEAMS_PAGE_STATES.on.app,
     places: placesPage({
       places: [
         placeRow({
@@ -71,25 +78,42 @@ function showTab(name: string): void {
 }
 
 describe("opening a bot's listening", () => {
-  it("opens Channels with the panel, once", async () => {
-    const user = userEvent.setup();
-    openWindowWith(listeningServer(), "user-1", () => {
-      openBotListening(EPIC_ID, BOT_ID, "slack", document.body);
-    });
-    await screen.findByRole("dialog", { name: PANEL });
-    expect(
-      screen
-        .getByRole("tab", { name: "Channels", hidden: true })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
+  it.each([
+    {
+      provider: "slack" as const,
+      panel: PANEL,
+      other: "Listening in Teams",
+      row: "Slack settings",
+    },
+    {
+      provider: "teams" as const,
+      panel: "Listening in Teams",
+      other: PANEL,
+      row: "Teams settings",
+    },
+  ])(
+    "opens Channels with $panel, once",
+    async ({ provider, panel, other, row }) => {
+      const user = userEvent.setup();
+      openWindowWith(listeningServer(), "user-1", () => {
+        openBotListening(EPIC_ID, BOT_ID, provider, document.body);
+      });
+      await screen.findByRole("dialog", { name: panel });
+      expect(screen.queryByRole("dialog", { name: other })).toBeNull();
+      expect(
+        screen
+          .getByRole("tab", { name: "Channels", hidden: true })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
 
-    await user.click(screen.getByRole("button", { name: `Close ${PANEL}` }));
-    showTab("Profile");
-    showTab("Channels");
+      await user.click(screen.getByRole("button", { name: `Close ${panel}` }));
+      showTab("Profile");
+      showTab("Channels");
 
-    await screen.findByRole("button", { name: "Slack settings" });
-    expect(screen.queryByRole("dialog", { name: PANEL })).toBeNull();
-  });
+      await screen.findByRole("button", { name: row });
+      expect(screen.queryByRole("dialog", { name: panel })).toBeNull();
+    },
+  );
 
   it("does nothing while the bot's settings are already open", () => {
     openWindowWith(listeningServer(), "user-1", () => {
@@ -100,6 +124,54 @@ describe("opening a bot's listening", () => {
     expect(useBotSettingsDialogStore.getState().target?.listening).toBe(
       undefined,
     );
+  });
+
+  it("waits for a window that is aside, and keeps what it hears for the next window", () => {
+    openBotSettings(EPIC_ID, BOT_ID, null, null);
+    const opening = useBotSettingsDialogStore.getState().target?.opening;
+    if (opening === undefined) throw new Error("expected an open window");
+    setBotSettingsAside(opening, true);
+
+    openBotListening(EPIC_ID, "other-bot", "slack", document.body);
+
+    expect(useBotSettingsDialogStore.getState().waiting).toMatchObject({
+      botChatId: "other-bot",
+      listening: "slack",
+    });
+  });
+});
+
+describe("opening a bot's list of teams", () => {
+  it("opens Channels with the list, once", async () => {
+    const user = userEvent.setup();
+    const app = TEAMS_PAGE_STATES.on.app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    openWindowWith(
+      createServer({
+        channels: [DISABLED_SLACK],
+        teamsApp: { ...app, teams: [] },
+        teamsChoices: TEAMS_PAGE_CHOICES,
+      }),
+      "user-1",
+      () => {
+        openBotTeamsList(EPIC_ID, BOT_ID);
+      },
+    );
+    const list = { name: /^Add @.+ to$/ };
+    await screen.findByRole("dialog", list);
+    expect(
+      screen
+        .getByRole("tab", { name: "Channels", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", list)).toBeNull();
+    showTab("Profile");
+    showTab("Channels");
+
+    await screen.findByRole("button", { name: "Choose teams" });
+    expect(screen.queryByRole("dialog", list)).toBeNull();
   });
 });
 
@@ -137,11 +209,16 @@ describe("leaving for the chat that gets a channel's messages", () => {
     expect(openTaskChat).toHaveBeenCalledExactlyOnceWith(EPIC_ID, BOT_ID, null);
   });
 
-  it("forgets the chat on Cancel", async () => {
+  it("forgets the chat on Cancel, and gives the link its focus back", async () => {
     const user = userEvent.setup();
     const asked = await leaveUnsaved(user);
 
     await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+    const link = within(screen.getByRole("dialog", { name: PANEL })).getByRole(
+      "button",
+      { name: "Triage Bot" },
+    );
+    await waitFor(() => expect(document.activeElement).toBe(link));
     await user.click(screen.getByRole("button", { name: "Close" }));
     await user.click(await screen.findByRole("button", { name: "Discard" }));
 

@@ -119,6 +119,15 @@ export const externalMessageNoteSchema = lazySchema(() =>
       from: z.number(),
       to: z.number(),
     }),
+    /**
+     * The service is back after an outage, and the bot answers what was written
+     * to it meanwhile. Epoch milliseconds.
+     */
+    z.object({
+      kind: z.literal("missed"),
+      from: z.number(),
+      to: z.number(),
+    }),
     /** `content` is the whole line, in Traycer's words. */
     z.object({ kind: z.literal("told") }),
   ]),

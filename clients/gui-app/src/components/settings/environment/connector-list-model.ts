@@ -22,10 +22,12 @@ import {
   CONNECTOR_LIST_SERVICES,
   connectorAddress,
   connectorFailureLine,
+  connectorFullName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import {
   linearNeed,
+  linearNeedLine,
   type LinearNeed,
 } from "@traycer/protocol/environment/linear-standing";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
@@ -47,6 +49,7 @@ import {
   connectorApprovalEnded,
   connectorApprovalWait,
 } from "./connector-approval";
+import type { ConnectorTone } from "./connector-list-row";
 import type { ReturnView } from "./connector-return-broker";
 
 export interface ListedConnectorModel {
@@ -660,6 +663,7 @@ export function connectorListings(input: {
             ),
           words: [
             name,
+            connectorFullName(id) ?? "",
             category ?? "",
             ...accountWords(standing, service, need),
             ...serverWords(unfinished),
@@ -790,6 +794,11 @@ export function attemptFailure(
   );
 }
 
+/** `more`: they follow bots that are named. */
+export function botCount(count: number, more: boolean): string {
+  return `${count} ${more ? "more " : ""}${count === 1 ? "bot" : "bots"}`;
+}
+
 /** What the usage read says of a connected service. */
 export interface ConnectorUse {
   readonly environmentId: string;
@@ -798,6 +807,8 @@ export interface ConnectorUse {
   /** The account ID of who connected it, where that is known. */
   readonly connectedBy: string | null;
   readonly bots: readonly ConnectorUsageBot[];
+  /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
+  readonly more: number;
 }
 
 /** "unread" when the bots couldn't be read. Null where there is none to say. */
@@ -857,12 +868,15 @@ function connectorUse(
     installKey: only?.installKey ?? null,
     connectedBy: only?.connectedBy ?? null,
     bots,
+    more: 0,
   };
 }
 
 /** The bots to list under a row. */
 export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
-  return usedBy === null || usedBy === "unread" || usedBy.bots.length === 0
+  return usedBy === null ||
+    usedBy === "unread" ||
+    usedBy.bots.length + usedBy.more === 0
     ? null
     : usedBy;
 }
@@ -878,6 +892,7 @@ export function addToBotTitle(catalogueId: string | null): string | null {
 
 const NEW_BOT_MESSAGES: ReadonlyMap<string | null, string> = new Map([
   ["sentry", "Look into every new Sentry issue"],
+  ["teams", "Answer questions in Microsoft Teams"],
 ]);
 
 /** The first message written for the person when making a bot for a connector. */
@@ -926,6 +941,18 @@ export function endsAdminWait(
   personal: boolean,
 ): boolean {
   return need?.kind === "admin" && (need.asked !== null || !personal);
+}
+
+/** What Linear waits for, as its row and its card in a chat say it. */
+export function linearStandingLine(
+  need: LinearNeed,
+  personal: boolean,
+): { readonly tone: ConnectorTone; readonly line: string } {
+  const asked = need.kind === "admin" && need.asked !== null;
+  return {
+    tone: asked ? "busy" : "waiting",
+    line: linearNeedLine(need, personal),
+  };
 }
 
 /** Whether no bot can be asked in Linear yet, once that is known. */

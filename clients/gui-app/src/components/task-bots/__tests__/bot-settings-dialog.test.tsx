@@ -1610,7 +1610,7 @@ vi.mock("sonner", () => ({
 describe("a press on Archive or Delete bot with no window", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
   const THIRD_ID = "bot-settings-third";
-  const UNREAD = "Couldn't check its triggers. They stay with the bot.";
+  const UNREAD = "Couldn't check its triggers.";
   const listed: BotConnectorSettingsResult = {
     kind: "ok",
     answer: {
