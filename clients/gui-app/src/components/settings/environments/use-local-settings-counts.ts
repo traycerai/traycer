@@ -24,9 +24,9 @@ function cached<T>(client: QueryClient, key: QueryKey): T | undefined {
     : undefined;
 }
 
-// Local Connectors lists global MCP servers per provider. A partial set
-// of cached lists (or a project/account-specific list) is not a total.
-function connectorCount(
+// Each provider's own global MCP servers. A partial set of cached lists (or a
+// project/account-specific list) is not a total.
+function mcpServerCount(
   client: QueryClient,
   hostId: string,
   catalog: Catalog,
@@ -83,8 +83,8 @@ function localCounts(client: QueryClient, hostId: string): string {
         "provider",
       ),
     );
-    const connectors = connectorCount(client, hostId, catalog);
-    if (connectors !== null) counts.push(countWord(connectors, "connector"));
+    const servers = mcpServerCount(client, hostId, catalog);
+    if (servers !== null) counts.push(countWord(servers, "MCP server"));
   }
   if (variables !== undefined)
     counts.push(countWord(variables.entries.length, "variable"));
