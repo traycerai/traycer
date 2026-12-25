@@ -22,6 +22,7 @@ import {
   MobileSecondaryTileClose,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
+import { TileBarSlotContext } from "@/components/epic-canvas/mobile/tile-bar-slot-context";
 import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import {
@@ -451,24 +452,26 @@ function MobileTilePane(props: {
     isTerminalTile || dockFilled,
     keyboardInset,
   );
-  const fillsScreen = useDockFillsScreen(dockFilled);
+  const dockFillsScreen = useDockFillsScreen(dockFilled);
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   return (
     <div
       ref={tileRef}
       data-mobile-tile=""
       className={cn(
-        "flex h-full min-h-0 min-w-0 flex-1 flex-col",
+        "group/tile flex h-full min-h-0 min-w-0 flex-1 flex-col",
         slot === "secondary" && "border-l border-canvas-border/70",
       )}
       data-testid={
         slot === "primary" ? "mobile-epic-tile-view" : "mobile-epic-second-tile"
       }
+      data-dock-fills-screen={dockFillsScreen}
       onPointerDownCapture={() => onEngage(slot)}
       onFocusCapture={() => onEngage(slot)}
       style={coveredPx > 0 ? { paddingBottom: coveredPx } : undefined}
     >
       <div inert={readOnly}>{children}</div>
-      <div inert={readOnly} hidden={fillsScreen}>
+      <div inert={readOnly} hidden={dockFillsScreen}>
         <MobileCurrentTileBar
           epicId={epicId}
           tabId={tabId}
@@ -476,6 +479,7 @@ function MobileTilePane(props: {
           inHeader={false}
           onSwitch={form === "pane" ? openTaskPanel : null}
           railEngaged={paneVisible && !readOnly ? engaged : undefined}
+          onSlotElement={setBarSlot}
           // Split and close stay with the tile they affect.
           trailing={trailing}
         />
@@ -501,20 +505,22 @@ function MobileTilePane(props: {
           <TabBodySelectedContext.Provider value>
             <MobileTileOpenTargetContext value={openTarget}>
               <TileDockContext value={dock}>
-                <ActiveTabBody
-                  activeTab={selection.ref}
-                  epicId={epicId}
-                  groupId={selection.paneId}
-                  tabId={tabId}
-                  selected
-                  // The tile the person is in IS the epic's active surface, so it is
-                  // globally active (drives focused-composer registration). Unlike
-                  // desktop it is not gated on `activePaneId`, which can lag the
-                  // shown tile in the fallback-pane case. This is a pure render prop
-                  // - no store write - so flipping back to desktop re-derives
-                  // activation from the real `activePaneId`.
-                  globallyActive={engaged}
-                />
+                <TileBarSlotContext value={barSlot}>
+                  <ActiveTabBody
+                    activeTab={selection.ref}
+                    epicId={epicId}
+                    groupId={selection.paneId}
+                    tabId={tabId}
+                    selected
+                    // The tile the person is in IS the epic's active surface, so it is
+                    // globally active (drives focused-composer registration). Unlike
+                    // desktop it is not gated on `activePaneId`, which can lag the
+                    // shown tile in the fallback-pane case. This is a pure render prop
+                    // - no store write - so flipping back to desktop re-derives
+                    // activation from the real `activePaneId`.
+                    globallyActive={engaged}
+                  />
+                </TileBarSlotContext>
               </TileDockContext>
             </MobileTileOpenTargetContext>
           </TabBodySelectedContext.Provider>
