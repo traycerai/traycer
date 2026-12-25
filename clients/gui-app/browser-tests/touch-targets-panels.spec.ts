@@ -37,6 +37,15 @@ async function openPanel(
   await expectTextSize(page, textPx);
 }
 
+/**
+ * Resolves once the panel the control is in has slid into place. The panel is
+ * drawn off the screen first and may start to move only later, so its
+ * animations alone do not tell.
+ */
+async function atRest(control: Locator): Promise<void> {
+  await control.click({ trial: true });
+}
+
 /** The Resources panel, open, on the page that carries it. */
 async function openResources(page: Page, textPx: number): Promise<Locator> {
   await page.goto(fixture("popover-scroll-cap"));
@@ -109,6 +118,7 @@ function expectWithin(area: Rect, box: Rect): void {
 /** Each of the rows is at least a finger high. */
 async function expectFingerHigh(rows: Locator): Promise<void> {
   await expect(rows.first()).toBeVisible();
+  await waitForFiniteAnimations(rows.page());
   for (const row of await rows.all()) {
     expect((await boxRect(row)).height, String(row)).toBeGreaterThanOrEqual(
       MIN_TOUCH_PX,
@@ -131,7 +141,7 @@ for (const { textPx, gapPx } of TEXT_SIZES) {
       await openPanel(page, "folders", textPx);
       const rows = page.getByTestId("recent-workspace-row");
       await expect(rows).toHaveCount(4);
-      await waitForFiniteAnimations(page);
+      await atRest(rows.first().getByRole("button").first());
 
       const areas: Rect[] = [];
       for (const row of await rows.all()) {
@@ -161,7 +171,7 @@ for (const { textPx, gapPx } of TEXT_SIZES) {
       await openPanel(page, "folders", textPx);
       const rows = page.getByTestId("recent-workspace-row");
       await expect(rows).toHaveCount(4);
-      await waitForFiniteAnimations(page);
+      await atRest(rows.first().getByRole("button").first());
       const row = rows.first();
       const add = await hitAreaOf(row.getByRole("button", { name: /^Add/ }));
 
@@ -181,11 +191,10 @@ for (const { textPx, gapPx } of TEXT_SIZES) {
     }) => {
       await openPanel(page, "computers", textPx);
       await expect(page.getByRole("option")).toHaveCount(3);
-      await waitForFiniteAnimations(page);
+      const refreshHosts = page.getByRole("button", { name: "Refresh hosts" });
+      await atRest(refreshHosts);
 
-      const refresh = await fingerSizedArea(
-        page.getByRole("button", { name: "Refresh hosts" }),
-      );
+      const refresh = await fingerSizedArea(refreshHosts);
       const close = await fingerSizedArea(
         page.getByRole("button", { name: "Close picker" }),
       );
@@ -251,7 +260,6 @@ for (const { textPx, gapPx } of TEXT_SIZES) {
       await page
         .getByRole("button", { name: "Light theme", exact: true })
         .tap();
-      await waitForFiniteAnimations(page);
 
       await expectFingerHigh(page.getByRole("option"));
     });
@@ -261,7 +269,6 @@ for (const { textPx, gapPx } of TEXT_SIZES) {
     }) => {
       await openPanel(page, "shells", textPx);
       await page.getByRole("button").first().tap();
-      await waitForFiniteAnimations(page);
       await expectFingerHigh(page.getByRole("option"));
 
       const path = page.getByRole("textbox", { name: "Add a shell by path" });
@@ -277,7 +284,6 @@ for (const { textPx, gapPx } of TEXT_SIZES) {
     }) => {
       await openPanel(page, "diff", textPx);
       await page.getByRole("button", { name: "Diff settings" }).tap();
-      await waitForFiniteAnimations(page);
 
       await expectFingerHigh(page.locator('[data-slot="label"]'));
       await expectFingerHigh(
@@ -307,8 +313,7 @@ test.describe("with a mouse", () => {
   }) => {
     await openPanel(page, "folders", 15);
     const row = page.getByTestId("recent-workspace-row").first();
-    await expect(row).toBeVisible();
-    await waitForFiniteAnimations(page);
+    await atRest(row.getByRole("button").first());
     const add = await hitAreaOf(row.getByRole("button", { name: /^Add/ }));
     const bin = await hitAreaOf(row.getByRole("button", { name: /^Forget/ }));
 
