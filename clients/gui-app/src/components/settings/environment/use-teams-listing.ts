@@ -46,26 +46,42 @@ export interface TeamsListingRead {
   readonly retry: () => void;
 }
 
+/** What the services and the bots there depend on. */
+function connectionStage(
+  connection: TeamsConnection | undefined,
+): string | undefined {
+  if (connection?.state !== "connected") return connection?.state;
+  const { access, signIn, fullAsked } = connection;
+  return `connected:${access}:${signIn === null}:${fullAsked === null}`;
+}
+
 /**
- * An administrator can approve while the page is open. The services and the
- * bots there, read before that, don't know the connection.
+ * An administrator can approve, or a missing sign-in be made, while the page is
+ * open. The services and the bots there, read before that, don't know it.
  */
 function useRereadOnChange(
-  state: TeamsConnection["state"] | undefined,
+  environmentId: string | null,
+  connection: TeamsConnection | undefined,
   refetchServices: () => Promise<void>,
 ): void {
   const queries = useQueryClient();
-  const seen = useRef(state);
+  const stage = connectionStage(connection);
+  const seen = useRef({ environmentId, stage });
   const reread = useEffectEvent(() => {
     void refetchServices();
     void invalidateBotConnectorSettings(queries);
   });
   useEffect(() => {
-    if (state === undefined) return;
+    if (stage === undefined) return;
     const before = seen.current;
-    seen.current = state;
-    if (before !== undefined && before !== state) reread();
-  }, [state]);
+    seen.current = { environmentId, stage };
+    if (
+      before.environmentId === environmentId &&
+      before.stage !== undefined &&
+      before.stage !== stage
+    )
+      reread();
+  }, [environmentId, stage]);
 }
 
 export function useTeamsListing(args: {
@@ -76,7 +92,7 @@ export function useTeamsListing(args: {
 }): TeamsListingRead {
   const { environmentId, canEdit, onIssue } = args;
   const query = useTeamsConnectionQuery(environmentId);
-  useRereadOnChange(query.data?.state, args.refetchServices);
+  useRereadOnChange(environmentId, query.data, args.refetchServices);
   const change = useTeamsConnectionChange(useLiveFlag(canEdit));
   const slot = useWriteSlot<TeamsConnectionAction["action"]>();
   const openBot = useOpenConnectorBot("teams");

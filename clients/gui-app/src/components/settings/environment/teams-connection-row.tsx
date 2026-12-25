@@ -52,6 +52,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   // What needs somebody takes the bots' place on a connected row.
   const counted =
     !connected || (standing.request === null && standing.signIn === null);
+  const empty = connected && counted && noTeamsBots(read);
   const more = read?.more ?? 0;
   const bots =
     counted && read !== null && read.bots.length + more > 0 ? read.bots : null;
@@ -83,7 +84,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
               <TeamsActions
                 {...props}
                 standing={standing}
-                empty={connected && counted && noTeamsBots(read)}
+                empty={empty}
                 sharedApp={!connected && read !== null}
               />
             ) : null}

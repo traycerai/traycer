@@ -373,6 +373,11 @@ async function mount(over: Partial<PageOptions>) {
       }),
     ...options.returns,
   });
+  // The app's own freshness: coming back to the window alone reads no services.
+  const { queryClient } = harness;
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, staleTime: 60_000 },
+  });
   const router = createRouter({
     routeTree: createRootRoute({
       component: () => (
@@ -422,6 +427,14 @@ async function ready(over: Partial<PageOptions>): Promise<Page> {
 }
 
 const row = (): HTMLElement => connectorNamed("Teams");
+
+/** How often the page read the services. */
+function servicesReads({ harness }: Page): number {
+  return harness.cloudRequests.filter(
+    ({ method, url }) =>
+      method === "GET" && new URL(url).pathname === CONNECTOR_SERVICES_PATH,
+  ).length;
+}
 
 /** Every POST that changed the connection, by body. */
 function changes({ harness }: Page): unknown[] {
@@ -932,21 +945,51 @@ describe("an administrator's approval while the page is open", () => {
     );
   });
 
-  it("ends the chat's Connect card", async () => {
-    const onReturn = vi.fn<(connected: boolean) => void>();
-    const page = await mount({
-      connection: ASKED,
-      service: AWAITING_APPROVAL,
-      surface: "chat",
-      onReturn,
+  it("reads the services again once full access is approved", async () => {
+    const page = await ready({
+      connection: connected({
+        access: "each",
+        fullAsked: { answer: "waiting", request: request("full") },
+      }),
+      service: SHARED_APP,
     });
-    await screen.findByText("Waiting for a Global admin");
-    await settled(page.harness);
+    const before = servicesReads(page);
 
     await approve(page);
 
-    await waitFor(() => expect(onReturn.mock.calls).toEqual([[true]]));
+    await waitFor(() =>
+      expect(standingOf(row())).toBe("Connected · Acme Corp · No bots yet"),
+    );
+    expect(servicesReads(page)).toBe(before + 1);
   });
+
+  it.each<readonly [string, TeamsConnection, string]>([
+    ["the first approval", ASKED, "Waiting for a Global admin"],
+    [
+      "a sign-in that ended",
+      connected({
+        signIn: { reason: "ended", name: "Priya", request: request("sign_in") },
+      }),
+      "Connected · Acme Corp · Priya's sign-in ended",
+    ],
+  ])(
+    "ends the chat's Connect card after %s",
+    async (_label, connection, line) => {
+      const onReturn = vi.fn<(connected: boolean) => void>();
+      const page = await mount({
+        connection,
+        service: AWAITING_APPROVAL,
+        surface: "chat",
+        onReturn,
+      });
+      await screen.findByText(line);
+      await settled(page.harness);
+
+      await approve(page);
+
+      await waitFor(() => expect(onReturn.mock.calls).toEqual([[true]]));
+    },
+  );
 });
 
 describe("the chat's Connect card for Teams", () => {
