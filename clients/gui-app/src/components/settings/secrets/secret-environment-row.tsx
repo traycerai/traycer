@@ -1,5 +1,6 @@
 import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -46,7 +47,6 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   secretRemoveErrorLine,
   useSecretRemove,
-  useSecretVersions,
 } from "@/components/settings/secrets/use-secret-row-actions";
 import type { SecretToRemove } from "@/components/settings/secrets/use-secrets-remove";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -62,6 +62,7 @@ import {
   type SecretAccessFields,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
+import { useEnvironmentCloudOperation } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
@@ -175,14 +176,17 @@ function refusedRowReplace(
   };
 }
 
-function removeBlockedReason(
-  error: Error | null,
-  fetching: boolean,
-  pinnedVersionId: string | null,
-): string | null {
-  if (error !== null) return error.message;
-  if (fetching) return "Checking the current version.";
-  return pinnedVersionId === null
+type RemoveVersionRead =
+  | { readonly kind: "checking" }
+  | { readonly kind: "ready"; readonly versionId: string | null }
+  | { readonly kind: "error"; readonly message: string };
+
+function removeBlockedReason(read: RemoveVersionRead | null): string | null {
+  if (read === null || read.kind === "checking") {
+    return "Checking the current version.";
+  }
+  if (read.kind === "error") return read.message;
+  return read.versionId === null
     ? "There is no current version to remove."
     : null;
 }
@@ -666,9 +670,16 @@ function KeyRow(props: {
   const [expanded, setExpanded] = useState(false);
   // Each accepted replace remounts the rotation status under the opened row.
   const [replacements, setReplacements] = useState(0);
-  const [pinnedRemoveVersionId, setPinnedRemoveVersionId] = useState<
-    string | null
-  >(null);
+  const [removeVersion, setRemoveVersion] = useState<RemoveVersionRead | null>(
+    null,
+  );
+  const removeOpenId = useRef(0);
+  useEffect(
+    () => () => {
+      removeOpenId.current += 1;
+    },
+    [],
+  );
   // The version Replace compares against, its last answer's line, and
   // whether that version is the one a stale answer named.
   const [replacing, setReplacing] = useState<ReplaceTarget>(NOT_REPLACING);
@@ -676,22 +687,15 @@ function KeyRow(props: {
   // A conflict remounts the editor, so it drafts from the server's limits.
   const [accessDrafts, setAccessDrafts] = useState(0);
   const write = useWriteSlot<"limits" | "replace" | "remove">();
-  // Only Remove reads the versions, as its panel opens.
-  const actions = useSecretVersions({
-    client: row.client,
-    secret,
-    removing: false,
-    reads: false,
-  });
+  const beginCloud = useEnvironmentCloudOperation();
   const remove = useSecretRemove();
-  const { environmentId } = useSecretsEnvironment(
-    usePoolTierHostClient(row.client),
-  );
+  const environment = useSecretsEnvironment(usePoolTierHostClient(row.client));
+  const { environmentId } = environment;
   const accessSave = useEnvironmentSecretAccessSaveMutation(environmentId);
   const replace = useInlineSecretReplace(environmentId);
   // A fixed key's opened line names its connectors; Remove names them for both.
   const servers = useSecretMcpServerNames(
-    actions,
+    environment,
     [secret.secretId],
     [access.accessMode === "fixed", panel === "delete"].some(Boolean),
   );
@@ -720,7 +724,8 @@ function KeyRow(props: {
   const closePanel = (): void => {
     if (panel === "access") setAccessError(null);
     setPanel(null);
-    setPinnedRemoveVersionId(null);
+    removeOpenId.current += 1;
+    setRemoveVersion(null);
     setReplacing(NOT_REPLACING);
     remove.reset();
   };
@@ -738,12 +743,37 @@ function KeyRow(props: {
     setAccessError(null);
   };
 
-  /** Remove confirms the value a fresh versions read names current. */
+  /**
+   * Remove confirms the value a fresh per-open versions read names current.
+   * Sent directly rather than through a disabled query so a revision-driven
+   * cancel/invalidate sweep cannot cancel and idle the open panel's check.
+   */
   const openRemove = (): void => {
     openPanel("delete");
-    void actions.versions.refetch().then((result) => {
-      setPinnedRemoveVersionId(currentVersionId(result.data));
-    });
+    const openId = ++removeOpenId.current;
+    setRemoveVersion({ kind: "checking" });
+    void beginCloud()("environment.secrets.versions", {
+      secretId: secret.secretId,
+      environmentId,
+    }).then(
+      (answer) => {
+        if (removeOpenId.current !== openId) return;
+        setRemoveVersion({
+          kind: "ready",
+          versionId: currentVersionId(answer),
+        });
+      },
+      (error: unknown) => {
+        if (removeOpenId.current !== openId) return;
+        setRemoveVersion({
+          kind: "error",
+          message:
+            error instanceof Error && error.message.length > 0
+              ? error.message
+              : "Couldn't check the current version.",
+        });
+      },
+    );
   };
 
   /**
@@ -807,7 +837,8 @@ function KeyRow(props: {
    * and the panel then only closes: Remove again pins the current value.
    */
   const confirmRemove = (): void => {
-    const pinned = pinnedRemoveVersionId;
+    const pinned =
+      removeVersion?.kind === "ready" ? removeVersion.versionId : null;
     if (pinned === null) return;
     const release = writableNow() ? write.take("remove") : null;
     if (release === null) return;
@@ -816,7 +847,7 @@ function KeyRow(props: {
       .mutateAsync({
         secretId: secret.secretId,
         versionId: pinned,
-        environmentId: actions.environmentId,
+        environmentId,
       })
       .then((answer) => {
         if (answer.outcome !== "refused") dismissLine();
@@ -984,11 +1015,7 @@ function KeyRow(props: {
               closePanel();
               navigateToSettingsSection("mcp-servers");
             }}
-            blockedReason={removeBlockedReason(
-              actions.versions.error,
-              actions.versions.isFetching,
-              pinnedRemoveVersionId,
-            )}
+            blockedReason={removeBlockedReason(removeVersion)}
             errorText={removeErrorText(remove.data, remove.error, secret.name)}
             finished={remove.data?.outcome === "destroyed"}
             isPending={write.holder === "remove"}
