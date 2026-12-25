@@ -2267,6 +2267,21 @@ export const requestStampedEventSchema = lazySchema(() =>
   }),
 );
 
+/**
+ * How a change the bot asked about ended, written on the running turn's block
+ * that asked (`connectorLineSchema`, `chat.subscribe@1.71`). It comes after the
+ * request settled, when `request.stamped` no longer changes the block. The
+ * host's own event, never an adapter's. A block keeps the first line it gets.
+ */
+export const connectorLineStampedEventSchema = lazySchema(() =>
+  z.object({
+    ...baseRuntimeEventFields,
+    type: z.literal("connector_line.stamped"),
+    blockType: z.enum(["tool_call", "approval"]),
+    connectorLine: connectorLineSchema.optional().catch(undefined),
+  }),
+);
+
 function runtimeEventOptions<
   T extends
     | typeof toolCallCompletedEventSchema
@@ -2386,6 +2401,7 @@ export const runtimeEventSchema = lazySchema(() =>
       interviewRequestedEventSchema,
     ),
     requestStampedEventSchema,
+    connectorLineStampedEventSchema,
   ]),
 );
 export type RuntimeEvent = z.infer<typeof runtimeEventSchema>;

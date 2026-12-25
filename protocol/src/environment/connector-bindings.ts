@@ -170,6 +170,25 @@ export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
 /** Sent on the usage read by a caller that reads `more`, for the same reason. */
 export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
 
+/**
+ * Sent on the usage read by a caller that reads what each bot listens to:
+ * `triggers`, `lastEvent`, `canEdit`, `connectedBy` and `moreBots`. The
+ * answer is strict, so the server leaves them out for any other caller.
+ */
+export const CONNECTOR_USAGE_TRIGGERS_CAPABILITY = "connector-usage-triggers";
+
+/**
+ * A trigger in one line, such as "All projects · Issue created · All levels".
+ * The server writes it, for every place that shows the trigger.
+ */
+export const connectorTriggerLineSchema = lazySchema(() =>
+  z.strictObject({
+    bindingId: identifier,
+    line: z.string().min(1).max(1_000),
+  }),
+);
+export type ConnectorTriggerLine = z.infer<typeof connectorTriggerLineSchema>;
+
 /** GET /api/connector-bindings/usage. A missing install has no known count. */
 const usageInstall = lazySchema(() => {
   const identity = {
@@ -178,6 +197,13 @@ const usageInstall = lazySchema(() => {
     // A new account can reuse the same direct install key. Managed GitHub
     // accounts and older replies do not carry an ownership generation.
     ownershipGeneration: identifier.optional(),
+    /**
+     * The account ID of who connected it, which the app turns into a name.
+     * Null when it is no longer known.
+     */
+    connectedBy: identifier.nullable().optional(),
+    /** There are bots here that this reader may not see. */
+    moreBots: z.literal(true).optional(),
   };
   const bot = connectorBindingSchema
     .pick({ taskId: true, botOwnerKey: true, botChatId: true })
@@ -189,6 +215,20 @@ const usageInstall = lazySchema(() => {
        * whole answer.
        */
       appearance: chatAppearanceSchema.optional().catch(undefined),
+      triggers: z.array(connectorTriggerLineSchema).max(1_000).optional(),
+      /** The last event that reached the bot. Null before the first one. */
+      lastEvent: z
+        .strictObject({
+          at: z.string().datetime({ offset: true }),
+          /** The chat it went to. Absent when this reader can't open it. */
+          chatId: identifier.optional(),
+          /** The same id is on the message the computer stored for it. */
+          deliveryId: identifier,
+        })
+        .nullable()
+        .optional(),
+      /** Whether this reader may change the bot. */
+      canEdit: z.boolean().optional(),
     });
   return z.discriminatedUnion("complete", [
     z

@@ -70,7 +70,9 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
  * carry too. A permission request carries the change it is for (`change`,
  * `listening`), and a proposal card whether it adds the bot itself (`channel`)
  * or adds it to one place (`place`), who gets the events (`to`) and why it is
- * asked for (`heldBecause`). Below it the host deletes the three keys on
- * blocks; an older reader drops the others itself.
+ * asked for (`heldBecause`). An approval carries a quiet line too, and
+ * `connector_line.stamped` writes one after its request settled. Below it the
+ * host deletes the three keys on blocks and drops that event; an older reader
+ * drops the others itself.
  */
 export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 71;
