@@ -459,7 +459,7 @@ describe("ComposerMenu status row while rows are still loading", () => {
     });
   }
 
-  async function renderMenu(store: ComposerPickerStore): Promise<void> {
+  function renderMenu(store: ComposerPickerStore): void {
     render(
       <ComposerMenu
         pickerStore={store}
@@ -468,25 +468,24 @@ describe("ComposerMenu status row while rows are still loading", () => {
         listboxId={null}
       />,
     );
-    await flush();
   }
 
-  it("keeps a failure statement beside Loading…", async () => {
+  it("keeps a failure statement beside Loading…", () => {
     const store = createComposerPickerStore();
     openLoadingStep(store, {
       label: "Couldn’t load pull requests.",
       busy: false,
     });
-    await renderMenu(store);
+    renderMenu(store);
 
     expect(screen.getByText("Couldn’t load pull requests.")).toBeTruthy();
     expect(screen.getByText("Loading…")).toBeTruthy();
   });
 
-  it("drops a busy statement that would only repeat Loading…", async () => {
+  it("drops a busy statement that would only repeat Loading…", () => {
     const store = createComposerPickerStore();
     openLoadingStep(store, { label: "Searching pull requests…", busy: true });
-    await renderMenu(store);
+    renderMenu(store);
 
     expect(screen.queryByText("Searching pull requests…")).toBeNull();
     expect(screen.getByText("Loading…")).toBeTruthy();

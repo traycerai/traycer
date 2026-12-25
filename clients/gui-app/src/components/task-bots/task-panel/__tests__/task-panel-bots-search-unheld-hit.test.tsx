@@ -10,6 +10,7 @@ import {
   searchInput,
 } from "./task-panel-bots-search-fixture";
 import { SearchPanel } from "./task-panel-bots-search-harness";
+import { holdReadWaits } from "./held-read-wait";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,7 +29,6 @@ import {
 } from "@/lib/chats/__tests__/chat-lookup-fixture";
 import {
   attachChatLookupTransport,
-  CHAT_READ_WAIT_MS,
   chatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import {
@@ -257,18 +257,17 @@ describe("a served message hit in a chat the task is still reading by id", () =>
   });
 
   it("says some matches could not be shown when the read fails and the wait runs out", async () => {
-    const realSetTimeout = globalThis.setTimeout;
-    vi.stubGlobal(
-      "setTimeout",
-      (handler: () => void, timeout: number | undefined) =>
-        realSetTimeout(handler, timeout === CHAT_READ_WAIT_MS ? 50 : timeout),
-    );
+    const endReadWait = holdReadWaits();
     host.answer = () => {
       throw lookupFailure("FORBIDDEN");
     };
     render(<SearchPanel />);
 
     await userEvent.setup().type(searchInput(), "passage");
+
+    await messagesAnswered();
+    expect(screen.getByTestId(LOADING)).toBeDefined();
+    await endReadWait();
 
     expect((await screen.findAllByText(UNSHOWN)).length).toBeGreaterThan(0);
     expect(screen.queryByTestId(LOADING)).toBeNull();

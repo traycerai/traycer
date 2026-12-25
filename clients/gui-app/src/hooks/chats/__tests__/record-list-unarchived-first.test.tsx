@@ -625,6 +625,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   focusManager.setFocused(undefined);
   cleanup();
   fixture.handle.store.getState().dispose();
@@ -848,8 +849,14 @@ describe("a host that negotiated @1.17, with the switch on", () => {
       store().setState((s) => ({
         chatSnapshotIncompleteSeq: s.chatSnapshotIncompleteSeq + 1,
       }));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }, 2);
 
+    // Past a second re-ask's dispatch, and short of the next poll.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    vi.useRealTimers();
     await expectOvertakenReplyRefused(view, 2);
     await settled();
     expect(calls()).toHaveLength(3);
@@ -1115,8 +1122,13 @@ describe("a whole answer read before an apply that held a row back", () => {
     wholeReadsFencedByFrames(2);
     const confirmations = watchConfirmations();
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     act(() => {
       negotiate(HOST_ID, 1, 16);
+    });
+    // Past a second repair's dispatch, and short of the next poll.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
     });
     await confirmations.whenSettled(2);
 
@@ -1147,7 +1159,12 @@ describe("a whole answer read before an apply that held a row back", () => {
       store().getState().detachTransport();
     });
     expect(store().getState().writeSessionEnded).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     workerReads.release();
+    // Past a repair's dispatch, and short of the next poll.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
     await confirmations.whenSettled(1);
 
     // The confirmation failed, and with the session over nothing was asked for again.

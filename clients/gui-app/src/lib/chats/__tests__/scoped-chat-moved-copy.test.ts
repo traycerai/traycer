@@ -701,6 +701,10 @@ describe("what arrives while the worker settles a read that found the chat moved
         ).toContain(
           chatRecordKey(byId.a.userId ?? "", byId.a.hostId ?? "", "a"),
         );
+        expect(Object.entries(expected)).toContainEqual([
+          byId.a.hostId,
+          byId.a.title,
+        ]);
       } else {
         expect(shownTitle()).toBeUndefined();
       }

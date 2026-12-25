@@ -216,6 +216,7 @@ describe("the retries of a task-hosts read shared by its readers", () => {
 
 describe("the hosts a reader acts on after cloud authorization returns", () => {
   beforeEach(() => {
+    vi.useFakeTimers();
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
@@ -224,6 +225,7 @@ describe("the hosts a reader acts on after cloud authorization returns", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     useAuthStore.setState(useAuthStore.getInitialState(), true);
   });
 
@@ -276,6 +278,13 @@ describe("the hosts a reader acts on after cloud authorization returns", () => {
       unsubscribe();
     }
   });
+
+  /** Past the preflight and awaits a further re-ask would leave after. */
+  async function pastAnyReAsk(): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+  }
 
   function hostsNamed(...hostIds: string[]): ListTaskHostsResponse {
     return {
@@ -344,10 +353,7 @@ describe("the hosts a reader acts on after cloud authorization returns", () => {
       await vi.waitFor(() => {
         expect(answers).toHaveLength(2);
       });
-      await act(async () => {
-        // The return's re-ask runs in a microtask.
-        await Promise.resolve();
-      });
+      await pastAnyReAsk();
       expect(answers).toHaveLength(2);
       expect(namedBy(reader)).toBeUndefined();
 
@@ -357,13 +363,7 @@ describe("the hosts a reader acts on after cloud authorization returns", () => {
       await vi.waitFor(() => {
         expect(namedBy(reader)).toEqual(["host-d"]);
       });
-      // A further re-ask would leave only after the preflight and its awaits.
-      await act(
-        () =>
-          new Promise<void>((resolve) => {
-            setTimeout(resolve, 0);
-          }),
-      );
+      await pastAnyReAsk();
       expect(answers).toHaveLength(2);
     } finally {
       stopReset();
@@ -404,10 +404,7 @@ describe("the hosts a reader acts on after cloud authorization returns", () => {
       await vi.waitFor(() => {
         expect(queryClient.isFetching()).toBe(0);
       });
-      await act(async () => {
-        // The return's re-ask runs in a microtask.
-        await Promise.resolve();
-      });
+      await pastAnyReAsk();
       expect(answers).toHaveLength(1);
       expect(namedBy(reader)).toBeUndefined();
 
@@ -415,9 +412,7 @@ describe("the hosts a reader acts on after cloud authorization returns", () => {
       await vi.waitFor(() => {
         expect(answers).toHaveLength(2);
       });
-      await act(async () => {
-        await Promise.resolve();
-      });
+      await pastAnyReAsk();
       expect(answers).toHaveLength(2);
       expect(namedBy(reader)).toBeUndefined();
 
@@ -486,8 +481,7 @@ describe("the hosts a reader acts on after cloud authorization returns", () => {
           useAuthStore.setState({ status: "unverified" });
           useAuthStore.setState({ status: "signed-in" });
           afterReturn(stop);
-          // The return's re-ask runs in a microtask.
-          await Promise.resolve();
+          await vi.advanceTimersByTimeAsync(1_000);
         });
 
         expect(entry?.state.isInvalidated).toBe(false);
@@ -544,6 +538,7 @@ describe("the hosts a reader acts on after cloud authorization returns", () => {
         await vi.waitFor(() => {
           expect(queryClient.isFetching()).toBe(1);
         });
+        await pastAnyReAsk();
 
         expect(answers).toHaveLength(2);
       } finally {

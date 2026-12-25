@@ -510,6 +510,7 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
       );
     });
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     gate.resolve({
       kind: "rows",
       chats: [archivedRow({})],
@@ -517,8 +518,9 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
       notChat: [],
     });
     await act(async () => {
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
     });
+    vi.useRealTimers();
 
     expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
     expect(mocks.openTile).not.toHaveBeenCalled();

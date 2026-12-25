@@ -1073,6 +1073,9 @@ describe("a host's discovery is asked again when its listed chats change", () =>
     await waitFor(() => {
       expect(rig.ready.lookup.requests).toEqual([[X]]);
     });
+    await waitFor(() => {
+      expect(held.current[X]).toBe(hostC);
+    });
     const step = await rec.after("Y arrives on B", false);
     expect(readsOf(step, HOST_B)).toBe(1);
     expect(readsOf(step, hostC)).toBe(0);

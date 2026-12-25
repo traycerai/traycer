@@ -218,7 +218,7 @@ describe("an archived worker's unread failure in the Activity strip under unarch
         ].sort(),
       ).toEqual([HOST_A, HOST_B, HOST_C].sort());
       expect(ready.lookup.taskHostsRequests).toEqual([DISCOVERY_EPIC]);
-      expect(current().group?.disclosure).not.toBeNull();
+      expect(current().group?.disclosure ?? null).not.toBeNull();
     },
   );
 
@@ -249,7 +249,7 @@ describe("an archived worker's unread failure in the Activity strip under unarch
       });
       await fetchesSettled(ready.harness.queryClient);
       expect(ready.lookup.requests).toEqual([[ARCHIVED]]);
-      expect(current().group?.disclosure).not.toBeNull();
+      expect(current().group?.disclosure ?? null).not.toBeNull();
     },
   );
 
@@ -291,6 +291,6 @@ describe("an archived worker's unread failure in the Activity strip under unarch
       ]);
     });
     expect(taskIndicatorChatsHosts.requests).toEqual([]);
-    expect(current().group?.disclosure).not.toBeNull();
+    expect(current().group?.disclosure ?? null).not.toBeNull();
   });
 });

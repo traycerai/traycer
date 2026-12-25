@@ -3435,6 +3435,8 @@ describe("EpicAccessCoordinator", () => {
         unsyncedQueueSize: 0,
       });
 
+      // The cache tells its subscribers on a timer.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await act(async () => {
         await expect(
           queryClient.fetchQuery({
@@ -3450,8 +3452,9 @@ describe("EpicAccessCoordinator", () => {
         });
       });
       await act(async () => {
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(1_000);
       });
+      vi.useRealTimers();
 
       expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
     });
@@ -3462,6 +3465,8 @@ describe("EpicAccessCoordinator", () => {
         unsyncedQueueSize: 0,
       });
 
+      // The cache tells its subscribers on a timer.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await act(async () => {
         await expect(
           queryClient.fetchQuery({
@@ -3477,8 +3482,9 @@ describe("EpicAccessCoordinator", () => {
         });
       });
       await act(async () => {
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(1_000);
       });
+      vi.useRealTimers();
 
       expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
     });

@@ -27,10 +27,7 @@ import {
   type LookupHost,
   type LookupReply,
 } from "@/lib/chats/__tests__/chat-lookup-fixture";
-import {
-  attachChatLookupTransport,
-  CHAT_READ_WAIT_MS,
-} from "@/lib/chats/ensure-chats-held";
+import { attachChatLookupTransport } from "@/lib/chats/ensure-chats-held";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
@@ -67,6 +64,7 @@ import {
   serveTitles,
   titlePage,
 } from "./task-panel-bots-title-search-host";
+import { holdReadWaits } from "./held-read-wait";
 import {
   TEAM_ORPHAN,
   TEAM_PARENT,
@@ -993,16 +991,6 @@ describe("an own row the task never comes to hold, where the task lists every ch
   const UNSHOWN = "Some matches couldn’t be shown.";
   const NONE = "No bots or threads match your search.";
 
-  /** The wait for a chat's read, shortened to `ms` for a test that lets it run out. */
-  function readWaitLasts(ms: number): void {
-    const realSetTimeout = globalThis.setTimeout;
-    vi.stubGlobal(
-      "setTimeout",
-      (handler: () => void, timeout: number | undefined) =>
-        realSetTimeout(handler, timeout === CHAT_READ_WAIT_MS ? ms : timeout),
-    );
-  }
-
   function serveFarBot(): void {
     handleOfTask().store.setState({ chatListCoverage: "whole" });
     serveTitles([ownRow("far-bot", "Needle far", {})], 25);
@@ -1020,12 +1008,14 @@ describe("an own row the task never comes to hold, where the task lists every ch
   }
 
   it("is waited on for as long as a click waits for a chat's read, then says some matches could not be shown, never that none match", async () => {
-    readWaitLasts(50);
+    const endReadWait = holdReadWaits();
     serveFarBot();
     await search("n");
     await titlesAsked(1);
     await screen.findByTestId(LOADING);
     expect(screen.queryByTestId(EMPTY)).toBeNull();
+
+    await endReadWait();
 
     const empty = await screen.findByTestId(EMPTY);
 
@@ -1038,9 +1028,11 @@ describe("an own row the task never comes to hold, where the task lists every ch
   });
 
   it("leaves out the line about messages when the notice shows, though the messages matched nothing", async () => {
-    readWaitLasts(50);
+    const endReadWait = holdReadWaits();
     serveFarBot();
     await search("needle");
+
+    await endReadWait();
 
     const empty = await screen.findByTestId(EMPTY);
     await waitFor(() => {
@@ -1051,9 +1043,10 @@ describe("an own row the task never comes to hold, where the task lists every ch
   });
 
   it("waits afresh for the same search typed again after the box was cleared", async () => {
-    readWaitLasts(300);
+    const endReadWait = holdReadWaits();
     serveFarBot();
     const user = await search("n");
+    await endReadWait();
     await screen.findAllByText(UNSHOWN);
 
     await user.clear(searchInput());
@@ -1062,13 +1055,15 @@ describe("an own row the task never comes to hold, where the task lists every ch
     expect(screen.queryAllByText(UNSHOWN)).toEqual([]);
     await screen.findByTestId(LOADING);
     expect(screen.queryAllByText(UNSHOWN)).toEqual([]);
+    await endReadWait();
     await screen.findAllByText(UNSHOWN);
   });
 
   it("draws the row and drops the notice when the task comes to hold the chat after the wait, with no new title request", async () => {
-    readWaitLasts(50);
+    const endReadWait = holdReadWaits();
     serveFarBot();
     await search("n");
+    await endReadWait();
     await screen.findAllByText(UNSHOWN);
 
     holdFarBot();
@@ -1102,7 +1097,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
   });
 
   it("keeps the notice for the row that outlasts a retired one, with no loading row back, and waits afresh when the search is typed again", async () => {
-    readWaitLasts(300);
+    const endReadWait = holdReadWaits();
     handleOfTask().store.setState({ chatListCoverage: "whole" });
     serveTitles(
       [
@@ -1112,6 +1107,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
       25,
     );
     const user = await search("n");
+    await endReadWait();
     await screen.findAllByText(UNSHOWN);
 
     act(() => {
@@ -1130,19 +1126,22 @@ describe("an own row the task never comes to hold, where the task lists every ch
 
     await screen.findByTestId(LOADING);
     expect(screen.queryAllByText(UNSHOWN)).toEqual([]);
+    await endReadWait();
     await screen.findAllByText(UNSHOWN);
   });
 
   it("waits afresh when the search text changes while rows are still awaited", async () => {
-    readWaitLasts(300);
+    const endReadWait = holdReadWaits();
     serveFarBot();
     const user = await search("n");
+    await endReadWait();
     await screen.findAllByText(UNSHOWN);
 
     await user.type(searchInput(), "e");
 
     await screen.findByTestId(LOADING);
     expect(screen.queryAllByText(UNSHOWN)).toEqual([]);
+    await endReadWait();
     await screen.findAllByText(UNSHOWN);
   });
 
@@ -1224,11 +1223,13 @@ describe("an own row the task never comes to hold, where the task lists every ch
     });
 
     it("says some matches could not be shown when no answer comes within the wait", async () => {
-      readWaitLasts(50);
+      const endReadWait = holdReadWaits();
       holdCarried(HOST_ID);
       carry(["carried-bot"]);
       serveCarried();
       await search("n");
+
+      await endReadWait();
 
       await screen.findAllByText(UNSHOWN);
 
@@ -1237,7 +1238,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
     });
 
     it("waits afresh when the search text is edited to text whose message hit, in the same carried chat, is already cached", async () => {
-      readWaitLasts(1000);
+      const endReadWait = holdReadWaits();
       handleOfTask().store.setState({ chatListCoverage: "whole" });
       holdChat(
         chatProjection("x-bot", {
@@ -1251,10 +1252,12 @@ describe("an own row the task never comes to hold, where the task lists every ch
       serveTitles([], 25);
       serveMessagePages([[ownHit("x-bot", "words")]]);
       const user = await search("needle");
-      await screen.findAllByText(UNSHOWN, {}, { timeout: 3000 });
+      await endReadWait();
+      await screen.findAllByText(UNSHOWN);
       await user.type(searchInput(), "s");
       await messagesAsked(2);
-      await screen.findAllByText(UNSHOWN, {}, { timeout: 3000 });
+      await endReadWait();
+      await screen.findAllByText(UNSHOWN);
       // The earlier text's title answer is dropped so that going back to it
       // asks again, and the answer to that ask can be waited for.
       queryClient.removeQueries({
@@ -1271,7 +1274,8 @@ describe("an own row the task never comes to hold, where the task lists every ch
 
       expect(screen.queryAllByText(UNSHOWN)).toEqual([]);
       expect(screen.getByTestId(LOADING)).toBeTruthy();
-      await screen.findAllByText(UNSHOWN, {}, { timeout: 3000 });
+      await endReadWait();
+      await screen.findAllByText(UNSHOWN);
     });
 
     it("still shows a teammate's published row of that id", async () => {
@@ -1360,7 +1364,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
     });
 
     it("says some matches could not be shown for a hit in a carried chat no answer confirms within the wait", async () => {
-      readWaitLasts(50);
+      const endReadWait = holdReadWaits();
       holdChat(
         chatProjection("x-bot", {
           title: "Old A title",
@@ -1373,6 +1377,8 @@ describe("an own row the task never comes to hold, where the task lists every ch
       serveTitles([], 25);
       serveMessagePages([[ownHit("x-bot", "words")]]);
       await search("needle");
+
+      await endReadWait();
 
       await screen.findAllByText(UNSHOWN);
 
@@ -1521,7 +1527,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
   });
 
   it("shows the real result alone, with neither the verdict nor the notice, once the wait is over", async () => {
-    readWaitLasts(50);
+    const endReadWait = holdReadWaits();
     holdChat(
       chatProjection("real-bot", {
         title: "Needle real",
@@ -1540,6 +1546,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
     );
     await search("n");
     await titlesAsked(1);
+    await endReadWait();
     await waitFor(() => {
       expect(screen.queryByTestId(LOADING)).toBeNull();
     });

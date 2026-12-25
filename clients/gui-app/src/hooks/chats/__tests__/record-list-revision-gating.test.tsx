@@ -6003,10 +6003,15 @@ describe("the switch for the unarchived-first list is off", () => {
       chats: [chatRow({ chatId: "chat-a" })],
     });
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
 
+    // Past a second read's dispatch, and short of the next poll.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
     await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
@@ -6018,6 +6023,7 @@ describe("the switch for the unarchived-first list is off", () => {
     expect(state.chatListCoverage).toBe("whole");
     expect(state.chatListCoverageEpoch).toBe(0);
     expect(coverageMoves).toEqual([]);
+    expect(chatCalls(fixture.messenger)).toHaveLength(1);
     expect(workerReads.sent).toBe(0);
 
     releaseWorkerReads();
