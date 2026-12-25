@@ -12,6 +12,11 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  SharedTaskCollaboratorsContext,
+  type SharedTaskCollaborators,
+} from "@/hooks/epic/task-shared-reads-context";
+import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
@@ -42,7 +47,7 @@ const ROWS: Readonly<Record<string, readonly ConnectorStandingRow[]>> = {
       provider: "sentry",
       action: "resolve",
       label: "Resolve issues in Sentry",
-      allowedBy: "Sam Rivera",
+      allowedBy: "user-sam",
     },
   ],
   many: [
@@ -50,13 +55,13 @@ const ROWS: Readonly<Record<string, readonly ConnectorStandingRow[]>> = {
       provider: "sentry",
       action: "resolve",
       label: LONG.slice(0, 120),
-      allowedBy: "Alexandra-Wilhelmina ".repeat(7).slice(0, 120),
+      allowedBy: "user-alexandra",
     },
     {
       provider: "github",
       action: "tool:merge_pull_request",
       label: "Merge pull requests in GitHub",
-      allowedBy: "Sam Rivera",
+      allowedBy: "user-sam",
     },
     {
       provider: "sentry",
@@ -65,6 +70,31 @@ const ROWS: Readonly<Record<string, readonly ConnectorStandingRow[]>> = {
       allowedBy: null,
     },
   ],
+};
+
+const COLLABORATORS = [
+  ["user-sam", "Sam Rivera"],
+  ["user-alexandra", "Alexandra-Wilhelmina ".repeat(7).slice(0, 120)],
+].map(([userId, displayName]): EpicCollaboratorView => ({
+  key: `user:${userId}`,
+  userId,
+  displayName,
+  email: "",
+  handle: "",
+  avatarUrl: null,
+  role: "editor",
+  accessSource: "direct-user",
+  teamId: null,
+  teamName: null,
+}));
+const PEOPLE: SharedTaskCollaborators = {
+  epicId: BOT.taskId,
+  collaborators: {
+    directUsers: COLLABORATORS,
+    teams: [],
+    ownerTeam: null,
+    flatRows: COLLABORATORS,
+  },
 };
 
 let served: readonly ConnectorStandingRow[] = ROWS[SCENE] ?? ROWS.one;
@@ -143,7 +173,9 @@ createRoot(container).render(
             data-testid="standing-body"
             style={{ width: "min(100%, 34rem)" }}
           >
-            <StandingList bot={BOT} disabled={false} />
+            <SharedTaskCollaboratorsContext value={PEOPLE}>
+              <StandingList bot={BOT} disabled={false} />
+            </SharedTaskCollaboratorsContext>
           </div>
         </div>
       </TooltipProvider>

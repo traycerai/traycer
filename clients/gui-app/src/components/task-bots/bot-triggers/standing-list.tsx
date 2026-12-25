@@ -11,6 +11,7 @@ import {
   standingKey,
   useBotStanding,
 } from "@/hooks/bot-triggers/use-bot-standing";
+import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 
 interface DrawnRow {
   readonly row: ConnectorStandingRow;
@@ -66,6 +67,7 @@ export function StandingList(props: {
             <StandingRow
               key={standingKey(item.row)}
               item={item}
+              taskId={props.bot.taskId}
               pending={standing.pending(item.row)}
               failed={failed.get(standingKey(item.row)) === !item.allowed}
               disabled={props.disabled}
@@ -80,12 +82,14 @@ export function StandingList(props: {
 
 function StandingRow(props: {
   readonly item: DrawnRow;
+  readonly taskId: string;
   readonly pending: boolean;
   readonly failed: boolean;
   readonly disabled: boolean;
   readonly onPress: () => void;
 }) {
   const { allowed, row } = props.item;
+  const allowedBy = useCollaboratorDisplayName(props.taskId, row.allowedBy);
   const action = allowed ? "Ask again" : "Undo";
   return (
     <li className="flex min-w-0 items-center gap-3 p-3">
@@ -98,7 +102,7 @@ function StandingRow(props: {
           role="status"
           className="text-ui-xs wrap-anywhere text-muted-foreground"
         >
-          {allowed ? allowedLine(row.allowedBy) : "Asks first"}
+          {allowed ? allowedLine(allowedBy) : "Asks first"}
         </span>
         {props.failed ? (
           <FailedLine text="Couldn't save" className={undefined} />

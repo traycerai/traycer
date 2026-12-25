@@ -16,6 +16,7 @@ import type {
   ConnectorStandingRow,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  BOT,
   deferred,
   FakeClient,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
@@ -23,6 +24,11 @@ import {
   BotConnectorSettingsClientContext,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  SharedTaskCollaboratorsContext,
+  type SharedTaskCollaborators,
+} from "@/hooks/epic/task-shared-reads-context";
+import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 
 export const RESOLVE: ConnectorStandingAction = {
   provider: "sentry",
@@ -46,7 +52,7 @@ export function rowFor({
     provider,
     action,
     label: LABELS.get(action) ?? `${action} in ${provider}`,
-    allowedBy: "Priya Shah",
+    allowedBy: "user-priya",
   };
 }
 
@@ -195,6 +201,33 @@ export class StandingClient extends FakeClient {
   }
 }
 
+const COLLABORATORS = [
+  ["user-priya", "Priya Shah"],
+  ["user-sam", "Sam Rivera"],
+  ["user-lee", "Lee Wong"],
+].map(([userId, displayName]): EpicCollaboratorView => ({
+  key: `user:${userId}`,
+  userId,
+  displayName,
+  email: "",
+  handle: "",
+  avatarUrl: null,
+  role: "editor",
+  accessSource: "direct-user",
+  teamId: null,
+  teamName: null,
+}));
+
+const PEOPLE: SharedTaskCollaborators = {
+  epicId: BOT.taskId,
+  collaborators: {
+    directUsers: COLLABORATORS,
+    teams: [],
+    ownerTeam: null,
+    flatRows: COLLABORATORS,
+  },
+};
+
 export function standingWrapper(queryClient: QueryClient, client: FakeClient) {
   return function StandingWrapper({
     children,
@@ -204,7 +237,9 @@ export function standingWrapper(queryClient: QueryClient, client: FakeClient) {
     return (
       <QueryClientProvider client={queryClient}>
         <BotConnectorSettingsClientContext value={client}>
-          {children}
+          <SharedTaskCollaboratorsContext value={PEOPLE}>
+            {children}
+          </SharedTaskCollaboratorsContext>
         </BotConnectorSettingsClientContext>
       </QueryClientProvider>
     );

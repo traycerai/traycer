@@ -46,11 +46,11 @@ const RESOLVE_LABEL = "Resolve issues in Sentry";
 const SET_UP_ROW: ConnectorStandingRow = { ...rowFor(SET_UP), allowedBy: null };
 const RESOLVE_ROW: ConnectorStandingRow = {
   ...rowFor(RESOLVE),
-  allowedBy: "Sam Rivera",
+  allowedBy: "user-sam",
 };
 const ASSIGN_ROW: ConnectorStandingRow = {
   ...rowFor(ASSIGN),
-  allowedBy: "Lee Wong",
+  allowedBy: "user-lee",
 };
 
 const SET_UP_TEXT = "Set up in SentryAlwaysAsk again";
@@ -141,6 +141,13 @@ describe("Without asking", () => {
     expect(rows()).toEqual([SET_UP_TEXT, RESOLVE_TEXT, ASSIGN_TEXT]);
     expect(button(`Ask again: ${RESOLVE_LABEL}`)).toBeTruthy();
     expect(button("Ask again: Set up in Sentry")).toBeTruthy();
+  });
+
+  it("says only Always when the task doesn't name who allowed it", async () => {
+    server.rows = [{ ...RESOLVE_ROW, allowedBy: "user-gone" }];
+    await drawList();
+
+    expect(rows()).toEqual([`${RESOLVE_LABEL}AlwaysAsk again`]);
   });
 
   it("draws nothing while the first read is under way", async () => {
