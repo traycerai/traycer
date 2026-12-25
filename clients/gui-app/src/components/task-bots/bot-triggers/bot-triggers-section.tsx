@@ -30,15 +30,15 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { eventBindings } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
-  useListeningTriggers,
-  type ListeningTriggersRead,
-} from "@/hooks/bot-triggers/use-listening-triggers";
-import {
   serviceDraftKey,
   type BotTriggersController,
   type OpenTriggerForm,
   type PickedTriggerService,
 } from "@/hooks/bot-triggers/use-bot-triggers";
+import {
+  useListeningTriggers,
+  type ListeningTriggersRead,
+} from "@/hooks/bot-triggers/use-listening-triggers";
 import { useListedTriggers } from "@/hooks/bot-triggers/use-listed-triggers";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { cn } from "@/lib/utils";

@@ -921,6 +921,96 @@ describe("connector return authorization destinations", () => {
   });
 });
 
+describe("connector return for bots' own Teams apps", () => {
+  const teams = {
+    ...baseSelection,
+    catalogueId: "teams",
+    teamsApproval: "full",
+  } as const;
+
+  it("names an approval only on a Teams events selection", () => {
+    for (const teamsApproval of ["full", "submit", "sign_in"]) {
+      const selection = { ...teams, teamsApproval };
+      expect(connectorReturnSelectionSchema.parse(selection)).toEqual(
+        selection,
+      );
+    }
+    const fromARow = { ...teams, botAddress: "bot-address" };
+    expect(connectorReturnSelectionSchema.parse(fromARow)).toEqual(fromARow);
+    for (const refused of [
+      { ...teams, teamsApproval: "each" },
+      { ...teams, teamsApproval: undefined, botAddress: "bot-address" },
+      { ...teams, catalogueId: "linear" },
+      {
+        ...teams,
+        part: "tools",
+        offer: { tools: "disconnected", events: "disconnected" },
+        actionSnapshot: {
+          tools: {
+            serverId: SERVER_ID,
+            updatedAt: "2026-12-23T00:00:00.000Z",
+          },
+          install: null,
+        },
+        serverId: SERVER_ID,
+      },
+    ])
+      expect(connectorReturnSelectionSchema.safeParse(refused).success).toBe(
+        false,
+      );
+  });
+
+  it("reads the capability as absent when the server is older or says something unknown", () => {
+    const older = {
+      version: 1,
+      providers: ["teams"],
+      fixedMcpCatalogueIds: [],
+    };
+    for (const teamsOwnApps of [undefined, false, { v: 2 }])
+      expect(
+        connectorReturnCapabilitiesReaderSchema.parse({
+          ...older,
+          teamsOwnApps,
+        }).teamsOwnApps,
+      ).toBeUndefined();
+    expect(
+      connectorReturnCapabilitiesReaderSchema.parse({
+        ...older,
+        teamsOwnApps: true,
+      }).teamsOwnApps,
+    ).toBe(true);
+  });
+});
+
+describe("connector return that an admin still has to approve", () => {
+  const returned = {
+    kind: "return",
+    scheme: "traycer",
+    attemptId: ATTEMPT_ID,
+    receipt: PROOF,
+    code: "ABCD1234",
+    expiresAtMs: 1_800_000_000_000,
+    copied: false,
+  };
+
+  it("says so only as false, which the lenient reader keeps and any other value it drops", () => {
+    const waiting = { ...returned, approved: false };
+    expect(connectorReturnReceiveAnswerSchema.parse(waiting)).toEqual(waiting);
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(waiting)).toEqual(
+      waiting,
+    );
+    for (const approved of [true, "no"]) {
+      const answer = { ...returned, approved };
+      expect(connectorReturnReceiveAnswerSchema.safeParse(answer).success).toBe(
+        false,
+      );
+      expect(
+        connectorReturnReceiveAnswerReaderSchema.parse(answer),
+      ).toStrictEqual({ ...returned, approved: undefined });
+    }
+  });
+});
+
 describe("connector return admin approval link", () => {
   const refusal = { kind: "refused", code: "service_permission", reason: null };
 

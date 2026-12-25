@@ -804,7 +804,7 @@ afterEach(() => {
 });
 
 describe("unified connector return broker", () => {
-  it("prepares and saves the app attempt before starting, then only reads status on focus", async () => {
+  it("prepares and saves the app attempt before starting, then reads status on focus", async () => {
     const test = harness({});
     await beginConnector(test.press, test.runtime);
 
@@ -846,6 +846,40 @@ describe("unified connector return broker", () => {
     expect(
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
+  });
+
+  it("notices by itself that the browser ended an open attempt", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, wire, view } = await startedSlack({
+      statusResult: { kind: "waiting" },
+    });
+    await advance(10_000);
+    expect(statusSeconds(test)).toEqual([5, 10]);
+    expect(view().state.kind).toBe("waiting");
+
+    wire.statusResult = DENIED;
+    await advance(5_000);
+
+    expect(view().state.kind).toBe("failed");
+    await advance(60_000);
+    expect(statusSeconds(test)).toEqual([5, 10, 15]);
+  });
+
+  it("keeps what an open attempt says over its own reads, lost ones too", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, view } = await startedSlack({
+      statusResult: { kind: "waiting" },
+      statusFailures: ["lost"],
+    });
+    returnActions(view()).submit({ kind: "copy" });
+    await advance(0);
+    const said = view();
+    expect(said.state).toEqual({ kind: "waiting", copied: true });
+
+    await advance(10_000);
+
+    expect(statusSeconds(test)).toEqual([5, 10]);
+    expect(view()).toBe(said);
   });
 
   it("restores one exact sign-in scoped attempt and never starts it again", async () => {
@@ -2275,11 +2309,8 @@ describe("unified connector return broker", () => {
 
       await advance(60_000);
 
-      // The read at 6 s finds the second approval waiting again after its
-      // claim, and the reads of that wait go on without sending it again.
-      expect(statusSeconds(test)).toEqual([
-        0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 51,
-      ]);
+      // The read at 6 s finds the second approval waiting again after its claim.
+      expect(statusSeconds(test).slice(0, 4)).toEqual([0, 3, 6, 11]);
       expect(redemptions(test).map(({ id }) => id)).toEqual([firstId, NEXT_ID]);
       expect(redemptions(test)[1].body).toMatchObject({
         proof: { kind: "receipt", receipt: RECEIPT_PROOF },
@@ -2895,6 +2926,7 @@ describe("Sentry's second approval in the same browser trip", () => {
         title="Sentry"
         catalogueId="sentry"
         bots={null}
+        onCopyRequest={null}
       />
     );
   }
@@ -2994,7 +3026,7 @@ describe("Sentry's second approval in the same browser trip", () => {
     expectWaysOn();
   });
 
-  it("keeps the line about a failed copy through the reads that follow", async () => {
+  it("reads nothing by itself while the line about a failed copy stands", async () => {
     const test = await startedSentry(
       { statusResult: APPROVED_ONCE },
       async (nonce) => {
@@ -3006,10 +3038,10 @@ describe("Sentry's second approval in the same browser trip", () => {
     await fromTroubleMenu("Copy link");
     const failed = "Couldn't connect. Try again.";
     expect(screen.getByRole("alert").textContent).toBe(failed);
-    await advance(6_000);
+    await advance(60_000);
 
     expect(screen.getByRole("alert").textContent).toBe(failed);
-    expect(statusSeconds(test)).toEqual([3, 6]);
+    expect(statusSeconds(test)).toEqual([]);
   });
 
   it("shows the second approval at once on a trip restored after a restart", async () => {
@@ -3042,7 +3074,7 @@ describe("a wait nothing tells the app about", () => {
     const test = harness({ statusResult: { kind: "cancelled" } });
     await waitingRow(test);
 
-    await advance(3_000);
+    await advance(5_000);
 
     expect(returnView(key)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
@@ -3052,7 +3084,7 @@ describe("a wait nothing tells the app about", () => {
     const test = harness({ statusResult: DENIED });
     await waitingRow(test);
 
-    await advance(3_000);
+    await advance(5_000);
 
     expect(screen.getByRole("alert").textContent).toBe(
       "The connection wasn’t approved. Start again and approve access in the service.",
@@ -3076,10 +3108,10 @@ describe("a wait nothing tells the app about", () => {
     await waitingRow(test);
     await enterCode();
 
-    await advance(3_000);
+    await advance(5_000);
 
     // The first read is the preview's own.
-    expect(statusSeconds(test)).toEqual([0, 3]);
+    expect(statusSeconds(test)).toEqual([0, 5]);
     expect(screen.getByLabelText("Return code")).toHaveProperty(
       "value",
       "ABCD-EFGH",
@@ -3107,9 +3139,9 @@ describe("a wait nothing tells the app about", () => {
     });
 
     options.statusPhaseId = movedPhase;
-    await advance(3_000);
+    await advance(5_000);
 
-    expect(statusSeconds(test)).toEqual([3]);
+    expect(statusSeconds(test)).toEqual([5]);
     expect([...test.store.records.values()].at(0)?.phaseId).toBe(movedPhase);
     expect(screen.getByLabelText("Return code")).toHaveProperty(
       "value",
@@ -3143,9 +3175,9 @@ describe("a wait nothing tells the app about", () => {
     fireEvent.click(connect());
     await advance(0);
 
-    await advance(3_000);
+    await advance(5_000);
 
-    expect(statusSeconds(test)).toEqual([0, 3]);
+    expect(statusSeconds(test)).toEqual([0, 5]);
     expect(codeLine(screen.getByLabelText("Return code")).textContent).toBe(
       CONNECTOR_LIST_COPY.wrongCode,
     );
@@ -3162,10 +3194,10 @@ describe("a wait nothing tells the app about", () => {
     fireEvent.click(troubleItem("Copy link"));
     await advance(0);
 
-    await advance(3_000);
+    await advance(5_000);
 
     // The first read is the one the refusal asks for.
-    expect(statusSeconds(test)).toEqual([0, 3]);
+    expect(statusSeconds(test)).toEqual([0, 5]);
     expect(screen.getByRole("alert").textContent).toBe(
       "Finish connecting in the browser where you started.",
     );
@@ -3187,27 +3219,27 @@ describe("a wait nothing tells the app about", () => {
       await advance(0);
 
       options.statusPhaseId = movedPhase;
-      await advance(3_000);
+      await advance(5_000);
 
-      expect(statusSeconds(test)).toEqual([3]);
+      expect(statusSeconds(test)).toEqual([5]);
       expect(screen.getByRole("status").textContent).toContain("Link copied");
     },
   );
 
-  it("reads every 3 s for 30 s, then every 15 s, and starts over once the claim is undecided", async () => {
+  it("reads an open attempt every 5 s, and an undecided claim faster and then slower", async () => {
     const statusResults = new Map<string, unknown>();
     const test = harness({ statusResults, expiresAtMs: 600_000 });
     await waitingRow(test);
-    const slow = [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 45, 60];
+    const open = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60];
 
     await advance(60_000);
-    expect(statusSeconds(test)).toEqual(slow);
+    expect(statusSeconds(test)).toEqual(open);
 
     statusResults.set(ownedAttempts().at(0) ?? "", { kind: "pending" });
     await advance(60_000);
 
-    expect(statusSeconds(test).slice(slow.length)).toEqual([
-      75, 78, 81, 84, 87, 90, 93, 96, 99, 102, 105, 120,
+    expect(statusSeconds(test).slice(open.length)).toEqual([
+      65, 68, 71, 74, 77, 80, 83, 86, 89, 92, 95, 110,
     ]);
   });
 
@@ -3215,17 +3247,17 @@ describe("a wait nothing tells the app about", () => {
     const test = harness({ statusFailures: ["lost", "unavailable"] });
     await waitingRow(test);
 
-    await advance(3_000);
+    await advance(5_000);
     expect(screen.getByRole("status").textContent).toContain(
       "Waiting for Slack",
     );
-    await advance(3_000);
+    await advance(5_000);
     expect(screen.getByRole("status").textContent).toContain(
       "Waiting for Slack",
     );
-    await advance(3_000);
+    await advance(5_000);
 
-    expect(statusSeconds(test)).toEqual([3, 6, 9]);
+    expect(statusSeconds(test)).toEqual([5, 10, 15]);
   });
 
   it("says it is checking once a read fails after the attempt's deadline", async () => {
@@ -3237,7 +3269,7 @@ describe("a wait nothing tells the app about", () => {
     statusFailures.push("lost");
     await advance(2_000);
 
-    expect(statusSeconds(test)).toEqual([3, 6, 9, 11]);
+    expect(statusSeconds(test)).toEqual([5, 11]);
     expect(screen.getByRole("status").textContent).toContain("Checking Slack");
     expect(screen.getByRole("button", { name: "Refresh" })).toHaveProperty(
       "disabled",
@@ -4521,7 +4553,7 @@ describe("a Try again that arrives while the app can't act on it", () => {
 
       expect(tryAgain(attemptId)).toBe(true);
       await advance(0);
-      expect(view().state.kind).toBe("waiting");
+      expect(view().state.kind).toBe("pending");
       expect(sentTo(test, "/prepare")).toHaveLength(1);
 
       if (by === "Refresh") {
@@ -4868,5 +4900,92 @@ describe("waiting bots and followers on an open attempt", () => {
 
     expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
     expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
+  });
+});
+
+describe("a trip for bots' own Teams apps", () => {
+  const TEAMS_KEY = connectorKey(ENVIRONMENT_ID, "teams", null);
+  const TEAMS_ROW: EnvironmentConnectorSummary = {
+    catalogueId: "teams",
+    tools: null,
+    events: { status: "disconnected", installs: [] },
+    actionSnapshot: { tools: null, install: null },
+  };
+  const BOT_ADDRESS = "bot-address-1";
+
+  function teamsTrip(
+    teamsOwnApps: boolean,
+    statusResult: { readonly kind: string } | undefined,
+  ) {
+    const test = harness({
+      row: TEAMS_ROW,
+      capabilities: {
+        version: 1,
+        providers: ["teams"],
+        fixedMcpCatalogueIds: [],
+        teamsOwnApps,
+      },
+      statusResult,
+    });
+    const press: ConnectorPress = {
+      ...test.press,
+      name: "Teams",
+      target: { kind: "teams", approval: "full", botAddress: BOT_ADDRESS },
+    };
+    return { test, press };
+  }
+
+  it("names the approval and the bot's address to the server, and saves neither", async () => {
+    const { test, press } = teamsTrip(true, undefined);
+
+    await beginConnector(press, test.runtime);
+
+    expect(sentTo(test, "/prepare")[0]?.body).toMatchObject({
+      selection: { teamsApproval: "full", botAddress: BOT_ADDRESS },
+    });
+    const selection = [...test.store.records.values()].at(0)?.selection;
+    expect(selection).toBeDefined();
+    expect(selection).not.toHaveProperty("teamsApproval");
+    expect(selection).not.toHaveProperty("botAddress");
+  });
+
+  it("starts nothing on a server without bots' own apps", async () => {
+    const { test, press } = teamsTrip(false, undefined);
+
+    await beginConnector(press, test.runtime);
+
+    expect(returnView(TEAMS_KEY)?.line).toBe(
+      "Connecting is temporarily unavailable. Try again in a few minutes.",
+    );
+    expect(sentTo(test, "/prepare")).toEqual([]);
+  });
+
+  it.each([
+    {
+      end: "is connected without an install",
+      result: {
+        kind: "connected",
+        actionSnapshot: { tools: null, install: null },
+        githubLink: null,
+      },
+      left: null,
+    },
+    {
+      end: "waits for an approval",
+      result: { kind: "awaiting_approval" },
+      left: null,
+    },
+    { end: "fails", result: DENIED, left: "failed" },
+    { end: "is cancelled", result: { kind: "cancelled" }, left: null },
+  ])("has the bots read again when it $end", async ({ result, left }) => {
+    const { test, press } = teamsTrip(true, result);
+    await beginConnector(press, test.runtime);
+    expect(test.writes).not.toContain("refresh:true");
+
+    refreshConnectorReturns();
+
+    await vi.waitFor(() => expect(test.writes).toContain("refresh:true"));
+    await settled(test);
+    expect(returnView(TEAMS_KEY)?.state.kind ?? null).toBe(left);
   });
 });

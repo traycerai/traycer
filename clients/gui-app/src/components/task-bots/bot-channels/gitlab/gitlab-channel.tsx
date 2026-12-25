@@ -246,6 +246,7 @@ function FailedAttemptRow(props: {
               <CopyMessageButton
                 look="row"
                 message={failure.message}
+                label={COPY.copyMessage}
                 describedBy={undefined}
               />
             )}
@@ -316,6 +317,7 @@ function AttemptRow(props: {
             look="row"
             view={view}
             onEnterCode={code.open}
+            onCopyRequest={null}
             onCancel={returnActions(view).cancel}
           />
         ) : null

@@ -267,6 +267,63 @@ describe("the channel list", () => {
     expect(screen.queryByText("GitHub")).toBeNull();
   });
 
+  it.each([
+    {
+      name: "says nothing to a person who may not change the bot",
+      canEdit: false,
+      mayChange: undefined,
+      failure: { kind: "not_found" as const },
+      line: false,
+    },
+    {
+      name: "says nothing to a person whose changes the server refuses",
+      canEdit: true,
+      mayChange: false,
+      failure: { kind: "not_found" as const },
+      line: false,
+    },
+    {
+      name: "says nothing to a person the server refuses the mentions",
+      canEdit: true,
+      mayChange: false,
+      failure: { kind: "forbidden" as const },
+      line: false,
+    },
+    {
+      name: "says so to a person who may change the bot",
+      canEdit: true,
+      mayChange: true,
+      failure: { kind: "not_found" as const },
+      line: true,
+    },
+    {
+      name: "says so to a person who may not when the read failed",
+      canEdit: false,
+      mayChange: undefined,
+      failure: { kind: "unavailable" as const },
+      line: true,
+    },
+  ])(
+    "$name, where the mentions can't be read",
+    async ({ canEdit, mayChange, failure, line }) => {
+      const server = createServer({
+        channels: [ENABLED_SLACK],
+        mayChange,
+        descriptorsFailure: failure,
+      });
+      const { queryClient } = mount(server, { ...EDITABLE, canEdit });
+      await sectionLoaded();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      expect(screen.queryAllByText("Couldn't load Channels.")).toHaveLength(
+        line ? 1 : 0,
+      );
+      expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(
+        line ? 1 : 0,
+      );
+    },
+  );
+
   it("keeps Discord, Teams and GitHub when the channels read fails", async () => {
     const server = createServer({
       channelsFailure: { kind: "unavailable" },

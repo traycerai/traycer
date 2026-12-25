@@ -49,13 +49,13 @@ function botLine(
   });
   if (view.kind === "adding") return { tone: "busy", text: "Adding to GitLab" };
   if (view.kind === "failed")
-    return { tone: "warning", text: gitlabFailureLine(view.failure) };
+    return { tone: "attention", text: gitlabFailureLine(view.failure) };
   if (view.kind !== "on" || answer === undefined) return null;
   // The list names each trigger itself.
   const line = gitlabBotLine(liveConnection(answer), view.bot, [], false);
   if (line.text === "") return null;
   return {
-    tone: line.tone === "attention" ? "warning" : "plain",
+    tone: line.tone === "attention" ? "attention" : "plain",
     text: line.text,
   };
 }
