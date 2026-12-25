@@ -10,7 +10,8 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
 
 /**
  * The answers of a bot's Sentry triggers for `?settings-triggers=<scene>`:
- * `normal`, `projects-loading`, `projects-failed`, `rules-loading`,
+ * `normal`, `projects-loading`, `projects-failed`, `projects-held` (their
+ * reads wait for `answerProjects`), `rules-loading`,
  * `rules-failed` (both only after the list's first read), `rules-unsent`,
  * `rules-same-name` (two alerts of one name, in two projects),
  * `counting` (only All projects and the first project ever get a number),
@@ -205,6 +206,9 @@ export function triggerFormWorld(input: {
   const countRequests: Array<{ want: string; scopeKeys: readonly string[] }> =
     [];
   let ruleReads = 0;
+  let projectsOutcome: "listed" | "failed" | null =
+    scene === "projects-held" ? null : "listed";
+  let heldProjects: Array<() => void> = [];
   const stored: ConnectorBindingDetails = {
     ...botKey,
     id: "66666666-6666-4666-8666-666666666666",
@@ -242,7 +246,11 @@ export function triggerFormWorld(input: {
       });
     }
     if (scene === "projects-loading") return new Promise(() => undefined);
-    if (scene === "projects-failed")
+    if (projectsOutcome === null)
+      return new Promise<void>((resolve) => heldProjects.push(resolve)).then(
+        () => options(scopeKind, cursor),
+      );
+    if (scene === "projects-failed" || projectsOutcome === "failed")
       return Promise.resolve({ kind: "unavailable" });
     const all = projects(scene, long);
     const start = cursor === undefined ? 0 : Number(cursor);
@@ -261,6 +269,14 @@ export function triggerFormWorld(input: {
 
   return {
     countRequests: () => [...countRequests],
+    /** Settles the held reads of the projects, and each later one; null holds them. */
+    answerProjects(outcome: "listed" | "failed" | null): void {
+      projectsOutcome = outcome;
+      if (outcome === null) return;
+      const held = heldProjects;
+      heldProjects = [];
+      for (const settle of held) settle();
+    },
     /** Null for a request the Sentry world has no say in. */
     answer(
       request: BotConnectorSettingsRequest,

@@ -114,6 +114,8 @@ export interface BotRowProbe {
     readonly want: string;
     readonly scopeKeys: ReadonlyArray<string>;
   }>;
+  /** What `?settings-triggers=projects-held` answers for the projects. */
+  readonly answerProjects: (outcome: "listed" | "failed" | null) => void;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
@@ -1444,6 +1446,7 @@ function buildProbe(): BotRowProbe {
     clickedControls: () => [...clickedControls],
     connectorOperations: () => [...connectorOperations],
     countRequests: () => TRIGGER_WORLD?.countRequests() ?? [],
+    answerProjects: (outcome) => TRIGGER_WORLD?.answerProjects(outcome),
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {
         if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;

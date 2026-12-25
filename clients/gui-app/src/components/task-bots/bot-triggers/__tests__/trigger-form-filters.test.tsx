@@ -191,6 +191,49 @@ describe("the rules of an alert", () => {
     ]);
   });
 
+  it("calls a rule saved by its ID alone by its number until the rules can be read", async () => {
+    const list = deferred();
+    const server = createServer({
+      options: PROJECTS,
+      bindings: [alertRow(["id:7"])],
+      intercept: answerRules(async () => {
+        await list.promise;
+        return { kind: "unavailable" };
+      }),
+    });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await screen.findByRole("button", { name: "Rule: Loading rules" });
+    await openFilter(user, "Rule");
+    expect(isChecked(item("Rule 7"))).toBe(true);
+
+    list.resolve();
+    await screen.findByText("Couldn't load rules", undefined, {
+      timeout: 10_000,
+    });
+    expect(isChecked(item("Rule 7"))).toBe(true);
+    closeMenu();
+    expect(screen.getByRole("button", { name: "Rule: Rule 7" })).toBeTruthy();
+  });
+
+  it("cleans the names of the rules, and calls one without a name by its number", async () => {
+    const server = sentryServer(
+      [
+        { key: "7", label: "" },
+        { key: "8", label: "Pay\u202ement\nfailures" },
+      ],
+      [alertRow(["id:8:Pay\u202ement\nfailures"])],
+    );
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await openFilter(user, "Rule");
+
+    await screen.findByRole("menuitemcheckbox", { name: "Rule 7" });
+    expect(isChecked(item("Pay ment failures"))).toBe(true);
+  });
+
   it("calls a saved rule gone only once the whole list is read without it", async () => {
     const list = deferred();
     const server = createServer({
@@ -552,6 +595,26 @@ describe("the levels of an issue event", () => {
 
     expect(await sentTriggers(server, "bindings.create")).toStrictEqual([
       { kind: "issue.created", parameters: { levels: ["debug"] } },
+    ]);
+  });
+
+  it("takes a level typed with a capital for the listed one, and any edit saves it so", async () => {
+    const server = sentryServer(RULES, [levelRow(["Error", "FATAL", "error"])]);
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await openEdit(user, "Inbox");
+    await openFilter(user, "Level");
+    expect(
+      screen.getAllByRole("menuitemcheckbox").map((row) => isChecked(row)),
+    ).toEqual([true, true, false, false, false]);
+    closeMenu();
+    await user.click(screen.getByRole("checkbox", { name: "Issue resolved" }));
+
+    await user.click(saveButton());
+
+    expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
+      { kind: "issue.created", parameters: { levels: ["error", "fatal"] } },
+      { kind: "issue.resolved", parameters: {} },
     ]);
   });
 

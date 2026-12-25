@@ -1,4 +1,10 @@
-import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  ALL_SCOPE,
+  shownLabel,
+  unnamedPlace,
+} from "@/hooks/bot-triggers/bot-trigger-model";
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { ListedChoices } from "@/hooks/bot-triggers/trigger-form-services";
 import {
   useBotTriggerScopeOptions,
@@ -79,15 +85,30 @@ function touches(
   );
 }
 
+/** What a choice is called on screen. */
+export function choiceLabel(
+  choices: ListedChoices,
+  { key, label }: BotTriggerScopeOption,
+): string {
+  return shownLabel(label, choices.unnamed(key));
+}
+
 /** The projects of a choice, where its name alone doesn't tell it from another. */
 export function projectsNote(
+  provider: ConnectorProviderId,
+  choices: ListedChoices,
   option: BotTriggerScopeOption,
   shown: readonly BotTriggerScopeOption[],
 ): string | null {
-  const { label, projects } = option;
+  const { projects } = option;
   if (projects === undefined || projects.length === 0) return null;
-  return shown.some((other) => other !== option && other.label === label)
-    ? projects.map(({ name }) => name).join(", ")
+  const label = choiceLabel(choices, option);
+  return shown.some(
+    (other) => other !== option && choiceLabel(choices, other) === label,
+  )
+    ? projects
+        .map(({ key, name }) => shownLabel(name, unnamedPlace(provider, key)))
+        .join(", ")
     : null;
 }
 
@@ -108,7 +129,7 @@ function storedChoices(
       ) ?? null;
     return {
       stored: entry,
-      label: option?.label ?? label,
+      label: label === null ? null : connectorHeaderLabel(label) || null,
       option,
       gone: whole !== null && option === null,
     };

@@ -152,6 +152,14 @@ function PlaceList(props: {
   const [search, setSearch] = useState("");
   const [firstRow, setFirstRow] = useState(0);
   const list = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const ready = scope.status === "ready";
+  const wasReady = useRef(ready);
+  // A field that is there at the opening is focused by the popover.
+  useEffect(() => {
+    if (ready && !wasReady.current) field.current?.focus();
+    wasReady.current = ready;
+  }, [ready]);
   const wanted = search.trim().toLowerCase();
   const rows = props.places.filter(({ label }) =>
     label.toLowerCase().includes(wanted),
@@ -171,7 +179,7 @@ function PlaceList(props: {
   const rested = useDebouncedValue(firstRow, SCROLL_REST_MS);
   const weeks = useWeekCounts(
     props.counts,
-    scope.status === "ready"
+    ready
       ? rows.slice(rested, rested + ROWS_IN_VIEW).map(({ key }) => key)
       : [],
   );
@@ -183,8 +191,9 @@ function PlaceList(props: {
       shouldFilter={false}
       defaultValue={chosen ?? undefined}
     >
-      {scope.status === "ready" ? (
+      {ready ? (
         <CommandInput
+          ref={field}
           value={search}
           onValueChange={setSearch}
           placeholder={`Search ${plural}`}
@@ -234,6 +243,7 @@ function PlaceList(props: {
           scope={scope}
           waiting={waiting}
           empty={rows.length === 0}
+          onRetry={() => list.current?.focus()}
         />
       </CommandList>
     </Command>
@@ -246,6 +256,8 @@ function PlacesRead(props: {
   readonly scope: BotTriggerScopeOptions;
   readonly waiting: boolean;
   readonly empty: boolean;
+  /** Before a retry, which takes its button and so the focus away. */
+  readonly onRetry: () => void;
 }) {
   const { plural, scope } = props;
   const again = scope.status === "unavailable" && scope.refreshing;
@@ -262,7 +274,10 @@ function PlacesRead(props: {
             variant="link"
             size="inline"
             className="pointer-coarse:min-h-11"
-            onClick={retry}
+            onClick={() => {
+              props.onRetry();
+              retry();
+            }}
             onKeyDown={(event) => {
               // The list takes Enter for the place its cursor is on.
               if (event.key === "Enter") event.stopPropagation();

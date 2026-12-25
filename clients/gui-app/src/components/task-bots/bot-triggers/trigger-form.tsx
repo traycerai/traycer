@@ -26,6 +26,7 @@ import {
 import {
   placeKind,
   triggerServiceForm,
+  withKnownChoices,
 } from "@/hooks/bot-triggers/trigger-form-services";
 import type {
   BotTriggerScopeOption,
@@ -68,7 +69,11 @@ export function TriggerForm(props: {
   readonly onClose: () => void;
 }) {
   const { rootRef, ...rest } = props;
-  const { controller, onRemove, service, source, value } = rest;
+  const { controller, onRemove, service, source } = rest;
+  const value: TriggerFormValue = {
+    scopeKey: rest.value.scopeKey,
+    triggers: withKnownChoices(service.provider, rest.value.triggers),
+  };
   const { descriptor } = service;
   const disabled = controller.saving || !controller.canEdit;
   // A phone's two buttons share the row, under a line for a failed save.

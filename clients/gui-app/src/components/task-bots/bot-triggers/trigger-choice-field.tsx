@@ -15,6 +15,7 @@ import type {
   BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import {
+  choiceLabel,
   choicesAtPlace,
   projectsNote,
   useListedChoices,
@@ -117,14 +118,14 @@ export function ListedChoiceField(
     ...(shown ?? []).map((option, _index, all): PickManyOption => {
       const blocked = unsent !== null && option.sendsToTraycer === false;
       const notes = [
-        projectsNote(option, all),
+        projectsNote(props.source.provider, choices, option, all),
         blocked ? unsent.note : null,
       ].filter((note) => note !== null);
       return {
         value:
           entries.find((entry) => entry.option === option)?.stored ??
           choices.store(option),
-        label: option.label,
+        label: choiceLabel(choices, option),
         detail: null,
         note: notes.length === 0 ? null : notes.join(" · "),
         fix: blocked ? fix : null,
@@ -134,12 +135,20 @@ export function ListedChoiceField(
       .filter((entry) => entry.option === null)
       .map((entry): PickManyOption => ({
         value: entry.stored,
-        label: entry.label ?? (entry.gone ? choices.gone : entry.stored),
+        label:
+          entry.label ??
+          (entry.gone ? choices.gone : choices.unnamed(entry.stored)),
         detail: null,
         note: entry.gone && entry.label !== null ? choices.gone : null,
         fix: null,
       })),
   ];
+  // As a place does, one stored without its name waits for the list to name it.
+  const unread =
+    read.status === "loading" &&
+    entries.some(({ option, label }) => option === null && label === null)
+      ? read.text
+      : null;
   const none =
     unsent !== null && shown !== null && shown.length > 0
       ? shown.every((option) => option.sendsToTraycer === false)
@@ -151,7 +160,7 @@ export function ListedChoiceField(
         summary={
           stored === null
             ? anySummary(choices, shown, none)
-            : tickedLabels(options, stored)
+            : (unread ?? tickedLabels(options, stored))
         }
         any={choices.any}
         // Until the list is read, only what is ticked is known to be in it.

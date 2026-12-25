@@ -234,6 +234,21 @@ function eventRows(form: Locator): Locator {
   return form.locator("label:has([role=checkbox])");
 }
 
+async function answerProjects(
+  page: Page,
+  outcome: "listed" | "failed" | null,
+): Promise<void> {
+  await page.evaluate((next) => {
+    (
+      window as Window & {
+        __botRowProbe?: {
+          answerProjects: (outcome: "listed" | "failed" | null) => void;
+        };
+      }
+    ).__botRowProbe?.answerProjects(next);
+  }, outcome);
+}
+
 async function chooseRuleFirst(
   page: Page,
   form: Locator,
@@ -592,6 +607,53 @@ test.describe("trigger form, by keyboard", () => {
       await expect(stop).toBeFocused();
       await page.keyboard.press("Tab");
     }
+  });
+
+  test("a list of projects that is read late keeps the keyboard", async ({
+    page,
+  }) => {
+    const form = await openNewForm(page, WIDE, "projects-held");
+    await placeControl(form).focus();
+    await page.keyboard.press("Enter");
+    const list = placeList(page);
+    await expect(list.getByText("Loading projects")).toBeVisible();
+    await answerProjects(page, "failed");
+    const again = list.getByRole("button", { name: "Try again" });
+    await expect(again).toBeVisible();
+
+    // A retry that fails too: the arrows still move, and Tab finds the button.
+    await answerProjects(page, null);
+    await again.focus();
+    await page.keyboard.press("Enter");
+    await expect(again).toHaveCount(0);
+    await expect(list.getByRole("listbox")).toBeFocused();
+    await answerProjects(page, "failed");
+    await expect(again).toBeVisible();
+    await expect(list.getByRole("listbox")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(again).toBeFocused();
+
+    // One that succeeds: the search field takes what is typed.
+    await answerProjects(page, "listed");
+    await page.keyboard.press("Enter");
+    await expect(list.getByRole("combobox")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(placeControl(form)).toBeFocused();
+  });
+
+  test("the search field takes the keyboard when the projects arrive", async ({
+    page,
+  }) => {
+    const form = await openNewForm(page, WIDE, "projects-held");
+    await placeControl(form).focus();
+    await page.keyboard.press("Enter");
+    const list = placeList(page);
+    await expect(list.getByText("Loading projects")).toBeVisible();
+
+    await answerProjects(page, "listed");
+    await expect(list.getByRole("combobox")).toBeFocused();
+    await page.keyboard.type("web");
+    await expect(list.getByRole("combobox")).toHaveValue("web");
   });
 
   test("Escape in an open list closes the list and not the window", async ({
