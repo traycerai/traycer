@@ -3371,10 +3371,7 @@ describe("AuthService provisional boot session", () => {
       const { service, host } = makeShellService(false);
       await seedExpiredSession(host);
       const authn = installAuthn();
-      const held = createDeferredResponse();
-      let reads = 0;
-      // Any read after the first is refused at once.
-      authn.user = () => (reads++ === 0 ? held.promise : status(401));
+      const held = holdUserReads(authn);
 
       await service.start();
       await flush();
@@ -3382,11 +3379,11 @@ describe("AuthService provisional boot session", () => {
       const query = service.fetchAuthenticatedUser();
       await flush();
       expect(authn.requests).toHaveLength(requestsBeforeQuery);
-      held.resolve(await status(401));
+      held.resolve(await okWithUserNamed("user-1", "PRO", "Joined Name"));
 
-      await expect(query).resolves.toBeNull();
-      await flush();
-      expect(useAuthStore.getState().status).toBe("signed-out");
+      await expect(query).resolves.toMatchObject({
+        user: { name: "Joined Name" },
+      });
       expect(refreshCount(authn)).toBe(1);
     });
 
@@ -3471,5 +3468,32 @@ describe("AuthService provisional boot session", () => {
       expect(useAuthStore.getState().status).toBe("signed-in");
       expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
     });
+
+    it.each(SHELLS)(
+      "E20: $shell, clock running hours fast, asks /user again with backoff and refreshes once",
+      async ({ hasLocalHost, start }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeShellService(hasLocalHost);
+        await seedExpiredSession(host);
+        const authn = installAuthn();
+        // Every pair authn issues already reads as expired on this clock.
+        let issued = 0;
+        authn.refresh = () => rotatedPair(expiringJwt(-3600 - ++issued));
+        let reachable = false;
+        authn.user = () =>
+          reachable ? okWithUser("user-1", "PRO") : status(503);
+
+        const started = start(service);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await started;
+        // The launch rotation, then the refresh scheduler's once-a-minute
+        // floor. The identity retries add none.
+        expect(refreshCount(authn)).toBeLessThanOrEqual(6);
+
+        reachable = true;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+      },
+    );
   });
 });

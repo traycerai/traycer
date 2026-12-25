@@ -1361,6 +1361,9 @@ export class AuthService
   // The expired bearer of a session startup shows while its rotation has not
   // been answered. Any rotation or sign-out moves the live bearer off it.
   private unrenewedStartupBearer: string | null = null;
+  // A rotated bearer that read as expired the moment it arrived: this clock
+  // runs ahead, so that expiry says nothing about the bearer.
+  private expiredOnArrivalBearer: string | null = null;
   // Set when a device-flow outcome (sign-in success or terminal failure) or the
   // expiry timeout has deterministically decided the auth state during
   // `start()`. When true, `start()` skips its "rehydrate persisted token" branch
@@ -2343,6 +2346,7 @@ export class AuthService
     });
     if (postRotate || this.currentProfile?.displayCachedAvatar === true) {
       this.provisionalStoredCredentials = { stored, postRotate };
+      if (postRotate) this.noteRotatedBearer(stored.token);
     }
     return snapshot;
   }
@@ -3223,7 +3227,7 @@ export class AuthService
   ): void {
     // Authn refuses an expired bearer whatever the account, so that answer
     // would be no verdict on it. Renew it: adopting the new pair checks that.
-    if (hasExpired(pending.stored.token)) {
+    if (this.hasLapsed(pending.stored.token)) {
       void this.forceRefresh();
       return;
     }
@@ -3250,6 +3254,14 @@ export class AuthService
         error: describeLogError(error),
       });
     });
+  }
+
+  private noteRotatedBearer(bearer: string): void {
+    if (hasExpired(bearer)) this.expiredOnArrivalBearer = bearer;
+  }
+
+  private hasLapsed(bearer: string): boolean {
+    return bearer !== this.expiredOnArrivalBearer && hasExpired(bearer);
   }
 
   private ensureProvisionalRetryAfterActiveRevalidation(
@@ -6160,7 +6172,7 @@ export class AuthService
     if (
       this.provisionalStoredCredentials?.postRotate === true &&
       this.provisionalStoredCredentials.stored.token === currentToken &&
-      !hasExpired(currentToken)
+      !this.hasLapsed(currentToken)
     ) {
       this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
       this.demoteLiveSessionOnTerminalVerdict(currentToken, "session-rejected");
@@ -6356,6 +6368,7 @@ export class AuthService
       // the replacement right away; on reactive rotation, `rotateLiveSession`
       // validates the replacement once and handles all outcomes.
       this.provisionalStoredCredentials = { stored: pair, postRotate: true };
+      this.noteRotatedBearer(pair.token);
       this.clearProvisionalValidationRetry();
       if (validateProvisionalReplacement) {
         this.startTrackedPostRotateValidation(
