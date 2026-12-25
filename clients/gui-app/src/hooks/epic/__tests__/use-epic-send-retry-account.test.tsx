@@ -23,6 +23,7 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const encodeGate = vi.hoisted(() => ({
   hold: null as null | {
@@ -94,7 +95,7 @@ function initialMessage(hash: string) {
   return {
     messageId: "message-1",
     clientActionId: "action-1",
-    content: imageDoc(hash),
+    content: sendable(imageDoc(hash)),
     sender: { type: "user" as const, userId: "user-a" },
     settings: SETTINGS,
     accountContext: { type: "PERSONAL" as const },

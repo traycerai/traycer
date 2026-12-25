@@ -19,6 +19,7 @@ import {
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   DRAFTS_LIST_NAMED_IDS_MAX,
+  POOL_FILE_MAX_BYTES,
   draftDialectKindOf,
   draftDocumentSchema,
   draftsDeleteCheckedV10,
@@ -65,6 +66,7 @@ const UNARY_METHODS = [
   "drafts.putBlob",
   "drafts.readBlob",
   "drafts.findFiles",
+  "drafts.readFile",
   "drafts.listForHost",
   "drafts.saveForHost",
   "drafts.deleteForHost",
@@ -292,6 +294,48 @@ describe("drafts unary contracts", () => {
     }
   });
 
+  it("answers about no more files than can be asked about", () => {
+    const { responseSchema } =
+      hostRpcRegistry["drafts.findFiles"][1].versions[0].contract;
+    const digests = (count: number) => Array(count).fill("ab".repeat(32));
+    const full = { missing: digests(20), unread: digests(20) };
+
+    expect(responseSchema.parse(full)).toEqual(full);
+    for (const answer of [
+      { ...full, missing: digests(21) },
+      { ...full, unread: digests(21) },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(false);
+    }
+  });
+
+  it("reads a file of up to 16 MiB, or answers that it is missing", () => {
+    const { requestSchema, responseSchema } =
+      hostRpcRegistry["drafts.readFile"][1].versions[0].contract;
+    const largest = Buffer.alloc(POOL_FILE_MAX_BYTES).toString("base64");
+
+    expect(requestSchema.safeParse({ sha256: "ab".repeat(32) }).success).toBe(
+      true,
+    );
+    expect(requestSchema.safeParse({ sha256: "AB".repeat(32) }).success).toBe(
+      false,
+    );
+    for (const answer of [
+      { ok: true, bytesBase64: "" },
+      { ok: true, bytesBase64: largest },
+      { ok: false, reason: "missing" },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(true);
+    }
+    for (const answer of [
+      { ok: true, bytesBase64: `${largest}AAAA` },
+      { ok: true },
+      { ok: false, reason: "unread" },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(false);
+    }
+  });
+
   it("refuses more held drafts for a computer than a list may name", () => {
     const held = Array.from(
       { length: DRAFTS_LIST_NAMED_IDS_MAX + 1 },
@@ -333,6 +377,7 @@ describe("drafts unary contracts", () => {
       "drafts.putBlob": { major: 1, minor: 2 },
       "drafts.readBlob": { major: 1, minor: 1 },
       "drafts.findFiles": { major: 1, minor: 0 },
+      "drafts.readFile": { major: 1, minor: 0 },
       "drafts.listForHost": { major: 1, minor: 0 },
       "drafts.saveForHost": { major: 1, minor: 0 },
       "drafts.deleteForHost": { major: 1, minor: 0 },

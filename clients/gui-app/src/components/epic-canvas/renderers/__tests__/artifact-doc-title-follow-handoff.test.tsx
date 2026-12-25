@@ -58,11 +58,6 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({
   useEpicRenameArtifact: () => ({ mutateAsync: mocks.mutateAsync }),
 }));
 
-// An embedded page's frame follows the real canvas store, which stands in here.
-vi.mock("@/components/sandbox/sandbox-frame", () => ({
-  SandboxFrame: () => null,
-}));
-
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: <T,>(
     selector: (state: {

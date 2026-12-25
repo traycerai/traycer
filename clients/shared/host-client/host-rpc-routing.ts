@@ -64,10 +64,10 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`) and a person's drafts
- *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`), so
- *   both work with no computer of the team running. Always the pool in a build
- *   with one.
+ *   agent guide (`environment.configuration.guide.*`), a person's drafts
+ *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
+ *   the files of their cloud drafts (`drafts.readFile`), so all of them work
+ *   with no computer of the team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -690,6 +690,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "drafts.mutateWhole": "addressed-peer",
   "drafts.putBlob": "addressed-peer",
   "drafts.readBlob": "addressed-peer",
+  // A person's cloud drafts, which a team's computer cannot read.
+  "drafts.readFile": "pool-only",
   "drafts.retract": "target-host",
   "drafts.saveForHost": "pool-only",
   "drafts.upsert": "addressed-peer",

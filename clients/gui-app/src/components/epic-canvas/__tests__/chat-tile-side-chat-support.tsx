@@ -212,6 +212,7 @@ export function mountComposer(content: JsonContent) {
       },
       targetHostId: null,
       queueEditTargetId: null,
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => false,
     }),
   );

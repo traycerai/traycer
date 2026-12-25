@@ -398,7 +398,7 @@ async function runStashConversion(
       lastTouchedAt: input.lastTouchedAt,
       settings: useComposerRunSettingsStore
         .getState()
-        .getGlobalRunSettings(readComposerHostIdSnapshot()),
+        .getGlobalRunSettings(readComposerHostIdSnapshot(null)),
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       closed: true,
       returnedSandbox: null,
