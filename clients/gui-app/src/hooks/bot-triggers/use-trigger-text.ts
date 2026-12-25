@@ -66,8 +66,11 @@ export function useTriggerText(input: {
       place: everywhere
         ? allPlacesLabel(descriptor)
         : shownLabel(
-            listed?.label ?? binding.scopeName ?? "",
-            `1 ${scopeLabels(placeKind(descriptor)).name.toLowerCase()}`,
+            listed?.label ?? "",
+            shownLabel(
+              binding.scopeName ?? "",
+              `1 ${scopeLabels(placeKind(descriptor)).name.toLowerCase()}`,
+            ),
           ),
       listedName: (entry) =>
         stored.find((choice) => choice.stored === entry)?.label ?? null,

@@ -239,37 +239,35 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });
 
-  it("reads a stored trigger's unlisted, unnamed project as one project", async () => {
-    const server = createServer({
-      channels: [],
-      descriptors: [GITLAB_DESCRIPTOR],
-      bindings: [
-        {
-          ...stored({
-            id: "b1",
-            provider: "gitlab",
-            installKey: "GL1",
-            scopeKey: "project:42",
-            triggers: [{ kind: "issue.opened", parameters: {} }],
-          }),
-          ...KEY,
-        },
-      ],
-      options: [],
-    });
-    const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
-    const list = within(
-      await screen.findByRole("list", { name: "Event triggers" }),
-    );
+  it.each([
+    { listed: "acme/web", scopeName: "acme/old-web", shown: "acme/web" },
+    { listed: null, scopeName: "acme/web", shown: "acme/web" },
+    { listed: "", scopeName: "acme/web", shown: "acme/web" },
+    { listed: null, scopeName: null, shown: "1 project" },
+  ])(
+    "calls a stored trigger's project, listed as $listed and saved as $scopeName, $shown",
+    async ({ listed, scopeName, shown }) => {
+      const server = createServer({
+        channels: [],
+        descriptors: [GITLAB_DESCRIPTOR],
+        bindings: [{ ...gitlabTrigger("b1", "project:90224659"), scopeName }],
+        options:
+          listed === null ? [] : [{ key: "project:90224659", label: listed }],
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      const dialog = await screen.findByRole("dialog");
+      await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
+      const list = within(
+        await screen.findByRole("list", { name: "Event triggers" }),
+      );
 
-    expect(await list.findByText("1 project · Issue opened")).toBeTruthy();
-    expect(list.queryByText(/42/)).toBeNull();
-  });
+      expect(await list.findByText(`${shown} · Issue opened`)).toBeTruthy();
+      expect(list.queryByText(/90224659/u)).toBeNull();
+    },
+  );
 
-  it("reads a new trigger's nameless project as its number, one that left the list included", async () => {
+  it("shows no number for a new trigger's nameless project, one that left the list included", async () => {
     const server = createServer({
       channels: [],
       descriptors: [GITLAB_DESCRIPTOR],
@@ -289,14 +287,14 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await screen.findByRole("group", { name: "New GitLab trigger" }),
     );
     const scope = await card.findByTestId("bot-trigger-scope-gitlab");
-    await choosePlace(user, "gitlab", "Project 43");
+    await choosePlace(user, "gitlab", "A project");
     await choosePlace(user, "gitlab", "acme/web");
     await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
 
     server.state.options = [{ key: "project:43", label: "" }];
     await dialogState.queryClient.invalidateQueries();
 
-    await waitFor(() => expect(scope.textContent).toBe("Project 44"));
+    await waitFor(() => expect(scope.textContent).toBe("A project"));
   });
 
   it("reads on to the next page, with no empty notice, when the first project is there", async () => {
@@ -651,7 +649,7 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
       descriptors: [TWO_EVENT_GITLAB, SENTRY_DESCRIPTOR],
       gitlab,
       bindings: [
-        gitlabTrigger("b1", "project:42"),
+        { ...gitlabTrigger("b1", "project:42"), scopeName: "acme/old" },
         gitlabTrigger("b2", "project:43"),
         gitlabTrigger("b3", "all"),
         {

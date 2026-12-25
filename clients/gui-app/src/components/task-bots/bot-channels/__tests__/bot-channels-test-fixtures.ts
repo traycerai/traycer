@@ -230,7 +230,10 @@ interface ServerState extends PlacesState {
   bindings: Array<
     ConnectorBindingWrite &
       Partial<
-        Pick<ConnectorBindingDetails, "paused" | "origin" | "receiverChatId">
+        Pick<
+          ConnectorBindingDetails,
+          "paused" | "origin" | "receiverChatId" | "scopeName"
+        >
       >
   >;
   supportsPause: boolean;

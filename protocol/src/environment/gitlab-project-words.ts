@@ -200,8 +200,8 @@ export function gitlabContinueLabel(
 
 /** What is asked before a save takes projects from the bots that hear them. */
 export function gitlabTakeOffQuestion(asked: {
-  /** The projects that go off and that a bot uses. */
-  readonly names: readonly string[];
+  /** The projects that go off and that a bot uses. Null is one without a name. */
+  readonly names: readonly (string | null)[];
   readonly bots: number;
   /** All projects, or a group, goes off, and with it the new ones. */
   readonly stopsNew: boolean;
@@ -219,7 +219,7 @@ export function gitlabTakeOffQuestion(asked: {
     };
   const one = names.length === 1;
   return {
-    title: `Disconnect ${one ? names[0] : projects(names.length)}?`,
+    title: `Disconnect ${(one ? names[0] : null) ?? projects(names.length)}?`,
     effect: `${bots === 1 ? "1 bot stops" : `${number(bots)} bots stop`} hearing ${one ? "this project" : "them"}${stopsNew ? ", and new projects stop joining" : ""}.`,
     confirm: "Disconnect",
   };

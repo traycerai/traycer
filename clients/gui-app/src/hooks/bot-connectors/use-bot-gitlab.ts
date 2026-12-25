@@ -28,6 +28,7 @@ import {
   sendBotConnectorCall,
   sendBotConnectorRead,
   useBotConnectorViewer,
+  useReadOnFocus,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendPictureBeforeAdd } from "@/hooks/bot-connectors/bot-picture-upload";
@@ -63,19 +64,26 @@ function botGitlabRead(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
   });
 }
 
+/** GitLab is connected again in Connectors, or on the website. */
+function awaitsReconnect(answer: GitlabBotResponse | undefined): boolean {
+  return answer?.connection?.state === "ended";
+}
+
 export function useBotGitlabQuery(
   bot: ConnectorBotKey,
   enabled: boolean,
 ): UseQueryResult<GitlabBotResponse> {
   const viewer = useBotConnectorViewer();
-  return useQuery({
+  const query = useQuery({
     ...botGitlabRead(viewer, bot),
     enabled: enabled && viewer.ready,
-    refetchInterval: (query) =>
-      isGitlabAdding(query.state.data?.bot ?? null)
-        ? GITLAB_ADDING_POLL_MS
-        : false,
+    refetchOnWindowFocus: ({ state }) =>
+      awaitsReconnect(state.data) ? "always" : false,
+    refetchInterval: ({ state }) =>
+      isGitlabAdding(state.data?.bot ?? null) ? GITLAB_ADDING_POLL_MS : false,
   });
+  useReadOnFocus(query, enabled && viewer.ready && awaitsReconnect(query.data));
+  return query;
 }
 
 /** Whether GitLab's last answer has the bot on it. */
