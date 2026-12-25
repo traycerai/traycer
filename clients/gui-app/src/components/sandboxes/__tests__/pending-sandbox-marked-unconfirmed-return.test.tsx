@@ -44,6 +44,7 @@ import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import type { PendingSandboxSendDispatch } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /** How long a held check or a lookup that could not tell waits before it asks again. */
 const RETRY_MS = 30_000;
@@ -759,7 +760,7 @@ function claimedCreate(
         initialMessage: {
           messageId: row.messageId,
           clientActionId: row.clientActionId,
-          content: MESSAGE_CONTENT,
+          content: sendable(MESSAGE_CONTENT),
           sender: { type: "user", userId: "user-1" },
           settings: PICKED_SETTINGS,
           accountContext: { type: "PERSONAL" },

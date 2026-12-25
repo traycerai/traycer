@@ -412,6 +412,7 @@ export function Fixture(): ReactElement {
                     steerProtocolSupported={false}
                     autoPermissionModeProtocolSupported={null}
                     ultracodeProtocolSupported={false}
+                    supplyFiles={() => null}
                     getDraftBlobBridgeSupported={() => false}
                     getActiveTurnForSteer={() => null}
                     editingQueueItemId={null}
