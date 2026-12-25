@@ -73,7 +73,9 @@ export function useChatLinkOpening(
       useNotificationOpeningStore.setState({ feedId: null });
       if (cloudChatViewerIdSnapshot() !== viewerUserId) return;
       if (refused.includes(true)) {
-        chatLinkRefusedToast.info("You don't have access to this chat.");
+        chatLinkRefusedToast.info(
+          "This chat was deleted, or you don't have access to it.",
+        );
         return;
       }
       activate({

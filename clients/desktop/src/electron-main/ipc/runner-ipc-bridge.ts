@@ -1320,15 +1320,22 @@ export class RunnerIpcBridge {
   private flushPendingChatLink(): void {
     const link = this.pendingChatLink;
     if (link === null) return;
+    // A crashed window stays registered, with its tabs and its report.
+    const live = this.windowRegistry.windowIdsByRecency?.() ?? [];
+    const withChat = this.resolveNotificationOpenWindowId(
+      parseNotificationClickTarget(link),
+    );
+    const owner = this.ownership.getOwnerForEpic(link.epicId);
     const windowId =
-      this.resolveNotificationOpenWindowId(
-        parseNotificationClickTarget(link),
-      ) ??
-      this.ownership.getOwnerForEpic(link.epicId) ??
-      this.windowRegistry.getMruRecord()?.windowId ??
-      null;
-    if (windowId === null || !this.notificationClickWindowIds.has(windowId))
+      live.find((id) => id === withChat) ??
+      live.find((id) => id === owner) ??
+      live.at(0);
+    if (
+      windowId === undefined ||
+      !this.notificationClickWindowIds.has(windowId)
+    ) {
       return;
+    }
     this.pendingChatLink = null;
     this.focusAndDeliver(windowId, RunnerHostEvent.notificationClick, link);
   }

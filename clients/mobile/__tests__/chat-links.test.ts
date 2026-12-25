@@ -14,6 +14,7 @@ const EPIC_ID = "550e8400-e29b-41d4-a716-446655440000";
 const BOT_CHAT_ID = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
 const CHAT_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const URL = `traycer://open/${EPIC_ID}/${BOT_CHAT_ID}/${CHAT_ID}`;
+const OTHER_URL = `traycer://open/${EPIC_ID}/${BOT_CHAT_ID}/${BOT_CHAT_ID}`;
 const LINK: ChatLink = {
   kind: "chatLink",
   epicId: EPIC_ID,
@@ -78,6 +79,16 @@ describe("MobileChatLinks", () => {
 
     const reloaded = await loadPage(URL);
 
+    expect(reloaded.opened).toEqual([]);
+  });
+
+  it("does not open the launch link again after a reload when another link followed it", async () => {
+    const page = await loadPage(URL);
+    page.open(OTHER_URL);
+
+    const reloaded = await loadPage(URL);
+
+    expect(page.opened).toEqual([LINK, { ...LINK, chatId: BOT_CHAT_ID }]);
     expect(reloaded.opened).toEqual([]);
   });
 

@@ -59,7 +59,7 @@ const EPIC_ID = "550e8400-e29b-41d4-a716-446655440000";
 const BOT_CHAT_ID = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
 const CHAT_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const OTHER_CHAT_ID = "9b2e1c34-5f6a-4b7c-8d9e-0a1b2c3d4e5f";
-const REFUSAL = "You don't have access to this chat.";
+const REFUSAL = "This chat was deleted, or you don't have access to it.";
 /** How long a link waits for the cloud before it opens the chat anyway. */
 const WAIT_MS = 5_000;
 

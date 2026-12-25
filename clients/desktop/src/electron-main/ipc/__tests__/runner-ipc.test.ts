@@ -681,6 +681,14 @@ class FakeWindowRegistry implements IpcWindowRegistry {
     return this.mruWindowId;
   }
 
+  windowIdsByRecency(): readonly string[] {
+    const mru = this.mruWindowId;
+    const others = [...this.recordsByWindowId.keys()].filter(
+      (id) => id !== mru,
+    );
+    return mru === null ? others : [mru, ...others];
+  }
+
   on(event: "change" | "geometry", listener: () => void): void {
     (event === "geometry" ? this.geometryListeners : this.listeners).add(
       listener,
