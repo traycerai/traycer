@@ -1000,6 +1000,33 @@ for (const size of [WIDE, PHONE]) {
         if (size.touch) await expectShareTheRow(form);
       });
 
+    test("asks for a service once the last one is unticked", async ({
+      page,
+    }, info) => {
+      const form = await openPagerDuty(page, size, "pagerduty-stored");
+      await event(form, "Incident reopened").click();
+      const save = form.getByRole("button", { name: "Save" });
+      await expect(save).toBeEnabled();
+      await services(form).click();
+      const list = page.getByRole("dialog", { name: "Choose a service" });
+      const option = list.getByRole("option", { name: "checkout-api" });
+      await option.click();
+      await expect(services(form)).toHaveText("checkout-api");
+
+      await option.click();
+
+      await expect(services(form)).toHaveText("Choose services");
+      await expect(
+        list.getByRole("option", { name: "All services" }),
+      ).toHaveAttribute("aria-checked", "false");
+      await shoot(page, info, `${prefix}-services-none`);
+      await page.keyboard.press("Escape");
+      await expect(save).toBeDisabled();
+      await expect(form.getByText(/^Last 7 days: /)).toHaveCount(0);
+      await shoot(page, info, `${prefix}-none-chosen`);
+      await expectInside(form);
+    });
+
     test("64 services are the most", async ({ page }, info) => {
       const form = await openPagerDuty(page, size, "pagerduty-full");
       await services(form).click();

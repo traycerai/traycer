@@ -51,6 +51,10 @@ function serviceNames(): string | null {
   return placeControl("pagerduty").textContent;
 }
 
+function service(name: string): HTMLElement {
+  return screen.getByRole("option", { name });
+}
+
 function checkbox(name: string): HTMLElement {
   return screen.getByRole("checkbox", { name });
 }
@@ -303,6 +307,127 @@ describe("the services", () => {
 
     expect(serviceNames()).toBe("payments");
     expect(screen.queryByText(/no longer in PagerDuty/)).toBeNull();
+  });
+
+  it.each([
+    {
+      held: "its place",
+      row: pagerDutyRow("p1", "service:PPAY", [
+        { kind: "incident.triggered", parameters: {} },
+      ]),
+    },
+    {
+      held: "a list",
+      row: pagerDutyRow("p1", "all", [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PPAY"] } },
+      ]),
+    },
+  ])(
+    "ask for a pick once the last one, held as $held, is unticked",
+    async ({ row }) => {
+      const server = pagerDutyServer({ bindings: [row] });
+      const user = userEvent.setup();
+      mountPagerDuty(server);
+      await openEdit(user, "payments");
+      await openServices(user);
+
+      await user.click(service("payments"));
+
+      expect(serviceNames()).toBe("Choose services");
+      expect(isChecked(service("All services"))).toBe(false);
+      await user.keyboard("{Escape}");
+      expect(controlDisabled(saveButton())).toBe(true);
+
+      // An event ticked meanwhile doesn't open the trigger up either.
+      await tick(user, "Incident resolved");
+      expect(serviceNames()).toBe("Choose services");
+      expect(controlDisabled(saveButton())).toBe(true);
+
+      await openServices(user);
+      await user.click(service("All services"));
+      await user.keyboard("{Escape}");
+      expect(serviceNames()).toBe("All services");
+      await user.click(saveButton());
+      expect(await sentWrite(server, "bindings.update")).toStrictEqual({
+        scopeKey: "all",
+        triggers: [
+          { kind: "incident.triggered", parameters: {} },
+          { kind: "incident.resolved", parameters: {} },
+        ],
+      });
+    },
+  );
+
+  it("take back the last one, which leaves the trigger as it was", async () => {
+    const server = pagerDutyServer({
+      bindings: [
+        pagerDutyRow("p1", "all", [
+          {
+            kind: "incident.triggered",
+            parameters: { serviceIds: ["PPAY"] },
+          },
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await openEdit(user, "payments");
+    await openServices(user);
+
+    await user.click(service("payments"));
+    await user.click(service("payments"));
+
+    expect(serviceNames()).toBe("payments");
+    await user.keyboard("{Escape}");
+    expect(controlDisabled(saveButton())).toBe(true);
+    await tick(user, "Low");
+    expect(controlDisabled(saveButton())).toBe(false);
+  });
+
+  it("hold a new trigger too while none is ticked", async () => {
+    const server = pagerDutyServer({ writeFailure: { kind: "unavailable" } });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", {
+        name: /^Add PagerDuty/,
+      }),
+    );
+    await screen.findByText("Couldn't save");
+    await openServices(user);
+    await user.click(service("payments"));
+    expect(serviceNames()).toBe("payments");
+
+    await user.click(service("payments"));
+    await user.keyboard("{Escape}");
+
+    expect(serviceNames()).toBe("Choose services");
+    expect(controlDisabled(saveButton())).toBe(true);
+  });
+
+  it("are all of them where an empty list is stored", async () => {
+    const server = pagerDutyServer({
+      bindings: [
+        pagerDutyRow("p1", "all", [
+          { kind: "incident.triggered", parameters: { serviceIds: [] } },
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await openEdit(user, "All services");
+
+    expect(serviceNames()).toBe("All services");
+    expect(controlDisabled(saveButton())).toBe(true);
+    await tick(user, "Incident resolved");
+    await user.click(saveButton());
+
+    expect((await sentWrite(server, "bindings.update")).triggers).toStrictEqual(
+      [
+        { kind: "incident.triggered", parameters: {} },
+        { kind: "incident.resolved", parameters: {} },
+      ],
+    );
   });
 
   it("holds Save while they can't be read, and offers another try", async () => {
