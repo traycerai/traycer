@@ -134,8 +134,8 @@ export function BotTriggerService(props: {
   readonly sandboxRemoved: boolean;
   /** The server refuses this person every change, so nothing offers one. */
   readonly readOnly: boolean;
-  /** Keeps the webhook's address, and its read, out. */
-  readonly webhookHeld: boolean;
+  /** Keeps out the reads of place names and of the webhook's address. */
+  readonly readsHeld: boolean;
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly listKey: string;
   readonly newTriggerRef: Ref<HTMLDivElement>;
@@ -143,7 +143,7 @@ export function BotTriggerService(props: {
 }) {
   const { service, controller, sandboxRemoved } = props;
   const { ready, draftKey, newDraft, scope, places, optionsClosed } =
-    useTriggerServiceScope(props.bot, service, controller);
+    useTriggerServiceScope(props.bot, service, controller, props.readsHeld);
   const {
     removeDisabled,
     editDisabled,
@@ -156,7 +156,7 @@ export function BotTriggerService(props: {
   } = triggerServiceChrome(service, scope, controller, {
     sandboxRemoved,
     holdsConnect: props.readOnly,
-    holdsWebhook: props.webhookHeld,
+    holdsWebhook: props.readsHeld,
   });
   const rows = listedBindings(controller.bindings, service);
   const adding =
@@ -219,6 +219,7 @@ export function BotTriggerService(props: {
             removeDisabled={removeDisabled}
             listKey={props.listKey}
             readOnly={props.readOnly}
+            namesHeld={props.readsHeld}
             onDraft={controller.setExisting}
           />
         );
@@ -274,12 +275,15 @@ function ExistingTrigger(props: {
   readonly removeDisabled: boolean;
   readonly listKey: string;
   readonly readOnly: boolean;
+  readonly namesHeld: boolean;
   readonly onDraft: (draft: ExistingBindingDraft) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const { binding, draft, descriptor } = props;
   const webhook = binding.provider === "webhook";
-  const label = scopeLabel(binding.provider, props.options, draft.scopeKey);
+  const label = props.namesHeld
+    ? unreadScopeLabel(binding.provider, descriptor, draft.scopeKey)
+    : scopeLabel(binding.provider, props.options, draft.scopeKey);
   const mentions = mixedMentions(descriptor, binding);
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
@@ -477,15 +481,31 @@ export function TriggerSaveButton(props: {
 function scopeLabels(kind: string) {
   switch (kind) {
     case "project":
-      return { prompt: "Choose a project", plural: "projects" };
+      return {
+        prompt: "Choose a project",
+        singular: "project",
+        plural: "projects",
+      };
     case "repo":
-      return { prompt: "Choose a repository", plural: "repositories" };
+      return {
+        prompt: "Choose a repository",
+        singular: "repository",
+        plural: "repositories",
+      };
     case "team":
-      return { prompt: "Choose a team", plural: "teams" };
+      return {
+        prompt: "Choose a team",
+        singular: "team",
+        plural: "teams",
+      };
     case "service":
-      return { prompt: "Choose a service", plural: "services" };
+      return {
+        prompt: "Choose a service",
+        singular: "service",
+        plural: "services",
+      };
     default:
-      return { prompt: "Choose a scope", plural: "scopes" };
+      return { prompt: "Choose a scope", singular: "place", plural: "scopes" };
   }
 }
 
@@ -820,9 +840,7 @@ function placesOf(
     return options;
   const all = options.find((option) => option.key === ALL_SCOPE) ?? {
     key: ALL_SCOPE,
-    label:
-      descriptor.mentionScope?.label ??
-      `All ${scopeLabels(placeKind(descriptor)).plural}`,
+    label: allPlacesLabel(descriptor),
   };
   return [all, ...options.filter((option) => option.key !== ALL_SCOPE)];
 }
@@ -874,6 +892,7 @@ function useTriggerServiceScope(
   bot: ConnectorBotKey,
   service: BotTriggerServiceAdvertisement,
   controller: BotTriggersController,
+  readsHeld: boolean,
 ) {
   const ready = installReady(service);
   const draftKey =
@@ -887,7 +906,7 @@ function useTriggerServiceScope(
     provider: service.provider,
     installKey: service.installKey ?? "",
     scopeKind,
-    enabled: ready && newDraft !== null && scopeKind.length > 0,
+    enabled: !readsHeld && ready && newDraft !== null && scopeKind.length > 0,
   });
   const places = placesOf(service.descriptor, scope);
   useTriggerDraftScopeEffects({
@@ -924,6 +943,24 @@ function scopeLabel(
   if (provider === "webhook") return "Incoming webhook";
   const match = options.find((option) => option.key === key);
   return shownLabel(match?.label ?? "", unnamedPlace(provider, key));
+}
+
+/** What a row watches, where the place's name is not read: never its key. */
+function unreadScopeLabel(
+  provider: ConnectorProviderId,
+  descriptor: ConnectorBindingSchema,
+  key: string,
+): string {
+  if (provider === "webhook") return "Incoming webhook";
+  if (key === ALL_SCOPE) return allPlacesLabel(descriptor);
+  return `1 ${scopeLabels(placeKind(descriptor)).singular}`;
+}
+
+function allPlacesLabel(descriptor: ConnectorBindingSchema): string {
+  return (
+    descriptor.mentionScope?.label ??
+    `All ${scopeLabels(placeKind(descriptor)).plural}`
+  );
 }
 
 function TriggerSummary({

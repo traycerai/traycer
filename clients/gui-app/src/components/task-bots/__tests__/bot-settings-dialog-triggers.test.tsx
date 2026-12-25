@@ -730,7 +730,7 @@ describe("the bot settings dialog's Triggers section", () => {
   it("lists stored triggers read only for a person who may not change the bot's connectors", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW, JIRA_ROW, WEBHOOK_ROW],
+      bindings: [LINEAR_ROW, { ...JIRA_ROW, scopeKey: "all" }, WEBHOOK_ROW],
       descriptors: [
         UNCONNECTED_GITHUB,
         LINEAR_DESCRIPTOR,
@@ -747,12 +747,11 @@ describe("the bot settings dialog's Triggers section", () => {
 
     await waitFor(() => {
       expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
-      expect(opsOf(server, "options.list").length).toBeGreaterThan(0);
       expect(dialogState.queryClient.isFetching()).toBe(0);
     });
     for (const [provider, row] of [
-      ["linear", "Push"],
-      ["jira", "Push"],
+      ["linear", "1 repository"],
+      ["jira", "All repositories"],
       ["webhook", "Incoming webhook"],
     ]) {
       const card = await region.findByTestId(`bot-trigger-service-${provider}`);
@@ -766,6 +765,12 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(region.queryByTestId("bot-webhook-create")).toBeNull();
     expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
     expect(opsOf(server, "webhook.get")).toEqual([]);
+    // Channels reads Slack's own list; Triggers reads none.
+    expect(
+      opsOf(server, "options.list").filter(
+        (request) => request.query.provider !== "slack",
+      ),
+    ).toEqual([]);
   });
 
   it.each([

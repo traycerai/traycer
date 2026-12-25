@@ -115,7 +115,7 @@ export function BotTriggersSection(props: {
               controller={controller}
               sandboxRemoved={sandboxRemoved}
               readOnly={right.readOnly}
-              webhookHeld={right.webhookHeld}
+              readsHeld={right.readsHeld}
               projectOff={props.projectOff}
               listKey={listKey}
               // The pressed service leaves with the list, so focus moves on.
@@ -176,8 +176,8 @@ function triggerRight(
         );
   return {
     readOnly,
-    // The webhook's read is refused to a person without the right.
-    webhookHeld: readOnly || props.rightUnread === true,
+    // These reads are refused to a person without the right.
+    readsHeld: readOnly || props.rightUnread === true,
     asksAdmin: readOnly && nothingListed,
   };
 }

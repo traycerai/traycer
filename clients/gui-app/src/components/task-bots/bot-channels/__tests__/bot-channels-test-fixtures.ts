@@ -638,6 +638,7 @@ function answerRead(
         }
       );
     case "options.list":
+      if (!state.canEditMentions) return { kind: "forbidden" };
       if (state.optionsClosed.includes(request.query.installKey))
         return { kind: "not_connected" };
       if (state.optionsFailureByCursor !== null) {
