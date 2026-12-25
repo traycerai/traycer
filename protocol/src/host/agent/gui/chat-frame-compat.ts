@@ -9,6 +9,7 @@ import {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_CONNECTOR_CARDS_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -21,6 +22,7 @@ export {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_CONNECTOR_CARDS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -2764,12 +2766,13 @@ function projectHostCardFrame(
   const hideSkill = minor < CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR;
   const hideTrigger = minor < CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR;
   const hideDeferred = minor < CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR;
-  if (!hideDeferred) return frame;
+  if (minor >= CHAT_SUBSCRIBE_CONNECTOR_CARDS_MINOR) return frame;
   if (
-    frame.kind === "waitingTriggerStatus" ||
-    (frame.kind === "blockDelta" &&
-      isRecord(frame.event) &&
-      frame.event.deferredTriggerProposal !== undefined)
+    hideDeferred &&
+    (frame.kind === "waitingTriggerStatus" ||
+      (frame.kind === "blockDelta" &&
+        isRecord(frame.event) &&
+        frame.event.deferredTriggerProposal !== undefined))
   ) {
     requireDeferredTriggers(
       frame.kind === "blockDelta"
@@ -2781,6 +2784,10 @@ function projectHostCardFrame(
   // The host drops the completion before projection. Keep an unknown key
   // off the wire even if one gets here.
   if (frame.kind === "blockDelta" && isRecord(frame.event)) {
+    if ("webhook" in frame.event) {
+      const { webhook: _stamp, ...event } = frame.event;
+      return { ...frame, event };
+    }
     if (hideSkill && "skillChange" in frame.event) {
       const { skillChange: _stamp, ...event } = frame.event;
       return { ...frame, event };
@@ -2801,9 +2808,10 @@ function projectHostCardFrame(
     const blocks = original.filter(
       (block) =>
         !isRecord(block) ||
-        ((!hideSkill || block.skillChange === undefined) &&
+        (block.webhook === undefined &&
+          (!hideSkill || block.skillChange === undefined) &&
           (!hideTrigger || block.triggerProposal === undefined) &&
-          block.deferredTriggerProposal === undefined),
+          (!hideDeferred || block.deferredTriggerProposal === undefined)),
     );
     return blocks.length === original.length ? row : { ...row, blocks };
   });
