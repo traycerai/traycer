@@ -817,35 +817,44 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
-  it("tells somebody who reads a teammate's bot who can connect Slack, with the request to copy", async () => {
-    const user = userEvent.setup();
-    const server = new SlackChatServer(NONE);
-    server.service = {
-      ...server.service,
-      whoCanConnect: "Dana Reed",
-      requestText: "Please connect Slack to our team.",
-    };
-    const segment = proposal("slack", ASKED, false);
-    mount(server, segment, READER);
+  it.each<{ readonly provider: "slack" | "teams"; readonly name: string }>([
+    { provider: "slack", name: "Slack" },
+    { provider: "teams", name: "Teams" },
+  ])(
+    "tells somebody who reads a teammate's bot who can connect $name, with the request to copy",
+    async ({ provider, name }) => {
+      const user = userEvent.setup();
+      const server = new SlackChatServer(NONE);
+      server.service = {
+        ...server.service,
+        provider,
+        canEdit: false,
+        account: null,
+        whoCanConnect: "Dana Reed",
+        requestText: `Please connect ${name} to our team.`,
+      };
+      const segment = proposal(provider, ASKED, false);
+      mount(server, segment, READER);
 
-    await screen.findByText("Dana Reed can connect Slack");
-    expect(server.serviceRequests).toEqual([
-      {
-        op: "chat-services.list",
-        bot: { taskId: EPIC_ID, botOwnerKey: TEAMMATE, botChatId: BOT_ID },
-      },
-    ]);
-    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
-    await user.click(button("Copy request"));
+      await screen.findByText(`Dana Reed can connect ${name}`);
+      expect(server.serviceRequests).toEqual([
+        {
+          op: "chat-services.list",
+          bot: { taskId: EPIC_ID, botOwnerKey: TEAMMATE, botChatId: BOT_ID },
+        },
+      ]);
+      expect(sentence(`Add @Reviewer to ${name}`)).not.toBeNull();
+      await user.click(button("Copy request"));
 
-    await screen.findByRole("button", { name: "Copied" });
-    expect(await navigator.clipboard.readText()).toBe(
-      "Please connect Slack to our team.",
-    );
-    expect(screen.getAllByRole("button")).toHaveLength(1);
-    expect(server.base.requests).toEqual([]);
-    expectFoundOnce(segment);
-  });
+      await screen.findByRole("button", { name: "Copied" });
+      expect(await navigator.clipboard.readText()).toBe(
+        `Please connect ${name} to our team.`,
+      );
+      expect(screen.getAllByRole("button")).toHaveLength(1);
+      expect(server.base.requests).toEqual([]);
+      expectFoundOnce(segment);
+    },
+  );
 
   it("opens the bot's Channels for a service with no row of its own", () => {
     const segment = proposal("telegram", ASKED, false);
