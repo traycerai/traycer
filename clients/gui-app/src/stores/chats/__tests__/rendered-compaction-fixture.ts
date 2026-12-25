@@ -81,7 +81,10 @@ export function persistedCompaction(
   };
 }
 
-function assistantWith(block: ContentBlock): Message {
+function assistantWith(
+  block: ContentBlock,
+  imageResolutions: Extract<Message, { role: "assistant" }>["imageResolutions"],
+): Message {
   return {
     role: "assistant",
     messageId: "turn-1",
@@ -94,7 +97,31 @@ function assistantWith(block: ContentBlock): Message {
     reasoningEffort: null,
     serviceTier: null,
     envCredentialVar: null,
-    imageResolutions: [],
+    imageResolutions,
+  };
+}
+
+/**
+ * The rendered messages for one assistant row holding the decoded block, in a
+ * hook that stays mounted: `rerender` shows it the block as it reads later.
+ */
+export function renderCompactionBlock(persisted: Record<string, unknown>) {
+  // One list for every re-render, as a held record keeps its own: a new one
+  // would change the turn's cache key and hide a stale cached row.
+  const images: Parameters<typeof assistantWith>[1] = [];
+  const valueOf = (record: Record<string, unknown>): RenderedMessagesInput => ({
+    ...CANONICAL_INPUT,
+    messages: [assistantWith(contentBlockSchema.parse(record), images)],
+  });
+  const { result, rerender } = renderHook(
+    ({ value }: { value: RenderedMessagesInput }) =>
+      useRenderedMessages(value, DISPLAY_CONTEXT),
+    { initialProps: { value: valueOf(persisted) } },
+  );
+  return {
+    result,
+    rerender: (record: Record<string, unknown>) =>
+      rerender({ value: valueOf(record) }),
   };
 }
 
@@ -102,17 +129,7 @@ function assistantWith(block: ContentBlock): Message {
 export function renderedCompactionMessages(
   persisted: Record<string, unknown>,
 ): ReadonlyArray<ChatMessageModel> {
-  const block = contentBlockSchema.parse(persisted);
-  const { result } = renderHook(
-    ({ value }: { value: RenderedMessagesInput }) =>
-      useRenderedMessages(value, DISPLAY_CONTEXT),
-    {
-      initialProps: {
-        value: { ...CANONICAL_INPUT, messages: [assistantWith(block)] },
-      },
-    },
-  );
-  return result.current;
+  return renderCompactionBlock(persisted).result.current;
 }
 
 export type CompactionSegmentValue = Extract<

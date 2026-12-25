@@ -9,6 +9,7 @@ import type {
   ChatRequestSecret,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ConnectorChange } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 
@@ -110,7 +111,7 @@ export function denialNote(
 }
 
 /**
- * Find's units in a permission or secret card: what is asked for, what stands
+ * Find's units in a permission, change or secret card: what is asked for, what stands
  * under it, and the person's note. The card marks them and the projection
  * counts them, so what is counted is what can be lit; the card's fixed words
  * are in none.
@@ -139,6 +140,23 @@ export function permissionCardFindTexts(
     {
       unitId: requestCardFindUnitId(requestId, "note"),
       text: searchableLine(denialNote(settlement) ?? ""),
+    },
+  ];
+}
+
+/** The question before a change in a service, as its card draws it. */
+export function changeCardFindTexts(
+  requestId: string,
+  change: ConnectorChange,
+): ReadonlyArray<FindUnitText> {
+  return [
+    {
+      unitId: requestCardFindUnitId(requestId, "asked"),
+      text: change.question,
+    },
+    {
+      unitId: requestCardFindUnitId(requestId, "details"),
+      text: change.subject,
     },
   ];
 }

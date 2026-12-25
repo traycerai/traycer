@@ -115,7 +115,8 @@ function requestTitle(
         KIND_NOUN.input.label
       );
     case "permission": {
-      const approval = request.payload.approval;
+      const { approval, change } = request.payload;
+      if (change !== undefined) return change.question;
       if (approval.kind === "fileEdit") {
         return fileEditPathSummary(
           approval.card.operation,
