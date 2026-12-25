@@ -31,8 +31,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { SettingsSectionId } from "@/lib/settings-sections";
+import { environmentSectionShown } from "@/lib/settings-environment-pages";
+import {
+  shownSettingsSection,
+  type SettingsSectionId,
+} from "@/lib/settings-sections";
+import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 
 export type RetrospectivePageId = Extract<
   SettingsSectionId,
@@ -251,6 +258,12 @@ function SharedInUseLink(props: {
   readonly item: SharedInUseItem;
   readonly onClose: () => void;
 }): ReactNode {
+  const { page, label } = props.item;
+  const pick = useEnvironmentPick();
+  const localMcpServers = pick.kind === "local" && page === "mcp-servers";
+  const opens =
+    localMcpServers ||
+    environmentSectionShown(pick, shownSettingsSection(page));
   const names = props.item.names.join(" · ");
   return (
     <TooltipWrapper
@@ -259,18 +272,31 @@ function SharedInUseLink(props: {
       sideOffset={undefined}
       align={undefined}
     >
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        data-testid={`retrospective-link-${props.item.id}`}
-        onClick={() => {
-          props.onClose();
-          navigateToSettingsSection(props.item.page);
-        }}
-      >
-        {props.item.label}
-      </Button>
+      {opens ? (
+        <Button
+          type="button"
+          variant="link"
+          size="inline-xs"
+          data-testid={`retrospective-link-${props.item.id}`}
+          onClick={() => {
+            props.onClose();
+            if (localMcpServers) openLocalMcpServers();
+            else navigateToSettingsSection(page);
+          }}
+        >
+          {label}
+        </Button>
+      ) : (
+        <span data-testid={`retrospective-item-${props.item.id}`}>{label}</span>
+      )}
     </TooltipWrapper>
   );
+}
+
+/** A Local computer's own MCP servers are in Providers, a tab per provider. */
+function openLocalMcpServers(): void {
+  const focus = useProvidersFocusStore.getState();
+  focus.setFocusHarnessId(ORDERED_PROVIDERS[0].harnessId);
+  focus.setFocusTab("mcp");
+  navigateToSettingsSection("providers");
 }

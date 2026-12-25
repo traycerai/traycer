@@ -631,7 +631,6 @@ function EnvironmentProviders(
                   rows={cloudRailRows}
                   statusFilter
                   phone={{
-                    kind: "list",
                     revealKey: phoneReveal,
                     onReopen: () => setUserPicked(true),
                   }}
