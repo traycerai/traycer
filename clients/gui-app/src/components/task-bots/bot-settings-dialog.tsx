@@ -639,7 +639,8 @@ function ConnectorSections(props: {
   const gitlab = useGitlabChannel({
     bot: channels.bot,
     hostId: props.hostId,
-    removable: channels.canEdit && !props.busy,
+    writable: channels.canEdit && !props.busy,
+    mayChange: props.connectors.mentions.canEdit,
     sandboxRemoved,
     openConnectors: (connected) => connect("gitlab", connected),
   });

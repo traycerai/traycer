@@ -30,14 +30,20 @@ import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-c
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import {
+  buttonNamed,
   createServer,
   ENABLED_SLACK,
   GITLAB_CONNECTION,
   gitlabBot,
   isChecked,
   opsOf,
+  type GitlabBot,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { onGitlab } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
+import {
+  onGitlab,
+  openRowMenu,
+} from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 
 setupDialogChannelsHooks();
@@ -68,6 +74,41 @@ async function openHandAuthoredTrigger(
   await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
   await openService(service);
 }
+
+describe("a bot's GitLab for an owner who may not change its connectors", () => {
+  // GitLab is the only service here, so nothing else asks what may be changed.
+  function readOnlyServer(bot: GitlabBot | null): Server {
+    return createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      gitlab: { connection: GITLAB_CONNECTION, bot },
+      canEditMentions: false,
+    });
+  }
+
+  it("offers only the copy of its name", async () => {
+    const user = userEvent.setup();
+    openDialog(readOnlyServer(gitlabBot({})), OWNER_ID, false);
+    const menu = await openRowMenu(user);
+
+    await waitFor(() =>
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      ).toEqual(["Copy @reviewer-acme"]),
+    );
+  });
+
+  it("holds the tile that would add the bot at once", async () => {
+    openDialog(readOnlyServer(null), OWNER_ID, false);
+
+    await screen.findByRole("button", { name: "Add to GitLab" });
+    await waitFor(() =>
+      expect(buttonNamed("Add to GitLab").disabled).toBe(true),
+    );
+  });
+});
 
 describe("bot settings dialog GitLab project selection and recovery", () => {
   it("keeps Save off until a ticked event has a project, and on Profile for a name another bot has", async () => {

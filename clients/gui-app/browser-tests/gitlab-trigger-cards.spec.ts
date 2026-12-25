@@ -85,7 +85,7 @@ for (const { width, height } of FORMS) {
     test("c-hello-on", async ({ page }, testInfo) => {
       await open(page, "c-hello-on");
       const line = page.getByRole("button", {
-        name: "All projects · New merge requests",
+        name: "All connected projects · New merge requests",
       });
       await expect(line).toBeInViewport({ ratio: 1 });
       const told = await boxOf(page.getByText(/^GitLab is connected\./));

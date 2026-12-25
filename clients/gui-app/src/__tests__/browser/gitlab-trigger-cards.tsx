@@ -86,7 +86,7 @@ const SCENES: Readonly<Record<string, Scene>> = {
   "c-hello-on": {
     person: "Connect GitLab.",
     bot: HELLO,
-    trigger: { line: "All projects · New merge requests" },
+    trigger: { line: "All connected projects · New merge requests" },
   },
   "c-raise": {
     person:

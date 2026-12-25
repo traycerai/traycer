@@ -50,18 +50,40 @@ function isHostTooOld(chatLine: SchemaVersion | null): boolean {
   );
 }
 
+/** What somebody may do here now, of the three things there are to do. */
+function gitlabRights(args: {
+  readonly writable: boolean;
+  readonly mayChange: boolean;
+  readonly sandboxRemoved: boolean;
+}): {
+  readonly removable: boolean;
+  readonly editable: boolean;
+  /** Connectors says who can connect GitLab to somebody who can't. */
+  readonly askable: boolean;
+} {
+  const removable = args.writable && args.mayChange;
+  return {
+    removable,
+    editable: removable && !args.sandboxRemoved,
+    askable: args.writable && !args.sandboxRemoved,
+  };
+}
+
 /** GitLab in a bot's Channels. Each action applies at once, without Save. */
 export function useGitlabChannel(args: {
   readonly bot: ConnectorBotKey;
   /** The bot's own computer. */
   readonly hostId: string;
-  readonly removable: boolean;
+  /** This window may write now. */
+  readonly writable: boolean;
+  /** False for a bot's owner who may not change what it is connected to. */
+  readonly mayChange: boolean;
   readonly sandboxRemoved: boolean;
   /** Opens GitLab in Connectors, and calls back once it is connected. */
   readonly openConnectors: (connected: () => void) => void;
 }): GitlabChannel {
-  const { bot, removable, openConnectors } = args;
-  const editable = removable && !args.sandboxRemoved;
+  const { bot, openConnectors } = args;
+  const { removable, editable, askable } = gitlabRights(args);
   const hostTooOld = isHostTooOld(
     useNegotiatedStreamMethodVersion(args.hostId, "chat.subscribe"),
   );
@@ -96,7 +118,7 @@ export function useGitlabChannel(args: {
   const connect = useGitlabConnect({
     bot,
     hostId: args.hostId,
-    enabled: offered && unconnected && editable,
+    enabled: offered && unconnected && askable,
     connected,
     refused: setRefusal,
   });
@@ -120,7 +142,8 @@ export function useGitlabChannel(args: {
     removable,
     hostTooOld,
     add:
-      editable && data !== undefined && !(unconnected && connect.reading)
+      (unconnected ? askable && !connect.reading : editable) &&
+      data !== undefined
         ? () => {
             setRefusal(null);
             press();

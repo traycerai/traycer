@@ -117,9 +117,11 @@ function useMentionReads(bot: ConnectorBotKey) {
   const stamp = hashAppQueryKey(queryKey);
   const supported =
     descriptors.data?.providers.some(
-      (row) =>
-        row.bindingSchema.mentionScope !== undefined &&
-        mentionProviderOf(row.provider) !== null,
+      ({ provider, bindingSchema }) =>
+        // GitLab has its own read, but whether it may be changed is read here.
+        provider === "gitlab" ||
+        (bindingSchema.mentionScope !== undefined &&
+          mentionProviderOf(provider) !== null),
     ) === true;
   const mentions = useQuery(
     queryOptions({
