@@ -610,12 +610,23 @@ describe("the bot settings dialog's Channels section", () => {
     );
   });
 
-  it("says in a toast that a change was refused after the window closed", async () => {
+  it.each([
+    {
+      name: "says in a toast that a handle was refused",
+      failure: { kind: "channel_refused", code: "handle_taken" } as const,
+      said: [["Couldn't save Handle."]],
+    },
+    {
+      name: "says nothing of a handle that was saved",
+      failure: null,
+      said: [],
+    },
+  ])("$name after the window closed", async ({ failure, said }) => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({
       channels: [ENABLED_SLACK],
       channelUpdateGate: gate.promise,
-      channelUpdateFailure: { kind: "channel_refused", code: "handle_taken" },
+      channelUpdateFailure: failure,
     });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
@@ -636,8 +647,7 @@ describe("the bot settings dialog's Channels section", () => {
     act(() => gate.resolve());
     await writesSettled();
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
-    expect(toast.error).toHaveBeenCalledWith("Couldn't save Handle.");
+    expect(vi.mocked(toast.error).mock.calls).toEqual(said);
   });
 
   it.each([
