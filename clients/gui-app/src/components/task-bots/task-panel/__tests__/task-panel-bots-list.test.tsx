@@ -1090,17 +1090,44 @@ describe("Show archived", () => {
 
 describe("threads in the assistant task's Bots list", () => {
   it.each([
-    { task: "an ordinary task", assistantTask: false, threads: 0 },
-    { task: "the assistant task", assistantTask: true, threads: 0 },
-    { task: "the assistant task", assistantTask: true, threads: 1 },
+    {
+      task: "an ordinary task",
+      assistantTask: false,
+      threads: 0,
+      kindStated: true,
+    },
+    {
+      task: "the assistant task",
+      assistantTask: true,
+      threads: 0,
+      kindStated: true,
+    },
+    {
+      task: "the assistant task",
+      assistantTask: true,
+      threads: 1,
+      kindStated: true,
+    },
+    {
+      task: "the assistant task",
+      assistantTask: true,
+      threads: 1,
+      kindStated: false,
+    },
   ])(
-    "offers My threads and All threads where the task lists threads: $task with $threads",
-    async ({ assistantTask, threads }) => {
+    "offers My threads and All threads where the task lists threads: $task with $threads, kind stated: $kindStated",
+    async ({ assistantTask, threads, kindStated }) => {
       assistant.task = assistantTask;
       const listsThreads = !assistantTask || threads > 0;
       mountBotsList([
         bot("botA", 100),
-        ...(threads === 0 ? [] : [thread("t1", "botA", 90)]),
+        ...(threads === 0
+          ? []
+          : [
+              kindStated
+                ? thread("t1", "botA", 90)
+                : { ...thread("t1", "botA", 90), chatKind: undefined },
+            ]),
       ]);
       act(() => {
         useTaskPanelStore

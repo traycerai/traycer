@@ -1,3 +1,4 @@
+import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
@@ -10,8 +11,8 @@ export function useTaskListsThreads(epicId: string): boolean {
   return useMaybeEpicStore(
     (state) =>
       ordinaryTask ||
-      Object.values(state.chats.byId).some(
-        (chat) => chat.chatKind === "thread",
+      state.chats.allIds.some(
+        (chatId) => taskChatRole(state, chatId) === "thread",
       ),
     ordinaryTask,
   );

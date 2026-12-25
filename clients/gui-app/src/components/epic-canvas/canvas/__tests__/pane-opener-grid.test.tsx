@@ -185,18 +185,44 @@ describe("PaneOpener categorized root", () => {
   });
 
   it.each([
-    { task: "an ordinary task", assistantTask: false, threads: 0 },
-    { task: "the assistant task", assistantTask: true, threads: 0 },
-    { task: "the assistant task", assistantTask: true, threads: 1 },
+    {
+      task: "an ordinary task",
+      assistantTask: false,
+      threads: 0,
+      kindStated: true,
+    },
+    {
+      task: "the assistant task",
+      assistantTask: true,
+      threads: 0,
+      kindStated: true,
+    },
+    {
+      task: "the assistant task",
+      assistantTask: true,
+      threads: 1,
+      kindStated: true,
+    },
+    {
+      task: "the assistant task",
+      assistantTask: true,
+      threads: 1,
+      kindStated: false,
+    },
   ])(
-    "lists Threads where the task lists threads: $task with $threads",
-    ({ assistantTask, threads }) => {
+    "lists Threads where the task lists threads: $task with $threads, kind stated: $kindStated",
+    ({ assistantTask, threads, kindStated }) => {
       assistant.task = assistantTask;
       warmEpic(
         EPIC_ID,
         threads === 0
           ? []
-          : [chatProjection("thread-1", { chatKind: "thread" })],
+          : [
+              chatProjection(
+                "thread-1",
+                kindStated ? { chatKind: "thread" } : { threadOf: "bot-1" },
+              ),
+            ],
       );
 
       renderRoot("tab-threads", "group-threads");
