@@ -25368,10 +25368,31 @@ describe("<ChatTile />", () => {
             attachPdf();
             await screen.findByLabelText("Attached file report.pdf");
             await advanceLegendListTime(5_000);
+            const { chosenSignIn, signInCurrent, runSandboxVerb } =
+              poolComposerActionsTestState.auth;
+            // The case's own: a start left open by the one before is not joined.
+            const signIn = {
+              identityGeneration: 0,
+              accountGeneration: 0,
+              sessionFamily: null,
+              userId: "owner-1",
+            };
+            chosenSignIn.mockReturnValue(signIn);
+            signInCurrent.mockImplementation((asked) => asked === signIn);
+            runSandboxVerb.mockImplementation(
+              () => new Promise(() => undefined),
+            );
+            onTestFinished(() => {
+              chosenSignIn.mockReset();
+              signInCurrent.mockReset();
+              runSandboxVerb.mockReset();
+            });
             fireEvent.click(sendButton());
             await settleLegendList();
 
             // The press only starts the sandbox: the message stays in the box.
+            expect(runSandboxVerb).toHaveBeenCalledOnce();
+            expect(runSandboxVerb.mock.calls[0]).toContain("resume");
             expect(fileUploads()).toEqual([]);
             expect(
               screen.getByLabelText("Attached file report.pdf"),
