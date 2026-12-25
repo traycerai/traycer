@@ -332,6 +332,10 @@ function ItemCell(props: {
       );
     case "delivered":
       return <DeliveredDay item={item} />;
+    default: {
+      const _exhaustive: never = column;
+      return _exhaustive;
+    }
   }
 }
 
