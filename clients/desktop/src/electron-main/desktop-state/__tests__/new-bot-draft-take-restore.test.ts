@@ -56,10 +56,16 @@ const take: DraftTake = {
   kept: null,
 };
 
+/** The id of the window's own that a pick made in the box is saved under. */
+const PICKED_HERE = "picked-here";
+
 /** The New bot row left behind the Send, with what the person did there since. */
-function boxRow(since: Readonly<Record<string, unknown>>): string {
+function boxRow(
+  draftId: string,
+  since: Readonly<Record<string, unknown>>,
+): string {
   return JSON.stringify({
-    draftId: take.freshId,
+    draftId,
     draftEditId: "edit-1",
     content: null,
     ...since,
@@ -98,7 +104,7 @@ describe("putting a taken message back into a New bot box", () => {
         state: {
           draftPatchesByEpicId: { [address.key]: row },
           draftSlotsByAddress: {
-            [address.key]: { draftId: take.freshId, used: true },
+            [address.key]: { draftId: take.freshId, used: false },
           },
         },
       },
@@ -122,11 +128,13 @@ describe("putting a taken message back into a New bot box", () => {
   it.each([
     {
       since: "settings and a folder",
+      draftId: PICKED_HERE,
       row: pickedChoices,
       kept: pickedChoices,
     },
     {
       since: "settings, beside an empty paragraph",
+      draftId: PICKED_HERE,
       row: {
         content: { type: "doc", content: [{ type: "paragraph" }] },
         settings: pickedChoices.settings,
@@ -138,14 +146,22 @@ describe("putting a taken message back into a New bot box", () => {
     },
     {
       since: "a folder",
+      draftId: PICKED_HERE,
       row: { workspace: pickedChoices.workspace },
       kept: {
         settings: sentChoices.settings,
         workspace: pickedChoices.workspace,
       },
     },
-  ])("brings the message beside $since picked there", async ({ row, kept }) => {
-    await saveBox(boxRow(row));
+    {
+      since: "settings and a folder, under the id the Send left,",
+      draftId: take.freshId,
+      row: pickedChoices,
+      kept: pickedChoices,
+    },
+  ])("brings the message beside $since picked there", async (box) => {
+    const { draftId, row, kept } = box;
+    await saveBox(boxRow(draftId, row));
 
     expect(service.canRestoreChatDraftTake(take, false)).toBe(true);
     expect(service.restoreChatDraftTake(take, false)).toBe(true);
@@ -161,7 +177,7 @@ describe("putting a taken message back into a New bot box", () => {
     { holding: "text", row: { content: typed("another draft") } },
     { holding: "captures", row: { captures: { userId: "acct-a" } } },
   ])("leaves a box that holds $holding as it is", async ({ row }) => {
-    const before = boxRow({ ...pickedChoices, ...row });
+    const before = boxRow(PICKED_HERE, { ...pickedChoices, ...row });
     await saveBox(before);
 
     expect(service.canRestoreChatDraftTake(take, false)).toBe(false);
@@ -171,10 +187,10 @@ describe("putting a taken message back into a New bot box", () => {
   });
 
   it("does not put a message back again after its text was deleted", async () => {
-    await saveBox(boxRow(pickedChoices));
+    await saveBox(boxRow(PICKED_HERE, pickedChoices));
     expect(service.restoreChatDraftTake(take, false)).toBe(true);
     await service.flush();
-    const emptied = boxRow(pickedChoices);
+    const emptied = boxRow(PICKED_HERE, pickedChoices);
     await saveBox(emptied);
 
     expect(service.restoreChatDraftTake(take, false)).toBe(false);

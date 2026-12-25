@@ -3726,8 +3726,8 @@ async function installPhoneReturn(
       restorePhoneNewChat(epicId, {
         draftId,
         content: send.restoreContent ?? send.content,
-        // What the person picked in the box since the Send stays.
-        settings: current?.settings ?? send.settings,
+        settings: send.settings,
+        picked: current,
         destination: placementPickedSince(
           newConversationSurfaceKey(epicId),
           send.createdAt,

@@ -676,17 +676,24 @@ export function restorePhoneNewChat(
     readonly draftId: string;
     readonly content: JsonContent;
     readonly settings: ChatRunSettings;
+    /** What the person picked in the box since the Send: it stays. */
+    readonly picked: NewConversationModalDraftPatch | undefined;
     readonly captures: NewConversationModalDraftPatch["captures"];
     readonly destination: ReturnedSandbox | null;
   },
 ): void {
-  const { content, settings, captures, destination } = message;
+  const { content, picked, captures, destination } = message;
+  const pickedSettings = picked?.settings ?? null;
   const draftId = applyNewChatLocalPatch(
     epicId,
     {
       draftId: message.draftId,
       content,
-      settings,
+      settings: pickedSettings ?? message.settings,
+      ...(pickedSettings !== null && picked?.accountFollowsDefault === true
+        ? { accountFollowsDefault: true }
+        : {}),
+      workspace: picked?.workspace ?? null,
       captures,
       selection: null,
       ...(destination === null

@@ -4596,12 +4596,12 @@ export class DesktopStateService {
       this.draftTakeSlot(take.address) ??
       this.unstampedPreClaimSlot(take.address);
     if (slot === null) return newAddress;
-    if (slot.draftId !== take.freshId) return false;
+    if (slot.draftId === take.freshId && !slot.used) return true;
+    // A pick made in the box since is saved under an id of the window's own.
     return (
-      !slot.used ||
-      (take.address.kind === "new-chat" &&
-        !this.returnedTakeIds.has(take.freshId) &&
-        holdsChoicesOnly(slot.row))
+      take.address.kind === "new-chat" &&
+      !this.returnedTakeIds.has(take.freshId) &&
+      holdsChoicesOnly(slot.row)
     );
   }
 

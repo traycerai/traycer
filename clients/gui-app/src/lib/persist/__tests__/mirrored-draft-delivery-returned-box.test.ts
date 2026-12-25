@@ -87,11 +87,9 @@ it("puts a stopped message with its settings and sandbox into a closed, empty bo
 
 it("keeps a model picked after the Send and brings the message and sandbox", async () => {
   const o = await openBoxSend();
-  const { recordNewChatAuthoredEdit } =
-    await import("@/stores/epics/new-conversation-modal-store");
   const picked = { ...PICKED_SETTINGS, model: "picked-after-send" };
   o.newBot.getState().setSettings(address.epicId, picked);
-  recordNewChatAuthoredEdit(address.epicId);
+  await o.main.flush();
   expect(boxDraft(o)?.settings).toEqual(picked);
 
   stopOntoSandbox(o);
@@ -106,8 +104,6 @@ it("keeps a model picked after the Send and brings the message and sandbox", asy
 
 it("keeps a folder added after the Send and brings the message, settings and sandbox", async () => {
   const o = await openBoxSend();
-  const { recordNewChatAuthoredEdit } =
-    await import("@/stores/epics/new-conversation-modal-store");
   const { emptyLandingDraftWorkspaceSnapshot } =
     await import("@/stores/home/landing-draft-store");
   o.newBot
@@ -120,7 +116,7 @@ it("keeps a folder added after the Send and brings the message, settings and san
         hostId: target.hostId,
       },
     ]);
-  recordNewChatAuthoredEdit(address.epicId);
+  await o.main.flush();
   expect(boxDraft(o)?.workspace?.folders).toEqual(["/work/app"]);
 
   stopOntoSandbox(o);
