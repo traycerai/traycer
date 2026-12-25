@@ -1768,18 +1768,17 @@ describe("who the opening line says started a thread", () => {
   ): void {
     const session = warmThreads(setup);
     recordStarter(session, setup.threadIds, starterUserId);
-    drawOpening(session, setup);
+    drawOpening(session, setup, LIVE_TILE);
   }
 
-  function drawOpening(session: OpenEpicStoreHandle, setup: ThreadSetup): void {
+  function drawOpening(
+    session: OpenEpicStoreHandle,
+    setup: ThreadSetup,
+    tile: ThreadStartTile,
+  ): void {
     render(
       <PersonMembersContext value={KNOWS_DANA}>
-        {tilesTree(
-          newThreadStartQueryClient(),
-          session,
-          setup.threadIds,
-          LIVE_TILE,
-        )}
+        {tilesTree(newThreadStartQueryClient(), session, setup.threadIds, tile)}
       </PersonMembersContext>,
     );
   }
@@ -1812,13 +1811,27 @@ describe("who the opening line says started a thread", () => {
     },
   );
 
-  it("says you for the reader's own thread whose record names no starter", () => {
-    const setup = { ...DEFAULT_SETUP, anchorMessageId: null };
+  it("says you for the reader's own thread from a message, whose record names no starter", async () => {
+    threadStartHost.answerWith(
+      { chatId: THREAD_ID, ownerUserId: READER.userId },
+      "present",
+    );
+    const setup = {
+      ...DEFAULT_SETUP,
+      bot: { hostId: HOST_ID, userId: READER.userId },
+    };
     const session = warmThreads(setup);
     ownWithNoStarter(session, READER.userId);
-    drawOpening(session, setup);
+    drawOpening(session, setup, {
+      ...LIVE_TILE,
+      owner: { hostId: HOST_ID, userId: READER.userId },
+    });
 
-    expect(openingLine(THREAD_ID)).toBe(`Started by you ${AT_START}`);
+    await vi.waitFor(() =>
+      expect(openingLine(THREAD_ID)).toBe(
+        `Started by you from a message ${AT_START}`,
+      ),
+    );
   });
 
   it("says you while no starter is recorded for a thread this window created", () => {
@@ -2162,6 +2175,28 @@ describe("who the opening line says started a thread with a conversation outside
       expect(openingLine(THREAD_ID)).toBe(`Started by Priya Shah ${AT_START}`);
     },
   );
+
+  it("says you for the reader's own thread that they wrote first in, whose record names no starter", () => {
+    openThread({ outside: false, starterUserId: null })(
+      [fromMember("m-0", READER.userId)],
+      null,
+    );
+
+    expect(openingLine(THREAD_ID)).toBe(`Started by you ${AT_START}`);
+  });
+
+  it("names no one for the reader's own thread that nothing marks as outside, until its first message loads", () => {
+    const records = Array.from({ length: 30 }, (_unused, index) =>
+      fromOutside(`m-${String(index)}`, "Priya Shah", {}),
+    );
+    const show = openThread({ outside: false, starterUserId: null });
+    const end = onlyTheEndOf(records);
+    show(hydratedRecords(end).messages, end);
+    expect(openingLine(THREAD_ID)).toBe(`Started ${AT_START}`);
+
+    show(records, null);
+    expect(openingLine(THREAD_ID)).toBe(`Started by Priya Shah ${AT_START}`);
+  });
 
   it("names no one until the first message of a long thread loads, and never a later writer", () => {
     const records = [

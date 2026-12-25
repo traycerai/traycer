@@ -90,8 +90,11 @@ function openerOfMessage(message: ChatMessage): ThreadOpener | null {
 /**
  * Who started a thread: for one with a conversation outside Traycer, the
  * writer of its first message, since its record names the account it runs
- * under; for any other, the starter its record names. `null` where that is
- * not known, or is a person nothing here can name.
+ * under; for any other, the starter its record names. A record that names
+ * none (a copy from another computer, one made before the field) is the
+ * reader's where they own the thread and it starts from a message or with
+ * their own words. `null` where the starter is not known, or is a person
+ * nothing here can name.
  */
 export function useThreadStarter(
   chatId: string,
@@ -105,12 +108,14 @@ export function useThreadStarter(
   // Its record may not be back yet, but this window's person made it.
   const createdHere = useChatCreatedHere(chatId);
   const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
-  const recorded = useEpicStore((s) => recordedStarterOf(s, chatId, viewerId));
+  const recorded = useEpicStore((s) => recordedStarterOf(s, chatId));
+  const readersOwn = useEpicStore((s) => readersOwnOf(s, chatId, viewerId));
   const identify = usePersonIdentityResolver();
   return decideThreadStarter({
     outsideRecord,
     opener,
     recorded,
+    readersOwn,
     createdHere,
     viewerId,
     nameOf: (userId) => identify(userId)?.displayName ?? null,
@@ -121,11 +126,12 @@ function decideThreadStarter(input: {
   readonly outsideRecord: boolean;
   readonly opener: ThreadOpener | null;
   readonly recorded: string | null;
+  readonly readersOwn: ReadersOwn | null;
   readonly createdHere: boolean;
   readonly viewerId: string | null;
   readonly nameOf: (userId: string) => string | null;
 }): ThreadStarter | null {
-  const { outsideRecord, opener, recorded, createdHere, viewerId, nameOf } =
+  const { outsideRecord, opener, recorded, readersOwn, viewerId, nameOf } =
     input;
   const person = (userId: string): ThreadStarter | null => {
     if (userId === viewerId) return YOU;
@@ -133,20 +139,24 @@ function decideThreadStarter(input: {
     return name === null ? null : { kind: "named", name };
   };
   if (outsideRecord || (opener !== null && opener.kind !== "member")) {
-    return outsideThreadStarter(opener, recorded, viewerId, person);
+    const creator = recorded ?? (readersOwn === null ? null : viewerId);
+    return outsideThreadStarter(opener, creator, viewerId, person);
   }
   if (recorded !== null) return person(recorded);
-  return createdHere ? YOU : null;
+  if (input.createdHere || readersOwn === "anchored") return YOU;
+  return readersOwn !== null && opener !== null && opener.value === null
+    ? YOU
+    : null;
 }
 
 function outsideThreadStarter(
   opener: ThreadOpener | null,
-  recorded: string | null,
+  creator: string | null,
   viewerId: string | null,
   person: (userId: string) => ThreadStarter | null,
 ): ThreadStarter | null {
   if (opener === null) return null;
-  if (opener.kind === "creator" && recorded === viewerId) {
+  if (opener.kind === "creator" && creator === viewerId) {
     return viewerId === null ? null : YOU;
   }
   if (opener.kind === "member") {
@@ -155,24 +165,32 @@ function outsideThreadStarter(
   return opener.value === null ? null : { kind: "named", name: opener.value };
 }
 
-/**
- * The starter a thread's record names. One that names none (a copy from
- * another computer, a record made before the field) counts as the reader's
- * where they own the thread, as in the Bots list (`startedByViewer`).
- */
-function recordedStarterOf(
-  s: OpenEpicState,
-  chatId: string,
-  viewerId: string | null,
-): string | null {
+function recordedStarterOf(s: OpenEpicState, chatId: string): string | null {
   if (!Object.hasOwn(s.chats.byId, chatId)) return null;
   const chat = s.chats.byId[chatId];
-  const starter = recordedStarter(
+  return recordedStarter(
     s.chatRecordStarters,
     chat.userId,
     chat.hostId,
     chatId,
   );
-  if (starter !== null) return starter;
-  return chat.userId === viewerId ? viewerId : null;
+}
+
+/**
+ * A thread the reader owns, by whether it starts from a message. One from
+ * outside belongs to its bot's owner too, and a copy of its record may not say
+ * it came from there, but only a thread somebody opened in Traycer has the
+ * message it started from.
+ */
+type ReadersOwn = "anchored" | "unanchored";
+
+function readersOwnOf(
+  s: OpenEpicState,
+  chatId: string,
+  viewerId: string | null,
+): ReadersOwn | null {
+  if (viewerId === null || !Object.hasOwn(s.chats.byId, chatId)) return null;
+  const chat = s.chats.byId[chatId];
+  if (chat.userId !== viewerId) return null;
+  return chat.anchorMessageId === undefined ? "unanchored" : "anchored";
 }
