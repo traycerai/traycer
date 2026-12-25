@@ -8642,6 +8642,19 @@ describe("two fingers on an embedded page", () => {
         session.dispatch(ROOT_TARGET, touchCommand(type, points)),
       ).resolves.toMatchObject({ ok: true });
     };
+    let seconds = 5;
+    /** As `step`, 16 ms on, from a host that sends both fingers in one step. */
+    const pairedStep = async (
+      type: TouchCommand["type"],
+      points: TouchCommand["touchPoints"],
+    ): Promise<void> => {
+      seconds += 0.016;
+      const command = { ...touchCommand(type, points), timestamp: seconds };
+      session.touchArrived(command, true);
+      await expect(
+        session.dispatch(ROOT_TARGET, command),
+      ).resolves.toMatchObject({ ok: true });
+    };
     /** Touch steps sent to `sessionId`, without the count-balancing lifts. */
     const sentTo = (sessionId: string | undefined) =>
       harness
@@ -8657,28 +8670,14 @@ describe("two fingers on an embedded page", () => {
             ? []
             : [{ type: params["type"], touchPoints: points }];
         });
-    return { harness, embedSession, report, step, sentTo };
+    return { harness, embedSession, report, step, pairedStep, sentTo };
   }
 
   it("sends a long paired move on an embedded page as one command without splitting", async () => {
     const tab = await embedTab();
-    const sendPaired = async (
-      type: "touchStart" | "touchMove",
-      points: readonly {
-        readonly id: number;
-        readonly x: number;
-        readonly y: number;
-      }[],
-    ): Promise<void> => {
-      const cmd = touchCommand(type, points);
-      tab.harness.session.touchArrived(cmd, true);
-      await expect(
-        tab.harness.session.dispatch(ROOT_TARGET, cmd),
-      ).resolves.toMatchObject({ ok: true });
-    };
-    await sendPaired("touchStart", [FIRST]);
-    await sendPaired("touchStart", [FIRST, SECOND]);
-    await sendPaired("touchMove", [
+    await tab.pairedStep("touchStart", [FIRST]);
+    await tab.pairedStep("touchStart", [FIRST, SECOND]);
+    await tab.pairedStep("touchMove", [
       { id: 1, x: 70, y: 200 },
       { id: 2, x: 180, y: 200 },
     ]);
@@ -8687,6 +8686,184 @@ describe("two fingers on an embedded page", () => {
       .sentTo(tab.embedSession())
       .filter(({ type }) => type === "touchMove");
     expect(moves).toHaveLength(1);
+  });
+
+  /** From a paired host, the second finger lands while the first scrolls. */
+  async function joinedScroll(density: number) {
+    const tab = await embedTab();
+    if (density !== 1) {
+      await tab.harness.session.setViewportDensityOverride({
+        width: 390,
+        height: 844,
+        deviceScaleFactor: density,
+        scale: density,
+        boxScale: density,
+      });
+    }
+    await tab.pairedStep("touchStart", [FIRST]);
+    tab.report(["landed", "taken", "scroll"]);
+    await tab.pairedStep("touchMove", [{ ...FIRST, y: 240 }]);
+    const before = tab.harness.touchCommands().length;
+    await tab.pairedStep("touchStart", [{ ...FIRST, y: 240 }, SECOND]);
+    /** Every touch step since, with the lifts that even Chromium's count. */
+    const commands = () =>
+      tab.harness
+        .touchCommands()
+        .slice(before)
+        .map(({ params }) => params);
+    const sent = () =>
+      commands().map(({ type, touchPoints }) => ({ type, touchPoints }));
+    return { tab, commands, sent };
+  }
+
+  const JOINED = {
+    type: "touchStart",
+    touchPoints: [
+      { id: 0, x: 80, y: 30 },
+      { id: 1, x: 180, y: 50 },
+    ],
+  };
+  const EVENED_OUT = {
+    type: "touchEnd",
+    touchPoints: [expect.objectContaining({ id: UNUSED_TOUCH_ID })],
+  };
+
+  it("lets a scroll go on with a second finger that joins it, for a host that sends both in one step", async () => {
+    const { tab, sent } = await joinedScroll(1);
+
+    await tab.pairedStep("touchMove", [
+      { ...FIRST, y: 210 },
+      { ...SECOND, y: 230 },
+    ]);
+
+    expect(sent()).toEqual([
+      JOINED,
+      EVENED_OUT,
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 80, y: 0 },
+          { id: 1, x: 180, y: 20 },
+        ],
+      },
+    ]);
+  });
+
+  it("lands both fingers anew at their true places once those that scrolled on together pinch, and then zooms the tab", async () => {
+    const { tab, commands, sent } = await joinedScroll(2);
+    await tab.pairedStep("touchMove", [
+      { id: 1, x: 90, y: 240 },
+      { id: 2, x: 230, y: 260 },
+    ]);
+
+    expect(sent()).toEqual([
+      {
+        type: "touchStart",
+        touchPoints: [
+          { id: 0, x: 80, y: 40 },
+          { id: 1, x: 180, y: 50 },
+        ],
+      },
+      EVENED_OUT,
+      { type: "touchCancel", touchPoints: [] },
+      { type: "touchStart", touchPoints: JOINED.touchPoints.slice(0, 1) },
+      JOINED,
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 60, y: 30 },
+          { id: 1, x: 200, y: 50 },
+        ],
+      },
+      EVENED_OUT,
+    ]);
+    // They land where and when they last were, so the move has a speed.
+    const [joined, , ...anew] = commands().map(({ timestamp }) => timestamp);
+    expect(joined).toBeLessThan(5.048);
+    expect(anew.slice(0, 3)).toEqual([joined, joined, joined]);
+    expect(anew[3]).toBeCloseTo(5.064);
+
+    tab.report(["landed", "joined", "taken"]);
+    await tab.pairedStep("touchMove", [
+      { id: 1, x: 70, y: 240 },
+      { id: 2, x: 250, y: 260 },
+    ]);
+    expect(
+      tab.harness.webContents.debugger.commands.map(({ method }) => method),
+    ).toContain("Emulation.setPageScaleFactor");
+  });
+
+  it("leaves both fingers scrolling when they part on a page whose style keeps a pinch", async () => {
+    const { tab, sent } = await joinedScroll(1);
+    tab.report(["joined", "refused"]);
+
+    await tab.pairedStep("touchMove", [
+      { id: 1, x: 90, y: 240 },
+      { id: 2, x: 230, y: 260 },
+    ]);
+
+    expect(sent().map(({ type }) => type)).toEqual([
+      "touchStart",
+      "touchEnd",
+      "touchMove",
+    ]);
+  });
+
+  it.each([
+    {
+      what: "lands both fingers of a pinch anew for a host that sends both in one step",
+      isPaired: true,
+      sent: ["touchCancel", "touchStart", "touchStart", "touchMove"],
+    },
+    {
+      what: "lets the fingers of a pinch go on for an older host",
+      isPaired: false,
+      sent: ["touchMove"],
+    },
+  ])(
+    "$what, where the page told only after the second one landed that Chromium has the first",
+    async ({ isPaired, sent }) => {
+      const tab = await embedTab();
+      const step = isPaired ? tab.pairedStep : tab.step;
+      await step("touchStart", [FIRST]);
+      await step("touchStart", [FIRST, SECOND]);
+      tab.report(["landed", "taken"]);
+      const before = tab.sentTo(tab.embedSession()).length;
+
+      await step("touchMove", [
+        { id: 1, x: 90, y: 260 },
+        { id: 2, x: 230, y: 260 },
+      ]);
+
+      expect(
+        tab
+          .sentTo(tab.embedSession())
+          .slice(before)
+          .map(({ type }) => type),
+      ).toEqual(sent);
+    },
+  );
+
+  it("asks the page anew about a finger that joins two it had let go", async () => {
+    const tab = await embedTab();
+    await tab.pairedStep("touchStart", [FIRST]);
+    await tab.pairedStep("touchStart", [FIRST, SECOND]);
+    tab.report(["landed", "joined", "taken", "scroll"]);
+    await tab.pairedStep("touchEnd", [SECOND]);
+    await tab.pairedStep("touchStart", [FIRST, { ...SECOND, id: 3 }]);
+    const before = tab.sentTo(tab.embedSession()).length;
+
+    await tab.pairedStep("touchMove", [
+      { id: 1, x: 90, y: 260 },
+      { id: 3, x: 230, y: 260 },
+    ]);
+
+    expect(
+      tab
+        .sentTo(tab.embedSession())
+        .slice(before)
+        .map(({ type }) => type),
+    ).toEqual(["touchCancel", "touchStart", "touchStart", "touchMove"]);
   });
 
   it("lands both fingers where they are when a second one lands after Chromium took the first", async () => {
