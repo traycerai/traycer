@@ -725,7 +725,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
   it("sends the bearer and asks for JSON, with no proxy header for a null proxy token", async () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
-    await call(transport, { op: "bindings.list", bot: BOT });
+    await call(transport, { op: "mentions.list", bot: BOT });
 
     expect(sent[0]?.request.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
@@ -737,7 +737,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
     await botConnectorSettingsViaHttp(BASE, BEARER, PROXY, transport, {
-      op: "bindings.list",
+      op: "mentions.list",
       bot: BOT,
     });
 
