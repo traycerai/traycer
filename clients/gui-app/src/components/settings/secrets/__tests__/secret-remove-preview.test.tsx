@@ -31,6 +31,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
   },
 }));
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
+  useRegisteredHostEnvironmentAnswers: () => reads.statuses,
   useRegisteredHostEnvironmentStatuses: () => ({
     statuses: reads.statuses,
     failedHostIds: new Set(),

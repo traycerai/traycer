@@ -13,6 +13,7 @@ import {
   markedDispatchRetryable,
   pendingDispatchInFlight,
   recordMarkedWakeFailure,
+  recordObservedMarkedReceipt,
   recordObservedMarkedUncertainty,
   retryMarkedPendingDispatch,
   runMarkedPendingDispatch,
@@ -3647,6 +3648,101 @@ function MarkedPendingDispatchDriver(props: {
     send,
     settingsStopNow,
   ]);
+  return (
+    <MarkedReceiptFromChat
+      send={send}
+      dispatch={dispatch}
+      environment={environment}
+    />
+  );
+}
+
+/**
+ * An uncertain claim whose chat holds its message was taken by the host, so
+ * its receipt is recorded and the row stops asking for a Retry. The chat
+ * merely existing says nothing about the message.
+ */
+function MarkedReceiptFromChat(props: {
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly environment: PendingSendFacts;
+}): ReactNode {
+  const { send, dispatch, environment } = props;
+  const messageId = dispatch.input.initialMessage?.messageId;
+  // A sleeping sandbox is not dialled for this.
+  const asks =
+    dispatch.status === "uncertain" &&
+    messageId !== undefined &&
+    environment.host === "awake";
+  const handle = useChatSessionHandleForContainer(
+    send.epicId,
+    dispatch.input.chatId,
+    dispatch.input.hostId,
+    asks,
+  );
+  return !asks || handle === null ? null : (
+    <MarkedReceiptFromChatRows
+      send={send}
+      dispatch={dispatch}
+      messageId={messageId}
+      handle={handle}
+    />
+  );
+}
+
+function MarkedReceiptFromChatRows(props: {
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly messageId: string;
+  readonly handle: ChatSessionStoreHandle;
+}): ReactNode {
+  const { send, dispatch, messageId, handle } = props;
+  const taken = useStore(
+    handle.store,
+    (state) =>
+      state.snapshotLoaded &&
+      state.messages.some(
+        (row) => row.role === "user" && row.messageId === messageId,
+      ),
+  );
+  // Each ask reloads the record, which must not restart the delays.
+  const claim = JSON.stringify([dispatch.input, dispatch.delivery]);
+  const latestClaim = useRef(dispatch);
+  useLayoutEffect(() => {
+    latestClaim.current = dispatch;
+  }, [dispatch]);
+  const { id, epicId } = send;
+  useEffect(() => {
+    if (!taken) return;
+    const asked = latestClaim.current;
+    let disposed = false;
+    const ownership = holdPendingSandboxSendOwnership(id);
+    void ownership.ready
+      .then(async (granted) => {
+        if (disposed || !granted) return;
+        const reservation = capturePendingSandboxSendReservation(id);
+        if (reservation === null) return;
+        const recorded = await recordObservedMarkedReceipt(
+          id,
+          asked,
+          reservation,
+          () => !disposed,
+        );
+        if (recorded !== "recorded") return;
+        useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(id));
+        dropDeliveredNewBotPin(epicId, asked.delivery.hostId);
+      })
+      .catch(() => {
+        appLogger.errorWithFields(
+          "[pending-send] marked receipt was not recorded",
+          { pendingId: id },
+        );
+      });
+    return () => {
+      disposed = true;
+      ownership.release();
+    };
+  }, [claim, epicId, id, taken]);
   return null;
 }
 
