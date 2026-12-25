@@ -31,6 +31,7 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
   shown("incidents", "Four are still open."),
   shown("incidents-resolved", "Checkout errors started"),
+  shown("notes", "Added a note on 5 incidents"),
   shown("waited", "The payments one still needs someone."),
   shown("ask-asked", "Add to Slack"),
   {

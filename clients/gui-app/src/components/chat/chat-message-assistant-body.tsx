@@ -115,7 +115,7 @@ import {
 import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
 import {
   drawnConnectorLine,
-  isTriggerConnectorLineOnly,
+  isConnectorLineOnly,
 } from "@/components/courier/courier-connector-lines";
 import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
@@ -2316,7 +2316,7 @@ export function AssistantSegment({
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
       const connectorLine = drawnConnectorLine(segment.connectorLine);
-      if (connectorLine !== null && isTriggerConnectorLineOnly(segment)) {
+      if (connectorLine !== null && isConnectorLineOnly(segment)) {
         return (
           <CourierConnectorLine segmentId={segment.id} line={connectorLine} />
         );

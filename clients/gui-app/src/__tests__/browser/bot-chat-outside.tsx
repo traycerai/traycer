@@ -88,6 +88,7 @@ import "@/index.css";
  * `cant`, `added`, `dismissed`), `lines`, `lines-permissions` and `raise`.
  * `incidents` is a card of five PagerDuty incidents with one of them resolved,
  * and `incidents-resolved` a day of resolved ones before an open one.
+ * `notes` is what the bot added to them: a note on one, then on five at once.
  * `waited` is what came in while the bot's computer, a Mac, was off.
  * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
  */
@@ -366,6 +367,40 @@ function resolvedIncidentsTranscript(): ChatMessage[] {
   ];
 }
 
+/** The row under the bot's words for the notes it added in PagerDuty. */
+function noted(id: string, line: string, page: string): ToolSegment {
+  return {
+    ...toolSegment(id, "traycer_pagerduty_note"),
+    connectorLine: {
+      kind: "changed",
+      provider: "pagerduty",
+      outcome: "done",
+      line,
+      url: `https://acme.pagerduty.com/${page}`,
+      always: null,
+    },
+  };
+}
+
+function notesTranscript(): ChatMessage[] {
+  return [
+    ...incidents(0, 27, STORM.slice(0, 1), "triggered"),
+    turn(1, [
+      sendTool(
+        "cause",
+        "Checkout errors started two minutes after the 14:20 deploy.",
+      ),
+      noted("note", "Added a note on the incident", "incidents/Q27"),
+      post("told-slack", "Checkout is failing since the deploy.", POSTED),
+    ]),
+    ...incidents(2, 28, STORM, "triggered"),
+    turn(7, [
+      sendTool("failover", "One database failover caused all five."),
+      noted("notes", "Added a note on 5 incidents", "incidents"),
+    ]),
+  ];
+}
+
 function waitedTranscript(): ChatMessage[] {
   return [
     turn(0, [
@@ -483,6 +518,7 @@ function transcript(): ChatMessage[] {
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "incidents") return incidentsTranscript();
   if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
+  if (VIEW === "notes") return notesTranscript();
   if (VIEW === "waited") return waitedTranscript();
   if (VIEW === "raise") return raiseTranscript();
   if (VIEW.startsWith("lines")) return linesTranscript();

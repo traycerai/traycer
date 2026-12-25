@@ -30,12 +30,18 @@ export function drawnConnectorLine(
   }
 }
 
+/** The tools whose quiet lines the computer writes as blocks of their own. */
+const LINE_TOOLS: ReadonlySet<string> = new Set([
+  "traycer_propose_trigger",
+  "traycer_pagerduty_note",
+]);
+
 /**
- * Whether a call is the block the computer writes for a trigger's quiet line
- * (`traycer_propose_trigger` with no proposal of its own), which draws only
- * that line even in the Detailed view.
+ * Whether a call is a block the computer wrote for a quiet line alone, a
+ * trigger's or a PagerDuty note's, which draws only that line even in the
+ * Detailed view.
  */
-export function isTriggerConnectorLineOnly(segment: {
+export function isConnectorLineOnly(segment: {
   readonly toolName: string;
   readonly triggerProposal?: unknown;
   readonly deferredTriggerProposal?: unknown;
@@ -45,7 +51,7 @@ export function isTriggerConnectorLineOnly(segment: {
     drawnConnectorLine(segment.connectorLine) !== null &&
     segment.triggerProposal === undefined &&
     segment.deferredTriggerProposal === undefined &&
-    traycerToolName(segment.toolName) === "traycer_propose_trigger"
+    LINE_TOOLS.has(traycerToolName(segment.toolName))
   );
 }
 
