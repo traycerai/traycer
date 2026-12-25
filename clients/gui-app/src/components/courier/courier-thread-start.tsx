@@ -1,6 +1,7 @@
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import type { ReactNode } from "react";
+import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { displayTitle } from "@/lib/display-title";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
@@ -100,6 +101,7 @@ function ThreadOpening(props: {
   const readingWidth = useReadingWidthStyle();
   return (
     <div
+      data-chat-find-unit={THREAD_OPENING_FIND_ID}
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
         "pt-6 pb-4",
@@ -114,7 +116,9 @@ function ThreadOpening(props: {
         <h2 className="m-0 mt-1.5 text-title-md font-bold text-foreground">
           {displayTitle(title, "thread")}
         </h2>
-        <p className="m-0 text-ui-sm text-muted-foreground">{line}</p>
+        <p data-find-skip="" className="m-0 text-ui-sm text-muted-foreground">
+          {line}
+        </p>
       </div>
       {message === null ? null : (
         <CourierThreadStartMessage

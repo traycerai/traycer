@@ -136,6 +136,7 @@ import {
   toggleGitDiffBundleFileCollapsed,
   toggleSnapshotDiffBundleFileCollapsed,
   rebindPendingBrowserTile,
+  showDashboardTileTab,
   updateBrowserTileViewportPreset,
   updateHtmlArtifactVersion,
   updateFileArtifactVersion,
@@ -161,6 +162,7 @@ import {
   type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
 import {
+  isChatOpeningTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -781,6 +783,12 @@ export interface EpicCanvasStore {
     tabId: string,
     tileInstanceId: string,
     viewportPreset: BrowserViewViewportPresetId,
+  ) => void;
+  /** Turns the open dashboard tile, if there is one, to a tab or the first. */
+  showDashboardTileTabInTab: (
+    tabId: string,
+    tileId: string,
+    dashboardTabId: string | null,
   ) => void;
   updateCommGraphTileViewInTab: (
     tabId: string,
@@ -1429,6 +1437,7 @@ function captureClosedTilePayloads(
   const removed = Object.entries(before).flatMap(([instanceId, ref]) =>
     ref !== undefined &&
     (ref.type !== "chat-draft" || keepClosedDraftTile(ref.id)) &&
+    !isChatOpeningTileRef(ref) &&
     after[instanceId] === undefined &&
     !(ref.type === "browser-session" && ref.pending !== undefined)
       ? [ref]
@@ -3156,6 +3165,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 tileInstanceId,
                 viewportPreset,
               ),
+            ),
+          );
+        },
+
+        showDashboardTileTabInTab: (tabId, tileId, dashboardTabId) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              showDashboardTileTab(canvas, tileId, dashboardTabId),
             ),
           );
         },

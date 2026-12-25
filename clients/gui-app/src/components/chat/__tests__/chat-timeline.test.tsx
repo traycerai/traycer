@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -18,16 +19,26 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { LegendListRef } from "@legendapp/list/react";
 import type {
   ChatMessageActions,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
-import { ChatTimeline } from "@/components/chat/chat-timeline";
+import {
+  ChatTimeline,
+  SeededChatTimeline,
+} from "@/components/chat/chat-timeline";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME } from "@/components/chat/chat-navigation-highlight";
-import { PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE } from "@/components/chat/chat-timeline-panel-resize-snapshot";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { beginPanelResizeInteraction } from "@/lib/layout/panel-resizing-class";
 import {
@@ -456,7 +467,7 @@ describe("ChatTimeline", () => {
     expect(mountedMessageRows(container).length).toBe(0);
   });
 
-  it("sets data-message-id and role-specific contain-intrinsic-size classes on row wrappers", async () => {
+  it("sets data-message-id and layout containment on row wrappers", async () => {
     const messages: ReadonlyArray<ChatMessageModel> = [
       makeMessage(0, "user"),
       makeMessage(1, "assistant"),
@@ -485,10 +496,6 @@ describe("ChatTimeline", () => {
 
     expect(userClass).toContain("[contain:layout_paint_style]");
     expect(assistantClass).toContain("[contain:layout_paint_style]");
-    expect(userClass).toContain("[contain-intrinsic-size:auto_8rem]");
-    expect(assistantClass).toContain("[contain-intrinsic-size:auto_14rem]");
-    expect(userClass).not.toContain("[contain-intrinsic-size:auto_14rem]");
-    expect(assistantClass).not.toContain("[contain-intrinsic-size:auto_8rem]");
   });
 
   it("forwards getMessageActions, backgroundToolBlockIds, and nextStepActions into ChatMessage", async () => {
@@ -1175,29 +1182,22 @@ describe("ChatTimeline", () => {
   describe("panel-resize freeze (ticket 23 D20 port)", () => {
     const PANEL_RESIZING_CLASS = "traycer-panel-resizing";
 
+    beforeEach(() => {
+      // The width every row computes to on its own.
+      const sheet = document.createElement("style");
+      sheet.setAttribute("data-list-width", "");
+      sheet.textContent = "[data-row-key] { width: 640px; }";
+      document.head.append(sheet);
+    });
+
     afterEach(() => {
       // Defensive: a test that throws before its own stop() must not leak
-      // the class/markers into a later test.
+      // the class into a later test.
       document.documentElement.classList.remove(PANEL_RESIZING_CLASS);
+      document.head.querySelector("[data-list-width]")?.remove();
     });
 
-    it("every row carries the marker-scoped freeze selector targeting only unmarked rows", async () => {
-      const messages = [makeMessage(0, "user")];
-      const { container } = renderTimeline({ messages });
-      await settleLegendList();
-      await waitFor(() => {
-        expect(mountedMessageRows(container).length).toBe(1);
-      });
-
-      const row = container.querySelector<HTMLElement>(
-        '[data-message-id="message-0"]',
-      );
-      expect(row?.className).toContain(
-        "[.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-      );
-    });
-
-    it("marks exactly the geometrically visible rows at drag start and clears every marker at drag end", async () => {
+    it("holds exactly the rows out of view at their width from drag start to drag end", async () => {
       const messages = [
         makeMessage(0, "user"),
         makeMessage(1, "assistant"),
@@ -1233,25 +1233,21 @@ describe("ChatTimeline", () => {
       expect(
         document.documentElement.classList.contains(PANEL_RESIZING_CLASS),
       ).toBe(true);
-      expect(row0.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(
-        "true",
-      );
-      expect(row1.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(
-        "true",
-      );
-      expect(row2.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+      expect(row0.style.width).toBe("");
+      expect(row1.style.width).toBe("");
+      expect(row2.style.width).toBe("640px");
 
       stop();
 
       expect(
         document.documentElement.classList.contains(PANEL_RESIZING_CLASS),
       ).toBe(false);
-      expect(row0.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
-      expect(row1.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
-      expect(row2.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+      expect(row0.style.width).toBe("");
+      expect(row1.style.width).toBe("");
+      expect(row2.style.width).toBe("");
     });
 
-    it("clears this timeline's own markers on unmount, even mid-drag", async () => {
+    it("releases this timeline's own rows on unmount, even mid-drag", async () => {
       const messages = [makeMessage(0, "user"), makeMessage(1, "assistant")];
       const { container, listRef, unmount } = renderTimeline({ messages });
       await settleLegendList();
@@ -1266,16 +1262,16 @@ describe("ChatTimeline", () => {
         '[data-message-id="message-0"]',
       );
       if (!row) throw new Error("row not found");
-      row.getBoundingClientRect = () => rectOf(0, 100);
+      row.getBoundingClientRect = () => rectOf(1000, 100);
 
       const stop = beginPanelResizeInteraction(1, () => undefined);
-      expect(row.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe("true");
+      expect(row.style.width).toBe("640px");
 
       expect(() => {
         unmount();
       }).not.toThrow();
 
-      expect(row.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+      expect(row.style.width).toBe("");
 
       // The now-unregistered participant must not be invoked (and must not
       // throw) when the drag ends afterward.
@@ -1306,13 +1302,13 @@ describe("ChatTimeline", () => {
         '[data-message-id="message-0"]',
       );
       if (!row) throw new Error("row not found");
-      row.getBoundingClientRect = () => rectOf(0, 100);
+      row.getBoundingClientRect = () => rectOf(1000, 100);
 
       const stop = beginPanelResizeInteraction(1, () => undefined);
       // Only ONE capture ran for the currently-mounted timeline - the first
       // (unmounted) instance's participant was unregistered, not left
-      // dangling to double-mark or throw against detached DOM.
-      expect(row.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe("true");
+      // dangling to throw against detached DOM.
+      expect(row.style.width).toBe("640px");
       stop();
     });
   });
@@ -1738,6 +1734,94 @@ describe("ChatTimeline LegendList strict-edge policy config", () => {
       data: false,
       size: true,
     });
+  });
+});
+
+describe("SeededChatTimeline", () => {
+  /** A scroller jsdom gives no layout: its sizes are set, its position clamped. */
+  function mountScroller() {
+    const resizes: Array<() => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizes.push(() => callback([], this));
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const view = render(
+      <SeededChatTimeline rows={[]} contentInsetEndAdjustment={0} />,
+    );
+    const scroller = view.container.firstElementChild;
+    if (scroller === null) throw new Error("expected the scroller");
+    let height = 1000;
+    let top = 0;
+    Object.defineProperties(scroller, {
+      clientHeight: { get: () => 400 },
+      scrollHeight: { get: () => height },
+      scrollTop: {
+        get: () => top,
+        set: (next: number) => {
+          top = Math.min(next, height - 400);
+        },
+      },
+    });
+    const resize = (next: number): void => {
+      height = next;
+      resizes.at(-1)?.();
+    };
+    resize(1000);
+    return {
+      resize,
+      inset: (next: number, grownTo: number): void => {
+        height = grownTo;
+        view.rerender(
+          <SeededChatTimeline rows={[]} contentInsetEndAdjustment={next} />,
+        );
+        resizes.at(-1)?.();
+      },
+      scrollTo: (next: number): void => {
+        top = next;
+        fireEvent.scroll(scroller);
+      },
+      top: (): number => top,
+    };
+  }
+
+  it("leaves the position alone once the person scrolled up", () => {
+    const list = mountScroller();
+    list.scrollTo(100);
+
+    list.resize(1200);
+    expect(list.top()).toBe(100);
+    list.inset(80, 1300);
+    expect(list.top()).toBe(100);
+  });
+
+  it("follows the end while the person is at it", () => {
+    const list = mountScroller();
+    expect(list.top()).toBe(600);
+
+    list.resize(1200);
+    expect(list.top()).toBe(800);
+    list.inset(80, 1300);
+    expect(list.top()).toBe(900);
+  });
+
+  it("follows the end again once the person is back at it", () => {
+    const list = mountScroller();
+    list.scrollTo(100);
+    list.scrollTo(600);
+
+    list.resize(1200);
+
+    expect(list.top()).toBe(800);
   });
 });
 

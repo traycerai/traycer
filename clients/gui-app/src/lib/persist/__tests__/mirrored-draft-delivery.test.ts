@@ -21,6 +21,7 @@ import {
   identity,
   target,
 } from "./mirrored-draft-delivery-test-support";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 it("holds a confirmed mirrored delivery through a failed ledger write and Clear", async () => {
   const { main, ledger, renderer } = await start();
@@ -36,9 +37,7 @@ it("holds a confirmed mirrored delivery through a failed ledger write and Clear"
   expect(ledger.view().deliveries).toMatchObject([
     { draftId, deleteTarget: target },
   ]);
-  expect(
-    await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-  ).toContain(draftId);
+  expect(savedLandingSends(main.directory)).toContain(draftId);
 });
 
 it.each(["first press", "retry after host refusal", "restored window"])(

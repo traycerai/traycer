@@ -13,8 +13,9 @@ import { useLiveActivityPromote } from "@/components/chat/segments/live-activity
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import {
-  useCardFind,
   type CardFind,
+  useCardFind,
+  useOpenedByFind,
 } from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
@@ -31,10 +32,11 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
-  | "Connector";
+  | "Connector"
+  | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector";
+  readonly kind: "Trigger" | "Connector" | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
@@ -43,6 +45,12 @@ interface ProposalRequest {
   readonly body: ReactNode;
   readonly footer: ReactNode;
 }
+
+const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
+  Trigger: "Proposed trigger",
+  Connector: "Proposed connector",
+  Dashboard: "Dashboard request",
+};
 
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
 
@@ -62,12 +70,14 @@ export function ProposalRequestShell({
     verdict === "Dismissed" ||
     verdict === "Removed" ||
     verdict === "Disconnected" ||
-    verdict === "Paused";
+    verdict === "Paused" ||
+    verdict === "Discarded" ||
+    verdict === "Closed";
   return (
     <RequestShell
       find={find}
       readOnly={readOnly}
-      label={kind === "Trigger" ? "Proposed trigger" : "Proposed connector"}
+      label={PROPOSAL_LABEL[kind]}
       kind={kind}
       askedAt={askedAt}
       aside={null}
@@ -421,7 +431,7 @@ const SUBJECT_FIT: Record<
 > = {
   cut: {
     join: "",
-    row: "h-7",
+    row: "min-h-7",
     mark: "self-center",
     text: "contents",
     verdict: "shrink-0 whitespace-nowrap",
@@ -429,7 +439,7 @@ const SUBJECT_FIT: Record<
   },
   "wrap-narrow": {
     join: " ",
-    row: "h-7 @max-md:h-auto",
+    row: "min-h-7 @max-md:min-h-0",
     mark: "self-center @max-md:mt-0.75 @max-md:self-start",
     text: "contents @max-md:block @max-md:min-w-0 @max-md:flex-1 @max-md:wrap-anywhere",
     verdict: "shrink-0 whitespace-nowrap @max-md:whitespace-normal",
@@ -588,24 +598,6 @@ export function OutcomeLine(props: {
       ) : null}
     </div>
   );
-}
-
-/**
- * A card's open state, which a match inside opens as a press would: it stays
- * open after find. Closing it lets go of the match, so the next one opens it.
- */
-function useOpenedByFind(
-  find: CardFind | null,
-  [open, setOpen]: readonly [boolean, (open: boolean) => void],
-): readonly [boolean, (open: boolean) => void] {
-  if (find?.forcedOpen === true && !open) setOpen(true);
-  return [
-    open,
-    (next) => {
-      if (!next) find?.release();
-      setOpen(next);
-    },
-  ];
 }
 
 function useLineOpen(initiallyOpen: boolean) {

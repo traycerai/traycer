@@ -13,7 +13,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   OpeningChatComposerOwner,
@@ -25,6 +24,7 @@ import {
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
 import {
+  openingPreviews,
   openingQueueItems,
   queueOpeningFollowUp,
   useChatTileOpening,
@@ -67,15 +67,9 @@ export function OpeningChatRecordDock(
   // Both transcripts are children of this record. Keep the local previews
   // here while the live list acquires its own chat-scoped attachment URLs.
   const [images] = useState(() => {
-    if (!owner || initial === null) return null;
-    const first = initial.rows.message;
-    const urls = new Map<string, string>();
-    for (const item of first.attachments) {
-      if (item.kind !== "image" || item.hash === null) continue;
-      const url = sessionObjectUrl(item.hash);
-      if (url !== null) urls.set(item.hash, url);
-    }
-    return urls.size === 0 ? null : { messageId: first.messageId, urls };
+    return owner && initial !== null
+      ? openingPreviews(initial.rows.message)
+      : null;
   });
   const previews =
     owner && namesOpeningTile(props.environment, tile) ? images : null;
@@ -125,6 +119,14 @@ function OpeningChatDockOwner(
               queueOpeningFollowUp(chat, input, steerByDefault),
             topSpacing: lineDrawn || queued ? "connected" : "normal",
             restoredDraft: unsent,
+            sendDisabled: false,
+            sendDisabledHint: null,
+            sendDisabledNotice: "toast",
+            // The first message is on its way, as a running turn: Stop is
+            // drawn as one, and it is inert until the chat's own box, which
+            // can act on it, takes the box's place.
+            activeTurnStatus: "running",
+            stopDisabled: false,
           },
     [
       chat,
@@ -184,6 +186,8 @@ function useUnsentOpeningDraft(epicId: string): RestoredChatDraft | undefined {
         holdSelection: (selection) => {
           holdPendingTaskSelection(epicId, selection);
         },
+        placeholder: null,
+        sendOnly: false,
       },
     }),
     [epicId],

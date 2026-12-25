@@ -1,7 +1,6 @@
 import {
   SERVICES_READ,
   connectedOAuthAuthnServer,
-  headingOver,
   mountEnvPage,
   serverDeclaration,
   settled,
@@ -9,6 +8,7 @@ import {
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
 import { githubAccount, githubRow } from "./environment-connectors-support";
+import { isTile, standingOf } from "./connector-list-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 import { render } from "@testing-library/react";
 import { expect } from "vitest";
@@ -344,34 +344,34 @@ export function describeState(
   return `tools ${tools}; events ${events}; ${variant.teamsLink ? "with" : "no"} teamsAddUrl; ${server.name}`;
 }
 
-/** A button's name, as `rowActions` reads it. */
+/** A button's name, as `offeredBy` reads it. */
 function labelOf(button: Element): string {
   return button.getAttribute("aria-label") ?? button.textContent;
 }
 
-/** `rowActions` without the role query, which is too slow for this many rows. */
+/**
+ * `offeredBy` without the role query, which is too slow for this many rows.
+ * The page is drawn with flat menus, so a row's "⋯" items are among its
+ * buttons; the "⋯" itself and what only expands are left out.
+ */
 function buttonsIn(row: Element): Element[] {
   return Array.from(row.querySelectorAll("button:not([aria-expanded])"));
 }
 
-/**
- * The action a button names. A switched-off server's "Turn on" carries the
- * server's name and an account's buttons carry its login.
- */
+/** The action a button names. A switched-off server's "Turn on" carries its name. */
 function actionOf(label: string): string {
-  if (/^Disconnect octo-\d+$/.test(label)) return "Disconnect";
-  if (/^Cancel request for octo-\d+$/.test(label)) return "Cancel request";
-  if (label.startsWith("Turn on ")) return "Turn on";
-  return label;
+  return label.startsWith("Turn on ") ? "Turn on" : label;
 }
 
 /**
- * The groups of buttons the rules judge, each under its row's heading. A row is
+ * The groups of buttons the rules judge, each under its row's standing. A row is
  * one group, except GitHub's: its top is one and each account's line is one. One
  * row can hold several accounts, so it can offer one account a Connect and
  * another a Disconnect, while a line never holds both.
  */
-function unitsOf(row: Element, service: string): string[][] {
+function unitsOf(row: HTMLElement, service: string): string[][] {
+  // A tile is its one action.
+  if (isTile(row)) return [["Connect"]];
   const actionsOf = (buttons: readonly Element[]): string[] =>
     buttons.map((button) => actionOf(labelOf(button)));
   if (service !== GITHUB_NAME) return [actionsOf(buttonsIn(row))];
@@ -394,8 +394,11 @@ const LONGEST_NAME_FIRST = [
   })),
 ].sort((first, second) => second.printed.length - first.printed.length);
 
-function serviceOf(row: Element): string {
-  const text = row.textContent;
+function serviceOf(row: HTMLElement): string {
+  // A tile splits a long name over two lines; its button still says it whole.
+  const text = isTile(row)
+    ? labelOf(row.querySelector("button") ?? row)
+    : row.textContent;
   const found = LONGEST_NAME_FIRST.find((name) => text.includes(name.printed));
   if (found === undefined) throw new Error(`A row names no service: ${text}`);
   return found.service;
@@ -413,22 +416,33 @@ const ACTION_LABELS = [
 ];
 
 type Rule =
-  | "Disconnect under Available"
+  | "Disconnect with nothing connected"
   | "Connect beside Disconnect"
-  | "Reconnect outside Connected, or without Disconnect"
+  | "Reconnect outside a connected row, or without Disconnect"
   | "Connected with Connect as its only action";
 
-function rulesBrokenBy(heading: string, buttons: readonly string[]): Rule[] {
-  const connected = heading.startsWith("Connected");
+/**
+ * A tile and a row that asks for a login have nothing connected. Any other row
+ * stands among the person's connectors.
+ */
+type Standing = "tile" | "signed out" | "row";
+
+function standingKind(item: HTMLElement): Standing {
+  if (isTile(item)) return "tile";
+  return standingOf(item).startsWith("Not logged in") ? "signed out" : "row";
+}
+
+function rulesBrokenBy(standing: Standing, buttons: readonly string[]): Rule[] {
+  const connected = standing === "row";
   const disconnect = buttons.includes("Disconnect");
   const actions = buttons.filter((label) => ACTION_LABELS.includes(label));
   const broken: Rule[] = [];
-  if (disconnect && heading.startsWith("Available"))
-    broken.push("Disconnect under Available");
+  if (disconnect && !connected)
+    broken.push("Disconnect with nothing connected");
   if (disconnect && buttons.some((label) => CONNECT_LABELS.includes(label)))
     broken.push("Connect beside Disconnect");
   if (buttons.includes("Reconnect") && !(connected && disconnect))
-    broken.push("Reconnect outside Connected, or without Disconnect");
+    broken.push("Reconnect outside a connected row, or without Disconnect");
   if (connected && actions.length === 1 && CONNECT_LABELS.includes(actions[0]))
     broken.push("Connected with Connect as its only action");
   return broken;
@@ -440,6 +454,8 @@ interface Reading {
   readonly broken: readonly string[];
   /** How many of GitHub's account lines were judged. */
   readonly accountLines: number;
+  /** How many groups offered Disconnect, which is read out of a "⋯". */
+  readonly disconnects: number;
 }
 
 /** The page's rows; `stateOf` names the state behind a service's row. */
@@ -447,6 +463,7 @@ export function readRows(stateOf: (service: string) => string): Reading {
   const services = new Set<string>();
   const broken: string[] = [];
   let accountLines = 0;
+  let disconnects = 0;
   // Plain DOM reads: a role query over this many rows is many times slower.
   const items = document.querySelectorAll<HTMLElement>(
     "section[aria-label='Connectors'] ul > li:not([role='presentation'])",
@@ -456,19 +473,20 @@ export function readRows(stateOf: (service: string) => string): Reading {
     if (row.parentElement?.closest("li")) continue;
     const service = serviceOf(row);
     services.add(service);
-    const heading = headingOver(row);
+    const standing = standingKind(row);
     const units = unitsOf(row, service);
     // Every group but the first, which is the row's top, is an account's line.
     accountLines += units.length - 1;
     for (const buttons of units) {
-      const rules = rulesBrokenBy(heading, buttons);
+      if (buttons.includes("Disconnect")) disconnects += 1;
+      const rules = rulesBrokenBy(standing, buttons);
       if (rules.length === 0) continue;
       broken.push(
-        `${rules.join(" + ")}: ${service} under ${heading}: [${buttons.join(", ")}] when ${stateOf(service)}`,
+        `${rules.join(" + ")}: ${service}, ${standing}: [${buttons.join(", ")}] when ${stateOf(service)}`,
       );
     }
   }
-  return { services, broken, accountLines };
+  return { services, broken, accountLines, disconnects };
 }
 
 export function mountSweep(
