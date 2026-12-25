@@ -144,6 +144,35 @@ it("requests summaries without application reports and scopes variable names to 
   ]);
 });
 
+it.each([
+  {
+    sent: { set: "set-1", missing: [{ secretId: "s1", code: "too_large" }] },
+    read: { set: "set-1", missing: [{ secretId: "s1", code: "too_large" }] },
+  },
+  {
+    sent: { set: null, missing: [{ secretId: "s1", code: "a_later_code" }] },
+    read: { set: null, missing: [{ secretId: "s1", code: null }] },
+  },
+  { sent: null, read: null },
+  { sent: undefined, read: null },
+  { sent: { missing: 1 }, read: null },
+])("reads the secrets a computer says it lacks: $sent", async (report) => {
+  const host = {
+    hostId: A.hostId,
+    kind: "personal",
+    hasLocalRow: false,
+    variableNames: ["HOME"],
+  };
+  const cloud = authnHosts({
+    status: 200,
+    text: JSON.stringify({ host: { ...host, computerSecrets: report.sent } }),
+  });
+  expect(await readHostVariables(cloud, ENVIRONMENT_ID, A.hostId)).toEqual({
+    ...host,
+    computerSecrets: report.read,
+  });
+});
+
 it("reads the same compact defaults for fleet controls", async () => {
   const cloud = authnHosts({
     status: 200,
