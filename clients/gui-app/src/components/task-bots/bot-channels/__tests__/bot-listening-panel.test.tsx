@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   chatProjection,
@@ -48,7 +49,33 @@ import {
   openCombobox,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  openInBotsPane,
+  openInSidePane,
+} from "@/lib/bots-in-tasks/open-task-pane";
 import { setupBotChannelsHooks } from "./bot-channels-support";
+
+const shared = vi.hoisted(() => ({
+  chats: new Array<CloudChatSummaryV14>(),
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatList: ({ taskId }: UseCloudChatListArgs) => ({
+    data: taskId === BOT.taskId ? { chats: shared.chats } : undefined,
+  }),
+}));
+
+vi.mock("@/lib/bots-in-tasks/open-task-pane", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/bots-in-tasks/open-task-pane")
+  >()),
+  openInBotsPane: vi.fn(),
+  openInSidePane: vi.fn(),
+}));
 
 vi.mock(
   "@/components/task-bots/task-panel/task-panel-open",
@@ -66,6 +93,9 @@ afterEach(() => {
   closeBotSettings();
   coolAllEpics();
   vi.mocked(openTaskChat).mockClear();
+  vi.mocked(openInBotsPane).mockClear();
+  vi.mocked(openInSidePane).mockClear();
+  shared.chats = [];
 });
 
 const PANEL = "Listening in Slack";
@@ -106,6 +136,30 @@ const DEPLOY = placeRow({
   receiverChatId: "thread-1",
 });
 const RANDOM = placeRow({ place: "C4", name: "#random" });
+
+/** A chat only the task's shared list has, as the one who gets #qa. */
+function sharedChat(
+  chatKind: "bot" | "thread" | "agent",
+  ownerUserId: string,
+): CloudChatSummaryV14 {
+  return {
+    identity: { taskId: BOT.taskId, chatId: "gone-chat", ownerUserId },
+    ownerHostId: "team-host",
+    createdAt: 100,
+    visibility: "task",
+    title: "Issue triage",
+    isTitleEditedByUser: false,
+    parentChatId: BOT.botChatId,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 200,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    chatKind,
+  };
+}
 
 /** A bot in Slack through its own app, hearing what `places` lists. */
 function slackServer(places: readonly ConnectorPlaceRow[]): Server {
@@ -315,6 +369,46 @@ describe("what a row says", () => {
 
     expect(useBotSettingsDialogStore.getState().target).toBeNull();
     expect(openTaskChat).toHaveBeenCalledWith(BOT.taskId, BOT.botChatId, null);
+  });
+
+  it.each([
+    { chatKind: "agent", name: "Issue triage", open: openInSidePane },
+    { chatKind: "thread", name: "A Traycer thread", open: openInSidePane },
+    { chatKind: "bot", name: "Issue triage", open: openInBotsPane },
+  ] as const)(
+    "names and opens a receiver of kind $chatKind that the viewer didn't start",
+    async ({ chatKind, name, open }) => {
+      shared.chats = [sharedChat(chatKind, BOT.botOwnerKey)];
+      const task = warmTask(BOT.taskId, [
+        chatProjection(BOT.botChatId, { title: "Triage Bot", chatKind: "bot" }),
+      ]);
+      openBotSettings(BOT.taskId, BOT.botChatId, null, null);
+      const user = userEvent.setup();
+      mountInTask(slackServer([QA]), EDITABLE, task);
+      const panel = await loadedPanel(user);
+
+      await user.click(within(panel).getByRole("button", { name }));
+
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        BOT.taskId,
+        expect.objectContaining({ chatId: "gone-chat", name: "Issue triage" }),
+      );
+    },
+  );
+
+  it("doesn't take another owner's chat with the same id for the receiver", async () => {
+    shared.chats = [sharedChat("agent", "owner-2")];
+    const task = warmTask(BOT.taskId, [
+      chatProjection(BOT.botChatId, { title: "Triage Bot", chatKind: "bot" }),
+    ]);
+    const user = userEvent.setup();
+    mountInTask(slackServer([QA]), EDITABLE, task);
+    const panel = await loadedPanel(user);
+
+    expect(
+      rowsOf(within(panel).getByRole("list", { name: "What it hears" }))[0],
+    ).toContain("#qaAnother chat · 1 post in 24 h");
   });
 });
 
