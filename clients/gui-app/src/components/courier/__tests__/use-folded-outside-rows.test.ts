@@ -146,3 +146,26 @@ describe("useFoldedOutsideRows for a tab that was left", () => {
     expect(chat.drawn()).toEqual(FOLDED);
   });
 });
+
+describe("useFoldedOutsideRows for a message the reader sends", () => {
+  it.each([
+    { reader: "who followed the end", followsEnd: true, open: false },
+    { reader: "who had scrolled up", followsEnd: false, open: true },
+  ])(
+    "leaves the issue on the screen of one $reader open: $open",
+    ({ followsEnd, open }) => {
+      const chat = mountAnswered(followsEnd);
+
+      chat.show({
+        messages: [...ANSWERED, makeMessageAt(2, "user", 120)],
+        visible: true,
+      });
+
+      expect(chat.drawn()).toEqual([
+        ["message-0", open],
+        ...(open ? [["message-1", null]] : []),
+        ["message-2", null],
+      ]);
+    },
+  );
+});

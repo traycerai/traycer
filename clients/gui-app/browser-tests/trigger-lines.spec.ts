@@ -129,18 +129,18 @@ for (const [scene, words] of [
   });
 }
 
-test("in the Detailed view the line stands under its call", async ({
+test("in the Detailed view the line stands over the message, without its call", async ({
   page,
 }) => {
   await resize(page, WIDTHS[0]);
   await open(page, "scene=watching&detailed=1");
-  const call = page.getByText("Set a trigger");
   const line = page.getByRole("button", { name: WATCHED });
   const message = page.getByText(/^I’m watching/);
 
   for (const width of WIDTHS) {
     await resize(page, width);
-    await expectStacked([call, line, message]);
+    await expectStacked([line, message]);
+    await expect(page.getByText("Set a trigger")).toHaveCount(0);
     await saveShot(page, `watching-detailed-${String(width)}.png`);
   }
 });

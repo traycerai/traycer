@@ -160,6 +160,8 @@ export interface OutsideFoldEdges {
   readonly head: OutsideFoldHead | null;
   /** The item is the last of an open fold, which a rule closes under it. */
   readonly end: boolean;
+  /** Under that last item the line of the next open fold stands, not a rule. */
+  readonly endsAtLine: boolean;
 }
 
 export type TranscriptListRow =
