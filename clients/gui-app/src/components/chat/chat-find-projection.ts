@@ -48,7 +48,11 @@ import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annot
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
+  drawnExternalEvent,
+  externalBatchLine,
+  externalEventLines,
   externalSenderName,
   omittedSlackFileNames,
   slackSenderName,
@@ -728,7 +732,13 @@ function textCard(
       managedCommand.event === "restarted"
         ? managedCommand.effectiveCommand
         : asked;
-    return { cardId: commandUnitId, texts: [{ unitId: commandUnitId, text }] };
+    return {
+      cardId: commandUnitId,
+      texts: [
+        { unitId, text: searchableLine(managedCommand.description) },
+        { unitId: commandUnitId, text },
+      ],
+    };
   }
   return null;
 }
@@ -858,6 +868,47 @@ function personMessageSearchUnits(
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
   const { externalMessage, slackMessage } = message;
+  const event = drawnExternalEvent(message);
+  if (event !== null) {
+    // Its card alone (`ExternalEventCard`), one line above the other.
+    const { title, facts } = externalEventLines(event);
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindMessageContentUnitId(message.id),
+        text: [title, facts].join("\n"),
+        owningChain: [],
+      }),
+    ]);
+  }
+  const batchLine = externalBatchLine(message);
+  if (batchLine !== null) {
+    return [
+      ...compactUnits([
+        chatFindUnit({
+          unitId: chatFindMessageSenderUnitId(message.id),
+          text: batchLine,
+          owningChain: [],
+        }),
+      ]),
+      ...foldingCardUnits(
+        {
+          cardId: message.id,
+          texts: [
+            {
+              unitId: chatFindMessageContentUnitId(message.id),
+              text: personMessageText(
+                message,
+                externalBatchContent(message.structuredContent),
+                rendering,
+              ),
+            },
+          ],
+        },
+        rendering,
+        [],
+      ),
+    ];
+  }
   return compactUnits([
     chatFindUnit({
       unitId: chatFindMessageSenderUnitId(message.id),
@@ -1374,7 +1425,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [searchableLine(segment.skillChange.name)];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
-  // Its line names it by a description; the command is a unit of its own.
+  // Its name and its command are units of its card (`textCard`).
   if (segment.managedCommand !== null) return [];
   // Its card shows the picture, and what was asked for in a fold.
   if (segment.toolName === "image_generation") return [];

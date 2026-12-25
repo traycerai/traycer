@@ -1385,7 +1385,11 @@ describe("the approval a Sentry admin still has to give", () => {
       ).success;
 
     expect(served(approval.url)).toBe(true);
+    expect(served("https://traycer.ai/sentry/approve#tok_abc123")).toBe(true);
     expect(served("http://sentry.io/settings/acme/approve/")).toBe(false);
+    expect(served("https://user@traycer.ai/sentry/approve#tok_abc123")).toBe(
+      false,
+    );
   });
 
   it("is dropped when the app can't read it, and the install stays", () => {

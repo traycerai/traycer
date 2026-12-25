@@ -35,6 +35,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import type { SendableMessage } from "@/lib/composer/message-files";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import {
   PENDING_SEND_SURFACE_PREFIX,
@@ -118,7 +119,10 @@ export interface PendingSandboxSendDelivery {
 
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
-  readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
+  readonly input: CreateChatRequestV15 & {
+    readonly settings: ChatRunSettings;
+    readonly initialMessage?: SendableMessage | null | undefined;
+  };
   readonly delivery: PendingSandboxSendDelivery;
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";

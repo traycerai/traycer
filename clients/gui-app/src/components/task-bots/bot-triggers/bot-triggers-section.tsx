@@ -6,6 +6,7 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { StandingList } from "@/components/task-bots/bot-triggers/standing-list";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -49,11 +50,6 @@ export function BotTriggersSection(props: {
     formKey: form === null ? null : openFormKey(form),
   });
   const viewer = useBotConnectorViewer();
-  const changed = controller.bindings.some((binding) =>
-    controller.drafts.some(
-      (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
-    ),
-  );
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -124,29 +120,12 @@ export function BotTriggersSection(props: {
             />
           ))
         : null}
-      {controller.saveFailed && form === null ? (
-        <p className="text-ui-xs text-destructive">
-          Couldn't save Triggers. Save again to retry.
-        </p>
-      ) : null}
-      {changed && form === null ? (
-        <Button
-          type="button"
-          size="sm"
-          className="self-end"
-          disabled={!controller.canSave || controller.saving}
-          onClick={() => void controller.save()}
-        >
-          Save
-          {controller.saving ? (
-            <AgentSpinningDots
-              className="ml-1"
-              testId="bot-triggers-save-spinner"
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      ) : null}
+      {form === null ? <HeldEdits controller={controller} /> : null}
+      {bot === null ? null : (
+        <div hidden={form !== null} className="contents">
+          <StandingList bot={bot} disabled={!controller.canEdit} />
+        </div>
+      )}
     </section>
   );
 }
@@ -193,6 +172,43 @@ function useFormFocus(input: {
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {
   return serviceDraftKey(provider, installKey ?? provider);
+}
+
+/** The held changes of the list, which no open form saves. */
+function HeldEdits(props: { readonly controller: BotTriggersController }) {
+  const { controller } = props;
+  const changed = controller.bindings.some((binding) =>
+    controller.drafts.some(
+      (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
+    ),
+  );
+  return (
+    <>
+      {controller.saveFailed ? (
+        <p className="text-ui-xs text-destructive">
+          Couldn't save Triggers. Save again to retry.
+        </p>
+      ) : null}
+      {changed ? (
+        <Button
+          type="button"
+          size="sm"
+          className="self-end"
+          disabled={!controller.canSave || controller.saving}
+          onClick={() => void controller.save()}
+        >
+          Save
+          {controller.saving ? (
+            <AgentSpinningDots
+              className="ml-1"
+              testId="bot-triggers-save-spinner"
+              variant={undefined}
+            />
+          ) : null}
+        </Button>
+      ) : null}
+    </>
+  );
 }
 
 function UnavailableEdits(props: {
