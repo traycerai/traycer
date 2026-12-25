@@ -8092,6 +8092,9 @@ export const epicSchemaSurfaceBaseline = {
                                     "title": {
                                       "type": "string"
                                     },
+                                    "assignee": {
+                                      "type": "string"
+                                    },
                                     "status": {
                                       "anyOf": [
                                         {
@@ -8284,6 +8287,9 @@ export const epicSchemaSurfaceBaseline = {
                                       ]
                                     },
                                     "title": {
+                                      "type": "string"
+                                    },
+                                    "assignee": {
                                       "type": "string"
                                     },
                                     "status": {
@@ -8501,6 +8507,9 @@ export const epicSchemaSurfaceBaseline = {
                                     "title": {
                                       "type": "string"
                                     },
+                                    "assignee": {
+                                      "type": "string"
+                                    },
                                     "status": {
                                       "anyOf": [
                                         {
@@ -8714,6 +8723,9 @@ export const epicSchemaSurfaceBaseline = {
                                       ]
                                     },
                                     "title": {
+                                      "type": "string"
+                                    },
+                                    "assignee": {
                                       "type": "string"
                                     },
                                     "status": {

@@ -266,20 +266,11 @@ export function withoutStoredAssignee(
     : scalars;
 }
 
-/** Only of scalars with a status: the strict schema refuses one on any other. */
-function dropAssignee(raw: unknown): unknown {
-  if (typeof raw !== "object" || raw === null || !("assignee" in raw))
-    return raw;
-  const { assignee, ...rest } = raw;
-  return typeof assignee === "string" && "status" in rest ? rest : raw;
-}
-
-/**
- * Reads scalars that were stored, less the assignee they can name. The JSON
- * Schema of a preprocess says optional, and a head must have its scalars.
- */
+/** Reads scalars that were stored, less the assignee they can name. */
 export const markdownRevisionScalarsFromStoredSchema = lazySchema(() =>
-  z.nonoptional(z.preprocess(dropAssignee, markdownRevisionScalarsSchema)),
+  markdownRevisionScalarsAsStoredSchema
+    .transform(withoutStoredAssignee)
+    .pipe(markdownRevisionScalarsSchema),
 );
 
 const jsonContentSchema = getRecordSchema(

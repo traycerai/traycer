@@ -6,7 +6,7 @@
  * Self-contained per the protocol-test convention (no cross-workspace
  * fixture imports).
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canonicalJsonStringify,
   isJsonValue,
@@ -17,6 +17,7 @@ import {
   InvalidMarkdownRevisionError,
   markdownRevisionEnvelopeSchema,
   markdownRevisionHash,
+  writeMarkdownRevision,
   type MarkdownRevisionEnvelope,
   type MarkdownRevisionManifest,
 } from "@traycer/protocol/persistence/epic/markdown-revision";
@@ -470,7 +471,7 @@ describe("a stored revision that names an assignee", () => {
     );
   });
 
-  it("is not written again with the name, by either writer", () => {
+  it("is not written again with the name, by any writer", () => {
     const named = {
       ...baseEnvelope(),
       scalars: {
@@ -482,6 +483,9 @@ describe("a stored revision that names an assignee", () => {
     };
 
     expectInvalid(() => encodeMarkdownRevision(named), /assignee/u);
+    const send = vi.fn();
+    expectInvalid(() => writeMarkdownRevision(named, send), /assignee/u);
+    expect(send).not.toHaveBeenCalled();
     expect(() =>
       streamRevision(named, (out) => {
         out.paragraph(["hello"]);

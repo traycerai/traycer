@@ -124,7 +124,8 @@ only that property and its required-key entry; no released record changes.
 
 The contracts no release carries have no assignee: epic 5.0 (the rows and the
 deleted rows), the scalars of a markdown revision and of the head that names it,
-and `epic.state.subscribe` from 1.7.
+`epic.state.subscribe` from 1.7, and the confirmed and local references of
+`epic.index.subscribe`, which carry that head.
 
 - **A stored row can still hold one.** A reader drops it. What stores a row it
   has read has to take the name from the stored row, or the name is lost.
@@ -132,7 +133,8 @@ and `epic.state.subscribe` from 1.7.
   a stored one keeps the field for good. The canonical check runs on the bytes
   as they are, and only then is the name dropped
   (`markdownRevisionScalarsFromStoredSchema` reads scalars that lie outside a
-  revision). A new revision that names an assignee is refused.
+  revision). That schema accepts the field, so the `storage` surface lists it as
+  optional in a head. A new revision that names an assignee is refused.
 - **Older rows are unchanged.** A ticket and a story of epic 2.0, 3.0 and 4.0
   and of stream minors through 1.6 require the field in the row. Epic 4.0 and
   stream 1.6 also require it in the scalars of a ticket's or a story's markdown
