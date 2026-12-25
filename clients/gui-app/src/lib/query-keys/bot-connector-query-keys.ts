@@ -36,6 +36,7 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
+const UNNAMED_BOT = "unnamed-bot";
 
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
@@ -48,6 +49,12 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  /**
+   * The bot that gets a message naming none. It lies under the environment's
+   * usage: whatever moves the bots there can move which one it is.
+   */
+  unnamedBot: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [...usagePrefix, ...scopeParts(scope), environmentId, UNNAMED_BOT] as const,
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -179,6 +186,14 @@ export function isBotConnectorRead(
   return (
     queryKey[0] === "bot-connector-settings" &&
     owner.every((part, index) => queryKey[index + 2] === part)
+  );
+}
+
+/** Which bot gets a message that names none, in any environment. */
+export function isUnnamedBotRead(queryKey: readonly unknown[]): boolean {
+  return (
+    usagePrefix.every((part, index) => queryKey[index] === part) &&
+    queryKey.at(-1) === UNNAMED_BOT
   );
 }
 

@@ -59,13 +59,29 @@ export const CONNECTOR_LIST_COPY = {
   notLoggedIn: (address: string) => `Not logged in · ${address}`,
   off: (address: string | null) => withPlace("Off", address),
   unfinished: "Setup not finished",
+  noBots: (place: string | null) =>
+    `${withPlace("Connected", place)} · No bots yet`,
+  newBot: "New bot",
+  botsNeedLinearAdmin: (place: string | null) =>
+    withPlace("Bots need a Linear admin", place),
+  needsLinearAdmin: (place: string | null) =>
+    withPlace("Needs a Linear admin", place),
+  waitingForLinearAdmin: (place: string | null) =>
+    withPlace("Waiting for a Linear admin", place),
+  copyAdminLink: "Copy link for an admin",
+  needsApprovalAgain: (place: string | null) =>
+    withPlace("Needs approval again", place),
+  noLinearTeams: (place: string | null) =>
+    `${withPlace("Connected", place)} · No Linear teams yet`,
+  openLinear: "Open Linear",
+  unnamedBot: "When no bot is named",
+  nobody: "Nobody",
   opening: (name: string) => `Opening ${name}`,
   waiting: (name: string) => `Waiting for ${name}`,
   checking: (name: string) => `Checking ${name}`,
   connecting: (name: string) => `Connecting ${name}`,
   oneMoreApproval: (place: string | null) =>
     withPlace("One more approval in your browser", place),
-  notAnAdmin: "Not an admin?",
   havingTrouble: "Having trouble?",
   openAgain: "Open again",
   copyLink: "Copy link",
@@ -93,6 +109,7 @@ export const CONNECTOR_LIST_COPY = {
   turnOn: "Turn on",
   turnOff: "Turn off",
   disconnect: "Disconnect",
+  disconnectFor: (team: string) => `Disconnect for ${team}`,
   remove: "Remove",
   ownerApproved: "Approved on GitHub",
   ownerMustFinish: (login: string | null) =>

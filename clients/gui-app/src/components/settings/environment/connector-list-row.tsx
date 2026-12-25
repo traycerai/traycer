@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   CircleAlert,
@@ -17,6 +17,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -180,10 +182,35 @@ export interface ConnectorMenuItem {
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
 
+/** A setting in the menu, whose choices take the menu's place. */
+export interface ConnectorMenuSetting {
+  readonly label: string;
+  readonly value: string;
+  readonly saving: boolean;
+  /** Null where nothing can be chosen. */
+  readonly choices: ConnectorMenuChoices | null;
+}
+
+interface ConnectorMenuChoices {
+  readonly chosen: string;
+  readonly options: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly mark: ReactNode;
+  }[];
+  readonly onChoose: (id: string) => void;
+}
+
+type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuSetting;
+
+function isSetting(entry: ConnectorMenuEntry): entry is ConnectorMenuSetting {
+  return "choices" in entry;
+}
+
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
   readonly name: string;
-  readonly items: readonly ConnectorMenuItem[];
+  readonly items: readonly ConnectorMenuEntry[];
   /** A write of this row's own is on its way. */
   readonly pending: boolean;
   /** Something else holds the row's actions for now. */
@@ -191,12 +218,27 @@ export function ConnectorMenu(props: {
 }): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   const openedPanel = useRef(false);
+  /** The setting last opened in this menu, and whether its choices show. */
+  const [visited, setVisited] = useState<{
+    readonly label: string;
+    readonly open: boolean;
+  } | null>(null);
   if (props.items.length === 0) return null;
   const inert = props.pending || props.held;
+  const choices =
+    visited?.open === true
+      ? (props.items
+          .filter(isSetting)
+          .find(({ label }) => label === visited.label)?.choices ?? null)
+      : null;
+  const back = (): void =>
+    setVisited((last) => (last === null ? null : { ...last, open: false }));
   return (
     <DropdownMenu
       onOpenChange={(open) => {
-        if (open) openedPanel.current = false;
+        if (!open) return;
+        openedPanel.current = false;
+        setVisited(null);
       }}
     >
       <DropdownMenuTrigger asChild disabled={inert}>
@@ -218,6 +260,11 @@ export function ConnectorMenu(props: {
       <DropdownMenuContent
         align="end"
         className="w-max min-w-48"
+        onEscapeKeyDown={(event) => {
+          if (choices === null) return;
+          event.preventDefault();
+          back();
+        }}
         onCloseAutoFocus={(event) => {
           if (!openedPanel.current) return;
           const panel = trigger.current
@@ -228,20 +275,112 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {props.items.map((item) => (
-          <DropdownMenuItem
-            key={item.label}
-            variant={item.destructive ? "destructive" : "default"}
-            onSelect={() => {
-              openedPanel.current = item.opensPanel;
-              if (trigger.current !== null) item.onSelect(trigger.current);
-            }}
-          >
-            {item.label}
-          </DropdownMenuItem>
-        ))}
+        {visited !== null && choices !== null ? (
+          <SettingChoices
+            label={visited.label}
+            choices={choices}
+            onBack={back}
+          />
+        ) : (
+          props.items.map((item) =>
+            isSetting(item) ? (
+              <SettingEntry
+                key={item.label}
+                setting={item}
+                returned={item.label === visited?.label}
+                onOpen={() => setVisited({ label: item.label, open: true })}
+              />
+            ) : (
+              <DropdownMenuItem
+                key={item.label}
+                variant={item.destructive ? "destructive" : "default"}
+                onSelect={() => {
+                  openedPanel.current = item.opensPanel;
+                  if (trigger.current !== null) item.onSelect(trigger.current);
+                }}
+              >
+                {item.label}
+              </DropdownMenuItem>
+            ),
+          )
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function SettingEntry(props: {
+  readonly setting: ConnectorMenuSetting;
+  /** The person comes back to it from its choices, and focus with them. */
+  readonly returned: boolean;
+  readonly onOpen: () => void;
+}): ReactNode {
+  const { setting, returned } = props;
+  const entry = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (returned) entry.current?.focus();
+  }, [returned]);
+  const inert = setting.choices === null || setting.saving;
+  return (
+    <DropdownMenuItem
+      ref={entry}
+      aria-disabled={inert || undefined}
+      onSelect={(event) => {
+        event.preventDefault();
+        if (!inert) props.onOpen();
+      }}
+    >
+      <span className="min-w-0 wrap-break-word">
+        {setting.label} · {setting.value}
+      </span>
+      {setting.saving ? <MutedAgentSpinner /> : null}
+    </DropdownMenuItem>
+  );
+}
+
+/** A setting's choices. A press takes one at once and goes back. */
+function SettingChoices(props: {
+  readonly label: string;
+  readonly choices: ConnectorMenuChoices;
+  readonly onBack: () => void;
+}): ReactNode {
+  const { label, choices, onBack } = props;
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const items =
+      list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]");
+    const chosen = list.current?.querySelector<HTMLElement>(
+      "[aria-checked=true]",
+    );
+    (chosen ?? items?.[0])?.focus();
+  }, []);
+  return (
+    <div ref={list}>
+      <DropdownMenuItem
+        onSelect={(event) => {
+          event.preventDefault();
+          onBack();
+        }}
+      >
+        {label}
+      </DropdownMenuItem>
+      <DropdownMenuRadioGroup value={choices.chosen} aria-label={label}>
+        {choices.options.map(({ id, name, mark }) => (
+          <DropdownMenuRadioItem
+            key={id}
+            value={id}
+            onSelect={(event) => {
+              event.preventDefault();
+              onBack();
+              if (id !== choices.chosen) choices.onChoose(id);
+            }}
+          >
+            {mark}
+            <span className="min-w-0 truncate">{name}</span>
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </div>
   );
 }
 

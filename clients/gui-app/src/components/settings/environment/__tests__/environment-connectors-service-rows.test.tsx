@@ -311,8 +311,8 @@ describe("Unified catalogue service rows", () => {
 
       expect(offeredBy(selectedListItem)).toEqual(
         connected
-          ? ["Tools", "Disconnect"]
-          : ["Reconnect", "Tools", "Disconnect"],
+          ? ["Tools", "Disconnect for Acme"]
+          : ["Reconnect", "Tools", "Disconnect for Acme"],
       );
       expect(standingOf(selectedListItem)).toBe(
         connected ? "Connected" : "Setup not finished",
@@ -393,7 +393,7 @@ describe("Unified catalogue service rows", () => {
     if (selectedRow === null)
       throw new Error("The selected catalogue server row was not rendered.");
     expect(connectorNamed("Cached custom Linear")).toBeTruthy();
-    expect(offeredBy(selectedRow)).toContain("Disconnect");
+    expect(offeredBy(selectedRow)).toContain("Disconnect for Acme");
     const connectorReadCount = (): number =>
       harness.cloudRequests.filter(
         (request) =>
@@ -416,7 +416,7 @@ describe("Unified catalogue service rows", () => {
     if (restoredRow === null)
       throw new Error("The authorized catalogue row was not restored.");
     expect(connectorNamed("Cached custom Linear")).toBeTruthy();
-    expect(offeredBy(restoredRow)).toContain("Disconnect");
+    expect(offeredBy(restoredRow)).toContain("Disconnect for Acme");
     await waitFor(() =>
       expect(connectorReadCount()).toBeGreaterThan(readsBeforeUnverified),
     );
@@ -468,7 +468,7 @@ describe("Unified catalogue service rows", () => {
     const selectedRow = selectedName.closest("li");
     if (selectedRow === null)
       throw new Error("The selected catalogue server row was not rendered.");
-    choose(selectedRow, "Disconnect");
+    choose(selectedRow, "Disconnect for Acme");
     confirmDisconnect();
 
     await waitFor(() => {
@@ -549,13 +549,13 @@ describe("Unified catalogue service rows", () => {
     const selectedRow = selectedName.closest("li");
     if (selectedRow === null)
       throw new Error("The selected catalogue server row was not rendered.");
-    choose(selectedRow, "Disconnect");
+    choose(selectedRow, "Disconnect for Acme");
     confirmDisconnect();
 
     expect(
       await screen.findByText("Couldn't disconnect. Try again."),
     ).toBeTruthy();
-    expect(offeredBy(selectedRow)).toContain("Disconnect");
+    expect(offeredBy(selectedRow)).toContain("Disconnect for Acme");
     const posts = harness.cloudRequests.filter(
       (request) =>
         request.method === "POST" &&

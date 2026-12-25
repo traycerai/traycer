@@ -197,8 +197,6 @@ export interface ReturnView {
   readonly line: string | null;
   /** The workspace the typed code verified for a second approval. */
   readonly workspace: string | null;
-  /** Whether the open browser trip asks for the bot's approval. */
-  readonly asksForEvents: boolean;
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -904,7 +902,6 @@ class Connection {
       cancelling: false,
       line: null,
       workspace: null,
-      asksForEvents: false,
     };
   }
   /** The trip's return link always names its first attempt. */
@@ -943,7 +940,6 @@ class Connection {
       cancelling: this.cancelling,
       line,
       catalogueId: this.attempt?.selection.catalogueId ?? null,
-      asksForEvents: this.askedForEvents,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
     this.watch();

@@ -360,7 +360,7 @@ describe("Guarded catalogue writes from the combined list", () => {
       "li",
     );
     if (row === null) throw new Error("The Linear row was not rendered.");
-    choose(row, "Disconnect");
+    choose(row, "Disconnect for Acme");
     confirmDisconnect();
 
     await waitFor(() =>
@@ -506,10 +506,6 @@ describe("Guarded catalogue writes from the combined list", () => {
     const copyLink = screen.getByRole("menuitem", { name: "Copy link" });
     expect(copyLink.getAttribute("aria-disabled")).toBeNull();
     fireEvent.keyDown(copyLink, { key: "Escape" });
-    // Only the bot's approval needs an admin.
-    expect(
-      within(serverRow("Linear")).queryByText(/Not an admin\?/u),
-    ).toBeNull();
     const [saved] = runtime.saved();
     expect(saved).toMatchObject({
       attemptId: prepared?.attemptId,

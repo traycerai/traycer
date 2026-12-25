@@ -5,7 +5,9 @@ import type { EnvironmentConnectorSummary } from "./connector-installs";
 export type ConnectorUsageBot =
   ConnectorUsageResponse["installs"][number]["bots"][number];
 
-export function usageBotKey(bot: ConnectorUsageBot): string {
+export function usageBotKey(
+  bot: Pick<ConnectorUsageBot, "taskId" | "botOwnerKey" | "botChatId">,
+): string {
   return JSON.stringify([bot.taskId, bot.botOwnerKey, bot.botChatId]);
 }
 

@@ -297,12 +297,6 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
   const entering = typing === view.phase && phase === "waiting";
   const status = attemptStatus(view, phase, name, COPY.waiting(name));
   const notice = returnNotice(view);
-  // Linear's admin-only page never returns here. The next start avoids it.
-  const offersNonAdmin =
-    phase === "waiting" &&
-    !entering &&
-    view.catalogueId === "linear" &&
-    view.asksForEvents;
   return (
     <>
       <ConnectorRowHead
@@ -311,20 +305,7 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
         wraps={phase === "waiting" || phase === "browser-failed"}
         status={
           <ConnectorStatus name={title} tone={status.tone} line={status.line}>
-            {offersNonAdmin ? (
-              <>
-                {" · "}
-                <Button
-                  type="button"
-                  variant="plain-link"
-                  size="inline-xs"
-                  className="underline"
-                  onClick={returnActions(view).restart}
-                >
-                  {COPY.notAnAdmin}
-                </Button>
-              </>
-            ) : null}
+            {null}
           </ConnectorStatus>
         }
         actions={

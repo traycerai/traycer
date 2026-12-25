@@ -910,6 +910,7 @@ function EnvironmentMcpServers({
     servers: genericServers,
     listed,
     rows,
+    readAt: services.readAt,
     environmentId,
     combinedUnavailable,
   });

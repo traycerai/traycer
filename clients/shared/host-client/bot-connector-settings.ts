@@ -34,9 +34,11 @@ import {
   connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   connectorBotKeySchema,
+  connectorUnnamedBotResponseReaderSchema,
   type ConnectorBindingOptionsResponse,
   type ConnectorBindingDetails,
   type ConnectorBotKey,
+  type ConnectorUnnamedBotResponse,
   type BotChannel,
   type ConnectedBotChannel,
   type SlackChannelRefusal,
@@ -221,6 +223,11 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     environmentId: z.string().min(1),
   }),
   z.strictObject({
+    op: z.literal("unnamed-bot.get"),
+    environmentId: z.string().min(1),
+    provider: z.literal("linear"),
+  }),
+  z.strictObject({
     op: z.literal("descriptors.list"),
     bot: connectorBotKeySchema,
   }),
@@ -338,6 +345,10 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "usage.list";
       readonly usage: ConnectorUsageResponse;
+    }
+  | {
+      readonly op: "unnamed-bot.get";
+      readonly unnamed: ConnectorUnnamedBotResponse;
     }
   | {
       readonly op: "descriptors.list";
@@ -601,6 +612,17 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: { environmentId: request.environmentId },
         body: null,
       };
+    case "unnamed-bot.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "unnamed-bot",
+        query: {
+          environmentId: request.environmentId,
+          provider: request.provider,
+        },
+        body: null,
+      };
     case "descriptors.list":
       return {
         root: "connector-bindings",
@@ -811,6 +833,10 @@ function answerOf(
         parsed.data.environmentId === request.environmentId
         ? { op: request.op, usage: parsed.data }
         : null;
+    }
+    case "unnamed-bot.get": {
+      const parsed = connectorUnnamedBotResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, unnamed: parsed.data } : null;
     }
     case "descriptors.list": {
       const parsed =
