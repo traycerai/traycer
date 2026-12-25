@@ -1,5 +1,9 @@
 import { useShallow } from "zustand/react/shallow";
 import {
+  useStagedSandbox,
+  type StagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
+import {
   useOpeningSendStore,
   type StartPageOpening,
 } from "@/stores/sandboxes/opening-send-store";
@@ -22,6 +26,18 @@ export function useStartPageOpening(
       return { draftId, content, settings, createdAt, phase };
     }),
   );
+}
+
+/**
+ * The sandbox staged for the draft, or `null`. Start pages can share a surface:
+ * once the draft's message is out, the stage there may be another page's.
+ */
+export function useStartPageStagedSandbox(
+  surfaceKey: string,
+  draftId: string,
+): StagedSandbox | null {
+  const stage = useStagedSandbox(surfaceKey);
+  return stage?.ownerId === draftId ? stage : null;
 }
 
 /** Whether the draft's create is out, so that its tab cannot move to a new window. */

@@ -48,6 +48,12 @@ import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { ChatOpeningTile } from "@/components/epic-canvas/renderers/chat-opening-tile";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { syncDraftOwnerFromAuth } from "@/lib/persist/draft-owner";
 import { returnMarkedPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -325,6 +331,12 @@ const insert = { shown: true };
 
 beforeEach(() => {
   insert.shown = true;
+  session = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
   clearOpeningSends();
   useLandingDraftStore.setState({ drafts: [] });
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
@@ -344,6 +356,8 @@ beforeEach(() => {
       return main.drafts;
     });
   onTestFinished(() => spy.mockRestore());
+  const opened = session;
+  onTestFinished(() => opened.dispose());
 });
 
 describe("a desktop send that ended with no chat", () => {
@@ -474,6 +488,9 @@ describe("a button in another tab than the desktop send's tile", () => {
   });
 });
 
+/** The tile draws its ended box only in its task's session. */
+let session: OpenedStoreForTest;
+
 /** The opening tile of `chatId`, as its tab draws it. */
 function showTile(chatId: string, tabId: string): void {
   render(
@@ -485,21 +502,23 @@ function showTile(chatId: string, tabId: string): void {
           })
         }
       >
-        <TooltipProvider delayDuration={0}>
-          <ChatOpeningTile
-            node={{
-              type: "chat-opening",
-              id: chatId,
-              instanceId: INSTANCE_ID,
-              name: "New chat",
-              hostId: UNKNOWN_HOST_PLACEHOLDER,
-            }}
-            epicId="epic-1"
-            viewTabId={tabId}
-            paneId="pane-1"
-            isActive
-          />
-        </TooltipProvider>
+        <EpicSessionContext value={session}>
+          <TooltipProvider delayDuration={0}>
+            <ChatOpeningTile
+              node={{
+                type: "chat-opening",
+                id: chatId,
+                instanceId: INSTANCE_ID,
+                name: "New chat",
+                hostId: UNKNOWN_HOST_PLACEHOLDER,
+              }}
+              epicId="epic-1"
+              viewTabId={tabId}
+              paneId="pane-1"
+              isActive
+            />
+          </TooltipProvider>
+        </EpicSessionContext>
       </QueryClientProvider>
     </RunnerHostContext.Provider>,
   );

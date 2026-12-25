@@ -26,6 +26,7 @@ import {
 } from "@/components/composer/use-pool-sandbox-default";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import {
@@ -128,6 +129,7 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
+import { useStartPageOpening } from "@/hooks/sandboxes/use-start-page-opening";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { stagedSandboxCheckingNotice } from "@/lib/sandboxes/sandbox-agent-refusal";
@@ -176,6 +178,7 @@ import {
   landingMintedDraftSettings,
 } from "@/components/home/composer/landing-composer-settings-seed";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   useComposerPlacement,
@@ -375,6 +378,27 @@ function useSendFailureNotice(
     actions,
     isSubmitting,
   ]);
+}
+
+/**
+ * Where the composer's actions go. A create without an answer may have made its
+ * task, so its Retry asks the computer it went to, whichever one the page, or
+ * another Start page that shares its pick, has picked since.
+ */
+function useActionsTarget(
+  draftId: string | null,
+  submitTarget: LandingPlacementTarget,
+): LandingPlacementTarget {
+  const phase = useStartPageOpening(draftId)?.phase;
+  const askedHostId = phase?.kind === "unanswered" ? phase.task.hostId : null;
+  const client = useHostClientForHostId(askedHostId);
+  return useMemo(
+    () =>
+      askedHostId === null
+        ? submitTarget
+        : { ...submitTarget, resolvedHostId: askedHostId, client },
+    [askedHostId, client, submitTarget],
+  );
 }
 
 /** Both preparation and the create itself hold this window's Send. */
@@ -1177,7 +1201,10 @@ function ComputerLandingComposer(
   // and the OR below had exactly one live term. Deleted rather than
   // re-pointed: they also cost two live mutation subscriptions for an answer
   // they could not give.
-  const actions = useLandingComposerActions(submitTarget);
+  const stagedOwnerId = draftId ?? props.pendingCreateId;
+  const actions = useLandingComposerActions(
+    useActionsTarget(stagedOwnerId, submitTarget),
+  );
   const isSubmitting = landingSubmissionInFlight(
     runtimeState,
     actions.isPending,
@@ -1185,7 +1212,6 @@ function ComputerLandingComposer(
   const mutationsDisabled = isSubmitting;
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
-  const stagedOwnerId = draftId ?? props.pendingCreateId;
   // Its message is out: the page draws the chat it starts, and this composer
   // goes on unseen. The start's own actions and the send run from here.
   const startPage = useStartPageStage({

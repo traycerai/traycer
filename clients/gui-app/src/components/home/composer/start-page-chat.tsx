@@ -10,12 +10,14 @@ import {
 } from "@/components/epic-canvas/renderers/opening-chat-view";
 import { StartPageHostRow } from "@/components/sandboxes/opening-send-host-row";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
-import type { SentStartPage } from "@/hooks/sandboxes/use-start-page-opening";
+import {
+  useStartPageStagedSandbox,
+  type SentStartPage,
+} from "@/hooks/sandboxes/use-start-page-opening";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import {
   holdStartPageText,
   readStartPageOpening,
@@ -76,7 +78,7 @@ function SignedInStartPageChat(
     }),
     [draftId],
   );
-  const stopping = useStageStopping(surfaceKey);
+  const stopping = useStageStopping(surfaceKey, draftId);
   const hostId =
     phase.kind === "sending" || phase.kind === "unanswered"
       ? phase.task.hostId
@@ -85,11 +87,12 @@ function SignedInStartPageChat(
     () => (
       <StartPageHostRow
         surfaceKey={surfaceKey}
+        draftId={draftId}
         hostId={hostId}
         stopRequested={stopping}
       />
     ),
-    [hostId, stopping, surfaceKey],
+    [draftId, hostId, stopping, surfaceKey],
   );
   return (
     <div className="min-h-0 flex-1">
@@ -115,8 +118,8 @@ function SignedInStartPageChat(
   );
 }
 
-function useStageStopping(surfaceKey: string): boolean {
-  const stage = useStagedSandbox(surfaceKey);
+function useStageStopping(surfaceKey: string, draftId: string): boolean {
+  const stage = useStartPageStagedSandbox(surfaceKey, draftId);
   const operation = useSandboxOperation(stage?.createdSandboxId ?? "");
   return operation?.kind === "pending" && operation.verb === "stop";
 }

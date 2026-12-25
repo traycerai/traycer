@@ -9,8 +9,10 @@ import {
 } from "@/components/epic-canvas/renderers/opening-chat-view";
 import { OpeningSendHostRow } from "@/components/sandboxes/opening-send-host-row";
 import { PendingSendStatus } from "@/components/sandboxes/pending-sandbox-sends";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { retireOpeningTile } from "@/lib/sandboxes/opening-tile-place";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatOpeningTileRef } from "@/stores/epics/canvas/types";
 import {
@@ -65,6 +67,7 @@ export function ChatOpeningTile(props: ChatOpeningTileProps): ReactNode {
       : null,
   );
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  const hasSession = useMaybeOpenEpicHandle() !== null;
   if (sent === null)
     return (
       <LeavePane
@@ -75,7 +78,19 @@ export function ChatOpeningTile(props: ChatOpeningTileProps): ReactNode {
       />
     );
   if (userId === null) return null;
-  if (ended !== null && ended !== "returning")
+  if (ended !== null && ended !== "returning") {
+    // The New bot box reads its task from the session. What is typed in it
+    // stays in the task's New bot draft while the session is away.
+    if (!hasSession)
+      return (
+        <div className="flex h-full items-center justify-center bg-canvas text-muted-foreground">
+          <AgentSpinningDots
+            className="shrink-0"
+            testId="chat-ended-loading"
+            variant={undefined}
+          />
+        </div>
+      );
     return (
       <ChatEndedView
         chatId={node.id}
@@ -85,6 +100,7 @@ export function ChatOpeningTile(props: ChatOpeningTileProps): ReactNode {
         isActive={props.isActive}
       />
     );
+  }
   return (
     <OpeningChatBody
       {...props}

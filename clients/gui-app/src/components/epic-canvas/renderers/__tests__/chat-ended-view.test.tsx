@@ -73,7 +73,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import * as retirement from "@/lib/drafts/landing-draft-retirement";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -210,6 +218,9 @@ function newClient(): QueryClient {
   });
 }
 
+/** The tile draws its ended box only in its task's session. */
+let session: OpenedStoreForTest;
+
 /** The tile alone, so a case can take it away while the driver stays. */
 function tileTree(
   client: QueryClient,
@@ -220,15 +231,17 @@ function tileTree(
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
         <TooltipProvider delayDuration={0}>
-          <PaneVisibilityContext.Provider value={visible}>
-            {renderTile({
-              node,
-              viewTabId: "tab-1",
-              tileId: "pane-1",
-              epicId: "epic-1",
-              isActive: true,
-            })}
-          </PaneVisibilityContext.Provider>
+          <EpicSessionContext value={session}>
+            <PaneVisibilityContext.Provider value={visible}>
+              {renderTile({
+                node,
+                viewTabId: "tab-1",
+                tileId: "pane-1",
+                epicId: "epic-1",
+                isActive: true,
+              })}
+            </PaneVisibilityContext.Provider>
+          </EpicSessionContext>
         </TooltipProvider>
       </QueryClientProvider>
     </RunnerHostContext.Provider>
@@ -371,6 +384,12 @@ let restoreLocks: () => void = () => undefined;
 
 beforeEach(async () => {
   restoreLocks = await installLocksAndHydrateComposer();
+  session = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
   clearOpeningSends();
   seed({ ...SEEDED, phase: "creating", created: false });
   mocks.hostClient = hostStub;
@@ -381,6 +400,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  session.dispose();
   restoreLocks();
   reportChatTileComposing(INSTANCE_ID, false);
   clearOpeningSends();

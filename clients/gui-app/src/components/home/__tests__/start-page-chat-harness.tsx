@@ -107,6 +107,7 @@ const SIGN_IN_TOKEN = "start-page-chat-token";
 const API_ORIGIN = "http://127.0.0.1:9";
 const SANDBOX_ID = "sbx_start_page_chat";
 export const SANDBOX_HOST_ID = "start-page-chat-host";
+export const OTHER_HOST_ID = "start-page-chat-other-host";
 export const DRAFT_ID = "start-page-chat-draft";
 export const SURFACE = landingDraftOwnSurfaceKey(DRAFT_ID);
 export const MESSAGE = "fix the login bug";
@@ -153,6 +154,10 @@ export const ACCEPTING_HOST: StartPageHost = {
 export interface StartPageHarness {
   /** Every `epic.create` sent so far, with its params. */
   readonly epicCreates: () => ReadonlyArray<EpicCreateParams>;
+  /** The computer each `epic.create` went to, in order. */
+  readonly epicCreateHostIds: () => ReadonlyArray<string>;
+  /** A second computer is listed beside the sandbox, and can be picked. */
+  readonly otherComputerListed: () => Promise<void>;
   /** The sandbox is up and its host connected, with setup still to finish. */
   readonly sandboxAwake: () => Promise<void>;
   /** The sandbox finishes starting. */
@@ -355,12 +360,18 @@ export async function mountStartPage(
     "epic.getTaskContexts": () => ({ tasks: {} }),
   };
   let requests = 0;
-  const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
-    new MockHostMessenger<HostRpcRegistry>({
+  const messengers: MockHostMessenger<HostRpcRegistry>[] = [];
+  const messengerFactory: MessengerFactory<HostRpcRegistry> = ({
+    registry,
+  }) => {
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
       registry,
       requestId: () => `start-page-${String(++requests)}`,
       handlers,
     });
+    messengers.push(messenger);
+    return messenger;
+  };
 
   const installed = useLandingDraftStore.getState().installLandingDraft({
     id: DRAFT_ID,
@@ -454,6 +465,29 @@ export async function mountStartPage(
   };
   return {
     epicCreates: () => epicCreates,
+    epicCreateHostIds: () =>
+      messengers.flatMap(({ calls }) =>
+        calls
+          .filter(({ method }) => method === "epic.create")
+          .map(({ authority }) => authority.endpoint.hostId),
+      ),
+    otherComputerListed: async () => {
+      recordNegotiatedHostManifest(OTHER_HOST_ID, {
+        "environment.status": { major: 1, minor: 4 },
+        "drafts.putBlob": { major: 1, minor: 2 },
+        "epic.create": { major: 1, minor: host.recordsCreates ? 7 : 2 },
+      });
+      const row = sandboxHostListItemFixture(OTHER_HOST_ID, "awake", false);
+      directory = [
+        ...directory,
+        hostListItemToDirectoryEntry(
+          { ...row, status: { ...row.status, appVersion: "2.0.0-fixture" } },
+          "wss://relay.example.test",
+        ),
+      ];
+      runnerHost.setHosts(directory);
+      await stageLooksAgain();
+    },
     sandboxAwake: () => list({ state: "awake" }),
     sandboxReady: () =>
       list({ state: "awake", guestConfigured: true, phase: "ready" }),

@@ -8,6 +8,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { stagedSandboxFallbackName } from "@/components/composer/use-staged-sandbox-send";
 import { ComposerRowLead } from "@/components/home/composer/composer-workspace-mode-row";
 import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useStartPageStagedSandbox } from "@/hooks/sandboxes/use-start-page-opening";
 import {
   useStagedSandbox,
   type StagedSandbox,
@@ -51,16 +52,17 @@ export function OpeningSendHostRow(props: {
 /** The computer a Start page's first message waits for, before it has a task. */
 export function StartPageHostRow(props: {
   readonly surfaceKey: string;
+  readonly draftId: string;
   /** The computer its task's create went to, once the stage is gone. */
   readonly hostId: string | null;
   readonly stopRequested: boolean;
 }): ReactNode {
-  const { surfaceKey, hostId, stopRequested } = props;
-  const stage = useStagedSandbox(surfaceKey);
+  const { surfaceKey, draftId, hostId, stopRequested } = props;
+  const stage = useStartPageStagedSandbox(surfaceKey, draftId);
   const sandboxId = stageSandboxId(stage);
   const staged = useSandboxRow("id", sandboxId, true);
   const sentTo = useSandboxRow("hostId", hostId, true);
-  const row = staged ?? sentTo;
+  const row = sentTo ?? staged;
   const name = row?.displayName ?? stage?.target.name ?? "";
   if (name.length === 0) return null;
   return (
