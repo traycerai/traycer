@@ -11,25 +11,29 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import { useMutation } from "@tanstack/react-query";
-import type {
-  BotChannel,
-  ConnectorBotKey,
-} from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotPrivacyField } from "@/components/task-bots/bot-privacy";
+import {
+  useBotVisibility,
+  type BotVisibility,
+} from "@/components/task-bots/use-bot-privacy-control";
+import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import { isProjectOff } from "./bot-channels/mention-model";
 import {
   useBotMentions,
   type BotMentionsForm,
 } from "./bot-channels/use-bot-mentions";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
-import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
+import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import {
   HANDLE_FIELD,
+  inChatService,
   useBotChannelsForm,
   type BotChannelsForm,
   type BotSettingsFieldWrite as FieldWrite,
@@ -510,29 +514,6 @@ function heldTriggers(connectors: BotConnectorForms | null) {
   };
 }
 
-/** Whether the bot can be messaged in a chat service. */
-function inChatService(
-  channels: ReadonlyArray<BotChannel>,
-  mentions: BotMentionsForm,
-): boolean {
-  return (
-    channels.some(
-      (entry) =>
-        entry.state === "connected" &&
-        entry.enabled &&
-        // Once the mentions list a service, they say whether the bot is in it.
-        !mentions.services.some(
-          (service) => service.provider === entry.provider,
-        ),
-    ) ||
-    mentions.services.some(
-      (service) =>
-        service.answers &&
-        (service.provider === "discord" || service.provider === "teams"),
-    )
-  );
-}
-
 /**
  * The tab of a window opened on no tab in particular: Channels while the bot
  * is in no chat service. Null until the reads answer.
@@ -561,47 +542,31 @@ const ConnectorSettingsVisit = lazy(
 interface EditorVisit {
   readonly intent: ConnectorSettingsIntent;
   readonly sheet: boolean;
-  readonly reconnect: boolean;
   readonly onReturn: (connected: boolean) => void;
 }
 
 function useEditorVisit(props: BotSettingsFormProps) {
   const [visit, setVisit] = useState<EditorVisit | null>(null);
-  const active = useRef<{
-    readonly intent: ConnectorSettingsIntent;
-    readonly onCancel: (() => void) | undefined;
-  } | null>(null);
-  useLayoutEffect(() => {
-    return () => {
-      const pending = active.current;
-      active.current = null;
-      pending?.onCancel?.();
-    };
-  }, []);
+  const active = useRef<ConnectorSettingsIntent | null>(null);
   const connect = (
     provider: ConnectorProviderId,
     success: () => void,
-    options: BotChannelConnectOptions | undefined,
   ): void => {
-    // A later Connect takes the place of the one still open.
-    active.current?.onCancel?.();
     const intent = connectorSettingsIntent(provider, {
       kind: "bot",
       hostId: props.hostId,
       opening: props.opening,
     });
-    const entry = { intent, onCancel: options?.onCancel };
-    active.current = entry;
+    // A later Connect takes the place of the one still open.
+    active.current = intent;
     setVisit({
       intent,
       sheet: props.sheet,
-      reconnect: options?.reconnect === true,
       onReturn: (connected) => {
-        if (active.current !== entry) return;
+        if (active.current !== intent) return;
         active.current = null;
         setVisit(null);
         if (connected) success();
-        else entry.onCancel?.();
       },
     });
   };
@@ -621,10 +586,20 @@ function ConnectorSections(props: {
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
-    options: BotChannelConnectOptions | undefined,
   ) => void;
+  readonly onRename: () => void;
 }): ReactNode {
   const { channels, triggers, sandboxRemoved } = props.connectors;
+  // Here and not in its tab, whose end would lose a trip to Slack's page.
+  const slack = useSlackRow({
+    bot: channels.bot,
+    botName: props.name,
+    hostId: props.hostId,
+    slackApp: channels.slackApp,
+    canEdit: channels.canEdit,
+    onRename: props.onRename,
+    onHandle: () => channels.setPanel("slack"),
+  });
   const { visit, connect } = props;
   const visitAllowed = channels.canEdit || triggers.canEdit;
   useEffect(() => {
@@ -634,7 +609,7 @@ function ConnectorSections(props: {
     <>
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
-          hostId={props.hostId}
+          slack={slack}
           mentions={props.connectors.mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
@@ -666,10 +641,8 @@ function ConnectorSections(props: {
             )
           }
           onConnectors={(provider) =>
-            connect(
-              provider,
-              () => triggers.setAdding({ provider, installKey: null }),
-              undefined,
+            connect(provider, () =>
+              triggers.setAdding({ provider, installKey: null }),
             )
           }
         />
@@ -687,7 +660,6 @@ function ConnectorSections(props: {
           <ConnectorSettingsVisit
             key={JSON.stringify(visit.intent)}
             intent={visit.intent}
-            reconnect={visit.reconnect}
             onReturn={visit.onReturn}
           />
         </Suspense>
@@ -916,6 +888,8 @@ interface ProfileValues {
   readonly name: string;
   readonly description: string;
   readonly mascot: ChatAppearance;
+  /** `null` where the bot offers no privacy control. */
+  readonly isPrivate: boolean | null;
 }
 
 type ProfileFlags = Readonly<Record<keyof ProfileValues, boolean>>;
@@ -950,6 +924,7 @@ const NOTHING_FAILED: ProfileFlags = {
   name: false,
   description: false,
   mascot: false,
+  isPrivate: false,
 };
 
 /** Text is stored trimmed, so spaces around it are no change. */
@@ -966,7 +941,12 @@ function changesBetween(
     name: textChanged(values.name, stored.name),
     description: textChanged(values.description, stored.description),
     mascot: !drawsSameMascot(chatId, stored.mascot, values.mascot),
+    isPrivate: values.isPrivate !== stored.isPrivate,
   };
+}
+
+function anyOf(fields: ProfileFlags): boolean {
+  return fields.name || fields.description || fields.mascot || fields.isPrivate;
 }
 
 function bothFields(left: ProfileFlags, right: ProfileFlags): ProfileFlags {
@@ -974,6 +954,7 @@ function bothFields(left: ProfileFlags, right: ProfileFlags): ProfileFlags {
     name: left.name && right.name,
     description: left.description && right.description,
     mascot: left.mascot && right.mascot,
+    isPrivate: left.isPrivate && right.isPrivate,
   };
 }
 
@@ -987,6 +968,7 @@ function withFields(
     name: fields.name ? over.name : under.name,
     description: fields.description ? over.description : under.description,
     mascot: fields.mascot ? over.mascot : under.mascot,
+    isPrivate: fields.isPrivate ? over.isPrivate : under.isPrivate,
   };
 }
 
@@ -995,11 +977,15 @@ function withFields(
  * record. The stored values are kept beside it, because the record can show a
  * landed Save only a moment later.
  */
-function useProfileDraft(chat: ChatProjection): ProfileDraft {
+function useProfileDraft(
+  chat: ChatProjection,
+  isPrivate: boolean | null,
+): ProfileDraft {
   const record: ProfileValues = {
     name: chat.title,
     description: chat.description ?? "",
     mascot: savedChatAppearance(chat.id, chat.appearance ?? null),
+    isPrivate,
   };
   const [held, setHeld] = useState<ProfileState>(() => ({
     record,
@@ -1015,9 +1001,10 @@ function useProfileDraft(chat: ChatProjection): ProfileDraft {
     name: news.name && !held.failed.name,
     description: news.description && !held.failed.description,
     mascot: news.mascot && !held.failed.mascot,
+    isPrivate: news.isPrivate && !held.failed.isPrivate,
   };
   let state = held;
-  if (moved.name || moved.description || moved.mascot) {
+  if (anyOf(moved)) {
     const stored = withFields(held.stored, record, moved);
     const touched = changesOf(held.stored, held.values);
     state = {
@@ -1036,12 +1023,13 @@ function useProfileDraft(chat: ChatProjection): ProfileDraft {
     values,
     changed,
     failed: bothFields(state.failed, changed),
-    dirty: changed.name || changed.description || changed.mascot,
+    dirty: anyOf(changed),
     nameMissing: changed.name && name.length === 0,
     sent: {
       name,
       description: values.description.trim(),
       mascot: values.mascot,
+      isPrivate: values.isPrivate,
     },
     edit: (change) =>
       setHeld((current) => {
@@ -1063,11 +1051,13 @@ function useProfileDraft(chat: ChatProjection): ProfileDraft {
         name: unwritten.includes(NAME_FIELD),
         description: unwritten.includes(DESCRIPTION_FIELD),
         mascot: unwritten.includes(MASCOT_FIELD),
+        isPrivate: unwritten.includes(PRIVACY_FIELD),
       };
       const landed: ProfileFlags = {
         name: changed.name && !failed.name,
         description: changed.description && !failed.description,
         mascot: changed.mascot && !failed.mascot,
+        isPrivate: changed.isPrivate && !failed.isPrivate,
       };
       setHeld((current) => {
         // What failed goes back to before the Save, whatever the record showed
@@ -1287,6 +1277,7 @@ function useFocusKept(writing: boolean): void {
 function useProfileSave(input: {
   readonly props: BotSettingsFormProps;
   readonly profile: ProfileDraft;
+  readonly visibility: BotVisibility;
   readonly canEditTask: boolean;
   readonly canWriteOwn: boolean;
   readonly take: (kind: WindowWrite) => (() => void) | null;
@@ -1373,6 +1364,12 @@ function useProfileSave(input: {
             .then((answer) => answer.updated),
       });
     }
+    const { isPrivate } = sent;
+    if (changed.isPrivate && isPrivate !== null)
+      writes.push({
+        field: PRIVACY_FIELD,
+        write: () => input.visibility.write(isPrivate),
+      });
     return writes;
   };
   const save = (closing: boolean): void => {
@@ -1399,29 +1396,34 @@ function useProfileSave(input: {
   return { save, looks, describes };
 }
 
-/** The Profile tab: its fields wait for Save, Privacy and Skills do not. */
+/** The Profile tab: its fields wait for Save, Skills do not. */
 function ProfileFields(props: {
   readonly form: BotSettingsFormProps;
   readonly profile: ProfileDraft;
+  readonly visibility: BotVisibility;
   readonly nameTaken: boolean;
   readonly canEditTask: boolean;
   readonly canWriteOwn: boolean;
   /** What the bot's computer takes. */
   readonly looks: boolean;
   readonly describes: boolean;
+  readonly nameRef: Ref<HTMLInputElement>;
   /** Locked while Save runs: it sent what the fields held. */
   readonly saving: boolean;
 }): ReactNode {
   const { chat, epicId } = props.form;
   const ownLocked = !props.canWriteOwn || props.saving;
-  const { values, edit, failed } = props.profile;
+  const { visibility } = props;
+  const { values, changed, edit, failed } = props.profile;
   const retry = [
     failed.mascot ? MASCOT_FIELD : null,
     failed.description ? DESCRIPTION_FIELD : null,
+    failed.isPrivate ? PRIVACY_FIELD : null,
   ].filter((field) => field !== null);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <NameField
+        inputRef={props.nameRef}
         name={values.name}
         taken={props.nameTaken}
         missing={props.profile.nameMissing}
@@ -1440,11 +1442,18 @@ function ProfileFields(props: {
         disabled={ownLocked || !props.looks}
         onChange={(mascot) => edit({ mascot })}
       />
-      <BotPrivacyField
-        epicId={epicId}
-        chat={chat}
-        canEditTask={props.canEditTask}
-      />
+      {values.isPrivate === null ? null : (
+        <BotPrivacyField
+          isPrivate={values.isPrivate}
+          becomingPrivate={
+            changed.isPrivate && values.isPrivate
+              ? visibility.becomingPrivate
+              : null
+          }
+          disabled={ownLocked || visibility.disabled}
+          onChange={(isPrivate) => edit({ isPrivate })}
+        />
+      )}
       <BotSkillsField taskId={epicId} chatId={chat.id} hostId={chat.hostId} />
       <FailedNotice
         text={
@@ -1496,7 +1505,13 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const { epicId, chat, connectors } = props;
   const canEditTask = isEditableRole(useEpicPermissionRole());
   const canWriteOwn = useCanWriteOwn(chat);
-  const profile = useProfileDraft(chat);
+  const visibility = useBotVisibility({
+    epicId,
+    sharing: useChatSharingValue(epicId),
+    botId: chat.id,
+    mayManage: chat.ownedByViewer && canEditTask,
+  });
+  const profile = useProfileDraft(chat, visibility.isPrivate);
   const { dirty } = profile;
   const { tab, setTab } = useWindowTab(props.initialTab, () =>
     connectors === null || !canWriteOwn || dirty
@@ -1530,6 +1545,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const { save, looks, describes } = useProfileSave({
     props,
     profile,
+    visibility,
     canEditTask,
     canWriteOwn,
     take: slot.take,
@@ -1549,6 +1565,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     slot.take,
     settled && !connectorsHold(connectors),
   );
+  const showTab = (next: string): void => {
+    if (connectors) connectors.mentions.leave(() => setTab(next));
+    else setTab(next);
+  };
+  const nameWanted = useRef(false);
   const requestClose = (): void => {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
     else closing.request();
@@ -1576,14 +1597,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           <span className="sr-only">settings</span>
         </DialogTitle>
       </DialogHeader>
-      <Tabs
-        value={tab}
-        onValueChange={(next) => {
-          if (connectors) connectors.mentions.leave(() => setTab(next));
-          else setTab(next);
-        }}
-        className="min-h-0 min-w-0"
-      >
+      <Tabs value={tab} onValueChange={showTab} className="min-h-0 min-w-0">
         {connectors !== null ? <WindowTabs tab={tab} unsaved={dirty} /> : null}
         <div className={props.boxes.fields}>
           <TabsContent
@@ -1595,10 +1609,16 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
             <ProfileFields
               form={props}
               profile={profile}
+              visibility={visibility}
               nameTaken={nameTaken}
               canEditTask={canEditTask}
               canWriteOwn={canWriteOwn}
               looks={looks}
+              nameRef={(node) => {
+                if (node === null || !nameWanted.current) return;
+                nameWanted.current = false;
+                node.focus();
+              }}
               describes={describes}
               saving={saving}
             />
@@ -1613,6 +1633,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               busy={busy}
               visit={visit}
               connect={connect}
+              onRename={() => {
+                nameWanted.current = true;
+                showTab("profile");
+              }}
             />
           ) : null}
         </div>
@@ -1660,7 +1684,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
  * The bot's name; a name another bot of the task has is refused here, and a
  * rename the last Save could not land is said here, over the typed name.
  */
-function NameField(props: {
+function NameField({
+  inputRef,
+  ...props
+}: {
+  readonly inputRef: Ref<HTMLInputElement>;
   readonly name: string;
   readonly taken: boolean;
   readonly missing: boolean;
@@ -1683,6 +1711,7 @@ function NameField(props: {
       <Label htmlFor={inputId}>Name</Label>
       <Input
         id={inputId}
+        ref={inputRef}
         value={props.name}
         disabled={props.disabled}
         aria-invalid={error !== null}
@@ -1784,6 +1813,7 @@ function closeSettingsOf(
 const NAME_FIELD = "Name";
 const MASCOT_FIELD = "Mascot";
 const DESCRIPTION_FIELD = "Description";
+const PRIVACY_FIELD = "Privacy";
 const TRIGGERS_FIELD = "Triggers";
 const MENTION_NAME_FIELD = "Mention name";
 

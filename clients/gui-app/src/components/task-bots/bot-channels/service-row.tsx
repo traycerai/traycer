@@ -7,6 +7,7 @@ import {
 } from "react";
 import {
   ArrowUpRight,
+  Check,
   ChevronRight,
   Clock,
   MoreHorizontal,
@@ -33,9 +34,31 @@ export interface ServiceRowStatus {
   readonly text: string;
   /** Said on the same line after the name in `text`, which is cut first. */
   readonly detail?: string;
-  /** `asked` waits for somebody in the service, not for the service. */
-  readonly tone: "plain" | "waiting" | "asked" | "failed";
+  /**
+   * `waiting` for the service itself, `asked` where a person has to act next.
+   * `attention`: the bot works there, but something about it needs a look.
+   */
+  readonly tone:
+    | "plain"
+    | "waiting"
+    | "asked"
+    | "done"
+    | "attention"
+    | "failed";
 }
+
+const STATUS_ICONS: Readonly<
+  Partial<Record<ServiceRowStatus["tone"], LucideIcon>>
+> = { asked: Clock, done: Check };
+
+const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
+  plain: "text-muted-foreground",
+  waiting: "text-muted-foreground",
+  asked: "text-muted-foreground",
+  done: "text-muted-foreground",
+  attention: "text-warning-foreground",
+  failed: "text-destructive",
+};
 
 /**
  * One service in a bot's Channels: its mark, its name over one status line,
@@ -55,6 +78,7 @@ export function ServiceRow(props: {
   const { menu, provider, status } = props;
   const statusId = useId();
   const name = connectorProviderLabel(provider);
+  const StatusIcon = STATUS_ICONS[status.tone];
   return (
     <div className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3">
       <span
@@ -95,9 +119,7 @@ export function ServiceRow(props: {
         role="status"
         className={cn(
           "col-start-2 flex min-w-0 items-center gap-1 text-ui-xs sm:gap-1.5 sm:text-ui-sm",
-          status.tone === "failed"
-            ? "text-destructive"
-            : "text-muted-foreground",
+          STATUS_COLORS[status.tone],
         )}
       >
         {status.tone === "waiting" ? (
@@ -107,14 +129,15 @@ export function ServiceRow(props: {
             variant={undefined}
           />
         ) : null}
-        {status.tone === "asked" ? (
-          <Clock aria-hidden className="size-3.5 shrink-0" />
-        ) : null}
+        {StatusIcon === undefined ? null : (
+          <StatusIcon aria-hidden className="size-3.5 shrink-0" />
+        )}
         {status.detail === undefined ? (
           <span className="min-w-0 wrap-anywhere">{status.text}</span>
         ) : (
-          <span className="flex min-w-0">
-            <span className="min-w-10 shrink-3 truncate text-foreground">
+          <span className="flex min-w-0 flex-1">
+            {/* The name gives way before the detail does. */}
+            <span className="min-w-10 max-w-max flex-1 truncate text-foreground">
               {status.text}
             </span>
             <span className="min-w-0 truncate whitespace-pre">

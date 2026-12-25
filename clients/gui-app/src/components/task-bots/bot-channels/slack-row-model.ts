@@ -107,6 +107,11 @@ const COULD_NOT_CONNECT = row(
   [TRY_AGAIN],
   "Dismiss",
 );
+const REMOVED_IN_SLACK = row(
+  plain("Removed in Slack · comes back with no channels"),
+  [button("add", "Add again", "next")],
+  "Dismiss",
+);
 const ORGANISATION_WIDE = row(
   failed(
     "This Slack is part of an organisation-wide install, which isn't supported.",
@@ -257,8 +262,8 @@ function browserTrip(
   return retry ? COULD_NOT_CONNECT : row(failed(line), [], "Dismiss");
 }
 
-/** What the server remembers of a bot that isn't in Slack. */
-function remembered(
+/** What Slack still has to settle before the bot can be added. */
+function stillOpen(
   app: Exclude<SlackAppState, { readonly state: "connected" }>,
   { botName, service }: SlackRowFacts,
 ): SlackRowState | null {
@@ -270,12 +275,6 @@ function remembered(
       plain("Not in Slack yet"),
       [button("install", "Install in Slack", "next_in_slack")],
       "Cancel",
-    );
-  if (service?.removed === true)
-    return row(
-      plain("Removed in Slack · comes back with no channels"),
-      [button("add", "Add again", "next")],
-      "Dismiss",
     );
   return null;
 }
@@ -318,27 +317,37 @@ export function slackRowState(facts: SlackRowFacts): SlackRowState | null {
   return state === null || facts.canEdit ? state : readOnly(state);
 }
 
+/** A press or an add under way, and a Cancel of it that did not go through. */
+function underWay(
+  app: SlackAppState,
+  { botName, holder, failed: write }: SlackRowFacts,
+): SlackRowState | null {
+  const adding = row(waiting(`Adding @${botName}`), [], "Cancel");
+  if (holder === "connect") return adding;
+  if (holder === "sign_in")
+    return row(waiting("Waiting for Slack"), [], "Cancel");
+  if (write === "disconnect")
+    return row(failed("Couldn't cancel. Try again."), [], "Cancel");
+  return app.state === "creating" ? adding : null;
+}
+
 function outsideSlack(
   app: Exclude<SlackAppState, { readonly state: "connected" }>,
   facts: SlackRowFacts,
 ): SlackRowState | null {
-  const { attempt, holder, service } = facts;
-  if (attempt !== null) {
-    const trip = browserTrip(attempt, service);
-    if (trip !== null) return trip;
-  }
-  if (app.state === "creating" || holder === "connect")
-    return row(waiting(`Adding @${facts.botName}`), [], "Cancel");
-  if (holder === "sign_in")
-    return row(waiting("Waiting for Slack"), [], "Cancel");
+  const { attempt, refusal, service } = facts;
+  const busy =
+    (attempt === null ? null : browserTrip(attempt, service)) ??
+    underWay(app, facts);
+  if (busy !== null) return busy;
   if (facts.pressFailed)
     return row(failed("Couldn't update Slack. Try again."), [], "Dismiss");
-  if (facts.failed === "disconnect")
-    return row(failed("Couldn't cancel. Try again."), [], "Cancel");
   return (
-    remembered(app, facts) ??
-    (facts.refusal === null ? null : refused(facts.refusal, service)) ??
+    stillOpen(app, facts) ??
+    // The last press outranks what the server knew before it.
     (facts.failed === "connect" ? COULD_NOT_CONNECT : null) ??
+    (refusal === null ? null : refused(refusal, service)) ??
+    (service?.removed === true ? REMOVED_IN_SLACK : null) ??
     (facts.asked ? needsConnection(service) : null)
   );
 }

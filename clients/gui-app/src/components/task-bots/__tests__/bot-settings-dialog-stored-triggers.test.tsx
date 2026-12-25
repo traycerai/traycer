@@ -6,8 +6,10 @@ import {
   STORED,
   dialogState,
   openDialogAtTab,
-  saveButton,
+  nothingCanBeSent,
+  saveTriggersButton,
   setupDialogChannelsHooks,
+  writesSettled,
 } from "./bot-settings-dialog-channels-support";
 import {
   GITHUB_DESCRIPTOR,
@@ -119,19 +121,17 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         "Select at least one event or remove this trigger.",
       ),
     ).not.toBeNull();
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     await user.click(
       within(dialog).getByTestId("bot-trigger-remove-sentry-binding"),
     );
     await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
+      expect(saveTriggersButton().disabled).toBe(false);
     });
-    await user.click(saveButton());
+    await user.click(saveTriggersButton());
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    await writesSettled();
     expect(opsOf(server, "bindings.remove")).toHaveLength(1);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
@@ -162,7 +162,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     const discard = await within(dialog).findByRole("button", {
       name: "Discard unavailable edits",
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
       target: { value: "g2-release" },
@@ -173,12 +173,10 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       "g2-release",
     );
     await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
+      expect(saveTriggersButton().disabled).toBe(false);
     });
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    await user.click(saveTriggersButton());
+    await writesSettled();
     expect(opsOf(server, "bindings.remove")).toEqual([]);
     expect(opsOf(server, "bindings.update")).toMatchObject([
       {
@@ -209,7 +207,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     );
     await user.click(within(dialog).getByTestId("bot-trigger-remove-g2"));
     server.state.removeGate = held.promise;
-    await user.click(saveButton());
+    await user.click(saveTriggersButton());
     await waitFor(() => {
       expect(opsOf(server, "bindings.remove")).toMatchObject([
         { query: { bindingId: "g1" } },
@@ -224,7 +222,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       "Couldn't save Triggers. Save again to retry.",
     );
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(opsOf(server, "bindings.remove")).toMatchObject([
       { query: { bindingId: "g1" } },
     ]);
@@ -233,12 +231,10 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     server.state.listedInstall = null;
     await refreshBindings();
     await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
+      expect(saveTriggersButton().disabled).toBe(false);
     });
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    await user.click(saveTriggersButton());
+    await writesSettled();
     expect(opsOf(server, "bindings.remove")).toMatchObject([
       { query: { bindingId: "g1" } },
       { query: { bindingId: "g2" } },
@@ -311,7 +307,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         server.state.bindingUpdateGate = held.promise;
       }
       await fillNewGithubTrigger(user, g1);
-      await user.click(saveButton());
+      await user.click(saveTriggersButton());
       const firstOp = removing ? "bindings.remove" : "bindings.update";
       await waitFor(() => expect(opsOf(server, firstOp)).toHaveLength(1));
 
@@ -328,7 +324,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         "Couldn't save Triggers. Save again to retry.",
       );
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-      expect(saveButton().disabled).toBe(true);
+      expect(nothingCanBeSent()).toBe(true);
       const g1Removal = { query: { bindingId: "old-g1" } };
       expect(opsOf(server, "bindings.remove")).toMatchObject(
         removing ? [g1Removal] : [],
@@ -342,10 +338,8 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       expect(triggerInput("bot-trigger-param-g2-push-branch").value).toBe(
         "g2-release",
       );
-      await user.click(saveButton());
-      await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
-      });
+      await user.click(saveTriggersButton());
+      await writesSettled();
       expect(opsOf(server, "bindings.remove")).toMatchObject(
         removing ? [g1Removal, { query: { bindingId: "old-g2" } }] : [],
       );
@@ -389,7 +383,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         server.state.removeGate = held.promise;
       }
       await fillNewGithubTrigger(user, g1);
-      await user.click(saveButton());
+      await user.click(saveTriggersButton());
       const firstOp = updating ? "bindings.update" : "bindings.remove";
       await waitFor(() => expect(opsOf(server, firstOp)).toHaveLength(1));
 
@@ -411,7 +405,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       expect(opsOf(server, "bindings.update")).toMatchObject(g1Updates);
       expect(opsOf(server, "bindings.remove")).toMatchObject(g1Removals);
       expect(opsOf(server, "bindings.create")).toEqual([]);
-      expect(saveButton().disabled).toBe(true);
+      expect(nothingCanBeSent()).toBe(true);
 
       if (updating) {
         // A later change would expose a replay of the acknowledged G1 edit.
@@ -430,13 +424,11 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       await screen.findByDisplayValue("g2-release");
       await within(dialog).findByDisplayValue("g1-followup");
       if (updating) await within(dialog).findByDisplayValue("g1-newer");
-      await waitFor(() => expect(saveButton().disabled).toBe(false));
+      await waitFor(() => expect(saveTriggersButton().disabled).toBe(false));
       expect(opsOf(server, "bindings.update")).toMatchObject(g1Updates);
       expect(opsOf(server, "bindings.create")).toEqual([]);
-      await user.click(saveButton());
-      await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
-      });
+      await user.click(saveTriggersButton());
+      await writesSettled();
       expect(opsOf(server, "bindings.remove")).toMatchObject(g1Removals);
       expect(opsOf(server, "bindings.update")).toMatchObject([
         ...g1Updates,
@@ -471,15 +463,15 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         within(slack).getByRole("button", { name: "Remove #general" }),
       );
       await user.click(screen.getByRole("button", { name: "Close Slack" }));
-      await user.click(saveButton());
-      await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
-      });
+      await waitFor(() =>
+        expect(opsOf(server, "bindings.remove")).toHaveLength(1),
+      );
+      await writesSettled();
       const removal = { query: { bindingId: STORED.id } };
       expect(opsOf(server, "bindings.remove")).toMatchObject([removal]);
 
-      openDialogAtTab(server, OWNER_ID, false, "triggers");
-      const triggerDialog = await screen.findByRole("dialog");
+      await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
+      const triggerDialog = dialog;
       const triggers = await within(triggerDialog).findByRole("region", {
         name: "Triggers",
       });
@@ -491,7 +483,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
         target: { value: "g2-release" },
       });
       server.state.bindingUpdateGate = g1UpdateGate.promise;
-      await user.click(saveButton());
+      await user.click(saveTriggersButton());
       await waitFor(() =>
         expect(opsOf(server, "bindings.update")).toMatchObject([g1Update]),
       );
@@ -523,7 +515,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       if (read === "unavailable") {
-        expect(saveButton().disabled).toBe(true);
+        expect(nothingCanBeSent()).toBe(true);
         server.state.bindingsFailure = null;
         await user.click(
           within(triggers).getByRole("button", { name: "Retry" }),
@@ -531,12 +523,10 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       }
       await openStoredTriggerRows(triggerDialog, user);
       await within(triggerDialog).findByDisplayValue("g2-release");
-      await waitFor(() => expect(saveButton().disabled).toBe(false));
+      await waitFor(() => expect(saveTriggersButton().disabled).toBe(false));
       expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
-      await user.click(saveButton());
-      await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
-      });
+      await user.click(saveTriggersButton());
+      await writesSettled();
       expect(opsOf(server, "bindings.remove")).toMatchObject([removal]);
       expect(opsOf(server, "bindings.update")).toMatchObject([
         ...firstUpdates,

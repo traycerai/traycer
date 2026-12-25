@@ -288,7 +288,11 @@ export function useBotMentions(
   }
   function leave(next: () => void) {
     if (names.lostTarget || (!names.editing && !names.pending)) close(next);
-    else
+    else if (!names.pending && names.editing?.error) {
+      // It was refused and the reason is shown: leaving drops it.
+      names.giveUp();
+      close(next);
+    } else
       void names.accept().then((ok) => {
         if (ok) close(next);
       });

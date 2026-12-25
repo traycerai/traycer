@@ -37,6 +37,8 @@ export interface SlackRow {
   readonly press: (press: Exclude<SlackRowPress, "copy_request">) => void;
   /** ✕: ends a wait, or clears a line. */
   readonly leave: () => void;
+  /** False while Slack makes the app and has not named it yet. */
+  readonly canLeave: boolean;
   readonly turnedDown: () => void;
   readonly remove: () => Promise<void>;
 }
@@ -211,6 +213,9 @@ export function useSlackRow(args: {
       }
       clear();
     },
+    canLeave:
+      slackApp.holder !== "connect" ||
+      (app !== undefined && "installKey" in app),
     turnedDown: () => chat.mutate({ provider: "slack", action: "turned_down" }),
     remove: async () => {
       if (app?.state === "connected") await slackApp.disconnect(app.installKey);

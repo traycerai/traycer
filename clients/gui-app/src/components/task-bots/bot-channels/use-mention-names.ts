@@ -65,6 +65,13 @@ function writeFor(
   return parsed.success ? parsed.data : null;
 }
 
+function answersName(reason: unknown): boolean {
+  return (
+    reason instanceof BotConnectorSettingsError &&
+    (reason.failure.kind === "mention_taken" || reason.failure.kind === "stale")
+  );
+}
+
 type NameTarget = Pick<NameEdit, "provider" | "workspace">;
 
 function targetService(edit: NameTarget, services: readonly MentionService[]) {
@@ -101,6 +108,8 @@ export interface MentionNames {
   readonly discardUnavailable: () => void;
   /** Drops the accepted names; the one being edited stays. */
   readonly revert: () => void;
+  /** Drops the one being edited. */
+  readonly giveUp: () => void;
   readonly discardProvider: (provider: MentionProvider) => void;
 }
 
@@ -378,7 +387,9 @@ export function useMentionNames(input: {
         recordName(edit.provider, name);
         retire(id);
       } catch (error) {
-        await refuse(edit, error);
+        // Only an answer about the name opens it again, beside the reason.
+        if (answersName(error)) await refuse(edit, error);
+        else retire(id);
         return false;
       }
     }
@@ -419,6 +430,7 @@ export function useMentionNames(input: {
     discardUnavailable: () =>
       retain((edit) => targetService(edit, services) !== undefined),
     revert: () => update((current) => ({ ...current, accepted: new Map() })),
+    giveUp: () => update((current) => ({ ...current, editing: null })),
     discardProvider: (provider) => retain((edit) => edit.provider !== provider),
   };
 }

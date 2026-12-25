@@ -25,7 +25,7 @@ interface SlackRowProps {
 }
 
 /** Slack among a bot's channels. */
-export function SlackChannelRow(
+export function SlackServiceRow(
   props: SlackRowProps & {
     /** Opens what the bot listens to there. */
     readonly menu: ChannelRowMenu | null;
@@ -51,8 +51,10 @@ export function SlackChannelRow(
         ) : null)
       }
     >
-      {phone || entry !== null ? null : buttons}
-      <SlackRowEnd {...props} />
+      <div className="flex items-center gap-1.5 empty:hidden">
+        {phone || entry !== null ? null : buttons}
+        <SlackRowEnd {...props} />
+      </div>
     </ServiceRow>
   );
 }
@@ -155,7 +157,7 @@ export function SlackRowEnd({
         ];
   if (state.menu === null && state.leave === null) return null;
   return (
-    <div ref={end} className="flex items-center gap-1">
+    <div ref={end} className="-mr-1.5 -ml-1 flex items-center">
       {state.menu === null ? null : (
         <ServiceRowActions provider="slack" handle={handle} actions={actions} />
       )}
@@ -165,7 +167,7 @@ export function SlackRowEnd({
           variant="muted"
           size={phone ? "icon-sm-touch" : "icon"}
           aria-label={state.leave}
-          disabled={disabled}
+          disabled={disabled || !slack.canLeave}
           onClick={slack.leave}
         >
           <X aria-hidden />
