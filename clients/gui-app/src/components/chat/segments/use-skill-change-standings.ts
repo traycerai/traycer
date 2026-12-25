@@ -18,11 +18,15 @@ import {
   useSkillStoreViewer,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
-import type { ListedSkill } from "@/lib/skill-store/skill-store-answers";
+import type {
+  ListedSkill,
+  SkillHistory,
+} from "@/lib/skill-store/skill-store-answers";
 import type { SkillOpened } from "@/stores/tabs/settings-open-intent-store";
 import {
   listTells,
   standingOf,
+  type AgentSkillChange,
   type SkillChangeStanding,
   type SkillHome,
 } from "./skill-change-standing";
@@ -42,10 +46,8 @@ export function useSkillHome(
 ): SkillHome | null {
   const environments =
     environmentReadData(useEnvironmentListQuery(true))?.environments ?? [];
-  const madeIn = environments.find((environment) =>
-    changes.some(
-      (change) => change.environmentId === environment.environmentId,
-    ),
+  const madeIn = environments.find(
+    ({ environmentId }) => environmentId === changes[0].environmentId,
   );
   const others = madeIn === undefined ? environments : [];
   const { auth, userId } = useSkillStoreViewer();
@@ -99,17 +101,18 @@ export function skillOpener(
  * its home's environment, so another home is a fresh start of its reads.
  */
 export function useSkillChangeStandings(
-  changes: readonly ToolCallSkillChange[],
+  changes: readonly AgentSkillChange[],
   home: SkillHome | null,
 ): readonly SkillChangeStanding[] {
   const environmentId = home?.environment.environmentId ?? null;
   const skillsFor = useListAnsweredSinceShown(environmentId, changes);
-  const decidedSkillIds = new Set(
-    changes
-      .filter((change) => listTells(change, home, skillsFor(change)) === "over")
-      .map((change) => change.skillId),
+  const histories = useHistoriesOfDecided(
+    environmentId,
+    changes.filter(
+      (change) =>
+        change.settles || listTells(change, home, skillsFor(change)) === "over",
+    ),
   );
-  const histories = useSkillHistoriesQuery(environmentId, [...decidedSkillIds]);
   return changes.map((change) =>
     standingOf(
       change,
@@ -118,6 +121,39 @@ export function useSkillChangeStandings(
       histories.get(change.skillId) ?? null,
     ),
   );
+}
+
+/**
+ * The History of each skill of `decided`, by skill id. Showing a skill's first
+ * decided change reads it; each one that comes after has it read again, since
+ * what was read holds nothing of that decision.
+ */
+function useHistoriesOfDecided(
+  environmentId: string | null,
+  decided: readonly ToolCallSkillChange[],
+): ReadonlyMap<string, SkillHistory> {
+  const queryClient = useQueryClient();
+  const { userId } = useSkillStoreViewer();
+  const histories = useSkillHistoriesQuery(environmentId, [
+    ...new Set(decided.map(({ skillId }) => skillId)),
+  ]);
+  const readFor = useRef(new Set<string>());
+  useEffect(() => {
+    if (environmentId === null) return;
+    for (const { skillId, version } of decided) {
+      if (readFor.current.has(version)) continue;
+      readFor.current.add(version);
+      void queryClient.refetchQueries(
+        {
+          queryKey: skillStoreQueryKeys.history(userId, environmentId, skillId),
+          exact: true,
+        },
+        // The read the first one's mount has just sent is this one.
+        { cancelRefetch: false },
+      );
+    }
+  });
+  return histories;
 }
 
 /**

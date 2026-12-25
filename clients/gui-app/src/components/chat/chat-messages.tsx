@@ -54,6 +54,7 @@ import {
   acceptExhaustedPersistedRestoreFallback,
   chatTimelineRowKeyForBlock,
   createLandingRowLookup,
+  drawnChatBlock,
   CHAT_ARROW_SCROLL_STEP_PX,
   CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
   chatTimelineLocationForMessage,
@@ -6690,7 +6691,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    */
   const landScrollRequestRow = useCallback(
     (request: PendingScrollRequestLanding): boolean => {
-      const { messageId, blockId, requestId } = request;
+      const { requestId } = request;
+      const { messageId, blockId } = drawnChatBlock(
+        renderedMessagesRef.current,
+        request,
+      );
       const list = chatTimelineRef.current;
       const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
       const landingRow = () =>
@@ -9269,9 +9274,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     releaseForExplicitNavigation();
     pendingScrollRequestLandingRef.current = landing;
     setScrolledActiveUserMessageIdIfChanged(messageId);
-    if (ringsAtIssue(request, landing.glide && motionEnabledRef.current))
-      showNavigationHighlight(landing.messageId, landing.blockId);
-    else clearNavigationHighlight();
+    if (ringsAtIssue(request, landing.glide && motionEnabledRef.current)) {
+      const drawn = drawnChatBlock(renderedMessagesRef.current, landing);
+      showNavigationHighlight(drawn.messageId, drawn.blockId);
+    } else clearNavigationHighlight();
     // Deliberately NOT the animated `navigateToMessage` path: the landing
     // effect right below issues `landScrollRequestRow` in this same commit,
     // and keeps retrying while the row key is not rendered yet.

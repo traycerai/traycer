@@ -151,12 +151,15 @@ const hoistedServing = vi.hoisted(
     openRefHostId: string | null;
     pool: boolean;
     witness: PoolChatServingWitness | null;
+    /** Whether the directory has concluded discovery: until then no host reads as away. */
+    discovered: boolean;
     readonly directoryListeners: Set<() => void>;
   } => ({
     entry: null,
     openRefHostId: null,
     pool: false,
     witness: null,
+    discovered: false,
     directoryListeners: new Set(),
   }),
 );
@@ -196,7 +199,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       ? null
       : {
           directory: {
-            hasConcludedDiscovery: () => false,
+            hasConcludedDiscovery: () => hoistedServing.discovered,
             hasFailedDiscovery: () => false,
             findById: (hostId: string) =>
               hostId === "host-test" ? hoistedServing.entry : null,
@@ -872,6 +875,7 @@ afterEach(() => {
   serving.entry = null;
   serving.openRefHostId = null;
   serving.pool = false;
+  serving.discovered = false;
   disposeOpenEpicListings();
   vi.clearAllMocks();
   mocks.request.mockReset();
