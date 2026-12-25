@@ -356,11 +356,11 @@ export const connectorInstallStatusSchema = lazySchema(() =>
   z.enum(["connected", "awaiting_approval", "disconnected"]),
 );
 
-/** `statusReason` of a Linear row: the first with `awaiting_approval`, the others with `connected`. */
+/** `statusReason` of a Linear row: with `awaiting_approval`. */
 export const LINEAR_ADMIN_NEEDED = "linear_admin_needed";
-/** Personal: the person's own approval ended at Linear. */
+/** With `disconnected`, in Personal: the person's own approval ended at Linear. */
 export const LINEAR_PERSON_ENDED = "linear_person_ended";
-/** The app reaches no Linear team yet. */
+/** With `connected`: the app reaches no Linear team yet. */
 export const LINEAR_NO_TEAMS = "linear_no_teams";
 
 /** Credential-free environment install, separate from the MCP server list. */
