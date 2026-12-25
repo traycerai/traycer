@@ -65,6 +65,15 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   ).mockReactVirtual(importOriginal),
 );
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 /**
  * The Bots panel through the real panel and the real left-panel store over a
  * seeded task that holds workers: it draws bots and the threads each person
@@ -302,6 +311,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanupBotsListAfterEach();
 });
 
@@ -1076,6 +1086,68 @@ describe("Show archived", () => {
       useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID],
     ).toBe(CHAT_ARCHIVE_VISIBILITY.Archived);
   });
+});
+
+describe("threads in the assistant task's Bots list", () => {
+  it.each([
+    { task: "an ordinary task", assistantTask: false, threads: 0 },
+    { task: "the assistant task", assistantTask: true, threads: 0 },
+    { task: "the assistant task", assistantTask: true, threads: 1 },
+  ])(
+    "offers My threads and All threads where the task lists threads: $task with $threads",
+    async ({ assistantTask, threads }) => {
+      assistant.task = assistantTask;
+      const listsThreads = !assistantTask || threads > 0;
+      mountBotsList([
+        bot("botA", 100),
+        ...(threads === 0 ? [] : [thread("t1", "botA", 90)]),
+      ]);
+      act(() => {
+        useTaskPanelStore
+          .getState()
+          .setThreadFilter(botsListState.tabId, "all");
+      });
+      const filter = screen.getByTestId("task-panel-bots-filter");
+      // A stored All threads counts only where the choice is offered.
+      expect(filter.getAttribute("aria-label")).toBe(
+        listsThreads ? "Filter bots, 1 filter active" : "Filter bots",
+      );
+
+      await userEvent.setup().click(filter);
+
+      expect(
+        await screen.findByRole("menuitemcheckbox", { name: "Show archived" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryAllByRole("menuitemradio").map((item) => item.textContent),
+      ).toEqual(listsThreads ? ["My threads", "All threads"] : []);
+      expect(screen.queryByText("Thread t1") !== null).toBe(threads > 0);
+    },
+  );
+
+  it.each([
+    { task: "an ordinary task", assistantTask: false, threads: 0 },
+    { task: "the assistant task", assistantTask: true, threads: 0 },
+    { task: "the assistant task", assistantTask: true, threads: 1 },
+  ])(
+    "counts an archived bot's threads where there is a count to give: $task with $threads",
+    ({ assistantTask, threads }) => {
+      assistant.task = assistantTask;
+      mountBotsList([
+        archived(bot("botZ", 50)),
+        ...(threads === 0 ? [] : [archived(thread("t1", "botZ", 40))]),
+      ]);
+
+      setShowArchived(true);
+
+      const row = screen.getByTestId("task-panel-archived-bot-row");
+      expect(/\d+ threads?/.exec(row.textContent)?.[0] ?? null).toBe(
+        assistantTask && threads === 0
+          ? null
+          : ["0 threads", "1 thread"][threads],
+      );
+    },
+  );
 });
 
 describe("the Bots filter menu", () => {

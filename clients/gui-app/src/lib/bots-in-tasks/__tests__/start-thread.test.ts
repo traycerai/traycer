@@ -1,5 +1,5 @@
 import "./start-thread-stubs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { threadPreviewTitle } from "@/lib/bots-in-tasks/start-thread";
 import {
   BOT_ID,
@@ -14,6 +14,18 @@ import {
 } from "./start-thread-harness";
 
 installStartThreadLifecycle();
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  readAssistantTaskId: () => (assistant.task ? TASK_ID : null),
+}));
+
+afterEach(() => {
+  assistant.task = false;
+});
 
 async function errorToasts(): Promise<string[]> {
   const { toast } = await import("sonner");
@@ -305,6 +317,47 @@ describe("the thread plus", () => {
       thread: { botChatId: BOT_ID, anchorMessageId: null },
     });
     expect(app.draftTabs()).toHaveLength(1);
+  });
+});
+
+describe("a thread from a message in the assistant task", () => {
+  const REFUSAL = "Tracy has one chat and can't have threads.";
+
+  it("starts none and says why", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    await clearToasts();
+    assistant.task = true;
+
+    app.startThreadFrom("m-1", "hello");
+
+    expect(await errorToasts()).toEqual([REFUSAL]);
+    expect(app.draftTabs()).toEqual([]);
+  });
+
+  it("still opens the thread already at that message", async () => {
+    const app = await boot();
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          {
+            chatKind: "thread",
+            threadOf: BOT_ID,
+            parentChatId: BOT_ID,
+            anchorMessageId: "m-1",
+          },
+          hostId,
+        ),
+    ]);
+    await clearToasts();
+    assistant.task = true;
+
+    app.startThreadFrom("m-1", "hello");
+
+    expect(app.hasChatTab()).toBe(true);
+    expect(await errorToasts()).toEqual([]);
   });
 });
 

@@ -54,6 +54,7 @@ import { PaletteQueryProvider } from "@/lib/commands/palette-query-context";
 import { SearchRunView } from "@/components/epic-canvas/canvas/search-run-view";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useTaskListsThreads } from "@/hooks/epic/use-task-lists-threads";
 import {
   isSearchRunSubpageId,
   parseSearchRunSubpageId,
@@ -724,14 +725,17 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
 
   const epicHostId = useEpicSessionHostId();
   const deletedArtifactsAvailable = useDeletedArtifactsAvailable(epicHostId);
+  const listsThreads = useTaskListsThreads(epicId);
   const openerItems = useMemo(() => {
-    const items = getOpenerItems(ctx);
+    const items = getOpenerItems(ctx).filter(
+      (item) => listsThreads || item.id !== "open:category:threads",
+    );
     const withRecovery =
       deletedArtifactsAvailable && epicHostId !== null
         ? [...items, deletedArtifactsOpenerItem(ctx, epicHostId)]
         : items;
     return orderOpenerRootItems(withRecovery);
-  }, [ctx, deletedArtifactsAvailable, epicHostId]);
+  }, [ctx, deletedArtifactsAvailable, epicHostId, listsThreads]);
   const { activeSubpage, runItem, popSubpage } = controller;
 
   const handleBack = () => {

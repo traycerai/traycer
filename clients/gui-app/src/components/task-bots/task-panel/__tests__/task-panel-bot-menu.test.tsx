@@ -49,6 +49,15 @@ import {
   thread,
 } from "./task-panel-bots-list-test-fixture";
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const startFreshThreadSpy = vi.hoisted(() => vi.fn());
 const privacy = vi.hoisted(() => ({
   setVisibility: vi.fn(),
@@ -245,6 +254,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanupBotsListAfterEach();
   resetNegotiatedManifests();
 });
@@ -302,6 +312,15 @@ describe("a bot row's three-dot and right-click menu", () => {
     expect(
       screen.getByTestId("task-panel-bot-context-delete-a"),
     ).not.toBeNull();
+  });
+
+  it("lists Edit bot, Skills and Archive in the assistant task, with no New thread or Delete", async () => {
+    assistant.task = true;
+    mountBotsList([bot("a", 20), bot("b", 10)]);
+
+    await openMore("a");
+
+    expect(entryLabels()).toEqual(["Edit bot", "Skills", "Archive"]);
   });
 
   it("lists Edit bot, Skills and New thread only for a bot owned by someone else", async () => {

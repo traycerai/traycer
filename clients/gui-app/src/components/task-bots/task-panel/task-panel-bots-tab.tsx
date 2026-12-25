@@ -140,6 +140,7 @@ import {
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
@@ -1487,8 +1488,10 @@ function ArchivedBotRow(props: {
   const pending =
     use(PendingRestoresContext).has(props.pinKey) || restore.isPending;
   useVirtualRowPin(props.pinKey, pending);
-  // Its threads, which Restore brings back; never a count of its workers.
+  // Its threads, which Restore brings back; never a count of its workers. The
+  // assistant task starts none, so it counts only those it still holds.
   const threads = bot.threadIds.length;
+  const countsThreads = !useIsAssistantTask(epicId) || threads > 0;
   return (
     <div
       data-testid="task-panel-archived-bot-row"
@@ -1505,9 +1508,11 @@ function ArchivedBotRow(props: {
         <span className="text-ui-sm wrap-anywhere text-muted-foreground">
           {displayTitle(bot.chat.title, "bot")}
         </span>
-        <span className="truncate text-ui-xs text-muted-foreground">
-          {threads === 1 ? "1 thread" : `${String(threads)} threads`}
-        </span>
+        {countsThreads ? (
+          <span className="truncate text-ui-xs text-muted-foreground">
+            {threads === 1 ? "1 thread" : `${String(threads)} threads`}
+          </span>
+        ) : null}
       </div>
       {canRestore ? (
         <Button
@@ -1708,6 +1713,7 @@ function TaskBotRow(props: {
       );
   const { epicId, bot, revealed } = props;
   const startsThreads = useBotStartsThreads(
+    epicId,
     bot.chat.hostId,
     props.sessionHostId,
   );

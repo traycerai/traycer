@@ -29,12 +29,18 @@ export function botStartsThreads(
   );
 }
 
-/** The same, followed: the host may be reached only after the row is drawn. */
+/**
+ * The same, followed: the host may be reached only after the row is drawn.
+ * Never for the assistant task, which holds one chat.
+ */
 export function useBotStartsThreads(
+  taskId: string,
   botHostId: string | null,
   sessionHostId: string,
 ): boolean {
-  return useSyncExternalStore(subscribeNegotiatedManifests, () =>
-    botStartsThreads(botHostId, sessionHostId),
+  const assistantTask = useIsAssistantTask(taskId);
+  return useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    () => !assistantTask && botStartsThreads(botHostId, sessionHostId),
   );
 }
