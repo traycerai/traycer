@@ -10,8 +10,10 @@ import {
 } from "./landing-composer-real-actions-harness";
 import { act, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import {
   selectLandingDraftRunSelection,
@@ -60,6 +62,17 @@ const SHELLS = [
   { shell: "desktop", served: true },
   { shell: "web", served: false },
 ];
+
+const DRAFT_SHELLS = SHELLS.flatMap((shell) =>
+  [false, true].map((oldRecord) => ({ ...shell, oldRecord })),
+);
+
+/** The record from before settings were kept per computer. */
+function keepOldRecord(settings: ChatRunSettings): void {
+  useComposerRunSettingsStore.setState({
+    legacyGlobalLastRunSettings: settings,
+  });
+}
 
 function StartPage() {
   const draftId = useLandingDraftStore((state) => state.activeDraftId);
@@ -128,8 +141,17 @@ function draftSettings(served: boolean): ChatRunSettings | null {
   );
 }
 
+afterEach(() => {
+  bindAccountPreferences(null);
+});
+
 beforeEach(() => {
   desktop.served = false;
+  // A new draft takes the settings of the computer the page shows.
+  installNewTaskHostReader(() => ({
+    hostId: host.placementHostId,
+    tier: "effective",
+  }));
   host.codexAvailable = true;
   useComposerRunSettingsStore.getState().resetForTests();
   useComposerRunSettingsStore.getState().setGlobalRunSettings(
@@ -144,10 +166,11 @@ beforeEach(() => {
 });
 
 describe("the Start page's New bot box after its computer changes", () => {
-  it.each(SHELLS)(
-    "keeps the agent it showed over a draft on $shell",
-    ({ served }) => {
+  it.each(DRAFT_SHELLS)(
+    "keeps the agent it showed over a draft on $shell (old record: $oldRecord)",
+    ({ served, oldRecord }) => {
       desktop.served = served;
+      if (oldRecord) keepOldRecord(CODEX_RUN);
       openDraft();
       const moveTo = mountStartPage();
       expect(shownAgent()).toEqual(CLAUDE);
@@ -158,10 +181,11 @@ describe("the Start page's New bot box after its computer changes", () => {
     },
   );
 
-  it.each(SHELLS)(
-    "keeps the agent it showed before any draft on $shell",
-    ({ served }) => {
+  it.each(DRAFT_SHELLS)(
+    "keeps the agent it showed before any draft on $shell (old record: $oldRecord)",
+    ({ served, oldRecord }) => {
       desktop.served = served;
+      if (oldRecord) keepOldRecord(CODEX_RUN);
       const moveTo = mountStartPage();
       expect(shownAgent()).toEqual(CLAUDE);
 
@@ -211,6 +235,84 @@ describe("the Start page's New bot box after its computer changes", () => {
       expect(shownAgent()).toEqual(CLAUDE);
     },
   );
+
+  it("keeps the agent it showed in the draft the first edit makes", () => {
+    keepOldRecord(CODEX_RUN);
+    const moveTo = mountStartPage();
+    moveTo(BLANK_HOST);
+
+    act(() => {
+      host.editContent?.(TYPED, { from: 1, to: 1 });
+    });
+
+    expect(draftSettings(false)).toMatchObject({
+      harnessId: "claude",
+      model: "sonnet-5.5",
+    });
+    expect(shownAgent()).toEqual(CLAUDE);
+  });
+
+  it("shows the old record's agent when it starts on a computer with none", () => {
+    keepOldRecord({ ...CODEX_RUN, harnessId: "claude", model: "sonnet-5.5" });
+    host.placementHostId = BLANK_HOST;
+
+    mountStartPage();
+
+    expect(shownAgent()).toEqual(CLAUDE);
+  });
+
+  it.each(SHELLS)(
+    "keeps the agent picked in the draft, not the one picked before it, on $shell",
+    ({ served }) => {
+      desktop.served = served;
+      remember(HOST_ID, CODEX_RUN);
+      const moveTo = mountStartPage();
+      pick(CLAUDE);
+      act(() => {
+        host.editContent?.(TYPED, { from: 1, to: 1 });
+      });
+      pick(CODEX);
+
+      moveTo(BLANK_HOST);
+
+      expect(shownAgent()).toEqual(CODEX);
+    },
+  );
+
+  it("shows what the draft holds, not the pick made before it, once another window changes it", () => {
+    remember(HOST_ID, CODEX_RUN);
+    mountStartPage();
+    pick(CLAUDE);
+    act(() => {
+      host.editContent?.(TYPED, { from: 1, to: 1 });
+    });
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("the first edit made no draft");
+
+    act(() => {
+      useLandingDraftStore.getState().setDraftSettings(draftId, CODEX_RUN);
+    });
+
+    expect(shownAgent()).toEqual(CODEX);
+  });
+
+  it("drops a pick made before any draft once another account's records are bound", () => {
+    remember(CODEX_HOST, CODEX_RUN);
+    const moveTo = mountStartPage();
+    pick(CLAUDE);
+    moveTo(CODEX_HOST);
+    expect(shownAgent()).toEqual(CLAUDE);
+
+    act(() => {
+      bindAccountPreferences({
+        accountId: "user-b",
+        legacyEmail: "user-b@example.com",
+      });
+    });
+    moveTo(CODEX_HOST);
+
+    expect(shownAgent()).toEqual(CODEX);
+  });
 
   it("shows the other computer's last used agent in a box nobody picked in", () => {
     remember(CODEX_HOST, CODEX_RUN);

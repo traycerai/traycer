@@ -1475,32 +1475,59 @@ describe("a new-conversation modal on a computer with no last used agent", () =>
     return { harnessId, modelSlug };
   }
 
-  it("keeps the agent it showed when it moves there, not the latest bot's", () => {
-    useComposerRunSettingsStore
-      .getState()
-      .setGlobalRunSettings("host-a", CLAUDE_RUN, 1);
-    latestBotUsed(PICK);
-    const view = renderModal();
-    expect(shownAgent()).toEqual({
-      harnessId: "claude",
-      modelSlug: "sonnet-5.5",
-    });
+  it.each([{ oldRecord: false }, { oldRecord: true }])(
+    "keeps the agent it showed when it moves there, not the latest bot's (old record: $oldRecord)",
+    ({ oldRecord }) => {
+      useComposerRunSettingsStore
+        .getState()
+        .setEpicRunSettings(EPIC_ID, "host-a", CLAUDE_RUN, 1);
+      if (oldRecord) {
+        useComposerRunSettingsStore.setState({
+          legacyEpicRunSettingsByEpicId: {
+            [EPIC_ID]: { settings: PICK, updatedAt: 1 },
+          },
+        });
+      }
+      latestBotUsed(PICK);
+      const view = renderModal();
+      expect(shownAgent()).toEqual({
+        harnessId: "claude",
+        modelSlug: "sonnet-5.5",
+      });
 
-    host.placementHostId = "host-b";
-    view.rerender(<Harness />);
+      host.placementHostId = "host-b";
+      view.rerender(<Harness />);
 
-    expect(toolbar().getState().catalog.hostId).toBe("host-b");
-    expect(shownAgent()).toEqual({
-      harnessId: "claude",
-      modelSlug: "sonnet-5.5",
-    });
-  });
+      expect(toolbar().getState().catalog.hostId).toBe("host-b");
+      expect(shownAgent()).toEqual({
+        harnessId: "claude",
+        modelSlug: "sonnet-5.5",
+      });
+    },
+  );
 
-  it("shows the latest bot's agent when it opens there", () => {
+  it("shows the latest bot's agent when it opens there, and keeps it when a newer bot is added", () => {
     latestBotUsed(CLAUDE_RUN);
     host.placementHostId = "host-b";
 
-    renderModal();
+    const view = renderModal();
+
+    expect(shownAgent()).toEqual({
+      harnessId: "claude",
+      modelSlug: "sonnet-5.5",
+    });
+
+    host.chats = {
+      byId: {
+        ...host.chats.byId,
+        "bot-newer": chatProjection("bot-newer", {
+          createdAt: 1,
+          settings: PICK,
+        }),
+      },
+      allIds: ["bot-latest", "bot-newer"],
+    };
+    view.rerender(<Harness />);
 
     expect(shownAgent()).toEqual({
       harnessId: "claude",

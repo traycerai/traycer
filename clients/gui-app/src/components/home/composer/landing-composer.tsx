@@ -137,7 +137,7 @@ import { stagedSandboxCheckingNotice } from "@/lib/sandboxes/sandbox-agent-refus
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import {
-  selectGlobalLastRunSettings,
+  selectHostRunSettings,
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -1043,11 +1043,9 @@ function ComputerLandingComposer(
   const { unboundRunPick, setUnboundRunPick, unboundSettings } =
     useUnboundRunPick(draftId);
   const seedAccountId = draftRunOwner.accountId;
-  const globalLastRunSettings = useKeptRunSettings(
-    useComposerRunSettingsStore((state) =>
-      selectGlobalLastRunSettings(state, activeHostId),
-    ),
-  );
+  const { settings: globalLastRunSettings, keep: keepRunSettings } =
+    useKeptRunSettings(null, activeHostId);
+  keepRunSettings(globalLastRunSettings);
   const setGlobalRunSettings = useComposerRunSettingsStore(
     (state) => state.setGlobalRunSettings,
   );
@@ -1842,10 +1840,15 @@ function ComputerLandingComposer(
         ? null
         : landingMintedDraftSettings(
             toolbar,
+            // A pick made in this same event is in the store before React
+            // draws it.
             pick?.settings ??
-              useComposerRunSettingsStore
-                .getState()
-                .getGlobalRunSettings(activeHostId),
+              selectHostRunSettings(
+                useComposerRunSettingsStore.getState(),
+                null,
+                activeHostId,
+              ) ??
+              globalLastRunSettings,
           ),
     );
     if (desktop) {
@@ -1884,6 +1887,7 @@ function ComputerLandingComposer(
   }, [
     activeHostId,
     draftId,
+    globalLastRunSettings,
     props.pendingCreateId,
     toolbarStore,
     unboundRunPick,

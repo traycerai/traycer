@@ -216,11 +216,7 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import {
-  selectEpicRunSettingsEntry,
-  selectGlobalLastRunSettings,
-  useComposerRunSettingsStore,
-} from "@/stores/composer/composer-run-settings-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   launchSettingsPending,
   showsAnotherPick,
@@ -1787,16 +1783,9 @@ function useCarriedBotSettingsSeed(input: {
   readonly allowRemoteRead: boolean;
 }): { readonly seed: ChatRunSettings | null; readonly pending: boolean } {
   const { epicId, activeHostId, enabled, allowRemoteRead } = input;
-  const runSettingsSeed = useComposerRunSettingsStore(
-    useShallow((state) => ({
-      epicRunSettings:
-        selectEpicRunSettingsEntry(state, epicId, activeHostId)?.settings ??
-        null,
-      globalLastRunSettings: selectGlobalLastRunSettings(state, activeHostId),
-    })),
-  );
-  const storedRunSeed = useKeptRunSettings(
-    runSettingsSeed.epicRunSettings ?? runSettingsSeed.globalLastRunSettings,
+  const { settings: storedRunSeed, keep } = useKeptRunSettings(
+    epicId,
+    activeHostId,
   );
   const latestSettings = useLatestConversationSettingsSeed({
     epicId,
@@ -1804,9 +1793,11 @@ function useCarriedBotSettingsSeed(input: {
     enabled: enabled && storedRunSeed === null,
     allowRemoteRead: allowRemoteRead && storedRunSeed === null,
   });
+  const seed = storedRunSeed ?? latestSettings.seed;
+  keep(seed);
   if (!enabled) return { seed: null, pending: false };
   return {
-    seed: storedRunSeed ?? latestSettings.seed,
+    seed,
     pending: storedRunSeed === null && latestSettings.pending,
   };
 }

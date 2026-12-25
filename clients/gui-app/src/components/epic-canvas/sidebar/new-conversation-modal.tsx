@@ -353,11 +353,7 @@ import {
   type ExplicitTilePlacement,
 } from "@/lib/canvas/tile-open/intent";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
-import {
-  selectEpicRunSettingsEntry,
-  selectGlobalLastRunSettings,
-  useComposerRunSettingsStore,
-} from "@/stores/composer/composer-run-settings-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
@@ -3514,26 +3510,19 @@ function useNewConversationModalSeed(
   const globalWorkspace = useGlobalWorkspaceSnapshot(hostId);
   // Carry forward the last settings used on this epic ON THIS HOST (the
   // chat-tile composer writes `setEpicRunSettings` on send), then the same
-  // host's cross-epic last-run, then those of the host the dialog was on
+  // host's cross-epic last-run, then what the dialog showed on the host
   // before, then the projected latest-conversation settings as a final
   // fallback.
-  const runSettingsSeed = useComposerRunSettingsStore(
-    useShallow((state) => ({
-      epicRunSettings:
-        selectEpicRunSettingsEntry(state, epicId, hostId)?.settings ?? null,
-      globalLastRunSettings: selectGlobalLastRunSettings(state, hostId),
-    })),
-  );
-  const keptRunSettings = useKeptRunSettings(
-    runSettingsSeed.epicRunSettings ?? runSettingsSeed.globalLastRunSettings,
-  );
+  const { settings: storedSettings, keep } = useKeptRunSettings(epicId, hostId);
+  const settings = storedSettings ?? latestSettingsSeed;
+  keep(settings);
   return useMemo(
     () => ({
       content: createEmptyNewConversationContent(),
-      settings: keptRunSettings ?? latestSettingsSeed,
+      settings,
       workspace: latestWorkspaceSeed?.workspace ?? globalWorkspace,
     }),
-    [globalWorkspace, keptRunSettings, latestSettingsSeed, latestWorkspaceSeed],
+    [globalWorkspace, latestWorkspaceSeed, settings],
   );
 }
 
