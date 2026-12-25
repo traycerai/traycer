@@ -1,6 +1,8 @@
-import { Bot, MoreHorizontal, RefreshCw } from "lucide-react";
+import { Bot, History, MoreHorizontal, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
+import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
+import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -10,19 +12,35 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TabsContent } from "@/components/ui/tabs";
 import { ScriptOsTabs } from "@/components/workspaces/script-os-tabs";
-import { useSandboxSetupVersion } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import type { SandboxSetupFix } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
+import {
+  useSandboxSetupIdentity,
+  useSandboxSetupVersion,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type {
   SandboxSetupScriptEdit,
   SandboxSetupTab,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
-import { relativeTimeInSentence } from "@/lib/relative-time";
+import { formatMessageTime, relativeTimeInSentence } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { SandboxSetupOs } from "./sandbox-setup-account";
+import { SandboxSetupBoxNotice } from "./sandbox-setup-box-notice";
+import { sandboxSetupScriptLanguages } from "./sandbox-setup-card-model";
 import {
   SandboxSetupError,
   SandboxSetupReadFailed,
 } from "./sandbox-setup-cards";
+import { SandboxSetupFixButton } from "./sandbox-setup-fix-button";
 import {
+  SandboxSetupHistory,
+  type SandboxSetupUseBuild,
+} from "./sandbox-setup-history";
+import {
+  setupHistoryVersions,
+  type SetupHistoryVersion,
+} from "./sandbox-setup-history-versions";
+import {
+  approvedSetupBuild,
   platformName,
   setupImageStatus,
   type PlatformSetupSettings,
@@ -32,8 +50,11 @@ import {
   SandboxSetupVersionBadge,
   SandboxSetupWorking,
 } from "./sandbox-setup-version-card";
+import { useReadAgainPress } from "./use-read-again-press";
 
-const scriptLanguages = { linux: "shell", windows: "powershell" } as const;
+/** How long the shown answers may go unrefreshed before the box says so. */
+const STALE_AFTER_MS = 2 * 60_000;
+const STALE_TICK_MS = 5_000;
 
 export interface SandboxSetupRebuild {
   readonly start: (platform: PlatformSetupSettings) => void;
@@ -41,57 +62,202 @@ export interface SandboxSetupRebuild {
   readonly failed: boolean;
 }
 
-/** The setup scripts, one platform's at a time, read and edited in place. */
-export function SandboxSetupScriptBox(props: {
+interface ScriptBoxProps {
   readonly setup: SandboxSetupTab;
   readonly now: number;
   readonly rebuild: SandboxSetupRebuild;
+  readonly useBuild: SandboxSetupUseBuild;
+  readonly fix: SandboxSetupFix;
+  readonly onOpenLog: (buildId: string) => void;
   readonly onNewTask: Readonly<Record<SandboxSetupOs, (() => void) | null>>;
-}) {
-  const { setup, rebuild } = props;
-  const { platforms } = setup;
-  const shown =
-    platforms.find(({ target }) => target.os === setup.selectedOs) ??
-    platforms[0];
-  const { os } = shown.target;
+}
+
+/** One system's part of the box. */
+interface ShownSystem {
+  readonly os: SandboxSetupOs;
+  /** Undefined where its settings failed to load. */
+  readonly shown: PlatformSetupSettings | undefined;
+  readonly versions: readonly SetupHistoryVersion[];
+}
+
+/**
+ * The setup scripts, one platform's at a time, read and edited in place, with
+ * the script's History opened in the same box.
+ */
+export function SandboxSetupScriptBox(props: ScriptBoxProps) {
+  const { setup, rebuild, useBuild, fix } = props;
+  const { platforms, reads } = setup;
+  const { userId } = useSandboxSetupIdentity();
+  const systems = (["linux", "windows"] as const).filter(
+    (os) =>
+      reads.failedSystems.includes(os) ||
+      platforms.some(({ target }) => target.os === os),
+  );
+  const os = systems.includes(setup.selectedOs) ? setup.selectedOs : systems[0];
+  const shown = platforms.find(({ target }) => target.os === os);
+  const versions =
+    shown === undefined ? [] : setupHistoryVersions(shown, userId);
   return (
     <section aria-label="Setup script" className="flex min-w-0 flex-col gap-2">
       <h2 className="text-ui-sm font-semibold">Setup script</h2>
       <ScriptOsTabs
-        tabs={platforms.map(({ target, settings }) => ({
-          key: target.os,
-          label: platformName(target.os),
-          marked: settings.approved !== null,
+        tabs={systems.map((key) => ({
+          key,
+          label: platformName(key),
+          marked: false,
         }))}
         value={os}
         onValueChange={setup.selectOs}
         ariaLabel="Setup script platform"
+        focusFrame={!setup.history.open}
         trailing={
-          <>
-            <ImageStatus platform={shown} now={props.now} />
-            {shown.settings.canEdit && shown.settings.approved !== null ? (
-              <ScriptMenu
-                platform={shown}
-                rebuild={rebuild}
-                onNewTask={props.onNewTask[os]}
-              />
-            ) : null}
-          </>
+          <BoxActions {...props} os={os} shown={shown} versions={versions} />
         }
       >
-        {platforms.map((platform) => (
-          <TabsContent key={platform.target.os} value={platform.target.os}>
-            <PlatformScript
-              platform={platform}
-              edit={setup.edits[platform.target.os]}
-              locked={setup.repositories.pendingKey !== null}
-              onNewTask={props.onNewTask[platform.target.os]}
-            />
-          </TabsContent>
-        ))}
+        <TabsContent key={os} value={os}>
+          <BoxBody {...props} os={os} shown={shown} versions={versions} />
+        </TabsContent>
       </ScriptOsTabs>
-      {rebuild.failed ? <SandboxSetupError operation="save" /> : null}
+      {rebuild.failed || useBuild.failed ? (
+        <SandboxSetupError operation="save" />
+      ) : null}
+      {fix.failedBuildId === null ? null : (
+        <SandboxSetupError operation="load" />
+      )}
     </section>
+  );
+}
+
+/** What follows the system tabs: the image and the ways on from it. */
+function BoxActions(props: ScriptBoxProps & ShownSystem) {
+  const { shown } = props;
+  const { history } = props.setup;
+  const editable =
+    shown !== undefined &&
+    shown.settings.canEdit &&
+    shown.settings.approved !== null;
+  return (
+    <>
+      {history.open ? (
+        <span className="hidden items-center gap-1.5 pe-1 text-ui-sm font-semibold @2xl/setup:flex">
+          <History aria-hidden className="size-3.5" />
+          History
+        </span>
+      ) : null}
+      {history.open || shown === undefined ? null : (
+        <ImageStatus platform={shown} now={props.now} />
+      )}
+      {history.open || props.versions.length > 0 ? (
+        <Button
+          // One button through the press, so it keeps the keyboard's focus.
+          key="history"
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="me-1.5"
+          onClick={history.toggle}
+        >
+          {history.open ? null : <History aria-hidden />}
+          {history.open ? "Back to script" : "History"}
+        </Button>
+      ) : null}
+      {editable && !history.open ? (
+        <ScriptMenu
+          platform={shown}
+          rebuild={props.rebuild}
+          onNewTask={props.onNewTask[props.os]}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function BoxBody(props: ScriptBoxProps & ShownSystem) {
+  const { setup, os, shown, versions, now, fix, onOpenLog } = props;
+  const { history, reads } = setup;
+  const { staleSince } = reads;
+  const staleNow = useNowMs(STALE_TICK_MS, staleSince !== null);
+  if (shown === undefined)
+    return (
+      <div className="flex min-h-56 items-center justify-center p-6">
+        <SandboxSetupReadFailed onRetry={reads.readAgain} />
+      </div>
+    );
+  const stale =
+    staleSince !== null && staleNow - staleSince >= STALE_AFTER_MS ? (
+      <RefreshFailed
+        since={relativeTimeInSentence(staleSince, staleNow)}
+        readAgain={reads.readAgain}
+      />
+    ) : null;
+  if (history.open)
+    return (
+      <>
+        <SandboxSetupHistory
+          platform={shown}
+          versions={versions}
+          view={history}
+          reads={reads}
+          now={now}
+          useBuild={props.useBuild}
+          fix={fix}
+          onOpenLog={onOpenLog}
+        />
+        {stale === null ? null : <BoxFooter>{stale}</BoxFooter>}
+      </>
+    );
+  return (
+    <>
+      <PlatformScript
+        platform={shown}
+        edit={setup.edits[os]}
+        locked={setup.repositories.pendingKey !== null}
+        onNewTask={props.onNewTask[os]}
+      />
+      <ScriptFooter
+        platform={shown}
+        edit={setup.edits[os]}
+        stale={stale}
+        now={now}
+        fix={fix}
+        onOpenLog={onOpenLog}
+      />
+    </>
+  );
+}
+
+/** Says how old the answers on screen are, and reads them again. */
+function RefreshFailed(props: {
+  readonly since: string;
+  readonly readAgain: () => Promise<void>;
+}) {
+  const { press, working, failedAgain } = useReadAgainPress(props.readAgain);
+  return (
+    <p
+      role="status"
+      className="flex flex-wrap items-center gap-x-2 text-ui-xs text-muted-foreground"
+    >
+      {failedAgain ? "Still couldn’t refresh." : "Couldn’t refresh."} This is
+      from {props.since}.
+      <Button
+        type="button"
+        variant="link"
+        size="inline-xs"
+        disabled={working}
+        onClick={press}
+      >
+        Try again
+        {working ? <SandboxSetupWorking /> : null}
+      </Button>
+    </p>
+  );
+}
+
+function BoxFooter(props: { readonly children: ReactNode }) {
+  return (
+    <div className="flex min-h-11 flex-wrap items-center gap-2 border-t border-foreground/10 p-2 ps-3">
+      {props.children}
+    </div>
   );
 }
 
@@ -101,6 +267,7 @@ function ImageStatus(props: {
 }) {
   const { now } = props;
   const status = setupImageStatus(props.platform);
+  if (status === null) return null;
   let tone: "success" | "destructive" | "quiet" | null = null;
   let label = "Not set up";
   let time: string | null = null;
@@ -183,7 +350,7 @@ function ScriptMenu(props: {
           <RefreshCw aria-hidden />
           <MenuItemText
             label="Rebuild image"
-            detail="Runs the script again and makes a new image"
+            detail="Runs the script again. You pay once for the build"
           />
         </DropdownMenuItem>
         {onNewTask === null ? null : (
@@ -221,10 +388,10 @@ function PlatformScript(props: {
 }) {
   const { platform, edit, onNewTask } = props;
   const { approved, canEdit } = platform.settings;
-  const { environmentId, os } = platform.target;
+  const { os } = platform.target;
   if (approved === null)
     return (
-      <EmptyScript
+      <SandboxSetupBoxNotice
         message={`${platformName(os)} sandboxes start blank until an agent sets them up.`}
       >
         {canEdit && onNewTask !== null ? (
@@ -232,76 +399,89 @@ function PlatformScript(props: {
             Set up with an agent
           </Button>
         ) : null}
-      </EmptyScript>
+      </SandboxSetupBoxNotice>
     );
   if (approved.script === null)
     return (
-      <EmptyScript message="Only editors can see the script.">
+      <SandboxSetupBoxNotice message="Only editors can see the script.">
         {null}
-      </EmptyScript>
+      </SandboxSetupBoxNotice>
     );
   return (
-    <>
+    <div className="h-66">
       <MarkdownEditPreview
         value={edit.draft ?? approved.script}
         onChange={edit.change}
-        language={scriptLanguages[os]}
+        language={sandboxSetupScriptLanguages[os]}
         readOnly={!canEdit || edit.saving || props.locked}
         placeholder={undefined}
         ariaLabel={`Setup script (${platformName(os)})`}
         testId={`sandbox-setup-script-${os}`}
         showPreview={false}
       />
-      {canEdit ? (
-        <ScriptFooter
-          environmentId={environmentId}
-          versionId={approved.versionId}
-          edit={edit}
-        />
-      ) : null}
-    </>
-  );
-}
-
-function EmptyScript(props: {
-  readonly message: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div className="flex min-h-56 flex-col items-center justify-center gap-3 px-6 text-center text-ui-sm">
-      <p className="text-muted-foreground">{props.message}</p>
-      {props.children}
     </div>
   );
 }
 
-function ScriptFooter(props: {
-  readonly environmentId: string;
-  readonly versionId: string;
+interface ScriptFooterProps {
+  readonly platform: PlatformSetupSettings;
   readonly edit: SandboxSetupScriptEdit;
-}) {
+  readonly stale: ReactNode;
+  readonly now: number;
+  readonly fix: SandboxSetupFix;
+  readonly onOpenLog: (buildId: string) => void;
+}
+
+/** What there is to say or do about the script above; absent with nothing. */
+function ScriptFooter(props: ScriptFooterProps) {
+  const { platform, stale } = props;
+  const { approved, canEdit } = platform.settings;
+  const failedBuild =
+    setupImageStatus(platform)?.kind === "failed"
+      ? approvedSetupBuild(platform)
+      : undefined;
+  const failure =
+    failedBuild === undefined ? null : (
+      <FailedBuild {...props} build={failedBuild} />
+    );
+  if (canEdit && approved !== null && approved.script !== null)
+    return (
+      <EditFooter {...props} versionId={approved.versionId} failure={failure} />
+    );
+  return failure === null && stale === null ? null : (
+    <BoxFooter>
+      {stale}
+      {failure}
+    </BoxFooter>
+  );
+}
+
+function EditFooter(
+  props: ScriptFooterProps & {
+    readonly versionId: string;
+    readonly failure: ReactNode;
+  },
+) {
   const { edit } = props;
   // A save repeats whether the script needs secrets, which only this read says.
-  const version = useSandboxSetupVersion(props.environmentId, props.versionId);
+  const version = useSandboxSetupVersion(
+    props.platform.target.environmentId,
+    props.versionId,
+  );
   const readVersion = version.data?.version;
   const needsSecrets =
     readVersion !== undefined && "content" in readVersion
       ? readVersion.content.needsSecrets
       : undefined;
-  const loadFailed =
-    version.isError || (!version.isPending && needsSecrets === undefined);
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-foreground/10 p-2">
-      <div className="me-auto flex min-w-0 flex-wrap items-center gap-2 ps-1">
-        {edit.stale ? <SandboxSetupVersionBadge pill="changed" /> : null}
-        {edit.saveFailed ? <SandboxSetupError operation="save" /> : null}
-        {loadFailed ? (
-          <SandboxSetupReadFailed
-            retrying={version.isFetching}
-            onRetry={() => void version.refetch()}
-          />
-        ) : null}
-      </div>
+    <BoxFooter>
+      {edit.stale ? <SandboxSetupVersionBadge pill="changed" /> : null}
+      {edit.saveFailed ? <SandboxSetupError operation="save" /> : null}
+      {version.isFetched && needsSecrets === undefined ? (
+        <SandboxSetupReadFailed onRetry={() => version.refetch()} />
+      ) : null}
+      {props.stale}
+      {props.failure}
       {edit.stale ? (
         <Button type="button" variant="outline" size="sm" onClick={edit.reload}>
           Discard and reload
@@ -310,6 +490,7 @@ function ScriptFooter(props: {
       <Button
         type="button"
         size="sm"
+        className="ms-auto"
         disabled={
           edit.draft === null ||
           edit.stale ||
@@ -324,6 +505,35 @@ function ScriptFooter(props: {
         Save
         {edit.saving ? <SandboxSetupWorking /> : null}
       </Button>
+    </BoxFooter>
+  );
+}
+
+/** The image sandboxes keep starting from, and what to do about the failure. */
+function FailedBuild(
+  props: ScriptFooterProps & { readonly build: SandboxSetupBuild },
+) {
+  const { platform, build } = props;
+  const imageAt = platform.runningBuild?.imageCreatedAt ?? null;
+  return (
+    <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+      {imageAt === null ? null : (
+        <p className="me-auto text-ui-xs text-muted-foreground">
+          New sandboxes still use the image from{" "}
+          {formatMessageTime(imageAt, props.now)}.
+        </p>
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={() => props.onOpenLog(build.buildId)}
+      >
+        Log
+      </Button>
+      {platform.settings.canEdit && build.failureKind === "script" ? (
+        <SandboxSetupFixButton build={build} fix={props.fix} />
+      ) : null}
     </div>
   );
 }

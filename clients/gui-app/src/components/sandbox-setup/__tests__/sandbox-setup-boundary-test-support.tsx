@@ -181,7 +181,10 @@ vi.mock("@/hooks/host/use-host-query", () => ({
   }),
 }));
 
-vi.mock("@/components/diff/diff-content-primitive", () => ({
+vi.mock("@/components/diff/diff-content-primitive", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/diff/diff-content-primitive")
+  >()),
   DiffContentPrimitive: (props: {
     readonly cacheScope: string;
     readonly patch: string;
@@ -438,6 +441,15 @@ export function renderSettings(client: QueryClient) {
 }
 
 export type PlatformLabel = "Linux" | "Windows";
+
+/** Opens History and the builds of the version it shows first, the newest. */
+export async function openHistoryBuilds(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: "History" }));
+  fireEvent.mouseDown(screen.getByRole("tab", { name: /^Builds/ }), {
+    button: 0,
+  });
+  return screen.getByRole("tabpanel", { name: /^Builds/ });
+}
 
 export function scriptEditor(label: PlatformLabel): HTMLElement {
   return screen.getByRole("textbox", { name: `Setup script (${label})` });
