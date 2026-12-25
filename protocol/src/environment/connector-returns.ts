@@ -546,6 +546,12 @@ function browserAnswerShapes(reader: boolean) {
 
 function receiveAnswerSchema(reader: boolean) {
   const { object, shown, names, retry, refused } = browserAnswerShapes(reader);
+  const projects = z.nullable(
+    object({
+      items: z.array(object({ id: z.string(), name: z.string() })),
+      more: z.boolean(),
+    }),
+  );
   return z.discriminatedUnion("kind", [
     object({ kind: z.literal("continue"), url: httpsUrl }),
     object({
@@ -565,13 +571,9 @@ function receiveAnswerSchema(reader: boolean) {
     object({
       kind: z.literal("choose-projects"),
       attemptId: connectorReturnAttemptIdSchema,
-      /** Null when GitLab's list could not be read. Nothing goes on without it. */
-      projects: z.nullable(
-        object({
-          items: z.array(object({ id: z.string(), name: z.string() })),
-          more: z.boolean(),
-        }),
-      ),
+      /** Null when GitLab's list could not be read. Nothing goes on without it.
+       * The reader takes one that is left out the same way. */
+      projects: reader ? projects.default(null) : projects,
       /** The GitLab username that signed in. */
       account: shown(z.string().min(1)),
       groups: shown(
