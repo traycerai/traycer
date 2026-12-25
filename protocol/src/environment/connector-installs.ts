@@ -893,6 +893,21 @@ export function connectorServiceConnection(
     : "not_connected";
 }
 
+/**
+ * Whether the connection to Jira that bots share is there and needs a sign-in.
+ * One that ended, or never was, also reads `disconnected`: only one whose
+ * sign-in was lost gives a reason.
+ */
+export function sharedJiraNeedsSignIn({
+  events,
+}: EnvironmentConnectorSummary): boolean {
+  if (events === null || events.status === "connected") return false;
+  return (
+    events.status === "awaiting_approval" ||
+    events.installs.some(({ statusReason }) => statusReason !== null)
+  );
+}
+
 export const environmentConnectorsResponseSchema = lazySchema(() =>
   z.strictObject({
     connectors: z.array(environmentConnectorSummarySchema),

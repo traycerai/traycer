@@ -33,7 +33,7 @@ async function createTelegramBot(user: UserEvent): Promise<void> {
 }
 
 describe("Channels section visibility", () => {
-  it("draws nothing when Slack is not offered, and reads only the channel list, the Slack app and trigger choices", async () => {
+  it("draws nothing when Slack is not offered, and reads only the channel list, the Slack and Jira apps and trigger choices", async () => {
     const server = createServer({ channels: [] });
     mount(server, EDITABLE);
 
@@ -44,6 +44,7 @@ describe("Channels section visibility", () => {
       "descriptors.list",
       "channels.list",
       "slack-app.get",
+      "jira-app.get",
     ]);
   });
 

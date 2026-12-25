@@ -5,6 +5,7 @@ import {
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
   connectorServiceConnection,
+  sharedJiraNeedsSignIn,
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorSummary,
   type GithubConnectorAccount,
@@ -76,6 +77,26 @@ export function isManagedElsewhere(
   if (events === null) return false;
   const kind = "kind" in events ? events.kind : undefined;
   return kind === "managed_elsewhere";
+}
+
+/** The bots in Jira under their own names; undefined where none can be. */
+export function jiraBotsOf(service: EnvironmentConnectorSummary | undefined) {
+  return service !== undefined && "jiraBots" in service
+    ? service.jiraBots
+    : undefined;
+}
+
+export function hasBotsInJira(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return (jiraBotsOf(service)?.count ?? 0) > 0;
+}
+
+/** Bots in Jira under their own names need no shared connection, only one that is there mended. */
+export function wantsSharedConnection(
+  service: EnvironmentConnectorSummary,
+): boolean {
+  return !hasBotsInJira(service) || sharedJiraNeedsSignIn(service);
 }
 
 function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
@@ -211,7 +232,9 @@ export function continuingToEvents(
   row: EnvironmentConnectorSummary,
   selection: ConnectorReturnSelection,
 ): ConnectorReturnSelection {
-  return canContinueToEvents(selection) && directProvider(row) !== null
+  return canContinueToEvents(selection) &&
+    directProvider(row) !== null &&
+    wantsSharedConnection(row)
     ? { ...selection, continueTo: "events" }
     : selection;
 }

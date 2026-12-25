@@ -5,6 +5,7 @@ import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
 } from "@traycer/protocol/environment/connector-list";
+import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,7 @@ import {
   type ConnectorMenuItem,
   type ConnectorTone,
 } from "./connector-list-row";
-import { connectorShownAccount } from "./connector-selection";
+import { connectorShownAccount, jiraBotsOf } from "./connector-selection";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
 import { DiffersOnLink } from "./environment-host-controls";
 import type {
@@ -38,6 +39,7 @@ import type {
 } from "./environment-host-controls-model";
 import { GitlabProjects } from "./gitlab-projects";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { useJiraBotsMenu } from "./use-jira-bots-menu";
 import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
@@ -70,6 +72,11 @@ export interface ConnectorListPage extends ConnectorRowPage {
     opener: HTMLElement,
   ) => void;
   readonly onAddToTeam: () => void;
+  /** Asks which bot should be in Jira. */
+  readonly onAddJiraBot: (
+    listing: ConnectorListing,
+    opener: HTMLElement,
+  ) => void;
 }
 
 interface SettledRowProps {
@@ -80,14 +87,20 @@ interface SettledRowProps {
 function standingLine(
   listing: ConnectorListing,
 ): { readonly tone: ConnectorTone; readonly line: string } | null {
-  const { server, managed } = listing;
+  const { server, managed, service } = listing;
   const address =
     server === undefined || managed ? null : connectorAddress(server);
+  const jiraBots = jiraBotsOf(service);
   switch (listing.standing) {
     case "connected":
+      if (jiraBots !== undefined && jiraBots.count > 0)
+        return {
+          tone: "done",
+          line: COPY.jiraConnected(jiraBots.siteUrls, jiraBots.count),
+        };
       return {
         tone: "done",
-        line: COPY.connected(connectorShownAccount(listing.service) ?? address),
+        line: COPY.connected(connectorShownAccount(service) ?? address),
       };
     case "unfinished":
       return { tone: "waiting", line: COPY.unfinished };
@@ -322,12 +335,21 @@ function SettledRow(
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
+  const items = useJiraBotsMenu(
+    listing,
+    page,
+    hasTools ? withTools(props.items, () => setOpen("tools")) : props.items,
+  );
   return (
     <>
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={difference !== undefined || addToTeam !== undefined}
+        wraps={
+          difference !== undefined ||
+          addToTeam !== undefined ||
+          jiraBotsOf(service) !== undefined
+        }
         status={<Standing listing={listing} />}
         actions={
           <>
@@ -362,6 +384,7 @@ function SettledRow(
                 onOpen={page.onAddToTeam}
               />
             )}
+            <AddJiraBotButton {...props} />
             <TurnOnButton name={name} turnOn={props.turnOn} />
             <ConnectButton
               listing={listing}
@@ -372,11 +395,7 @@ function SettledRow(
             />
             <ConnectorMenu
               name={name}
-              items={
-                hasTools
-                  ? withTools(props.items, () => setOpen("tools"))
-                  : props.items
-              }
+              items={items}
               pending={props.pending}
               held={menuHeld(page, props.turnOn)}
             />
@@ -459,6 +478,26 @@ function withTools(
     tools,
     ...items.filter(({ label }) => label !== COPY.edit),
   ];
+}
+
+function AddJiraBotButton(props: SettledRowProps): ReactNode {
+  const { listing, page } = props;
+  if (
+    !page.canEdit ||
+    page.environmentId === null ||
+    listing.standing === "unsure" ||
+    jiraBotsOf(listing.service) === undefined
+  )
+    return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      onClick={(event) => page.onAddJiraBot(listing, event.currentTarget)}
+    >
+      {JIRA_APP_COPY.addBot}
+    </Button>
+  );
 }
 
 function TurnOnButton(props: {

@@ -22,11 +22,16 @@ import {
 } from "./connector-list-world";
 import { ConnectorPageHarness } from "./connector-page-harness";
 import { ConnectorPageRunner } from "./connector-page-runner";
+import { JiraAppWorld } from "./jira-app-world";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real Connectors page and the real connect flow over fake server
  * answers. `?scene=` picks what is connected, `?role=viewer` who looks.
+ * `?jira=<state>` lets bots be in Jira under their own names, with the first
+ * bot in that state and the second in `?jira-second=<state>`;
+ * `?jira-connect=<state>` is what a Connect there answers. With
+ * `?jira-shared=waits` the connection bots share waits for an approval.
  */
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
@@ -142,6 +147,21 @@ const SCENES: Readonly<Record<string, () => void>> = {
   },
 };
 SCENES[query.get("scene") ?? "empty"]?.();
+const jiraState = query.get("jira");
+if (jiraState !== null) {
+  world.jira = new JiraAppWorld();
+  world.jira.move("Reviewer", jiraState);
+  world.jira.move(
+    "Triage",
+    query.get("jira-second") ??
+      (jiraState === "connected" ? "connected" : "none"),
+  );
+  if (query.get("jira-shared") === "waits") {
+    world.connect("atlassian", "Acme", 1);
+    world.change("atlassian", { events: "awaiting_approval" });
+  }
+  world.jira.connectAnswers = query.get("jira-connect") ?? "install";
+}
 
 const SOURCE: ConfigurationSource = {
   kind: "pool",
@@ -163,7 +183,8 @@ const base = new ConnectorPageRunner({
     availability: "available",
   },
   onRequest: (request) => world.respond(request),
-  answerBots: () =>
+  answerBots: (request) =>
+    world.jira?.answer(request) ??
     Promise.resolve(
       world.countsBots
         ? { kind: "ok", answer: { op: "usage.list", usage: world.usage() } }

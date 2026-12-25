@@ -8,6 +8,7 @@ import {
 import {
   GITHUB_ACCOUNT_COPY,
   connectorServiceConnection,
+  sharedJiraNeedsSignIn,
   type EnvironmentConnectorSummary,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
@@ -19,6 +20,7 @@ import {
   CONNECTOR_LIST_SERVICES,
   connectorAddress,
   connectorFailureLine,
+  jiraSiteName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
@@ -31,7 +33,9 @@ import type {
 } from "@/hooks/environment/team/use-mcp-servers";
 import {
   connectorShownAccount,
+  hasBotsInJira,
   isManagedElsewhere,
+  jiraBotsOf,
   ownedCatalogueId,
   unifiedConnectStep,
 } from "./connector-selection";
@@ -207,7 +211,8 @@ export function disconnectRemovesServer(
 ): boolean {
   return (
     (server.authType !== "OAUTH" || server.ownCredential) &&
-    (service.events === null || service.events.status === "disconnected")
+    (service.events === null || service.events.status === "disconnected") &&
+    !hasBotsInJira(service)
   );
 }
 
@@ -420,6 +425,39 @@ export interface ConnectorListing {
   readonly words: readonly string[];
 }
 
+/** Whether today's sign-in would bring the tools. */
+export function canConnectTools({
+  service,
+  blocked,
+}: ConnectorListing): boolean {
+  return (
+    service !== undefined &&
+    !blocked &&
+    unifiedConnectStep(service).kind === "tools"
+  );
+}
+
+/**
+ * Bots in Jira connect Atlassian by themselves, whatever its sign-in lacks.
+ * A shared connection that lost its own still has to be mended.
+ */
+function standingWithBots(
+  standing: ConnectorStanding,
+  service: EnvironmentConnectorSummary | undefined,
+): ConnectorStanding {
+  if (service === undefined || !hasBotsInJira(service)) return standing;
+  const broken = sharedJiraNeedsSignIn(service);
+  switch (standing) {
+    case "absent":
+      return broken ? "unfinished" : "connected";
+    case "unfinished":
+    case "signed-out":
+      return broken ? standing : "connected";
+    default:
+      return standing;
+  }
+}
+
 function serverStanding(
   server: ConfigurationConnectorServer,
   model: ListedConnectorModel,
@@ -496,7 +534,10 @@ export function connectorListings(input: {
     const catalogueId =
       service?.catalogueId ?? catalogueEntry(server.url)?.id ?? null;
     const name = connectorDisplayName(server);
-    const standing = serverStanding(server, model, managed);
+    const standing = standingWithBots(
+      serverStanding(server, model, managed),
+      service,
+    );
     const listing: ConnectorListing = {
       key: service?.catalogueId ?? serverListingKey(server.serverId),
       name,
@@ -535,7 +576,7 @@ export function connectorListings(input: {
             (entry !== undefined || service.events !== null);
       if (!offered) return [];
       const unfinished = folded.get(id);
-      const standing = serviceStanding(service);
+      const standing = standingWithBots(serviceStanding(service), service);
       return [
         {
           key: id,
@@ -594,8 +635,10 @@ function accountWords(
   standing: ConnectorStanding,
   service: EnvironmentConnectorSummary | undefined,
 ): readonly string[] {
-  const account =
-    standing === "connected" ? connectorShownAccount(service) : null;
+  if (standing !== "connected") return [];
+  if (hasBotsInJira(service))
+    return (jiraBotsOf(service)?.siteUrls ?? []).map(jiraSiteName);
+  const account = connectorShownAccount(service);
   return account === null ? [] : [account];
 }
 

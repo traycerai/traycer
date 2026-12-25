@@ -36,6 +36,7 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
+const jiraAppBotsPrefix = ["bot-connector-settings", "jira-apps"] as const;
 
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
@@ -48,6 +49,9 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  jiraAppBotsPrefix,
+  jiraAppBots: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [...jiraAppBotsPrefix, ...scopeParts(scope), environmentId] as const,
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -131,6 +135,15 @@ export const botConnectorQueryKeys = {
   ): readonly unknown[] => [
     "bot-connector-settings",
     "slack-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  jiraApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "jira-app",
     ...scopeParts(scope),
     ...botParts(bot),
   ],
@@ -276,6 +289,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.removePerson",
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
+    ] as const,
+  writeJiraApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.jiraApp",
+      hashAppQueryKey(botConnectorQueryKeys.jiraApp(scope, bot)),
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
