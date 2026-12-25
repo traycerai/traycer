@@ -87,6 +87,7 @@ vi.mock(
     ]);
     return {
       ...actual,
+      useRegisteredHostEnvironmentAnswers: () => statuses,
       useRegisteredHostEnvironmentStatuses: () => ({
         statuses: statuses,
         failedHostIds: new Set(),
