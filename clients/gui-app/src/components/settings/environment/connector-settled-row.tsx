@@ -66,7 +66,7 @@ import { GitlabProjects } from "./gitlab-projects";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
-import { useRowPanel } from "./use-row-panel";
+import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useSlackRowBots, type SlackRowBots } from "./use-slack-row-bots";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 import { useWebhookSwitch, type WebhookSwitch } from "./use-webhook-switch";
@@ -439,8 +439,28 @@ function webhookTurnOn(
     : null;
 }
 
-function addedRowClass(added: unknown): string | undefined {
-  return added === null ? undefined : "connector-row-connected";
+/** The same short tint as a connector's that was just connected, for its new bot. */
+function AddedRow(props: {
+  readonly added: AddingBots["added"];
+  readonly children: ReactNode;
+}): ReactNode {
+  const { added } = props;
+  const [shown, setShown] = useState<AddingBots["added"]>(null);
+  return (
+    <div
+      className={
+        added === null || added === shown
+          ? undefined
+          : "connector-row-connected"
+      }
+      // Left on, it would play again each time the row's part is opened.
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget) setShown(added);
+      }}
+    >
+      {props.children}
+    </div>
+  );
 }
 
 /** Someone who may only read the tools there has nothing a write could hold. */
@@ -478,7 +498,7 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer, slackBots } = props;
   const { service, catalogueId, name } = listing;
-  const usedBy = connectorBots(service, page.usage);
+  const usedBy = connectorBots(service, useLastUsage(page.usage));
   const [open, setOpen] = useRowPanel(usedBy);
   const adding = useAddedBot(usedBy, () => setOpen("bots"));
   const { difference, addToTeam } = rowExtras(listing, page);
@@ -490,8 +510,7 @@ function SettledRow(
   });
   const firstPick = firstBotPick(usedBy, slackBots);
   return (
-    // The same short tint as a connector that was just connected.
-    <div className={addedRowClass(adding.added)}>
+    <AddedRow added={adding.added}>
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
@@ -595,7 +614,7 @@ function SettledRow(
         open={open}
         onClose={() => setOpen(null)}
       />
-    </div>
+    </AddedRow>
   );
 }
 

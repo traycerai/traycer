@@ -39,6 +39,7 @@ import {
   submitOpensBrowser,
 } from "@traycer/protocol/environment/custom-connector-form-words";
 import {
+  connectorAddress,
   connectorFailureLine,
   type ConnectorFailure,
 } from "@traycer/protocol/environment/connector-list";
@@ -95,8 +96,13 @@ export interface CustomConnectorFormSetup {
   readonly fence: GuardedConnectorFence | "pending" | null;
   readonly onClose: () => void;
   readonly onConnect: (target: ConnectorFormTarget) => void;
-  /** Saved under this name, with how switching it on ended. */
-  readonly onSaved: (switchedOn: McpServerEnableOutcome, name: string) => void;
+  /** Saved under this name and shown address, with how switching it on ended. */
+  readonly onSaved: (
+    switchedOn: McpServerEnableOutcome,
+    name: string,
+    serverId: string,
+    address: string,
+  ) => void;
 }
 
 export type ConnectorFormScreen =
@@ -448,8 +454,9 @@ export function useCustomConnectorForm(
     const { switchedOn } = answer;
     const stillOff = switchedOn === "refused" || switchedOn === "unknown";
     const outcome = customConnectorOutcome(next, trial);
+    const address = connectorAddress(customConnectorDefinition(next));
     return () => {
-      setup.onSaved(switchedOn, next.name);
+      setup.onSaved(switchedOn, next.name, id, address);
       // The page says that what was saved is still off.
       if (stillOff) onClose();
       else setScreen({ kind: "done", outcome });
