@@ -733,6 +733,13 @@ describe("decideHostRpcDispatch", () => {
       "epic.updateArtifactStatus",
       "epic.updateTitle",
       "host.communicationGraph.readPairPage",
+      "host.factory.dashboard.edit",
+      "host.factory.dashboard.get",
+      "host.factory.dashboard.request",
+      "host.factory.dashboard.reset",
+      "host.factory.dashboard.undo",
+      "host.factory.metrics",
+      "host.factory.metrics.custom",
       "host.notifications.cloudFeed.clear",
       "host.notifications.cloudFeed.clearAll",
       "host.notifications.cloudFeed.markAllRead",
@@ -742,6 +749,9 @@ describe("decideHostRpcDispatch", () => {
       "host.usage.sandboxResources",
       "host.usage.sandboxSummary",
       "host.usage.summary",
+      "host.work.agents",
+      "host.work.items.list",
+      "host.work.items.read",
       "simulator.catalog.read",
     ]);
   });
@@ -925,6 +935,78 @@ describe("decideHostRpcDispatch", () => {
           ),
         ).toEqual({ kind: "dispatch", entry });
       }
+    },
+  );
+
+  const DASHBOARD_METHODS = [
+    "host.factory.dashboard.edit",
+    "host.factory.dashboard.get",
+    "host.factory.dashboard.request",
+    "host.factory.dashboard.reset",
+    "host.factory.dashboard.undo",
+    "host.factory.metrics",
+    "host.factory.metrics.custom",
+    "host.work.agents",
+    "host.work.items.list",
+    "host.work.items.read",
+  ] as const;
+
+  /** `method` asked of `target` while the pool serves the app and has it. */
+  function askWhilePoolServes(
+    method: (typeof DASHBOARD_METHODS)[number],
+    target: HostDirectoryEntry | null,
+    targetMethods: ReadonlySet<string>,
+  ) {
+    return decideHostRpcDispatch(
+      method,
+      HOST_UNARY_RPC_ROUTES[method],
+      target,
+      targetMethods,
+      POOL_PLAN,
+      personalRemoteEntry,
+      {
+        servingPeer: poolEntry,
+        servingPeerMethods: new Set<string>(DASHBOARD_METHODS),
+        servingPeerEnvironmentId: null,
+      },
+      null,
+    );
+  }
+
+  it.each(DASHBOARD_METHODS)(
+    "sends %s to the pool for a task the pool serves, once it has the method",
+    (method) => {
+      expect(askWhilePoolServes(method, poolEntry, new Set([method]))).toEqual({
+        kind: "dispatch",
+        entry: poolEntry,
+      });
+      expect(askWhilePoolServes(method, poolEntry, new Set())).toMatchObject({
+        kind: "refuse",
+        code: "E_HOST_UNSUPPORTED",
+      });
+    },
+  );
+
+  it.each(DASHBOARD_METHODS)(
+    "never sends %s to the pool for a task a computer holds, even one without the method",
+    (method) => {
+      for (const entry of [
+        localEntry,
+        personalRemoteEntry,
+        personalSandboxEntry,
+        teamSandboxEntry,
+      ]) {
+        for (const methods of [new Set([method]), new Set<string>()]) {
+          expect(askWhilePoolServes(method, entry, methods)).toEqual({
+            kind: "dispatch",
+            entry,
+          });
+        }
+      }
+      // A task whose session names no host yet.
+      expect(askWhilePoolServes(method, null, new Set())).toMatchObject({
+        kind: "refuse",
+      });
     },
   );
 

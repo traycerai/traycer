@@ -77,6 +77,11 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   `host.usage.sandboxResources`). Settings addresses them to the peer
  *   serving the app, the pool included. A computer-bound or sandbox-bound
  *   requester continues to ask that computer or sandbox.
+ *   A task's dashboard follows the task's session the same way
+ *   (`host.factory.metrics` and `.custom`, `host.factory.dashboard.get` and
+ *   its changes, `host.work.agents`, `host.work.items.list` and `.read`): the
+ *   computer that holds the task, or the pool for a task the pool serves. A
+ *   task kept on one computer is asked for nowhere else.
  *   And the task records the cloud holds, which a computer relays and the
  *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
  *   titles and contexts (`epic.getTaskContexts`), its host list
@@ -895,14 +900,14 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.doctor": "target-host",
   "host.effectiveSettings.read": "target-host",
   "host.factory.dashboard.copyLayout": "account-wide",
-  "host.factory.dashboard.edit": "target-host",
-  "host.factory.dashboard.get": "target-host",
+  "host.factory.dashboard.edit": "addressed-peer",
+  "host.factory.dashboard.get": "addressed-peer",
   "host.factory.dashboard.layoutDefault": "account-wide",
-  "host.factory.dashboard.request": "target-host",
-  "host.factory.dashboard.reset": "target-host",
-  "host.factory.dashboard.undo": "target-host",
-  "host.factory.metrics": "target-host",
-  "host.factory.metrics.custom": "target-host",
+  "host.factory.dashboard.request": "addressed-peer",
+  "host.factory.dashboard.reset": "addressed-peer",
+  "host.factory.dashboard.undo": "addressed-peer",
+  "host.factory.metrics": "addressed-peer",
+  "host.factory.metrics.custom": "addressed-peer",
   "host.factory.metrics.publish": "target-host",
   "host.fileCopy.cancel": "target-host",
   "host.fileCopy.start": "target-host",
@@ -948,10 +953,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.usage.sandboxResources": "addressed-peer",
   "host.usage.sandboxSummary": "addressed-peer",
   "host.usage.summary": "addressed-peer",
-  "host.work.agents": "target-host",
+  "host.work.agents": "addressed-peer",
   "host.work.items.attention": "target-host",
-  "host.work.items.list": "target-host",
-  "host.work.items.read": "target-host",
+  "host.work.items.list": "addressed-peer",
+  "host.work.items.read": "addressed-peer",
   "lifecycle.claimShutdown": "target-host",
   "lifecycle.commitShutdown": "target-host",
   "lifecycle.releaseShutdown": "target-host",
