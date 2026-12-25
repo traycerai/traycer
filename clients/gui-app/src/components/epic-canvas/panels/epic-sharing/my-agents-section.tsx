@@ -19,6 +19,7 @@ import {
 } from "@/hooks/epic/use-chat-sharing-support";
 import { useEpicSetChatSharingDefault } from "@/hooks/epic/use-epic-chat-visibility-mutations";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useChatSharingInFlight } from "@/lib/chats/chat-sharing-inflight";
 import {
   countOwnPrivateChats,
@@ -58,6 +59,7 @@ function MyAgentsSharingSectionBody(props: {
   });
   const setSharingDefault = useEpicSetChatSharingDefault();
   const sharingInFlight = useChatSharingInFlight(props.epicId);
+  const [hintOpen, setHintOpen] = useState(false);
   const [pendingDirection, setPendingDirection] =
     useState<PendingDirection | null>(null);
 
@@ -120,6 +122,8 @@ function MyAgentsSharingSectionBody(props: {
             side="top"
             sideOffset={undefined}
             align={undefined}
+            open={hintOpen}
+            onOpenChange={setHintOpen}
           >
             {/* The hint moved off the panel into this tooltip; the icon is the
                 only discoverable trace of it, so it must be focusable. */}
@@ -129,6 +133,12 @@ function MyAgentsSharingSectionBody(props: {
               aria-label="About sharing my agents"
               className="shrink-0 cursor-default text-muted-foreground/70 outline-none focus-visible:text-foreground"
               data-testid="epic-sharing-my-agents-hint"
+              onClick={(event) => {
+                if (!isCoarsePointer()) return;
+                // A tooltip closes on its trigger's click, which is the tap.
+                event.preventDefault();
+                setHintOpen(true);
+              }}
             >
               <Info className="size-3.5" />
             </button>
