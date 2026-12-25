@@ -777,6 +777,8 @@
       transparent 62%
     );
   background-repeat: no-repeat;
+  /* Room above and below it when a docked comment box brings it into view. */
+  scroll-margin-block: 0.75rem;
 }
 
 @keyframes tc-thread-anchor-flash {

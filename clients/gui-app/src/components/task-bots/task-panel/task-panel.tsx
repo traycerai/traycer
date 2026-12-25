@@ -72,6 +72,7 @@ import type {
 } from "@/lib/layout/layout-arrangement";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
+import { HIDDEN_WHILE_TYPING_CLASS } from "@/components/epic-canvas/mobile/hidden-while-typing";
 import { cn } from "@/lib/utils";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -203,12 +204,20 @@ function TaskPanelBody(props: {
             onValueChange={select}
             className="min-h-0 flex-1 gap-0"
           >
-            <SwitcherLastTileRow
-              epicId={epicId}
-              tabId={tabId}
-              onClose={close}
-            />
-            <div ref={tabRow} className="shrink-0 border-b border-border/60">
+            <div className={HIDDEN_WHILE_TYPING_CLASS}>
+              <SwitcherLastTileRow
+                epicId={epicId}
+                tabId={tabId}
+                onClose={close}
+              />
+            </div>
+            <div
+              ref={tabRow}
+              className={cn(
+                "shrink-0 border-b border-border/60",
+                HIDDEN_WHILE_TYPING_CLASS,
+              )}
+            >
               <SwitcherCategoryTabs
                 categories={categories}
                 activeCategory={panelId}
@@ -391,6 +400,7 @@ function TaskPanelHeader(props: {
     <div
       className={cn(
         "flex shrink-0 items-center gap-1 ps-3.5",
+        HIDDEN_WHILE_TYPING_CLASS,
         // The phone's drawer heads at its header's height.
         drawerClose === null ? "min-h-11 pe-2" : "min-h-12 py-1 pe-1.5",
       )}
