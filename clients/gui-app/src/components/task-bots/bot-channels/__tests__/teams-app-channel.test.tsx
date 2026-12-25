@@ -1,0 +1,781 @@
+import { act, cleanup, screen, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  EnvironmentCloud,
+  EnvironmentTransportAnswer,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  ConnectorAttemptRecord,
+  ConnectorAttemptScope,
+} from "@traycer-clients/shared/platform/connector-return";
+import type {
+  TeamsAppState,
+  TeamsConnection,
+} from "@traycer/protocol/environment/connector-teams-app";
+import {
+  INSTALL_KEY,
+  TEAMS_PAGE_CHOICES,
+  TEAMS_PAGE_STATES,
+} from "@/__tests__/browser/bot-teams-app-states";
+import {
+  retireSignedOutConnections,
+  type ConnectorRuntime,
+} from "@/components/settings/environment/connector-return-broker";
+import { bindUnifiedConnectorConnectRuntime } from "@/components/settings/environment/unified-connector-connect";
+import {
+  BOT,
+  chatMention,
+  createServer,
+  EDITABLE,
+  mount,
+  opsOf,
+  signIn,
+  signOut,
+  UNCONNECTED_GITHUB,
+  type Mounted,
+  type Server,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+
+const boundary = vi.hoisted(
+  (): {
+    environmentId: string;
+    cloud: EnvironmentCloud | null;
+  } => ({ environmentId: "env-0", cloud: null }),
+);
+
+vi.mock("@/hooks/environment/use-host-own-environment", () => ({
+  useHostOwnEnvironment: () => ({
+    environmentId: boundary.environmentId,
+    resolved: true,
+    failed: false,
+    local: false,
+    retry: () => undefined,
+  }),
+}));
+
+vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >();
+  const source = (): EnvironmentCloud => {
+    if (boundary.cloud === null) throw new Error("no cloud");
+    return boundary.cloud;
+  };
+  return {
+    ...actual,
+    useEnvironmentCloud: () => source,
+    useCloudSavePress: () => () => ({ cloud: source(), notice: null }),
+    onPressedSignIn: <T,>(
+      _pressed: unknown,
+      _method: unknown,
+      _message: unknown,
+      run: (cloud: EnvironmentCloud) => Promise<T>,
+    ) => run(source()),
+  };
+});
+
+const APP = TEAMS_PAGE_STATES.on.app;
+if (APP.state !== "connected") throw new Error("not connected");
+const CONNECTED = APP;
+const [ENGINEERING, MARKETING] = TEAMS_PAGE_CHOICES.choices;
+const LINK = "https://traycer.example/connect/teams/7k4mq2xd";
+const BOT_ADDRESS = "bot-address-1";
+const OPTIONS = { ...EDITABLE, botName: "Reviewer" };
+
+const NOT_CONNECTED: TeamsAppState = {
+  state: "not_connected",
+  askName: null,
+};
+const NONE_FULL: TeamsAppState = {
+  state: "none",
+  access: "full",
+  refusal: null,
+  refusalName: null,
+  request: null,
+};
+const NONE_EACH: TeamsAppState = { ...NONE_FULL, access: "each" };
+const ASKED: TeamsAppState = {
+  state: "asked",
+  answer: "waiting",
+  request: { ask: "full", link: LINK },
+};
+
+/** The environment's side: the browser trip and the Teams connection. */
+interface Cloud {
+  readonly sent: EnvironmentTransportRequest[];
+  connection: TeamsConnection;
+  /** Answers each change of the connection; a held one is awaited. */
+  answerChange: () => Promise<EnvironmentTransportAnswer>;
+}
+
+function answered(body: unknown): EnvironmentTransportAnswer {
+  return { status: 200, text: JSON.stringify(body) };
+}
+
+function cloudSide(): Cloud {
+  const side: Cloud = {
+    sent: [],
+    connection: {
+      state: "connected",
+      access: "full",
+      organization: "Acme",
+      fullAsked: null,
+      signIn: null,
+    },
+    answerChange: () =>
+      Promise.resolve(
+        answered({ teams: { state: "not_connected", askName: null } }),
+      ),
+  };
+  let attemptId = "";
+  const envelope = (result: unknown) =>
+    answered({
+      attemptId,
+      phaseId: "22222222-2222-4222-8222-222222222222",
+      expiresAtMs: Date.now() + 60_000,
+      result,
+    });
+  const route = (
+    request: EnvironmentTransportRequest,
+  ): Promise<EnvironmentTransportAnswer> => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/connector-installs/teams/connection"))
+      return request.method === "GET"
+        ? Promise.resolve(answered({ teams: side.connection }))
+        : side.answerChange();
+    if (path.endsWith("/connector-returns/capabilities"))
+      return Promise.resolve(
+        answered({
+          version: 1,
+          providers: ["teams"],
+          fixedMcpCatalogueIds: [],
+          teamsOwnApps: true,
+        }),
+      );
+    if (path.endsWith("/connector-services"))
+      return Promise.resolve(
+        answered({
+          connectors: [
+            {
+              catalogueId: "teams",
+              tools: null,
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: { tools: null, install: null },
+            },
+          ],
+        }),
+      );
+    if (path.endsWith("/prepare")) {
+      const body: unknown = request.body;
+      if (typeof body === "object" && body !== null && "attemptId" in body)
+        attemptId = String(body.attemptId);
+      return Promise.resolve(
+        answered({ attemptId, expiresAtMs: Date.now() + 60_000 }),
+      );
+    }
+    if (path.endsWith("/start"))
+      return Promise.resolve(
+        envelope({
+          kind: "authorize",
+          url: "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=1",
+          launchNonce: "A".repeat(43),
+        }),
+      );
+    if (path.endsWith("/cancel"))
+      return Promise.resolve(envelope({ kind: "cancelled" }));
+    return Promise.resolve({ status: 404, text: "{}" });
+  };
+  boundary.cloud = {
+    authnBaseUrl: "https://authn.example.test",
+    bearer: { kind: "cloud", getBearerToken: () => "session" },
+    onOriginSignIn: () => true,
+    transport: (request) => {
+      side.sent.push(request);
+      return route(request);
+    },
+  };
+  return side;
+}
+
+/** What the app's connector mount gives the broker. */
+function bindBroker(): () => void {
+  const records = new Map<string, ConnectorAttemptRecord>();
+  const runtime: Omit<ConnectorRuntime, "client"> = {
+    scope: { userId: "user-1", familyId: "family-1" },
+    store: {
+      save: (_scope: ConnectorAttemptScope, record) => {
+        records.set(record.attemptId, record);
+        return Promise.resolve();
+      },
+      remove: (_scope, attemptId) => {
+        records.delete(attemptId);
+        return Promise.resolve();
+      },
+      restore: () => Promise.resolve([...records.values()]),
+    },
+    scheme: "traycer-dev",
+    openLaunch: () => Promise.resolve(true),
+    copyLaunch: () => Promise.resolve(),
+    stillCurrent: () => true,
+    refresh: () => Promise.resolve(),
+    handOver: () => undefined,
+  };
+  return bindUnifiedConnectorConnectRuntime(() => ({
+    ...runtime,
+    client: brokerClient,
+  }));
+}
+
+let brokerClient: ConnectorRuntime["client"];
+let cloud: Cloud;
+let unbind: () => void;
+let environments = 0;
+
+function open(server: Server) {
+  const view = mount(server, OPTIONS);
+  brokerClient = view.queryClient;
+  return view;
+}
+
+function teamsServer(
+  teamsApp: TeamsAppState,
+  over: Partial<Server["state"]>,
+): Server {
+  return createServer({
+    channels: [],
+    teamsApp,
+    teamsBotAddress: BOT_ADDRESS,
+    teamsChoices: TEAMS_PAGE_CHOICES,
+    ...over,
+  });
+}
+
+/** The answer of the next read of the bot's app. */
+async function readAgain(view: Mounted): Promise<void> {
+  await act(() => view.queryClient.refetchQueries());
+}
+
+function connectTeams(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: "Connect Teams" });
+}
+
+async function pressTeams(user: UserEvent): Promise<void> {
+  await user.click(await connectTeams());
+}
+
+async function openMenu(user: UserEvent): Promise<void> {
+  await user.click(
+    await screen.findByRole("button", { name: "More for Teams" }),
+  );
+}
+
+async function choose(user: UserEvent, item: string): Promise<void> {
+  await openMenu(user);
+  await user.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+function teamBox(name: string): Promise<HTMLElement> {
+  return screen.findByRole("checkbox", { name: new RegExp(name) });
+}
+
+function writes(server: Server) {
+  return server.requests.filter((request) =>
+    /^teams-app\.(teams|submit|disconnect)$/.test(request.op),
+  );
+}
+
+beforeEach(() => {
+  // The bot being added is kept by environment, so each case has its own.
+  environments += 1;
+  boundary.environmentId = `env-${String(environments)}`;
+  cloud = cloudSide();
+  unbind = bindBroker();
+  signIn("user-1");
+});
+
+afterEach(() => {
+  cleanup();
+  unbind();
+  signOut();
+  retireSignedOutConnections();
+  vi.restoreAllMocks();
+});
+
+describe("adding a bot with full access", () => {
+  it("opens the list on a press, and Add sends the ticked teams after the bot's picture", async () => {
+    const server = teamsServer(NONE_FULL, {
+      onTeamsWrite: () => ({ state: "creating", installKey: INSTALL_KEY }),
+    });
+    const user = userEvent.setup();
+    const view = mount(server, { ...OPTIONS, pictureRoutes: true });
+    brokerClient = view.queryClient;
+
+    await pressTeams(user);
+    await user.click(await teamBox(ENGINEERING.name));
+    await user.click(screen.getByRole("button", { name: "Add" }));
+
+    await screen.findByText("Adding @Reviewer");
+    expect(opsOf(server, "teams-app.teams")).toEqual([
+      {
+        op: "teams-app.teams",
+        write: {
+          ...BOT,
+          installKey: null,
+          add: [ENGINEERING.teamId],
+          remove: [],
+        },
+      },
+    ]);
+    const order = server.requests.map((request) => request.op);
+    expect(order.indexOf("picture.update")).toBeGreaterThan(-1);
+    expect(order.indexOf("picture.update")).toBeLessThan(
+      order.indexOf("teams-app.teams"),
+    );
+
+    server.state.teamsApp = CONNECTED;
+    await readAgain(view);
+
+    await screen.findByText("@Reviewer");
+    expect(screen.queryByText("Adding @Reviewer")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open in Teams" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("adding a bot with less access", () => {
+  const REFUSED: TeamsAppState = {
+    ...NONE_EACH,
+    refusal: "custom_apps_off",
+    refusalName: "Acme",
+  };
+
+  it("sends the bot in once, and not again after edit rights are lost and back", async () => {
+    const server = teamsServer(NONE_EACH, {});
+    const user = userEvent.setup();
+    const view = open(server);
+
+    await pressTeams(user);
+    await screen.findByText("Adding @Reviewer");
+    await vi.waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    view.rerender({ ...OPTIONS, canEdit: false }, server);
+    view.rerender(OPTIONS, server);
+    await vi.waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+
+    expect(writes(server)).toEqual([{ op: "teams-app.submit", bot: BOT }]);
+  });
+
+  it("says a refusal, hides it on Dismiss, and sends the bot in again on the next press", async () => {
+    const server = teamsServer(NONE_EACH, { onTeamsWrite: () => REFUSED });
+    const user = userEvent.setup();
+    open(server);
+
+    await pressTeams(user);
+    await screen.findByText("Acme blocks custom apps in Teams.");
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Acme blocks custom apps in Teams.")).toBeNull();
+
+    await pressTeams(user);
+
+    await vi.waitFor(() => expect(writes(server)).toHaveLength(2));
+  });
+
+  it("stays cancelled when adding fails after Cancel", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = teamsServer(NONE_EACH, {
+      teamsWriteGate: gate.promise,
+      onTeamsWrite: () => ({ kind: "unavailable" }),
+    });
+    const user = userEvent.setup();
+    const view = open(server);
+    await pressTeams(user);
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    gate.resolve();
+    await vi.waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+
+    await connectTeams();
+    expect(screen.queryByText("Couldn't connect.")).toBeNull();
+  });
+});
+
+describe("adding a bot while Teams isn't connected", () => {
+  it("starts a browser trip for the full approval, and Cancel ends it", async () => {
+    const server = teamsServer(NOT_CONNECTED, {});
+    const user = userEvent.setup();
+    open(server);
+
+    await pressTeams(user);
+    await screen.findByRole("button", { name: "Having trouble?" });
+
+    const prepare = cloud.sent.find((request) =>
+      new URL(request.url).pathname.endsWith("/prepare"),
+    );
+    expect(prepare?.body).toMatchObject({
+      selection: { teamsApproval: "full", botAddress: BOT_ADDRESS },
+    });
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await connectTeams();
+    expect(
+      screen.queryByRole("button", { name: "Having trouble?" }),
+    ).toBeNull();
+  });
+
+  it("copies the administrator's link while the trip asks for the full approval", async () => {
+    cloud.answerChange = () => Promise.resolve(answered({ teams: ASKED }));
+    const user = userEvent.setup();
+    open(teamsServer(NOT_CONNECTED, {}));
+
+    await pressTeams(user);
+    await user.click(
+      await screen.findByRole("button", { name: "Having trouble?" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Copy request" }),
+    );
+
+    await vi.waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toContain(LINK),
+    );
+    expect(
+      cloud.sent.filter((request) => request.method === "POST").at(-1)?.body,
+    ).toEqual({ action: "ask_full", botAddress: BOT_ADDRESS });
+  });
+
+  it("offers no request to copy while the trip asks for the smaller approval", async () => {
+    const user = userEvent.setup();
+    open(teamsServer(ASKED, {}));
+
+    await pressTeams(user);
+    await user.click(
+      await screen.findByRole("button", { name: "Ask for less access" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Having trouble?" }),
+    );
+
+    await screen.findByRole("menuitem", { name: "Copy link" });
+    expect(screen.queryByRole("menuitem", { name: "Copy request" })).toBeNull();
+  });
+
+  it("goes on with the bot once Teams reads as connected, after the editor was closed and opened again", async () => {
+    const server = teamsServer(ASKED, {});
+    const user = userEvent.setup();
+    const first = open(server);
+    await pressTeams(user);
+    await screen.findByText("Waiting for a Global admin");
+    first.unmount();
+
+    server.state.teamsApp = NONE_FULL;
+    open(server);
+
+    await teamBox(ENGINEERING.name);
+  });
+});
+
+describe("cancelling a request to an administrator", () => {
+  it("keeps the row until the cancel is answered, and when it fails", async () => {
+    const failed = vi.spyOn(toast, "error");
+    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+    cloud.answerChange = () => Promise.resolve({ status: 503, text: "{}" });
+    const user = userEvent.setup();
+    open(teamsServer(ASKED, {}));
+    await pressTeams(user);
+
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() =>
+      expect(failed).toHaveBeenCalledWith("Couldn't change Teams. Try again."),
+    );
+    expect(screen.getByText("Waiting for a Global admin")).not.toBeNull();
+
+    cloud.answerChange = () => held.promise;
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() =>
+      expect(
+        cloud.sent.filter((request) => request.method === "POST"),
+      ).toHaveLength(2),
+    );
+    expect(screen.getByText("Waiting for a Global admin")).not.toBeNull();
+    expect(
+      cloud.sent.filter((request) => request.method === "POST").at(-1)?.body,
+    ).toEqual({ action: "cancel" });
+    held.resolve(
+      answered({ teams: { state: "not_connected", askName: null } }),
+    );
+
+    await connectTeams();
+    expect(screen.queryByText("Waiting for a Global admin")).toBeNull();
+  });
+});
+
+describe("changing the teams", () => {
+  const ONE_TEAM: TeamsAppState = {
+    ...CONNECTED,
+    teams: [CONNECTED.teams[0]],
+  };
+
+  async function openList(
+    server: Server,
+    user: UserEvent,
+  ): Promise<{ engineering: HTMLElement; marketing: HTMLElement }> {
+    open(server);
+    await choose(user, "Change teams");
+    return {
+      engineering: await teamBox(ENGINEERING.name),
+      marketing: await teamBox(MARKETING.name),
+    };
+  }
+
+  const changes = (server: Server) =>
+    opsOf(server, "teams-app.teams").map(({ write }) => [
+      write.add,
+      write.remove,
+    ]);
+
+  it("sends one write for each tick in order, showing what is on its way", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = teamsServer(ONE_TEAM, { teamsWriteGate: gate.promise });
+    const user = userEvent.setup();
+    const { engineering, marketing } = await openList(server, user);
+
+    await user.click(marketing);
+    await user.click(engineering);
+
+    expect(marketing.getAttribute("aria-checked")).toBe("true");
+    expect(engineering.getAttribute("aria-checked")).toBe("false");
+    expect(changes(server)).toEqual([[[MARKETING.teamId], []]]);
+    gate.resolve();
+
+    await vi.waitFor(() =>
+      expect(changes(server)).toEqual([
+        [[MARKETING.teamId], []],
+        [[], [ENGINEERING.teamId]],
+      ]),
+    );
+  });
+
+  it("puts a tick back when its write fails", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = teamsServer(ONE_TEAM, {
+      teamsWriteGate: gate.promise,
+      onTeamsWrite: () => ({ kind: "unavailable" }),
+    });
+    const user = userEvent.setup();
+    const { marketing } = await openList(server, user);
+
+    await user.click(marketing);
+    expect(marketing.getAttribute("aria-checked")).toBe("true");
+    gate.resolve();
+
+    await vi.waitFor(() =>
+      expect(marketing.getAttribute("aria-checked")).toBe("false"),
+    );
+  });
+
+  it("says the teams didn't load, and reads them again on Retry", async () => {
+    const server = teamsServer(ONE_TEAM, {
+      teamsChoicesFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    open(server);
+    await choose(user, "Change teams");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't load teams.",
+    );
+
+    server.state.teamsChoicesFailure = null;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await teamBox(ENGINEERING.name);
+    await teamBox(MARKETING.name);
+  });
+
+  it("closes the list on Escape and on a press outside it, and keeps the focus in it as the menu closes", async () => {
+    const user = userEvent.setup();
+    await openList(teamsServer(ONE_TEAM, {}), user);
+    const list = () =>
+      screen.queryByRole("dialog", { name: "Teams with @Reviewer" });
+
+    expect(list()?.contains(document.activeElement)).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(list()).toBeNull();
+
+    await choose(user, "Change teams");
+    await teamBox(ENGINEERING.name);
+    await user.click(screen.getByText("channels loaded"));
+    expect(list()).toBeNull();
+  });
+});
+
+describe("removing a bot from Teams", () => {
+  const dialog = () => screen.findByRole("dialog", { name: /^Remove @/ });
+
+  it("asks first, sends the app it saw, and doesn't add the bot again", async () => {
+    const server = teamsServer(CONNECTED, {
+      onTeamsWrite: () => NONE_EACH,
+    });
+    const user = userEvent.setup();
+    open(server);
+
+    await choose(user, "Remove from Teams");
+    const question = await dialog();
+    expect(
+      within(question).getByText(
+        "It leaves Engineering and Marketing. Added again, it starts with no teams.",
+      ),
+    ).not.toBeNull();
+    expect(writes(server)).toEqual([]);
+    await user.click(within(question).getByRole("button", { name: "Remove" }));
+
+    await connectTeams();
+    expect(writes(server)).toEqual([
+      {
+        op: "teams-app.disconnect",
+        write: { ...BOT, installKey: INSTALL_KEY },
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      when: "with less access",
+      app: { ...CONNECTED, access: "each" as const },
+    },
+    { when: "once the sign-in ended", app: CONNECTED },
+  ])("says the app stays $when", async ({ app }) => {
+    cloud.connection = {
+      state: "connected",
+      access: "full",
+      organization: "Acme",
+      fullAsked: null,
+      signIn: { reason: "ended", name: null, request: null },
+    };
+    const user = userEvent.setup();
+    open(teamsServer(app, {}));
+    await openMenu(user);
+    // The connection has answered once the teams can no longer be changed.
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("menuitem", { name: "Change teams" }),
+      ).toBeNull(),
+    );
+    await user.click(
+      screen.getByRole("menuitem", { name: "Remove from Teams" }),
+    );
+
+    expect(
+      within(await dialog()).getByText(
+        "It stops answering in Engineering and Marketing. Its app stays there until an admin deletes it.",
+      ),
+    ).not.toBeNull();
+  });
+});
+
+describe("which Teams row a bot has", () => {
+  /**
+   * A server whose shared app lists Teams with the bot's mentions: `answers`
+   * says whether the bot answers there as saved.
+   */
+  const shared = (answers: boolean) => ({
+    descriptors: [UNCONNECTED_GITHUB],
+    chatMentions: [
+      {
+        ...chatMention("teams"),
+        state: answers ? ("everywhere" as const) : ("removed" as const),
+      },
+    ],
+  });
+  const sharedRow = () => screen.queryByRole("switch", { name: "Teams" });
+
+  it("keeps the shared app's row where the server has no apps for bots", async () => {
+    open(createServer({ channels: [], ...shared(false) }));
+
+    expect(await screen.findByRole("switch", { name: "Teams" })).not.toBeNull();
+  });
+
+  it("keeps the shared app's row, with its own Connect beside it, for a bot that answers there", async () => {
+    open(teamsServer(NONE_FULL, shared(true)));
+
+    await screen.findByRole("switch", { name: "Teams" });
+
+    expect(await connectTeams()).not.toBeNull();
+  });
+
+  it("shows a bot that doesn't answer in the shared app only its own row", async () => {
+    open(teamsServer(CONNECTED, shared(false)));
+
+    await screen.findByText("@Reviewer");
+    // Listed by the same read as the shared app's Teams.
+    await screen.findByRole("button", { name: "Connect GitHub" });
+
+    expect(sharedRow()).toBeNull();
+  });
+
+  it("offers Retry when the read failed", async () => {
+    const server = teamsServer(CONNECTED, {
+      teamsAppFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    open(server);
+    await screen.findByText("Couldn't load.");
+
+    server.state.teamsAppFailure = null;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await screen.findByText("@Reviewer");
+  });
+
+  it("has Open in Teams only behind the menu while the row offers a request to copy", async () => {
+    const app = TEAMS_PAGE_STATES["name-asked"].app;
+    const user = userEvent.setup();
+    open(teamsServer(app, {}));
+
+    await screen.findByRole("button", { name: "Copy request" });
+    expect(screen.queryByRole("button", { name: "Open in Teams" })).toBeNull();
+    await openMenu(user);
+
+    expect(
+      await screen.findByRole("menuitem", { name: "Open in Teams" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("two bots of one environment", () => {
+  it("adds the last one pressed, and ending the first doesn't end it", async () => {
+    const other = { ...OPTIONS, bot: { ...BOT, botChatId: "chat-2" } };
+    const user = userEvent.setup();
+
+    const first = open(teamsServer(ASKED, {}));
+    await pressTeams(user);
+    await screen.findByText("Waiting for a Global admin");
+    first.unmount();
+
+    const second = mount(teamsServer(ASKED, {}), other);
+    await pressTeams(user);
+    await screen.findByText("Waiting for a Global admin");
+    second.unmount();
+
+    const again = open(teamsServer(ASKED, {}));
+    await connectTeams();
+    expect(screen.queryByText("Waiting for a Global admin")).toBeNull();
+    again.unmount();
+
+    // The first bot's app is removed, which ends what was being added for it.
+    const removed = open(
+      teamsServer(TEAMS_PAGE_STATES.removed.app, {
+        onTeamsWrite: () => NONE_FULL,
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await connectTeams();
+    removed.unmount();
+
+    mount(teamsServer(ASKED, {}), other);
+    await screen.findByText("Waiting for a Global admin");
+  });
+});

@@ -61,7 +61,9 @@ import {
   SlackAppChannel,
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
+import { TeamsAppChannel } from "./teams-app-channel";
 import { TelegramChannel } from "./telegram-channel";
+import { teamsRowShown, useTeamsRow } from "./use-teams-row";
 import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
@@ -429,6 +431,8 @@ interface ChannelSectionProps {
   readonly sandboxRemoved?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
+  /** Opens the bot's name, for a service that can't take the one it has. */
+  readonly onRename: () => void;
   readonly onConnect: (
     provider: BotChannelProvider | MentionProvider,
     success: () => void,
@@ -457,8 +461,9 @@ function ChannelsReadStatus(props: {
   ) : null;
 }
 
-function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
-  return !slackApp.own && channels.data?.length === 0;
+function offersNothing(form: BotChannelsForm): boolean {
+  const { channels, slackApp, teamsApp } = form;
+  return !slackApp.own && !teamsApp.own && channels.data?.length === 0;
 }
 
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
@@ -570,6 +575,15 @@ function ChannelList(
   const { panel } = form;
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
+  const teams = useTeamsRow({
+    teamsApp: form.teamsApp,
+    bot: form.bot,
+    named: form.named,
+    hostId: props.hostId,
+    canEdit: form.canEdit,
+    removalsOnly: sandboxRemoved,
+    onRename: props.onRename,
+  });
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
   const mentionProps = {
@@ -619,7 +633,7 @@ function ChannelList(
       row: (
         <ChannelRow provider={provider} menu={null}>
           <div className="ml-auto flex items-center gap-2">
-            {provider === "teams" && form.canEdit ? (
+            {provider === "teams" && form.canEdit && !form.teamsApp.own ? (
               <BotAddToTeam
                 hostId={props.hostId}
                 disabled={disabled}
@@ -638,6 +652,7 @@ function ChannelList(
   }
   function chatRow(entry: BotChannel): ServiceRow | null {
     const { provider } = entry;
+    if (provider === "teams" && form.teamsApp.own) return null;
     // Until the two reads agree, the mentions' row is the only one.
     if (mentions.services.some((service) => service.provider === provider))
       return null;
@@ -686,6 +701,10 @@ function ChannelList(
   }
   function mentionRow(service: MentionService): ServiceRow | null {
     const { provider, choice } = service;
+    // A bot that answers through the app all bots share keeps this row. The
+    // shared app isn't offered to any other bot.
+    if (provider === "teams" && form.teamsApp.own && !service.answers)
+      return null;
     if (choice === null)
       return connectRow(provider, mentionRowLocked, () =>
         props.onConnect(provider, mentions.retry, undefined),
@@ -747,12 +766,35 @@ function ChannelList(
       ),
     };
   }
+  function ownTeamsRow(): ServiceRow | null {
+    if (!form.teamsApp.own) return null;
+    if (teamsRowShown(teams))
+      return {
+        provider: "teams",
+        connected: true,
+        row: (
+          <TeamsAppChannel
+            teams={teams}
+            botName={form.named.name}
+            menu={null}
+            canEdit={form.canEdit}
+            removalsOnly={sandboxRemoved}
+            disabled={props.disabled}
+          />
+        ),
+      };
+    return teams.add === null ? null : connectRow("teams", locked, teams.add);
+  }
+  const teamsApp = ownTeamsRow();
   const rows = [
-    ...(chatsRead && ownSlackShown(form, sandboxRemoved)
-      ? [ownSlackRow()]
-      : []),
-    ...channels.flatMap((entry) => chatRow(entry) ?? []),
-    ...mentions.services.flatMap((service) => mentionRow(service) ?? []),
+    ...(teamsApp === null ? [] : [{ ...teamsApp, key: "teams-app" }]),
+    ...[
+      ...(chatsRead && ownSlackShown(form, sandboxRemoved)
+        ? [ownSlackRow()]
+        : []),
+      ...channels.flatMap((entry) => chatRow(entry) ?? []),
+      ...mentions.services.flatMap((service) => mentionRow(service) ?? []),
+    ].map((entry) => ({ ...entry, key: entry.provider })),
   ].sort(
     (left, right) =>
       Number(right.connected) - Number(left.connected) ||
@@ -773,8 +815,8 @@ function ChannelList(
       />
       {rows.length === 0 ? null : (
         <div className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60">
-          {rows.map(({ provider, row }) => (
-            <Fragment key={provider}>{row}</Fragment>
+          {rows.map(({ key, row }) => (
+            <Fragment key={key}>{row}</Fragment>
           ))}
         </div>
       )}

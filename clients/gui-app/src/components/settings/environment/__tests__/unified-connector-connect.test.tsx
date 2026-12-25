@@ -4216,3 +4216,90 @@ describe("Try again after the app restarted", () => {
     expect(returnView(key)).toBeNull();
   });
 });
+
+describe("a trip for bots' own Teams apps", () => {
+  const TEAMS_KEY = connectorKey(ENVIRONMENT_ID, "teams", null);
+  const TEAMS_ROW: EnvironmentConnectorSummary = {
+    catalogueId: "teams",
+    tools: null,
+    events: { status: "disconnected", installs: [] },
+    actionSnapshot: { tools: null, install: null },
+  };
+  const BOT_ADDRESS = "bot-address-1";
+
+  function teamsTrip(
+    teamsOwnApps: boolean,
+    statusResult: { readonly kind: string } | undefined,
+  ) {
+    const test = harness({
+      row: TEAMS_ROW,
+      capabilities: {
+        version: 1,
+        providers: ["teams"],
+        fixedMcpCatalogueIds: [],
+        teamsOwnApps,
+      },
+      statusResult,
+    });
+    const press: ConnectorPress = {
+      ...test.press,
+      name: "Teams",
+      target: { kind: "teams", approval: "full", botAddress: BOT_ADDRESS },
+    };
+    return { test, press };
+  }
+
+  it("names the approval and the bot's address to the server, and saves neither", async () => {
+    const { test, press } = teamsTrip(true, undefined);
+
+    await beginConnector(press, test.runtime);
+
+    expect(sentTo(test, "/prepare")[0]?.body).toMatchObject({
+      selection: { teamsApproval: "full", botAddress: BOT_ADDRESS },
+    });
+    const selection = [...test.store.records.values()].at(0)?.selection;
+    expect(selection).toBeDefined();
+    expect(selection).not.toHaveProperty("teamsApproval");
+    expect(selection).not.toHaveProperty("botAddress");
+  });
+
+  it("starts nothing on a server without bots' own apps", async () => {
+    const { test, press } = teamsTrip(false, undefined);
+
+    await beginConnector(press, test.runtime);
+
+    expect(returnView(TEAMS_KEY)?.line).toBe(
+      "Connecting is temporarily unavailable. Try again in a few minutes.",
+    );
+    expect(sentTo(test, "/prepare")).toEqual([]);
+  });
+
+  it.each([
+    {
+      end: "is connected without an install",
+      result: {
+        kind: "connected",
+        actionSnapshot: { tools: null, install: null },
+        githubLink: null,
+      },
+      left: null,
+    },
+    {
+      end: "waits for an approval",
+      result: { kind: "awaiting_approval" },
+      left: null,
+    },
+    { end: "fails", result: DENIED, left: "failed" },
+    { end: "is cancelled", result: { kind: "cancelled" }, left: null },
+  ])("has the bots read again when it $end", async ({ result, left }) => {
+    const { test, press } = teamsTrip(true, result);
+    await beginConnector(press, test.runtime);
+    expect(test.writes).not.toContain("refresh:true");
+
+    refreshConnectorReturns();
+
+    await vi.waitFor(() => expect(test.writes).toContain("refresh:true"));
+    await settled(test);
+    expect(returnView(TEAMS_KEY)?.state.kind ?? null).toBe(left);
+  });
+});

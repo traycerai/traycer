@@ -649,7 +649,8 @@ test.describe("desktop Slack channel submenu", () => {
         operation !== "picture.get" &&
         operation !== "webhook.get" &&
         operation !== "options.list" &&
-        operation !== "slack-app.get",
+        operation !== "slack-app.get" &&
+        operation !== "teams-app.get",
     );
     expect(writes).toEqual([]);
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();

@@ -583,6 +583,7 @@ function ConnectorSections(props: {
   readonly saving: boolean;
   readonly name: string;
   readonly visit: EditorVisit | null;
+  readonly onRename: () => void;
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
@@ -606,6 +607,7 @@ function ConnectorSections(props: {
           sandboxRemoved={sandboxRemoved}
           form={channels}
           disabled={props.saving}
+          onRename={props.onRename}
           onConnect={connect}
         />
       </TabsContent>
@@ -693,6 +695,7 @@ function BotSettingsFormWithConnectors(
     mentionOpen: mentions.active !== null,
     bot,
     botName: props.chat.title,
+    botDescription: props.chat.description ?? null,
     saved: {
       appearance,
       look: chatMascot(props.chat.id, appearance),
@@ -1105,6 +1108,9 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               connectors={connectors}
               saving={saving}
               visit={visit}
+              onRename={() =>
+                connectors.mentions.leave(() => setTab("profile"))
+              }
               connect={connect}
             />
           ) : null}
@@ -1379,7 +1385,7 @@ const MASCOT_FIELD = "Mascot";
 /** What one press of Save sends. */
 interface BotSettingsSave {
   readonly writes: ReadonlyArray<FieldWrite>;
-  /** The bot's picture on Slack. No field of the form, so it fails none. */
+  /** The bot's picture in Slack and Teams. No field of the form, so it fails none. */
   readonly sendPicture: () => Promise<void>;
 }
 

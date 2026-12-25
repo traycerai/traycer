@@ -18,6 +18,7 @@ import type { BotChannel } from "@traycer/protocol/environment/connector-bot-set
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
+import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
@@ -312,6 +313,23 @@ describe("the picture a Save of a changed look sends", () => {
     expect(host.appearanceWrites).toBe(1);
     expect(pictureWrites(server)).toEqual([]);
     expect(server.state.picture).toEqual(stored);
+  });
+
+  it("stages and names the new look for a bot with its own Teams app while Slack is off", async () => {
+    const server = newServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      teamsApp: TEAMS_PAGE_STATES.on.app,
+    });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await closed();
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(server.state.picture.pictureId).toBe("picture-1");
   });
 
   it.each<[string, () => Partial<Server["state"]>]>([

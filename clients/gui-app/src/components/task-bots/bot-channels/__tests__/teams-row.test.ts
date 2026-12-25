@@ -1,0 +1,388 @@
+import { describe, expect, it } from "vitest";
+import {
+  INSTALL_KEY,
+  TEAMS_PAGE_CHOICES,
+  TEAMS_PAGE_STATES,
+  type TeamsPageState,
+} from "@/__tests__/browser/bot-teams-app-states";
+import {
+  teamsRow,
+  type TeamsRow,
+  type TeamsRowInput,
+  type TeamsRowStep,
+} from "@/components/task-bots/bot-channels/teams-row";
+
+const BOT = { name: "Reviewer", description: null };
+
+/** The row of a page state, for an owner who pressed Teams on this bot. */
+function rowOf(
+  { app, input }: TeamsPageState,
+  over: Partial<TeamsRowInput>,
+): TeamsRow | null {
+  return teamsRow({
+    app,
+    bot: BOT,
+    environment: "Acme",
+    canEdit: true,
+    removalsOnly: false,
+    adding: true,
+    pending: [],
+    failed: null,
+    refusalSeen: false,
+    noTeams: null,
+    ...input,
+    ...over,
+  });
+}
+
+interface Drawn {
+  readonly line: string;
+  readonly tone: TeamsRow["tone"];
+  readonly button: readonly [string, "primary" | "other", TeamsRowStep] | null;
+  readonly wayOut: readonly ["Cancel" | "Dismiss", TeamsRowStep] | null;
+  readonly request: boolean;
+}
+
+function drawn(row: TeamsRow | null): Drawn {
+  if (row === null) throw new Error("no row");
+  const { action, end } = row;
+  return {
+    line: row.line,
+    tone: row.tone,
+    button:
+      action === null
+        ? null
+        : [action.label, action.primary ? "primary" : "other", action.step],
+    wayOut: end === null ? null : [end.label, end.step],
+    request: row.request !== null,
+  };
+}
+
+const LEAVE: TeamsRowStep = { kind: "leave" };
+const CANCEL_REQUEST: TeamsRowStep = { kind: "cancel-connection" };
+const DISCONNECT: TeamsRowStep = {
+  kind: "write",
+  write: { op: "disconnect", installKey: INSTALL_KEY },
+};
+const SIGN_IN: TeamsRowStep = { kind: "trip", approval: "sign_in" };
+const PICK: TeamsRowStep = { kind: "pick" };
+
+const QUIET: Pick<Drawn, "button" | "wayOut" | "request"> = {
+  button: null,
+  wayOut: null,
+  request: false,
+};
+
+const ROWS: ReadonlyArray<readonly [string, Drawn]> = [
+  [
+    "admin",
+    {
+      line: "Waiting for a Global admin",
+      tone: "asked",
+      button: [
+        "Ask for less access",
+        "other",
+        { kind: "trip", approval: "submit" },
+      ],
+      wayOut: ["Cancel", CANCEL_REQUEST],
+      request: true,
+    },
+  ],
+  [
+    "declined",
+    {
+      line: "Request turned down",
+      tone: "failed",
+      button: [
+        "Ask for less access",
+        "primary",
+        { kind: "trip", approval: "submit" },
+      ],
+      wayOut: ["Dismiss", CANCEL_REQUEST],
+      request: true,
+    },
+  ],
+  [
+    "asked-submit",
+    {
+      ...QUIET,
+      line: "Waiting for approval",
+      tone: "asked",
+      wayOut: ["Cancel", CANCEL_REQUEST],
+      request: true,
+    },
+  ],
+  [
+    "approved-other",
+    {
+      ...QUIET,
+      line: "Approved · Sam Lee still has to sign in",
+      tone: "asked",
+      wayOut: ["Cancel", CANCEL_REQUEST],
+      request: true,
+    },
+  ],
+  [
+    "approved",
+    {
+      line: "Approved",
+      tone: "done",
+      button: ["Sign in to choose teams", "primary", SIGN_IN],
+      wayOut: ["Cancel", CANCEL_REQUEST],
+      request: false,
+    },
+  ],
+  [
+    "ended-other",
+    {
+      ...QUIET,
+      line: "Sam Lee's sign-in ended.",
+      tone: "failed",
+      wayOut: ["Dismiss", LEAVE],
+      request: true,
+    },
+  ],
+  [
+    "ended",
+    {
+      line: "Priya Shah's sign-in ended.",
+      tone: "failed",
+      button: ["Sign in again", "primary", SIGN_IN],
+      wayOut: ["Dismiss", LEAVE],
+      request: false,
+    },
+  ],
+  [
+    "no-teams",
+    {
+      line: "priya@acme.com isn't in any team.",
+      tone: "failed",
+      button: ["Use another account", "primary", SIGN_IN],
+      wayOut: ["Dismiss", LEAVE],
+      request: false,
+    },
+  ],
+  [
+    "custom-apps-off",
+    {
+      ...QUIET,
+      line: "Acme blocks custom apps in Teams.",
+      tone: "failed",
+      wayOut: ["Dismiss", LEAVE],
+      request: true,
+    },
+  ],
+  [
+    "cannot-add",
+    {
+      ...QUIET,
+      line: "Sam Lee can't add apps to Teams.",
+      tone: "failed",
+      wayOut: ["Dismiss", LEAVE],
+      request: true,
+    },
+  ],
+  [
+    "long-name",
+    {
+      line: "Teams allows 30 letters.",
+      tone: "failed",
+      button: ["Rename", "primary", { kind: "rename" }],
+      wayOut: ["Dismiss", LEAVE],
+      request: false,
+    },
+  ],
+  [
+    "write-failed",
+    {
+      line: "Couldn't connect.",
+      tone: "failed",
+      button: [
+        "Try again",
+        "primary",
+        {
+          kind: "write",
+          write: { op: "teams", installKey: null, add: [], remove: [] },
+        },
+      ],
+      wayOut: ["Dismiss", LEAVE],
+      request: false,
+    },
+  ],
+  [
+    "teammate",
+    {
+      ...QUIET,
+      line: "Priya Shah can connect Teams",
+      tone: "plain",
+      wayOut: ["Dismiss", LEAVE],
+      request: true,
+    },
+  ],
+  [
+    "pick",
+    {
+      line: "Not in a team yet",
+      tone: "asked",
+      button: ["Choose teams", "other", PICK],
+      wayOut: ["Cancel", LEAVE],
+      request: false,
+    },
+  ],
+  [
+    "adding",
+    {
+      ...QUIET,
+      line: "Adding @Reviewer",
+      tone: "waiting",
+      wayOut: ["Cancel", DISCONNECT],
+    },
+  ],
+  [
+    "submitted",
+    {
+      ...QUIET,
+      line: "Waiting for a Teams admin",
+      tone: "asked",
+      wayOut: ["Cancel", DISCONNECT],
+      request: true,
+    },
+  ],
+  [
+    "submitted-refused",
+    {
+      line: "A Teams admin turned this down.",
+      tone: "failed",
+      button: [
+        "Send again",
+        "primary",
+        { kind: "write", write: { op: "submit" } },
+      ],
+      wayOut: ["Dismiss", DISCONNECT],
+      request: false,
+    },
+  ],
+  [
+    "each-approved",
+    {
+      line: "Approved · Teams can take hours to show it",
+      tone: "asked",
+      button: [
+        "Add to a team",
+        "other",
+        { kind: "open", url: "https://teams.microsoft.com/l/app/a" },
+      ],
+      wayOut: null,
+      request: true,
+    },
+  ],
+  ["on", { ...QUIET, line: "@Reviewer", tone: "plain" }],
+  ["on-each", { ...QUIET, line: "@Reviewer", tone: "plain" }],
+  [
+    "soon",
+    {
+      ...QUIET,
+      line: "@Reviewer · Teams can take hours to show it",
+      tone: "plain",
+    },
+  ],
+  [
+    "not-in",
+    {
+      line: "@Reviewer · not in Support",
+      tone: "attention",
+      button: [
+        "Try again",
+        "primary",
+        {
+          kind: "write",
+          write: {
+            op: "teams",
+            installKey: INSTALL_KEY,
+            add: [TEAMS_PAGE_CHOICES.choices[3].teamId],
+            remove: [],
+          },
+        },
+      ],
+      wayOut: null,
+      request: false,
+    },
+  ],
+  [
+    "removed",
+    {
+      line: "Removed in Teams · comes back with no teams",
+      tone: "plain",
+      button: ["Add again", "primary", PICK],
+      wayOut: ["Dismiss", DISCONNECT],
+      request: false,
+    },
+  ],
+  [
+    "name-asked",
+    {
+      ...QUIET,
+      line: "@Reviewer · new name waits for a Teams admin",
+      tone: "plain",
+      request: true,
+    },
+  ],
+  [
+    "name-differs",
+    { ...QUIET, line: "Teams still shows @Code reviewer", tone: "plain" },
+  ],
+];
+
+describe("a bot's Teams row", () => {
+  it.each(ROWS)("draws %s", (name, expected) => {
+    expect(drawn(rowOf(TEAMS_PAGE_STATES[name], {}))).toEqual(expected);
+  });
+
+  it("asks for the teams of a connected bot that is in none", () => {
+    const { app } = TEAMS_PAGE_STATES.on;
+    if (app.state !== "connected") throw new Error("not connected");
+    const inNone = { ...app, teams: [], openUrl: null };
+
+    expect(drawn(rowOf(TEAMS_PAGE_STATES.on, { app: inNone }))).toEqual({
+      line: "Not in a team yet",
+      tone: "asked",
+      button: ["Choose teams", "other", PICK],
+      wayOut: ["Cancel", DISCONNECT],
+      request: false,
+    });
+  });
+
+  it("counts a name's letters, an emoji as one, against Teams' 30", () => {
+    const thirty = `🤖${"a".repeat(29)}`;
+    const lineFor = (name: string): string | undefined =>
+      rowOf(TEAMS_PAGE_STATES.pick, { bot: { name, description: null } })?.line;
+
+    expect(lineFor(thirty)).toBe("Not in a team yet");
+    expect(lineFor(`${thirty}a`)).toBe("Teams allows 30 letters.");
+  });
+
+  it.each(["not-in", "submitted"])(
+    "gives a person who can't edit only the line of %s",
+    (name) => {
+      const row = rowOf(TEAMS_PAGE_STATES[name], { canEdit: false });
+
+      expect(drawn(row)).toMatchObject(QUIET);
+    },
+  );
+
+  it("leaves a bot whose computer is gone only its way out", () => {
+    const row = rowOf(TEAMS_PAGE_STATES.submitted, { removalsOnly: true });
+
+    expect(drawn(row)).toMatchObject({
+      ...QUIET,
+      wayOut: ["Cancel", DISCONNECT],
+    });
+  });
+
+  it.each(["teammate", "pick", "admin"])(
+    "has no %s row while nobody is adding the bot",
+    (name) => {
+      expect(rowOf(TEAMS_PAGE_STATES[name], { adding: false })).toBeNull();
+    },
+  );
+});

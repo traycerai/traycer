@@ -1250,6 +1250,15 @@ function connectorAnswer(
         kind: "ok",
         answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
       };
+    case "teams-app.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          teamsApp: { state: "unavailable" },
+          botAddress: null,
+        },
+      };
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":

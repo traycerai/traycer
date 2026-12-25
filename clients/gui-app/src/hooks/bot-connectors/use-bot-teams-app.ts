@@ -233,8 +233,8 @@ interface FailedTeamsWrite {
 
 export interface BotTeamsApp {
   /**
-   * False once the bot is known to answer through the shared app. Until the
-   * first read answers, the row is the app's and shows that it loads.
+   * False once the server is known to have no apps for single bots, so the bot
+   * can only use the one that all bots share.
    */
   readonly own: boolean;
   readonly query: UseQueryResult<TeamsAppResponse>;
@@ -242,6 +242,7 @@ export interface BotTeamsApp {
   readonly pending: readonly TeamsAppWrite[];
   /** The last write that failed, until the next one or until the app changes. */
   readonly failed: TeamsAppWrite | null;
+  readonly forgetFailed: () => void;
   /** Writes go out one after another. Answers whether this one went through. */
   readonly send: (write: TeamsAppWrite) => Promise<boolean>;
 }
@@ -292,6 +293,7 @@ export function useBotTeamsApp(args: {
     query,
     pending,
     failed: failed !== null && failed.left === query.data ? failed.write : null,
+    forgetFailed: () => setFailed(null),
     send: async (write) => {
       if (!canEdit) return false;
       setFailed(null);
@@ -323,7 +325,7 @@ export function useBotTeamsChoicesQuery(
           .choices,
       enabled: viewer.ready && enabled,
       retry: retryBotConnectorRead,
-      gcTime: 0,
+      staleTime: 0,
     }),
   );
 }

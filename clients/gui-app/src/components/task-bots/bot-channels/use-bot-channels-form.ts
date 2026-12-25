@@ -18,10 +18,15 @@ import type {
   SlackConnectedChannel,
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { TeamsAppResponse } from "@traycer/protocol/environment/connector-teams-app";
 import {
   useBotSlackApp,
   type BotSlackApp,
 } from "@/hooks/bot-connectors/use-bot-slack-app";
+import {
+  useBotTeamsApp,
+  type BotTeamsApp,
+} from "@/hooks/bot-connectors/use-bot-teams-app";
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
@@ -164,6 +169,12 @@ export interface BotChannelsForm {
   /** The chat apps, without Slack where the bot has a Slack app of its own. */
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   readonly slackApp: BotSlackApp;
+  readonly teamsApp: BotTeamsApp;
+  /** The bot as saved, which is what it is called in Teams. */
+  readonly named: {
+    readonly name: string;
+    readonly description: string | null;
+  };
   /**
    * Telegram's Connect was pressed in this window for this bot and sign-in:
    * the channels read is sent again every few seconds until Telegram reads
@@ -196,8 +207,8 @@ export interface BotChannelsForm {
   readonly saveBlocked: boolean;
   /**
    * The picture a Save sends once the host holds the look as `saved`: while
-   * the bot is live on Slack, the saved look's when the stored one does not
-   * show it.
+   * the bot is live on Slack or has its own app in Teams, the saved look's when
+   * the stored one does not show it.
    */
   readonly sendPicture: (saved: SavedBotLook) => Promise<void>;
 }
@@ -284,6 +295,7 @@ export function useBotChannelsForm(args: {
   readonly mentionOpen: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
+  readonly botDescription: string | null;
   /** The bot's look as saved, whose picture a Connect sends when needed. */
   readonly saved: SavedBotLook;
   readonly canEdit: boolean;
@@ -312,6 +324,7 @@ export function useBotChannelsForm(args: {
     channels: claim.channels.data,
     connectPicture,
   });
+  const teamsApp = useBotTeamsApp({ bot, canEdit, connectPicture });
   const channels = withoutOwnSlack(claim.channels, slackApp);
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;
@@ -395,6 +408,8 @@ export function useBotChannelsForm(args: {
     ...claim,
     channels,
     slackApp,
+    teamsApp,
+    named: { name: args.botName, description: args.botDescription },
     unavailable: draft.unavailable,
     discardUnavailable,
     panel: draft.panel?.provider ?? null,
@@ -512,8 +527,10 @@ export function useBotChannelsForm(args: {
     writes,
     saveBlocked,
     sendPicture: async (saved) => {
-      const onSlack = (): boolean => slackIsOn(queryClient, viewer, bot);
-      if (canEdit && onSlack()) await sendPicture(saved, onSlack);
+      const isShown = (): boolean =>
+        slackIsOn(queryClient, viewer, bot) ||
+        hasTeamsApp(queryClient, viewer, bot);
+      if (canEdit && isShown()) await sendPicture(saved, isShown);
     },
   };
 }
@@ -530,6 +547,22 @@ function slackIsOn(
   return (
     channels?.status === "success" &&
     connectedSlack(channels.data)?.enabled === true
+  );
+}
+
+/** Whether the bot has its own Teams app as the last read answers; false if it failed. */
+function hasTeamsApp(
+  queryClient: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+): boolean {
+  const app = queryClient.getQueryState<TeamsAppResponse>(
+    botConnectorQueryKeys.teamsApp(viewer, bot),
+  );
+  return (
+    app?.status === "success" &&
+    app.data !== undefined &&
+    "installKey" in app.data.teamsApp
   );
 }
 

@@ -29,6 +29,10 @@ import {
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type {
+  TeamsAppChoices,
+  TeamsAppState,
+} from "@traycer/protocol/environment/connector-teams-app";
+import type {
   BotChannelProvider,
   BotChannelWrite,
   ConnectorBindingDetails,
@@ -300,7 +304,25 @@ interface ServerState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  teamsApp: TeamsAppState;
+  teamsBotAddress: string | null;
+  teamsAppFailure: BotConnectorSettingsFailure | null;
+  teamsChoices: TeamsAppChoices;
+  teamsChoicesFailure: BotConnectorSettingsFailure | null;
+  /** Holds each write about the bot's Teams app until it settles. */
+  teamsWriteGate: Promise<void> | null;
+  /** The state a write leaves, or its failure. Unset, a write changes nothing. */
+  onTeamsWrite:
+    | ((
+        request: TeamsWriteRequest,
+      ) => TeamsAppState | BotConnectorSettingsResult)
+    | null;
 }
+
+export type TeamsWriteRequest = Extract<
+  BotConnectorSettingsRequest,
+  { op: "teams-app.teams" | "teams-app.submit" | "teams-app.disconnect" }
+>;
 
 /**
  * The sign-in the fake clients answer for: the session moves on every change
@@ -1096,6 +1118,48 @@ function answerSlackApp(
   };
 }
 
+type TeamsRequest =
+  | TeamsWriteRequest
+  | Extract<
+      BotConnectorSettingsRequest,
+      { op: "teams-app.get" | "teams-app.choices" }
+    >;
+
+function isTeamsAppRequest(
+  request: BotConnectorSettingsRequest,
+): request is TeamsRequest {
+  return request.op.startsWith("teams-app.");
+}
+
+function answerTeamsApp(
+  state: ServerState,
+  request: TeamsRequest,
+): BotConnectorSettingsResult {
+  if (request.op === "teams-app.choices") {
+    return (
+      state.teamsChoicesFailure ?? {
+        kind: "ok",
+        answer: { op: request.op, choices: state.teamsChoices },
+      }
+    );
+  }
+  if (request.op === "teams-app.get") {
+    if (state.teamsAppFailure !== null) return state.teamsAppFailure;
+  } else if (state.onTeamsWrite !== null) {
+    const written = state.onTeamsWrite(request);
+    if ("kind" in written) return written;
+    state.teamsApp = written;
+  }
+  return {
+    kind: "ok",
+    answer: {
+      op: request.op,
+      teamsApp: state.teamsApp,
+      botAddress: state.teamsBotAddress,
+    },
+  };
+}
+
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
@@ -1113,6 +1177,7 @@ function answerSettings(
   ) {
     return answerSlackApp(state, request);
   }
+  if (isTeamsAppRequest(request)) return answerTeamsApp(state, request);
   if (request.op === "usage.list") return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
@@ -1210,6 +1275,13 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    teamsApp: { state: "unavailable" },
+    teamsBotAddress: null,
+    teamsAppFailure: null,
+    teamsChoices: { ofName: null, choices: [] },
+    teamsChoicesFailure: null,
+    teamsWriteGate: null,
+    onTeamsWrite: null,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -1291,16 +1363,31 @@ function gateFor(
     case "bindings.remove":
     case "people.remove":
       return state.removeGate;
+    case "mention-name.get":
+      return state.nameReadGate;
+    case "mention-name.check":
+      return state.nameCheckGate;
+    default:
+      return appGate(state, request);
+  }
+}
+
+/** The gates of the bot's own Slack and Teams apps. */
+function appGate(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): Promise<void> | null {
+  switch (request.op) {
     case "slack-app.get":
       return state.slackAppGetGate;
     case "slack-app.connect":
       return state.slackAppConnectGate;
     case "slack-app.disconnect":
       return state.slackAppDisconnectGate;
-    case "mention-name.get":
-      return state.nameReadGate;
-    case "mention-name.check":
-      return state.nameCheckGate;
+    case "teams-app.teams":
+    case "teams-app.submit":
+    case "teams-app.disconnect":
+      return state.teamsWriteGate;
     default:
       return null;
   }
@@ -1331,6 +1418,8 @@ export interface HarnessOptions {
   readonly botName: string;
   readonly canEdit: boolean;
   readonly saving: boolean;
+  readonly botDescription: string | null;
+  readonly onRename: () => void;
   readonly onConnect?: (
     provider: BotChannelProvider | ConnectorMentionChoice["provider"],
     success: () => void,
@@ -1338,7 +1427,7 @@ export interface HarnessOptions {
   ) => void;
 }
 
-interface Mounted {
+export interface Mounted {
   readonly queryClient: QueryClient;
   readonly runnerHost: MockRunnerHost;
   /** Renders again under another bot, options or server, in the same app. */
@@ -1396,6 +1485,8 @@ export const EDITABLE: HarnessOptions = {
   botName: "Triage Bot",
   canEdit: true,
   saving: false,
+  botDescription: null,
+  onRename: () => undefined,
 };
 
 /** The Channels section once the channels read has answered, not while it spins. */

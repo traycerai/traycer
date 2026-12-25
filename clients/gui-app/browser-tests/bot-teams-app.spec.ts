@@ -1,0 +1,115 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { boxOf, fixture } from "./support/fixtures.ts";
+
+// A bot's Teams row in Edit bot, in the states with the longest lines and the
+// most buttons, in the dialog and in the phone's sheet: nothing is drawn past
+// the row's edge, and its way out or its "⋯" stands at that edge. On a phone
+// the buttons with words stand under the line. The list of teams opens beside
+// the dialog and keeps the focus, and over the sheet on a phone.
+
+const PHONE = { width: 390, height: 844 };
+
+const STATES: ReadonlyArray<{
+  readonly name: string;
+  readonly line: string;
+  readonly button: string;
+  readonly last: string;
+}> = [
+  {
+    name: "admin",
+    line: "Waiting for a Global admin",
+    button: "Ask for less access",
+    last: "Cancel",
+  },
+  {
+    name: "cannot-add",
+    line: "Sam Lee can't add apps to Teams.",
+    button: "Copy request",
+    last: "Dismiss",
+  },
+  {
+    name: "removed",
+    line: "Removed in Teams · comes back with no teams",
+    button: "Add again",
+    last: "Dismiss",
+  },
+  {
+    name: "each-approved",
+    line: "Approved · Teams can take hours to show it",
+    button: "Add to a team",
+    last: "More for Teams",
+  },
+];
+
+async function open(page: Page, state: string): Promise<void> {
+  await page.goto(`${fixture("bot-teams-app")}?theme=dark&state=${state}`);
+}
+
+for (const { name, line, button, last } of STATES)
+  for (const phone of [false, true])
+    test(`${name} fits ${phone ? "a phone" : "the dialog"}`, async ({
+      page,
+    }) => {
+      if (phone) await page.setViewportSize(PHONE);
+      await open(page, name);
+      const channels = page.getByRole("region", { name: "Channels" });
+      const status = channels.getByText(line, { exact: true });
+      await expect(status).toBeVisible();
+      const list = await boxOf(channels);
+      const text = await boxOf(status);
+      const word = await boxOf(channels.getByRole("button", { name: button }));
+      const end = await boxOf(
+        channels.getByRole("button", { name: last, exact: true }),
+      );
+      const right = list.x + list.width;
+      expect(word.x + word.width).toBeLessThanOrEqual(right);
+      expect(right - (end.x + end.width)).toBeGreaterThanOrEqual(0);
+      expect(right - (end.x + end.width)).toBeLessThanOrEqual(20);
+      if (phone) expect(word.y).toBeGreaterThanOrEqual(text.y + text.height);
+      else expect(word.y).toBeLessThan(text.y + text.height);
+    });
+
+test("the list of teams opens beside the dialog and takes the focus", async ({
+  page,
+}) => {
+  await open(page, "on");
+  await page.getByRole("button", { name: "More for Teams" }).click();
+  const menu = page.getByRole("menu");
+  await menu.getByRole("menuitem", { name: "Change teams" }).click();
+  // A pointer that crosses the closing menu makes the menu take the focus.
+  await page.mouse.move(0, 0);
+  await expect(menu).toBeHidden();
+  const list = page.getByRole("dialog", { name: "Teams with @Reviewer" });
+  await expect(list).toBeVisible();
+  await expect(page.locator("[data-channel-submenu]:focus-within")).toHaveCount(
+    1,
+  );
+  const editor = await boxOf(
+    page.getByRole("dialog", { name: "Reviewer", exact: true }),
+  );
+  expect((await boxOf(list)).x).toBeGreaterThanOrEqual(editor.x + editor.width);
+});
+
+test("a list of teams that is due as the dialog opens stays open", async ({
+  page,
+}) => {
+  await open(page, "pick");
+  const editor = page.getByRole("dialog", { name: "Reviewer", exact: true });
+  await expect(editor.locator(":focus")).toHaveCount(1);
+  await expect(
+    page.getByRole("dialog", { name: "Add @Reviewer to" }),
+  ).toBeVisible();
+});
+
+test("the list of teams covers the phone's sheet", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  await open(page, "pick");
+  const list = page.getByRole("dialog", { name: "Add @Reviewer to" });
+  const add = list.getByRole("button", { name: "Add", exact: true });
+  await expect(add).toBeDisabled();
+  await list.getByRole("checkbox", { name: "Engineering" }).click();
+  await expect(add).toBeEnabled();
+  const box = await boxOf(add);
+  expect(box.y + box.height).toBeLessThanOrEqual(PHONE.height);
+});
