@@ -8,6 +8,7 @@ import {
 
 const SERVICE: ChatService = {
   provider: "slack",
+  canEdit: false,
   account: "Acme",
   reconnect: false,
   whoCanConnect: null,
