@@ -5,8 +5,9 @@ import { connectorPostStampSchema } from "@traycer/protocol/persistence/epic/out
 
 /**
  * A person's press on the line under a failed post, which its tool call block
- * names. `retry` sends the same post again under its own id, so the service
- * never gets it twice. `dismiss` closes the line.
+ * names. `retry` sends the same post again: under its own id after `no_answer`,
+ * so the service never gets it twice, and under a new one after any other
+ * refusal, which the old id would only repeat. `dismiss` closes the line.
  */
 export const chatConnectorPostRequestSchema = lazySchema(() =>
   z.object({

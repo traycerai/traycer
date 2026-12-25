@@ -44,8 +44,15 @@ export const triggerProposalStampSchema = lazySchema(() =>
       .union([z.literal("bot"), connectorReceiverSchema])
       .optional()
       .catch(undefined),
-    /** The bot asks for a trigger a person stopped. */
-    heldBecause: z.enum(["paused", "turned_down"]).optional().catch(undefined),
+    /**
+     * Why a person has to answer: one stopped this trigger before (`paused`,
+     * `turned_down`), or the bot may not set up triggers in this service by
+     * itself yet (`allow`).
+     */
+    heldBecause: z
+      .enum(["paused", "turned_down", "allow"])
+      .optional()
+      .catch(undefined),
   }),
 );
 export type TriggerProposalStamp = z.infer<typeof triggerProposalStampSchema>;

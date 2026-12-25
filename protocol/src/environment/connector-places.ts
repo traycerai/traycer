@@ -16,6 +16,7 @@ import { connectorProviderIdSchema } from "./connector-bindings";
 
 const identifier = lazySchema(() => z.string().min(1).max(255));
 const label = lazySchema(() => z.string().min(1).max(512));
+const placeName = lazySchema(() => z.string().max(512));
 const cursor = lazySchema(() => z.string().min(1).max(2_048));
 
 export const connectorPlacesQuerySchema = lazySchema(() =>
@@ -33,16 +34,17 @@ export type ConnectorPlacesQuery = z.infer<typeof connectorPlacesQuerySchema>;
 
 /**
  * One place, or one thread of it. `place` and `thread` name it in a write;
- * `name` is what the row shows: "#eng", or a thread's first message.
+ * `name` is what the row shows: "#eng", or a thread's first message. Empty when
+ * the service gave none.
  */
 export const connectorPlaceRowSchema = lazySchema(() =>
   z.strictObject({
     place: identifier,
     thread: identifier.nullable(),
-    name: label,
+    name: placeName,
     kind: outsidePlaceSchema.shape.kind,
     /** A thread's own place, as shown. Null on a place. */
-    inPlace: label.nullable(),
+    inPlace: placeName.nullable(),
     level: listeningLevelSchema,
     /** The worker or thread that hears it. Null: the bot. */
     receiverChatId: identifier.nullable(),

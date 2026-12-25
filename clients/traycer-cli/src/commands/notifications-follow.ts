@@ -3,7 +3,7 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import { backoffFor } from "@traycer/protocol/host-transport/backoff";
 import {
   HOST_NOTIFICATION_CATEGORIES,
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV115,
   hostNotificationSeveritySchema,
   type HostNotificationsCloudFeedRowV115,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -469,7 +469,7 @@ function readFeed(
   const feed = client.subscribe(FEED_METHOD, {});
   feed.onServerFrame((envelope) => {
     const frame =
-      hostNotificationsCloudFeedSubscribeServerFrameSchemaV114.safeParse(
+      hostNotificationsCloudFeedSubscribeServerFrameSchemaV115.safeParse(
         envelope,
       );
     if (!frame.success)

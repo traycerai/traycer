@@ -20,6 +20,7 @@ import {
   PERSON_SENDER,
   resetBlockSeq,
   subagent,
+  text,
   toolCall,
   userMessageWith,
   type Block,
@@ -156,6 +157,21 @@ describe("the bots view and conversations outside Traycer", () => {
     expect(keptBlock(body, "approval")).toMatchObject({ request });
   });
 
+  it("draws a text, whole, only when it answers an outside message", () => {
+    const words = "The checkout fix is deployed.";
+    const answering = bodyOf([
+      text({ blockId: "said", text: words, answersEvent }),
+    ]);
+    const unprompted = bodyOf([text({ blockId: "said", text: words })]);
+
+    expect(drawnIds(answering)).toEqual(["said"]);
+    expect(keptBlock(answering, "said")).toMatchObject({
+      text: words,
+      answersEvent,
+    });
+    expect(drawnIds(unprompted)).toEqual([]);
+  });
+
   it("keeps an external message's place, note, event and end", () => {
     const copy = personRecordCopy(
       userMessageWith("m-ext", PERSON_SENDER, EXTERNAL_MESSAGE.content, {
@@ -173,6 +189,7 @@ describe("the bots view and conversations outside Traycer", () => {
       },
       replyable: false,
       late: false,
+      deliveryId: EXTERNAL_MESSAGE.deliveryId,
       place: EXTERNAL_MESSAGE.place,
       note: EXTERNAL_MESSAGE.note,
       event: EXTERNAL_MESSAGE.event,

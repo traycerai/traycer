@@ -64,6 +64,16 @@ describe("reading a bot's places", () => {
     ).toEqual(ANSWER);
   });
 
+  it("keeps the row of a place without a name", () => {
+    const answer = {
+      ...ANSWER,
+      places: [{ ...ROW, name: "" }],
+      threads: [{ ...THREAD, inPlace: "" }],
+    };
+
+    expect(connectorPlacesResponseReaderSchema.parse(answer)).toEqual(answer);
+  });
+
   it("keeps a row whose setBy it cannot read, as set by nobody", () => {
     expect(
       connectorPlacesResponseReaderSchema.parse({

@@ -323,9 +323,9 @@ function sliceModelOf(
           }
           break;
         case "text":
-          if (block.type === "text" && block.externalReply !== undefined) {
-            wholeRow = true;
-          }
+          if (block.type !== "text") break;
+          if (block.externalReply !== undefined) wholeRow = true;
+          else if (block.answersEvent !== undefined) drawnIds.push(segment.id);
           break;
         case "command":
         case "reasoning":
