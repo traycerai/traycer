@@ -65,7 +65,7 @@ export function connectorGuestAction(
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     return /^traycer(?:-[a-z0-9-]+)?:$/.test(url.protocol) &&
       url.hostname.toLowerCase() === "connector" &&
-      routePath(url.pathname) === "/return"
+      ["/return", "/retry"].includes(routePath(url.pathname))
       ? "deny"
       : "allow";
   }

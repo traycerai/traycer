@@ -171,10 +171,7 @@ function messageAlignmentClass(message: ChatMessageModel): string {
 function renderSpecialSegment(segment: MessageSegment): ReactElement | null {
   if (segment.kind === "setup-card") {
     return (
-      <div
-        data-chat-find-unit={chatFindSegmentUnitId(segment.id)}
-        className="flex w-full flex-col"
-      >
+      <div className="flex w-full flex-col">
         <SetupCardSegment model={segment.model} viewTabId={segment.viewTabId} />
       </div>
     );
@@ -193,13 +190,11 @@ function renderSpecialSegment(segment: MessageSegment): ReactElement | null {
   }
   if (segment.kind === "imported-chat-marker") {
     return (
-      <div data-chat-find-unit={chatFindSegmentUnitId(segment.id)}>
-        <ImportedChatMarkerSegment
-          sourceProvider={segment.sourceProvider}
-          importedAt={segment.importedAt}
-          sourceCwd={segment.sourceCwd}
-        />
-      </div>
+      <ImportedChatMarkerSegment
+        sourceProvider={segment.sourceProvider}
+        importedAt={segment.importedAt}
+        sourceCwd={segment.sourceCwd}
+      />
     );
   }
   if (segment.kind === "auto-judge-unattended-denial") {

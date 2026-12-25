@@ -119,7 +119,7 @@ export type SecretAudience =
   | "unknown";
 
 /** The names the server keeps from computers. */
-const RESERVED_NAME_CLAUSE =
+export const RESERVED_NAME_CLAUSE =
   "changes how programs run or where they send requests";
 
 /** Ends a custody sentence of a secret computers get. */
@@ -142,7 +142,7 @@ export const SECRET_CUSTODY_SENTENCE =
   "Stored encrypted in Traycer's cloud. Sandboxes use it without seeing it.";
 
 /** No computer receives it. */
-export function teamCustodySentence(name: string): string {
+function teamCustodySentence(name: string): string {
   return `Stored encrypted in Traycer's cloud. ${name}'s sandboxes and connected services use it without seeing it; no computer receives the value.`;
 }
 

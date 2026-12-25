@@ -1,6 +1,7 @@
 /**
  * While a box takes text only, nothing in it responds but its editor and the
- * button that queues a follow-up (`useTextOnlyAllowList`): everything else is
+ * button that queues a follow-up or says why Send is off
+ * (`useTextOnlyAllowList`): everything else is
  * inert, however late it is drawn, and a press, click or key aimed at what
  * holds neither is stopped before anything there hears it.
  */

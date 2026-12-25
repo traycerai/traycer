@@ -1,0 +1,289 @@
+import { useRef, useState, type ReactNode } from "react";
+import {
+  Check,
+  CircleAlert,
+  Clock,
+  MoreHorizontal,
+  Plus,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  CONNECTOR_LIST_COPY as COPY,
+  connectorNameParts,
+} from "@traycer/protocol/environment/connector-list";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
+import { ConnectorListMark } from "./connector-mark";
+
+/**
+ * One connector's row, and the panels that open inside it. `connector` names
+ * it across its row and its tile, so focus can follow it from one to the other.
+ */
+export function ConnectorRow(props: {
+  readonly connector: string;
+  /** An attempt to connect it is open. */
+  readonly connecting: boolean;
+  readonly connected: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { connecting } = props;
+  const [wasConnecting, setWasConnecting] = useState(connecting);
+  const [fresh, setFresh] = useState(false);
+  if (wasConnecting !== connecting) {
+    setWasConnecting(connecting);
+    setFresh(props.connected && !connecting);
+  }
+  return (
+    <li
+      data-connector={props.connector}
+      tabIndex={-1}
+      className={cn("min-w-0 outline-none", fresh && "connector-row-connected")}
+    >
+      {props.children}
+    </li>
+  );
+}
+
+/** A row's first line: whose it is, how it stands, and what can be done now. */
+export function ConnectorRowHead(props: {
+  readonly name: string;
+  readonly catalogueId: string | null;
+  readonly status: ReactNode;
+  readonly actions: ReactNode;
+  /**
+   * Its actions take a line of their own as soon as they'd wrap the words
+   * beside them. Otherwise they do only where a word would have to break.
+   */
+  readonly wraps: boolean;
+}): ReactNode {
+  const { name, wraps } = props;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+      <div
+        className={cn(
+          "flex max-w-full items-center gap-3",
+          wraps ? "min-w-0 grow" : "flex-1",
+        )}
+      >
+        <ConnectorListMark name={name} catalogueId={props.catalogueId} />
+        <span className="flex min-w-0 flex-col">
+          <span className="text-ui-sm font-semibold wrap-break-word">
+            {name}
+          </span>
+          {props.status}
+        </span>
+      </div>
+      <ConnectorActions wraps={wraps}>{props.actions}</ConnectorActions>
+    </div>
+  );
+}
+
+export function ConnectorActions(props: {
+  readonly wraps: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "ml-auto flex items-center justify-end gap-1.5 empty:hidden",
+        props.wraps ? "flex-wrap" : "shrink-0",
+      )}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+/** What opens under a row's first line. */
+export function ConnectorRowPanel(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex min-w-0 flex-col gap-2.5 pt-0.5 pr-3 pb-3.5 pl-15 empty:hidden @max-[420px]:pl-3">
+      {props.children}
+    </div>
+  );
+}
+
+export type ConnectorTone = "plain" | "done" | "busy" | "waiting" | "failed";
+
+interface ConnectorToneLook {
+  readonly Icon: LucideIcon | null;
+  readonly line: string;
+  readonly icon: string;
+}
+
+const PLAIN: ConnectorToneLook = {
+  Icon: null,
+  line: "text-muted-foreground",
+  icon: "",
+};
+
+const TONES: Readonly<Record<ConnectorTone, ConnectorToneLook>> = {
+  plain: PLAIN,
+  busy: PLAIN,
+  done: { ...PLAIN, Icon: Check, icon: "text-success-foreground" },
+  waiting: { Icon: Clock, line: "text-warning-foreground", icon: "" },
+  failed: { Icon: CircleAlert, line: "text-destructive", icon: "" },
+};
+
+/** One line on how something stands. */
+export function ConnectorLine(props: {
+  readonly tone: ConnectorTone;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { Icon, line, icon } = TONES[props.tone];
+  return (
+    <span
+      className={cn(
+        "flex min-w-0 items-start gap-1.5 text-ui-xs wrap-break-word",
+        line,
+      )}
+    >
+      {props.tone === "busy" ? <MutedAgentSpinner /> : null}
+      {Icon === null ? null : (
+        <Icon aria-hidden className={cn("mt-px size-3.5 shrink-0", icon)} />
+      )}
+      <span className="min-w-0">{props.children}</span>
+    </span>
+  );
+}
+
+/** A connector's standing, spoken with its name whenever it changes. */
+export function ConnectorStatus(props: {
+  readonly name: string;
+  readonly tone: ConnectorTone;
+  readonly line: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <ConnectorLine tone={props.tone}>
+      <span data-connector-status={props.name}>{props.line}</span>
+      {props.children}
+    </ConnectorLine>
+  );
+}
+
+export interface ConnectorMenuItem {
+  readonly label: string;
+  /** Whether it opens a panel in this row, which then takes focus. */
+  readonly opensPanel: boolean;
+  readonly destructive: boolean;
+  /** Its "⋯", where a dialog gives focus back. */
+  readonly onSelect: (menu: HTMLButtonElement) => void;
+}
+
+/** A row's "⋯", absent where it would hold nothing. */
+export function ConnectorMenu(props: {
+  readonly name: string;
+  readonly items: readonly ConnectorMenuItem[];
+  /** A write of this row's own is on its way. */
+  readonly pending: boolean;
+  /** Something else holds the row's actions for now. */
+  readonly held: boolean;
+}): ReactNode {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const openedPanel = useRef(false);
+  if (props.items.length === 0) return null;
+  const inert = props.pending || props.held;
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) openedPanel.current = false;
+      }}
+    >
+      <DropdownMenuTrigger asChild disabled={inert}>
+        {/* Inert through `aria-disabled`, so it keeps the focus it has. */}
+        <Button
+          ref={trigger}
+          type="button"
+          variant="muted"
+          size="icon"
+          disabled={false}
+          aria-disabled={inert || undefined}
+          aria-label={COPY.more(props.name)}
+          className="aria-disabled:opacity-50 @max-[560px]:-ml-1"
+          data-connector-menu=""
+        >
+          {props.pending ? <MutedAgentSpinner /> : <MoreHorizontal />}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-max min-w-48"
+        onCloseAutoFocus={(event) => {
+          if (!openedPanel.current) return;
+          const panel = trigger.current
+            ?.closest("[data-connector]")
+            ?.querySelector<HTMLElement>("[data-connector-panel]");
+          if (!panel) return;
+          event.preventDefault();
+          panel.focus();
+        }}
+      >
+        {props.items.map((item) => (
+          <DropdownMenuItem
+            key={item.label}
+            variant={item.destructive ? "destructive" : "default"}
+            onSelect={() => {
+              openedPanel.current = item.opensPanel;
+              if (trigger.current !== null) item.onSelect(trigger.current);
+            }}
+          >
+            {item.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** A connector that can be added. Pressing it starts connecting. */
+export function ConnectorTile(props: {
+  readonly connector: string;
+  readonly name: string;
+  /** Null where a press can do nothing. */
+  readonly onPress: ((tile: HTMLButtonElement) => void) | null;
+  /** Something else holds connecting for now. */
+  readonly held: boolean;
+}): ReactNode {
+  const { name, onPress, held } = props;
+  const parts = connectorNameParts(name);
+  return (
+    <li data-connector={props.connector} className="min-w-0">
+      <button
+        type="button"
+        className="group/tile flex size-full min-h-14 min-w-0 items-center gap-3 rounded-lg border border-border/60 px-2.5 py-2 text-left outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:border-muted-foreground enabled:hover:bg-foreground/5 enabled:active:press-scrim disabled:border-transparent disabled:pl-0 disabled:text-muted-foreground @max-[560px]:gap-2 @max-[560px]:px-2"
+        disabled={onPress === null}
+        aria-disabled={held || undefined}
+        aria-label={onPress === null ? name : `${COPY.connect} ${name}`}
+        onClick={(event) => {
+          if (!held) onPress?.(event.currentTarget);
+        }}
+      >
+        <ConnectorListMark name={name} catalogueId={props.connector} />
+        <span className="min-w-0 flex-1 text-ui-sm leading-tight font-medium wrap-break-word">
+          {parts.name}
+          {parts.detail === null ? null : (
+            <span className="block text-ui-xs font-normal text-muted-foreground">
+              {parts.detail}
+            </span>
+          )}
+        </span>
+        {onPress === null ? null : (
+          <Plus
+            aria-hidden
+            className="size-4 shrink-0 text-muted-foreground group-hover/tile:text-foreground @max-[420px]:hidden"
+          />
+        )}
+      </button>
+    </li>
+  );
+}

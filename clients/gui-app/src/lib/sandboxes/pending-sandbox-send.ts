@@ -7,6 +7,7 @@ import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { ownValue } from "@/lib/own-value";
+import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { appLogger } from "@/lib/logger";
 import type { PendingLandingConfirmExistingRequest } from "@traycer-clients/shared/pending-landing-return-operations";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
@@ -40,6 +41,7 @@ import {
 } from "@/stores/composer/composer-canvas-persistence";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { v4 as uuidv4 } from "uuid";
+import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 export { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 export { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
@@ -76,6 +78,11 @@ import {
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import {
+  noteOpeningLeavesTask,
+  readOpeningSend,
+  returnsToOpeningTask,
+} from "@/stores/sandboxes/opening-send-store";
 import {
   markedPendingSendFacts,
   readPendingSandboxSend,
@@ -133,6 +140,7 @@ import {
 } from "@/lib/persist/phone-draft-journal";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { closeEmptyNewBotBox } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   isNewConversationDraftOccupied,
   newChatDraftTakeSource,
@@ -152,22 +160,14 @@ import {
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import { parseLandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
-import {
-  draftTakeRecordKey,
-  type DraftTakeSource,
-} from "@traycer-clients/shared/draft-take-operations";
-import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
+import type { DraftTakeSource } from "@traycer-clients/shared/draft-take-operations";
 import {
   currentDesktopClearRevision,
   desktopWriteAdmission,
-  saveDurableDeviceEdit,
 } from "@/lib/persist/preference-storage";
+import { saveRestoredDraft } from "@/lib/persist/restored-draft-save";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
-import {
-  landingDraftContentFingerprint,
-  parseMirroredDraftRow,
-  serializeUnstampedMirroredDraft,
-} from "@traycer-clients/shared/landing-send-operations";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -1284,6 +1284,7 @@ function tombstoneMarkedSend(
       useLandingDraftStore
         .getState()
         .setDraftReturnedSandbox(draftId, stagedSandboxDestination(stage));
+    noteOpeningLeavesTask(id, "text-elsewhere");
     usePendingSandboxSendStore.setState((state) => {
       if (state.sends[id] !== send) return state;
       const sends = { ...state.sends };
@@ -1436,6 +1437,7 @@ export function recoverPendingSandboxSendsAfterTaskLoss(
       send.userId === userId && lost.has(send.epicId) && send.delivery === null,
   );
   for (const send of affected) {
+    noteOpeningLeavesTask(send.id, "task-deleted");
     const ownership = holdPendingSandboxSendOwnership(send.id);
     void ownership.ready
       .then((granted) => {
@@ -1689,7 +1691,10 @@ export type ReturnedPendingSandboxSend =
   /** Its task's new-agent composer holds it now, for the pane it named. */
   | {
       readonly kind: "task";
-      /** Present on a confirmed phone return, including one saved on Retry. */
+      /**
+       * Present on a confirmed phone return, including one saved on Retry, and
+       * on one the desktop's main process put back.
+       */
       readonly draftId?: string | null;
       readonly epicId: string;
       readonly parentId: string | null;
@@ -2664,8 +2669,10 @@ function returnPendingChat(
   ) {
     void flushLandingDraftProjection()
       .then(() => {
-        if (finishDesktopSandboxDraftReturn(send.id, send.userId))
-          endPendingSandboxSend(send.id);
+        if (!finishDesktopSandboxDraftReturn(send.id, send.userId)) return;
+        const record = deferredReturnRecorder(send);
+        endPendingSandboxSend(send.id);
+        record?.(returned);
       })
       .catch(() => undefined);
     return returned;
@@ -3335,7 +3342,11 @@ async function completeBoundMessage(
   }: { toDraft: boolean; destination: ReturnedSandbox | null; reason: string },
 ): Promise<ReturnedPendingSandboxSend> {
   const { id } = send;
-  const prepared = prepareDesktopSandboxDraftReturn(id, send.userId, null);
+  const { outcome: prepared } = prepareDesktopSandboxDraftReturn(
+    id,
+    send.userId,
+    null,
+  );
   if (prepared === "held") return { kind: "none" };
   if (prepared === "cleared") {
     endPendingSandboxSend(id);
@@ -3429,51 +3440,11 @@ async function saveRestoredComposerDraft(
   send: PendingSandboxSend,
   source: DraftTakeSource | undefined,
 ): Promise<boolean> {
-  if (source === undefined) return false;
-  const field =
-    source.address.kind === "new-chat" ? "draftPatchesByEpicId" : "drafts";
-  const saved = await saveDurableDeviceEdit(
-    draftTakeRecordKey(source.address),
-    {
-      version: CURRENT_PERSIST_VERSION,
-      fields: [
-        {
-          kind: "set",
-          path: [field, source.address.key],
-          value: source.row,
-        },
-      ],
-    },
-    source.clearRevision,
-  );
-  const value = saved?.value;
-  const state = isFieldRecord(value) ? value.state : null;
-  const drafts = isFieldRecord(state) ? state[field] : null;
-  if (!isFieldRecord(drafts)) return false;
-  const stored = drafts[source.address.key];
   return (
-    restoredDraftWasSaved(source, stored) &&
+    source !== undefined &&
+    (await saveRestoredDraft(source)) &&
     boundReturnCurrent(send) &&
     finishDesktopSandboxDraftReturn(send.id, send.userId)
-  );
-}
-
-function restoredDraftWasSaved(
-  source: DraftTakeSource,
-  stored: unknown,
-): boolean {
-  if (source.address.kind === "new-chat") {
-    // Main can move an authored edit onto the restored slot's new draft ID.
-    const row = parseMirroredDraftRow(stored);
-    return (
-      source.observedEditId !== null &&
-      row?.draftId === source.draftId &&
-      row.draftEditId === source.observedEditId
-    );
-  }
-  const expected = serializeUnstampedMirroredDraft(source.row);
-  return (
-    expected !== null && serializeUnstampedMirroredDraft(stored) === expected
   );
 }
 
@@ -3545,7 +3516,7 @@ export function afterSandboxReturn(
 ): void {
   const source = readPendingSandboxSend(id);
   if (source === null) {
-    if (returned.kind !== "none") record(returned);
+    if (returned.kind !== "none") recordOnceShown(returned, record);
     return;
   }
   // Main can hold either destination until it learns the draft account.
@@ -3555,7 +3526,13 @@ export function afterSandboxReturn(
     source.returnRequested !== undefined &&
     source.request.kind === "chat" &&
     (source.request.browserAnnotations?.length ?? 0) > 0;
-  if (returned.kind !== "task" && !queuedCapture) return;
+  // A message put away in Drafts leaves its send once that draft is saved.
+  if (
+    returned.kind !== "task" &&
+    returned.kind !== "landing-draft" &&
+    !queuedCapture
+  )
+    return;
   const lifetime = readDraftOwnerLifetimeSnapshot();
   if (lifetime === null || lifetime.owner !== source.userId) return;
   let receipts = deferredReturnReceipts.get(lifetime);
@@ -3564,6 +3541,39 @@ export function afterSandboxReturn(
     deferredReturnReceipts.set(lifetime, receipts);
   }
   receipts.set(id, { source: pendingSandboxSendRecordText(source), record });
+}
+
+/**
+ * Main tells the windows of a draft it put back after it has answered. A
+ * receipt written before that would name the draft that one replaces here, and
+ * dismiss itself as if the message had left.
+ */
+function recordOnceShown(
+  returned: ReturnedPendingSandboxSend,
+  record: RecordReturn,
+): void {
+  const lifetime = readDraftOwnerLifetimeSnapshot();
+  const shown = (): boolean =>
+    returned.kind !== "task" ||
+    typeof returned.draftId !== "string" ||
+    returned.draftId ===
+      newChatDraftSlotId(
+        lifetime?.owner ?? null,
+        returned.epicId,
+        useNewConversationModalStore.getState().draftPatchesByEpicId[
+          returned.epicId
+        ],
+      );
+  if (shown()) {
+    record(returned);
+    return;
+  }
+  const stop = useNewConversationModalStore.subscribe(() => {
+    const current = draftOwnerLifetimeCurrent(lifetime);
+    if (current && !shown()) return;
+    stop();
+    if (current) record(returned);
+  });
 }
 
 function deferredReturnRecorder(send: PendingSandboxSend): RecordReturn | null {
@@ -3608,6 +3618,11 @@ function phoneReturnCurrent(id: string, source: string): boolean {
   }
 }
 
+/** The New bot draft that a browser gives this send's message back in. */
+export function returnedNewChatDraftId(sendId: string): string {
+  return pendingSandboxRecoveryDraftId(`new-chat:${sendId}`);
+}
+
 /** A stable ID on the task row is the receipt for this send, including
  * after a crash or an edit made while waiting for the account grant.
  * Its closed landing fallback has a distinct identity. */
@@ -3619,7 +3634,7 @@ async function resumePhoneTaskReturn(
   const { id, userId, epicId } = send;
   const lifetime = captureDraftOwnerLifetime();
   if (userId === null || lifetime?.owner !== userId) return { kind: "none" };
-  const draftId = pendingSandboxRecoveryDraftId(`new-chat:${id}`);
+  const draftId = returnedNewChatDraftId(id);
   const receipt = () => phoneDraftReturnStatus(userId, epicId, draftId);
   const source = pendingSandboxSendRecordText(send);
   const occupied = await installPhoneReturn(send, request, {
@@ -3848,7 +3863,11 @@ async function saveCapturedLandingDraft(
   const send = redirectedCapture(original);
   if (send === null) return { kind: "none" };
   const { id } = send;
-  const prepared = prepareDesktopSandboxDraftReturn(id, send.userId, null);
+  const { outcome: prepared } = prepareDesktopSandboxDraftReturn(
+    id,
+    send.userId,
+    null,
+  );
   if (prepared === "cleared") endPendingSandboxSend(id);
   if (prepared === "held" || prepared === "cleared") return { kind: "none" };
   const admission = landingDraftAdmission(pendingSandboxRecoveryDraftId(id));
@@ -3956,30 +3975,29 @@ function restorePendingMessage(
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
 ): ReturnedPendingSandboxSend | null {
-  const saveRecoveryDraft =
-    send.ended === true ||
-    saveInDrafts ||
-    send.sandboxSetupFixFile !== undefined;
+  const toOpening = returnsToOpeningTask(send);
+  const saveRecoveryDraft = !toOpening && keptInDrafts(send, saveInDrafts);
   const putAway = saveRecoveryDraft || !canRestoreToNewChat(send);
-  const prepared = prepareDesktopSandboxDraftReturn(
+  const back = prepareDesktopSandboxDraftReturn(
     send.id,
     send.userId,
     putAway ? null : { kind: "new-chat", key: send.epicId },
   );
-  if (prepared === "held") return null;
-  if (prepared === "cleared") return { kind: "none" };
-  const displaced = displacedFromTaskDraft(send, request, prepared, putAway);
+  if (back.outcome === "held") return null;
+  if (back.outcome === "cleared") return { kind: "none" };
+  if (toOpening) closeEmptyNewBotBox(send.epicId, send.userId);
+  const displaced = displacedFromTaskDraft(
+    send,
+    request,
+    back.outcome,
+    putAway,
+  );
   if ((putAway || displaced) && request.browserAnnotations?.length) {
     queueCaptureReturn(send, true, destination);
     return null;
   }
-  if (saveRecoveryDraft || displaced)
-    return restoreSavedPendingMessage(send, destination);
-  if (putAway) {
-    const draftId = allocateLandingDraftId();
-    installReturnedLandingDraft(draftId, send, destination, send.content);
-    return { kind: "landing-draft", draftId };
-  }
+  if (putAway || displaced)
+    return putMessageAway(send, destination, saveRecoveryDraft || displaced);
   if (!desktopLandingSends()) {
     if (
       !usePendingSandboxSendStore
@@ -3989,14 +4007,40 @@ function restorePendingMessage(
       return null;
     void resumePendingSandboxMessageReturn(send.id).catch(() => undefined);
   } else {
-    restorePendingModal(send, request, destination, prepared === "slot");
+    restorePendingModal(send, request, destination, back.outcome === "slot");
   }
   return {
     kind: "task",
+    draftId: back.draftId,
     epicId: send.epicId,
     parentId: request.parentId,
     placement: request.placement,
   };
+}
+
+/** `recovery` or an opening finds the message again by the id that comes from its send. */
+function putMessageAway(
+  send: PendingSandboxSend,
+  destination: ReturnedSandbox | null,
+  recovery: boolean,
+): ReturnedPendingSandboxSend | null {
+  if (recovery || readOpeningSend(pendingSandboxSendChatId(send.id)) !== null)
+    return restoreSavedPendingMessage(send, destination);
+  const draftId = allocateLandingDraftId();
+  installReturnedLandingDraft(draftId, send, destination, send.content);
+  return { kind: "landing-draft", draftId };
+}
+
+/** With no opening to return to, some messages go to Drafts from any task. */
+function keptInDrafts(
+  send: PendingSandboxSend,
+  saveInDrafts: boolean,
+): boolean {
+  return (
+    send.ended === true ||
+    saveInDrafts ||
+    send.sandboxSetupFixFile !== undefined
+  );
 }
 
 function canRestoreToNewChat(send: PendingSandboxSend): boolean {

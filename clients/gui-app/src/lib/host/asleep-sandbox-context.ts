@@ -6,8 +6,8 @@ export interface AsleepSandbox {
   readonly name: string;
   /** Whether the box's own lists come from it, not from a computer that is on. */
   readonly listsFromIt: boolean;
-  /** Whether the next message starts it. If not, it is already on its way. */
-  readonly nextMessageWakes: boolean;
+  /** Starts it for the box, `null` while it is on its way already. */
+  readonly start: (() => void) | null;
 }
 
 /**
