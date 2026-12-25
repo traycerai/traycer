@@ -39,17 +39,26 @@ export function useAsksAgentsEarly(
 export function useReadinessAfterEarlyCheck(input: {
   readonly readiness: RequestedAgentReadiness | null;
   readonly early: boolean;
+  /** Whether a read of the agents is out now. */
+  readonly asking: boolean;
   /** When the agents were last answered; 0 before the first answer. */
   readonly answeredAt: number;
   /** Asks now, in place of a read already out. */
   readonly askAgain: () => Promise<unknown>;
 }): RequestedAgentReadiness | null {
-  const { readiness, early, answeredAt, askAgain } = input;
+  const { readiness, early, asking, answeredAt, askAgain } = input;
   const [earlyAnswerAt, setEarlyAnswerAt] = useState(0);
-  if (early && answeredAt > earlyAnswerAt) setEarlyAnswerAt(answeredAt);
+  // A read sent early can answer after the hand-off: it is still an early one.
+  const [earlyReadOut, setEarlyReadOut] = useState(false);
+  if (early && asking && !earlyReadOut) setEarlyReadOut(true);
+  if ((early || earlyReadOut) && answeredAt > earlyAnswerAt)
+    setEarlyAnswerAt(answeredAt);
+  if (earlyReadOut && !asking) setEarlyReadOut(false);
   const askedAgain = useRef(false);
   const unsettled =
     earlyAnswerAt > 0 && readiness !== null && readiness.kind !== "ready";
+  // Asking again replaces a read still out, so the next answer is a new one.
+  if (unsettled && earlyReadOut) setEarlyReadOut(false);
   useEffect(() => {
     if (!unsettled || askedAgain.current) return;
     askedAgain.current = true;

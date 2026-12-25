@@ -87,6 +87,38 @@ async function handOffAfterEarly(
   await handOff();
 }
 
+const TRAYCER_SEND: Partial<PendingSandboxSend> = {
+  settings: { ...PICKED_SETTINGS, harnessId: "traycer" },
+};
+
+const TRAYCER_OFF_THERE: HostAnswers = {
+  harnesses: [harnessRow("traycer", { enabled: false })],
+  providers: [],
+};
+
+const TRAYCER_READY: HostAnswers = {
+  harnesses: [harnessRow("traycer", { available: true })],
+  providers: [
+    providerRow("traycer", { status: "installed" }),
+    opencodeProviderRow({ status: "installed" }, {}),
+  ],
+};
+
+/** An early read still out at the hand-off, which it answers 500 ms after. */
+async function answerEarlyReadAfterHandOff(
+  answers: HostAnswers,
+  send: Partial<PendingSandboxSend>,
+): Promise<void> {
+  handshake();
+  seedCreating("applying", send);
+  mocks.agentReadsOut.add(SANDBOX_HOST);
+  await mountDriver();
+  await pass(1_000);
+  await handOff();
+  expect(mocks.harnessRefetches).toBe(0);
+  await answerAfter(500, answers);
+}
+
 const refusal = (): HTMLElement | null =>
   screen.queryByTestId("sandbox-refusal-line");
 
@@ -165,25 +197,74 @@ describe("asking a new sandbox for its agents before the hand-off", () => {
   });
 
   it("does not refuse on an early 'Traycer off', and sends when the new answer says on", async () => {
-    await handOffAfterEarly(
-      {
-        harnesses: [harnessRow("traycer", { enabled: false })],
-        providers: [],
-      },
-      { settings: { ...PICKED_SETTINGS, harnessId: "traycer" } },
-    );
+    await handOffAfterEarly(TRAYCER_OFF_THERE, TRAYCER_SEND);
 
     expect(refusal()).toBeNull();
     expect(createChatCalls()).toEqual([]);
 
-    await answerAfter(1_000, {
-      harnesses: [harnessRow("traycer", { available: true })],
-      providers: [
-        providerRow("traycer", { status: "installed" }),
-        opencodeProviderRow({ status: "installed" }, {}),
-      ],
-    });
+    await answerAfter(1_000, TRAYCER_READY);
 
     expect(createChatCalls()).toHaveLength(1);
   });
+
+  it("takes the answer it asked for at the hand-off as new, when it replaced a second early read", async () => {
+    handshake();
+    seedCreating("applying", TRAYCER_SEND);
+    answerHost(SANDBOX_HOST, TRAYCER_OFF_THERE);
+    mocks.agentReadsOut.add(SANDBOX_HOST);
+    await mountDriver();
+    await pass(1_000);
+    await handOff();
+    expect(mocks.harnessRefetches).toBe(1);
+
+    await answerAfter(500, TRAYCER_OFF_THERE);
+
+    expect(refusal()).not.toBeNull();
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  describe.each([
+    {
+      name: "cannot run there",
+      send: {},
+      early: CODEX_UNAVAILABLE,
+      ready: CODEX_READY,
+      // The sandbox can go on repeating that check for 30 s.
+      heldMs: 30_000,
+    },
+    {
+      name: "Traycer off",
+      send: TRAYCER_SEND,
+      early: TRAYCER_OFF_THERE,
+      ready: TRAYCER_READY,
+      heldMs: 0,
+    },
+  ])(
+    "an early read that answers '$name' only after the hand-off",
+    ({ send, early, ready, heldMs }) => {
+      it("refuses nothing, asks once more, and sends when the new answer is ready", async () => {
+        await answerEarlyReadAfterHandOff(early, send);
+
+        expect(refusal()).toBeNull();
+        expect(createChatCalls()).toEqual([]);
+        expect(mocks.harnessRefetches).toBe(1);
+
+        await answerAfter(500, ready);
+
+        expect(createChatCalls()).toHaveLength(1);
+        expect(mocks.harnessRefetches).toBe(1);
+      });
+
+      it("refuses once a later answer that can count says the same", async () => {
+        await answerEarlyReadAfterHandOff(early, send);
+
+        await answerAfter(heldMs, early);
+        expect(refusal()).toBeNull();
+
+        await answerAfter(1, early);
+        expect(refusal()).not.toBeNull();
+        expect(createChatCalls()).toEqual([]);
+      });
+    },
+  );
 });

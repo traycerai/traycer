@@ -1943,6 +1943,7 @@ function useRequestedAgentOnHost(input: {
         )
       : null,
     early,
+    asking: harnesses.isFetching,
     answeredAt: harnesses.dataUpdatedAt,
     askAgain: refetchHarnesses,
   });

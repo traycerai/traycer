@@ -446,6 +446,8 @@ const mocks = vi.hoisted(() => ({
   answerVersion: 0,
   /** When each host was last answered: its agents query's `dataUpdatedAt`. */
   answeredAt: new Map<string, number>(),
+  /** The hosts whose agents read is out, each until `answerHost` answers it. */
+  agentReadsOut: new Set<string>(),
   /** The hosts whose agents and providers queries rendered enabled, in order. */
   agentReads: [] as string[],
   providerReads: [] as string[],
@@ -751,6 +753,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
         client === null || answers === undefined
           ? 0
           : (mocks.answeredAt.get(client.hostId) ?? 0),
+      isFetching:
+        client !== null &&
+        activity.enabled &&
+        mocks.agentReadsOut.has(client.hostId),
       refetch: () => {
         mocks.harnessRefetches += 1;
         return Promise.resolve(undefined);
@@ -1492,6 +1498,7 @@ export const TEAM_TARGET: Extract<StagedSandboxTarget, { kind: "new" }> = {
 export function answerHost(hostId: string, answers: HostAnswers): void {
   mocks.hostAnswers.set(hostId, answers);
   mocks.answeredAt.set(hostId, Date.now());
+  mocks.agentReadsOut.delete(hostId);
   notifyAnswerListeners();
 }
 
@@ -2239,6 +2246,7 @@ beforeEach(() => {
   mocks.modelRefetchRequests.length = 0;
   mocks.harnessRefetches = 0;
   mocks.answeredAt.clear();
+  mocks.agentReadsOut.clear();
   mocks.agentReads.length = 0;
   mocks.providerReads.length = 0;
   mocks.wake.mockReset();

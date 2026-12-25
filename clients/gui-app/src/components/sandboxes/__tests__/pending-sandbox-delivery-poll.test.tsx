@@ -8,6 +8,7 @@ import {
   listAnswers,
   mocks,
   mount,
+  mountDroppableStrip,
   PERSONAL_ENVIRONMENT_ID,
   SANDBOX_HOST,
   SANDBOX_ID,
@@ -31,6 +32,7 @@ import {
   pendingSend,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 const START = Date.parse("2026-12-24T23:00:00Z");
@@ -240,6 +242,37 @@ describe("a list read already out when the message is claimed", () => {
     expect(mocks.listSandboxes).toHaveBeenCalledTimes(3);
 
     await pass(10);
+    expect(createChatCalls()).toHaveLength(1);
+  });
+
+  it("is left to answer when the same claim starts its quick reads again", async () => {
+    // Every read after the claim finds the sandbox waking: the 2 s pace.
+    mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("resuming")]));
+    claimedAgo(1);
+    const { client } = mountDroppableStrip();
+    await pass(1_900);
+    const readsBefore = mocks.listSandboxes.mock.calls.length;
+
+    mocks.listSandboxes.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return listAnswers([rowIn("awake")]);
+    });
+    await pass(200);
+    expect(mocks.listSandboxes).toHaveBeenCalledTimes(readsBefore + 1);
+
+    // Rows from no read of the list say nothing of the sandbox now, so the
+    // claim reads quickly again, with the slow read still out.
+    act(() => {
+      client.setQueriesData(
+        { queryKey: sandboxQueryKeys.listAll() },
+        { sandboxes: [rowIn("resuming")] },
+      );
+    });
+    await pass(400);
+    expect(createChatCalls()).toEqual([]);
+    expect(mocks.listSandboxes).toHaveBeenCalledTimes(readsBefore + 1);
+
+    await pass(210);
     expect(createChatCalls()).toHaveLength(1);
   });
 });
