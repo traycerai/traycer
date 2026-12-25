@@ -284,8 +284,8 @@ describe("AgentDeleteConfirmDialog", () => {
   });
 
   it.each([
-    ["group", "Launch team", "Reviewer gets everything in Launch team."],
-    ["direct", "Priya Shah", "Reviewer gets everything in private chats."],
+    ["group", "Launch team", "On-call gets everything in Launch team."],
+    ["direct", "Priya Shah", "On-call gets everything in private chats."],
   ] as const)(
     "says what the bot takes back of a Telegram %s place",
     (kind, name, said) => {
@@ -294,7 +294,7 @@ describe("AgentDeleteConfirmDialog", () => {
         level: "everything",
         posts: null,
       });
-      setGivenPlaces("bot-reviewer", "telegram", [
+      setGivenPlaces("bot", "telegram", [
         { ...given, provider: "telegram", place: { ...given.place, kind } },
       ]);
       render(<AgentDeleteConfirmDialog {...dialogProps({})} />);

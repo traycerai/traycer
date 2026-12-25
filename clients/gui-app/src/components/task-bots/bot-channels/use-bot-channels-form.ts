@@ -37,6 +37,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   sendBotPicture,
+  sendBotPictureAfter,
   type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
 import {
@@ -314,14 +315,10 @@ export function useBotChannelsForm(args: {
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
   const offered = useBotChannelsQuery(bot);
-  const sendPicture = (
-    saved: SavedBotLook,
-    wanted: () => boolean,
-  ): Promise<void> => sendBotPicture({ viewer, bot, saved, wanted });
   // Slack is turned on only after this, so the press alone decides that the
   // picture is wanted.
   const connectPicture = (): Promise<void> =>
-    sendPicture(args.saved, () => true);
+    sendBotPicture({ viewer, bot, saved: args.saved, wanted: () => true });
   const slackApp = useBotSlackApp({
     bot,
     botName: args.botName,
@@ -512,18 +509,26 @@ export function useBotChannelsForm(args: {
       const shown = (): boolean => showsPicture(queryClient, viewer, bot);
       if (!canEdit) return;
       // A setup that waits shows only in the bot's Telegram read.
-      if (!shown())
+      const readTelegram = async (): Promise<void> => {
+        if (shown()) return;
         await queryClient
-          .ensureQueryData(
-            botTelegramQueryOptions({
+          .ensureQueryData({
+            ...botTelegramQueryOptions({
               viewer,
               bot,
               offered: true,
               writing: false,
             }),
-          )
+            retry: false,
+          })
           .catch(() => undefined);
-      if (shown()) await sendPicture(saved, shown);
+      };
+      await sendBotPictureAfter(readTelegram, {
+        viewer,
+        bot,
+        saved,
+        wanted: shown,
+      });
     },
   };
 }

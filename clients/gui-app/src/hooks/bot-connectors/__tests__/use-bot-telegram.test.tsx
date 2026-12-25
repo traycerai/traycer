@@ -50,6 +50,8 @@ const WAITING = telegramRead({
   startedByMe: true,
   startedByName: "Sam",
 });
+/** The second setup the fake server makes. */
+const LATE_SETUP_ID = "44444444-4444-4444-8444-000000000002";
 const RAN_OUT = telegramRead({ kind: "ran_out", setupId: TELEGRAM_SETUP_ID });
 const UNFINISHED = telegramRead({
   kind: "unfinished",
@@ -747,6 +749,29 @@ describe("a renewal that is still out when the code ends", () => {
     expect(await pressed).toBeNull();
     await advance(1);
     expect(view.result.current.standing).toEqual({ kind: "no_code" });
+  });
+
+  it("keeps the row away after Dismiss, and ends the setup the late claim made", async () => {
+    const { server, gate, view } = await endedWhileRenewed();
+    await advance(1);
+    expect(view.result.current.standing).toEqual({
+      kind: "ran_out",
+      setupId: TELEGRAM_SETUP_ID,
+    });
+
+    act(() => view.result.current.dismiss());
+    await advance(1);
+    expect(view.result.current.standing).toEqual({ kind: "none" });
+    expect(opsOf(server, "telegram.dismiss")).toHaveLength(1);
+
+    await release(gate);
+    await advance(1);
+
+    expect(view.result.current.standing).toEqual({ kind: "none" });
+    expect(view.result.current.code).toBeNull();
+    expect(opsOf(server, "telegram.cancel").map(({ write }) => write)).toEqual([
+      { ...BOT, setupId: LATE_SETUP_ID },
+    ]);
   });
 
   it("does not hold back another bot's own claim", async () => {

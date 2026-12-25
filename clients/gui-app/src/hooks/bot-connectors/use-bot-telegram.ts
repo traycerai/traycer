@@ -818,6 +818,7 @@ export function useBotTelegram(args: {
     });
 
   const dismissSetup = (onDone: (() => void) | null): void => {
+    if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
     if (answer === undefined) return;
     const request = dismissalOf(bot, answer.state, step);
     if (request === null) {

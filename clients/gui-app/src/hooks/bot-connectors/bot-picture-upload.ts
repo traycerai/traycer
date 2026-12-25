@@ -155,7 +155,18 @@ async function showSavedLook(args: BotPictureSend): Promise<void> {
  * settings is sent once more against them. Nothing more is sent once the limit
  * has passed or another look was saved.
  */
-export async function sendBotPicture(args: BotPictureSend): Promise<void> {
+export function sendBotPicture(args: BotPictureSend): Promise<void> {
+  return sendBotPictureAfter(() => Promise.resolve(), args);
+}
+
+/**
+ * {@link sendBotPicture} for a picture that is known to be wanted only once
+ * `read` has answered, which counts against the same limit.
+ */
+export async function sendBotPictureAfter(
+  read: () => Promise<unknown>,
+  args: BotPictureSend,
+): Promise<void> {
   const limit = Promise.withResolvers<void>();
   let inTime = true;
   const timer = setTimeout(() => {
@@ -167,7 +178,8 @@ export async function sendBotPicture(args: BotPictureSend): Promise<void> {
     ...args,
     wanted: () => inTime && isLatest() && args.wanted(),
   };
-  const sent = showSavedLook(timed)
+  const sent = read()
+    .then(() => (timed.wanted() ? showSavedLook(timed) : undefined))
     .catch((error: unknown) =>
       isBotConnectorStale(error) && timed.wanted()
         ? showSavedLook(timed)

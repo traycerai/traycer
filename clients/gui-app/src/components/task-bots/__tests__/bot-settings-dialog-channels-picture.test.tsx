@@ -20,7 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
@@ -525,6 +525,107 @@ describe("the picture a Save of a changed look sends", () => {
 
     await landed();
     expect(pictureWrites(server)).toEqual(["picture.stage", "picture.update"]);
+  });
+
+  describe("of a bot whose Telegram only the Save asks about", () => {
+    /** Lets `elapsed` milliseconds of the Save's own time pass. */
+    async function pass(elapsed: number): Promise<void> {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(elapsed);
+      });
+    }
+
+    function pictureOps(server: Server): string[] {
+      return server.requests
+        .map((request) => request.op)
+        .filter((op) => op.startsWith("picture."));
+    }
+
+    /** The Name field is locked while the Save runs. */
+    function isSaving(): boolean {
+      return screen.getByRole<HTMLInputElement>("textbox", { name: "Name" })
+        .disabled;
+    }
+
+    /** Presses Save on a new name, with Channels never shown; the clock stands still but for `pass`. */
+    async function saveRename(init: Partial<Server["state"]>): Promise<Server> {
+      const server = newServer({
+        channels: [DISABLED_SLACK],
+        slackApp: OWN_APP,
+        bindings: [],
+        telegram: telegramRead({ kind: "none" }),
+        ...init,
+      });
+      openWindow(server, OWNER_ID);
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() => {
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+      await renameBot(userEvent.setup(), dialog);
+      expect(opsOf(server, "telegram.get")).toEqual([]);
+      vi.useFakeTimers();
+      fireEvent.click(saveButton());
+      await pass(100);
+      expect(opsOf(server, "telegram.get")).toHaveLength(1);
+      return server;
+    }
+
+    function expectSaved(): void {
+      expect(isSaving()).toBe(false);
+      expect(saveButton().disabled).toBe(true);
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+
+    it("waits ten seconds for a read that hangs, and sends no picture", async () => {
+      const server = await saveRename({ telegramReadGate: NEVER });
+
+      await pass(9_800);
+      expect(isSaving()).toBe(true);
+      await pass(200);
+
+      expectSaved();
+      expect(pictureOps(server)).toEqual([]);
+    });
+
+    it.each<[string, Partial<Server["state"]>, string[]]>([
+      ["read", { pictureGates: [NEVER] }, ["picture.get"]],
+      ["upload", { pictureStageGate: NEVER }, ["picture.get", "picture.stage"]],
+    ])(
+      "waits ten seconds in all for a slow read and a picture %s that hangs",
+      async (_name, hanging, sent) => {
+        const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
+        onTestFinished(() => digest.mockRestore());
+        const gate = Promise.withResolvers<void>();
+        const server = await saveRename({
+          telegram: TELEGRAM_WAITS,
+          telegramReadGate: gate.promise,
+          ...hanging,
+        });
+        await pass(8_900);
+        gate.resolve();
+        await pass(50);
+        // The look is hashed off the fake clock.
+        expect(digest).toHaveBeenCalledTimes(1);
+        await digest.mock.results[0].value;
+        await pass(50);
+        expect(pictureOps(server)).toEqual(sent);
+
+        expect(isSaving()).toBe(true);
+        await pass(1_000);
+
+        expectSaved();
+        expect(pictureOps(server)).toEqual(sent);
+      },
+    );
+
+    it("asks once, and ends at once when that read fails", async () => {
+      const server = await saveRename({
+        telegramReadFailure: { kind: "unavailable" },
+      });
+
+      expectSaved();
+      expect(pictureOps(server)).toEqual([]);
+    });
   });
 
   it("sends no picture while whether Slack is on is not known", async () => {
