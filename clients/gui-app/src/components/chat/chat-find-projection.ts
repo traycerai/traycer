@@ -115,6 +115,10 @@ import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import {
+  webhookRequestFindText,
+  webhookRequestParts,
+} from "@/components/chat/segments/webhook/webhook-request-parts";
 import type {
   ChatRequestInput,
   ChatRequestSettlement,
@@ -903,8 +907,11 @@ function personMessageSearchUnits(
 }
 
 function messageSenderText(message: ChatMessageModel): string {
-  if (message.externalMessage !== undefined)
-    return externalSenderName(message.externalMessage.sender);
+  const { externalMessage } = message;
+  if (externalMessage?.webhook !== undefined)
+    return webhookRequestParts(externalMessage.webhook).name;
+  if (externalMessage !== undefined)
+    return externalSenderName(externalMessage.sender);
   return message.slackMessage === undefined
     ? ""
     : slackSenderName(message.slackMessage);
@@ -922,6 +929,9 @@ function personMessageText(
   content: JsonContent | null,
   rendering: ChatFindRendering,
 ): string {
+  const webhook = message.externalMessage?.webhook;
+  if (webhook !== undefined)
+    return webhookRequestFindText(webhookRequestParts(webhook));
   // Drawn as sent, on its own lines (`SlackMessageDisplayView`).
   if (message.slackMessage !== undefined) return message.content;
   if (content === null)

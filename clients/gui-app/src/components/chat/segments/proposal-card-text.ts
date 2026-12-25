@@ -49,11 +49,16 @@ export function isEventFound(
 export function proposalFindText(
   segment: Pick<
     ToolSegment,
-    "connectorProposal" | "deferredTriggerProposal" | "triggerProposal"
+    | "connectorProposal"
+    | "deferredTriggerProposal"
+    | "triggerProposal"
+    | "webhook"
   >,
   isBotConversation: boolean,
 ): string | null {
-  const { connectorProposal } = segment;
+  const { connectorProposal, webhook } = segment;
+  if (webhook !== undefined)
+    return [webhook.name, webhook.instruction].join("\n");
   if (connectorProposal !== undefined) {
     return connectorProposal.dismissed && !isBotConversation
       ? null
