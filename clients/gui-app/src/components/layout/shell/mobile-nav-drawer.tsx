@@ -17,6 +17,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
 import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
+import { MobileNavTracyRow } from "@/components/layout/shell/mobile-nav-tracy-row";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isMobileApp } from "@/lib/mobile-app";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
@@ -39,7 +40,7 @@ const ROW_CLASS = "h-11 w-full justify-start gap-3 px-3";
 /**
  * The upright phone's menu. Its top row is the header's two buttons in the
  * same places: the one that closes it and the bell. Under it, in the phone
- * sidebar's order: Home, New task, then the task history
+ * sidebar's order: Home, Tracy, New task, then the task history
  * (`SidebarTaskHistory`). The foot holds
  * Drafts, Settings and the identity row, which carries Sign out as an icon,
  * joined by Manage subscription on every shell EXCEPT the installed mobile app
@@ -159,13 +160,18 @@ export function MobileNavDrawer(): ReactNode {
             <span className="flex-1 text-left">Home</span>
           </Button>
         ) : null}
+        <MobileNavTracyRow
+          className={cn(ROW_CLASS, "mb-1 shrink-0")}
+          onSettled={close}
+        />
         <Button
           type="button"
           variant="default"
           // The drawer's ONE filled element: a compact accent pill separates
           // the create action from the flat history rows without spanning a
           // heavy full-height slab. Nothing else in this panel may take a
-          // resting fill, or the distinction dies.
+          // resting fill, or the distinction dies; Tracy's row takes a faint
+          // one only while its task is the page behind the menu.
           // Visually a compact h-9 pill, but the tap target must still meet
           // the 44px touch floor: the ::after overlay extends the hit area
           // invisibly without growing the rendered button.

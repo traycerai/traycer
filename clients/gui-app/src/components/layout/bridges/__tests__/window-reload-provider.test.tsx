@@ -20,8 +20,13 @@ import {
   buildDirtyHandle,
   buildMutableDirtyHandle,
   createReloadMenu,
+  holdTypedOpening,
 } from "./window-reload-test-support";
 import { WindowReloadProvider } from "../window-reload-provider";
+import {
+  clearOpeningSends,
+  dropOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
 
 function renderProvider(runnerHost: IRunnerHost, children: ReactNode) {
   return render(
@@ -37,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearOpeningSends();
   __getOpenEpicRegistryForTests().disposeAll();
   vi.restoreAllMocks();
 });
@@ -92,6 +98,43 @@ describe("WindowReloadProvider", () => {
       0,
     );
     expect(screen.queryByText("You have unsynced changes.")).toBeNull();
+  });
+
+  it("prompts before reloading a window whose waiting message has text typed after it", async () => {
+    holdTypedOpening();
+    const menu = createReloadMenu();
+    const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
+    renderProvider(runnerHost, null);
+
+    act(() => menu.emit("view.reload", "reload-opening"));
+
+    expect(menu.respondToWindowReload).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText("You have unsynced changes."),
+    ).not.toBeNull();
+  });
+
+  it("reports the window dirty while text typed in an opening is held", () => {
+    const registry = getOpenEpicRegistry();
+    const subscribe = registry.subscribe.bind(registry);
+    const publisherCleanups: Array<() => void> = [];
+    vi.spyOn(registry, "subscribe").mockImplementation((listener) => {
+      const cleanup = subscribe(listener);
+      publisherCleanups.push(cleanup);
+      return cleanup;
+    });
+    const publishedValues: boolean[] = [];
+    try {
+      installWindowReloadDirtyPublisher((dirty) => publishedValues.push(dirty));
+
+      const chatId = holdTypedOpening();
+      expect(publishedValues).toEqual([false, true]);
+
+      dropOpeningSend(chatId);
+      expect(publishedValues).toEqual([false, true, false]);
+    } finally {
+      for (const cleanup of publisherCleanups) cleanup();
+    }
   });
 
   it.each(["view.reload", "view.forceReload"] as const)(

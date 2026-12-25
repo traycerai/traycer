@@ -5,7 +5,10 @@ import {
   type ConnectorTriggerDescriptor,
   type ConnectorTriggerDescriptors,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  DeferredTriggerProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 
 type Account = ConnectorTriggerDescriptor["installs"][number];
@@ -33,8 +36,22 @@ export const NEW_PROPOSAL_NEEDED = "Ask the bot to propose this trigger again.";
 export const SCOPE_UNAVAILABLE =
   "No longer available. Ask the bot to propose this trigger again.";
 
-export function eventTitle(kind: string) {
-  const words = kind.replace(/[._]/g, " ");
+/**
+ * A proposed event in its provider's words ("Comment naming the bot"), where
+ * `descriptors` has them, else its kind spelled out. A card the person can
+ * no longer act on asks for no descriptors.
+ */
+export function proposedEventLabel(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+  descriptors: ConnectorTriggerDescriptors | undefined,
+): string {
+  const { catalogueId, eventKind } = proposal;
+  const provider = connectorCatalogueProvider(catalogueId);
+  const event = descriptors?.providers
+    .find((row) => row.provider === provider)
+    ?.bindingSchema.triggers.find((trigger) => trigger.kind === eventKind);
+  if (event !== undefined) return event.label;
+  const words = eventKind.replace(/[._]/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 

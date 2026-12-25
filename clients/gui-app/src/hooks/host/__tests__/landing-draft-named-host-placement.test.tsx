@@ -27,6 +27,14 @@ import {
  * harness as `use-epic-conversation-placement.test.tsx`.
  */
 
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (await import("./new-task-host-seams")).newAccountFactsModule(
+    await importOriginal(),
+  ),
+);
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (await import("./new-task-host-seams")).newBotHostModule(),
+);
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
   subscribeBrowserTabId: () => () => {},
@@ -100,7 +108,7 @@ function openNamedDraft(id: string, hostId: string | null): void {
 
 function placement() {
   return renderHook(() =>
-    useComposerPlacement(useLandingDraftNamedHostId(DRAFT)),
+    useComposerPlacement(useLandingDraftNamedHostId(DRAFT), DRAFT),
   );
 }
 

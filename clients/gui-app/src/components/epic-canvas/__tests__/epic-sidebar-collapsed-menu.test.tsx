@@ -143,6 +143,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   return {
     ...actual,
     useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useEpicSnapshotFetchError: () => null,
     useEpicDurabilityView: () => ({
       kind: "stated" as const,

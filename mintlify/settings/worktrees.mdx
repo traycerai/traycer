@@ -152,7 +152,9 @@ Cleanup still skips worktrees that are in use, orphaned, or unreadable by Git. I
 
 While enabled and ready, the host normally checks every **24–26 hours**. Enabling cleanup or changing its settings schedules a check about **30 seconds** later; the threshold measures existing inactivity, not time since you enabled the setting. Large inventories may take several passes, with history showing **more to do next pass**.
 
-If the host is stopped or asleep, cleanup resumes when it runs again. Cleanup pauses when host credentials need attention, the signed-in account does not match the account that authorized the setting, or startup and activity checks cannot establish that worktrees are unused. The popover explains the pause. The host resumes checks when the condition clears.
+If the host is stopped or asleep, cleanup resumes when it runs again. After more than about two days without a check, worktrees that are not proven landed and became old enough during that time are kept for one more day.
+
+Cleanup pauses when host credentials need attention, the signed-in account does not match the account that authorized the setting, or startup and activity checks cannot establish that worktrees are unused. The popover explains the pause. The host resumes checks when the condition clears.
 
 ### What Gets Removed
 

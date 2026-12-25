@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Plug, X } from "lucide-react";
 import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
+import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { Button } from "@/components/ui/button";
 
@@ -12,6 +13,7 @@ const COPY = {
 } as const;
 
 interface ConnectorProposalCardProps {
+  readonly blockId: string;
   readonly readOnly: boolean;
   readonly environmentLabel: string | undefined;
   readonly renderRequest: RenderProposalRequest | undefined;
@@ -35,10 +37,19 @@ function connectVerb(props: ConnectorProposalCardProps): string {
 }
 
 function connectorCardPresentation(props: ConnectorProposalCardProps) {
+  const name = (
+    <span data-chat-find-unit={proposalFindUnitId(props.blockId)}>
+      {props.name}
+    </span>
+  );
   const title =
-    !props.readOnly && props.environmentLabel
-      ? `${connectVerb(props)} ${props.name} to ${props.environmentLabel}`
-      : props.name;
+    !props.readOnly && props.environmentLabel ? (
+      <>
+        {connectVerb(props)} {name} to {props.environmentLabel}
+      </>
+    ) : (
+      name
+    );
   const workspace = !props.readOnly && props.connected ? props.workspace : null;
   const returnControls = props.readOnly ? null : props.returnControls;
   const showActions = !props.waiting && !props.connected && !props.readOnly;
@@ -76,7 +87,6 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
   return (
     <div
       data-testid="connector-proposal"
-      data-find-skip=""
       data-mobile-shell-touch-scope=""
       className="flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-input bg-card text-ui-sm"
     >

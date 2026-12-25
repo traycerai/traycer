@@ -1555,21 +1555,25 @@ test.describe("a two-finger pinch on the canvas", () => {
           type: "touchMove",
           touchPoints: now.touchPoints,
         });
-        await nextFrames(page, 1);
 
         // Zooming about the fingers: the canvas point that was under the
-        // starting midpoint is under the current one.
+        // starting midpoint is under the current one. React draws a move in
+        // a task of its own, which can miss the next frame, so the board is
+        // given time. The fingers rest meanwhile: a board drawn in the wrong
+        // place stays there.
         const ratio = now.gap / start.gap;
-        const box = await boardA.boundingBox();
-        if (box === null) throw new Error("board A has no box");
-        expect(box.x).toBeCloseTo(
-          now.mid.x + (boxBefore.x - start.mid.x) * ratio,
-          0,
-        );
-        expect(box.y).toBeCloseTo(
-          now.mid.y + (boxBefore.y - start.mid.y) * ratio,
-          0,
-        );
+        await expect(async () => {
+          const box = await boardA.boundingBox();
+          if (box === null) throw new Error("board A has no box");
+          expect(box.x).toBeCloseTo(
+            now.mid.x + (boxBefore.x - start.mid.x) * ratio,
+            0,
+          );
+          expect(box.y).toBeCloseTo(
+            now.mid.y + (boxBefore.y - start.mid.y) * ratio,
+            0,
+          );
+        }).toPass({ intervals: [16, 16, 50, 100], timeout: 2000 });
         // The box React Flow measures the fingers against stays put.
         expect(await flow.boundingBox()).toEqual(flowBefore);
       }

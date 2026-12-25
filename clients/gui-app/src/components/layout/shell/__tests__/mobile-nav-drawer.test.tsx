@@ -140,6 +140,15 @@ vi.mock(
   },
 );
 
+vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
+  useEpicActivityStatus: () => "idle" as const,
+  useEpicWaitingReason: () => null,
+}));
+
+vi.mock("@/hooks/epic/use-epic-open-assistant-mutation", () => ({
+  useEpicOpenAssistant: () => ({ mutateAsync: vi.fn(), isPending: false }),
+}));
+
 vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
   useNotificationIndicators: (args: {
     readonly epicIds: ReadonlyArray<string>;
@@ -293,6 +302,7 @@ vi.mock("@/lib/analytics", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({ prepareSignOut: () => testState.signOut }),
+  useHostClient: () => null,
 }));
 
 // The Notifications row's mark and open path read the notification center's

@@ -67,7 +67,7 @@ import {
   useEpicArtifactFragment,
   useEpicCommentsHaveNoUsableRoom,
   useEpicPermissionRole,
-  useEpicSnapshotLoaded,
+  useEpicShown,
   useHeldEpicArtifactBody,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
@@ -99,6 +99,7 @@ import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { EditorContent } from "@tiptap/react";
 import {
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -139,6 +140,7 @@ import {
 } from "./use-repair-comment-highlights";
 import { useArtifactLinkOpener } from "./use-artifact-link-opener";
 import { ArtifactSendTo } from "./artifact-quote/artifact-send-to";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 
@@ -278,7 +280,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     props.node.id,
     heldSource,
   );
-  const snapshotLoaded = useEpicSnapshotLoaded();
+  const taskShown = useEpicShown();
   const epicId = useOpenEpicId();
   const { tileId, node } = props;
   useEffect(() => {
@@ -340,7 +342,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
   }
 
   const bodyPending =
-    (!snapshotLoaded && held === null) ||
+    (!taskShown && held === null) ||
     fragment === null ||
     fragmentDoc === null ||
     artifactRoomAwareness === null;
@@ -895,6 +897,7 @@ function CommentSurfaces(props: {
 
 function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const readingWidth = useReadingWidthStyle();
+  const dock = use(TileDockContext);
   const {
     node,
     viewTabId,
@@ -1420,7 +1423,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         data-testid={testId}
         data-node-id={node.id}
         data-artifact-body-scroll=""
-        className="flex h-full min-h-0 flex-col overflow-y-auto px-6 py-8"
+        className={cn(
+          "flex h-full min-h-0 flex-col overflow-y-auto px-6 py-8",
+          // On a phone a wide table scrolls in its own box, so a finger moving
+          // down the page does not slide all of it sideways. Held sideways, the
+          // margins leave the height to the text.
+          dock !== null &&
+            "short-landscape:py-2 [&_.tableWrapper]:my-3 [&_.tableWrapper]:overflow-x-auto [&_.tableWrapper>table]:my-0",
+        )}
         onScroll={onScroll}
       >
         <div
@@ -1468,6 +1478,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                 commentAction={commentAction}
                 sendToAction={sendToAction}
                 suppressBubbleMenu={selectionSurfaceOpen}
+                dock={dock}
               />
             ) : null}
           </div>

@@ -93,6 +93,7 @@ import {
   ColumnEdgeContext,
   useColumnOverlayPlacement,
 } from "@/components/layout/column-edge-context";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
   selectPrScopeHasItems,
@@ -236,6 +237,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     selectPrScopeHasItems(canvasHostId, epicId),
   );
   const visibilityOverrideById = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const setActivePanelIdAndExpand = useEpicLeftPanelStore(
     (s) => s.setActivePanelIdAndExpand,
   );
@@ -250,6 +252,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   const availabilityContext = useMemo<LeftPanelAvailabilityContext>(
     () =>
       retainDisplayedPrPanel(rail, activePanelId, {
+        assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact,
         hasPullRequests,
@@ -260,6 +263,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     [
       rail,
       activePanelId,
+      assistantTask,
       commentsPanelRevealed,
       hasActiveCommentableArtifact,
       hasPullRequests,

@@ -12,6 +12,8 @@ import {
   useHandOverFromClient,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { useKeepSave } from "@/hooks/environment/use-kept-saves";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useAuthService, useHostClient } from "@/lib/host";
@@ -21,6 +23,7 @@ import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
 import { PROVIDER_INVALIDATIONS } from "./invalidations";
+import { profileRemovedChange } from "./kept-provider-changes";
 import {
   HOST_UNSUPPORTED_MESSAGE,
   toastFromHostError,
@@ -45,6 +48,7 @@ export function useProfileRecordPersonAction(
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
   const handOver = useHandOverFromClient();
+  const keep = useKeepSave(keptProviderSaves);
   const fallback = PROFILE_RECORD_FAILURE_COPY.action[action];
   const press = useAuthSavePress(auth);
   return usePressCapturedMutation<
@@ -89,13 +93,20 @@ export function useProfileRecordPersonAction(
                   null,
                 );
           if (result.kind !== "ok") throw new Error(result.message);
-          // The list re-read on success comes from the computer's own copy,
-          // which has this write only once it has read the cloud's list again.
           const computer =
             hostId === null
               ? null
               : resolveNamedHostClient({ hostClient: client }, hostId);
-          if (computer !== null && !pressedSignInEnded(pressed))
+          if (hostId === null || computer === null) return result;
+          if (action === "remove")
+            keep(
+              { client: computer, hostId, environmentId, pressed },
+              profileRemovedChange(request.providerId, request.profileId),
+            );
+          // How a signed-out account shows, and the sign-in that comes next,
+          // are the computer's: the list re-read on success has it only once
+          // the computer has read the cloud's list again.
+          else if (!pressedSignInEnded(pressed))
             await handOver(computer, environmentId);
           return result;
         },
@@ -109,6 +120,8 @@ export function useProfileRecordPersonAction(
         request.providerId,
         request.profileId,
       );
+      // A removal's lists are read once the computer has it.
+      if (action === "remove") return;
       for (const method of PROVIDER_INVALIDATIONS) {
         void queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(context.hostId, method),

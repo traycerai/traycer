@@ -64,7 +64,9 @@ import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-cata
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import type { HostDirectoryService } from "@/lib/host";
+import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
@@ -81,11 +83,16 @@ import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/enviro
 import {
   landingDraftIdOfOwnSurfaceKey,
   isTaskTerminalSurface,
+  newBotTaskOfStage,
   stagedSandboxPinSurfaceKey,
   isWindowComposerSurfaceKey,
   surfaceHostKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import {
+  isNewConversationDraftBegun,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -140,6 +147,13 @@ const POLL_INTERVAL_MS = 2_000;
 const AWAKE_POLL_INTERVAL_MS = 250;
 const AWAKE_POLL_WINDOW_MS = 10_000;
 const AWAKE_POLL_ROUNDS = 16;
+/**
+ * Settings can take most of a minute to apply. While they are all that is
+ * missing, a visible window looks again after half a second, for as long as
+ * they usually take; past that it is back at the ordinary pace.
+ */
+const SETTINGS_POLL_INTERVAL_MS = 500;
+const SETTINGS_POLL_WINDOW_MS = 45_000;
 /** An optional quote must not hold up the create if its shared read stalls. */
 const CATALOGUE_PREFLIGHT_BUDGET_MS = 2_000;
 
@@ -1460,10 +1474,10 @@ const awakePauses = new WeakMap<QueryClient, Promise<void>>();
  * Runs in the short pause share it: they look again together, and the list
  * query joins reads made together into one request.
  */
-function awakePause(deps: StagedSandboxRunDeps): Promise<void> {
+function awakePause(deps: StagedSandboxRunDeps, ms: number): Promise<void> {
   const running = awakePauses.get(deps.queryClient);
   if (running !== undefined) return running;
-  const pause = deps.sleep(AWAKE_POLL_INTERVAL_MS).finally(() => {
+  const pause = deps.sleep(ms).finally(() => {
     awakePauses.delete(deps.queryClient);
   });
   awakePauses.set(deps.queryClient, pause);
@@ -1471,39 +1485,39 @@ function awakePause(deps: StagedSandboxRunDeps): Promise<void> {
 }
 
 /** `applying` starts at the first list read that shows the sandbox awake. */
-function wokeRecently(surfaceKey: string, now: number): boolean {
+function wokeWithin(
+  surfaceKey: string,
+  now: number,
+  windowMs: number,
+): boolean {
   const stage = readStagedSandbox(surfaceKey);
   if (stage?.step !== "applying" || stage.stepAt === null) return false;
   const age = now - stage.stepAt;
-  return age >= 0 && age < AWAKE_POLL_WINDOW_MS;
+  return age >= 0 && age < windowMs;
 }
 
 /** The pause after each of one wait's rounds: short at first once awake. */
 function roundPause(
   surfaceKey: string,
   deps: StagedSandboxRunDeps,
-): () => Promise<void> {
+): (round: "waiting" | "settings") => Promise<void> {
   let awakeRounds = 0;
-  return () => {
-    if (
-      awakeRounds >= AWAKE_POLL_ROUNDS ||
-      !wokeRecently(surfaceKey, deps.now())
-    )
-      return deps.sleep(POLL_INTERVAL_MS);
-    awakeRounds += 1;
-    return awakePause(deps);
-  };
-}
-
-/** Refreshes the directory at the ordinary pace, however often it is asked. */
-function pacedDirectoryRefresh(deps: StagedSandboxRunDeps): () => void {
-  let refreshedAt: number | null = null;
-  return () => {
+  return (round) => {
     const now = deps.now();
-    if (refreshedAt !== null && Math.abs(now - refreshedAt) < POLL_INTERVAL_MS)
-      return;
-    refreshedAt = now;
-    void deps.directory.refresh();
+    if (
+      awakeRounds < AWAKE_POLL_ROUNDS &&
+      wokeWithin(surfaceKey, now, AWAKE_POLL_WINDOW_MS)
+    ) {
+      awakeRounds += 1;
+      return awakePause(deps, AWAKE_POLL_INTERVAL_MS);
+    }
+    if (
+      round === "settings" &&
+      isDocumentVisible() &&
+      wokeWithin(surfaceKey, now, SETTINGS_POLL_WINDOW_MS)
+    )
+      return awakePause(deps, SETTINGS_POLL_INTERVAL_MS);
+    return deps.sleep(POLL_INTERVAL_MS);
   };
 }
 
@@ -1524,7 +1538,6 @@ async function settle(
   // A reloaded wake may have already outlasted the original Create deadline.
   const resumingWake = typeof savedWake === "string" && renew !== null;
   let deadline = (resumingWake ? deps.now() : budgetFrom) + budgetMs;
-  const refreshDirectory = pacedDirectoryRefresh(deps);
   const pause = roundPause(surfaceKey, deps);
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1533,9 +1546,9 @@ async function settle(
     if (renew?.(row)) {
       deadline = deps.now() + budgetMs;
     }
-    const settled = await settleRow(input, row, savedWake, refreshDirectory);
+    const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
-    await pause();
+    await pause(settled);
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -1584,8 +1597,7 @@ async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
   savedWake: string | null | undefined,
-  refreshDirectory: () => void,
-): Promise<"waiting" | "finished"> {
+): Promise<"waiting" | "settings" | "finished"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
     return "finished";
@@ -1621,7 +1633,7 @@ async function settleRow(
     return "finished";
   }
   report(surfaceKey, "applying", deps.now());
-  refreshDirectory();
+  refreshDirectoryPaced(deps.directory, deps.now());
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
     return "waiting";
@@ -1642,11 +1654,14 @@ async function readRegisteredSettings(
   return { registration, settings };
 }
 
-/** A connected host must prove configuration delivery before its message is handed off. */
+/**
+ * A connected host must prove configuration delivery before its message is
+ * handed off. `settings`: the host answered, and they are still applying.
+ */
 async function settleSettings(
   input: SandboxSettlement,
   initialEntry: HostDirectoryEntry | null,
-): Promise<"waiting" | "finished"> {
+): Promise<"waiting" | "settings" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
   setup.observeHostDirectory(deps.directory);
   let entry = initialEntry;
@@ -1693,7 +1708,7 @@ async function settleSettings(
         fail(surfaceKey, problem);
         return "finished";
       }
-      if (!ready) return "waiting";
+      if (!ready) return "settings";
     }
     report(surfaceKey, "delivering", deps.now());
     handOff(surfaceKey, started.hostId, deps, input.lifetime);
@@ -1722,7 +1737,7 @@ async function readRow(
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
   if (!listIsCurrent(response, started, row)) {
-    reportAwakeBeforeAdmission(surfaceKey, before, row, deps.now());
+    driveBeforeAdmission(surfaceKey, before, row, deps);
     return undefined;
   }
   const sentAt = sandboxListReadSentAt(response);
@@ -1754,17 +1769,25 @@ async function readRow(
     : row;
 }
 
-/** Awake but not yet admitted: the line shows the woken sandbox while the run drives it; nothing hands off. */
-function reportAwakeBeforeAdmission(
+/**
+ * Awake but not yet admitted: the line shows the woken sandbox while the run
+ * drives it; nothing hands off.
+ */
+function driveBeforeAdmission(
   surfaceKey: string,
   before: StagedSandbox | null,
   row: SandboxSummary | null,
-  now: number,
+  deps: StagedSandboxRunDeps,
 ): void {
   const requestId = before?.clientRequestId;
   if (!before || !requestId || !stillCurrent(surfaceKey, requestId)) return;
-  if (row?.hostId === before.createdHostId && setup.needsSetup(row))
-    report(surfaceKey, "applying", now);
+  if (row?.hostId !== before.createdHostId || !setup.needsSetup(row)) return;
+  report(surfaceKey, "applying", deps.now());
+  // While the directory's last listing has this host offline, no report from
+  // it is admitted, and only a newer listing lifts that. Nothing else asks
+  // for one before the directory's own slow poll.
+  if (setup.setupFor(row.hostId)?.proof === null)
+    refreshDirectoryPaced(deps.directory, deps.now());
 }
 
 function listIsCurrent(
@@ -1830,6 +1853,17 @@ export function settleVerdict(
   }
 }
 
+/** Whether the person picked another host for what the draft now holds. */
+function draftPickedOther(epicId: string, hostId: string): boolean {
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  return (
+    draft?.placedHost?.chosenBy === "person" &&
+    draft.placedHost.hostId !== hostId &&
+    isNewConversationDraftBegun(draft, signedInUserId())
+  );
+}
+
 /**
  * The surface is pinned to the new host and the stage moves to `handoff`;
  * its pending driver delivers there, or its composer resubmits there. A
@@ -1838,7 +1872,8 @@ export function settleVerdict(
  * panel if one was: one only an explicit terminal ask started, or one whose
  * sending draft is gone (its modal's tab or its start page closed meanwhile)
  * with no other send claiming it since. A setup draft's own stage pins the
- * window instead, which places that draft (`stagedSandboxPinSurfaceKey`).
+ * window instead, which places that draft (`stagedSandboxPinSurfaceKey`). A
+ * New bot draft whose host the person picked meanwhile stays there, unsent.
  */
 function handOff(
   surfaceKey: string,
@@ -1866,13 +1901,20 @@ function handOff(
   );
   markStagedSandboxInUse(surfaceKey, hostId);
   retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
+  const epicId = newBotTaskOfStage(surfaceKey);
+  const pickedSince = epicId !== null && draftPickedOther(epicId, hostId);
   applyAccountWrite(lifetime, () => {
+    if (pickedSince) return;
+    // The draft reads the pin only while it has no host of its own.
+    if (epicId !== null)
+      useNewConversationModalStore.getState().setPlacedHost(epicId, null);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
   });
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
-    ((!stage.sendTaken && !preparingDraft(stage)) ||
+    (pickedSince ||
+      (!stage.sendTaken && !preparingDraft(stage)) ||
       !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
     if (stage.openTerminal) {

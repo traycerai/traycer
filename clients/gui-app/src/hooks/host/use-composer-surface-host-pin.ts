@@ -7,11 +7,23 @@ import {
 } from "react";
 import {
   useSurfaceHostPinByRule,
+  useSurfacePinFleet,
   type SurfaceHostPin,
   type SurfacePinRule,
 } from "@/hooks/host/use-surface-host-pin";
-import { composerHonorsPin } from "@/lib/composer/composer-host-snapshot";
-import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
+import { useNewTaskHost } from "@/hooks/host/use-new-bot-host";
+import type { NewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
+import {
+  composerHonorsPin,
+  readComposerHostIdSnapshot,
+  startPageStagedAhead,
+} from "@/lib/composer/composer-host-snapshot";
+import { useServedByCloud } from "@/lib/host/serving-decision";
+import {
+  useStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import {
   browserTabId,
@@ -19,6 +31,7 @@ import {
 } from "@/lib/browser-tab-identity";
 import {
   composerSurfaceKey,
+  landingDraftOwnSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 
@@ -93,15 +106,57 @@ export function useComposerSurfaceHostKey(): string {
 }
 
 /**
- * This window's composer host pin. `selection === null` follows the effective
- * host; `resolvedHostId` is what the chip renders and what every create the
- * composer performs must address (the composer is
- * placement, and its resolved host decides where a chat/epic lives for life).
- * A picked computer is never swapped for another ({@link composerHonorsPin}).
+ * This window's composer host pin for `draftId`, or for a page with no draft
+ * yet (`null`). While nothing is picked, or a picked sandbox sleeps, the one
+ * order for a new bot answers (`newBotHost`). `resolvedHostId` is what the
+ * chip renders and what every create the composer performs must address (the
+ * composer is placement, and its resolved host decides where a chat/epic
+ * lives for life). A picked computer is never swapped for another
+ * ({@link composerHonorsPin}).
  *
  * A pick affects only this window's composer.
  */
-export function useComposerSurfaceHostPin(): SurfaceHostPin {
+export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
+  const pick = useComposerSurfacePick();
+  const windowStage = useStagedSandbox(useComposerSurfaceHostKey());
+  const draftStage = useStagedSandboxStore((state) =>
+    draftId === null
+      ? null
+      : (state.bySurface[landingDraftOwnSurfaceKey(draftId)] ?? null),
+  );
+  const answer = useNewTaskHost(startPageStagedAhead(windowStage, draftStage));
+  const fleet = useSurfacePinFleet();
+  const servedByCloud = useServedByCloud();
+  const { honoredSelection } = pick;
+  const resolvedHostId = honoredSelection ?? answer.hostId;
+  return {
+    ...pick,
+    resolvedHostId,
+    readResolvedHostId: () => readComposerHostIdSnapshot(draftId),
+    followingHostId: answer.hostId,
+    computerNeeded: resolvedHostId === null && servedByCloud,
+    resolvedFrom: honoredSelection !== null ? "pin" : answer.tier,
+    answer,
+    nothingCanTake:
+      honoredSelection === null &&
+      answer.none &&
+      fleet.authorityAttached &&
+      fleet.membership?.complete === true,
+  };
+}
+
+/** {@link useLandingDraftHostPin} for the draft the window shows. */
+export function useComposerSurfaceHostPin(): NewBotHostPin {
+  return useLandingDraftHostPin(
+    useLandingDraftStore((state) => state.activeDraftId),
+  );
+}
+
+/**
+ * The host picked on the Start page, else the one that serves, for what must
+ * not move because a sandbox is awake.
+ */
+export function useComposerSurfacePick(): SurfaceHostPin {
   const surfaceKey = useComposerSurfaceHostKey();
   // The rule reads the stage when it is asked; this renders its changes.
   useStagedSandbox(surfaceKey);

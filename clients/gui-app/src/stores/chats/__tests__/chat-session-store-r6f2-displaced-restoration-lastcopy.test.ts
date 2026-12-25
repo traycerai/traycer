@@ -36,6 +36,7 @@ import {
   handedOffDrafts,
   resetHandedOffDrafts,
 } from "@/stores/chats/__tests__/handoff-draft-observer";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/lib/drafts/draft-mirror-coordinator", () => ({
   draftMirrorClientForHost: () => null,
@@ -209,7 +210,7 @@ function sendMessageWithContent(
   browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>,
 ): { readonly clientActionId: string; readonly messageId: string } {
   const action = harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(content),

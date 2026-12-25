@@ -114,7 +114,11 @@ for (const row of rows) {
         const submitted = useSubmittedSecretInput<string | null>(UNAVAILABLE);
         return {
           input: submitted,
-          mutation: useProvidersSetEnvOverride(submitted.read, submitted.clear),
+          mutation: useProvidersSetEnvOverride(
+            submitted.read,
+            submitted.clear,
+            false,
+          ),
         };
       },
       { wrapper: wrapper(harness.queryClient) },

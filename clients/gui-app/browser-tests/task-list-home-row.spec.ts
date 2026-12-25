@@ -195,10 +195,14 @@ test.describe("desktop 1280", () => {
         await shoot(page, testInfo, `rail-home-on-${colorScheme}`);
       });
 
-      test("rail: Home off", async ({ page }, testInfo) => {
+      test("rail: Home and Tracy off", async ({ page }, testInfo) => {
         await openStrip(page, false, 3, "");
         await collapseStrip(page);
+        await page.evaluate(
+          'import("/src/stores/layout/layout-store.ts").then((m) => { m.useLayoutStore.getState().setRegionValues("tracyTab", { shown: "hidden" }); })',
+        );
         await expect(homeRow(page)).toHaveCount(0);
+        await expect(page.getByTestId("tab-tracy")).toHaveCount(0);
         await expect(page.getByTestId("side-strip-rail-divider")).toHaveCount(
           0,
         );

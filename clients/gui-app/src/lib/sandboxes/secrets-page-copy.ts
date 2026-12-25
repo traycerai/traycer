@@ -9,6 +9,7 @@ import type {
   SandboxSecretComputerRelease,
   SandboxSecretComputers,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import type { ComputerSecretMissingCode } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   formatSettingsDate,
   onSettingsDate,
@@ -80,17 +81,6 @@ export function secretRowDetail(input: {
   return parts.join(" · ");
 }
 
-/** On a team's host, in place of the list's actions. */
-export const TEAM_SECRETS_LINE =
-  "Team secrets are used on the team's sandboxes.";
-
-/** {@link TEAM_SECRETS_LINE}; `computers`: the server gives secrets to computers. */
-export function teamSecretsLine(computers: boolean): string {
-  return computers
-    ? "Team secrets are used on the team's sandboxes and computers."
-    : TEAM_SECRETS_LINE;
-}
-
 /** On the page once the server gives secrets to computers. */
 export const SECRETS_CURSOR_LINE =
   "On a computer, a Cursor agent can use a secret only in commands it runs with Traycer's shell.";
@@ -118,7 +108,7 @@ export type SecretAudience =
   | "unknown";
 
 /** The names the server keeps from computers. */
-const RESERVED_NAME_CLAUSE =
+export const RESERVED_NAME_CLAUSE =
   "changes how programs run or where they send requests";
 
 /** Ends a custody sentence of a secret computers get. */
@@ -141,7 +131,7 @@ export const SECRET_CUSTODY_SENTENCE =
   "Stored encrypted in Traycer's cloud. Sandboxes use it without seeing it.";
 
 /** No computer receives it. */
-export function teamCustodySentence(name: string): string {
+function teamCustodySentence(name: string): string {
   return `Stored encrypted in Traycer's cloud. ${name}'s sandboxes and connected services use it without seeing it; no computer receives the value.`;
 }
 
@@ -316,6 +306,26 @@ export function secretSandboxesOnlyLine(
     case "withheld":
       return "Sandboxes only.";
   }
+}
+
+const NOT_ON_COMPUTER_REASONS: Readonly<
+  Record<ComputerSecretMissingCode, string>
+> = {
+  too_large: "too long",
+  not_text: "not plain text",
+  unreadable: "couldn't be read",
+};
+
+/**
+ * On a computer's own list, for a secret it says it lacks; `code` is null for
+ * a reason this build doesn't know.
+ */
+export function secretNotOnComputerLine(
+  code: ComputerSecretMissingCode | null,
+): string {
+  return code === null
+    ? "Not on this computer."
+    : `Not on this computer: ${NOT_ON_COMPUTER_REASONS[code]}.`;
 }
 
 /**

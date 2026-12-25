@@ -471,7 +471,7 @@ export function ApprovalDisplayFacts(props: {
  */
 function ApprovalInput(props: { readonly detail: ToolInputDetail }) {
   return (
-    <Collapsible className="min-w-0">
+    <Collapsible data-find-skip="" className="min-w-0">
       <CollapsibleTrigger
         variant="quiet"
         className="group/approval-input flex w-fit items-center text-ui-xs"

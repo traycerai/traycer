@@ -30,7 +30,9 @@ import {
   byBotChat,
   byPerson,
   bySource,
+  byWorkerOf,
   diffLines,
+  laterSave,
   mountSkillsPageForPick,
   pullRequestEvent,
   unmountSkillsPage,
@@ -235,6 +237,91 @@ describe("the Activity tab", () => {
         ],
       ]),
     );
+  });
+
+  it("tells what later bots put on a pull request as changed, a bot's saves in a row on one day as one row, except those of a bot the reader may not open", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const on = (number: number) => ({
+      number,
+      skillId: "deploy",
+      name: `deploy-${String(number)}`,
+    });
+    const wren = byBotChat("chat-wren", "Wren", null);
+    const scribe = byBotChat("chat-scribe", "Scribe", null);
+    const hidden = byBotChat("chat-hidden", null, null);
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(4),
+      skills: [],
+      pullRequests: [],
+      laterSaves: [
+        laterSave({ ...on(7), at: at(2), by: byWorkerOf(wren, {}) }),
+        // On another pull request, which does not end Wren's run on #7.
+        laterSave({ ...on(9), at: at(3), by: scribe }),
+        // Another worker of the same bot, which is the same bot's save.
+        laterSave({
+          ...on(7),
+          at: at(5),
+          by: byWorkerOf(wren, { chatId: "chat-another-worker" }),
+        }),
+        laterSave({ ...on(7), at: at(8), by: scribe }),
+        laterSave({ ...on(7), at: at(10), by: wren }),
+        laterSave({ ...on(7), at: at(12), by: hidden }),
+        laterSave({ ...on(7), at: at(14), by: hidden }),
+        laterSave({ ...on(7), at: at(16), by: wren }),
+        // Yesterday, as the clock reads noon.
+        laterSave({ ...on(7), at: at(26 * 60), by: wren }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    const table = await openActivity(userEvent.setup());
+
+    const changed7 = "Pull request #7 changed";
+    expect(rowsOf(table).map(readRow)).toEqual(
+      rowsSaying([
+        ["deploy-7", changed7, "Proposed by Wren", "2m", true],
+        [
+          "deploy-9",
+          "Pull request #9 changed",
+          "Proposed by Scribe",
+          "3m",
+          true,
+        ],
+        ["deploy-7", changed7, "Proposed by Scribe", "8m", false],
+        ["deploy-7", changed7, "Proposed by Wren", "10m", false],
+        ["deploy-7", changed7, "Proposed by a bot", "12m", false],
+        ["deploy-7", changed7, "Proposed by a bot", "14m", false],
+        ["deploy-7", changed7, "Proposed by Wren", "16m", false],
+        ["deploy-7", changed7, "Proposed by Wren", "1d", false],
+      ]),
+    );
+  });
+
+  it("dots its label when only a later bot's change to a pull request happened since the person last looked", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [],
+      pullRequests: [],
+      laterSaves: [
+        laterSave({
+          at: at(2),
+          number: 7,
+          skillId: "deploy",
+          name: "deploy",
+          by: byBot("Wren"),
+        }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    expect(
+      await screen.findByText("New changes since you last looked"),
+    ).toBeTruthy();
   });
 
   it("is a table with a row for each thing that happened, newest first by time, each saying what that change did and dotted when new", async () => {

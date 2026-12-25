@@ -1,4 +1,5 @@
-import { CHANGED_LINE } from "./environment-connectors-github-test-support";
+// First, so its module mocks stand before the page is imported.
+import "./environment-mcp-servers-test-support";
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { wireRefusal } from "./connector-return-runtime-test-support";
@@ -6,20 +7,19 @@ import {
   ACCESS_DENIED,
   ACCESS_LINE,
   MOVED_AT,
-  REFUSED_LINE,
+  LIST_CHANGED_LINE,
   SERVICES_READ,
   answerWith,
-  expectPlainConnectRow,
   holdNext,
   mountSettings,
   openSettings,
   prepareRoute,
   press,
-  requireSingleItem,
   rereadServices,
   settled,
   startRoute,
 } from "./environment-connectors-plain-row-support";
+import { connectorNamed, expectTile } from "./connector-list-test-support";
 
 describe("a Connect whose sign-in, access or page goes away mid-start", () => {
   describe.each([
@@ -32,7 +32,7 @@ describe("a Connect whose sign-in, access or page goes away mid-start", () => {
       async (cause) => {
         const { harness, signIn, wire, runtime } = await mountSettings({});
         const page = openSettings(harness);
-        await waitFor(() => requireSingleItem("Slack"));
+        await waitFor(() => connectorNamed("Slack"));
         const held = holdNext(harness, route);
         await press("Slack", "Connect");
         await held.asked();
@@ -55,31 +55,21 @@ describe("a Connect whose sign-in, access or page goes away mid-start", () => {
         );
         if (cause === "the page closes") {
           page.reopen();
-          expectPlainConnectRow(
-            await waitFor(() => requireSingleItem("Slack")),
-            "Slack",
-          );
+          await waitFor(() => expectTile("Slack"));
         }
-        expect(screen.queryByText(REFUSED_LINE)).toBeNull();
+        expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
       },
     );
   });
 
   describe.each([
-    { row: "Slack", button: "Connect", provider: "slack", line: REFUSED_LINE },
+    { row: "Slack", button: "Connect", provider: "slack" },
     {
       row: "GitHub",
       button: "Connect another account",
       provider: "github",
-      line: CHANGED_LINE,
     },
-    {
-      row: "GitHub",
-      button: "Link my account",
-      provider: "github",
-      line: CHANGED_LINE,
-    },
-  ])("$row's $button", ({ row, button, provider, line }) => {
+  ])("$row's $button", ({ row, button, provider }) => {
     it.each([
       { stage: "its service read", route: SERVICES_READ, sent: 0, starts: 0 },
       {
@@ -94,7 +84,7 @@ describe("a Connect whose sign-in, access or page goes away mid-start", () => {
       async ({ route, sent, starts }) => {
         const { harness, wire, runtime } = await mountSettings({});
         openSettings(harness);
-        await waitFor(() => requireSingleItem(row));
+        await waitFor(() => connectorNamed(row));
         const held = holdNext(harness, route);
         await press(row, button);
         await held.asked();
@@ -102,14 +92,14 @@ describe("a Connect whose sign-in, access or page goes away mid-start", () => {
         await runtime.refreshSession();
         held.release(null);
 
-        expect(await screen.findByText(line)).toBeTruthy();
+        expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
         await settled(harness);
         expect(runtime.opened).toEqual([]);
         expect(wire.starts()).toHaveLength(starts);
         expect(wire.attemptCalls().map((call) => call.operation)).toEqual(
           sent === 1 ? ["cancel"] : [],
         );
-        expect(screen.getByText(line)).toBeTruthy();
+        expect(screen.getByText(LIST_CHANGED_LINE)).toBeTruthy();
       },
     );
   });
@@ -117,7 +107,7 @@ describe("a Connect whose sign-in, access or page goes away mid-start", () => {
   it("keeps the changed line for a service that really changed while the page closed", async () => {
     const { world, harness, wire } = await mountSettings({});
     const page = openSettings(harness);
-    await waitFor(() => requireSingleItem("Slack"));
+    await waitFor(() => connectorNamed("Slack"));
     const start = holdNext(harness, startRoute("slack"));
     await press("Slack", "Connect");
     await start.asked();
@@ -129,8 +119,8 @@ describe("a Connect whose sign-in, access or page goes away mid-start", () => {
     page.reopen();
 
     expect(
-      await within(await waitFor(() => requireSingleItem("Slack"))).findByText(
-        REFUSED_LINE,
+      await within(await waitFor(() => connectorNamed("Slack"))).findByText(
+        LIST_CHANGED_LINE,
       ),
     ).toBeTruthy();
     expect(wire.starts()).toHaveLength(1);

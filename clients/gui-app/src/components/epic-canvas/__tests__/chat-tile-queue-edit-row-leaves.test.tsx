@@ -36,6 +36,7 @@ import {
   startQueuedRow,
   typeAtEnd,
 } from "./chat-tile-queue-edit-row-test-support";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 // When the queued row being edited leaves the queue - another window steers or
 // cancels it, the host begins it, or this window saves it - the edit, the
@@ -87,6 +88,7 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
       outcomes.push(
         onSubmit({
           content: SAVED_CONTENT,
+          files: NO_FILES,
           contentText: "saved queue item",
           attachments: [],
           settings: QUEUED_SETTINGS,
