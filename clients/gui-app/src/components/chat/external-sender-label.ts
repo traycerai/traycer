@@ -75,6 +75,20 @@ function timeSpan(firstAt: number, lastAt: number): string {
   return first === last ? first : `${first} to ${last}`;
 }
 
+/** The service and what people call the event there, "Sentry · CHECKOUT-42". */
+export function externalEventName(
+  sender: ExternalMessage["sender"],
+  event: ExternalEvent,
+): string {
+  const reference = connectorHeaderLabel(event.reference ?? "");
+  return [
+    connectorHeaderLabel(connectorProviderLabel(sender.provider)),
+    reference.length > 0 ? reference : connectorHeaderLabel(event.title),
+  ]
+    .filter((part) => part.length > 0)
+    .join(" · ");
+}
+
 /** The two lines an event's card shows, each on one line of plain text. */
 export function externalEventLines(event: ExternalEvent): {
   readonly title: string;

@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { makeMessageAt } from "./chat-message-fixtures";
@@ -19,6 +20,7 @@ import {
   mountWithFind,
   rowOf,
   scene,
+  sceneIdentity,
   sendTool,
   settle,
   userRow,
@@ -30,6 +32,8 @@ afterEach(() => {
   cleanup();
   useThreadReadStore.setState({ byChatId: {} });
   cleanUpOldHistoryEnvironment();
+  // A fold a case opened outlives its list.
+  evictActivityGroupOpenStores([sceneIdentity(null).tileInstanceId]);
 });
 
 const QUESTION = "Is the mango build green?";
@@ -147,6 +151,64 @@ const HEARD_AND_TOLD: readonly ChatMessage[] = [
   },
 ];
 
+const DIAGNOSIS = "The guava query times out.";
+
+/** An issue a trigger brought, the bot's answer to the person, then theirs. */
+const ISSUE: readonly ChatMessage[] = [
+  {
+    ...userRow(0, "TypeError in checkout", 100),
+    externalMessage: {
+      sender: { displayName: null, provider: "sentry" },
+      replyable: false,
+      late: false,
+      event: {
+        title: "TypeError in checkout",
+        url: null,
+        reference: "CHECKOUT-42",
+        facts: [],
+        triggers: [],
+        batch: null,
+      },
+    },
+  },
+  {
+    ...makeMessageAt(1, "assistant", 110),
+    id: "assistant:turn-1",
+    completedAt: 111,
+    segments: [
+      {
+        ...sendTool("diagnosis", DIAGNOSIS),
+        startedAt: 110,
+        answersEvent: { messageId: "message-0" },
+      },
+    ],
+  },
+  userRow(2, "Thanks", 120),
+];
+
+/** A list the person last read before the answer to `messages` arrived. */
+async function mountUnread(messages: readonly ChatMessage[]): Promise<void> {
+  const mounted = mount({ ...scene(null, messages), visible: false });
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("expected open task store");
+  handle.store.setState((state) => ({
+    chats: {
+      ...state.chats,
+      byId: {
+        ...state.chats.byId,
+        [BOT]: { ...state.chats.byId[BOT], updatedAt: 200 },
+      },
+    },
+  }));
+  useThreadReadStore.setState({
+    byChatId: { [BOT]: { lastSeenAt: 105 } },
+  });
+  mounted.update({ courierSkin: false });
+  await settle();
+  mounted.update({ courierSkin: true, visible: true });
+  await settle();
+}
+
 function dividerToggle(): HTMLElement {
   return within(screen.getByTestId("outside-fold")).getByRole("button");
 }
@@ -206,25 +268,7 @@ describe("finished outside exchanges in the list", () => {
   });
 
   it("leaves an unread message to the person in full, under the New line", async () => {
-    const mounted = mount({ ...scene(null, HEARD_AND_TOLD), visible: false });
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error("expected open task store");
-    handle.store.setState((state) => ({
-      chats: {
-        ...state.chats,
-        byId: {
-          ...state.chats.byId,
-          [BOT]: { ...state.chats.byId[BOT], updatedAt: 200 },
-        },
-      },
-    }));
-    useThreadReadStore.setState({
-      byChatId: { [BOT]: { lastSeenAt: 105 } },
-    });
-    mounted.update({ courierSkin: false });
-    await settle();
-    mounted.update({ courierSkin: true, visible: true });
-    await settle();
+    await mountUnread(HEARD_AND_TOLD);
 
     expect(screen.queryByTestId("outside-fold")).toBeNull();
     expect(
@@ -262,6 +306,42 @@ describe("finished outside exchanges in the list", () => {
     await settle();
 
     expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+  });
+});
+
+describe("a folded issue in the list", () => {
+  it.each([
+    { target: "its message", messageId: "message-0", blockId: null },
+    {
+      target: "the block of its answer",
+      messageId: "assistant:turn-1",
+      blockId: "diagnosis",
+    },
+  ])("opens for a jump to $target", async ({ messageId, blockId }) => {
+    const mounted = mount(scene(null, ISSUE));
+    await settle();
+    expect(dividerToggle().textContent).toBe("Sentry · CHECKOUT-42");
+    expect(screen.queryByText(DIAGNOSIS)).toBeNull();
+
+    mounted.update({
+      scrollRequest: { kind: "message", messageId, blockId, requestId: 1 },
+    });
+    await settle();
+
+    expect(dividerToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(DIAGNOSIS)).toBeTruthy();
+  });
+
+  it("draws the New line above it while it holds an unread answer", async () => {
+    await mountUnread(ISSUE);
+
+    expect(dividerToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen
+        .getByText("New", { exact: true })
+        .closest("[data-unread-divider]")
+        ?.compareDocumentPosition(screen.getByTestId("outside-fold")),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 });
 

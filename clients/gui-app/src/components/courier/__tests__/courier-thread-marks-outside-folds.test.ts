@@ -52,13 +52,18 @@ function outside(
   };
 }
 
-function divider(eventId: string, open: boolean): OutsideFoldEdges {
+function divider(
+  eventId: string,
+  open: boolean,
+  sentAt: ReadonlyArray<number>,
+): OutsideFoldEdges {
   return {
     head: {
       events: [eventId],
       label: "Priya Shah · #eng",
       count: 1,
       open,
+      sentAt,
     },
     end: false,
   };
@@ -80,7 +85,7 @@ describe("courierThreadMarks around an outside fold", () => {
   it("ends the bot's run at a closed divider and marks nothing for it", () => {
     const marks = marksOf([
       row("before", bubble(1), null),
-      row("fold", outside(2, null), divider("message-2", false)),
+      row("fold", outside(2, null), divider("message-2", false, [])),
       row("after", bubble(3), null),
     ]);
 
@@ -91,7 +96,7 @@ describe("courierThreadMarks around an outside fold", () => {
 
   it("starts a new run after the last row of an open fold", () => {
     const marks = marksOf([
-      row("message", outside(1, null), divider("message-1", true)),
+      row("message", outside(1, null), divider("message-1", true, [])),
       row("answer", bubble(2), { head: null, end: true }),
       row("after", bubble(3), null),
     ]);
@@ -114,5 +119,68 @@ describe("courierThreadMarks around an outside fold", () => {
     expect([...marks.authorStart]).toEqual(["before", "after"]);
     expect([...marks.afterRunEnd]).toEqual(["note"]);
     expect(marks.personBubbleTime.size).toBe(0);
+  });
+
+  it.each([
+    { state: "closed", open: false, unread: { from: "fold", count: 1 } },
+    { state: "open", open: true, unread: { from: null, count: 0 } },
+  ])(
+    "counts the unseen sends a $state divider holds from the divider alone",
+    ({ open, unread }) => {
+      const marks = courierThreadMarks(
+        [
+          row(
+            "fold",
+            outside(1, null),
+            divider("message-1", open, [AT, AT + 2]),
+          ),
+        ],
+        {
+          now: AT + 3,
+          unseen: { after: AT + 1, upTo: AT + 3 },
+          greetedAt: null,
+          group: true,
+          authors: null,
+          viewerUserId: null,
+          ownerUserId: null,
+        },
+      );
+
+      expect({ from: marks.unreadFrom, count: marks.unreadCount }).toEqual(
+        unread,
+      );
+    },
+  );
+
+  it("opens a new run for the part of a turn that stands after an open fold", () => {
+    const turn: ChatMessage = {
+      ...makeMessageAt(2, "assistant", AT + 2),
+      segments: ["first", "second"].map((id) => ({
+        id,
+        kind: "text",
+        markdown: id,
+        isStreaming: false,
+      })),
+    };
+    const part = (
+      key: string,
+      index: number,
+      outsideFold: OutsideFoldEdges | null,
+    ): TranscriptListRow => ({
+      kind: "hydrated",
+      key,
+      ordinal: null,
+      model: turn,
+      part: { index, count: 2 },
+      ...(outsideFold === null ? {} : { outsideFold }),
+    });
+
+    const marks = marksOf([
+      row("message", outside(1, null), divider("message-1", true, [])),
+      part("answer", 0, { head: null, end: true }),
+      part("after", 1, null),
+    ]);
+
+    expect([...marks.authorStart]).toEqual(["answer", "after"]);
   });
 });

@@ -315,6 +315,7 @@ import {
 import {
   foldOutsideExchanges,
   unfoldedOutsideRows,
+  waitingOutsideEvents,
 } from "@/components/courier/courier-outside-folds";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import {
@@ -3671,6 +3672,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
   const openOutsideEvents = useOpenOutsideEvents(activityGroupOpenStore);
+  const waitingEvents = useMemo(
+    () =>
+      waitingOutsideEvents({
+        messages,
+        turnEvents: outsideEvents,
+        judgingApprovalIds,
+      }),
+    [judgingApprovalIds, messages, outsideEvents],
+  );
   const {
     rows: chatRows,
     closedOver: closedOutsideRows,
@@ -3681,10 +3691,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ? foldOutsideExchanges({
             rows: unfoldedChatRows,
             turnEvents: outsideEvents,
+            waitingEvents,
             openEvents: new Set(openOutsideEvents),
           })
         : unfoldedOutsideRows(unfoldedChatRows),
-    [openOutsideEvents, outsideEvents, projectBotRows, unfoldedChatRows],
+    [
+      openOutsideEvents,
+      outsideEvents,
+      projectBotRows,
+      unfoldedChatRows,
+      waitingEvents,
+    ],
   );
   const dependentOmittedRowIds = useMemo(
     () =>

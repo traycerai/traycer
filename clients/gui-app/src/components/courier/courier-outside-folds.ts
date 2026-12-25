@@ -1,4 +1,6 @@
+import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
+  externalEventName,
   externalWriterAndPlace,
   isExternalNoteLine,
 } from "@/components/chat/external-sender-label";
@@ -6,17 +8,20 @@ import { requestStampOf } from "@/components/chat/segments/request-answer-links"
 import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierAnsweredEvent,
+  courierItemTime,
   courierLocalDay,
   courierRowTime,
   isCourierPersonSend,
+  waitsOnPerson,
 } from "@/components/courier/courier-transcript-projection";
 import {
   NO_EVENTS,
+  stampedEvent,
   type OutsideTurnEvents,
 } from "@/components/courier/outside-events";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type { MessageSegment } from "@/stores/composer/chat-store";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 type HydratedRow = Extract<TranscriptListRow, { readonly kind: "hydrated" }>;
 
@@ -30,10 +35,13 @@ export interface FoldedOutsideRows {
 
 const NO_CLOSED_ROWS: ReadonlyMap<string, string> = new Map();
 const NO_HIDDEN_ROWS: ReadonlySet<string> = new Set();
+const NONE_WAITING: ReadonlySet<string> = new Set();
 
-/** A message from outside whose work is over, and what the bot did with it. */
+/** A message from outside that can fold, and what the bot did with it. */
 interface Exchange {
   readonly event: HydratedRow;
+  /** An event a trigger brought: its answers are messages to the person. */
+  readonly issue: boolean;
   readonly label: string;
   readonly placeKey: string;
   readonly asked: boolean;
@@ -51,42 +59,58 @@ interface Exchange {
  * for the person, while a post of it is not confirmed or did not go out, when
  * the bot wrote to the person in it, and when it acted by itself on a message
  * it only heard. A row that is not loaded ends what stands before it.
+ *
+ * An issue a trigger brought folds instead once a message to the person names
+ * it and something newer follows, so the latest answer is never folded away. A
+ * message to the person that does not name it is never part of it.
  */
 export function foldOutsideExchanges(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
   readonly turnEvents: OutsideTurnEvents;
+  readonly waitingEvents: ReadonlySet<string>;
   /** The messages whose folds the reader opened, by id. */
   readonly openEvents: ReadonlySet<string>;
 }): FoldedOutsideRows {
-  const { rows, turnEvents, openEvents } = input;
-  const exchanges = finishedExchanges(rows);
+  const { rows, turnEvents, waitingEvents, openEvents } = input;
+  const exchanges = foldableExchanges(rows);
   if (exchanges.size === 0) return unfoldedOutsideRows(rows);
   const owners = itemOwners(rows, exchanges, turnEvents);
+  const latest = owners.at(-1) ?? null;
   const folding = new Set(
-    [...exchanges.values()].filter((exchange) => folds(exchange)),
+    [...exchanges.values()].filter((exchange) =>
+      exchange.issue
+        ? exchange !== latest &&
+          !waitingEvents.has(exchange.event.model.id) &&
+          issueFolds(exchange)
+        : folds(exchange),
+    ),
   );
   if (folding.size === 0) return unfoldedOutsideRows(rows);
 
   const drawn: TranscriptListRow[] = [];
   const closedOver = new Map<string, string>();
   let group: Exchange[] = [];
-  const closeGroup = (): void => {
-    if (group.length > 0) drawGroup(group, openEvents, drawn, closedOver);
+  const closeGroup = (beforeDivider: boolean): void => {
+    if (group.length > 0) {
+      // The rules of the divider that follows an open issue close it.
+      const closingRule = !(beforeDivider && group[0].issue);
+      drawGroup({ group, closingRule, openEvents }, drawn, closedOver);
+    }
     group = [];
   };
   for (const [index, row] of rows.entries()) {
     const owner = owners[index];
     if (owner === null || !folding.has(owner)) {
-      closeGroup();
+      closeGroup(false);
       drawn.push(row);
       continue;
     }
     if (owner.event !== row) continue;
     const last = group.at(-1);
-    if (last !== undefined && !sharesDivider(last, owner)) closeGroup();
+    if (last !== undefined && !sharesDivider(last, owner)) closeGroup(true);
     group.push(owner);
   }
-  closeGroup();
+  closeGroup(false);
   return { rows: drawn, closedOver, hiddenRowIds: hiddenRows(rows, drawn) };
 }
 
@@ -97,17 +121,23 @@ export function unfoldedOutsideRows(
   return { rows, closedOver: NO_CLOSED_ROWS, hiddenRowIds: NO_HIDDEN_ROWS };
 }
 
-function finishedExchanges(
+function foldableExchanges(
   rows: ReadonlyArray<TranscriptListRow>,
 ): ReadonlyMap<string, Exchange> {
   const exchanges = new Map<string, Exchange>();
   for (const row of rows) {
     if (row.kind !== "hydrated") continue;
     const external = row.model.externalMessage;
-    if (external?.ended !== true) continue;
-    const label = externalWriterAndPlace(external);
+    if (external === undefined) continue;
+    const { event } = external;
+    if (event === undefined && external.ended !== true) continue;
+    const label =
+      event === undefined
+        ? externalWriterAndPlace(external)
+        : externalEventName(external.sender, event);
     exchanges.set(row.model.id, {
       event: row,
+      issue: event !== undefined,
       label,
       placeKey: JSON.stringify([
         external.sender.provider,
@@ -122,10 +152,11 @@ function finishedExchanges(
 }
 
 /**
- * The finished exchange each row belongs to, `null` for none; what the bot did
- * is added to its exchange. A block that names no message belongs to the only
- * one its turn holds, and in a turn that holds several, to the exchange before
- * it when the one after it is of the same writer and place.
+ * The exchange each row belongs to, `null` for none; what the bot did is added
+ * to its exchange. A block that names no message belongs to the only one its
+ * turn holds, and in a turn that holds several, to the exchange before it when
+ * the one after it is of the same writer and place. A row with a message to the
+ * person belongs to an issue only when that message names it.
  */
 function itemOwners(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -137,8 +168,9 @@ function itemOwners(
     let owner: Exchange | null = null;
     if (row.kind === "hydrated" && row.model.role === "assistant") {
       const held = turnEvents.get(row.model.id) ?? NO_EVENTS;
+      const segments = rowSegments(row);
       const event =
-        answeredEvent(rowSegments(row)) ?? (held.length === 1 ? held[0] : null);
+        answeredEvent(segments) ?? (held.length === 1 ? held[0] : null);
       if (event !== null) owner = exchanges.get(event) ?? null;
       else if (held.length > 1) {
         owner = exchangeAround(
@@ -147,6 +179,7 @@ function itemOwners(
           exchanges,
         );
       }
+      if (holdsOtherSend(segments, owner)) owner = null;
       owner?.items.push(row);
     } else if (row.kind === "hydrated") {
       owner = exchanges.get(row.model.id) ?? null;
@@ -175,6 +208,19 @@ function exchangeAround(
   return null;
 }
 
+/** Whether `segments` hold a message to the person that does not name the issue `owner`. */
+function holdsOtherSend(
+  segments: ReadonlyArray<MessageSegment>,
+  owner: Exchange | null,
+): boolean {
+  return (
+    owner?.issue === true &&
+    segments
+      .filter(isCourierPersonSend)
+      .some((send) => courierAnsweredEvent(send) !== owner.event.model.id)
+  );
+}
+
 function rowSegments(row: HydratedRow): ReadonlyArray<MessageSegment> {
   return assistantTurnPartSegments(row.model.segments, row.part);
 }
@@ -197,6 +243,67 @@ function folds(exchange: Exchange): boolean {
     return false;
   }
   return exchange.asked || !segments.some(isPost);
+}
+
+/** Whether the bot answered an issue, and nothing among its rows waits. */
+function issueFolds({ event, items }: Exchange): boolean {
+  const { id } = event.model;
+  const segments = items.flatMap(rowSegments);
+  return (
+    !segments.some(waitsForPerson) &&
+    segments.some(
+      (segment) =>
+        (isCourierPersonSend(segment) || isPost(segment)) &&
+        courierAnsweredEvent(segment) === id,
+    )
+  );
+}
+
+/**
+ * The messages from outside, by id, that a question or a card for the person
+ * still waits over: the one it names, else all its turn held before the person
+ * wrote in it. `messages` are all of the chat's loaded rows, as a bot's
+ * conversation leaves an open question to the message box.
+ */
+export function waitingOutsideEvents(input: {
+  readonly messages: ReadonlyArray<ChatMessage>;
+  readonly turnEvents: OutsideTurnEvents;
+  readonly judgingApprovalIds: ReadonlySet<string>;
+}): ReadonlySet<string> {
+  const { messages, turnEvents, judgingApprovalIds } = input;
+  if (turnEvents.size === 0) return NONE_WAITING;
+  return new Set(
+    messages.flatMap(({ id, segments }) =>
+      segments
+        .flatMap(withChildren)
+        .filter(
+          (segment) =>
+            waitsForPerson(segment) ||
+            waitsOnPerson(segment, judgingApprovalIds),
+        )
+        .flatMap((segment) => {
+          const named = stampedEvent(segment);
+          return named === null ? eventsOfTurn(id, turnEvents) : [named];
+        }),
+    ),
+  );
+}
+
+/** A segment, or what a subagent did in its place. */
+function withChildren(segment: MessageSegment): ReadonlyArray<MessageSegment> {
+  return segment.kind === "subagent"
+    ? segment.children.flatMap(withChildren)
+    : [segment];
+}
+
+function eventsOfTurn(
+  rowId: string,
+  turnEvents: OutsideTurnEvents,
+): ReadonlyArray<string> {
+  const turn = assistantRowTurnKey(rowId);
+  return [...turnEvents].flatMap(([id, events]) =>
+    assistantRowTurnKey(id) === turn ? events : [],
+  );
 }
 
 function isPost(segment: MessageSegment): boolean {
@@ -236,11 +343,16 @@ function sharesDivider(earlier: Exchange, later: Exchange): boolean {
 
 /** Draws one divider's exchanges, or their messages alone where each is a quiet line already. */
 function drawGroup(
-  group: ReadonlyArray<Exchange>,
-  openEvents: ReadonlySet<string>,
+  input: {
+    readonly group: ReadonlyArray<Exchange>;
+    /** Whether a rule closes the group when it is open. */
+    readonly closingRule: boolean;
+    readonly openEvents: ReadonlySet<string>;
+  },
   drawn: TranscriptListRow[],
   closedOver: Map<string, string>,
 ): void {
+  const { group, closingRule, openEvents } = input;
   const messages = group.filter(
     ({ event, items }) => items.length > 0 || !isExternalNoteLine(event.model),
   );
@@ -256,6 +368,7 @@ function drawGroup(
     label: group[0].label,
     count: messages.length,
     open,
+    sentAt: group.flatMap(({ items }) => items.flatMap(sendTimes)),
   };
   if (!open) {
     drawn.push({ ...rows[0], outsideFold: { head, end: false } });
@@ -268,13 +381,19 @@ function drawGroup(
   }
   for (const [index, row] of rows.entries()) {
     const first = index === 0;
-    const end = index === rows.length - 1;
+    const end = closingRule && index === rows.length - 1;
     drawn.push(
       first || end
         ? { ...row, outsideFold: { head: first ? head : null, end } }
         : row,
     );
   }
+}
+
+function sendTimes(row: HydratedRow): ReadonlyArray<number> {
+  return rowSegments(row)
+    .filter(isCourierPersonSend)
+    .map((send) => courierItemTime(send, courierRowTime(row.model)));
 }
 
 function hiddenRows(

@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const SHOTS_DIR = process.env.OUTSIDE_EVENT_SHOTS_DIR;
@@ -173,4 +173,83 @@ test("a worker's chat draws no trigger row on the card", async ({ page }) => {
   await expect(
     card.getByRole("button", { name: /^(Pause|Resume)$/ }),
   ).toHaveCount(0);
+});
+
+const BUSY_DAY_DIVIDERS = [
+  "Sentry · API-118",
+  "Sentry · CHECKOUT-42",
+  "Sentry · PAYMENTS-9",
+  "Sentry · API-121",
+];
+const BUSY_DAY_QUESTION = "Which of these is worst?";
+const BUSY_DAY_REPLY = "CHECKOUT-42. 96 people couldn’t pay today.";
+
+async function top(locator: Locator): Promise<number> {
+  return (await boxOf(locator)).y;
+}
+
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("Missing box");
+  return box;
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`a day of issues folds, and one opens in place, ${theme}`, async ({
+    page,
+  }) => {
+    for (const width of WIDTHS) {
+      await open(page, width, `scene=busy-day&theme=${theme}`);
+      const dividers = page.getByTestId("outside-fold");
+      await expect(dividers).toHaveText(BUSY_DAY_DIVIDERS);
+      await expect(page.getByTestId("external-event")).toHaveCount(0);
+      const question = page.getByText(BUSY_DAY_QUESTION);
+      const reply = page.getByText(BUSY_DAY_REPLY);
+      await expect(question).toBeVisible();
+      await expect(reply).toBeVisible();
+      await nextFrames(page, 2);
+      expect(await top(question)).toBeGreaterThan(await top(dividers.nth(3)));
+      expect(await top(reply)).toBeGreaterThan(await top(question));
+      expect(await pageWidth(page)).toBeLessThanOrEqual(width);
+      await saveShot(page, `busy-day-${theme}-${String(width)}.png`);
+
+      const toggles = dividers.getByRole("button");
+      await toggles.nth(1).click();
+      await expect(toggles.nth(1)).toHaveAttribute("aria-expanded", "true");
+      for (const closed of [0, 2, 3]) {
+        await expect(toggles.nth(closed)).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        );
+      }
+      const card = page.getByTestId("external-event");
+      await expect(card).toHaveCount(1);
+      const answer = page.getByText(/^Carts with a removed coupon/);
+      await expect(answer).toBeVisible();
+      await nextFrames(page, 2);
+      const toggleBox = await boxOf(toggles.nth(1));
+      const cardBox = await boxOf(card);
+      const answerBox = await boxOf(answer);
+      const nextTop = await top(dividers.nth(2));
+      expect(
+        cardBox.y - (toggleBox.y + toggleBox.height),
+      ).toBeGreaterThanOrEqual(8);
+      expect(answerBox.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height);
+      expect(answerBox.y + answerBox.height).toBeLessThanOrEqual(nextTop);
+      expect(await pageWidth(page)).toBeLessThanOrEqual(width);
+      await saveShot(page, `busy-day-open-${theme}-${String(width)}.png`);
+
+      await toggles.nth(1).click();
+      await expect(toggles.nth(1)).toHaveAttribute("aria-expanded", "false");
+      await expect(card).toHaveCount(0);
+    }
+  });
+}
+
+test("the Detailed view folds no issue", async ({ page }) => {
+  for (const width of WIDTHS) {
+    await open(page, width, "scene=busy-day&detailed=1");
+    await expect(page.getByTestId("external-event")).toHaveCount(4);
+    await expect(page.getByTestId("outside-fold")).toHaveCount(0);
+  }
 });

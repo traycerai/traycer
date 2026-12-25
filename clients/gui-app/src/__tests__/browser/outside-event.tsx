@@ -4,13 +4,18 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { mountFixturePage } from "./chat-tree-fixture-session";
 import { OutsideEventBot } from "./outside-event-bot";
 import { SavedConversation } from "./saved-conversation";
-import { savedToolCall, savedTurn } from "./saved-conversation-messages";
+import {
+  SAVED_CONVERSATION_VIEWER_ID,
+  savedToolCall,
+  savedTurn,
+} from "./saved-conversation-messages";
 
 /**
  * What a trigger brings into a chat, and what the bot says about it:
  * `?scene=worker` is a worker's chat, `?scene=incident` the bot's own,
  * `?scene=paused` that one with its trigger paused, `?scene=missed` several
- * events in one message.
+ * events in one message, `?scene=busy-day` four issues answered one after
+ * another, then a question of the person's.
  */
 
 const BOT_NAME = "Incident triage";
@@ -19,7 +24,12 @@ const TRIGGER_ID = "trigger-1";
 const EVENT_TEXT =
   "Sentry issue CHECKOUT-42 was created in checkout-web. Read it before you answer.";
 
-const EVENT: ExternalUserMessage = {
+const ANSWER =
+  "Carts with a removed coupon reach the summary page without a total. It started with today’s 14:20 release.";
+
+const EVENT: ExternalUserMessage & {
+  readonly event: NonNullable<ExternalUserMessage["event"]>;
+} = {
   kind: "external",
   content: {
     type: "doc",
@@ -45,20 +55,30 @@ const EVENT: ExternalUserMessage = {
   },
 };
 
-function arrival(message: ExternalUserMessage): Message {
+function arrival(
+  messageId: string,
+  at: number,
+  message: ExternalUserMessage,
+): Message {
   return {
     role: "user",
-    messageId: EVENT_ID,
+    messageId,
     sender: { type: "user", userId: "system" },
     message,
-    timestamp: 1_000,
+    timestamp: at,
     sessionAnchor: null,
   };
 }
 
-function answer(message: string): Message {
-  return savedTurn("turn-1", BOT_NAME, [
-    savedToolCall("reply-1", "traycer_reply", 1_020, {
+/** The bot's message to the person, on the issue `eventId` names or on none. */
+function answer(
+  turnId: string,
+  at: number,
+  eventId: string | null,
+  message: string,
+): Message {
+  const turn = savedTurn(turnId, BOT_NAME, [
+    savedToolCall(`reply-${turnId}`, "traycer_reply", at + 10, {
       detail: "Reply",
       stamps: {
         agentMessageSend: {
@@ -67,9 +87,91 @@ function answer(message: string): Message {
           responseId: null,
           expectReply: false,
         },
+        ...(eventId === null ? {} : { answersEvent: { messageId: eventId } }),
       },
     }),
   ]);
+  return { ...turn, startedAt: at, timestamp: at };
+}
+
+const BUSY_DAY_ISSUES = [
+  {
+    reference: "API-118",
+    title: "TimeoutError: The inventory service did not answer in 10 s",
+    project: "api",
+    answer: "The inventory service was restarting. It answers again.",
+  },
+  {
+    reference: "CHECKOUT-42",
+    title: EVENT.event.title,
+    project: "checkout-web",
+    answer: ANSWER,
+  },
+  {
+    reference: "PAYMENTS-9",
+    title: "CardError: The bank refused the card",
+    project: "payments",
+    answer: "Two cards were refused by their bank. Nothing to fix.",
+  },
+  {
+    reference: "API-121",
+    title: "RangeError: Invalid time value",
+    project: "api",
+    answer: "One old app version sends an empty date. The rest is unaffected.",
+  },
+];
+
+const BUSY_DAY_AT = new Date(2026, 11, 25, 9, 10).getTime();
+
+function busyDay(): Message[] {
+  return [
+    ...BUSY_DAY_ISSUES.flatMap(
+      ({ reference, title, project, answer: words }, index) => [
+        arrival(reference, BUSY_DAY_AT + index * 600_000, {
+          ...EVENT,
+          event: {
+            ...EVENT.event,
+            title,
+            reference,
+            facts: ["Issue created", "Error", project],
+            triggers: [],
+          },
+        }),
+        answer(
+          `turn-${reference}`,
+          BUSY_DAY_AT + index * 600_000 + 60_000,
+          reference,
+          words,
+        ),
+      ],
+    ),
+    {
+      role: "user",
+      messageId: "question",
+      sender: { type: "user", userId: SAVED_CONVERSATION_VIEWER_ID },
+      message: {
+        kind: "user",
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Which of these is worst?" }],
+            },
+          ],
+        },
+        browserAnnotations: [],
+      },
+      timestamp: BUSY_DAY_AT + 3_600_000,
+      sessionAnchor: null,
+    },
+    answer(
+      "turn-question",
+      BUSY_DAY_AT + 3_660_000,
+      null,
+      "CHECKOUT-42. 96 people couldn’t pay today.",
+    ),
+  ];
 }
 
 const MISSED_ISSUES = [
@@ -104,28 +206,41 @@ const MISSED: ExternalUserMessage = {
   },
 };
 
-const scene = new URLSearchParams(window.location.search).get("scene");
-const worker = scene === "worker";
-const messages =
-  scene === "missed"
-    ? [
-        arrival(MISSED),
+function sceneMessages(scene: string | null): Message[] {
+  switch (scene) {
+    case "busy-day":
+      return busyDay();
+    case "missed":
+      return [
+        arrival(EVENT_ID, 1_000, MISSED),
         answer(
+          "turn-1",
+          1_010,
+          EVENT_ID,
           "4 issues came in while Sentry was disconnected. 1 is fatal, so I’m starting with it.",
         ),
-      ]
-    : [
-        arrival(EVENT),
+      ];
+    default:
+      return [
+        arrival(EVENT_ID, 1_000, EVENT),
         answer(
-          "Carts with a removed coupon reach the summary page without a total. It started with today’s 14:20 release.\n\nI can open a pull request that handles the empty total.",
+          "turn-1",
+          1_010,
+          EVENT_ID,
+          `${ANSWER}\n\nI can open a pull request that handles the empty total.`,
         ),
       ];
+  }
+}
+
+const scene = new URLSearchParams(window.location.search).get("scene");
+const worker = scene === "worker";
 mountFixturePage(() => (
   <OutsideEventBot bindingId={TRIGGER_ID} paused={scene === "paused"} added>
     <SavedConversation
       botName={worker ? "Sentry triage" : BOT_NAME}
       kind={worker ? "agent" : "bot"}
-      messages={messages}
+      messages={sceneMessages(scene)}
     />
   </OutsideEventBot>
 ));

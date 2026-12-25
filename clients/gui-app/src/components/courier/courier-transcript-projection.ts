@@ -930,7 +930,7 @@ function isUnsettledSetupLine(row: ChatMessage): boolean {
  * open the bot is waiting, not typing, so its turn is drawn as not running.
  * An approval the judge still holds is the bot's own wait.
  */
-function waitsOnPerson(
+export function waitsOnPerson(
   segment: MessageSegment,
   judging: ReadonlySet<string>,
 ): boolean {
