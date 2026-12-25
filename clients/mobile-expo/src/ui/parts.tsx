@@ -22,13 +22,17 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { common, useAppearance } from "./appearance";
 import type { Panel } from "./navigation";
+export * from "./shell/controls";
+export * from "./shell/menu";
+export * from "./shell/rows";
+export { toast } from "./shell/toast";
+export type { MenuItem } from "./shell/bar";
 export type Icon = ComponentProps<typeof Feather>["name"];
 export const icons: Record<Panel, Icon> = {
   bots: "cpu",
   artifacts: "copy",
   chats: "users",
   threads: "message-square",
-  skills: "zap",
   terminals: "terminal",
   browsers: "globe",
   simulators: "smartphone",
@@ -52,11 +56,11 @@ export const layout = StyleSheet.create({
     fontSize: 11,
     letterSpacing: 0.65,
     textTransform: "uppercase",
-    fontFamily: "Figtree_500Medium",
+    fontWeight: "500",
   },
-  title: { fontSize: 16, fontFamily: "Figtree_600SemiBold", flexShrink: 1 },
-  label: { fontFamily: "Figtree_400Regular", fontSize: 14, lineHeight: 19 },
-  sub: { fontFamily: "Figtree_400Regular", fontSize: 12, lineHeight: 17 },
+  title: { fontSize: 16, fontWeight: "600", flexShrink: 1 },
+  label: { fontSize: 14, lineHeight: 19 },
+  sub: { fontSize: 12, lineHeight: 17 },
 });
 export function Button({
   icon,
@@ -200,6 +204,7 @@ export function Choices({
               <Pressable
                 key={row.title + index}
                 accessibilityRole="button"
+                accessibilityLabel={row.title}
                 onPress={() => {
                   close();
                   row.action();

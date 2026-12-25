@@ -1,639 +1,348 @@
-import { nextDraft, type TaskDrafts } from "./create/taskDrafts";
-import { type InitialWorkspace, saveOpenTasks } from "./openTasks";
-import { ChatHost } from "./ChatHost";
-import { ChatIdentity } from "./ChatIdentity";
-import Feather from "@expo/vector-icons/Feather";
-import { useCallback, useEffect, useState } from "react";
 import {
-  Alert,
-  AppState,
-  BackHandler,
-  Keyboard,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import type { Chat, ComputerClient, Task } from "../client";
-import { common, Loading, useAppearance } from "./appearance";
-import { BotSwitcher } from "./chat/BotSwitcher";
-import { ChatBar } from "./chat/Chrome";
-import { ChatScreen } from "./ChatScreen";
-import { CreatePage } from "./create";
-import type { Drafts } from "./drafts";
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Alert, BackHandler, Keyboard, Platform, View } from "react-native";
+import { FullWindowOverlay } from "react-native-screens";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import type { Computer, ComputerClient } from "../client";
+import { common } from "./appearance";
+import { DiagramEngine } from "./chat/markdown/diagram/engine";
+import { RequestWatch } from "./create/dashboard/changes/drafts";
+import { FACTORY_TEXT, startNewTask } from "./create/drafts/open";
+import { SandboxSends } from "./create/home/SandboxSends";
 import { History } from "./History";
+import { HomePage } from "./inbox/home/HomePage";
+import { InboxWatch } from "./inbox/InboxWatch";
+import { panels } from "./navigation";
+import { endFirstRunGuide } from "./onboarding/FirstRunTip";
+import { Notifications } from "./Notifications";
+import { SearchScreen } from "./search/SearchScreen";
+import { Computers } from "./shell/Computers";
+import { Drawer, useDrawerForm } from "./shell/Drawer";
+import { sidebarKept } from "./shell/drawer-settings";
+import { EMPTY_FRAME, reduceFrame, type SavedFrame } from "./shell/frame";
+import { FrameContext, type Trouble } from "./shell/frame-context";
 import {
-  createRequestTracker,
-  closeTask,
-  mergeRows,
-  panels,
-  sectionFor,
-  visit,
-  type Page,
-  type Panel,
-  type Trail,
-} from "./navigation";
-import { loadNotices, Notifications } from "./Notifications";
-import { Button, Choices, Drawer, icons, layout, type Icon } from "./parts";
-import { SettingsPage } from "./settings";
+  type Navigator,
+  NavigatorContext,
+  type Stage as StageValue,
+  StageContext,
+  useStage,
+} from "./shell/navigator";
+import { Settings } from "./shell/screens";
+import { saveFrame } from "./shell/session";
+import { AppStack, dismissAll, presentSheet, pushRoot } from "./shell/stack";
+import { Stage } from "./shell/Stage";
+import { StoreRepair } from "./shell/StoreRepair";
+import { receiveTargets } from "./shell/targets";
+import { PanelBody, panelFor, switchPanel, TaskPanel } from "./shell/TaskPanel";
+import { Toasts } from "./shell/toast";
+import { ToastBridge } from "./settings/agents/runtime/toasts";
+import { BellWatch, useAttention } from "./shell/BellButton";
+import { FrameWatch } from "./shell/FrameWatch";
+import { useTrail } from "./shell/useTrail";
 import { Sidebar } from "./Sidebar";
-import { PanelContent, TaskSheet } from "./TaskViews";
+import { openChatSettings, startNewChat } from "./task";
 
-type Choice = { title: string; icon: Icon; action: () => void };
-type Dialog = "switcher" | "sidebar" | "task" | "menu" | "tabs" | null;
-export function Shell({
-  computer,
-  hostId,
-  drafts,
-  initial,
-  draft,
-  changeDraft,
-  switchHost,
-  signOut,
-}: {
-  computer: ComputerClient;
-  hostId: string;
-  drafts: Drafts;
-  initial: InitialWorkspace;
-  draft: TaskDrafts;
-  changeDraft: (text: TaskDrafts) => void;
-  switchHost: () => void;
+interface Props {
+  userId: string | null;
+  sample: boolean;
+  saved: SavedFrame | null;
+  /** Null until the first computer answers. */
+  computer: ComputerClient | null;
+  hostId: string | null;
+  trouble: Trouble | null;
+  retry: () => void;
+  computers: () => Promise<readonly Computer[]>;
+  useComputer: (computer: Computer) => void;
   signOut: () => void;
-}) {
-  const { colors } = useAppearance();
-  const sample = computer.remote === null;
-  const [trail, navigate] = useState<Trail>({
-    pages: [initial.page],
-    index: 0,
-  });
-  const page = trail.pages[trail.index];
-  const [dialog, show] = useState<Dialog>(null);
-  const [tabs, setTabs] = useState(initial.tabs);
-  const [tabsEdited, editTabs] = useState(false);
-  const [unresolved, setUnresolved] = useState<readonly string[]>(
-    initial.unresolved ?? [],
+}
+
+function Home() {
+  return <HomePage computer={useStage().computer} />;
+}
+
+/** The signed-in app: the task list, the page beside it, and the screens above. */
+export function Shell(props: Props) {
+  const { userId, sample, computer, hostId, trouble, retry } = props;
+  const [frame, dispatch] = useReducer(
+    reduceFrame,
+    props.saved?.frame ?? EMPTY_FRAME,
   );
-  const recover = useCallback(
-    (tasks: readonly Task[], remaining: readonly string[]) => {
-      setUnresolved(remaining);
-      setTabs((prev) => mergeRows(prev, tasks));
-    },
-    [],
-  );
-  const [excluded, exclude] = useState<string[]>([]);
-  const focus = trail.pages
-    .slice(0, trail.index + 1)
-    .reverse()
-    .find(
-      (entry) =>
-        entry.type === "task" ||
-        (entry.type === "create" && entry.kind === "task"),
-    );
+  const form = useDrawerForm();
+  const docked = form !== "drawer";
+  const [pulled, setPulled] = useState(false);
+  const [beside, setBeside] = useState(false);
+  const kept = useSyncExternalStore(sidebarKept.subscribe, sidebarKept.get);
+  const open = !docked ? pulled : form === "docked" ? beside : kept;
+  const [depth, setDepth] = useState(0);
+  const attention = useAttention();
+  const trail = useTrail(frame, dispatch);
+  const steps = useSettingsStore((state) => state.mobileSwipeHistory);
+
+  // The start tries this computer first, so a launch without one keeps it.
+  const lastHostId = useRef(props.saved?.hostId ?? null);
   useEffect(() => {
-    // A restore or background repair is never a user edit. Do not overwrite
-    // saved tabs if a cold host returned a partial list or a fallback draft.
-    if (focus && (focus !== initial.page || tabsEdited))
-      saveOpenTasks(computer, tabs, focus, unresolved);
-  }, [computer, tabs, focus, initial, unresolved, tabsEdited]);
-  const [opened, setOpened] = useState(() => {
-    const entries = new Map<string, readonly Chat[]>();
-    if (initial.page.type === "task" && initial.page.chat)
-      entries.set(initial.page.task.id, [initial.page.chat]);
-    return entries;
+    lastHostId.current = hostId ?? lastHostId.current;
+    if (!sample) saveFrame(userId, { hostId: lastHostId.current, frame });
+  }, [userId, sample, hostId, frame]);
+
+  const now = { ...props, frame, open, docked, form };
+  const latest = useRef(now);
+  useLayoutEffect(() => {
+    latest.current = now;
   });
-  const [editing, setEditing] = useState<Chat | null>(null);
-  function edit(c: Chat) {
-    // iOS must finish dismissing its task sheet before presenting the editor.
-    if (dialog !== "task" || Platform.OS !== "ios") dismiss();
-    setEditing(c);
-  }
-  const [panel, choose] = useState<Panel>(
-    initial.page.type === "task" ? initial.page.panel : "bots",
-  );
-  const [headerHeight, measureHeader] = useState(0);
-  const [pending, wait] = useState(false);
-  const [needs, mark] = useState(new Map<string, number>());
-  const [intent] = useState(createRequestTracker);
-  const task = page.type === "task" ? page.task : null;
-  const chat = page.type === "task" ? page.chat : null;
-  const last = task ? (opened.get(task.id)?.[0] ?? null) : null;
-  const title =
-    page.type === "task"
-      ? (page.chat?.title ?? panels[page.panel])
-      : page.type === "create"
-        ? "New " + page.kind
-        : page.type === "notifications"
-          ? "Notifications"
-          : "History";
-  useEffect(() => {
-    let active = true;
-    const refresh = () =>
-      void loadNotices(computer, "attention").then(
-        (notices) => {
-          if (!active) return;
-          const counts = new Map<string, number>();
-          for (const n of notices)
-            if (n.epicId) counts.set(n.epicId, 1 + (counts.get(n.epicId) ?? 0));
-          mark(counts);
-        },
-        () => undefined,
-      );
-    refresh();
-    const listener = AppState.addEventListener("change", (state) => {
-      if (state === "active") refresh();
-    });
-    return () => {
-      active = false;
-      listener.remove();
-      intent.cancel();
+
+  const go = useMemo((): Navigator => {
+    const closeDrawer = () => {
+      setPulled(false);
     };
-  }, [computer, intent]);
-  function dismiss() {
-    show(null);
-    wait(false);
-    intent.cancel();
-  }
-  function go(next: Page) {
-    dismiss();
-    navigate((prev) => visit(prev, next));
-  }
-  function move(step: number) {
-    dismiss();
-    navigate((prev) => {
-      const current = prev.pages[prev.index];
-      const pages =
-        step < 0 && current.type === "create" && current.kind !== "task"
-          ? prev.pages.slice(0, prev.index)
-          : prev.pages;
-      return {
-        pages,
-        index: Math.max(0, Math.min(prev.index + step, pages.length - 1)),
-      };
-    });
-  }
-  function back() {
-    if (dialog || pending) {
-      dismiss();
-      return;
-    }
-    if (trail.index) move(-1);
-    else show("sidebar");
-  }
-  useEffect(() => {
-    if (page.type === "settings") return;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      back();
-      return true;
-    });
-    return () => sub.remove();
-  });
-  const visibleTask = dialog === "task";
-  function showTask() {
-    Keyboard.dismiss();
-    show("task");
-  }
-  function display(item: Task, selected: Chat | null, section: Panel) {
-    editTabs(true);
-    setUnresolved((ids) =>
-      ids.includes(item.id) ? ids.filter((id) => id !== item.id) : ids,
-    );
-    setTabs((rows) => mergeRows(rows, [item]));
-    if (selected)
-      setOpened((prev) =>
-        new Map(prev).set(item.id, [
-          selected,
-          ...(prev.get(item.id) ?? []).filter((c) => c.id !== selected.id),
-        ]),
-      );
-    choose(section);
-    go({ type: "task", task: item, chat: selected, panel: section });
-  }
-  function openChat(item: Task, selected: Chat) {
-    display(item, selected, sectionFor(selected));
-  }
-  async function openTask(
-    item: Task,
-    wanted: Chat | null,
-    targetId?: string | null,
-  ) {
-    const current = wanted ?? (!targetId ? opened.get(item.id)?.[0] : null);
-    if (current) {
-      openChat(item, current);
-      return;
-    }
-    const currentRequest = intent.start();
-    show(null);
-    wait(true);
-    try {
-      const rows = await computer.chats(item.id);
-      if (!currentRequest()) return;
-      const selected = targetId
-        ? rows.find((c) => c.id === targetId)
-        : (rows.find((c) => c.kind === "bot" && !c.remoteHostId) ??
-          rows.find((c) => c.kind === "bot") ??
-          rows[0]);
-      if (selected) openChat(item, selected);
-      else {
-        display(item, null, "bots");
-        show("task");
-      }
-    } catch {
-      if (!currentRequest()) return;
-      wait(false);
-      Alert.alert(
-        "Couldn’t load chats",
-        "Try another computer or open the task panels here.",
-        [
-          { text: "Cancel" },
-          { text: "Open panels", onPress: () => display(item, null, "bots") },
-          { text: "Switch computer", onPress: switchHost },
-        ],
-      );
-    }
-  }
-  function close(item: Task) {
-    dismiss();
-    editTabs(true);
-    setTabs((prev) => prev.filter((t) => t.id !== item.id));
-    setOpened((prev) => {
-      const next = new Map(prev);
-      next.delete(item.id);
-      return next;
-    });
-    navigate((prev) => closeTask(prev, item.id));
-  }
-  function create(kind: "task" | "factory" | "worker" | "bot") {
-    if (kind === "task") changeDraft(nextDraft(draft, ""));
-    go({
-      type: "create",
-      kind,
-      task: kind === "worker" || kind === "bot" ? task : null,
-    });
-  }
-  const history = () => go({ type: "history" });
-  const notifications = () => go({ type: "notifications" });
-  const settings = () => go({ type: "settings" });
-  const menu: Choice[] = [
-    { title: "New task", icon: "plus", action: () => create("task") },
-    { title: "New factory", icon: "box", action: () => create("factory") },
-    { title: "History", icon: "clock", action: history },
-    { title: "Settings", icon: "settings", action: settings },
-    { title: "Switch computer", icon: "monitor", action: switchHost },
-    {
-      title: sample ? "Exit sample" : "Sign out",
-      icon: "log-out",
-      action: signOut,
-    },
-  ];
-  const tabChoices: Choice[] = task
-    ? [
-        ...(opened.get(task.id) ?? []).map((c) => ({
-          title: c.title,
-          icon: icons[sectionFor(c)],
-          action: () => openChat(task, c),
-        })),
-        { title: "In this task", icon: "list", action: showTask },
-        { title: "New bot", icon: "plus", action: () => create("bot") },
-      ]
-    : [];
-  const content =
-    page.type === "settings" ? (
-      <SettingsPage
-        initialSection={page.section}
-        computer={computer}
-        name={computer.name}
-        onSwitch={switchHost}
-        onSignOut={signOut}
-        onStart={() => create("task")}
-        onClose={back}
-      />
-    ) : page.type === "history" ? (
-      <History
-        computer={computer}
-        open={(item) => void openTask(item, null)}
-        create={() => create("task")}
-      />
-    ) : page.type === "notifications" ? (
-      <Notifications
-        computer={computer}
-        open={(id, chatId) =>
-          void openTask(
-            tabs.find((t) => t.id === id) ?? { id, title: "Task" },
-            null,
-            chatId,
-          )
-        }
-      />
-    ) : page.type === "create" ? (
-      <CreatePage
-        computer={computer}
-        kind={page.kind}
-        task={page.task}
-        draft={draft}
-        changeDraft={changeDraft}
-        switchHost={switchHost}
-        onCancel={page.kind === "task" ? () => show("sidebar") : back}
-        onCreated={(item, newChat, initial) => {
-          if (page.kind === "task") changeDraft({ ...draft, text: "" });
-          computer.addSample?.(item, newChat, initial);
-          if (newChat) openChat(item, newChat);
-          else display(item, null, "bots");
-        }}
-      />
-    ) : (
-      page.type === "task" &&
-      (page.chat ? (
-        <ChatHost computer={computer} task={page.task} chat={page.chat}>
-          {(owner, selected) => (
-            <ChatScreen
-              computer={owner}
-              hostId={owner.remote?.hostId ?? hostId}
-              taskId={page.task.id}
-              chat={selected}
-              headerHeight={headerHeight}
-              drafts={drafts}
-              sample={sample}
-            />
-          )}
-        </ChatHost>
-      ) : (
-        <PanelContent
-          edit={edit}
-          computer={computer}
-          task={page.task}
-          panel={page.panel}
-          open={(item) => openChat(page.task, item)}
-          create={create}
-        />
-      ))
-    );
-  const home = page.type === "create" && page.kind === "task";
-  const isSettings = page.type === "settings";
-  return (
-    <View style={common.fill}>
-      <Drawer
-        open={dialog === "sidebar"}
-        enabled={
-          !isSettings && !pending && (dialog === null || dialog === "sidebar")
-        }
-        show={show}
-        sidebar={
-          <Sidebar
-            computer={computer}
-            tabs={tabs}
-            unresolved={unresolved}
-            recover={recover}
-            excluded={excluded}
-            exclude={exclude}
-            current={task?.id ?? null}
-            needs={needs}
-            back={trail.index ? () => move(-1) : null}
-            forward={
-              trail.index < trail.pages.length - 1 ? () => move(1) : null
-            }
-            history={history}
-            notifications={notifications}
-            settings={settings}
-            switchHost={() => {
-              dismiss();
-              switchHost();
-            }}
-            signOut={signOut}
-            create={create}
-            close={close}
-            open={(item, selected) => void openTask(item, selected)}
-            showPanels={(item) => {
-              if (item.id !== task?.id) display(item, null, "bots");
-              choose("bots");
-              show("task");
-            }}
-          />
-        }
-      >
-        <SafeAreaView
-          edges={
-            chat ? ["top", "left", "right"] : ["top", "left", "right", "bottom"]
-          }
-          style={[common.fill, { backgroundColor: colors.background }]}
-        >
-          <View style={common.fill}>
-            {chat && task ? (
-              <ChatBar
-                chat={chat}
-                task={task}
-                measure={measureHeader}
-                sidebar={() => show("sidebar")}
-                badge={needs.size > 0}
-                panels={showTask}
-                tabs={() => {
-                  Keyboard.dismiss();
-                  show(dialog === "switcher" ? null : "switcher");
-                }}
-                edit={() => edit(chat)}
-              >
-                {dialog === "switcher" && (
-                  <BotSwitcher
-                    key={task.id}
-                    computer={computer}
-                    task={task}
-                    chat={chat}
-                    recent={opened.get(task.id) ?? []}
-                    close={dismiss}
-                    open={(item) => openChat(task, item)}
-                    edit={() => edit(chat)}
-                    create={() => create("bot")}
-                  />
-                )}
-              </ChatBar>
-            ) : (
-              !isSettings && (
-                <View
-                  style={[
-                    layout.row,
-                    {
-                      backgroundColor: colors.background,
-                      borderBottomWidth: StyleSheet.hairlineWidth,
-                      borderColor: colors.border,
-                      paddingHorizontal: 4,
-                      gap: 0,
-                      minHeight: 48,
-                    },
-                  ]}
-                >
-                  <Button
-                    icon="menu"
-                    label="Tasks and factories"
-                    onPress={() => show("sidebar")}
-                  />
-                  {!home && !task ? (
-                    <Button icon="chevron-left" label="Back" onPress={back} />
-                  ) : null}
-                  {home ? (
-                    <>
-                      <View style={common.fill} />
-                      <Button
-                        icon="pie-chart"
-                        label="Usage"
-                        onPress={() =>
-                          go({ type: "settings", section: "Usage" })
-                        }
-                      />
-                      <Button
-                        icon="cpu"
-                        label="Host resources"
-                        onPress={() =>
-                          go({ type: "settings", section: "Overview" })
-                        }
-                      />
-                    </>
-                  ) : page.type === "task" ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Open tabs"
-                      onPress={() => show("tabs")}
-                      style={[
-                        layout.row,
-                        { flex: 1, minHeight: 44, paddingLeft: 4 },
-                      ]}
-                    >
-                      <Feather
-                        name={icons[page.panel]}
-                        size={16}
-                        color={colors.muted}
-                      />
-                      <Text
-                        numberOfLines={1}
-                        style={[layout.title, { color: colors.text }]}
-                      >
-                        {title}
-                      </Text>
-                      <Feather
-                        name="chevron-down"
-                        color={colors.muted}
-                        size={14}
-                      />
-                    </Pressable>
-                  ) : (
-                    <Text
-                      numberOfLines={1}
-                      style={[layout.title, { flex: 1, color: colors.text }]}
-                    >
-                      {title}
-                    </Text>
-                  )}
-                  {page.type !== "notifications" && (
-                    <Button
-                      icon="bell"
-                      label="Notifications"
-                      badge={needs.size > 0}
-                      onPress={notifications}
-                    />
-                  )}
-                  {task ? (
-                    <Button
-                      icon="more-horizontal"
-                      label="Show what is in this task"
-                      onPress={showTask}
-                    />
-                  ) : page.type === "history" ? (
-                    <Button
-                      icon="plus"
-                      label="New task"
-                      onPress={() => create("task")}
-                    />
-                  ) : null}
-                  {!home && !task && (
-                    <Button
-                      icon="more-horizontal"
-                      label="More"
-                      onPress={() => show("menu")}
-                    />
-                  )}
-                </View>
-              )
-            )}
-            {content}
-            {pending && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Cancel opening task"
-                onPress={dismiss}
-                style={[
-                  StyleSheet.absoluteFill,
-                  { backgroundColor: colors.background, opacity: 0.93 },
-                ]}
-              >
-                <Loading label="Opening task…" />
-              </Pressable>
-            )}
-          </View>
-        </SafeAreaView>
-      </Drawer>
-      {visibleTask && task && (
-        <TaskSheet
-          closingForEdit={!!editing}
-          close={dismiss}
-          edit={edit}
-          computer={computer}
-          task={task}
-          panel={panel}
-          open={(item) => openChat(task, item)}
-          create={create}
-          last={chat ?? last}
-          choose={choose}
-          expand={() => display(task, null, panel)}
-        />
-      )}
-      {editing && task && !visibleTask && (
-        <ChatHost
-          computer={computer}
-          task={task}
-          chat={editing}
-          cancel={() => setEditing(null)}
-        >
-          {(owner, selected) => (
-            <ChatIdentity
-              computer={owner}
-              task={task}
-              chat={selected}
-              close={() => setEditing(null)}
-              onSave={(updated) => {
-                computer.editSample?.(task.id, updated);
-                setOpened((prev) =>
-                  new Map(prev).set(
-                    task.id,
-                    (prev.get(task.id) ?? []).map((c) =>
-                      c.id === updated.id ? updated : c,
-                    ),
-                  ),
-                );
-                navigate((prev) => ({
-                  ...prev,
-                  pages: prev.pages.map((entry) =>
-                    entry.type === "task" &&
-                    entry.task.id === task.id &&
-                    entry.chat?.id === updated.id
-                      ? { ...entry, chat: updated }
-                      : entry,
-                  ),
-                }));
+    // A place is never under a sheet or a pushed screen.
+    const arrive = () => {
+      Keyboard.dismiss();
+      dismissAll();
+      closeDrawer();
+    };
+    const root = (screen: Parameters<Navigator["pushRoot"]>[0]) => {
+      const { open: covered, docked: beside } = latest.current;
+      pushRoot(screen, !covered || beside);
+      closeDrawer();
+    };
+    const readComputers = () => latest.current.computers();
+    const navigator: Navigator = {
+      home() {
+        arrive();
+        dispatch({ type: "home" });
+      },
+      newTask(text) {
+        arrive();
+        startNewTask(text);
+        dispatch({ type: "home" });
+      },
+      newFactory() {
+        arrive();
+        startNewTask(FACTORY_TEXT);
+        dispatch({ type: "home" });
+      },
+      openTask(task) {
+        arrive();
+        endFirstRunGuide();
+        dispatch({ type: "open", task, chatId: null, focus: null });
+      },
+      openChat(task, chat, focus) {
+        arrive();
+        endFirstRunGuide();
+        dispatch({ type: "chat", task, chat, focus });
+      },
+      openChatId(task, chatId, focus) {
+        arrive();
+        endFirstRunGuide();
+        dispatch({ type: "open", task, chatId, focus });
+      },
+      openPanel(task, panel) {
+        Keyboard.dismiss();
+        if (switchPanel(task.id, panel)) return;
+        presentSheet({
+          title: task.title,
+          detents: "half",
+          render: () => <TaskPanel task={task} initial={panel} />,
+        });
+      },
+      openPanelScreen: (task, panel) =>
+        root({
+          title: panels[panel],
+          render: () => <PanelBody task={task} panel={panel} />,
+        }),
+      newChat(task, kind) {
+        const { computer: client } = latest.current;
+        if (client) startNewChat({ navigator, computer: client, task, kind });
+      },
+      editChat(task, chat) {
+        const { computer: client } = latest.current;
+        if (client) openChatSettings(navigator, client, task, chat);
+      },
+      closeTask: (taskId) => dispatch({ type: "close", taskId }),
+
+      openDrawer() {
+        Keyboard.dismiss();
+        const { form: shape, open: shown } = latest.current;
+        if (shape === "drawer") setPulled(true);
+        else if (shape === "docked") setBeside(!shown);
+        else sidebarKept.set(!shown);
+      },
+      openHomePage: () => root({ title: "Home", render: () => <Home /> }),
+      openHistory: () => root({ title: "History", render: () => <History /> }),
+      openNotifications: () =>
+        presentSheet({
+          title: "Notifications",
+          detents: "full",
+          render: () => <Notifications />,
+        }),
+      openSearch: () =>
+        root({ title: "Search", render: () => <SearchScreen query={null} /> }),
+      openSettings: (section) =>
+        presentSheet({
+          title: "Settings",
+          detents: "full",
+          bare: true,
+          render: () => <Settings section={section} />,
+        }),
+      switchComputer: () =>
+        presentSheet({
+          title: "Hosts",
+          detents: "half",
+          offline: true,
+          render: () => (
+            <Computers
+              read={readComputers}
+              currentId={latest.current.hostId}
+              choose={(item) => {
+                dismissAll();
+                latest.current.useComputer(item);
               }}
             />
-          )}
-        </ChatHost>
-      )}
-      {dialog === "menu" && (
-        <Choices
-          title={task?.title ?? computer.name}
-          options={menu}
-          close={dismiss}
-        />
-      )}
-      {dialog === "tabs" && task && (
-        <Choices title={task.title} close={dismiss} options={tabChoices} />
-      )}
-    </View>
+          ),
+        }),
+      signOut: () => {
+        if (latest.current.sample) latest.current.signOut();
+        else
+          Alert.alert(
+            "Sign out?",
+            "You’ll need to sign in again to use Traycer in this app.",
+            [
+              { text: "Cancel", style: "cancel" },
+              {
+                text: "Sign out",
+                style: "destructive",
+                onPress: () => {
+                  dismissAll();
+                  latest.current.signOut();
+                },
+              },
+            ],
+          );
+      },
+
+      push: (screen) => root(screen),
+      pushRoot: (screen) => root(screen),
+      present: presentSheet,
+      back: () => undefined,
+      dismissAll,
+    };
+    return navigator;
+  }, []);
+
+  useEffect(
+    () =>
+      receiveTargets((target) => {
+        if (target.kind === "notifications") go.openNotifications();
+        else if (target.kind === "settings") go.openSettings(target.section);
+        else {
+          const { taskId, chatId, focus } = target;
+          const held = latest.current.frame.tabs.find(
+            (tab) => tab.task.id === taskId,
+          );
+          const task = held?.task ?? {
+            id: taskId,
+            title: target.title ?? "Task",
+          };
+          if (chatId) go.openChatId(task, chatId, focus);
+          else go.openTask(task);
+        }
+      }),
+    [go],
+  );
+  useEffect(() => {
+    if (!open || docked) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      setPulled(false);
+      return true;
+    });
+    return () => listener.remove();
+  }, [open, docked]);
+
+  const { place } = frame;
+  const task = place.kind === "home" ? null : place.task;
+  const chat = place.kind === "chat" ? place.chat : null;
+  const recent = task
+    ? frame.tabs.find((tab) => tab.task.id === task.id)?.chats
+    : undefined;
+  const stage = useMemo(
+    (): StageValue | null =>
+      computer && {
+        computer,
+        hostId: hostId ?? "",
+        task,
+        chat,
+        recent: recent ?? [],
+        attention,
+      },
+    [computer, hostId, task, chat, recent, attention],
+  );
+  const state = useMemo(
+    () => ({
+      frame,
+      dispatch,
+      computer,
+      hostId,
+      trouble,
+      retry,
+      userId,
+      sample,
+    }),
+    [frame, computer, hostId, trouble, retry, userId, sample],
+  );
+  const showPanel = useCallback(() => {
+    if (task) go.openPanel(task, panelFor(chat));
+  }, [go, task, chat]);
+  return (
+    <FrameContext value={state}>
+      <StageContext value={stage}>
+        <NavigatorContext value={go}>
+          <View style={common.fill}>
+            <Drawer
+              open={open}
+              onOpen={setPulled}
+              swipe={depth === 0}
+              onLeftEdge={steps ? trail.back : null}
+              onRightEdge={steps ? trail.forward : task ? showPanel : null}
+              sidebar={<Sidebar />}
+            >
+              <AppStack stage={Stage} onChange={setDepth} />
+            </Drawer>
+            <FrameWatch computer={computer} frame={frame} dispatch={dispatch} />
+            <InboxWatch />
+            <ToastBridge />
+            {computer && <BellWatch computer={computer} />}
+            {computer && <SandboxSends />}
+            {computer && <StoreRepair computer={computer} />}
+            {computer?.remote && task && (
+              <RequestWatch
+                key={task.id}
+                remote={computer.remote}
+                epicId={task.id}
+              />
+            )}
+            <DiagramEngine />
+            {Platform.OS === "ios" ? (
+              <FullWindowOverlay
+                unstable_accessibilityContainerViewIsModal={false}
+              >
+                <Toasts />
+              </FullWindowOverlay>
+            ) : (
+              <Toasts />
+            )}
+          </View>
+        </NavigatorContext>
+      </StageContext>
+    </FrameContext>
   );
 }

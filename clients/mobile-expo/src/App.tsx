@@ -1,37 +1,49 @@
-import { useFonts } from "expo-font";
-import { Figtree_400Regular } from "@expo-google-fonts/figtree/400Regular";
-import { Figtree_500Medium } from "@expo-google-fonts/figtree/500Medium";
-import { Figtree_600SemiBold } from "@expo-google-fonts/figtree/600SemiBold";
-import { Figtree_700Bold } from "@expo-google-fonts/figtree/700Bold";
+import * as SplashScreen from "expo-splash-screen";
 import { useEffect } from "react";
-import { AppState } from "react-native";
-import { SafeAreaProvider } from "react-native-safe-area-context";
-import { wakeHeldRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
-import { Prototype } from "./ui/Prototype";
-import { demo } from "./demo";
-import { staging } from "./staging";
+import { AppState, Settings } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KeyboardProvider } from "react-native-keyboard-controller";
+import {
+  initialWindowMetrics,
+  SafeAreaProvider,
+} from "react-native-safe-area-context";
+import type { Client } from "./client";
+import { setAppPresent } from "./live/presence";
+import { AppearanceProvider } from "./ui/appearance";
+import { AuthGate } from "./ui/auth/AuthGate";
+import { Workspace } from "./ui/Workspace";
+
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+
+const loadSample = async () => (await import("./live/sample/entry")).sample;
+/** Loaded when it is opened, so that no other launch waits for it. */
+const sample: Client = {
+  // `-LabStress 1` launches the performance workspace.
+  opensAtStart: (Settings.get("LabStress") ?? null) !== null,
+  restore: async () => (await loadSample()).restore(),
+  signIn: async (showCode, signal) =>
+    (await loadSample()).signIn(showCode, signal),
+};
 
 export function App() {
-  const [loaded, error] = useFonts({
-    Figtree_400Regular,
-    Figtree_500Medium,
-    Figtree_600SemiBold,
-    Figtree_700Bold,
-  });
+  useEffect(() => SplashScreen.hide(), []);
   useEffect(() => {
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active")
-        wakeHeldRemoteSessions("wake-foreground", {
-          probeFirst: true,
-          wakeProbe: null,
-        });
-    });
+    const subscription = AppState.addEventListener("change", (state) =>
+      setAppPresent(state === "active"),
+    );
     return () => subscription.remove();
   }, []);
-  if (!loaded && !error) return null;
   return (
-    <SafeAreaProvider>
-      <Prototype client={staging} demo={demo} />
-    </SafeAreaProvider>
+    <GestureHandlerRootView>
+      <KeyboardProvider>
+        <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+          <AppearanceProvider>
+            <AuthGate demo={sample}>
+              {(session) => <Workspace {...session} />}
+            </AuthGate>
+          </AppearanceProvider>
+        </SafeAreaProvider>
+      </KeyboardProvider>
+    </GestureHandlerRootView>
   );
 }
