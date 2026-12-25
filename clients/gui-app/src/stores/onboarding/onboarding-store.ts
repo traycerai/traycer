@@ -153,7 +153,6 @@ export const useOnboardingStore = create<OnboardingState>()(
       merge: (persistedState, currentState) => ({
         ...currentState,
         ...readOnboardingPersistedState(persistedState),
-        step: 0,
       }),
       partialize: (state) => ({
         completedAt: state.completedAt,
