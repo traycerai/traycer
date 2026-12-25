@@ -1,3 +1,4 @@
+import { createContext, useContext } from "react";
 import {
   useMobileStripForm,
   useSideStripDrawnCollapsed,
@@ -11,10 +12,18 @@ import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-pla
  * none.
  */
 export function useLiveAgentsInStrip(): boolean {
+  const listed = useContext(LiveAgentsListedContext);
   const placement = useTabStripPlacement();
   const collapsed = useSideStripDrawnCollapsed();
-  return placement !== "top" && !collapsed;
+  return listed ?? (placement !== "top" && !collapsed);
 }
+
+/**
+ * Set by a list that nests its tasks' live agents wherever it is drawn: the
+ * phone shell's task history, which the upright phone's menu holds with no
+ * strip around it.
+ */
+export const LiveAgentsListedContext = createContext<boolean | null>(null);
 
 /**
  * Whether a vertical strip draws its rows in sections: the collapsed rail's

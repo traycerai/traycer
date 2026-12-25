@@ -87,6 +87,7 @@ export function HistoryTaskControls(
               onChange={props.onSortChange}
               createdSortAvailable={props.createdSortAvailable}
               relevanceAvailable
+              compact={false}
             />
             <EpicsFilterPopover
               availableRepos={props.availableRepos}

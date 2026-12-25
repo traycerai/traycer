@@ -25,11 +25,7 @@ import type { HeaderTab } from "@/stores/tabs/types";
 import { SideHomeRow, type SideHomeRowAlign } from "./side-home-row";
 import { SideSystemTabRow } from "./side-system-tab-row";
 import { moveFocusByArrow } from "./side-strip-handlers";
-import {
-  StripNotifications,
-  SideStripNewTask,
-  SideStripTasksLabel,
-} from "./side-strip-nav-rows";
+import { StripNotifications, SideStripNewTask } from "./side-strip-nav-rows";
 import type { SideTabRowVariant } from "./side-tab-row";
 import {
   SIDE_STRIP_INSET_CLASS,
@@ -56,13 +52,11 @@ export interface SideStripTopBlockProps {
    * phone shell it puts the sidebar away. `null` draws no toggle.
    */
   readonly onToggleCollapsed: (() => void) | null;
-  /** How many tabs the open-tab rows list, for their "Tasks" label. */
-  readonly taskCount: number;
   /**
-   * The phone shell lists the open tabs instead of every task, under the
-   * controls: the top row, Home, New Task and the label.
+   * The phone shell lists its task history under the controls: the top row,
+   * Home and New Task.
    */
-  readonly openTabRows: boolean;
+  readonly taskHistory: boolean;
 }
 
 /**
@@ -79,11 +73,11 @@ export interface SideStripTopBlockProps {
  * here. The arrows are not drawn either; their shortcuts still work. Settings
  * stays in the account menu.
  *
- * Over the phone shell's open tabs it draws {@link OpenTabsControls} instead.
+ * Over the phone shell's task history it draws {@link TaskHistoryControls} instead.
  */
 export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
-  return props.openTabRows ? (
-    <OpenTabsControls {...props} />
+  return props.taskHistory ? (
+    <TaskHistoryControls {...props} />
   ) : (
     <TaskListTopBlock {...props} />
   );
@@ -164,14 +158,13 @@ function TaskListControls(props: {
 }
 
 /**
- * What leads the phone shell's open tabs. The first row is the header's own
- * height and inset, and starts with the header's three buttons, so they stay
- * put as the sidebar opens and closes under them: the toggle, the bell and
- * History, with the arrows at the row's end. Then Home, New Task and the
- * "Tasks" label over the rows. On the open Duo the bell and New Task are on
- * its rail instead.
+ * What leads the phone shell's task history. The first row is the header's
+ * own height and inset, and starts with the header's two buttons, so they stay
+ * put as the sidebar opens and closes under them: the toggle and the bell,
+ * with the arrows at the row's end. Then Home and New Task over the list. On
+ * the open Duo the bell and New Task are on its rail instead.
  */
-function OpenTabsControls(props: SideStripTopBlockProps): ReactNode {
+function TaskHistoryControls(props: SideStripTopBlockProps): ReactNode {
   return (
     <div
       data-testid="side-strip-top-block"
@@ -199,14 +192,12 @@ function OpenTabsControls(props: SideStripTopBlockProps): ReactNode {
           </Button>
         )}
         <StripNotifications />
-        <HistoryButton />
         <div aria-hidden className="min-w-0 flex-1" />
         <HistoryNavButtons />
       </div>
       <div className={cn("flex flex-col gap-1", SIDE_STRIP_INSET_CLASS)}>
         {sideFixedRows(props, "nav-rows")}
         <SideStripNewTask onNewTab={props.onNewTab} />
-        <SideStripTasksLabel count={props.taskCount} />
       </div>
     </div>
   );

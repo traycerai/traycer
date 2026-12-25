@@ -193,6 +193,19 @@ export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
  * Is History showing anything other than the account's whole task feed, in its
  * default order?
  */
+/** How many filter choices narrow the list; the search text and the sort are not filters. */
+export function historyFilterActiveCount(search: HistorySearchState): number {
+  return (
+    (search.taskKinds?.length ?? 0) +
+    (search.labelNames?.length ?? 0) +
+    (search.environmentIds?.length ?? 0) +
+    search.ownershipScopes.length +
+    search.repos.length +
+    search.workspaces.length +
+    search.chatHosts.length
+  );
+}
+
 export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
   return (
     (search.taskKinds?.length ?? 0) > 0 ||
