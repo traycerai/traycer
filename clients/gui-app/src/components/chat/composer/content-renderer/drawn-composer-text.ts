@@ -4,6 +4,7 @@ import {
   mentionPlainTextFromAttrs,
   slashCommandLabelFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
+import { unavailableAttachmentFileName } from "@/lib/composer/composer-display-plain-text";
 import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
 import { SearchableLines } from "@/lib/find-engine/searchable-text";
 
@@ -53,9 +54,14 @@ function addNode(
       addChildren(children.slice(0, quoteBlocksShown));
       lines.endLine();
       return;
-    case "imageAttachment":
+    // Each chip's name is followed by something find leaves out: the file's
+    // size, or that it is unavailable.
     case "fileAttachment":
     case "externalUnavailableAttachment":
+      lines.add(unavailableAttachmentFileName(node));
+      lines.endLine();
+      return;
+    case "imageAttachment":
     case "attachmentGroup":
       lines.endLine();
       return;

@@ -92,6 +92,8 @@ import {
 const HOST_ID = "host-add-flow";
 const PROFILE_ENVIRONMENT_ID = "environment-profile-fixture";
 export const PROFILE_ID = "work";
+/** A palette color that no fixture profile has. */
+export const PICKED_COLOR = PROVIDER_PROFILE_ACCENT_COLORS[3];
 const PROFILE_LABEL = "Work";
 export const MINTED_PROFILE_ID = "minted-1";
 export const DID_NOT_FINISH =
@@ -317,13 +319,22 @@ export async function createAddProfileNameAuthFixture(reply: ProfileNameReply) {
   });
 }
 
-export function projectedWorkProfile(): ProviderProfile {
+/** `profile` as a record-backed row: the environment lists it under its own id. */
+export function heldByEnvironment(profile: ProviderProfile): ProviderProfile {
   return {
+    ...profile,
+    aliases: profile.aliases ?? [],
+    environmentProfileId: profile.profileId,
+  };
+}
+
+export function projectedWorkProfile(): ProviderProfile {
+  return heldByEnvironment({
     ...workProfile(),
     aliases: ["legacy-work"],
     otherNames: ["Claude account"],
     personNotice: "waiting",
-  };
+  });
 }
 
 export function listBody(
@@ -783,6 +794,12 @@ export function startCreateProfile(
 
 export async function pressAccount(): Promise<void> {
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+}
+
+export async function pickColorAndPressAccount(color: string): Promise<void> {
+  const signIn = await screen.findByRole("button", { name: "Sign in" });
+  fireEvent.click(screen.getByRole("button", { name: `Use color ${color}` }));
+  fireEvent.click(signIn);
 }
 
 export async function expectSignedInDecision(

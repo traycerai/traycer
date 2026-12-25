@@ -520,8 +520,19 @@ export class DraftMirrorSession {
     this.onStopped?.();
   }
 
+  /**
+   * Runs at each edit, so it reads only what this window holds: on the desktop
+   * `writeIsRetired` blocks on the main process. The save asks that itself.
+   * A held delete receipt counts here: it can settle before the save, which
+   * would then put the deleted draft back.
+   */
   noteDirty(draftId: string): void {
-    if (this.isAbandoned() || this.writeIsRetired(draftId)) return;
+    if (
+      this.isAbandoned() ||
+      this.retiredDraftIds.has(draftId) ||
+      this.sink.composerReceipt?.(draftId)
+    )
+      return;
     this.schedule(draftId);
   }
 
@@ -551,7 +562,10 @@ export class DraftMirrorSession {
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
     if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
-    const saved = ids.filter((id) => pendingPhoneDraftWrite(id) === null);
+    // Asked after the save: a draft can be sent while its images upload.
+    const saved = ids.filter(
+      (id) => pendingPhoneDraftWrite(id) === null && !this.writeIsRetired(id),
+    );
     if (saved.length) this.sendFlushFrame(saved, signal);
   }
 

@@ -8,6 +8,7 @@ import {
   GitBranch,
   GitPullRequest,
   Layers,
+  LayoutDashboard,
   Monitor,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
@@ -65,6 +66,14 @@ function DecoratorIcon({
   if (mention.contextType === "host") {
     return (
       <Monitor className={cn(className, "text-muted-foreground")} aria-hidden />
+    );
+  }
+  if (mention.contextType === "dashboard-request") {
+    return (
+      <LayoutDashboard
+        className={cn(className, "text-muted-foreground")}
+        aria-hidden
+      />
     );
   }
   if (mention.contextType === "worktree") {
