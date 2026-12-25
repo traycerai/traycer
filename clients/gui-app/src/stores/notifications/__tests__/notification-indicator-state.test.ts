@@ -15,6 +15,7 @@ import {
   mergeIndicatorStateResponses,
   mergeLocalPartitionIntoCloudIndicators,
   NotificationIndicatorAccumulator,
+  notificationIndicatorStateOf,
   selectCloudNotificationIndicatorProjection,
   selectCloudNotificationIndicators,
   selectNotificationIndicatorState,
@@ -60,18 +61,21 @@ describe("notification indicator state", () => {
       { epicId: "epic-1", chatId: "chat-1" },
       null,
       {
-        epics: {},
-        chats: {
-          "chat-1": {
-            unreadFailure: false,
-            pendingFork: false,
-            pendingApproval: true,
-            pendingInterview: false,
-            unreadDone: true,
-            unreadCount: 1,
-            unreadWorthReading: true,
+        indicators: {
+          epics: {},
+          chats: {
+            "chat-1": {
+              unreadFailure: false,
+              pendingFork: false,
+              pendingApproval: true,
+              pendingInterview: false,
+              unreadDone: true,
+              unreadCount: 1,
+              unreadWorthReading: true,
+            },
           },
         },
+        highlightUnread: "all",
       },
     );
 
@@ -104,7 +108,7 @@ describe("notification indicator state", () => {
       },
       { epicId: "epic-1" },
       null,
-      { epics: {}, chats: {} },
+      { indicators: { epics: {}, chats: {} }, highlightUnread: "all" },
     );
 
     expect(state.unreadFailure).toBe(true);
@@ -137,12 +141,16 @@ describe("notification indicator state", () => {
     const indicators = { epics: {}, chats: {} };
 
     expect(
-      selectNotificationIndicatorState(state, entity, "host-b", indicators)
-        .unreadFailure,
+      selectNotificationIndicatorState(state, entity, "host-b", {
+        indicators,
+        highlightUnread: "all",
+      }).unreadFailure,
     ).toBe(false);
     expect(
-      selectNotificationIndicatorState(state, entity, "host-a", indicators)
-        .unreadFailure,
+      selectNotificationIndicatorState(state, entity, "host-a", {
+        indicators,
+        highlightUnread: "all",
+      }).unreadFailure,
     ).toBe(true);
   });
 });
@@ -150,6 +158,80 @@ describe("notification indicator state", () => {
 /** The cloud predicates mirror the host's `indicatorState` SQL, so these pin
  * prompt aggregation, terminal chronology, and the entity join against that
  * source rather than against the shape of the code under them. */
+describe("what stands out under each Highlight unread messages choice", () => {
+  const noLocalFailure = { terminal: false, nonTerminal: false };
+  const entity = { epicId: "epic-1", chatId: "chat-1" };
+  const quiet = counted(0);
+
+  function stateOf(
+    host: HostNotificationsIndicatorState,
+    highlightUnread: "all" | "worth-reading",
+  ) {
+    return notificationIndicatorStateOf(noLocalFailure, entity, null, {
+      indicators: { epics: {}, chats: { "chat-1": host } },
+      highlightUnread,
+    });
+  }
+
+  it.each([
+    {
+      message: "a skippable message",
+      unreadDone: true,
+      unreadWorthReading: false,
+      all: true,
+      worthReading: false,
+    },
+    {
+      message: "a must-read message",
+      unreadDone: true,
+      unreadWorthReading: true,
+      all: true,
+      worthReading: true,
+    },
+    {
+      message: "a message nobody marked",
+      unreadDone: true,
+      unreadWorthReading: null,
+      all: true,
+      worthReading: true,
+    },
+    {
+      message: "nothing unread",
+      unreadDone: false,
+      unreadWorthReading: false,
+      all: false,
+      worthReading: false,
+    },
+  ])(
+    "answers $message under each choice",
+    ({ unreadDone, unreadWorthReading, all, worthReading }) => {
+      const host = { ...quiet, unreadDone, unreadWorthReading };
+
+      expect(stateOf(host, "all").unreadDone).toBe(all);
+      expect(stateOf(host, "worth-reading").unreadDone).toBe(worthReading);
+    },
+  );
+
+  it.each(["all", "worth-reading"] as const)(
+    "keeps a question, an approval and a failure beside a skippable message under %s",
+    (highlightUnread) => {
+      const host = {
+        ...quiet,
+        pendingInterview: true,
+        pendingApproval: true,
+        unreadFailure: true,
+        unreadDone: true,
+      };
+
+      expect(stateOf(host, highlightUnread)).toMatchObject({
+        pendingInterview: true,
+        pendingApproval: true,
+        unreadFailure: true,
+      });
+    },
+  );
+});
+
 describe("cloud notification indicator derivation", () => {
   function wrap(
     entryId: string,
@@ -986,16 +1068,28 @@ describe("cloud notification indicator derivation", () => {
     const entity = { epicId: "epic-1", chatId: "chat-1" };
 
     expect(
-      selectNotificationIndicatorState(local, entity, null, indicators),
+      selectNotificationIndicatorState(local, entity, null, {
+        indicators,
+        highlightUnread: "all",
+      }),
     ).toMatchObject({ unreadFailure: true, unreadDone: true });
     expect(
-      selectNotificationIndicatorState(local, entity, "host-a", indicators),
+      selectNotificationIndicatorState(local, entity, "host-a", {
+        indicators,
+        highlightUnread: "all",
+      }),
     ).toMatchObject({ unreadFailure: true, unreadDone: false });
     expect(
-      selectNotificationIndicatorState(local, entity, "host-b", indicators),
+      selectNotificationIndicatorState(local, entity, "host-b", {
+        indicators,
+        highlightUnread: "all",
+      }),
     ).toMatchObject({ unreadFailure: false, unreadDone: true });
     expect(
-      selectNotificationIndicatorState(local, entity, "host-c", indicators),
+      selectNotificationIndicatorState(local, entity, "host-c", {
+        indicators,
+        highlightUnread: "all",
+      }),
     ).toEqual({
       pendingApproval: false,
       pendingInterview: false,
@@ -1105,18 +1199,21 @@ describe("cloud notification indicator derivation", () => {
       { epicId: "epic-1" },
       null,
       {
-        epics: {
-          "epic-1": {
-            pendingApproval: false,
-            pendingInterview: false,
-            pendingFork: false,
-            unreadFailure: true,
-            unreadDone: true,
-            unreadCount: 1,
-            unreadWorthReading: true,
+        indicators: {
+          epics: {
+            "epic-1": {
+              pendingApproval: false,
+              pendingInterview: false,
+              pendingFork: false,
+              unreadFailure: true,
+              unreadDone: true,
+              unreadCount: 1,
+              unreadWorthReading: true,
+            },
           },
+          chats: {},
         },
-        chats: {},
+        highlightUnread: "all",
       },
     );
 
@@ -1276,7 +1373,7 @@ describe("cloud notification indicator derivation", () => {
       { byId: {} },
       { epicId: "epic-1", chatId: "chat-1" },
       null,
-      result,
+      { indicators: result, highlightUnread: "all" },
     );
 
     expect(result).toEqual({ epics: {}, chats: {} });

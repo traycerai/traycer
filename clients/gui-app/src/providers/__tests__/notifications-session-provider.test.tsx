@@ -4961,18 +4961,21 @@ describe("<NotificationsSessionProvider />", () => {
         { epicId: "epic-a", chatId: "chat-a" },
         null,
         {
-          epics: {},
-          chats: {
-            "chat-a": {
-              unreadFailure: false,
-              pendingFork: false,
-              pendingApproval: false,
-              pendingInterview: false,
-              unreadDone: false,
-              unreadCount: 0,
-              unreadWorthReading: false,
+          indicators: {
+            epics: {},
+            chats: {
+              "chat-a": {
+                unreadFailure: false,
+                pendingFork: false,
+                pendingApproval: false,
+                pendingInterview: false,
+                unreadDone: false,
+                unreadCount: 0,
+                unreadWorthReading: false,
+              },
             },
           },
+          highlightUnread: "all",
         },
       ),
     ).toEqual({

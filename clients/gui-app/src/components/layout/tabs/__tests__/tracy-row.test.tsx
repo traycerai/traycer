@@ -40,13 +40,16 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 
 const host = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
     unreadEpicId: string | null;
-  } => ({ client: null, unreadEpicId: null }),
+    unreadWorthReading: boolean;
+  } => ({ client: null, unreadEpicId: null, unreadWorthReading: true }),
 );
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -72,7 +75,7 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
                 pendingFork: false,
                 unreadDone: true,
                 unreadCount: null,
-                unreadWorthReading: true,
+                unreadWorthReading: host.unreadWorthReading,
               },
             },
       chats: {},
@@ -163,6 +166,8 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   host.unreadEpicId = null;
+  host.unreadWorthReading = true;
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
 });
 
 describe("Tracy's rows", () => {
@@ -180,6 +185,26 @@ describe("Tracy's rows", () => {
     expect(
       screen.getByRole("status", { name: "Task activity in progress" }),
     ).toBeTruthy();
+  });
+
+  it("says a skippable message is unread only while All updates is chosen", async () => {
+    host.unreadEpicId = TRACY;
+    host.unreadWorthReading = false;
+    await mount(SIDE_ROW);
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const saysUnread = () =>
+      screen.queryByRole("tab", { name: /Tracy, unread/ }) !== null;
+
+    expect(saysUnread()).toBe(true);
+    highlight("worth-reading");
+    expect(saysUnread()).toBe(false);
+    highlight("all");
+    expect(saysUnread()).toBe(true);
   });
 
   it.each([

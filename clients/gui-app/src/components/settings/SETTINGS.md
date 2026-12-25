@@ -2567,8 +2567,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
 - `Customization` (`panels/appearance-settings-panel.tsx`, `/settings/appearance`)
   has three tabs and a master-detail section list (`settings-master-detail.tsx`).
   Look holds Theme, Text and size, Motion and pointer, and Icon colors;
-  Layout holds Layout presets, Task tabs, Sidebar, Conversation, Composer, and
-  Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
+  Layout holds Layout presets, Task tabs, Sidebar, Conversation, Agent, Composer,
+  and Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
   and Worker office. Each list item and tab has a second line. The card's width
   controls when the list becomes a select and the tab details hide; below `md`
   the pane scrolls as one page. Visited tabs stay mounted; an unvisited tab's
@@ -2908,6 +2908,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
+    Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
+    Important only leaves out a message its bot marked skippable; a message whose computer cannot say counts as important. `notificationIndicatorStateOf` alone applies it, so a reader takes `unreadDone` as it is. Questions, approvals, failures, the bell, popups and sounds are the same in both.
     Composer opens with **`Toolbar style`** (`model.toolbarStyle`, Flat or Bordered, drawn as the real buttons): it styles every toolbar button, so it is an area row rather than a detail of the Model region it is stored on (C3).
     Usage and resources opens with **`Status bar on small screens`** where the phone layout is drawn (see Responsive Behavior).
     The docked inspector draws the same rows; both write one recorded gesture and revert against the shipped arrangement.
