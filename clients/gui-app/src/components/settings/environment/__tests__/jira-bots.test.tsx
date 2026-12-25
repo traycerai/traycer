@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type {
   BotConnectorSettingsRequest,
@@ -450,6 +450,137 @@ describe("Atlassian with no bot in Jira yet", () => {
 
     expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
+
+  it.each(["awaiting_approval", "broken"] as const)(
+    "shows Setup not finished with Add a bot and Reconnect when shared Jira is %s",
+    async (shared) => {
+      const page = await mountAtlassian({
+        row: { jiraBots: NO_BOTS, tools: "none", shared },
+        world: new JiraAppWorld(),
+        role: "editor",
+      });
+      const row = connectorNamed(ROW);
+
+      expect(isTile(row)).toBe(false);
+      expect(standingOf(row)).toBe("Setup not finished");
+      expect(offeredBy(row)).toEqual(
+        expect.arrayContaining(["Add a bot", "Reconnect"]),
+      );
+
+      await press(ROW, "Reconnect");
+
+      expect(await prepared(page.prepares)).toHaveProperty(
+        "selection.part",
+        "events",
+      );
+    },
+  );
+
+  it("reads no per-bot status when opening the picker with waiting bots", async () => {
+    const world = new JiraAppWorld();
+    world.move("Reviewer", "install");
+    world.move("Triage", "confirm");
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "none", shared: "none" },
+      world,
+      role: "editor",
+    });
+
+    pressTile();
+    await screen.findByRole("button", {
+      name: "Continue adding Reviewer to Jira",
+    });
+    await settled(page.harness);
+
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-apps.list"),
+    ).toHaveLength(1);
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-app.get"),
+    ).toEqual([]);
+  });
+
+  it("reads only the bot list when reopening the picker after staleTime", async () => {
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + offset);
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "none", shared: "none" },
+      world: new JiraAppWorld(),
+      role: "editor",
+    });
+    const { queryClient } = page.harness;
+    const defaults = queryClient.getDefaultOptions();
+    queryClient.setDefaultOptions({
+      ...defaults,
+      queries: {
+        ...defaults.queries,
+        staleTime: 60_000,
+        gcTime: 5 * 60_000,
+      },
+    });
+    onTestFinished(() => {
+      clock.mockRestore();
+      queryClient.clear();
+    });
+    const user = userEvent.setup();
+
+    pressTile();
+    await screen.findByRole("button", { name: "Add Reviewer to Jira" });
+    await settled(page.harness);
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-apps.list"),
+    ).toHaveLength(1);
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-app.get"),
+    ).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    offset += 61_000;
+    pressTile();
+    await screen.findByRole("button", { name: "Add Reviewer to Jira" });
+    await settled(page.harness);
+
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-apps.list"),
+    ).toHaveLength(2);
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-app.get"),
+    ).toEqual([]);
+  });
+
+  it("keeps the window open with Close when Connect answers unavailable", async () => {
+    const world = new JiraAppWorld();
+    world.connectAnswers = "unavailable";
+    await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "none", shared: "none" },
+      world,
+      role: "editor",
+    });
+    const user = userEvent.setup();
+    pressTile();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add Reviewer to Jira" }),
+    );
+    const adding = await screen.findByRole("dialog", {
+      name: "Add Reviewer to Jira",
+    });
+    await within(adding).findByText(
+      "Reload the page to see where this bot is.",
+    );
+    const close = within(adding)
+      .getAllByRole("button", { name: "Close" })
+      .find((button) => button.dataset.slot === "button");
+    if (close === undefined) throw new Error("no footer Close button");
+    await user.click(close);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
 });
 
 describe("Atlassian with bots in Jira", () => {
@@ -603,5 +734,50 @@ describe("Atlassian with bots in Jira", () => {
           request.method === "POST" && request.url.includes("disconnect"),
       ),
     ).toHaveLength(1);
+  });
+
+  it("disables Add a bot while Atlassian is disconnecting", async () => {
+    const page = await mountAtlassian({
+      row: {
+        jiraBots: { count: 2, siteUrls: [SITE] },
+        tools: "none",
+        shared: "none",
+      },
+      world: worldWithBots([SITE, SITE]),
+      role: "editor",
+    });
+    const user = userEvent.setup();
+    const gate = Promise.withResolvers<void>();
+    let reached = false;
+    page.harness.cloudResponses.set(disconnectRoute("atlassian"), async () => {
+      reached = true;
+      await gate.promise;
+      return {
+        status: 200,
+        text: JSON.stringify({ status: "disconnected" }),
+      };
+    });
+    await waitFor(() => {
+      expect(menuOf(connectorNamed(ROW))).toContain("Open Jira's apps");
+    });
+    const disconnect = menuOf(connectorNamed(ROW)).find((label) =>
+      label.startsWith("Disconnect"),
+    );
+    if (disconnect === undefined) throw new Error("no Disconnect");
+
+    await press(ROW, disconnect);
+    const asked = await screen.findByRole("dialog", {
+      name: /^Disconnect Jira/u,
+    });
+    await user.click(within(asked).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(reached).toBe(true));
+
+    expect(rowButton(connectorNamed(ROW), "Add a bot")).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    gate.resolve();
+    await settled(page.harness);
   });
 });

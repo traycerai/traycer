@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
@@ -213,8 +213,7 @@ function BotToAdd(props: {
   readonly onPicked: (bot: JiraAppBot) => void;
 }): ReactNode {
   const { bot } = props;
-  const { query, connect } = useJiraAppOf(bot);
-  const stands = jiraAppOnItsWay(query.data ?? bot.jiraApp);
+  const stands = jiraAppOnItsWay(bot.jiraApp);
   return (
     <li className="flex min-w-0 items-center gap-2.5 px-3 py-2.5">
       <BotLook bot={bot} />
@@ -232,15 +231,27 @@ function BotToAdd(props: {
             ? JIRA_APP_COPY.adding(bot.title)
             : JIRA_APP_COPY.continuing(bot.title)
         }
-        onClick={() => {
-          if (stands === null) connect();
-          props.onPicked(bot);
-        }}
+        onClick={() => props.onPicked(bot)}
       >
         {stands === null ? JIRA_APP_COPY.add : JIRA_APP_COPY.continueAdding}
       </Button>
     </li>
   );
+}
+
+function addingStanding(
+  jiraApp: BotJiraApp,
+  starts: boolean,
+  unknown: boolean,
+) {
+  if (unknown)
+    return {
+      tone: "plain" as const,
+      line: "Reload the page to see where this bot is.",
+    };
+  if (starts && !jiraAppStands(jiraApp))
+    return { tone: "busy" as const, line: JIRA_APP_COPY.creating };
+  return jiraAppStanding(jiraApp, MAY_CHANGE, false);
 }
 
 function AddingBot(props: {
@@ -249,19 +260,26 @@ function AddingBot(props: {
 }): ReactNode {
   const { bot, onClose } = props;
   const jiraApp = useJiraAppOf(bot);
-  const phone = useBotEditorSheet();
-  const actions = useJiraAppActions(jiraApp, MAY_CHANGE, () => undefined);
   useJiraAppWatch(jiraApp);
+  const starts = jiraAppOnItsWay(bot.jiraApp) === null;
   const state = jiraApp.query.data?.state;
-  const refused = jiraAppRefused(jiraApp);
-  const { tone, line } = jiraAppStanding(jiraApp, MAY_CHANGE, false);
-  const next = jiraAppNext(jiraApp);
-  const cancel = jiraAppCancel(jiraApp);
-  const over = state === "connected" || !jiraAppStands(jiraApp);
-  // An admin's press on Atlassian's page ends it, or a Cancel elsewhere.
+  const stands = jiraAppStands(jiraApp);
+  const unknown = jiraApp.writing === null && state === "unavailable";
+  const over =
+    !unknown && state !== undefined && (state === "connected" || !stands);
+  const started = useRef(false);
+  const stood = useRef(!starts);
+  // Start Connect on mount for a fresh pick, and close once the flow ends.
   useEffect(() => {
-    if (over) onClose();
-  }, [over, onClose]);
+    if (starts && !started.current) {
+      started.current = true;
+      jiraApp.connect();
+      return;
+    }
+    if (stands || unknown) stood.current = true;
+    if ((stood.current || state === "connected") && over) onClose();
+  }, [starts, stands, unknown, state, over, jiraApp, onClose]);
+  const { tone, line } = addingStanding(jiraApp, starts, unknown);
   return (
     <>
       <DialogHeader>
@@ -273,57 +291,82 @@ function AddingBot(props: {
           <span role={tone === "failed" ? "alert" : "status"}>{line}</span>
         </ConnectorLine>
       </div>
-      <JiraSites jiraApp={jiraApp} />
+      {unknown ? null : <JiraSites jiraApp={jiraApp} />}
       <DialogFooter>
-        {refused ? (
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              jiraApp.dismiss();
-              onClose();
-            }}
-          >
+        {unknown ? (
+          <Button type="button" variant="ghost" onClick={onClose}>
             Close
           </Button>
-        ) : null}
-        {state === "install" && !phone ? (
-          <ServiceRowActions
-            provider="jira"
-            handle={bot.title}
-            actions={actions}
-          />
-        ) : null}
-        {state === "install" && phone
-          ? actions.toReversed().map(({ label, destructive, ...action }) => (
-              <Button
-                key={label}
-                type="button"
-                variant={destructive ? "ghost" : "outline"}
-                disabled={action.disabled}
-                onClick={action.onSelect}
-              >
-                {label}
-              </Button>
-            ))
-          : null}
-        {state === "install" || refused ? null : (
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={cancel.disabled}
-            onClick={cancel.onPress}
-          >
-            {COPY.cancel}
-          </Button>
-        )}
-        {next === null ? null : (
-          <Button type="button" disabled={next.disabled} onClick={next.onPress}>
-            {next.label}
-            {next.pending ? <MutedAgentSpinner /> : null}
-          </Button>
+        ) : (
+          <AddingBotFooter bot={bot} jiraApp={jiraApp} onClose={onClose} />
         )}
       </DialogFooter>
+    </>
+  );
+}
+
+function AddingBotFooter(props: {
+  readonly bot: JiraAppBot;
+  readonly jiraApp: BotJiraApp;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { bot, jiraApp, onClose } = props;
+  const phone = useBotEditorSheet();
+  const actions = useJiraAppActions(jiraApp, MAY_CHANGE, () => undefined);
+  const state = jiraApp.query.data?.state;
+  const refused = jiraAppRefused(jiraApp);
+  const next = jiraAppNext(jiraApp);
+  const cancel = jiraAppCancel(jiraApp);
+  return (
+    <>
+      {refused ? (
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            jiraApp.dismiss();
+            onClose();
+          }}
+        >
+          Close
+        </Button>
+      ) : null}
+      {state === "install" && !phone ? (
+        <ServiceRowActions
+          provider="jira"
+          handle={bot.title}
+          actions={actions}
+        />
+      ) : null}
+      {state === "install" && phone
+        ? actions.toReversed().map(({ label, destructive, ...action }) => (
+            <Button
+              key={label}
+              type="button"
+              variant={destructive ? "ghost" : "outline"}
+              disabled={action.disabled}
+              onClick={action.onSelect}
+            >
+              {label}
+            </Button>
+          ))
+        : null}
+      {state === "install" || refused ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={cancel.disabled}
+          onClick={cancel.onPress}
+        >
+          {COPY.cancel}
+        </Button>
+      )}
+      {next === null ? null : (
+        <Button type="button" disabled={next.disabled} onClick={next.onPress}>
+          {next.label}
+          {next.pending ? <MutedAgentSpinner /> : null}
+        </Button>
+      )}
     </>
   );
 }

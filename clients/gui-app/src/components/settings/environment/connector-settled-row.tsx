@@ -493,6 +493,7 @@ function AddJiraBotButton(props: SettledRowProps): ReactNode {
     <Button
       type="button"
       variant="outline"
+      disabled={page.held}
       onClick={(event) => page.onAddJiraBot(listing, event.currentTarget)}
     >
       {JIRA_APP_COPY.addBot}

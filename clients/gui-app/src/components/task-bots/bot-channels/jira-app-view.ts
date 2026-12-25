@@ -58,7 +58,7 @@ export function jiraSitesToChoose({
 }: BotJiraApp): readonly string[] {
   const { data } = query;
   return data?.state === "confirm" &&
-    (data.siteUrls.length > 1 || trouble === "not_confirmed")
+    (data.siteUrls.length > 1 || trouble !== null)
     ? data.siteUrls
     : [];
 }
@@ -103,7 +103,7 @@ export function jiraAppStanding(
       tone: "plain",
       line: JIRA_APP_COPY.connected(data.name, siteShown ? data.siteUrl : null),
     };
-  if (data !== undefined && "installKey" in data && !may.add && !may.remove)
+  if (data !== undefined && "installKey" in data && !may.add)
     return { tone: "waiting", line: JIRA_APP_COPY.waiting };
   if (data?.state === "confirm")
     return { tone: "plain", line: whichJira(data.siteUrls) };
