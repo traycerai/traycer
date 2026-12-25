@@ -15,6 +15,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -39,6 +40,7 @@ import {
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
+import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 
 vi.mock("@/lib/host", () => ({
@@ -111,6 +113,17 @@ function pageFor(
 
 /** The real header section, with the person in selection mode. */
 async function openSelection(): Promise<void> {
+  renderArtifactSection();
+  await screen.findByTestId("epic-sidebar-more-artifacts");
+  act(() => {
+    usePanelHeaderMenuStore
+      .getState()
+      .setMenuOpen(TAB_ID, "artifacts", "more", true);
+  });
+  fireEvent.click(await screen.findByText("Select artifacts"));
+}
+
+function renderArtifactSection(): void {
   if (handle === null) throw new Error("no store");
   render(
     <EpicSessionContext.Provider value={handle}>
@@ -124,13 +137,13 @@ async function openSelection(): Promise<void> {
     </EpicSessionContext.Provider>,
     { wrapper: rig.Wrapper },
   );
-  await screen.findByTestId("epic-sidebar-more-artifacts");
-  act(() => {
-    usePanelHeaderMenuStore
-      .getState()
-      .setMenuOpen(TAB_ID, "artifacts", "more", true);
-  });
-  fireEvent.click(await screen.findByText("Select artifacts"));
+}
+
+function openMoreMenu(): void {
+  fireEvent.pointerDown(
+    screen.getByRole("button", { name: "More artifact actions" }),
+    { button: 0, ctrlKey: false },
+  );
 }
 
 async function pressDelete(): Promise<HTMLElement> {
@@ -152,6 +165,15 @@ function isDisabled(element: HTMLElement): boolean {
 const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
 
 beforeEach(() => {
+  useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+  usePanelHeaderMenuStore.setState(
+    usePanelHeaderMenuStore.getInitialState(),
+    true,
+  );
+  usePanelHeaderSearchStore.setState(
+    usePanelHeaderSearchStore.getInitialState(),
+    true,
+  );
   handle = openSeededArtifactStore(EPIC_ID, [], null);
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
@@ -174,6 +196,66 @@ afterEach(() => {
 });
 
 describe("the Artifacts header's Delete on the index lane", () => {
+  it("disables selection of hidden rows while artifact search has text", async () => {
+    const user = userEvent.setup();
+    renderArtifactSection();
+    openMoreMenu();
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Search artifacts" }),
+    );
+    const search = screen.getByLabelText("Search artifacts");
+    await user.type(search, "no-matching-artifact-title");
+
+    openMoreMenu();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Select artifacts" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Collapse all" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    await user.keyboard("{Escape}");
+    await user.clear(search);
+
+    openMoreMenu();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Select artifacts" })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Collapse all" })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
+    await user.click(
+      screen.getByRole("menuitem", { name: "Select artifacts" }),
+    );
+
+    await user.type(search, "no-matching-artifact-title");
+    expect(
+      screen
+        .getByRole("button", { name: "Select all" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+    ).toBe("0 selected");
+
+    await user.clear(search);
+    const selectAll = screen.getByRole("button", { name: "Select all" });
+    expect(selectAll.hasAttribute("disabled")).toBe(false);
+    const rowCount = screen.getAllByRole("treeitem").length;
+    expect(rowCount).toBe(TOP_LEVEL_IDS.length);
+    await user.click(selectAll);
+    expect(
+      screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+    ).toBe(`${rowCount} selected`);
+  });
+
   it("confirms the selection the reducer held when Delete was pressed, and sends one checked delete per root", async () => {
     rig.questions.answer("summarizeSubtrees", pageFor);
     rig.questions.answer("deleteSubtree", {

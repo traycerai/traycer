@@ -225,6 +225,7 @@ import {
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
+import { usePanelHeaderSearchQuery } from "@/stores/epics/panel-header-search-store";
 import {
   usePanelHeaderMenuOpen,
   usePanelHeaderMenuStore,
@@ -2441,6 +2442,14 @@ function useHeaderMenu(
   return { open, handleOpenChange, openPanelSearch };
 }
 
+/**
+ * Whether a search has text in it, so its results stand where the tree was.
+ * The actions on the tree's rows would reach rows nobody can see.
+ */
+function useArtifactSearchHasText(tabId: string): boolean {
+  return usePanelHeaderSearchQuery(tabId, "artifacts").trim().length > 0;
+}
+
 function ArtifactHeaderMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -2450,7 +2459,9 @@ function ArtifactHeaderMoreMenu(props: {
   readonly enterSelection: () => void;
 }) {
   const searchAvailable = useArtifactSearchAvailable();
-  const filtered = useArtifactTypeFilter(props.epicId).length > 0;
+  const typeFiltered = useArtifactTypeFilter(props.epicId).length > 0;
+  const searched = useArtifactSearchHasText(props.tabId);
+  const filtered = typeFiltered || searched;
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const placement = useHeaderMenuPlacement();
   // Collapse all and Select act on the tree's rows, which a folded section
@@ -2543,7 +2554,8 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
 function LegacyArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
   const collapseAll = useCollapseAllPanelAction(props.tabId, "artifacts");
-  if (selection.selectionMode) return <SidebarBulkSelectionActions />;
+  if (selection.selectionMode)
+    return <SidebarBulkSelectionActions tabId={props.tabId} />;
   return (
     <ArtifactHeaderActions
       {...props}
@@ -2560,7 +2572,8 @@ function IndexedArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
   if (index === null || active !== index.session) return null;
-  if (index.state.active) return <SidebarBulkSelectionActions />;
+  if (index.state.active)
+    return <SidebarBulkSelectionActions tabId={props.tabId} />;
   return (
     <ArtifactHeaderActions
       {...props}
@@ -2652,13 +2665,13 @@ function useBulkDeleteUnavailable(
   return { unavailable, readUnavailable };
 }
 
-function SidebarBulkSelectionActions() {
+function SidebarBulkSelectionActions(props: { readonly tabId: string }) {
   const lane = useArtifactIndexSelection();
-  if (lane !== null) return <IndexedBulkSelectionActions />;
-  return <LegacyBulkSelectionActions />;
+  if (lane !== null) return <IndexedBulkSelectionActions tabId={props.tabId} />;
+  return <LegacyBulkSelectionActions tabId={props.tabId} />;
 }
 
-function IndexedBulkSelectionActions() {
+function IndexedBulkSelectionActions(props: { readonly tabId: string }) {
   const requestDelete = use(IndexedBulkDeleteRequestContext);
   const selection = useArtifactIndexSelection();
   const index = useSidebarArtifactIndexTree();
@@ -2669,6 +2682,7 @@ function IndexedBulkSelectionActions() {
   return (
     <div className="flex items-center gap-0.5">
       <BulkSelectionHeaderControls
+        tabId={props.tabId}
         selectedCount={selection.selectedCount}
         allSelected={index.allSelected}
         canSelect={canMutate}
@@ -2702,7 +2716,7 @@ function IndexedBulkSelectionActions() {
   );
 }
 
-function LegacyBulkSelectionActions() {
+function LegacyBulkSelectionActions(props: { readonly tabId: string }) {
   const placement = useColumnOverlayPlacement("row") ?? {
     side: undefined,
     align: "end" as const,
@@ -2742,6 +2756,7 @@ function LegacyBulkSelectionActions() {
   return (
     <div className="flex items-center gap-0.5">
       <BulkSelectionHeaderControls
+        tabId={props.tabId}
         selectedCount={selection.selectedCount}
         allSelected={selection.allVisibleSelected}
         canSelect={selection.canSelect}
@@ -2805,6 +2820,7 @@ function LegacyBulkSelectionActions() {
 }
 
 function BulkSelectionHeaderControls(props: {
+  readonly tabId: string;
   readonly selectedCount: number;
   readonly allSelected: boolean;
   readonly canSelect: boolean;
@@ -2812,6 +2828,7 @@ function BulkSelectionHeaderControls(props: {
   readonly cancelDisabled: boolean;
   readonly cancelSelection: () => void;
 }) {
+  const searched = useArtifactSearchHasText(props.tabId);
   return (
     <>
       <span
@@ -2825,7 +2842,7 @@ function BulkSelectionHeaderControls(props: {
         type="button"
         variant="ghost"
         size="xs"
-        disabled={!props.canSelect}
+        disabled={!props.canSelect || searched}
         onClick={props.onToggleAll}
       >
         {props.allSelected ? "Deselect all" : "Select all"}
