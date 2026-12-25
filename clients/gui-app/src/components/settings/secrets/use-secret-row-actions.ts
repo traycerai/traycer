@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
+import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import {
   useSecretsEnvironment,
@@ -9,17 +10,19 @@ import {
   useSecretsWrite,
 } from "@/hooks/environment/use-environment-secrets-calls";
 import type { HostRpcRegistry } from "@/lib/host";
+import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
 
-export function useSecretRowActions(props: {
+interface SecretRowTarget {
   readonly client: HostClient<HostRpcRegistry>;
   /** The secret by id, and its current version as the list last named it. */
   readonly secret: Pick<EnvironmentSecret, "secretId" | "currentVersionId">;
   readonly removing: boolean;
-  readonly onChanged: () => void;
-}) {
+}
+
+/** A secret's versions read, polled while its removal is unfinished. */
+export function useSecretVersions(props: SecretRowTarget) {
   const { environmentId, resolved } = useSecretsEnvironment(props.client);
-  const queryClient = useQueryClient();
   const [polling, setPolling] = useState(props.removing);
   const versions = useSecretsRead({
     method: "environment.secrets.versions",
@@ -32,25 +35,6 @@ export function useSecretRowActions(props: {
     removal?.outcome !== "destroyed" &&
     (props.removing || (removal !== undefined && removal !== null));
   if (polling !== unfinished) setPolling(unfinished);
-  const verify = useSecretsWrite({
-    method: "environment.secrets.verify",
-    mutationKey: settingsDetailsMutationKeys.secretVerify(),
-    failedText: "Couldn't check.",
-  });
-  // Remove targets the current version, which authn revokes.
-  const remove = useSecretsWrite({
-    method: "environment.secrets.destroy",
-    mutationKey: settingsDetailsMutationKeys.secretDestroy(),
-    failedText: "That didn't go through.",
-    onSuccess: async (answer) => {
-      if (answer.outcome === "refused") return;
-      await invalidateEnvironmentReads(queryClient, [
-        "environment.secrets.versions",
-        "environment.secrets.list",
-      ]);
-      props.onChanged();
-    },
-  });
   const currentVersion = versions.data?.versions.find(
     (version) => version.current,
   );
@@ -62,10 +46,37 @@ export function useSecretRowActions(props: {
       : (currentVersion?.versionId ?? null);
   return {
     environmentId,
+    resolved,
     versions,
-    verify,
-    remove,
     currentVersion,
     currentVersionId,
   };
+}
+
+/** Remove targets the current version, which authn revokes. */
+export function useSecretRemove() {
+  const queryClient = useQueryClient();
+  const mayEditNow = useCanEditConfigurationNow();
+  return useSecretsWrite({
+    method: "environment.secrets.destroy",
+    mutationKey: settingsDetailsMutationKeys.secretDestroy(),
+    failedText: "That didn't go through.",
+    mayWrite: mayEditNow,
+    onSuccess: async (answer) => {
+      if (answer.outcome !== "refused") {
+        await invalidateEnvironmentReads(queryClient, SECRET_READS);
+      }
+    },
+  });
+}
+
+export function useSecretRowActions(props: SecretRowTarget) {
+  const versions = useSecretVersions(props);
+  const verify = useSecretsWrite({
+    method: "environment.secrets.verify",
+    mutationKey: settingsDetailsMutationKeys.secretVerify(),
+    failedText: "Couldn't check.",
+  });
+  const remove = useSecretRemove();
+  return { ...versions, verify, remove };
 }
