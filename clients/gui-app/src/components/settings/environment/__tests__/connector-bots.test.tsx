@@ -1,17 +1,9 @@
-import { useState, type ReactNode } from "react";
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterProvider,
-} from "@tanstack/react-router";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
+import { UsageBotMascot } from "../connector-bots";
 import {
   closeBotSettings,
   openBotSettings,
@@ -27,25 +19,6 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-
-const navigation = vi.hoisted(() => ({
-  reject: false,
-}));
-
-vi.mock("@/lib/tab-navigation", () => ({
-  activateTabIntent: (
-    _navigate: unknown,
-    _intent: unknown,
-    options: { readonly onRejected?: (error: Error) => void } | undefined,
-  ) => {
-    if (navigation.reject) options?.onRejected?.(new Error("Route failed"));
-    return true;
-  },
-  openEpicTabIntent: (input: { readonly epicId: string }) => ({
-    kind: "open-epic",
-    epicId: input.epicId,
-  }),
-}));
 
 const BOT = {
   taskId: "task-a",
@@ -68,44 +41,8 @@ const ROW_LOOK: ChatAppearance = {
   color: "#2563eb",
 };
 
-/** A connector's bots button and the list it opens, as a row holds them. */
-function ConnectorBots(props: {
-  readonly catalogueId: string;
-  readonly bots: readonly ConnectorUsageBot[];
-}): ReactNode {
-  const { catalogueId, bots } = props;
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <ConnectorBotsButton
-        bots={bots}
-        expanded={open}
-        onToggle={() => setOpen(!open)}
-      />
-      {open ? <ConnectorBotList bots={bots} catalogueId={catalogueId} /> : null}
-    </>
-  );
-}
-
-/** Renders the bots of a connector, opens the list and returns its Edit bot buttons. */
-async function openBots(
-  catalogueId: string,
-  bots: readonly ConnectorUsageBot[],
-): Promise<readonly HTMLElement[]> {
-  const router = createRouter({
-    routeTree: createRootRoute({
-      component: () => <ConnectorBots catalogueId={catalogueId} bots={bots} />,
-    }),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
-  });
-  await router.load();
-  render(<RouterProvider router={router} />);
-  await userEvent.click(
-    screen.getByRole("button", {
-      name: bots.length === 1 ? "1 bot" : `${bots.length} bots`,
-    }),
-  );
-  return screen.getAllByRole("button", { name: "Edit bot" });
+function draw(bot: ConnectorUsageBot): void {
+  render(<UsageBotMascot bot={bot} />);
 }
 
 /** The bot's row in its own task, as an open task holds it. */
@@ -117,11 +54,9 @@ function botRow(userId: string, appearance: ChatAppearance | undefined) {
   });
 }
 
-/** The list draws the figure `appearance` gives the bot's chat id. */
+/** The mark draws the figure `appearance` gives the bot's chat id. */
 function expectDrawn(appearance: ChatAppearance | null): void {
-  const mascot = within(screen.getByRole("list")).getByTestId(
-    `bot-mascot-${BOT.botChatId}`,
-  );
+  const mascot = screen.getByTestId(`bot-mascot-${BOT.botChatId}`);
   expect(mascot.querySelector('svg[data-slot="bot-mascot"]')?.innerHTML).toBe(
     mascotMarkup(BOT.botChatId, appearance, "sm"),
   );
@@ -142,67 +77,9 @@ afterEach(() => {
         "newer-task",
       ]);
   });
-  navigation.reject = false;
 });
 
 describe("a connector's bots", () => {
-  it("expands to Edit bot and opens a pending channels edit for the selected bot", async () => {
-    const [edit] = await openBots("slack", [BOT, OTHER_BOT]);
-    await userEvent.click(edit);
-
-    const pending = useBotSettingsDialogStore.getState().pendingUsage;
-    expect(pending).toMatchObject({ bot: BOT, initialTab: "channels" });
-    expect(pending?.opener).toBe(edit);
-    expect(useBotSettingsDialogStore.getState().target).toBeNull();
-
-    if (pending === null) throw new Error("Usage edit was not queued");
-    let tabId = "";
-    act(() => {
-      tabId = useEpicCanvasStore
-        .getState()
-        .openEpicTabInBackground(BOT.taskId, undefined);
-    });
-    settleUsageBotSettings(pending, tabId);
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-      taskId: BOT.taskId,
-      botOwnerKey: BOT.botOwnerKey,
-      botChatId: BOT.botChatId,
-      initialTab: "channels",
-      usageTabId: tabId,
-    });
-  });
-
-  it("opens a non-channel connector on the Triggers tab", async () => {
-    const [edit] = await openBots("sentry", [BOT]);
-    await userEvent.click(edit);
-
-    expect(useBotSettingsDialogStore.getState().pendingUsage).toMatchObject({
-      initialTab: "triggers",
-      bot: BOT,
-    });
-  });
-
-  it("clears a failed navigation without replacing an existing bot draft", async () => {
-    navigation.reject = true;
-    const [edit] = await openBots("slack", [BOT]);
-    await userEvent.click(edit);
-
-    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
-    expect(useBotSettingsDialogStore.getState().target).toBeNull();
-  });
-
-  it("leaves an existing bot draft in place while another usage edit is unavailable", async () => {
-    openBotSettings("protected-task", "protected-chat", null, null);
-    const [edit] = await openBots("slack", [BOT]);
-
-    expect(edit.hasAttribute("disabled")).toBe(true);
-    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-      taskId: "protected-task",
-      botChatId: "protected-chat",
-    });
-  });
-
   it("ignores a late missing-chat result for a newer usage opening", () => {
     const firstOpener = document.createElement("button");
     const secondOpener = document.createElement("button");
@@ -283,21 +160,21 @@ describe("a connector's bots", () => {
     act(() => useEpicCanvasStore.getState().closeTabsForEpics(["newer-task"]));
   });
 
-  it("draws the picture the usage read carried for a task that is not open", async () => {
-    await openBots("slack", [{ ...BOT, appearance: READ_LOOK }]);
+  it("draws the picture the usage read carried for a task that is not open", () => {
+    draw({ ...BOT, appearance: READ_LOOK });
 
     expectDrawn(READ_LOOK);
   });
 
-  it("draws the chat id's own figure when the usage read carries no picture", async () => {
-    await openBots("slack", [BOT]);
+  it("draws the chat id's own figure when the usage read carries no picture", () => {
+    draw(BOT);
 
     expectDrawn(null);
   });
 
-  it("draws an open task's row over the usage read, and redraws as the row changes", async () => {
+  it("draws an open task's row over the usage read, and redraws as the row changes", () => {
     const handle = warmTask(BOT.taskId, [botRow(BOT.botOwnerKey, ROW_LOOK)]);
-    await openBots("slack", [{ ...BOT, appearance: READ_LOOK }]);
+    draw({ ...BOT, appearance: READ_LOOK });
 
     expectDrawn(ROW_LOOK);
 
@@ -312,16 +189,16 @@ describe("a connector's bots", () => {
     expectDrawn(nextLook);
   });
 
-  it("draws the chat id's own figure when the open task's row has no picture", async () => {
+  it("draws the chat id's own figure when the open task's row has no picture", () => {
     warmTask(BOT.taskId, [botRow(BOT.botOwnerKey, undefined)]);
-    await openBots("slack", [{ ...BOT, appearance: READ_LOOK }]);
+    draw({ ...BOT, appearance: READ_LOOK });
 
     expectDrawn(null);
   });
 
-  it("keeps the usage read's picture when the open task's row is another owner's", async () => {
+  it("keeps the usage read's picture when the open task's row is another owner's", () => {
     warmTask(BOT.taskId, [botRow("owner-other", ROW_LOOK)]);
-    await openBots("slack", [{ ...BOT, appearance: READ_LOOK }]);
+    draw({ ...BOT, appearance: READ_LOOK });
 
     expectDrawn(READ_LOOK);
   });

@@ -38,6 +38,8 @@ export interface MentionListing {
   readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
   /** The services where the bot's name is still being registered. */
   readonly waitingNames: readonly string[];
+  /** False for a bot's owner who may not change what it is connected to. */
+  readonly canEdit: boolean;
 }
 type Install = Pick<
   ConnectorTriggerDescriptors["providers"][number]["installs"][number],

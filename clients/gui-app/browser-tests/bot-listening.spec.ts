@@ -98,14 +98,22 @@ for (const form of [
       });
     }
 
-    test("has no title over who can message when that is refused", async ({
+    test("is only read by an owner who may not change connectors", async ({
       page,
-    }) => {
+    }, testInfo) => {
       const panel = await openListening(page, "refused");
       await expect(
         panel.getByRole("list", { name: "What it hears" }),
       ).toBeVisible();
       await expect(panel.getByText("Who can message")).toBeHidden();
+      const levels = panel.getByRole("combobox");
+      await expect(levels).toHaveText(["Everything", "People’s replies"]);
+      for (const level of await levels.all())
+        await expect(level).toBeDisabled();
+      await nextFrames(page, 6);
+      await page.screenshot({
+        path: testInfo.outputPath(`${form.label}-refused.png`),
+      });
     });
 
     test("answers a press anywhere across the Slack row", async ({ page }) => {

@@ -45,6 +45,7 @@ function servicesOf(
     chatMentions: null,
     gitlabConnected: null,
     waitingNames: [],
+    canEdit: true,
   });
 }
 
@@ -134,6 +135,7 @@ describe("Discord and Teams mentions", () => {
       chatMentions: [chatMention("discord"), chatMention("teams")],
       gitlabConnected: null,
       waitingNames: [],
+      canEdit: true,
     });
 
     expect(services).toMatchObject([
@@ -171,6 +173,7 @@ describe("Discord and Teams mentions", () => {
       ],
       gitlabConnected: null,
       waitingNames: [],
+      canEdit: true,
     });
 
     expect(mentionNamesFollow(listing("Triage Bot"), "Night Triage")).toBe(

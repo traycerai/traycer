@@ -16,6 +16,7 @@ import {
   chatMention,
   connectRequests,
   createServer,
+  DISABLED_SLACK,
   EDITABLE,
   ENABLED_SLACK,
   GITLAB_DESCRIPTOR,
@@ -288,6 +289,31 @@ describe("the channel list", () => {
     expect(switchNamed("GitHub")).toBeTruthy();
     expect(screen.getByText("Couldn't load Channels.")).toBeTruthy();
     expect(screen.queryByText("Slack")).toBeNull();
+  });
+});
+
+describe("an owner who may not change the connectors", () => {
+  it("locks the connected switches and opens no row, but leaves the ways to ask", async () => {
+    const server = createServer({
+      channels: [
+        DISABLED_SLACK,
+        { provider: "telegram", state: "not_connected" },
+      ],
+      slackApp: { state: "none", refusal: null },
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [chatMention("discord")],
+      canEditMentions: false,
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+
+    await screen.findByRole("switch", { name: "Discord" });
+    expect(switchNamed("Discord").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Discord" })).toBeNull();
+    expect((await addTile(user, "Slack")).disabled).toBe(false);
+    expect((await addTile(user, "GitHub")).disabled).toBe(false);
+    expect((await addTile(user, "Telegram")).disabled).toBe(true);
   });
 });
 

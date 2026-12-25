@@ -727,6 +727,18 @@ export function connectorBots(
   return bots.length === 0 ? null : bots;
 }
 
+/** Whether the bots were read, and none uses it. */
+export function hasNoBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): boolean {
+  return (
+    service !== undefined &&
+    usage !== "loading" &&
+    connectorUsageBots(service, usage)?.length === 0
+  );
+}
+
 /**
  * Whether the row offers to stop waiting for a Linear admin. A Personal's
  * agents work by then, so there it waits only once a link was copied.
@@ -747,8 +759,7 @@ export function linearWithoutBots(
     service?.catalogueId === "linear" &&
     standing === "connected" &&
     need === null &&
-    usage !== "loading" &&
-    connectorUsageBots(service, usage)?.length === 0
+    hasNoBots(service, usage)
   );
 }
 

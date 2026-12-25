@@ -14,21 +14,23 @@ import { UsageBotMascot } from "./connector-bots";
 import type { ConnectorListing } from "./connector-list-model";
 import {
   ConnectorMenu,
-  type ConnectorMenuItem,
+  type ConnectorMenuEntry,
   type ConnectorMenuSetting,
 } from "./connector-list-row";
 import type { ConnectorListPage } from "./connector-settled-row";
 
 /** The setting ahead of what ends the connection. */
 function withSetting(
-  items: readonly ConnectorMenuItem[],
+  items: readonly ConnectorMenuEntry[],
   setting: ConnectorMenuSetting | null,
-): readonly (ConnectorMenuItem | ConnectorMenuSetting)[] {
+): readonly ConnectorMenuEntry[] {
   if (setting === null) return items;
+  const ends = (item: ConnectorMenuEntry): boolean =>
+    "destructive" in item && item.destructive;
   return [
-    ...items.filter(({ destructive }) => !destructive),
+    ...items.filter((item) => !ends(item)),
     setting,
-    ...items.filter(({ destructive }) => destructive),
+    ...items.filter(ends),
   ];
 }
 
@@ -69,7 +71,7 @@ function unnamedBotSetting(input: {
 export function LinearMenu(props: {
   readonly listing: ConnectorListing;
   readonly page: ConnectorListPage;
-  readonly items: readonly ConnectorMenuItem[];
+  readonly items: readonly ConnectorMenuEntry[];
   readonly pending: boolean;
   readonly held: boolean;
 }): ReactNode {

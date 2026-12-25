@@ -6,6 +6,7 @@ import {
   subscribeChatOpenExpectations,
 } from "@/lib/chats/chat-open-expectations";
 import {
+  readChatTileSurfaceMounted,
   readChatTileSurfaceOwner,
   readMountedChatTileBinding,
   subscribeChatTileSurface,
@@ -38,6 +39,14 @@ interface LoadingFocusTarget {
   readonly paneId: string;
   readonly binding: MountedChatTileBinding;
   readonly token: string | null;
+}
+
+/** The agent's tile open in the visible header: `loading` is null while nothing is mounted for it. */
+interface OpenTileTarget {
+  readonly tabId: string;
+  readonly paneId: string;
+  readonly instanceId: string;
+  readonly loading: Pick<LoadingFocusTarget, "binding" | "token"> | null;
 }
 
 interface FocusLoadingAgentInput {
@@ -108,10 +117,7 @@ function namesOccurrence(
 function loadingBinding(
   ref: EpicCanvasTileRef,
   agent: ReferencedAgent,
-): {
-  readonly binding: MountedChatTileBinding;
-  readonly token: string | null;
-} | null {
+): OpenTileTarget["loading"] {
   const binding = readMountedChatTileBinding(ref.instanceId);
   if (binding === null || !namesOccurrence(ref, binding.occurrence))
     return null;
@@ -140,7 +146,36 @@ function loadingBinding(
   return { binding, token };
 }
 
-function findTarget(input: FocusLoadingAgentInput): LoadingFocusTarget | null {
+/**
+ * What a selection of the tile starts from: its loading body, null for a tile
+ * with no body mounted, as one the app restored and has not shown yet, or
+ * undefined when it may not be selected this way.
+ */
+function selectionStart(
+  ref: EpicCanvasTileRef,
+  agent: ReferencedAgent,
+): OpenTileTarget["loading"] | undefined {
+  const loading = loadingBinding(ref, agent);
+  if (loading !== null) return loading;
+  const { taskId, chatId, ownerUserId } = agent.identity;
+  const held = readChatOpenExpectation({
+    epicId: taskId,
+    chatId,
+    hostId: agent.ownerHostId,
+  });
+  return readMountedChatTileBinding(ref.instanceId) === null &&
+    !readChatTileSurfaceMounted(ref.instanceId) &&
+    openAgreesWithHeldExpectation(held?.expected ?? null, {
+      ownerUserId,
+      publicId: agent.publicId,
+    })
+    ? null
+    : undefined;
+}
+
+function findTarget(
+  input: Omit<FocusLoadingAgentInput, "navigate">,
+): OpenTileTarget | null {
   const { agent, task, taskHostId } = input;
   const { taskId: epicId, chatId, ownerUserId } = agent.identity;
   const state = useEpicCanvasStore.getState();
@@ -172,9 +207,30 @@ function findTarget(input: FocusLoadingAgentInput): LoadingFocusTarget | null {
   const pane = collectPanes(canvas.root).find((candidate) =>
     candidate.tabInstanceIds.includes(ref.instanceId),
   );
-  const loading = loadingBinding(ref, agent);
-  if (pane === undefined || loading === null) return null;
-  return { tabId, paneId: pane.id, ...loading };
+  const loading = selectionStart(ref, agent);
+  if (pane === undefined || loading === undefined) return null;
+  return { tabId, paneId: pane.id, instanceId: ref.instanceId, loading };
+}
+
+/**
+ * The agent's own tile, open in the header `tabId` while it is in front but
+ * showing nothing yet, with no body mounted or one that has loaded nothing, or
+ * `null`: what an open by address selects, to be judged once it shows
+ * something ({@link observeOpenedAgentTile}). A body that had loaded and is
+ * connecting again is not one: that open waits for it.
+ */
+export function pendingAgentTileIn(
+  tabId: string,
+  agent: ReferencedAgent,
+  task: OpenEpicStoreHandle,
+  fallbackHostId: string | null,
+): string | null {
+  const taskHostId = getEpicSessionHandleHostId(task) ?? fallbackHostId;
+  if (agent.publicId === null || taskHostId === null) return null;
+  const target = findTarget({ agent, task, taskHostId });
+  if (target?.tabId !== tabId) return null;
+  const shown = target.loading?.binding.handle.store.getState().snapshotLoaded;
+  return shown === true ? null : target.instanceId;
 }
 
 function stillSelected(target: LoadingFocusTarget): boolean {
@@ -320,7 +376,10 @@ function isRepeatedSelection(
   );
 }
 
-/** Selects an existing live occurrence with the same command as its pane tab. */
+/**
+ * Selects the agent's own tile, open but showing no agent yet, with the same
+ * command as its pane tab.
+ */
 export function focusLoadingAgentTile(args: {
   readonly agent: ReferencedAgent;
   readonly task: OpenEpicStoreHandle | null;
@@ -345,31 +404,31 @@ export function focusLoadingAgentTile(args: {
     activeCheck?.stop();
     return false;
   }
-  if (isRepeatedSelection(target, agent)) return true;
-  const instanceId = target.binding.occurrence.instanceId;
+  const { tabId, paneId, instanceId, loading } = target;
+  const selection = loading === null ? null : { tabId, paneId, ...loading };
+  if (selection !== null && isRepeatedSelection(selection, agent)) return true;
   const focused = input.navigate(
     input.task.epicId,
-    target.tabId,
+    tabId,
     () => {
       const current = findTarget(input);
       if (
-        current?.binding !== target.binding ||
-        current.tabId !== target.tabId ||
-        current.paneId !== target.paneId ||
-        current.token !== target.token
+        current?.instanceId !== instanceId ||
+        current.tabId !== tabId ||
+        current.paneId !== paneId ||
+        current.loading?.binding !== loading?.binding ||
+        current.loading?.token !== loading?.token
       ) {
         return null;
       }
       return useEpicCanvasStore
         .getState()
-        .prepareSetActiveTileTabFocusTarget(
-          target.tabId,
-          target.paneId,
-          instanceId,
-        );
+        .prepareSetActiveTileTabFocusTarget(tabId, paneId, instanceId);
     },
     "user",
   );
-  if (focused?.tileInstanceId === instanceId) observeSelection(input, target);
+  if (focused?.tileInstanceId !== instanceId) return true;
+  if (selection === null) observeOpenedAgentTile(task, agent, instanceId);
+  else observeSelection(input, selection);
   return true;
 }

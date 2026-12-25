@@ -10,7 +10,10 @@ import {
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
 import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
-import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import {
+  useConnectorUsageQuery,
+  type ConnectorUsageRead,
+} from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
 import {
@@ -547,6 +550,8 @@ interface ServiceDisconnect {
   readonly linear: boolean;
   /** The bots it stops. Null where the read couldn't tell. */
   readonly bots: readonly ConnectorUsageBot[] | null;
+  /** What it costs, where the row knows more than which service it is. */
+  readonly reach: string | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -723,6 +728,20 @@ function disconnectName(
   );
 }
 
+/**
+ * The bots a question may count and list. None for Slack without words of its
+ * own (`reach`): its row then doesn't know every bot.
+ */
+function botsToName(
+  service: EnvironmentConnectorSummary,
+  usage: ConnectorUsageRead,
+  reach: string | null,
+): readonly ConnectorUsageBot[] | null {
+  return service.catalogueId === "slack" && reach === null
+    ? null
+    : botsStopping(service, usage);
+}
+
 function DisconnectServiceDialog(props: {
   readonly disconnect: ServiceDisconnect;
   readonly onClose: () => void;
@@ -749,7 +768,7 @@ function DisconnectServiceDialog(props: {
       />
     );
   const { bots } = disconnect;
-  // Linear's question says its bots' names in its own line.
+  // Linear's and Slack's questions say their bots' names in their own line.
   const linear = disconnect.linear
     ? linearDisconnectQuestion(personal ? null : name, bots)
     : null;
@@ -760,6 +779,7 @@ function DisconnectServiceDialog(props: {
       title={linear?.title ?? disconnectTitle(disconnect.name)}
       description={
         linear?.reach ??
+        disconnect.reach ??
         disconnectReach(personal, name, disconnect.name, bots?.length ?? null)
       }
       cascadeSummary={null}
@@ -769,7 +789,9 @@ function DisconnectServiceDialog(props: {
       returnFocusTo={disconnect.opener}
       onConfirm={confirm}
     >
-      {linear === null && bots?.length ? <StoppingBots bots={bots} /> : null}
+      {linear === null && disconnect.reach === null && bots?.length ? (
+        <StoppingBots bots={bots} />
+      ) : null}
     </ConfirmDestructiveDialog>
   );
 }
@@ -1134,6 +1156,7 @@ function EnvironmentMcpServers({
     service: EnvironmentConnectorSummary,
     environmentId: string,
     opener: HTMLElement | null,
+    reach: string | null,
   ): void => {
     const catalogueId = ownedCatalogueId(service.catalogueId);
     // The press came from the server's own row only where the read names it
@@ -1193,7 +1216,8 @@ function EnvironmentMcpServers({
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
         linear: endsOwnLinear(catalogueId, withOwnRow(server)),
-        bots: botsStopping(service, usage),
+        bots: botsToName(service, usage, reach),
+        reach,
         opener,
         send,
       });
@@ -1208,6 +1232,7 @@ function EnvironmentMcpServers({
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
       linear: endsOwnLinear(service.catalogueId, withOwnRow(tools)),
       bots: null,
+      reach,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1243,7 +1268,7 @@ function EnvironmentMcpServers({
     if (environmentId === null || service.catalogueId === "github") return;
     const step = unifiedConnectStep(service);
     if (step.kind === "done") {
-      disconnectService(service, environmentId, opener);
+      disconnectService(service, environmentId, opener, null);
       return;
     }
     if (step.kind === "unavailable") return;
@@ -1343,6 +1368,7 @@ function EnvironmentMcpServers({
         name: connectorDisplayName(server),
         linear: false,
         bots: null,
+        reach: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");
@@ -1514,9 +1540,10 @@ function EnvironmentMcpServers({
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
+      reach: string | null,
     ): void => {
       if (environmentId !== null)
-        disconnectService(service, environmentId, opener);
+        disconnectService(service, environmentId, opener, reach);
     },
     onEdit: (
       server: ConfigurationConnectorServer,

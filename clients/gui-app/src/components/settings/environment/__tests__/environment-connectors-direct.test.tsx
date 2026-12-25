@@ -2406,7 +2406,9 @@ describe("Slack return refreshes", () => {
     returnToWindow();
     await waitFor(() => expect(bot.reads()).toBe(2));
     await waitForOffer(() =>
-      expect(offeredBy(connectorNamed("Slack"))).toContain("Disconnect"),
+      expect(offeredBy(connectorNamed("Slack"))).toContain(
+        "Disconnect for Acme",
+      ),
     );
     // The attempt is gone: a further return reads nothing and refreshes nothing.
     // No owner is left to read: a return to the window has nothing to send.
@@ -2477,9 +2479,12 @@ describe("Slack with tools only", () => {
     }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await waitForOffer(() =>
-      expect(offeredBy(serverRow("Slack"))).toEqual(["Tools", "Disconnect"]),
+      expect(offeredBy(serverRow("Slack"))).toEqual([
+        "Tools",
+        "Disconnect for Acme",
+      ]),
     );
-    choose(serverRow("Slack"), "Disconnect");
+    choose(serverRow("Slack"), "Disconnect for Acme");
     confirmDisconnect();
     await waitFor(() =>
       expect(

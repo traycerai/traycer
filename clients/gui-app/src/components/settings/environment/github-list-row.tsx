@@ -24,11 +24,7 @@ import {
   ConnectorAttemptFailed,
   CopyMessageButton,
 } from "./connector-attempt";
-import {
-  ConnectorBotList,
-  ConnectorBotsButton,
-  StoppingBots,
-} from "./connector-bots";
+import { ConnectorBotsCount, StoppingBots } from "./connector-bots";
 import { ConnectorCountButton } from "./connector-count-button";
 import {
   botsStopping,
@@ -44,8 +40,8 @@ import {
   ConnectorLine,
   ConnectorMenu,
   ConnectorRowHead,
-  ConnectorRowPanel,
   ConnectorStatus,
+  ConnectorStatusCount,
   type ConnectorMenuItem,
 } from "./connector-list-row";
 import { RemoveServerDialog } from "./remove-server-dialog";
@@ -55,7 +51,6 @@ import { DiffersOnLink } from "./environment-host-controls";
 import { dropSecondPress } from "./drop-second-press";
 import { useConfigurationName } from "./mcp-servers-model";
 import { disconnectReach, disconnectTitle } from "./mcp-skills-copy";
-import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
 interface GithubRowProps {
@@ -174,63 +169,53 @@ function GithubSettledHead(
 ): ReactNode {
   const { page, connection, legacy } = props;
   const bots = connectorBots(connection.row, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
   const github = connection.row?.github;
   const connected = (github?.accounts ?? []).filter(
     (account) => account.status === "connected",
   );
   return (
-    <>
-      <ConnectorRowHead
-        name="GitHub"
-        catalogueId="github"
-        wraps={false}
-        status={
-          github === undefined && connection.isFetching ? (
-            <MutedAgentSpinner />
-          ) : (
-            <GithubStatus
-              unread={github === undefined}
-              logins={connected.map(
-                (account) => account.accountLogin ?? COPY.account,
-              )}
-              configured={legacy.some(connectorConfigured)}
-            />
-          )
-        }
-        actions={
-          <>
-            <ConnectorBotsButton
-              bots={bots}
-              expanded={open === "bots"}
-              onToggle={() => setOpen(open === "bots" ? null : "bots")}
-            />
-            <ConnectorMenu
-              name="GitHub"
-              items={
-                page.canEdit && github !== undefined
-                  ? [
-                      {
-                        label: COPY.add,
-                        opensPanel: false,
-                        destructive: false,
-                        onSelect: () => connection.connect(null),
-                      },
-                    ]
-                  : []
-              }
-              pending={false}
-              held={connection.busy}
-            />
-          </>
-        }
-      />
-      {open === "bots" && Array.isArray(bots) ? (
-        <ConnectorRowPanel>
-          <ConnectorBotList bots={bots} catalogueId="github" />
-        </ConnectorRowPanel>
-      ) : null}
-    </>
+    <ConnectorRowHead
+      name="GitHub"
+      catalogueId="github"
+      wraps={false}
+      status={
+        github === undefined && connection.isFetching ? (
+          <MutedAgentSpinner />
+        ) : (
+          <GithubStatus
+            unread={github === undefined}
+            logins={connected.map(
+              (account) => account.accountLogin ?? COPY.account,
+            )}
+            configured={legacy.some(connectorConfigured)}
+            bots={
+              bots === null ? null : (
+                <ConnectorBotsCount bots={bots} opens={page.canEdit} />
+              )
+            }
+          />
+        )
+      }
+      actions={
+        <ConnectorMenu
+          name="GitHub"
+          items={
+            page.canEdit && github !== undefined
+              ? [
+                  {
+                    label: COPY.add,
+                    opensPanel: false,
+                    destructive: false,
+                    onSelect: () => connection.connect(null),
+                  },
+                ]
+              : []
+          }
+          pending={false}
+          held={connection.busy}
+        />
+      }
+    />
   );
 }
 
@@ -238,8 +223,9 @@ function GithubStatus(props: {
   readonly unread: boolean;
   readonly logins: readonly string[];
   readonly configured: boolean;
+  readonly bots: ReactNode;
 }): ReactNode {
-  const { unread, logins, configured } = props;
+  const { unread, logins, configured, bots } = props;
   if (unread)
     return (
       <ConnectorStatus name="GitHub" tone="plain" line={COPY.unavailable}>
@@ -257,7 +243,9 @@ function GithubStatus(props: {
           : LIST_COPY.notConnected
       }
     >
-      {null}
+      {bots === null ? null : (
+        <ConnectorStatusCount>{bots}</ConnectorStatusCount>
+      )}
     </ConnectorStatus>
   );
 }

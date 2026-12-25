@@ -5,7 +5,7 @@ import {
   type ConnectorInstallSummary,
   type EnvironmentConnectorSummary,
 } from "../connector-installs";
-import { connectorUsageBots } from "../connector-usage";
+import { connectorUsageBots, webhookUsageBots } from "../connector-usage";
 
 const ENVIRONMENT_ID = "env_01J0000000000000000000000A";
 const INSTALL_KEY = "slack-install";
@@ -332,5 +332,39 @@ describe("connector usage projection", () => {
     expect(connectorUsageBots(service("slack", "connected"), answer)).toEqual(
       [],
     );
+  });
+});
+
+describe("webhook usage", () => {
+  function answerWith(webhooks: unknown) {
+    return { environmentId: ENVIRONMENT_ID, installs: [], webhooks };
+  }
+
+  it("gives the bots of a complete read", () => {
+    const answer = connectorUsageResponseSchema.parse(
+      answerWith({ complete: true, total: 1, bots: [BOT] }),
+    );
+
+    expect(webhookUsageBots(answer)).toEqual([BOT]);
+  });
+
+  it("gives no bots for an incomplete read", () => {
+    const answer = connectorUsageResponseSchema.parse(
+      answerWith({ complete: false, total: null, bots: [] }),
+    );
+
+    expect(webhookUsageBots(answer)).toBeNull();
+  });
+
+  it("reads an answer that says nothing about webhooks as unknown", () => {
+    expect(webhookUsageBots(usage([]))).toBeNull();
+  });
+
+  it("refuses a complete read whose total is not its number of bots", () => {
+    expect(
+      connectorUsageResponseSchema.safeParse(
+        answerWith({ complete: true, total: 2, bots: [BOT] }),
+      ).success,
+    ).toBe(false);
   });
 });

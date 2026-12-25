@@ -143,7 +143,7 @@ const LINEAR_SERVICE = {
 
 /** Answers each usage read as the test says the bots stand at that moment. */
 class ChangingUsageClient extends EnvironmentUsageClient {
-  answer: "one bot" | "no bots" | "unreadable" = "one bot";
+  answer: "one bot" | "unreadable" = "one bot";
   /** An environment whose usage read never answers. */
   held: string | null = null;
 
@@ -155,16 +155,11 @@ class ChangingUsageClient extends EnvironmentUsageClient {
     this.requests.push(request.environmentId);
     if (request.environmentId === this.held) await this.gate.promise;
     if (this.answer === "unreadable") return { kind: "not_found" };
-    const installs = LINEAR_USAGE.installs.map((install) =>
-      install.complete && this.answer === "no bots"
-        ? { ...install, total: 0, bots: [] }
-        : install,
-    );
     return {
       kind: "ok",
       answer: {
         op: "usage.list",
-        usage: { environmentId: request.environmentId, installs },
+        usage: { ...LINEAR_USAGE, environmentId: request.environmentId },
       },
     };
   }
@@ -284,9 +279,9 @@ describe("The MCP servers page", () => {
       usageClient.gate.resolve();
       expect(await screen.findByRole("button", { name: "1 bot" })).toBeTruthy();
       expect(committedRows.some((text) => text.includes("1 bot"))).toBe(true);
-      expect(committedRows.every((text) => !text.includes("Unknown"))).toBe(
-        true,
-      );
+      expect(
+        committedRows.every((text) => !text.includes("Bots unknown")),
+      ).toBe(true);
 
       const servicesRefetch = harness.queryClient.invalidateQueries({
         queryKey: connectorServicesEnvironmentKey("env-a"),
@@ -294,7 +289,7 @@ describe("The MCP servers page", () => {
       await waitFor(() =>
         expect(screen.queryByRole("button", { name: "1 bot" })).toBeNull(),
       );
-      expect(screen.queryByText("Unknown")).toBeNull();
+      expect(screen.queryByText(/Bots unknown/u)).toBeNull();
       expect(usageClient.requests).toEqual(["env-a"]);
 
       servicesGate.resolve();
@@ -307,32 +302,13 @@ describe("The MCP servers page", () => {
     }
   });
 
-  it("says Unknown for bots that can't be read", async () => {
+  it("says the bots are unknown where they can't be read", async () => {
     const client = new ChangingUsageClient();
     client.answer = "unreadable";
     mountLinearBots(client);
 
-    expect(await screen.findByText("Unknown")).toBeTruthy();
+    expect(await screen.findByText(/Bots unknown/u)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /bots?$/u })).toBeNull();
-  });
-
-  it("closes the open bots list when a read finds none, and leaves it closed when they return", async () => {
-    const client = new ChangingUsageClient();
-    const { harness } = mountLinearBots(client);
-    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
-    expect(screen.getByRole("button", { name: "Edit bot" })).toBeTruthy();
-
-    client.answer = "no bots";
-    await act(() => harness.queryClient.invalidateQueries());
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Edit bot" })).toBeNull(),
-    );
-    client.answer = "one bot";
-    await act(() => harness.queryClient.invalidateQueries());
-
-    const count = await screen.findByRole("button", { name: "1 bot" });
-    expect(count.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: "Edit bot" })).toBeNull();
   });
 
   it("shows none of one environment's bots after switching to another", async () => {

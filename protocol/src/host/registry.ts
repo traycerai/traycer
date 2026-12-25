@@ -966,7 +966,11 @@ import {
 } from "@traycer/protocol/host/chat/feedback-draft";
 import { chatConnectorPostV10 } from "@traycer/protocol/host/chat/connector-post";
 import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
-import { chatTriggerProposalV10 } from "@traycer/protocol/host/chat/trigger-proposal";
+import {
+  chatTriggerProposalUpgradeV10ToV11,
+  chatTriggerProposalV10,
+  chatTriggerProposalV11,
+} from "@traycer/protocol/host/chat/trigger-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
   epicBatchDeleteV10,
@@ -11999,11 +12003,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "chat.triggerProposal": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: chatTriggerProposalV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: chatTriggerProposalV11,
+          upgradeFromPreviousVersion: chatTriggerProposalUpgradeV10ToV11,
+          // The `webhook` answer is one a 1.0 caller cannot parse. Host
+          // dispatch serves that caller
+          // `projectChatTriggerProposalResponseToV10`.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -18497,7 +18509,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_SECRET_SAVED_MINOR]: {
           contract: chatSubscribeV170,
         },
-        // @1.71: a tool call's `connectorPost`, `connectorLine` and `answersEvent`, and an approval's line (stripped below).
+        // @1.71: a tool call's `connectorPost`, `connectorLine` and `answersEvent`, and an approval's line (stripped below), and a webhook's card (`webhook`; below, the block is left out).
         [CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR]: {
           contract: chatSubscribeV171,
         },

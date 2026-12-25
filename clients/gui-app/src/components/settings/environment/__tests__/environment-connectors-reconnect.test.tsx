@@ -64,7 +64,6 @@ import {
   waitForOffer,
 } from "./connector-list-test-support";
 
-const PARTLY_ACTIONS = ["Reconnect", "Disconnect"];
 /** A service whose tools are signed in has their switches to read too. */
 const TOOLS_PARTLY_ACTIONS = ["Reconnect", "Tools", "Disconnect"];
 /** The same for Linear, whose Disconnect names the team. */
@@ -501,10 +500,10 @@ describe("a partly connected row's buttons", () => {
       },
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await partlyRow("Slack", PARTLY_ACTIONS);
+    await partlyRow("Slack", ["Reconnect", "Disconnect for Acme"]);
     await settled(harness);
 
-    choose(connectorNamed("Slack"), "Disconnect");
+    choose(connectorNamed("Slack"), "Disconnect for Acme");
     confirmDisconnect();
 
     await waitForOffer(() =>

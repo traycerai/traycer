@@ -40,6 +40,7 @@ import {
   offeredBy,
   waitForOffer,
 } from "./connector-list-test-support";
+import { disconnectEntry } from "./environment-connectors-plain-row-fixtures";
 
 /** What a partly connected row offers, with no server of its own in the list. */
 const PARTLY_ACTIONS = ["Reconnect", "Disconnect"];
@@ -161,8 +162,6 @@ interface MountedService {
   readonly offered: readonly string[];
   readonly harness: TeamPageHarness;
   readonly name: string;
-  /** What its Disconnect is called. */
-  readonly ends: string;
   /** What its question is called. */
   readonly asks: string;
   readonly wire: ConnectorReturnWire;
@@ -205,19 +204,19 @@ async function mountService(state: ServiceState): Promise<MountedService> {
   // A sign-in never finished, beside bots not yet approved, is part of the
   // service's own row, which has no server to list tools of.
   const folded = state.server === "signed_out" && state.events === WAITING;
-  const offered =
-    state.server === "absent" || folded
-      ? PARTLY_ACTIONS
-      : PARTLY_SERVER_ACTIONS;
-  // Linear's Disconnect names the team, and so does its question.
-  const linear = state.catalogueId === "linear";
-  const ends = linear ? "Disconnect for Acme" : "Disconnect";
+  const offered = (
+    state.server === "absent" || folded ? PARTLY_ACTIONS : PARTLY_SERVER_ACTIONS
+  ).map((action) =>
+    action === "Disconnect" ? disconnectEntry(entry.name) : action,
+  );
   return {
     harness,
     name: entry.name,
-    ends,
-    asks: linear ? "Disconnect Linear for Acme?" : `Disconnect ${entry.name}?`,
-    offered: offered.map((action) => (action === "Disconnect" ? ends : action)),
+    asks:
+      state.catalogueId === "linear"
+        ? "Disconnect Linear for Acme?"
+        : `Disconnect ${entry.name}?`,
+    offered,
     ...returns,
   };
 }
@@ -241,10 +240,10 @@ function cloudWrites(harness: TeamPageHarness, start: number): string[] {
 
 /** Opens the Disconnect question, sees that nothing was sent, and closes it. */
 async function expectDisconnectAsks(mounted: MountedService): Promise<void> {
-  const { harness, name, ends, asks } = mounted;
+  const { harness, name, asks } = mounted;
   await settled(harness);
   const start = harness.cloudRequests.length;
-  await press(name, ends);
+  await press(name, disconnectEntry(name));
   const question = within(await screen.findByRole("dialog", { name: asks }));
   await settled(harness);
   expect(cloudWrites(harness, start)).toEqual([]);
@@ -391,7 +390,7 @@ describe("a partly connected service", () => {
     await settled(harness);
     const start = harness.cloudRequests.length;
 
-    await press(name, "Disconnect");
+    await press(name, disconnectEntry(name));
     await screen.findByRole("dialog", { name: `Disconnect ${name}?` });
     expect(cloudWrites(harness, start)).toEqual([]);
     confirmDisconnect();

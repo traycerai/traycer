@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import type { AutoJudgeNoticeMarker } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -260,6 +261,8 @@ export interface ToolSegment {
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
   readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // A webhook the bot added, showed or asked for. Absent for every other call.
+  readonly webhook?: WebhookStamp;
   // A message the call posted into a service: drawn as the message, with what
   // became of it under it.
   readonly connectorPost?: ConnectorPostStamp;
@@ -948,11 +951,19 @@ export interface ChatMessage {
     | "replyable"
     | "late"
     | "occurredAt"
+    | "fromCreator"
     | "place"
     | "note"
     | "event"
     | "ended"
+    | "webhook"
   >;
+  /**
+   * The key of the turn that took in this webhook request, once that turn has
+   * ended by itself. Absent while the turn runs or is not loaded, when it was
+   * stopped, interrupted or failed, and on every other row.
+   */
+  finishedInTurn?: string;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
    * its kind and the one thing it points at. Absent on every other row.

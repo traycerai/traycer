@@ -51,6 +51,8 @@ export interface BotMentionsForm {
   readonly installed: readonly MentionService[];
   /** The server answers Discord and Teams, connected or not. */
   readonly answersChats: boolean;
+  /** False for a bot's owner who may not change what it is connected to. */
+  readonly canEdit: boolean;
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
@@ -117,6 +119,16 @@ function configuredStaleTime(client: QueryClient): number {
   return typeof configured === "number" ? configured : 0;
 }
 
+/** What the answer says for the whole tab. Until it is here, nothing is refused. */
+function factsOf(
+  listing: MentionListing | undefined,
+): Pick<BotMentionsForm, "answersChats" | "canEdit"> {
+  return {
+    answersChats: Boolean(listing?.chatMentions),
+    canEdit: listing?.canEdit !== false,
+  };
+}
+
 function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
@@ -162,7 +174,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    answersChats: Boolean(mentions.data?.chatMentions),
+    facts: factsOf(mentions.data),
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
     live: withoutRetiredNames(rows ?? [], rename, mentions.dataUpdatedAt),
@@ -236,7 +248,7 @@ export function useBotMentions(
     queryKey,
     stamp,
     failed,
-    answersChats,
+    facts,
     notFound,
     pending,
     live,
@@ -420,7 +432,7 @@ export function useBotMentions(
   return {
     services,
     installed,
-    answersChats,
+    ...facts,
     active,
     names,
     failed,
