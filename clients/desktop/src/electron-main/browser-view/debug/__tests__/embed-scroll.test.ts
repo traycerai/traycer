@@ -155,18 +155,44 @@ describe("EmbedScroll", () => {
   );
 
   it.each([
-    { reported: ["landed", "joined", "kept"], isKept: true },
-    { reported: ["landed", "kept"], isKept: false },
-    { reported: ["landed", "joined", "kept", "landed"], isKept: false },
+    { reported: ["landed", "joined", "kept"], isKept: true, isRefused: false },
+    {
+      reported: ["landed", "joined", "refused"],
+      isKept: true,
+      isRefused: true,
+    },
+    { reported: ["landed", "kept"], isKept: false, isRefused: false },
+    { reported: ["landed", "refused"], isKept: false, isRefused: false },
+    {
+      reported: ["landed", "joined", "kept", "landed"],
+      isKept: false,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "joined", "refused", "landed"],
+      isKept: false,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "joined", "refused", "taken"],
+      isKept: true,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "taken", "joined", "refused"],
+      isKept: true,
+      isRefused: false,
+    },
   ])(
-    "takes $reported for a pinch the page keeps: $isKept",
-    ({ reported, isKept }) => {
+    "takes $reported for a pinch the page keeps: $isKept, and its style refuses: $isRefused",
+    ({ reported, isKept, isRefused }) => {
       const scroll = embedScroll("linux");
       scroll.begin(PAGE);
 
       report(scroll, reported);
 
       expect(scroll.hasKept()).toBe(isKept);
+      expect(scroll.hasRefused()).toBe(isRefused);
     },
   );
 
@@ -192,6 +218,25 @@ describe("EmbedScroll", () => {
     expect(scroll.hasTakenPair()).toBe(false);
     // The same page is still heard.
     expect(scroll.hasTaken()).toBe(true);
+  });
+
+  it.each([
+    {
+      what: "the next gesture",
+      forget: (scroll: EmbedScroll) => scroll.begin(PAGE),
+    },
+    {
+      what: "fingers landing anew",
+      forget: (scroll: EmbedScroll) => scroll.landAnew(),
+    },
+  ])("forgets that the style refused the pinch at $what", ({ forget }) => {
+    const scroll = embedScroll("linux");
+    scroll.begin(PAGE);
+    report(scroll, ["landed", "joined", "refused"]);
+
+    forget(scroll);
+
+    expect(scroll.hasRefused()).toBe(false);
   });
 
   it("tells a finger that lands during the scroll truly first, also one that lifted before", () => {
@@ -567,17 +612,17 @@ describe("the script of an embedded page", () => {
   });
 
   it.each([
-    { touchAction: "none", isKept: true },
-    { touchAction: "pan-x", isKept: true },
-    { touchAction: "pan-y", isKept: true },
-    { touchAction: "pan-x pan-y", isKept: true },
-    { touchAction: "auto", isKept: false },
-    { touchAction: "manipulation", isKept: false },
-    { touchAction: "pinch-zoom", isKept: false },
-    { touchAction: "pan-y pinch-zoom", isKept: false },
+    { touchAction: "none", word: "refused" },
+    { touchAction: "pan-x", word: "refused" },
+    { touchAction: "pan-y", word: "refused" },
+    { touchAction: "pan-x pan-y", word: "refused" },
+    { touchAction: "auto", word: null },
+    { touchAction: "manipulation", word: null },
+    { touchAction: "pinch-zoom", word: null },
+    { touchAction: "pan-y pinch-zoom", word: null },
   ])(
-    "says at a second finger whether touch-action: $touchAction keeps the pinch from Chromium: $isKept",
-    ({ touchAction, isKept }) => {
+    "says at a second finger whether touch-action: $touchAction keeps the pinch from Chromium: $word",
+    ({ touchAction, word }) => {
       const page = embeddedPage(0, 1);
       page.swipe([box()], UP);
 
@@ -585,7 +630,7 @@ describe("the script of an embedded page", () => {
       page.turn();
 
       expect(page.reports).toEqual(
-        isKept ? ["landed", "joined", "kept"] : ["landed", "joined"],
+        word === null ? ["landed", "joined"] : ["landed", "joined", word],
       );
     },
   );
@@ -596,18 +641,24 @@ describe("the script of an embedded page", () => {
 
     page.join([box()], false);
 
-    expect(page.reports).toEqual(["landed", "joined", "kept"]);
+    expect(page.reports).toEqual(["landed", "joined", "refused"]);
   });
 
-  it("says that the pinch is kept in a frame inside the embedded page, which can't see the style around it", () => {
-    const page = embeddedPage(0, 1);
-    page.nest();
-    page.swipe([box()], UP);
+  it.each([
+    { touchAction: "auto", word: "kept" },
+    { touchAction: "none", word: "refused" },
+  ])(
+    "says $word in a frame inside the embedded page, which can't see the style around it, over its own touch-action: $touchAction",
+    ({ touchAction, word }) => {
+      const page = embeddedPage(0, 1);
+      page.nest();
+      page.swipe([box()], UP);
 
-    page.join([box()], false);
+      page.join([boxWithTouchAction(touchAction)], false);
 
-    expect(page.reports).toEqual(["landed", "joined", "kept"]);
-  });
+      expect(page.reports).toEqual(["landed", "joined", word]);
+    },
+  );
 
   it("says that the pinch is kept once the page has refused the second finger", () => {
     const page = embeddedPage(0, 1);

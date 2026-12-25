@@ -56,6 +56,7 @@ import {
   isCanvasTextInput,
   isInkNote,
   noteDimensions,
+  notePosition,
   shownNoteColor,
   type CanvasPageItems,
   type CanvasPoint,
@@ -107,6 +108,7 @@ import {
 } from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import { useKeepCommentedSpotInView } from "./use-keep-commented-spot-in-view";
 import { CanvasPhoneControls } from "./canvas-phone-controls";
 import { finishCanvasTyping } from "./finish-canvas-typing";
 import "@xyflow/react/dist/style.css";
@@ -136,12 +138,22 @@ function fingersMoved(event: MouseEvent | TouchEvent | null): boolean {
 function isSyncMove(event: MouseEvent | TouchEvent | null): boolean {
   return event !== null && "sync" in event;
 }
-function canvasPanButtons(
-  fullscreen: boolean,
-  pan: boolean,
-): boolean | number[] {
-  if (fullscreen) return false;
-  return pan ? true : [1, 2];
+function canvasPanButtons({
+  place,
+  readOnly,
+  commenting,
+  tool,
+}: {
+  readonly place: CanvasControlsPlace;
+  readonly readOnly: boolean;
+  readonly commenting: boolean;
+  readonly tool: CanvasTool;
+}): boolean | number[] {
+  if (place === "full-view") return false;
+  // A finger has no other way to move the canvas, so it does while commenting
+  // too: a tap comments and a drag moves.
+  if (place === "row") return true;
+  return !commenting && (readOnly || tool === "hand") ? true : [1, 2];
 }
 const NODE_TYPES = {
   board: CanvasBoardNode,
@@ -238,12 +250,6 @@ function handleCanvasUndo(
   )
     focusCanvasAround(event.target);
   return true;
-}
-function notePosition(note: CanvasNote): CanvasPoint {
-  return {
-    x: Math.min(note.x ?? 0, note.x2 ?? note.x ?? 0),
-    y: Math.min(note.y ?? 0, note.y2 ?? note.y ?? 0),
-  };
 }
 
 function buildLiveDragItems(
@@ -1102,7 +1108,7 @@ function CanvasEditorSurface({
     settledViewport,
     playingBoard,
   });
-  useWholeScreen(activeFullscreen !== null);
+  useWholeScreen(presentation.fullscreen);
   const controlsPlace = useCanvasControlsPlace(readOnly, activeFullscreen);
   const setSurfaceRef = useCallback(
     (node: HTMLDivElement | null): void => {
@@ -1171,6 +1177,9 @@ function CanvasEditorSurface({
     placedNotes,
   });
   const selectEnabled = canvasSelectionEnabled(readOnly, activeTool);
+  const commentMode = canvasCommentMode(activeTool, frameEvents);
+  // A canvas that is only viewed still takes comments.
+  const ignoresPresses = readOnly && !commentMode;
   const [builtNodes] = useState<BuiltNodes>(() => new WeakMap());
   const nodes = useMemo<CanvasFlowNode[]>(
     () => [
@@ -1316,6 +1325,19 @@ function CanvasEditorSurface({
     stopReveal();
     cancelWheel();
   }, [stopReveal, cancelWheel]);
+  useKeepCommentedSpotInView({
+    boards: snapshot.boards,
+    notes: snapshot.notes,
+    page,
+    firstPage: snapshot.pages.at(0)?.id ?? "",
+    size,
+    fullscreen: presentation.fullscreen,
+    shownViewport,
+    stageRef,
+    viewportRef,
+    flow,
+    takeCamera: cancelWheelSettlement,
+  });
   // A wheel step is the person moving the camera themselves, so it ends a
   // reveal too: our own wheel handling never reaches React Flow's input
   // move start, which calls the cancel above.
@@ -1687,7 +1709,7 @@ function CanvasEditorSurface({
         frameEvents?.onStatus(path, status);
       },
       onEditPointer: (path, point) => {
-        if (!readOnly) frameEvents?.onEditPointer(path, point);
+        if (!ignoresPresses) frameEvents?.onEditPointer(path, point);
       },
       onAddError: (path, error) => {
         if (readOnly) return;
@@ -1731,6 +1753,7 @@ function CanvasEditorSurface({
       frameEvents,
       onBoardStatus,
       readOnly,
+      ignoresPresses,
       onAddError,
       snapshot.boards,
       snapshot.pages,
@@ -1743,7 +1766,6 @@ function CanvasEditorSurface({
       setFullscreen,
     ],
   );
-  const commentMode = canvasCommentMode(activeTool, frameEvents);
   // A comment-mode click outside the boards: on an item drawn there, which the
   // comment is then tied to, or on blank canvas.
   const pinComment = useCallback(
@@ -1776,7 +1798,7 @@ function CanvasEditorSurface({
           openFullscreen(path);
         return;
       }
-      if (readOnly) return;
+      if (ignoresPresses) return;
       if (board !== null) frameEvents?.onBoardSelect?.(path);
       else if (commentMode && note !== null)
         pinComment(event, { noteId: path, quote: canvasNoteQuote(note) });
@@ -1784,7 +1806,7 @@ function CanvasEditorSurface({
     [
       controlsPlace,
       openFullscreen,
-      readOnly,
+      ignoresPresses,
       frameEvents,
       commentMode,
       pinComment,
@@ -1794,11 +1816,7 @@ function CanvasEditorSurface({
     () => ({
       sourceForBoard,
       viewOnly: readOnly || commenting,
-      selectionEnabled:
-        selectEnabled ||
-        (!readOnly &&
-          activeTool === "comment" &&
-          frameEvents?.commentsEnabled === true),
+      selectionEnabled: selectEnabled || (commentMode && !ignoresPresses),
       commentMode,
       panMode: activeTool === "hand" && !readOnly,
       onAddError: (path, error) => {
@@ -1904,6 +1922,7 @@ function CanvasEditorSurface({
       frameEvents,
       boardEvents,
       readOnly,
+      ignoresPresses,
       onAddError,
       store,
       viewOnly,
@@ -2175,7 +2194,12 @@ function CanvasEditorSurface({
                   // Clip, not hidden: a hidden box still scrolls when a
                   // board scrolls something of its own into view, and
                   // nothing would scroll the canvas back.
-                  activeFullscreen === null ? "overflow-clip" : "overflow-auto",
+                  // On touch, the scroll bar has its place from the start: the
+                  // width it took as a comment box opened read as a turned
+                  // phone, and the board shrank to what the box left.
+                  activeFullscreen === null
+                    ? "overflow-clip"
+                    : "overflow-auto pointer-coarse:[scrollbar-gutter:stable]",
                 )}
                 onPointerMove={(event) =>
                   pointer.publish(
@@ -2202,9 +2226,11 @@ function CanvasEditorSurface({
                     onNodesChange={changeNodes}
                     onNodeClick={clickNode}
                     onPaneClick={(event) => {
-                      if (readOnly) return;
-                      if (commentMode) pinComment(event, null);
-                      else if (activeTool === "select") {
+                      if (ignoresPresses) return;
+                      if (commentMode) {
+                        // In full view the canvas itself is not on screen.
+                        if (activeFullscreen === null) pinComment(event, null);
+                      } else if (activeTool === "select") {
                         frameEvents?.onBoardSelect?.(null);
                         clearNodeSelection();
                       }
@@ -2225,10 +2251,12 @@ function CanvasEditorSurface({
                     nodesDraggable={selectEnabled}
                     elementsSelectable={selectEnabled}
                     selectionOnDrag={selectEnabled}
-                    panOnDrag={canvasPanButtons(
-                      activeFullscreen !== null,
-                      !commenting && (readOnly || activeTool === "hand"),
-                    )}
+                    panOnDrag={canvasPanButtons({
+                      place: controlsPlace,
+                      readOnly,
+                      commenting,
+                      tool: activeTool,
+                    })}
                     panOnScroll={false}
                     preventScrolling={!presentation.fullscreen}
                     zoomOnPinch={!presentation.fullscreen}

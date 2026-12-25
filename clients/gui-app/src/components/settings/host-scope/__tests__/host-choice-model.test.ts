@@ -334,10 +334,10 @@ describe("projectHostChoices shortlist", () => {
       recentIds: ["hidden-recent"],
     });
 
-    expect(result.rows.map((row) => row.hostId)).toEqual(["selected", "ready"]);
+    expect(result.rows.map((row) => row.hostId)).toEqual(["ready", "selected"]);
   });
 
-  it("orders task rows, recents, local, then neutral computers", () => {
+  it("orders task rows, local, then other computers by name, and lists a recent ahead of a neutral computer", () => {
     const result = project({
       choices: [
         computer({ hostId: "neutral-z", name: "Zulu" }),
@@ -365,8 +365,8 @@ describe("projectHostChoices shortlist", () => {
     expect(result.rows.map((row) => row.hostId)).toEqual([
       "task-second",
       "task-first",
-      "recent",
       "local",
+      "recent",
     ]);
     expect(result.hasMore).toBe(true);
     expect(
@@ -378,6 +378,36 @@ describe("projectHostChoices shortlist", () => {
         ],
       }).rows.map((row) => row.hostId),
     ).toEqual(["alpha", "bravo", "zulu"]);
+  });
+
+  it("keeps the same order whichever host is selected or was chosen recently", () => {
+    const choices = [
+      computer({ hostId: "tower", name: "Tower" }),
+      computer({ hostId: "mini", name: "Mini" }),
+      computer({
+        hostId: "pro",
+        name: "Pro",
+        option: { isLocalMachine: true },
+      }),
+    ];
+    for (const { hostId } of choices) {
+      expect(
+        project({
+          choices,
+          selectedId: hostId,
+          recentIds: [hostId, "tower"],
+        }).rows.map((row) => row.hostId),
+      ).toEqual(["pro", "mini", "tower"]);
+    }
+  });
+
+  it("gives a selected host from outside a full shortlist the last slot", () => {
+    const choices = ["a", "b", "c", "d", "e", "f"].map((id) =>
+      computer({ hostId: id, name: id }),
+    );
+    expect(
+      project({ choices, selectedId: "f" }).rows.map((row) => row.hostId),
+    ).toEqual(["a", "b", "c", "f"]);
   });
 
   it("offers only confirmed sleeping choices when no ready row or selection exists", () => {
@@ -437,7 +467,7 @@ describe("projectHostChoices shortlist", () => {
       "task-agent",
       "own",
     ]);
-    expect(rowsFor([own, agent], "agent")).toEqual(["agent", "own"]);
+    expect(rowsFor([own, agent], "agent")).toEqual(["own", "agent"]);
   });
 
   it("does not offer a sleeping agent sandbox when nothing is ready or selected", () => {

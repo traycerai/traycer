@@ -1045,9 +1045,9 @@ Account; the rest is the app itself.
   Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
-  pick hides Sandboxes, Storage and Members while keeping Providers, Connectors
-  (local `MCP` rail), Skills, Permissions, Agents, Model routing, Variables &
-  shells and Secrets. `Skills` is scoped to the active environment (its cloud
+  pick hides Secrets, Sandboxes, Storage and Members while keeping Providers,
+  Connectors (local `MCP` rail), Skills, Permissions, Agents, Model routing and
+  Variables & shells. `Skills` is scoped to the active environment (its cloud
   Skill Store), and `SkillsSidebarCount` counts waiting approvals for that one
   only. A Local computer is in no environment and shows Personal's, whatever
   Traycer version it runs, and the line under the title names it as using them;
@@ -1866,7 +1866,9 @@ hosts** action opens Settings for the displayed host. Settings remembers
 recent choices separately for each configuration. Each shortlist can use
 the last three explicitly accepted host IDs for that scope in this signed-in
 window. A default, a recovery fallback and a cancelled choice contribute
-nothing to history. The tour keeps its history for the current visit and
+nothing to history. The current and recent hosts decide which rows a
+shortlist holds, never their order: hosts in the task, this computer, other
+computers by name, then sandboxes by name. The tour keeps its history for the current visit and
 shows the selected host's name alone when it is the sole known choice.
 
 Where Settings is available, **Manage hosts…** in the account menu opens

@@ -4,8 +4,7 @@ import { notificationSeedRows } from "./support/notification-seed-rows.ts";
 
 /**
  * The sidebar on touch screens: open or hidden, never a strip of icons, with
- * its button, the bell and History together at the start of the top row in
- * every state.
+ * its button and the bell together at the start of the top row in every state.
  */
 test.use({ hasTouch: true, isMobile: true });
 
@@ -33,10 +32,10 @@ async function open(
   await expect(page.getByTestId("app-header")).toBeVisible();
 }
 
-/** The left edges, top and width of the row's three buttons, each the one a finger would hit. */
-async function trio(
+/** The left edges, top and width of the named buttons, each the one a finger would hit. */
+async function places(
   page: Page,
-  ids: readonly [string, string, string],
+  ids: ReadonlyArray<string>,
 ): Promise<ReadonlyArray<ReadonlyArray<number>>> {
   return page.evaluate(
     (testIds) =>
@@ -60,33 +59,23 @@ async function trio(
   );
 }
 
-const HEADER_TRIO = [
-  "mobile-sidebar-button",
-  "notifications-bell",
-  "history-button",
-] as const;
-const SIDEBAR_TRIO = [
-  "side-tab-strip-collapse",
-  "notifications-bell",
-  "history-button",
-] as const;
-const MENU_TRIO = [
+const HEADER_PAIR = ["mobile-sidebar-button", "notifications-bell"] as const;
+const SIDEBAR_PAIR = ["side-tab-strip-collapse", "notifications-bell"] as const;
+const MENU_PAIR = [
   "mobile-nav-trigger",
   "mobile-notifications-button",
-  "history-button",
 ] as const;
-const MENU_OPEN_TRIO = [
+const MENU_OPEN_PAIR = [
   "mobile-nav-close",
   "mobile-notifications-button",
-  "history-button",
 ] as const;
 
 /** One size, side by side with no gap, from the start of the row. */
-function expectTogether(places: ReadonlyArray<ReadonlyArray<number>>): void {
-  const [[left, top, width]] = places;
+function expectTogether(boxes: ReadonlyArray<ReadonlyArray<number>>): void {
+  const [[left, top, width]] = boxes;
   expect(width).toBeGreaterThan(36);
   expect(left).toBeLessThan(12);
-  places.forEach((place, index) => {
+  boxes.forEach((place, index) => {
     expect(place[0]).toBeCloseTo(left + index * width, 1);
     expect(place[1]).toBeCloseTo(top, 1);
     expect(place[2]).toBeCloseTo(width, 1);
@@ -99,14 +88,14 @@ test("an iPad on its side starts with the sidebar open and keeps the choice to h
   await open(page, "touch", IPAD_LANDSCAPE);
   await expect(strip(page)).toBeInViewport();
   await expect(drawer(page)).toHaveCount(0);
-  const places = await trio(page, SIDEBAR_TRIO);
-  expectTogether(places);
+  const shownAt = await places(page, SIDEBAR_PAIR);
+  expectTogether(shownAt);
   await page.screenshot({ path: testInfo.outputPath("ipad-open.png") });
 
   await hideButton(page).tap();
   await expect(showButton(page)).toBeVisible();
   await expect(strip(page)).not.toBeInViewport();
-  expect(await trio(page, HEADER_TRIO)).toEqual(places);
+  expect(await places(page, HEADER_PAIR)).toEqual(shownAt);
   await page.screenshot({ path: testInfo.outputPath("ipad-hidden.png") });
 
   await page.setViewportSize(IPAD_PORTRAIT);
@@ -121,19 +110,19 @@ for (const { name, shell, viewport } of [
   { name: "ipad-upright", shell: "touch", viewport: IPAD_PORTRAIT },
   { name: "iphone-side", shell: "touch", viewport: PHONE_LANDSCAPE },
 ] as const) {
-  test(`${name} starts with the sidebar hidden and the three buttons stay put as it opens`, async ({
+  test(`${name} starts with the sidebar hidden and the two buttons stay put as it opens`, async ({
     page,
   }, testInfo) => {
     await open(page, shell, viewport);
     await expect(showButton(page)).toBeVisible();
     await expect(strip(page)).not.toBeInViewport();
-    const places = await trio(page, HEADER_TRIO);
-    expectTogether(places);
+    const shownAt = await places(page, HEADER_PAIR);
+    expectTogether(shownAt);
     await page.screenshot({ path: testInfo.outputPath(`${name}-hidden.png`) });
 
     await showButton(page).tap();
     await expect(hideButton(page)).toBeInViewport();
-    expect(await trio(page, SIDEBAR_TRIO)).toEqual(places);
+    expect(await places(page, SIDEBAR_PAIR)).toEqual(shownAt);
     await page.screenshot({ path: testInfo.outputPath(`${name}-open.png`) });
 
     await hideButton(page).tap();
@@ -142,18 +131,14 @@ for (const { name, shell, viewport } of [
   });
 }
 
-test("the open Duo keeps the bell on its rail, and the other two together, as the sidebar opens", async ({
+test("the open Duo keeps the bell on its rail, and the sidebar's button in place, as the sidebar opens", async ({
   page,
 }, testInfo) => {
   await open(page, "duo", DUO_LANDSCAPE);
   const rail = page.locator("[data-mobile-status-rail]");
   const pair = async (toggle: string) => {
-    const places = await trio(page, [
-      toggle,
-      "history-button",
-      "notifications-bell",
-    ]);
-    return { leading: places.slice(0, 2), bell: places[2] };
+    const boxes = await places(page, [toggle, "notifications-bell"]);
+    return { leading: boxes.slice(0, 1), bell: boxes[1] };
   };
   const hidden = await pair("mobile-sidebar-button");
   expectTogether(hidden.leading);
@@ -183,7 +168,7 @@ test("the open Duo keeps the bell on its rail, and the other two together, as th
   await expect(center).toBeHidden();
 
   // Upright, the clock is in a bar at the top: no rail, so the bell is back
-  // between the sidebar's button and History.
+  // beside the sidebar's button.
   await page.evaluate(() => {
     document.documentElement.style.setProperty(
       "--safe-area-inset-right",
@@ -192,7 +177,7 @@ test("the open Duo keeps the bell on its rail, and the other two together, as th
   });
   await page.setViewportSize({ width: 669, height: 952 });
   await expect(rail).toHaveCount(0);
-  expectTogether(await trio(page, SIDEBAR_TRIO));
+  expectTogether(await places(page, SIDEBAR_PAIR));
 });
 
 test("the hidden sidebar's bell opens the center under itself", async ({
@@ -209,7 +194,7 @@ test("the hidden sidebar's bell opens the center under itself", async ({
   await page.screenshot({ path: testInfo.outputPath("center.png") });
 });
 
-test("over the content, the bell and History close the sidebar and open", async ({
+test("over the content, the bell closes the sidebar and opens", async ({
   page,
 }) => {
   // A phone on its side with two tiles open has no room to dock the sidebar.
@@ -224,39 +209,34 @@ test("over the content, the bell and History close the sidebar and open", async 
     probe.setSecondTile(true);
   });
 
-  const places = await trio(page, HEADER_TRIO);
+  const shownAt = await places(page, HEADER_PAIR);
   await showButton(page).tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
-  expect(await trio(page, SIDEBAR_TRIO)).toEqual(places);
+  expect(await places(page, SIDEBAR_PAIR)).toEqual(shownAt);
   await bell(page).tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
   const center = page.getByTestId("notifications-popover");
   await expect(center).toBeVisible();
   await page.touchscreen.tap(820, 380);
   await expect(center).toBeHidden();
-
-  await showButton(page).tap();
-  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
-  await strip(page).getByTestId("history-button").tap();
-  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
 });
 
-test("the upright phone's menu starts with the header's three buttons in place", async ({
+test("the upright phone's menu starts with the header's two buttons in place", async ({
   page,
 }, testInfo) => {
   await open(page, "touch", PHONE_PORTRAIT);
-  const places = await trio(page, MENU_TRIO);
-  expectTogether(places);
+  const shownAt = await places(page, MENU_PAIR);
+  expectTogether(shownAt);
   await page.screenshot({ path: testInfo.outputPath("iphone-upright.png") });
 
   await page.getByTestId("mobile-nav-trigger").tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
   await page.screenshot({ path: testInfo.outputPath("iphone-menu.png") });
   // The panel's travel is whole pixels, so it can rest a half pixel off.
-  const over = await trio(page, MENU_OPEN_TRIO);
+  const over = await places(page, MENU_OPEN_PAIR);
   over.forEach((place, index) => {
-    expect(Math.abs(place[0] - places[index][0])).toBeLessThan(1);
-    expect(place.slice(1)).toEqual(places[index].slice(1));
+    expect(Math.abs(place[0] - shownAt[index][0])).toBeLessThan(1);
+    expect(place.slice(1)).toEqual(shownAt[index].slice(1));
   });
   await page.getByTestId("mobile-nav-close").tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");

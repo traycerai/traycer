@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 const SHORT_SET: Readonly<Record<HistoryFilterGroup, number>> = {
   label: 5,
   owner: Number.POSITIVE_INFINITY,
-  environment: Number.POSITIVE_INFINITY,
+  environment: 3,
   host: 3,
   repo: 3,
   folder: 3,

@@ -223,6 +223,16 @@ export class DesktopTouchFrames {
     this.fingers.noteScroll();
   }
 
+  /** As `noteScroll`, but only where no style refuses it. */
+  noteScrollStep(): void {
+    this.fingers.noteStep();
+  }
+
+  /** Whether the fingers' page refuses, by its style, the scroll they began. */
+  isScrollRefused(): boolean {
+    return this.fingers.isRefused() || this.embedScroll.hasRefused();
+  }
+
   /** A script in the embedded page of `sessionId` reports. */
   noteBindingCalled(sessionId: string, params: Record<string, unknown>): void {
     this.embedScroll.bindingCalled(sessionId, params);
