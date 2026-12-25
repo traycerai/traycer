@@ -1,9 +1,5 @@
-import {
-  useCallback,
-  useState,
-  useSyncExternalStore,
-  type RefCallback,
-} from "react";
+import { useCallback, useState, type RefCallback } from "react";
+import { flushSync } from "react-dom";
 
 const EDITOR_SELECTOR = "[data-composer-editor]";
 const OVERFLOW_TOLERANCE_PX = 1;
@@ -47,6 +43,17 @@ function scrollFadeFromMask(mask: number): ComposerScrollFade {
   return "none";
 }
 
+function replaceObservedElement(
+  resize: ResizeObserver,
+  previous: Element | null,
+  next: Element | null,
+): Element | null {
+  if (previous === next) return previous;
+  if (previous !== null) resize.unobserve(previous);
+  if (next !== null) resize.observe(next);
+  return next;
+}
+
 /**
  * Whether the editor inside the frame holds more than its capped box shows,
  * and which vertical edges currently have hidden scroll content. Asked through
@@ -54,67 +61,90 @@ function scrollFadeFromMask(mask: number): ComposerScrollFade {
  * a slot, and may arrive LATE - the prompt editor renders nothing until its
  * deferred TipTap instance exists - so the frame is watched for the editor
  * appearing or being replaced, and the size + passive scroll observers follow
- * whichever editor is current. Encoding all three booleans into one primitive
- * bitmask lets `useSyncExternalStore` skip re-renders while scrolling inside
- * the middle of a long draft.
+ * whichever editor (and its inner scroll content child, which still resizes on
+ * wrap, font-size, and theme changes even while the outer scroller is capped)
+ * is current. Mask reads happen only in commit/observer callbacks, never during
+ * render, so unrelated renders force no synchronous layout. Encoding all three
+ * booleans into one primitive bitmask lets React bail out while scrolling
+ * inside the middle of a long draft.
  */
 export function useComposerEditorOverflow(enabled: boolean): {
   readonly ref: RefCallback<HTMLDivElement>;
   readonly overflows: boolean;
   readonly scrollFade: ComposerScrollFade;
 } {
-  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
-  const ref = useCallback((nextFrame: HTMLDivElement | null) => {
-    setFrame((current) => (current === nextFrame ? current : nextFrame));
-  }, []);
-
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      if (!enabled || frame === null) return () => {};
-      const resize = new ResizeObserver(onStoreChange);
-      let observed: HTMLElement | null = null;
+  const [mask, setMask] = useState(0);
+  // Attached and measured as React commits the frame, so the first paint has
+  // its fade.
+  const ref = useCallback(
+    (frame: HTMLDivElement | null) => {
+      if (!enabled || frame === null) return undefined;
+      let observedEditor: HTMLElement | null = null;
+      let observedContent: Element | null = null;
+      let shown = 0;
+      // These callbacks run outside a React event, where a plain set draws in
+      // a later task: the frame with the new text would still show the old
+      // fade.
+      const publish = (): void => {
+        const next = readOverflowMask(observedEditor);
+        if (next === shown) return;
+        shown = next;
+        flushSync(() => setMask(next));
+      };
+      const resize = new ResizeObserver(publish);
+      resize.observe(frame);
       const track = (): void => {
         const editor = editorIn(frame);
-        if (editor !== observed) {
-          if (observed !== null) {
-            resize.unobserve(observed);
-            observed.removeEventListener("scroll", onStoreChange);
+        if (editor !== observedEditor) {
+          if (observedEditor !== null) {
+            resize.unobserve(observedEditor);
+            observedEditor.removeEventListener("scroll", publish);
           }
           if (editor !== null) {
             resize.observe(editor);
-            editor.addEventListener("scroll", onStoreChange, { passive: true });
+            editor.addEventListener("scroll", publish, { passive: true });
           }
-          observed = editor;
+          observedEditor = editor;
         }
-        onStoreChange();
+        observedContent = replaceObservedElement(
+          resize,
+          observedContent,
+          editor?.firstElementChild ?? null,
+        );
       };
-      const mutation = new MutationObserver(track);
+      const mutation = new MutationObserver(() => {
+        track();
+        publish();
+      });
       mutation.observe(frame, {
         childList: true,
         subtree: true,
         characterData: true,
       });
+      // Not every document has a font set (a test's DOM, an old web view);
+      // frame.ownerDocument also follows secondary windows.
+      const doc = frame.ownerDocument;
+      const fonts = "fonts" in doc ? doc.fonts : null;
+      if (fonts !== null) fonts.addEventListener("loadingdone", publish);
       track();
+      shown = readOverflowMask(observedEditor);
+      setMask(shown);
       return () => {
         mutation.disconnect();
         resize.disconnect();
-        if (observed !== null) {
-          observed.removeEventListener("scroll", onStoreChange);
+        if (observedEditor !== null) {
+          observedEditor.removeEventListener("scroll", publish);
         }
+        if (fonts !== null) fonts.removeEventListener("loadingdone", publish);
       };
     },
-    [enabled, frame],
+    [enabled],
   );
-  const getSnapshot = useCallback(
-    () => (enabled ? readOverflowMask(editorIn(frame)) : 0),
-    [enabled, frame],
-  );
-  const getServerSnapshot = useCallback(() => 0, []);
-  const mask = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
+  const activeMask = enabled ? mask : 0;
   return {
     ref,
-    overflows: (mask & BIT_OVERFLOWS) !== 0,
-    scrollFade: scrollFadeFromMask(mask),
+    overflows: (activeMask & BIT_OVERFLOWS) !== 0,
+    scrollFade: scrollFadeFromMask(activeMask),
   };
 }
