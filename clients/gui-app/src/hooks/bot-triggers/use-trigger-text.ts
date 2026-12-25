@@ -22,6 +22,7 @@ import type { TriggerCountSource } from "@/hooks/bot-triggers/use-trigger-counts
 import {
   choiceLabel,
   choicesAtPlace,
+  useListedChoices,
   type StoredChoice,
 } from "@/hooks/bot-triggers/use-listed-choices";
 
@@ -86,12 +87,11 @@ function useStoredChoices(
   /** Said where an entry is no longer listed. */
   readonly gone: string | null;
 } {
-  const list = useBotTriggerScopeOptions({
-    ...source,
-    scopeKind: filter?.choices.scopeKind ?? "",
-    enabled: read && filter !== undefined && filter.entries.length > 0,
-  });
-  useNextPages(list, true);
+  const list = useListedChoices(
+    source,
+    filter?.choices.scopeKind ?? "",
+    read && filter !== undefined && filter.entries.length > 0,
+  );
   if (filter === undefined) return { entries: [], gone: null };
   const { choices } = filter;
   const { entries } = choicesAtPlace(

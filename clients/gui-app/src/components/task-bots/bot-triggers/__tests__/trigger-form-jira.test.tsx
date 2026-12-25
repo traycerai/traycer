@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BASE,
   createServer,
+  deferred,
   endTriggersTest,
   isChecked,
   mount,
@@ -21,6 +22,7 @@ import {
 } from "./bot-triggers-test-support";
 import {
   JIRA_FORM,
+  PEOPLE,
   answerJiraLists,
   jiraRow,
 } from "./jira-trigger-test-support";
@@ -141,5 +143,212 @@ describe("Jira's trigger form", () => {
       name: "Assignee: Dana Lee, Person no longer in Jira",
     });
     expect(document.body.textContent).not.toContain("5b10");
+  });
+
+  it("asks for a pick once the last person is unticked, and keeps their row", async () => {
+    const server = createServer({
+      intercept: answerJiraLists,
+      bindings: [
+        jiraRow([
+          {
+            kind: "issue.assigned",
+            parameters: { assigneeAccountIds: ["5b10-gone"] },
+          },
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, MOUNT);
+    await openEdit(user, "All projects");
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Assignee: Person no longer in Jira",
+      }),
+    );
+    const gone = (): HTMLElement =>
+      screen.getByRole("menuitemcheckbox", {
+        name: "Person no longer in Jira",
+      });
+    await screen.findByRole("menuitemcheckbox", { name: "Dana Lee" });
+
+    await user.click(gone());
+
+    expect(isChecked(gone())).toBe(false);
+    expect(
+      isChecked(screen.getByRole("menuitemcheckbox", { name: "Anyone" })),
+    ).toBe(false);
+    await user.click(gone());
+    expect(isChecked(gone())).toBe(true);
+    await user.click(gone());
+    closeMenu();
+    expect(
+      screen.getByRole("button", { name: "Assignee: Choose people" }),
+    ).not.toBeNull();
+    expect(saveButton().disabled).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: /^Assignee: / }));
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Anyone" }),
+    );
+    closeMenu();
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(
+      single(only(server, "bindings.update")).binding.triggers,
+    ).toStrictEqual([{ kind: "issue.assigned", parameters: {} }]);
+  });
+
+  it("holds Save for a new trigger whose last status was unticked", async () => {
+    const server = createServer({ intercept: answerJiraLists });
+    const user = userEvent.setup();
+    mount(server, MOUNT);
+    await openService("Jira");
+    await user.click(screen.getByRole("checkbox", { name: "Issues moved to" }));
+    await user.click(screen.getByRole("button", { name: /^New status: / }));
+    const done = await screen.findByRole("menuitemcheckbox", { name: "Done" });
+    await user.click(done);
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Done" }));
+    closeMenu();
+
+    expect(
+      screen.getByRole("button", { name: "New status: Choose statuses" }),
+    ).not.toBeNull();
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it("reads a stored empty list as anyone, and saves past it", async () => {
+    const server = createServer({
+      intercept: answerJiraLists,
+      bindings: [
+        jiraRow([
+          {
+            kind: "issue.assigned",
+            parameters: { assigneeAccountIds: [] },
+          },
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, MOUNT);
+    await openEdit(user, "All projects");
+
+    expect(
+      await screen.findByRole("button", { name: "Assignee: Anyone" }),
+    ).not.toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: "New issues" }));
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(
+      single(only(server, "bindings.update")).binding.triggers,
+    ).toStrictEqual([
+      { kind: "issue.assigned", parameters: {} },
+      { kind: "issue.created", parameters: {} },
+    ]);
+  });
+
+  it("shows no account id while the people load, or once they fail", async () => {
+    const people = deferred();
+    const server = createServer({
+      intercept: (request) => {
+        if (request.op !== "options.list") return null;
+        return people.promise.then(() => ({ kind: "unavailable" }));
+      },
+      bindings: [
+        jiraRow([
+          {
+            kind: "issue.assigned",
+            parameters: { assigneeAccountIds: ["5b10-dana"] },
+          },
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, MOUNT);
+    await screen.findByText("All projects · Issues assigned to 1 person");
+    await openEdit(user, "All projects");
+    await screen.findByRole("button", { name: "Assignee: Loading people" });
+    await user.click(screen.getByRole("button", { name: /^Assignee: / }));
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Someone in Jira" }),
+    ).not.toBeNull();
+    expect(document.body.textContent).not.toContain("5b10");
+
+    people.resolve();
+
+    await screen.findByText("Couldn't load people", undefined, {
+      timeout: 10_000,
+    });
+    closeMenu();
+    expect(
+      screen.getByRole("button", { name: "Assignee: Someone in Jira" }),
+    ).not.toBeNull();
+    expect(document.body.textContent).not.toContain("5b10");
+  });
+
+  it("says on a row that a status is no longer in Jira", async () => {
+    const server = createServer({
+      intercept: answerJiraLists,
+      bindings: [
+        jiraRow([
+          {
+            kind: "issue.assigned",
+            parameters: { assigneeAccountIds: ["5b10-dana"] },
+          },
+          {
+            kind: "issue.transitioned",
+            parameters: { toStatuses: ["Shipped"] },
+          },
+        ]),
+      ],
+    });
+    mount(server, MOUNT);
+
+    expect(await screen.findByText("Status no longer in Jira")).not.toBeNull();
+    expect(screen.queryByText("Person no longer in Jira")).toBeNull();
+  });
+
+  it("reads each page of the people once for all rows and the form", async () => {
+    const row = (id: string, accountId: string) => ({
+      ...jiraRow([
+        {
+          kind: "issue.assigned",
+          parameters: { assigneeAccountIds: [accountId] },
+        },
+      ]),
+      id,
+    });
+    const cursors: Array<string | null> = [];
+    const server = createServer({
+      bindings: [row("jr1", "5b10-dana"), row("jr2", "5b10-sam")],
+      intercept: (request) => {
+        if (request.op !== "options.list") return null;
+        if (request.query.scopeKind !== "assigneeAccountIds") return null;
+        const cursor = request.query.cursor ?? null;
+        cursors.push(cursor);
+        return Promise.resolve({
+          kind: "ok",
+          answer: {
+            op: request.op,
+            page:
+              cursor === null
+                ? { options: [PEOPLE[0]], nextCursor: "page-2" }
+                : { options: [PEOPLE[1]], nextCursor: null },
+          },
+        });
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, MOUNT);
+    await screen.findByText("All projects · Issues assigned to Sam Ortiz");
+    await openEdit(user, "All projects · Issues assigned to Sam Ortiz");
+    await screen.findByRole("button", { name: "Assignee: Sam Ortiz" });
+
+    expect(cursors).toEqual([null, "page-2"]);
   });
 });

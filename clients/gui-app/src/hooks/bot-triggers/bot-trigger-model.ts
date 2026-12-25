@@ -260,9 +260,26 @@ export function draftFromBinding(
     scopeKey: binding.scopeKey,
     triggers: binding.triggers.map((trigger) => ({
       kind: trigger.kind,
-      parameters: { ...trigger.parameters },
+      parameters:
+        binding.provider === "jira"
+          ? withoutEmptyLists(trigger.parameters)
+          : { ...trigger.parameters },
     })),
   };
+}
+
+/**
+ * Jira reads a stored empty list as no filter. A draft leaves it out, so that
+ * an empty list in a draft is only ever one the person emptied.
+ */
+function withoutEmptyLists(
+  parameters: TriggerDraft["parameters"],
+): TriggerDraft["parameters"] {
+  return Object.fromEntries(
+    Object.entries(parameters).filter(
+      ([, value]) => !Array.isArray(value) || value.length > 0,
+    ),
+  );
 }
 
 export function sameTriggers(
@@ -281,11 +298,11 @@ export function sameTriggers(
 
 export function contentDirty(
   draft: ExistingBindingDraft,
-  binding: ConnectorBindingRead,
+  binding: ConnectorBindingDetails,
 ): boolean {
   return (
     draft.scopeKey !== binding.scopeKey ||
-    !sameTriggers(draft.triggers, binding.triggers)
+    !sameTriggers(draft.triggers, draftFromBinding(binding).triggers)
   );
 }
 

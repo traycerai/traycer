@@ -27,6 +27,11 @@ export type ListedChoices = {
   readonly scopeKind: string;
   /** The row that is no filter. */
   readonly any: string;
+  /**
+   * What the control says once every entry is unticked, while Save waits for
+   * a pick. Null where that leaves no filter.
+   */
+  readonly choose: string | null;
   readonly plural: string;
   /** A stored entry that the service no longer lists. */
   readonly gone: string;
@@ -107,6 +112,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           source: "listed",
           scopeKind: "alert",
           any: "Any rule",
+          choose: null,
           plural: "rules",
           gone: "Rule no longer in Sentry",
           unsent: {
@@ -138,6 +144,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           source: "listed",
           scopeKind: "assigneeAccountIds",
           any: "Anyone",
+          choose: "Choose people",
           plural: "people",
           gone: "Person no longer in Jira",
           unsent: null,
@@ -152,6 +159,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           source: "listed",
           scopeKind: "toStatuses",
           any: "Any status",
+          choose: "Choose statuses",
           plural: "statuses",
           gone: "Status no longer in Jira",
           unsent: null,
@@ -236,6 +244,28 @@ export function formEvents(
       label: events.at(at(definition.kind))?.label ?? definition.label,
     }))
     .sort((left, right) => at(left.kind) - at(right.kind));
+}
+
+/**
+ * False while a list the person emptied waits for a pick: the service reads
+ * an empty list as no filter at all.
+ */
+export function everyListPicked(
+  provider: ConnectorProviderId,
+  triggers: readonly TriggerDraft[],
+): boolean {
+  const { choices } = triggerServiceForm(provider);
+  return triggers.every(({ parameters }) =>
+    Object.entries(parameters).every(([key, value]) => {
+      const choice = Object.hasOwn(choices, key) ? choices[key] : null;
+      return !(
+        choice?.source === "listed" &&
+        choice.choose !== null &&
+        Array.isArray(value) &&
+        value.length === 0
+      );
+    }),
+  );
 }
 
 /**

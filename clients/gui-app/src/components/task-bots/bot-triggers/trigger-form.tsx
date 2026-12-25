@@ -352,6 +352,11 @@ function ParameterField(props: {
       onStored: (stored: readonly string[] | null) =>
         setValue(stored ?? undefined),
     };
+    // An emptied list is its own state where Save waits for a pick.
+    const stored =
+      choices.source === "listed" && choices.choose !== null
+        ? keptList(current)
+        : field.stored;
     return choices.source === "fixed" ? (
       <FixedChoiceField
         {...field}
@@ -366,6 +371,7 @@ function ParameterField(props: {
     ) : (
       <ListedChoiceField
         {...field}
+        stored={stored}
         choices={choices}
         source={source}
         scopeKey={scopeKey}
@@ -394,9 +400,15 @@ function ParameterField(props: {
 function storedList(
   value: TriggerDraft["parameters"][string] | undefined,
 ): readonly string[] | null {
-  if (!Array.isArray(value)) return null;
-  const stored = value.filter(isString);
-  return stored.length === 0 ? null : stored;
+  const stored = keptList(value);
+  return stored === null || stored.length === 0 ? null : stored;
+}
+
+/** The entries of a list parameter, none among them; null where it isn't set. */
+function keptList(
+  value: TriggerDraft["parameters"][string] | undefined,
+): readonly string[] | null {
+  return Array.isArray(value) ? value.filter(isString) : null;
 }
 
 function StringListParameter(props: {

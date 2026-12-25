@@ -113,6 +113,21 @@ export const botConnectorQueryKeys = {
     options.installKey,
     options.scopeKind,
   ],
+  /** Every page of the same list, held as one read. */
+  everyOption: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    options: BotConnectorOptionsScope,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "options",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    "every-page",
+    options.provider,
+    options.installKey,
+    options.scopeKind,
+  ],
   counts: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,

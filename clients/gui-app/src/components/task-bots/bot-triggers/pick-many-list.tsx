@@ -37,12 +37,15 @@ export type PickManyRead =
  * A closed control that opens a list where any number of options can be
  * ticked. `values` is null while nothing is left out. With `any` a first row
  * says so; without it every option is ticked then, and the last one stays.
+ * With `emptiable`, unticking the last one leaves an empty list rather than
+ * nothing left out.
  */
 export function PickManyList(props: {
   readonly label: string;
   /** What the closed control says. */
   readonly summary: string;
   readonly any: string | null;
+  readonly emptiable: boolean;
   readonly options: readonly PickManyOption[];
   readonly values: readonly string[] | null;
   /** Null for a list that is always here. */
@@ -60,7 +63,7 @@ export function PickManyList(props: {
       .map((option) => option.value)
       .filter((item) => (item === value ? !ticked(item) : ticked(item)));
     if (next.length === 0) {
-      if (any !== null) props.onValues(null);
+      if (any !== null) props.onValues(props.emptiable ? next : null);
       return;
     }
     const complete = any === null && next.length === options.length;

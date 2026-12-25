@@ -46,7 +46,10 @@ import {
   useBotConnectorBindings,
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
-import { triggerServiceForm } from "@/hooks/bot-triggers/trigger-form-services";
+import {
+  everyListPicked,
+  triggerServiceForm,
+} from "@/hooks/bot-triggers/trigger-form-services";
 import {
   botConnectorQueryKeys,
   isGitlabProjectCount,
@@ -1156,6 +1159,17 @@ function newDraftService(
   );
 }
 
+/** Whether a trigger's draft says enough to be saved. */
+function readyToStore(
+  triggers: readonly TriggerDraft[],
+  service: BotTriggerServiceAdvertisement,
+): boolean {
+  return (
+    selectionComplete(triggers, service.descriptor) &&
+    everyListPicked(service.provider, triggers)
+  );
+}
+
 function saveIsReady(
   drafts: readonly ExistingBindingDraft[],
   owned: readonly ConnectorBindingDetails[],
@@ -1168,17 +1182,14 @@ function saveIsReady(
     if (binding === undefined || !contentDirty(draft, binding)) continue;
     const service = connectedService(services, binding);
     if (service === undefined) continue;
-    if (!selectionComplete(draft.triggers, service.descriptor)) return false;
+    if (!readyToStore(draft.triggers, service)) return false;
     dirty = true;
   }
   for (const draft of Object.values(newDrafts)) {
     if (!hasNewDraftEdit(draft)) continue;
     const service = newDraftService(services, draft);
     if (service === undefined) continue;
-    if (
-      draft.scopeKey === null ||
-      !selectionComplete(draft.triggers, service.descriptor)
-    ) {
+    if (draft.scopeKey === null || !readyToStore(draft.triggers, service)) {
       return false;
     }
     dirty = true;
@@ -1419,8 +1430,7 @@ function planDraftWrites(input: {
       continue;
     }
     // The list used for planning may be newer than the one that enabled Save.
-    if (!selectionComplete(draft.triggers, service.descriptor))
-      return "unavailable";
+    if (!readyToStore(draft.triggers, service)) return "unavailable";
     const content = bindingWrite(binding, draft.scopeKey, draft.triggers);
     if (content === null) return "unavailable";
     updates.push({ base: binding, content });
