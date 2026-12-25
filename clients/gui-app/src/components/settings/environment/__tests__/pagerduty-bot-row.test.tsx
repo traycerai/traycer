@@ -714,7 +714,11 @@ describe("adding PagerDuty to a bot", () => {
     const row = (await screen.findByText("Added")).closest(
       "li[data-connector]",
     );
-    expect(row?.querySelector(".connector-row-connected")).not.toBeNull();
+    const tint = row?.querySelector(".connector-row-connected");
+    if (!tint) throw new Error("The row isn't lit up.");
+    // jsdom has no `AnimationEvent`, so React listens for the prefixed name.
+    fireEvent(tint, new Event("webkitAnimationEnd", { bubbles: true }));
+    expect(tint.className).toBe("");
     expect(
       await screen.findByText("Last 7 days: 31 incidents, 4 high"),
     ).toBeTruthy();

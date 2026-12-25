@@ -13,6 +13,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
   CONNECTOR_ACCESS_ENDED,
@@ -546,13 +547,11 @@ function namesReads(harness: TeamPageHarness): string[] {
 }
 
 /** The heading over the tiles, with the count of them after its words. */
-function tilesHeading(words: string): Promise<HTMLElement> {
-  return screen.findByRole("heading", {
-    name: new RegExp(`^${words} \\d+$`, "u"),
-  });
+function tilesHeading(): Promise<HTMLElement> {
+  return screen.findByRole("heading", { name: /^Add a connector \d+$/u });
 }
 
-describe("The heading over the connectors that can be added", () => {
+describe("Whom to ask, over the connectors that can be added", () => {
   it.each([
     {
       people: "one person",
@@ -603,10 +602,11 @@ describe("The heading over the connectors that can be added", () => {
       harness.cloudResponses.set(MEMBERS_ROUTE, () => answer);
       renderPage(harness);
 
-      // Until the names are read the heading says to ask an admin.
+      // Until the names are read the line says to ask an admin.
       await waitFor(() => expect(namesReads(harness)).toEqual([read]));
 
-      expect(await tilesHeading(words)).toBeTruthy();
+      expect(await screen.findByText(words)).toBeTruthy();
+      expect(await tilesHeading()).toBeTruthy();
     },
   );
 
@@ -624,18 +624,51 @@ describe("The heading over the connectors that can be added", () => {
         transportReadOnly: true,
       },
     },
-  ])(
-    "says Add a connector to $person, and names nobody",
-    async ({ source }) => {
-      const harness = mountServiceRowsOf(source, () => []);
-      harness.cloudResponses.set(MEMBERS_ROUTE, () =>
-        membersAnswer([member("Dana Reed", "admin")]),
-      );
-      renderPage(harness);
+  ])("says nothing of it to $person, and names nobody", async ({ source }) => {
+    const harness = mountServiceRowsOf(source, () => []);
+    harness.cloudResponses.set(MEMBERS_ROUTE, () =>
+      membersAnswer([member("Dana Reed", "admin")]),
+    );
+    renderPage(harness);
 
-      expect(await tilesHeading("Add a connector")).toBeTruthy();
-      await settled(harness);
-      expect(namesReads(harness)).toEqual([]);
-    },
-  );
+    expect(await tilesHeading()).toBeTruthy();
+    await settled(harness);
+    expect(screen.queryByText(/^Ask /u)).toBeNull();
+    expect(namesReads(harness)).toEqual([]);
+  });
+
+  it("stands at the top of its part for a viewer whose list has two", async () => {
+    const { harness } = mountPagerDuty("viewer", connectedRow(null));
+    harness.cloudResponses.set(MEMBERS_ROUTE, () =>
+      membersAnswer([member("Dana Reed", "editor")]),
+    );
+    renderPage(harness);
+    await pagerDutyRow(CONNECTED);
+
+    const line = await screen.findByText("Ask Dana Reed to add one");
+    const tab = screen.getByRole("tab", { name: /^Add a connector \d+$/u });
+    const part = document.getElementById(
+      tab.getAttribute("aria-controls") ?? "",
+    );
+    expect(part?.contains(line)).toBe(true);
+    expect(part?.textContent.startsWith("Ask Dana Reed to add one")).toBe(true);
+    expect(part?.hidden).toBe(true);
+
+    await userEvent.click(tab);
+
+    expect(part?.hidden).toBe(false);
+  });
+
+  it("says nothing more than the switch to an editor whose list has two", async () => {
+    const { harness } = mountPagerDuty("editor", connectedRow(null));
+    renderPage(harness);
+    await pagerDutyRow(CONNECTED);
+    await settled(harness);
+
+    expect(
+      screen.getByRole("tab", { name: /^Add a connector \d+$/u }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/^Ask /u)).toBeNull();
+    expect(namesReads(harness)).toEqual([]);
+  });
 });

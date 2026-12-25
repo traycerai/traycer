@@ -8,7 +8,7 @@ import {
   Plug,
   Server,
 } from "lucide-react";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
+import { ConnectorMarkBox } from "@/components/settings/environment/connector-mark";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -978,20 +978,11 @@ export function SetupMarkBox(props: {
       <Plug className="size-4" />
     );
   return (
-    <span
-      aria-hidden
-      className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/6 text-muted-foreground"
-    >
-      {props.catalogueId === null ? (
-        fallback
-      ) : (
-        <ConnectorMarkImage
-          id={props.catalogueId}
-          className="size-4"
-          fallback={fallback}
-        />
-      )}
-    </span>
+    <ConnectorMarkBox
+      id={props.catalogueId}
+      className="size-8 rounded-md text-muted-foreground"
+      fallback={fallback}
+    />
   );
 }
 

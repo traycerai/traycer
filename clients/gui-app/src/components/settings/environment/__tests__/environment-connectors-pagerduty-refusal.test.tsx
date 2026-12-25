@@ -1,5 +1,5 @@
 import { openConnectorAuthorization } from "./environment-mcp-servers-test-support";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
@@ -15,6 +15,7 @@ import {
 import {
   choose,
   connectorNamed,
+  listedConnectors,
   offeredBy,
   standingOf,
   waitForOffer,
@@ -25,6 +26,7 @@ import {
   mountServiceRows,
   pagerDutyServiceRow,
   press,
+  slackServiceRow,
 } from "./environment-connectors-plain-row-support";
 
 const PROVIDER_REFUSED = "connector_provider_refused";
@@ -42,13 +44,13 @@ const notConnected: EnvironmentConnectorSummary = {
   actionSnapshot: EMPTY_ACTION_SNAPSHOT,
 };
 
-/** PagerDuty's row after the browser came back with `refusal`. */
-async function refusedRow(
-  service: EnvironmentConnectorSummary,
+/** The page after the browser came back to PagerDuty's row with `refusal`. */
+async function refusedPage(
+  services: readonly EnvironmentConnectorSummary[],
   button: "Connect" | "Reconnect",
   refusal: Readonly<Record<string, unknown>>,
-): Promise<HTMLElement> {
-  const harness = mountServiceRows("editor", () => [service]);
+): Promise<{ readonly openAgain: () => void }> {
+  const harness = mountServiceRows("editor", () => services);
   const { runtime, wire } = await mountConnectorReturns(harness, {
     attempt: (call, operation) =>
       operation === "redeem"
@@ -60,7 +62,9 @@ async function refusedRow(
         : null,
   });
   userEvent.setup();
-  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+  const page = render(<EnvironmentMcpServersPage />, {
+    wrapper: harness.Wrapper,
+  });
   await press("PagerDuty", button);
   await waitFor(() => expect(runtime.opened).toHaveLength(1));
   act(() =>
@@ -72,7 +76,32 @@ async function refusedRow(
   await waitForOffer(() =>
     expect(offeredBy(connectorNamed("PagerDuty"))).toContain("Dismiss"),
   );
+  return {
+    openAgain: () => {
+      page.unmount();
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    },
+  };
+}
+
+/** PagerDuty's row after the browser came back with `refusal`. */
+async function refusedRow(
+  service: EnvironmentConnectorSummary,
+  button: "Connect" | "Reconnect",
+  refusal: Readonly<Record<string, unknown>>,
+): Promise<HTMLElement> {
+  await refusedPage([service], button, refusal);
   return connectorNamed("PagerDuty");
+}
+
+/** The switch's two tabs, the open one marked. */
+function switchTabs(): string[] {
+  return screen
+    .getAllByRole("tab")
+    .map(
+      (tab) =>
+        `${tab.getAttribute("aria-selected") === "true" ? "> " : ""}${tab.textContent}`,
+    );
 }
 
 describe("PagerDuty's row after a refusal", () => {
@@ -147,5 +176,38 @@ describe("PagerDuty's row after a refusal", () => {
       "You signed in to globex. Your bots use acme.",
     );
     expect(offeredBy(row)).toEqual(["Try again", "Dismiss"]);
+  });
+
+  it("counts as one of your connectors, on the tab the page opens on", async () => {
+    const { openAgain } = await refusedPage(
+      [notConnected, { ...slackServiceRow(null, true), tools: null }],
+      "Connect",
+      {
+        code: PROVIDER_REFUSED,
+        reason: "service_permission",
+        accounts: { signedIn: "acme" },
+      },
+    );
+    const open = [
+      "> Your connectors 2",
+      expect.stringMatching(/^Add a connector \d+$/u),
+    ];
+    expect(switchTabs()).toEqual(open);
+    expect(listedConnectors().rows).toEqual(["PagerDuty", "Slack"]);
+
+    openAgain();
+
+    await waitFor(() => expect(switchTabs()).toEqual(open));
+    const row = connectorNamed("PagerDuty");
+    expect(standingOf(row)).toBe("A PagerDuty admin has to connect this");
+
+    choose(row, "Dismiss");
+
+    await waitFor(() =>
+      expect(switchTabs()).toEqual([
+        "Your connectors 1",
+        expect.stringMatching(/^> Add a connector \d+$/u),
+      ]),
+    );
   });
 });
