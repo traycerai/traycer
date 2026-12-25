@@ -146,6 +146,16 @@ const TOP_RECIPIENT: ResolvedRecipient = {
 
 const MAX_FRAME_DEPTH = 16;
 
+/**
+ * What a wheel's way is multiplied by, because Chromium divides it by the size
+ * the window draws the page at. Chromium takes no size below a quarter.
+ */
+export function wheelScaleOf(guestScale: number): number {
+  return guestScale > 0 && Number.isFinite(guestScale)
+    ? Math.max(guestScale, 0.25)
+    : 1;
+}
+
 /** Chromium's highest finger number, more than a hand's fingers ever get. */
 export const UNUSED_TOUCH_ID = 31;
 

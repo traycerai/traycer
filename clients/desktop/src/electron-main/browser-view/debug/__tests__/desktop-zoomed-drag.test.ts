@@ -913,6 +913,19 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.cancels).toEqual([undefined]);
   });
 
+  it("turns the wheels for a quarter where the window draws the page smaller than that", async () => {
+    const page = new DragPage();
+    page.guestScale = 0.2;
+    page.densityScale = 2.5;
+    await page.start(300);
+    await page.move(280);
+    page.wheels.length = 0;
+
+    await page.move(120);
+
+    expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([40]);
+  });
+
   /** A finger three embedded pages deep, each of another process. */
   function threeDeep(page: DragPage, middleStyle: string): void {
     const first = embed(document.body);

@@ -2799,6 +2799,32 @@ describe("BrowserDebugSession phone viewport density override", () => {
     releaseLease();
   });
 
+  it("scales a wheel by a quarter where the window draws the page smaller than that", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+
+    await harness.session.dispatchAround(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 10, 20, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: 20,
+        deltaY: -100,
+      }),
+      harness.session.inputResetCount(),
+      (send) => send(0.2),
+      () => null,
+    );
+
+    expect(harness.dispatchedMouseCommands().at(-1)?.params).toMatchObject({
+      type: "mouseWheel",
+      deltaX: 5,
+      deltaY: -25,
+    });
+    releaseLease();
+  });
+
   it("scales mouseWheel deltas by 1 / 2.5 on unguarded session.dispatch", async () => {
     const harness = simpleCrossOriginHarness();
     const releaseLease = await harness.ready();
