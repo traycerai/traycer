@@ -15,6 +15,7 @@ import type {
   SlackConnectedChannel,
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
 import {
   useBotSlackApp,
   type BotSlackApp,
@@ -507,8 +508,8 @@ export function useBotChannelsForm(args: {
         renameRefusal: current.renameRefusal,
       })),
     sendPicture: async (saved) => {
-      const onSlack = (): boolean => slackIsOn(queryClient, viewer, bot);
-      if (canEdit && onSlack()) await sendPicture(saved, onSlack);
+      const shown = (): boolean => showsPicture(queryClient, viewer, bot);
+      if (canEdit && shown()) await sendPicture(saved, shown);
     },
   };
 }
@@ -536,8 +537,12 @@ export function inChatService(
   );
 }
 
-/** Whether Slack is on as the last channels read answers; false if it failed. */
-function slackIsOn(
+/**
+ * Whether the bot's picture shows on Slack or Telegram as the last reads
+ * answer; false if they failed. A Telegram bot that is switched off keeps its
+ * picture, and one whose setup is under way is made with it.
+ */
+function showsPicture(
   queryClient: QueryClient,
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
@@ -545,9 +550,21 @@ function slackIsOn(
   const channels = queryClient.getQueryState<ReadonlyArray<BotChannel>>(
     botConnectorQueryKeys.channels(viewer, bot),
   );
+  const telegram = queryClient.getQueryData<TelegramChannelResponse>(
+    botConnectorQueryKeys.telegram(viewer, bot),
+  );
+  if (
+    telegram?.state.kind === "waiting" ||
+    telegram?.state.kind === "unfinished"
+  )
+    return true;
   return (
     channels?.status === "success" &&
-    connectedSlack(channels.data)?.enabled === true
+    (connectedSlack(channels.data)?.enabled === true ||
+      channels.data?.some(
+        ({ provider, state }) =>
+          provider === "telegram" && state === "connected",
+      ) === true)
   );
 }
 

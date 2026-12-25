@@ -5,6 +5,7 @@ import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-pict
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  ENABLED_TELEGRAM,
   NOT_CONNECTED_SLACK,
   STAMP,
   createServer,
@@ -198,6 +199,16 @@ describe("the picture of a bot already on Slack that has none stored", () => {
     ["is not connected", NOT_CONNECTED_SLACK],
   ])("is not sent while Slack %s", async (_name, channel) => {
     const server = createServer({ channels: [channel] });
+    mountPanel(server);
+
+    await settle();
+    expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
+  });
+
+  it("is not sent for a bot that is only in Telegram", async () => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK, ENABLED_TELEGRAM],
+    });
     mountPanel(server);
 
     await settle();

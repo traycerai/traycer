@@ -9,6 +9,11 @@ import type {
   TelegramTicketResponse,
 } from "@traycer/protocol/environment/connector-telegram";
 import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
   TELEGRAM_ATTACH_LINK,
   createServer,
   opsOf,
@@ -45,6 +50,7 @@ beforeEach(() => signIn("user-1"));
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   signOut();
   vi.restoreAllMocks();
 });
@@ -194,6 +200,32 @@ describe("choosing the bot a Telegram bot is for", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(runnerHost.openedExternalLinks).toEqual([TELEGRAM_ATTACH_LINK]);
     expect(attaches(server)).toEqual([{ ...TRIAGE.bot, ticket: TICKET }]);
+  });
+
+  it("stores the chosen bot's picture before it attaches", async () => {
+    warmEpic(TRIAGE.bot.taskId, [chatProjection(TRIAGE.bot.botChatId, {})]);
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      telegramTicket: OFFER,
+      pictureUpdateGate: gate.promise,
+    });
+    const user = userEvent.setup();
+    const { onClose } = mountDialog(server);
+
+    await pressConnect(user);
+    await waitFor(() =>
+      expect(opsOf(server, "picture.update")).toMatchObject([
+        { write: TRIAGE.bot },
+      ]),
+    );
+    expect(attaches(server)).toEqual([]);
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(attaches(server)).toHaveLength(1);
   });
 
   it.each([

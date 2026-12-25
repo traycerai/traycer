@@ -30,6 +30,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { sendRecordedPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import {
   liveSignIn,
   type BotConnectorSettingsClient,
@@ -434,7 +435,13 @@ function notifyWriteFailure(
 }
 
 interface ClaimPress {
+  /** The bot and viewer it was pressed for. */
+  readonly stamp: string;
   cancelled: boolean;
+  /** Shown until the code is here; null keeps the code on screen. */
+  meanwhile: TelegramStep | null;
+  /** What it makes, for a press that takes a renewal over. */
+  code: Promise<TelegramCode | null> | null;
   /** Settles once the claim, and the cancel it ends with, are over. */
   done: Promise<unknown> | null;
 }
@@ -554,7 +561,11 @@ export function useBotTelegram(args: {
   ): Promise<TelegramCode | null> => {
     // A cancelled claim still ends its setup, which this one could join.
     await press.done;
-    if (press.cancelled || !mayWrite()) return null;
+    const wanted = (): boolean => !press.cancelled && mayWrite();
+    // The Telegram bot is made with the picture the server holds by then.
+    if (press.meanwhile !== null)
+      await sendRecordedPicture({ viewer, bot, wanted });
+    if (!wanted()) return null;
     const claimed = claims.mutateAsync({
       kind: "person",
       overLimit,
@@ -578,21 +589,28 @@ export function useBotTelegram(args: {
 
   const claim = async (
     overLimit: boolean,
-    /** Shown until the code is here; null keeps the code on screen. */
-    meanwhile: TelegramStep | null,
+    meanwhile: ClaimPress["meanwhile"],
   ): Promise<TelegramCode | null> => {
     const before = claiming.current;
-    if (!mayWrite() || before?.cancelled === false) return null;
+    if (!mayWrite()) return null;
+    if (before?.cancelled === false) {
+      // A code can end while its renewal is still out: that one is for the
+      // press that asks for a new code then.
+      return null;
+    }
     const press: ClaimPress = {
+      stamp,
       cancelled: false,
+      meanwhile,
+      code: null,
       done: before?.done ?? null,
     };
     claiming.current = press;
     if (meanwhile !== null) hold(meanwhile);
-    return takeCode(press, overLimit)
+    press.code = takeCode(press, overLimit)
       .catch((error: unknown) => {
         // A code that couldn't be renewed is good until it ends.
-        if (!press.cancelled && meanwhile !== null)
+        if (!press.cancelled && press.meanwhile !== null)
           settle(stepAfter(failureOf(error)));
         return null;
       })
@@ -600,6 +618,7 @@ export function useBotTelegram(args: {
         if (claiming.current === press) claiming.current = null;
         if (!mayWrite()) settle(null);
       });
+    return press.code;
   };
 
   /** Shows `next` before the server answers, and what was there if it fails. */
@@ -703,7 +722,7 @@ export function useBotTelegram(args: {
     },
     needApp: () => hold({ kind: "no_app" }),
     cancel: () => {
-      if (claiming.current !== null) claiming.current.cancelled = true;
+      if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
       const state = answer?.state;
       const setupId =
         code?.setupId ?? (state?.kind === "waiting" ? state.setupId : null);

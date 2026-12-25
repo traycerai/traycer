@@ -7,6 +7,7 @@ import {
   STORED,
   dialogState,
   openDialog,
+  openWindow,
   saveButton,
   setupDialogChannelsHooks,
   writesSettled,
@@ -27,10 +28,14 @@ import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-pict
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  ENABLED_TELEGRAM,
   STAMP,
+  TELEGRAM_SETUP_ID,
   storedPicture,
   createServer,
+  createTelegramServer,
   opsOf,
+  telegramRead,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
@@ -442,6 +447,64 @@ describe("the picture a Save of a changed look sends", () => {
     },
   );
 
+  it.each<[string, Partial<Server["state"]>]>([
+    ["in Telegram", { channels: [DISABLED_SLACK, ENABLED_TELEGRAM] }],
+    [
+      "in Telegram, switched off",
+      { channels: [DISABLED_SLACK, { ...ENABLED_TELEGRAM, enabled: false }] },
+    ],
+    [
+      "waiting for Telegram",
+      {
+        channels: [DISABLED_SLACK],
+        telegram: telegramRead({
+          kind: "waiting",
+          setupId: TELEGRAM_SETUP_ID,
+          endsAt: Date.parse("2027-01-01T00:00:00.000Z"),
+          startedByMe: true,
+          startedByName: "Sam",
+        }),
+      },
+    ],
+  ])(
+    "stages and names the new look for a bot %s while Slack is off",
+    async (_name, init) => {
+      const server = newServer({ bindings: [], ...init });
+      const user = userEvent.setup();
+      const dialog = await openReady(server, true);
+
+      await pickOtherMascot(user, dialog);
+      await user.click(saveButton());
+
+      await landed();
+      expect(opsOf(server, "picture.stage")).toEqual([
+        await pickedUpload(STAMP),
+      ]);
+      expect(server.state.picture.pictureId).toBe("picture-1");
+    },
+  );
+
+  it("sends the picture a bot in Telegram never had on its next Save, with Channels never shown", async () => {
+    const server = newServer({
+      channels: [DISABLED_SLACK, ENABLED_TELEGRAM],
+      bindings: [],
+    });
+    const user = userEvent.setup();
+    openWindow(server, OWNER_ID);
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+
+    await renameBot(user, dialog);
+    await user.click(saveButton());
+
+    await landed();
+    expect(pictureWrites(server)).toEqual(["picture.stage", "picture.update"]);
+    expect(host.appearanceWrites).toBe(0);
+    expect(opsOf(server, "telegram.get")).toEqual([]);
+  });
+
   it("sends no picture while whether Slack is on is not known", async () => {
     const server = newServer({ picture: storedPicture("an-earlier-look") });
     const release = await heldSave(server, "look");
@@ -532,6 +595,53 @@ describe("the picture a bot's own Slack app starts with", () => {
     await pressConnect(server);
 
     await connected();
+    expect(opsOf(server, "picture.stage")).toHaveLength(1);
+    expect(server.state.picture.pictureId).toBeNull();
+  });
+});
+
+describe("the picture a bot's Telegram bot starts with", () => {
+  async function pressTelegram(server: Server): Promise<void> {
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, true);
+    await user.click(
+      await screen.findByRole("button", { name: "Add to Telegram" }),
+    );
+  }
+
+  async function codeDrawn(): Promise<void> {
+    await screen.findByRole("img", {
+      name: "Scan to create your Telegram bot",
+    });
+  }
+
+  it("is of the recorded look, and stored before the code is asked for", async () => {
+    dialogState.storedAppearance = savedChatAppearance(BOT_ID, null);
+    const gate = Promise.withResolvers<void>();
+    const server = createTelegramServer({ pictureUpdateGate: gate.promise });
+
+    await pressTelegram(server);
+    await waitFor(() => {
+      expect(opsOf(server, "picture.update")).toHaveLength(1);
+    });
+    expect(opsOf(server, "telegram.claim")).toEqual([]);
+    act(() => gate.resolve());
+
+    await codeDrawn();
+    expect(opsOf(server, "telegram.claim")).toHaveLength(1);
+    expect(server.state.picture.source).toBe(
+      await botPictureSourceOf(dialogState.storedAppearance),
+    );
+  });
+
+  it("does not stop the code when the server refuses it", async () => {
+    const server = createTelegramServer({
+      pictureStageFailure: { kind: "invalid" },
+    });
+
+    await pressTelegram(server);
+
+    await codeDrawn();
     expect(opsOf(server, "picture.stage")).toHaveLength(1);
     expect(server.state.picture.pictureId).toBeNull();
   });

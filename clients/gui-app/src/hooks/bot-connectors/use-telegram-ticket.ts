@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TelegramTicketResponse } from "@traycer/protocol/environment/connector-telegram";
+import { sendRecordedPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import {
   botConnectorReadsOf,
   refreshBotConnectorReads,
@@ -57,10 +58,13 @@ export function useTelegramAttachMutation(
   >(
     (bot) => ({
       attach: () =>
-        sendBotConnectorRead(viewer, {
-          op: "telegram.attach",
-          write: { ...bot, ticket },
-        })
+        sendRecordedPicture({ viewer, bot, wanted: () => true })
+          .then(() =>
+            sendBotConnectorRead(viewer, {
+              op: "telegram.attach",
+              write: { ...bot, ticket },
+            }),
+          )
           .then(({ url }) => url)
           .finally(() => {
             void refreshBotConnectorReads(
