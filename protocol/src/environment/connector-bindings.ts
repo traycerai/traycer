@@ -170,6 +170,10 @@ export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
 /** Sent on the usage read by a caller that reads `more`, for the same reason. */
 export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
 
+/** Sent on a bot's channels read by a caller that reads `mayChange`. */
+export const CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY =
+  "connector-channels-may-change";
+
 /** GET /api/connector-bindings/usage. A missing install has no known count. */
 const usageInstall = lazySchema(() => {
   const identity = {
