@@ -37,17 +37,38 @@ import {
 
 const REVIEWER = linearBot("reviewer", "Reviewer");
 const BUILDER = linearBot("builder", "Builder");
+const OTHER_REVIEWER = linearBot("second-reviewer", "Reviewer");
+/** What the usage read lists, which is not what the setting offers. */
+const WORKING = [
+  linearBot("triage", "Triage"),
+  linearBot("release", "Release notes"),
+];
 const SETTING = "When no bot is named";
 const SAVE_FAILED = "Couldn't save. Try again.";
 
 function chosen(bot: LinearBot, canChange: boolean): ConnectorUnnamedBot {
-  const { taskId, botOwnerKey, botChatId, title } = bot;
+  return offering(bot, canChange, [REVIEWER, BUILDER]);
+}
+
+function keyOf({ taskId, botOwnerKey, botChatId }: LinearBot) {
+  return { taskId, botOwnerKey, botChatId };
+}
+
+function offering(
+  bot: LinearBot,
+  canChange: boolean,
+  choices: readonly LinearBot[],
+): ConnectorUnnamedBot {
   return {
     kind: "bot",
-    bot: { taskId, botOwnerKey, botChatId },
-    name: title,
+    bot: keyOf(bot),
+    name: bot.title,
     stored: true,
     canChange,
+    choices: choices.map((choice) => ({
+      bot: keyOf(choice),
+      name: choice.title,
+    })),
   };
 }
 
@@ -55,7 +76,7 @@ function chosen(bot: LinearBot, canChange: boolean): ConnectorUnnamedBot {
 async function mountConnected(viewer: Viewer, unnamed: LinearWorld["unnamed"]) {
   const mounted = prepareLinearPage(viewer, {
     state: LINEAR_CONNECTED,
-    bots: [REVIEWER, BUILDER],
+    bots: WORKING,
     unnamed,
   });
   const { queryClient, Wrapper } = mounted.harness;
@@ -249,6 +270,68 @@ describe("the bot Linear's menu names", () => {
         },
       },
     ]);
+  });
+
+  it("lists the answer's choices in their order, not the bots that work there", async () => {
+    await mountConnected("team", offering(REVIEWER, true, [BUILDER, REVIEWER]));
+    openMenu();
+
+    fireEvent.click(entry(`${SETTING} · Reviewer`));
+
+    expect(choices()).toEqual([
+      ["Builder", "false"],
+      ["Reviewer", "true"],
+    ]);
+  });
+
+  it.each([
+    {
+      when: "the server lists no choices",
+      unnamed: {
+        kind: "bot",
+        bot: keyOf(REVIEWER),
+        name: "Reviewer",
+        stored: true,
+        canChange: true,
+      },
+    },
+    { when: "its list is empty", unnamed: offering(REVIEWER, true, []) },
+  ] as const)("only names the bot when $when", async ({ unnamed }) => {
+    await mountConnected("team", unnamed);
+    openMenu();
+
+    fireEvent.click(entry(`${SETTING} · Reviewer`));
+
+    expect(choices()).toEqual([]);
+  });
+
+  it("keeps two bots of one name apart, and saves the one picked", async () => {
+    const mounted = await mountConnected(
+      "team",
+      offering(REVIEWER, true, [REVIEWER, OTHER_REVIEWER]),
+    );
+    const path = `${mounted.environmentPath}/connectors/linear/unnamed-bot`;
+    mounted.harness.cloudResponses.set(`PUT ${path}`, () => ({
+      status: 200,
+      text: JSON.stringify({ status: "saved" }),
+    }));
+    openMenu();
+    fireEvent.click(entry(`${SETTING} · Reviewer`));
+    expect(choices()).toEqual([
+      ["Reviewer", "true"],
+      ["Reviewer", "false"],
+    ]);
+
+    fireEvent.click(
+      screen.getAllByRole("menuitemradio", { name: "Reviewer" })[1],
+    );
+
+    await waitFor(() =>
+      expect(authnWritesSince(mounted.harness, mounted.start)).toMatchObject([
+        { method: "PUT", path, body: { bot: keyOf(OTHER_REVIEWER) } },
+      ]),
+    );
+    await settled(mounted.harness);
   });
 
   it("sends nothing for the bot that is chosen already", async () => {

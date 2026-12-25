@@ -473,10 +473,12 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
 
     await press("Linear", "Disconnect for Acme");
     const question = within(
-      await screen.findByRole("dialog", { name: "Disconnect Linear?" }),
+      await screen.findByRole("dialog", {
+        name: "Disconnect Linear for Acme?",
+      }),
     );
     expect(
-      question.queryByText("Bots in Acme stop working with Linear."),
+      question.queryByText("The team’s agents stop working with Linear."),
     ).not.toBeNull();
     await settled(harness);
     expect(sentSince(harness, start)).toEqual({ cloud: [], host: [] });

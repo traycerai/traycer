@@ -50,17 +50,20 @@ export function linearNeed(
     };
   }
   if (status === "connected" && statusReason === LINEAR_NO_TEAMS) {
-    const key = service.linear?.workspaceUrlKey ?? null;
-    return {
-      kind: "teams",
-      workspace,
-      url:
-        key === null ? null : `https://linear.app/${encodeURIComponent(key)}`,
-    };
+    return { kind: "teams", workspace, url: linearWorkspaceUrl(service) };
   }
   return approvalEnded(status, statusReason)
     ? { kind: "approval", workspace }
     : null;
+}
+
+/** The workspace in Linear. Null while its address isn't known. */
+export function linearWorkspaceUrl(
+  service: EnvironmentConnectorSummary | undefined,
+): string | null {
+  if (service?.catalogueId !== "linear") return null;
+  const key = service.linear?.workspaceUrlKey ?? null;
+  return key === null ? null : `https://linear.app/${encodeURIComponent(key)}`;
 }
 
 function approvalEnded(status: string, reason: string | null): boolean {
@@ -85,4 +88,23 @@ export function linearNeedLine(need: LinearNeed, personal: boolean): string {
     case "teams":
       return COPY.noLinearTeams(workspace);
   }
+}
+
+/**
+ * What Disconnect asks for Linear. It ends the tools of every agent too, so it
+ * names the bots and speaks of the others. `team` is null in a Personal, and
+ * `bots` where they couldn't be read.
+ */
+export function linearDisconnectQuestion(
+  team: string | null,
+  bots: readonly { readonly title: string }[] | null,
+): { readonly title: string; readonly reach: string } {
+  const names = (bots ?? []).map((bot) => bot.title).join(", ");
+  const whose = team === null ? "your" : "the team’s";
+  const all = team === null ? "Your agents" : "The team’s agents";
+  return {
+    title:
+      team === null ? "Disconnect Linear?" : `Disconnect Linear for ${team}?`,
+    reach: `${names === "" ? all : `${names} and ${whose} other agents`} stop working with Linear.`,
+  };
 }

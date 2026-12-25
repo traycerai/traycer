@@ -46,7 +46,10 @@ export function ConnectorBotsButton(props: {
 
 /** An open task's own row is newer than the picture the usage read carried. */
 export function UsageBotMascot(props: {
-  readonly bot: ConnectorUsageBot;
+  readonly bot: Pick<
+    ConnectorUsageBot,
+    "taskId" | "botOwnerKey" | "botChatId" | "appearance"
+  >;
 }): ReactNode {
   const { bot } = props;
   return (

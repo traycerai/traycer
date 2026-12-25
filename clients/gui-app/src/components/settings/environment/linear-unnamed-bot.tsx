@@ -1,11 +1,8 @@
 import type { ReactNode } from "react";
 import type { ConnectorUnnamedBot } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
-import {
-  connectorUsageBots,
-  usageBotKey,
-  type ConnectorUsageBot,
-} from "@traycer/protocol/environment/connector-usage";
+import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
 import { useLinearUnnamedBotQuery } from "@/hooks/bot-connectors/use-linear-unnamed-bot-query";
 import {
   UNNAMED_BOT_FAILED,
@@ -37,31 +34,31 @@ function withSetting(
 
 function unnamedBotSetting(input: {
   readonly read: ConnectorUnnamedBot | undefined;
-  readonly bots: readonly ConnectorUsageBot[] | null;
   readonly mayChange: boolean;
   readonly saving: boolean;
-  readonly onChoose: (bot: ConnectorUsageBot) => void;
+  readonly onChoose: (bot: ConnectorBotKey) => void;
 }): ConnectorMenuSetting | null {
-  const { read, bots, saving } = input;
+  const { read, saving } = input;
   if (read === undefined || read.kind === "none") return null;
   const setting = { label: COPY.unnamedBot, saving };
   if (read.kind === "nobody")
     return { ...setting, value: COPY.nobody, choices: null };
+  const { choices } = read;
   return {
     ...setting,
     value: read.name,
     choices:
-      input.mayChange && read.canChange && bots !== null
+      input.mayChange && read.canChange && choices !== undefined
         ? {
             chosen: usageBotKey(read.bot),
-            options: bots.map((bot) => ({
+            options: choices.map(({ bot, name, appearance }) => ({
               id: usageBotKey(bot),
-              name: bot.title,
-              mark: <UsageBotMascot bot={bot} />,
+              name,
+              mark: <UsageBotMascot bot={{ ...bot, appearance }} />,
             })),
             onChoose: (id) => {
-              const bot = bots.find((item) => usageBotKey(item) === id);
-              if (bot !== undefined) input.onChoose(bot);
+              const choice = choices.find(({ bot }) => usageBotKey(bot) === id);
+              if (choice !== undefined) input.onChoose(choice.bot);
             },
           }
         : null,
@@ -78,7 +75,7 @@ export function LinearMenu(props: {
 }): ReactNode {
   const { listing, page } = props;
   const { service } = listing;
-  const { environmentId, usage } = page;
+  const { environmentId } = page;
   const connected = listing.standing === "connected";
   const read = useLinearUnnamedBotQuery(connected ? environmentId : null);
   const save = useLinearUnnamedBotSave();
@@ -88,7 +85,6 @@ export function LinearMenu(props: {
     connected && service !== undefined && environmentId !== null
       ? unnamedBotSetting({
           read: read.data,
-          bots: usage === "loading" ? null : connectorUsageBots(service, usage),
           mayChange: page.canEdit && !page.held,
           saving: slot.holder !== null,
           onChoose: (bot) => {

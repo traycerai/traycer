@@ -166,3 +166,23 @@ describe("Reconnect in a Personal's menu while a Linear admin is needed", () => 
     },
   );
 });
+
+// The server answers an ended approval as "disconnected"; a row that still says
+// "connected" with that reason must not fall through to the ordinary press.
+describe("Reconnect on a connected row whose approval ended", () => {
+  it("asks nothing", async () => {
+    const mounted = await mountReconnect(
+      "personal",
+      { ...LINEAR_PERSON_ENDED, status: "connected" },
+      AGAIN,
+    );
+    const button = rowButton(connectorNamed("Linear"), "Reconnect");
+    if (button === undefined) throw new Error("The row has no Reconnect.");
+
+    fireEvent.click(button);
+    await settled(mounted.harness);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});

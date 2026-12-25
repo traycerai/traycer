@@ -69,7 +69,8 @@ export const INSTALL = {
 export interface LinearWorld {
   /** Null once Linear is connected no longer. */
   state: LinearState | null;
-  bots: readonly LinearBot[];
+  /** Null is a read that fails. */
+  bots: readonly LinearBot[] | null;
   /** Null is a read that fails. */
   unnamed: ConnectorUnnamedBot | null | "unanswered";
 }
@@ -140,6 +141,7 @@ class LinearBotsClient implements BotConnectorSettingsClient {
     }
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
+    if (bots === null) return Promise.resolve({ kind: "unavailable" });
     const usage: ConnectorUsageResponse = {
       environmentId: this.environmentId,
       installs: [

@@ -77,7 +77,10 @@ import {
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
-import { linearNeed } from "@traycer/protocol/environment/linear-standing";
+import {
+  linearDisconnectQuestion,
+  linearNeed,
+} from "@traycer/protocol/environment/linear-standing";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
@@ -740,17 +743,21 @@ function DisconnectServiceDialog(props: {
         onConfirm={confirm}
       />
     );
+  const { bots } = disconnect;
+  // Linear's question says its bots' names in its own line.
+  const linear =
+    disconnect.ends.catalogueId === "linear"
+      ? linearDisconnectQuestion(personal ? null : name, bots)
+      : null;
   return (
     <ConfirmDestructiveDialog
       open
       onOpenChange={props.onClose}
-      title={disconnectTitle(disconnect.name)}
-      description={disconnectReach(
-        personal,
-        name,
-        disconnect.name,
-        disconnect.bots?.length ?? null,
-      )}
+      title={linear?.title ?? disconnectTitle(disconnect.name)}
+      description={
+        linear?.reach ??
+        disconnectReach(personal, name, disconnect.name, bots?.length ?? null)
+      }
       cascadeSummary={null}
       actionLabel="Disconnect"
       isPending={false}
@@ -758,7 +765,7 @@ function DisconnectServiceDialog(props: {
       returnFocusTo={disconnect.opener}
       onConfirm={confirm}
     >
-      {disconnect.bots?.length ? <StoppingBots bots={disconnect.bots} /> : null}
+      {linear === null && bots?.length ? <StoppingBots bots={bots} /> : null}
     </ConfirmDestructiveDialog>
   );
 }
