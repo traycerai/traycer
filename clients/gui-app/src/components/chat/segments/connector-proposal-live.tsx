@@ -9,7 +9,13 @@ import {
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
 import { useCanEditProposals } from "./trigger-proposal-context";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   canCancelReturn,
@@ -21,6 +27,7 @@ import {
   connectRefusalLine,
   isAccessDenial,
 } from "@/components/settings/environment/connector-refusal";
+import { ConnectorLine } from "@/components/settings/environment/connector-list-row";
 import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import {
   ConnectorReturnCancel,
@@ -56,6 +63,7 @@ import {
   type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
+import { useConnectorServicesWatch } from "@/hooks/environment/use-connector-services-watch";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -72,7 +80,9 @@ import {
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
+import { ConnectorProposalApproval } from "./connector-proposal-approval";
 import { ConnectorProposalCard } from "./connector-proposal-card";
+import { ConnectorProposalViewer } from "./connector-proposal-viewer";
 import {
   useUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -287,14 +297,17 @@ async function runConnectPress(
   }
 }
 
-function proposalWorkspace(
+function proposalService(
   data: EnvironmentConnectorsResponse | undefined,
   catalogueId: string,
+): EnvironmentConnectorSummary | undefined {
+  return data?.connectors.find((row) => row.catalogueId === catalogueId);
+}
+
+function proposalWorkspace(
+  service: EnvironmentConnectorSummary | undefined,
   github: GithubChoice | null,
 ) {
-  const service = data?.connectors.find(
-    (row) => row.catalogueId === catalogueId,
-  );
   if (service && "github" in service) {
     if (!github || !githubChoiceMatches(service, github)) return null;
     return service.github.accounts.find(
@@ -324,6 +337,17 @@ function proposalPlacement(input: {
   };
 }
 
+/**
+ * `viewer`: the person may answer the bot, but not change the environment's
+ * connectors. `read-only`: the card only names the service.
+ */
+type ProposalAccess = "full" | "viewer" | "read-only";
+
+function proposalAccess(readOnly: boolean, mayChange: boolean): ProposalAccess {
+  if (readOnly) return "read-only";
+  return mayChange ? "full" : "viewer";
+}
+
 function proposalDestination(input: {
   readonly environmentId: string | null;
   readonly environments: UseQueryResult<
@@ -348,21 +372,23 @@ function proposalDestination(input: {
         personalReadOnlyOnTeamComputer(
           descriptor.ownerKind === "user" ? "personal" : "team",
           input.restrictPersonal,
-        ) ||
-        !mayChangeConfiguration(configurationRoleOf(descriptor))));
-  // GitHub's verdict needs the list, which is read again after a token refresh.
-  const settled =
-    input.proposalReadOnly || !input.github || !environments.isLoading;
+        )));
+  const mayChange =
+    descriptor === undefined ||
+    mayChangeConfiguration(configurationRoleOf(descriptor));
+  // The verdict needs the list, which is read again after a token refresh.
+  const settled = input.proposalReadOnly || !environments.isLoading;
   const environmentLabel = descriptor?.label;
+  const access = proposalAccess(readOnly, mayChange);
   const missingLabel =
-    !readOnly &&
+    access === "full" &&
     view.kind === "connect" &&
     !environmentLabel &&
     (environments.isError || environments.isSuccess);
   if (!missingLabel)
-    return { readOnly, settled, environmentLabel, labelRefusal: null };
+    return { access, settled, environmentLabel, labelRefusal: null };
   return {
-    readOnly,
+    access,
     settled,
     environmentLabel,
     labelRefusal: environments.isError
@@ -375,29 +401,31 @@ function proposalReturnPresentation(input: {
   readonly connection: ReturnView | null;
   readonly view: ProposalCardView;
   readonly services: ProposalServicesRead;
-  readonly readOnly: boolean;
+  readonly locked: boolean;
 }) {
-  const { connection, view, services, readOnly } = input;
+  const { connection, view, services, locked } = input;
   const active = connection !== null && connection.state.kind !== "failed";
   return {
     active,
     connected: !active && !connection?.github && view.kind === "connected",
     controls:
       (active || connection?.github || view.kind !== "connected") &&
-      !readOnly &&
+      !locked &&
       services.kind === "success"
         ? connection
         : null,
   };
 }
 
-function proposalReturnControls(input: {
+interface ProposalReturn {
   readonly controls: ReturnView | null;
   readonly connection: ReturnView | null;
   readonly line: string | null;
   readonly environmentLabel: string | undefined;
   readonly services: ConnectorServicesResult;
-}) {
+}
+
+function proposalReturnControls(input: ProposalReturn): ReactNode {
   const { controls, connection, line, environmentLabel, services } = input;
   if (controls) return <ConnectorReturnControls view={controls} />;
   const { error } = services;
@@ -421,9 +449,85 @@ function proposalReturnControls(input: {
   }
   if (!line) return null;
   return (
-    <span role="alert" className="text-destructive">
-      {line}
+    <span role="alert" data-find-skip="">
+      <ConnectorLine tone="failed">{line}</ConnectorLine>
     </span>
+  );
+}
+
+interface ProposalWait {
+  readonly catalogueId: string;
+  readonly access: ProposalAccess;
+  readonly view: ProposalCardView;
+  readonly active: boolean;
+  readonly environmentId: string | null;
+  readonly environmentLabel: string | undefined;
+}
+
+/** Who the card waits for, when that isn't the person reading it. */
+function proposalWaitsFor(input: ProposalWait): "admin" | "teammate" | null {
+  const { access, view, active } = input;
+  if (active || access === "read-only" || view.kind !== "connect") return null;
+  if (view.approval !== null && input.environmentId !== null) return "admin";
+  return access === "viewer" && input.environmentLabel ? "teammate" : null;
+}
+
+/** The card waits, so its own Connect and "Not now" are away. */
+function proposalWaiting(input: ProposalWait): boolean {
+  return input.active || proposalWaitsFor(input) !== null;
+}
+
+/** What stands under the card's title. */
+function ProposalStanding(
+  props: ProposalWait &
+    ProposalReturn & {
+      readonly connectDisabled: boolean;
+      readonly onConnect: () => void;
+    },
+): ReactNode {
+  const { access, view, environmentId, environmentLabel } = props;
+  const waitsFor = proposalWaitsFor(props);
+  const attempt = proposalReturnControls(props);
+  if (view.kind !== "connect") return attempt;
+  if (
+    waitsFor === "admin" &&
+    view.approval !== null &&
+    environmentId !== null
+  ) {
+    return (
+      <>
+        {attempt}
+        <ConnectorProposalApproval
+          name={view.name}
+          environmentId={environmentId}
+          catalogueId={props.catalogueId}
+          wait={view.approval}
+          mayChange={access === "full"}
+          connectDisabled={props.connectDisabled}
+          onConnect={props.onConnect}
+        />
+      </>
+    );
+  }
+  if (waitsFor === "teammate" && environmentLabel) {
+    return (
+      <ConnectorProposalViewer
+        name={view.name}
+        environmentLabel={environmentLabel}
+      />
+    );
+  }
+  return attempt;
+}
+
+/** Whether somebody else can still change what the card shows. */
+function isUndecided(
+  view: ProposalCardView,
+  environmentId: string | null,
+): boolean {
+  return (
+    environmentId !== null &&
+    (view.kind === "connect" || view.kind === "dismiss-only")
   );
 }
 
@@ -450,7 +554,7 @@ function listDenied(error: unknown): boolean {
 }
 
 function proposalActions(input: {
-  readonly readOnly: boolean;
+  readonly locked: boolean;
   readonly dismissPending: boolean;
   readonly connecting: boolean;
   readonly session: ChatTileSessionValue | null;
@@ -462,7 +566,7 @@ function proposalActions(input: {
   readonly environmentLabel: string | undefined;
   readonly view: ProposalCardView;
 }) {
-  const busy = input.readOnly || input.dismissPending || input.connecting;
+  const busy = input.locked || input.dismissPending || input.connecting;
   return {
     dismissDisabled: proposalDismissDisabled(
       busy,
@@ -585,7 +689,7 @@ function LiveCard(
     connectReady: connect !== null,
   });
 
-  const { readOnly, settled, environmentLabel, labelRefusal } =
+  const { access, settled, environmentLabel, labelRefusal } =
     proposalDestination({
       environmentId,
       environments,
@@ -594,16 +698,18 @@ function LiveCard(
       github: props.catalogueId === "github",
       restrictPersonal: props.restrictPersonal,
     });
+  // Nothing on the card connects or dismisses.
+  const locked = access !== "full";
   const connection = useConnectorReturn(
-    readOnly ? null : environmentId,
+    locked ? null : environmentId,
     props.catalogueId,
     null,
   );
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
   // A list that is only loading keeps the verdict a press was made under.
-  const [verdict, setVerdict] = useState(readOnly);
-  if (settled && verdict !== readOnly) setVerdict(readOnly);
+  const [verdict, setVerdict] = useState(locked);
+  if (settled && verdict !== locked) setVerdict(locked);
   const committedRef = useRef<CommittedProposal | null>(null);
   const { blockId, catalogueId, dismissed } = props;
   useLayoutEffect(() => {
@@ -630,6 +736,7 @@ function LiveCard(
   const renderedRead = useRenderedConnectorServicesRead(
     connectorServices.answer,
   );
+  const service = proposalService(connectorServices.data, catalogueId);
   const identity = JSON.stringify([
     connectorServices.viewKey,
     blockId,
@@ -652,10 +759,10 @@ function LiveCard(
     connection,
     view,
     services,
-    readOnly,
+    locked,
   });
   const { dismissDisabled, connectDisabled } = proposalActions({
-    readOnly,
+    locked,
     dismissPending: dismissMutation.isPending,
     connecting,
     session,
@@ -670,6 +777,11 @@ function LiveCard(
     (presentation.active || listDenied(connectorServices.error))
   )
     setRefusal(null);
+
+  useConnectorServicesWatch(
+    connectorServices.refetch,
+    !connecting && !presentation.active && isUndecided(view, environmentId),
+  );
 
   function onDismiss(): void {
     if (dismissDisabled || session === null) return;
@@ -688,9 +800,7 @@ function LiveCard(
 
   function captureConnectPress(_input: void): CapturedConnectPress {
     const committed = committedRef.current;
-    const row = connectorServices.data?.connectors.find(
-      (connector) => connector.catalogueId === catalogueId,
-    );
+    const row = service;
     if (committed === null || !committed.eligible || connect === null) {
       throw new Error("Could not connect.");
     }
@@ -747,26 +857,39 @@ function LiveCard(
       ? dismissedConnector(blockId, catalogueId, props.renderRequest)
       : null;
   }
+  const wait: ProposalWait = {
+    catalogueId,
+    access,
+    view,
+    active: presentation.active,
+    environmentId,
+    environmentLabel,
+  };
   return (
     <ConnectorProposalCard
       blockId={blockId}
-      readOnly={readOnly}
+      catalogueId={catalogueId}
+      readOnly={access === "read-only"}
       renderRequest={props.renderRequest}
       name={view.name}
       environmentLabel={environmentLabel}
-      returnControls={proposalReturnControls({
-        controls: presentation.controls,
-        connection,
-        line: proposalRefusalLine(
-          labelRefusal,
-          refusal,
-          presentation.connected,
-        ),
-        environmentLabel,
-        services: connectorServices,
-      })}
-      workspace={proposalWorkspace(connectorServices.data, catalogueId, github)}
-      waiting={presentation.active}
+      standing={
+        <ProposalStanding
+          {...wait}
+          controls={presentation.controls}
+          connection={connection}
+          line={proposalRefusalLine(
+            labelRefusal,
+            refusal,
+            presentation.connected,
+          )}
+          services={connectorServices}
+          connectDisabled={connectDisabled}
+          onConnect={onConnect}
+        />
+      }
+      workspace={proposalWorkspace(service, github)}
+      waiting={proposalWaiting(wait)}
       connected={presentation.connected}
       dismissed={false}
       showConnect={view.kind === "connect"}

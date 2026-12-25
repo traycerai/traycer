@@ -11,6 +11,7 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
 import type { ConnectorApprovalWait } from "./connector-approval";
+import { ATTEMPT_LOOKS, type AttemptLook } from "./attempt-look";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import { connectorBots, type ConnectorListing } from "./connector-list-model";
 import {
@@ -69,6 +70,7 @@ export function ConnectorApprovalRow(props: {
             />
             {asked && phase !== "approved" ? (
               <CopyApprovalMessage
+                look="row"
                 message={wait.message}
                 url={approval.url}
                 endsAt={approval.endsAt}
@@ -112,7 +114,8 @@ export function ConnectorApprovalRow(props: {
 }
 
 /** Copies what the admin gets, with a new link where the last one has ended. */
-function CopyApprovalMessage(props: {
+export function CopyApprovalMessage(props: {
+  readonly look: AttemptLook;
   readonly message: (url: string | null) => string;
   readonly url: string | null;
   readonly endsAt: string | null;
@@ -144,6 +147,7 @@ function CopyApprovalMessage(props: {
     <Button
       type="button"
       variant="outline"
+      {...ATTEMPT_LOOKS[props.look]}
       disabled={holder !== null}
       onClick={press}
     >

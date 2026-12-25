@@ -117,7 +117,7 @@ test.describe("pending requests in narrow touch columns", () => {
       for (const card of [focused, detailed]) {
         await expectNoOverflow(card, width);
         await expect(card).toContainText("Sentry");
-        for (const name of ["Connect", "Dismiss"]) {
+        for (const name of ["Not now", "Connect"]) {
           const button = card.getByRole("button", { name, exact: true });
           await expect(button).toBeVisible();
           await button.scrollIntoViewIfNeeded();
