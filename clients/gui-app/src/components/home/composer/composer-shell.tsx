@@ -850,7 +850,7 @@ function ComposerAreaImpl({
         ) : null}
         <div
           ref={sheetRef}
-          data-composer-shell=""
+          data-composer-shell={composerSurfaceId}
           data-composer-expanded={mode.expanded ? "" : undefined}
           data-composer-focus-row={mode.focusRow ? "" : undefined}
           {...(mode.phoneExpandable ? pull.carry : undefined)}
