@@ -446,6 +446,16 @@ export class EmbedScroll {
     this.begin(this.sessionId, null);
   }
 
+  /** A second finger lands while Chromium scrolls the page with the first. */
+  join(): void {
+    this.isPairTaken = false;
+  }
+
+  /** Whether Chromium scrolls with a finger its page was not asked about. */
+  hasJoined(): boolean {
+    return this.hasTaken() && !this.isPairTaken && !this.isKept;
+  }
+
   /** Whether Chromium took the gesture's fingers from their page. */
   hasTaken(): boolean {
     return this.told === "taken" || this.told === "scrolling";

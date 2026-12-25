@@ -49,6 +49,11 @@ export class EmbedPairHold {
     this.pair = null;
   }
 
+  /** The true places of the fingers that are down. */
+  places(): readonly DesktopTouchPoint[] {
+    return [...this.down.values()];
+  }
+
   /** Where to tell the fingers of a step whose `points` are the true ones. */
   tell(
     type: DesktopTouchEventType,
