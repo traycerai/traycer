@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore, type StoreApi, useStore } from "zustand";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
 import { LOAD_TIMEOUT_MS } from "@/lib/sandbox/bridge-host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import {
@@ -26,6 +27,9 @@ const task = vi.hoisted((): { connection: StoreApi<Connection> | null } => ({
   connection: null,
 }));
 
+vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
+  useImageWaitsForComputer: () => null,
+}));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: <T,>(selector: (state: Connection) => T): T => {
@@ -241,5 +245,155 @@ describe("<CanvasBoardFrame /> and the connection to the computer", () => {
     connection("closed");
     await advance(LOAD_TIMEOUT_MS);
     expect(saysItCouldNotLoad()).toBe(true);
+  });
+});
+
+const PLAN = "assets/plan.png";
+const PICTURE = {
+  sha256: "a".repeat(64),
+  byteLength: 3,
+  mediaType: "image/png",
+};
+
+/** An open board that could not get one of its pictures. */
+async function openBoardWithoutItsPicture(
+  read: ArtifactReadSpan,
+): Promise<ServedPage> {
+  const source: SandboxSource = {
+    kind: "artifact",
+    canvas: true,
+    artifactId: "canvas-art",
+    treePath: "",
+    entryPath: BOARD,
+    manifest: {
+      files: {
+        [BOARD]: { sha256: "first", byteLength: 0, mediaType: "text/html" },
+        [PLAN]: PICTURE,
+      },
+    },
+    readSpan: read,
+    resolveOutsideReference: () => null,
+  };
+  render(
+    <RunnerHostContext.Provider value={HOST}>
+      <CanvasBoardFrame
+        path={BOARD}
+        title={TITLE}
+        source={source}
+        events={null}
+        fullscreen={false}
+        mode="edit"
+      />
+    </RunnerHostContext.Provider>,
+  );
+  await flush();
+  const page = pageIn(onScreen(TITLE));
+  await page.serve();
+  page.missListed(PLAN, PICTURE);
+  await flush();
+  return page;
+}
+
+/** What the page was last told about its picture. */
+async function toldAboutPicture(page: ServedPage): Promise<unknown> {
+  for (let turn = 0; turn < 4; turn += 1) {
+    page.answer();
+    await flush();
+  }
+  const told = page.requests.filter(
+    ({ method }) => method === "traycer/canvas/show-images",
+  );
+  return told.at(-1)?.params.images;
+}
+
+const there = {
+  bytes: new Uint8Array([1, 2, 3]),
+  totalBytes: 3,
+  mediaType: "image/png",
+};
+
+describe("<CanvasBoardFrame /> and a picture across a break", () => {
+  beforeEach(() => {
+    task.connection = createStore<Connection>(() => ({
+      hostTransportStatus: "open",
+    }));
+  });
+
+  it("asks for an unavailable picture at once when the connection returns", async () => {
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValue({ unavailable: "missing" });
+    const page = await openBoardWithoutItsPicture(read);
+    await advance(2_000);
+    expect(read).toHaveBeenCalledTimes(4);
+
+    connection("reconnecting");
+    await advance(10_000);
+    expect(read).toHaveBeenCalledTimes(4);
+    read.mockResolvedValue(there);
+    connection("open");
+    await flush();
+
+    expect(read).toHaveBeenCalledTimes(5);
+    expect(await toldAboutPicture(page)).toEqual([
+      expect.objectContaining({ isThere: true }),
+    ]);
+  });
+
+  it("keeps loading while the computer still refuses just after the return", async () => {
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValue({ unavailable: "missing" });
+    const page = await openBoardWithoutItsPicture(read);
+    await advance(2_000);
+
+    connection("reconnecting");
+    connection("open");
+    await advance(6_000);
+    expect(await toldAboutPicture(page)).toEqual([
+      expect.objectContaining({ words: "Loading image…", isThere: false }),
+    ]);
+    read.mockResolvedValue(there);
+    await advance(10_000);
+    expect(await toldAboutPicture(page)).toEqual([
+      expect.objectContaining({ isThere: true }),
+    ]);
+  });
+
+  it("says unavailable again after a return, and then does not ask over and over", async () => {
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValue({ unavailable: "missing" });
+    const page = await openBoardWithoutItsPicture(read);
+    await advance(2_000);
+
+    connection("reconnecting");
+    connection("open");
+    await advance(16_000);
+    expect(read).toHaveBeenCalledTimes(11);
+    expect(await toldAboutPicture(page)).toEqual([
+      expect.objectContaining({ words: "Image unavailable", isThere: false }),
+    ]);
+    connection("open");
+    await advance(40_000);
+    expect(read).toHaveBeenCalledTimes(11);
+  });
+
+  it("has a picture loaded again that the page still could not show after the answer", async () => {
+    const read = vi.fn<ArtifactReadSpan>().mockResolvedValue(there);
+    const page = await openBoardWithoutItsPicture(read);
+    await toldAboutPicture(page);
+    const before = page.requests.length;
+
+    connection("reconnecting");
+    connection("open");
+    await flush();
+
+    expect(await toldAboutPicture(page)).toEqual([
+      expect.objectContaining({ isThere: true }),
+    ]);
+    expect(page.requests.length).toBe(before + 1);
+    await advance(40_000);
+    expect(page.requests.length).toBe(before + 1);
   });
 });
