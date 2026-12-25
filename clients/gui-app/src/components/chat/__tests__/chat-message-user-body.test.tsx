@@ -3256,6 +3256,16 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       words: false,
     },
     {
+      note: { kind: "events_ended", reason: "access_ended", at: FROM },
+      line: "New words",
+      words: false,
+    },
+    {
+      note: { kind: "account_changed", from: "acme", to: "globex" },
+      line: "New words",
+      words: false,
+    },
+    {
       note: { kind: "edited" },
       place: { ...PLACE, name: "", kind: "private" },
       line: "Priya Shah edited a message in a private channel",

@@ -102,6 +102,8 @@ export function externalNoteSentence(
         who: null,
         words: `${heardPlaceFirst(place)} is ${botName}’s again`,
       };
+    case "events_ended":
+    case "account_changed":
     case "told":
       return { who: null, words: content };
     case "edited":
