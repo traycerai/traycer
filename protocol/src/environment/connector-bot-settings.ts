@@ -316,21 +316,28 @@ const channelList = lazySchema(() =>
     ),
 );
 
+const channelsAnswer = lazySchema(() =>
+  z.object({
+    channels: channelList,
+    /**
+     * Whether the server would take this person's change to the bot's
+     * channels. Only a caller that names
+     * `CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY` is told; absent, only a
+     * refused write says so.
+     */
+    mayChange: z.boolean().optional(),
+  }),
+);
+
 /** An empty list means no platform is offered for this bot; at most one entry per platform otherwise. */
 export const botChannelsResponseSchema = lazySchema(() =>
-  z.strictObject({
-    channels: channelList,
-  }),
+  channelsAnswer.strict(),
 );
 /**
  * A variant's keys stay strict: a reader that dropped an unknown key could
  * turn a state this build does not know into one it does.
  */
-export const botChannelsResponseReaderSchema = lazySchema(() =>
-  z.object({
-    channels: channelList,
-  }),
-);
+export const botChannelsResponseReaderSchema = channelsAnswer;
 export type BotChannelsResponse = z.infer<typeof botChannelsResponseSchema>;
 
 /** Slack: enabling or renaming names the handle; disabling retires it with null. */
