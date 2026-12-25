@@ -361,7 +361,10 @@ export interface TabRecorder {
   }>;
   /** What `releaseOrphanTab` answers: the registration it closed, or null. */
   orphanAnswer: string | null;
-  readonly cdp: Array<{ readonly tabId: string }>;
+  readonly cdp: Array<{
+    readonly tabId: string;
+    readonly sendsFingerPairs: boolean;
+  }>;
   emitStatus: (change: BrowserViewNativeTabStatusChange) => void;
   emitTransferred: (transfer: BrowserViewNativeTabTransfer) => void;
   readonly port: BrowserSessionsTabPort;
@@ -410,7 +413,10 @@ export function createTabRecorder(): TabRecorder {
         return Promise.resolve(recorder.orphanAnswer);
       },
       dispatchElectronTabCdp: (input) => {
-        recorder.cdp.push({ tabId: input.tabId });
+        recorder.cdp.push({
+          tabId: input.tabId,
+          sendsFingerPairs: input.sendsFingerPairs,
+        });
         return Promise.resolve({
           kind: "cdpNavigate",
           ok: true,

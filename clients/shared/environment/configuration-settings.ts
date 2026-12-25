@@ -477,7 +477,7 @@ function sameMcpServerItemValue(a: McpServerItem, b: McpServerItem): boolean {
   );
 }
 
-/** Only the picker and the removal preview need credential metadata. */
+/** The live secrets' names, kinds and allowed sites, without the rest of the whole list. */
 export async function readConnectorSecrets(
   cloud: EnvironmentCloud,
   environmentId: string,

@@ -759,6 +759,7 @@ export function restorePhoneNewChat(
     readonly draftId: string;
     readonly content: JsonContent;
     readonly settings: ChatRunSettings;
+    readonly accountFollowsDefault?: true;
     /** What the person picked in the box since the Send: it stays. */
     readonly picked: NewConversationModalDraftPatch | undefined;
     readonly captures: NewConversationModalDraftPatch["captures"];
@@ -767,14 +768,18 @@ export function restorePhoneNewChat(
 ): void {
   const { content, picked, captures, destination } = message;
   const pickedSettings = picked?.settings ?? null;
+  const accountFollowsDefault =
+    pickedSettings !== null
+      ? picked?.accountFollowsDefault === true
+      : message.accountFollowsDefault === true;
   const draftId = applyNewChatLocalPatch(
     epicId,
     {
       draftId: message.draftId,
       content,
       settings: pickedSettings ?? message.settings,
-      ...(pickedSettings !== null && picked?.accountFollowsDefault === true
-        ? { accountFollowsDefault: true }
+      ...(accountFollowsDefault
+        ? { accountFollowsDefault: true as const }
         : {}),
       ...pickedFolders(picked),
       captures,

@@ -198,7 +198,10 @@ import type {
   OpenChatQueuedPromptItem,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBinding,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
@@ -255,6 +258,7 @@ import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-se
 import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import {
   HeldSendContext,
+  UnsentSendContext,
   WaitingSendContext,
   type HeldSend,
 } from "@/components/chat/waiting-send-context";
@@ -502,6 +506,15 @@ import {
   useEvictedChatSend,
   type EvictedChatSend,
 } from "@/hooks/chats/use-evicted-chat-send";
+import {
+  unsentMessageRow,
+  useUnsentMessages,
+  useUnsentSends,
+} from "@/hooks/chats/use-unsent-messages";
+import {
+  unsentFolders,
+  type UnsentMessage,
+} from "@/stores/chats/unsent-message-store";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
 import { useOpenChangeHost } from "./use-open-change-host";
 import {
@@ -699,6 +712,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import {
   messageFiles,
   NO_FILES,
+  type SendableContent,
   sendableOrTold,
   suppliedOrTold,
   type SuppliedFiles,
@@ -4022,83 +4036,93 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                             >
                               <ChatQuoteJumpContext value={quoteJump}>
                                 <HeldSendContext value={view.heldSends}>
-                                  <WaitingSendContext value={view.waitingSend}>
-                                    <ChatSessionMessagesSurface
-                                      readerSession={view.handle}
-                                      oldHistory={oldHistory}
-                                      workerSkillChanges={
-                                        view.workerSkillChanges
-                                      }
-                                      snapshotLoaded={view.transcriptLoaded}
-                                      opening={view.drawsOpening}
-                                      messageInput={
-                                        view.lower.access.messageInput
-                                      }
-                                      thinkingTokensSource={view.handle.store}
-                                      connectionStatus={view.connectionStatus}
-                                      fatalClose={view.fatalClose}
-                                      preSnapshotRetries={
-                                        view.preSnapshotRetries
-                                      }
-                                      onRetry={view.onChatRetryFromUser}
-                                      preContent={view.preContent}
-                                      restoreContext={view.restoreContext}
-                                      node={view.node}
-                                      taskTitle={view.taskTitle}
-                                      epicId={view.currentEpicId}
-                                      viewTabId={view.viewTabId}
-                                      tabHostId={view.tabHostId}
-                                      ownerUserId={
-                                        view.lower.access.ownerUserId
-                                      }
-                                      workspaceRoots={view.linkResolutionRoots}
-                                      messages={view.messages}
-                                      activeTurnId={view.activeTurnId}
-                                      transcriptWindow={view.transcriptWindow}
-                                      holdTranscriptOrdinal={
-                                        holdTranscriptOrdinal
-                                      }
-                                      transcriptJumpPending={
-                                        transcriptJump !== undefined
-                                      }
-                                      onVisibleOrdinalRangeChange={
-                                        onVisibleOrdinalRangeChange
-                                      }
-                                      onFindReadOrdinalChange={
-                                        onFindReadOrdinalChange
-                                      }
-                                      baselineEpoch={
-                                        view.transcriptBaselineEpoch
-                                      }
-                                      layoutHandleRef={
-                                        view.transcriptLayoutHandleRef
-                                      }
-                                      hydrationSequence={
-                                        view.transcriptHydrationSequence
-                                      }
-                                      coldRewrittenMessageIds={
-                                        view.coldRewrittenMessageIds
-                                      }
-                                      backgroundItems={
-                                        view.lower.backgroundItems
-                                      }
-                                      scrollRequest={backgroundScrollRequest}
-                                      onScrollRequestSettled={
-                                        onSurfaceScrollRequestSettled
-                                      }
-                                      surfaceVisible={view.surfaceVisible}
-                                      systemOverlayActive={systemOverlayActive}
-                                      getMessageActions={view.getMessageActions}
-                                      nextStepActions={view.nextStepActions}
-                                      planActions={view.planActions}
-                                      composerOverlayHeight={
-                                        lowerSurfacesElement === null
-                                          ? 0
-                                          : lowerSurfacesHeight
-                                      }
-                                      subagentDrillIn={subagentDrillIn}
-                                    />
-                                  </WaitingSendContext>
+                                  <UnsentSendContext value={view.unsentSends}>
+                                    <WaitingSendContext
+                                      value={view.waitingSend}
+                                    >
+                                      <ChatSessionMessagesSurface
+                                        readerSession={view.handle}
+                                        oldHistory={oldHistory}
+                                        workerSkillChanges={
+                                          view.workerSkillChanges
+                                        }
+                                        snapshotLoaded={view.transcriptLoaded}
+                                        opening={view.drawsOpening}
+                                        messageInput={
+                                          view.lower.access.messageInput
+                                        }
+                                        thinkingTokensSource={view.handle.store}
+                                        connectionStatus={view.connectionStatus}
+                                        fatalClose={view.fatalClose}
+                                        preSnapshotRetries={
+                                          view.preSnapshotRetries
+                                        }
+                                        onRetry={view.onChatRetryFromUser}
+                                        preContent={view.preContent}
+                                        restoreContext={view.restoreContext}
+                                        node={view.node}
+                                        taskTitle={view.taskTitle}
+                                        epicId={view.currentEpicId}
+                                        viewTabId={view.viewTabId}
+                                        tabHostId={view.tabHostId}
+                                        ownerUserId={
+                                          view.lower.access.ownerUserId
+                                        }
+                                        workspaceRoots={
+                                          view.linkResolutionRoots
+                                        }
+                                        messages={view.messages}
+                                        activeTurnId={view.activeTurnId}
+                                        transcriptWindow={view.transcriptWindow}
+                                        holdTranscriptOrdinal={
+                                          holdTranscriptOrdinal
+                                        }
+                                        transcriptJumpPending={
+                                          transcriptJump !== undefined
+                                        }
+                                        onVisibleOrdinalRangeChange={
+                                          onVisibleOrdinalRangeChange
+                                        }
+                                        onFindReadOrdinalChange={
+                                          onFindReadOrdinalChange
+                                        }
+                                        baselineEpoch={
+                                          view.transcriptBaselineEpoch
+                                        }
+                                        layoutHandleRef={
+                                          view.transcriptLayoutHandleRef
+                                        }
+                                        hydrationSequence={
+                                          view.transcriptHydrationSequence
+                                        }
+                                        coldRewrittenMessageIds={
+                                          view.coldRewrittenMessageIds
+                                        }
+                                        backgroundItems={
+                                          view.lower.backgroundItems
+                                        }
+                                        scrollRequest={backgroundScrollRequest}
+                                        onScrollRequestSettled={
+                                          onSurfaceScrollRequestSettled
+                                        }
+                                        surfaceVisible={view.surfaceVisible}
+                                        systemOverlayActive={
+                                          systemOverlayActive
+                                        }
+                                        getMessageActions={
+                                          view.getMessageActions
+                                        }
+                                        nextStepActions={view.nextStepActions}
+                                        planActions={view.planActions}
+                                        composerOverlayHeight={
+                                          lowerSurfacesElement === null
+                                            ? 0
+                                            : lowerSurfacesHeight
+                                        }
+                                        subagentDrillIn={subagentDrillIn}
+                                      />
+                                    </WaitingSendContext>
+                                  </UnsentSendContext>
                                 </HeldSendContext>
                               </ChatQuoteJumpContext>
                             </ChatViewerContext>
@@ -4536,10 +4560,14 @@ type GatedChatSend = {
 };
 
 // The folders a gated send would commit: the chat's staged pick for a send,
-// or, for a queued message's edit, that message's own folders as saving it
+// the message's own for one sent again from its "Not sent" copy, or, for a queued message's edit, that message's own folders as saving it
 // would leave them. `messageId` tells a row that began from one removed.
 type GatedSendFolders =
   | { readonly kind: "staged" }
+  | {
+      readonly kind: "unsent";
+      readonly worktreeIntent: WorktreeIntent | null;
+    }
   | {
       readonly kind: "queue-edit";
       readonly queueItemId: string;
@@ -5735,15 +5763,27 @@ function useChatTileSessionViewModel(
   // A parked message reads as any send on its way. Handing it to the session
   // swaps this row for the store's own in one commit.
   const parkedEvictedSends = props.evictedSend?.parked;
-  const pendingUserMessages = useMemo(
-    () =>
-      pendingRowsWithParked(
-        state.pendingUserMessages,
-        parkedEvictedSends,
-        profile?.userId,
-      ),
-    [parkedEvictedSends, profile?.userId, state.pendingUserMessages],
-  );
+  const unsentMessages = useUnsentMessages({
+    state,
+    userId: profile?.userId ?? null,
+    epicId: currentEpicId,
+    chatId: node.id,
+  });
+  const pendingUserMessages = useMemo(() => {
+    const pending = pendingRowsWithParked(
+      state.pendingUserMessages,
+      parkedEvictedSends,
+      profile?.userId,
+    );
+    return unsentMessages.length === 0
+      ? pending
+      : [...unsentMessages.map(unsentMessageRow), ...pending];
+  }, [
+    parkedEvictedSends,
+    profile?.userId,
+    state.pendingUserMessages,
+    unsentMessages,
+  ]);
   const setupCardWindows = useMemo(
     () =>
       setupCardWindowsWithOwnedEvents(
@@ -6718,8 +6758,11 @@ function useChatTileSessionViewModel(
   // `null` when the queued message whose edit it judges has left the queue.
   const judgeGatedSend = useCallback(
     (folders: GatedSendFolders): GatedSendJudgement | null => {
-      const binding = state.worktreeBinding;
-      if (folders.kind === "staged") {
+      if (folders.kind !== "queue-edit") {
+        const binding =
+          folders.kind === "staged"
+            ? state.worktreeBinding
+            : handle.store.getState().worktreeBinding;
         const stagedKey: WorktreeStagingKey = {
           surface: "owner",
           hostId: activeHostId,
@@ -6727,7 +6770,10 @@ function useChatTileSessionViewModel(
           ownerKind: "chat",
           ownerId: node.id,
         };
-        const draft = readStagedWorktreeIntent(stagedKey);
+        const draft =
+          folders.kind === "staged"
+            ? readStagedWorktreeIntent(stagedKey)
+            : folders.worktreeIntent;
         // A person's send while a turn runs never stops it, in any view: its
         // host runs it once the turn has ended, so, as for a queued row, its
         // disclosure leaves the turn out.
@@ -6865,6 +6911,59 @@ function useChatTileSessionViewModel(
     },
     [judgeGatedSend, node.id],
   );
+
+  const sendUnsent = useCallback(
+    (
+      message: UnsentMessage,
+      content: SendableContent,
+    ): boolean | Promise<boolean> =>
+      submitThroughRebindGate({
+        submit: {
+          content,
+          files: NO_FILES,
+          contentText: "",
+          attachments: [],
+          settings: message.settings,
+          deliveryPolicy: message.deliveryPolicy,
+          restore: { content, browserAnnotations: [] },
+          restartConfirmed: false,
+        },
+        fromEviction: false,
+        dispatch: () =>
+          !personWriteBlockedNow() &&
+          handle.store
+            .getState()
+            .retryUnsentMessage(message.messageId, content),
+        refusal: NO_LIVE_SEND_REFUSAL,
+        folders: {
+          kind: "unsent",
+          worktreeIntent: unsentFolders(message, viewModelHostId),
+        },
+      }).accepted,
+    [
+      handle.store,
+      personWriteBlockedNow,
+      submitThroughRebindGate,
+      viewModelHostId,
+    ],
+  );
+  const supplyUnsentFiles = useCallback(
+    (content: Parameters<ChatFilesSupply>[0]) =>
+      supplyChatFiles(content, takeWritePress()),
+    [supplyChatFiles, takeWritePress],
+  );
+  const unsentSends = useUnsentSends({
+    messages: unsentMessages,
+    handle,
+    hostId: viewModelHostId,
+    epicId: currentEpicId,
+    chatId: node.id,
+    canAct: canAct && !isCopy && !taskMoving,
+    draftTarget: restoreDraftTarget,
+    isQueueEditOpen,
+    supplyFiles: supplyUnsentFiles,
+    send: sendUnsent,
+  });
 
   const submitBoundSandboxMessage = useBoundSandboxSend({
     epicId: currentEpicId,
@@ -8266,6 +8365,7 @@ function useChatTileSessionViewModel(
     steerRestart,
     waitingSend,
     heldSends,
+    unsentSends,
     teardownCommit: {
       open: teardownDialog !== null,
       choice: teardownDialog?.choice ?? "submit",

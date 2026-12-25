@@ -49,6 +49,8 @@ export interface OpeningSend {
   /** The first message, as it was sent. */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
+  /** As `PendingSandboxSend.accountFollowsDefault`. */
+  readonly accountFollowsDefault?: true;
   readonly createdAt: number;
   /** What the box holds for the next message, and its caret. */
   readonly typed: JsonContent | null;

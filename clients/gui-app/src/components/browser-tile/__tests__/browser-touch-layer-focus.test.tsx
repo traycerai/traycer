@@ -37,6 +37,7 @@ const GESTURES: ScreencastTouchGestures = {
     editable: true,
   },
   drag: null,
+  heldText: false,
 };
 
 afterEach(() => {
