@@ -727,19 +727,6 @@ describe("Triggers reads", () => {
 });
 
 describe("Triggers services", () => {
-  it("names Webhook and gives it no Connectors button", async () => {
-    const server = createServer({});
-    mount(server, { ...BASE, services: [WEBHOOK] });
-
-    await screen.findByText("Webhook");
-
-    expect(screen.queryByTestId("bot-trigger-connectors-webhook")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /Open Connectors/ }),
-    ).toBeNull();
-    expect(only(server, "options.list")).toHaveLength(0);
-  });
-
   it("offers a service that is not connected only in the list, with Connect", async () => {
     const onConnectors = vi.fn();
     const server = createServer({});

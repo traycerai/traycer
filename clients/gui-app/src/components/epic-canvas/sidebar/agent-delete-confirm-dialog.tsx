@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -10,6 +10,7 @@ import {
   type ConfirmDestructiveDialogProps,
 } from "@/components/ui/confirm-destructive-dialog";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useRulesReturningToBot } from "@/hooks/bot-connectors/use-rules-returning-to-bot";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import { useAgentSubtreeDeleteBlocker } from "@/hooks/epic/use-agent-subtree-delete-blocker";
 import {
@@ -74,6 +75,11 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       .map(({ place }) => givenBackText(bot?.name ?? "The bot", place))
       .join(" ");
   });
+  const returning = useRulesReturningToBot(
+    props.nodeId,
+    includeNestedAgents ? ids : [props.nodeId],
+    props.open,
+  );
   const pending = props.isPending || deletion.mutation.isPending;
   if (props.open !== wasOpen) {
     setWasOpen(props.open);
@@ -94,15 +100,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         if (!open) deletion.mutation.reset();
         props.onOpenChange(open);
       }}
-      description={
-        goesBack === null ? (
-          description
-        ) : (
-          <>
-            {goesBack} {description}
-          </>
-        )
-      }
+      description={betweenBotSentences(goesBack, description, returning)}
       actionLabel={
         includeNestedAgents ? `Delete ${ids.length} agents` : props.actionLabel
       }
@@ -170,6 +168,21 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       />
       {props.children}
     </ConfirmDestructiveDialog>
+  );
+}
+
+function betweenBotSentences(
+  first: string | null,
+  description: ReactNode,
+  last: string | null,
+): ReactNode {
+  if (first === null && last === null) return description;
+  return (
+    <>
+      {first === null ? null : `${first} `}
+      {description}
+      {last === null ? null : ` ${last}`}
+    </>
   );
 }
 

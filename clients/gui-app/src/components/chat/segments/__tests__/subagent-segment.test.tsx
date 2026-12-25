@@ -8,6 +8,7 @@ import {
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { WEBHOOK_STAMP } from "@/components/chat/__tests__/webhook-chat-fixtures";
 import { deriveSubagentCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { chatFindSubagentHeaderUnitId } from "@/components/chat/chat-find";
 import { SubagentSegment } from "@/components/chat/segments/subagent-segment";
@@ -1618,7 +1619,7 @@ function toolChild(
   id: string,
   toolName: string,
   inputSummary: string,
-): SubagentChildSegment {
+): Extract<SubagentChildSegment, { kind: "tool" }> {
   return {
     id,
     kind: "tool",
@@ -1914,4 +1915,42 @@ describe("<SubagentSegment /> header line", () => {
       ).toBe(true);
     },
   );
+});
+
+describe("<SubagentSegment /> header line on a webhook's card", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  function running(state: "waiting" | "dismissed"): ReactNode {
+    return lineCard({
+      id: `line-webhook-${state}`,
+      variant: "card",
+      nested: [
+        {
+          ...toolChild(
+            "webhook",
+            "mcp__traycer_a2a__traycer_set_webhook",
+            "raw input",
+          ),
+          webhook: { ...WEBHOOK_STAMP, state },
+        },
+      ],
+      progressUpdates: [],
+      result: null,
+      isStreaming: true,
+    });
+  }
+
+  it("shows the webhook's name", () => {
+    rtlRender(running("waiting"));
+
+    expect(screen.getByText("Alerts")).toBeTruthy();
+  });
+
+  it("shows nothing of the call once the card is dismissed", () => {
+    rtlRender(running("dismissed"));
+
+    expect(screen.queryByText(/Alerts|set_webhook|raw input/)).toBeNull();
+  });
 });

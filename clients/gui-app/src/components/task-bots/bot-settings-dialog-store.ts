@@ -1,5 +1,5 @@
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { create } from "zustand";
 import {
   useEpicCanvasStore,
@@ -44,6 +44,11 @@ function anchorLease(release: (() => void) | null): BotSettingsAnchorLease {
  */
 export type BotSettingsView = "settings" | "archive" | "delete";
 
+/** Where in Triggers the settings open: at one webhook, or adding one. */
+export type BotWebhookOpening =
+  | { readonly kind: "add" }
+  | { readonly kind: "edit" | "requests"; readonly bindingId: string };
+
 /** The bot whose settings are open, and the task it is in. */
 export interface BotSettingsTarget {
   readonly taskId: string;
@@ -54,6 +59,7 @@ export interface BotSettingsTarget {
   readonly listening?: ConnectorProviderId;
   /** The list of teams to add the bot with opens with Channels, until it has. */
   readonly pickTeams?: true;
+  readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened the settings, which closing returns focus to. */
@@ -63,8 +69,9 @@ export interface BotSettingsTarget {
 }
 
 export interface PendingUsage {
-  readonly bot: ConnectorUsageBot;
+  readonly bot: ConnectorBotKey;
   readonly initialTab: "channels" | "triggers";
+  readonly webhook?: BotWebhookOpening;
   readonly opener: HTMLElement;
 }
 
@@ -94,14 +101,30 @@ export function openBotSettings(
 
 /** The task may still be opening. Its surface consumes this exact address. */
 export function openUsageBotSettings(
-  bot: ConnectorUsageBot,
+  bot: ConnectorBotKey,
   initialTab: "channels" | "triggers",
   opener: HTMLElement,
 ): boolean {
-  if (useBotSettingsDialogStore.getState().target !== null) return false;
-  useBotSettingsDialogStore.setState({
-    pendingUsage: { bot, initialTab, opener },
+  return requestUsageBotSettings({ bot, initialTab, opener });
+}
+
+/** {@link openBotWebhook} for a bot whose task may still be opening. */
+export function openUsageBotWebhook(
+  bot: ConnectorBotKey,
+  webhook: BotWebhookOpening,
+  opener: HTMLElement,
+): boolean {
+  return requestUsageBotSettings({
+    bot,
+    initialTab: "triggers",
+    webhook,
+    opener,
   });
+}
+
+function requestUsageBotSettings(pendingUsage: PendingUsage): boolean {
+  if (useBotSettingsDialogStore.getState().target !== null) return false;
+  useBotSettingsDialogStore.setState({ pendingUsage });
   return true;
 }
 
@@ -153,13 +176,14 @@ export function settleUsageBotSettings(
     useBotSettingsDialogStore.setState({ pendingUsage: null });
     return;
   }
-  const { bot, initialTab, opener } = request;
+  const { bot, initialTab, webhook, opener } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
     botOwnerKey: bot.botOwnerKey,
     usageTabId: tabId,
     initialTab,
+    ...(webhook === undefined ? {} : { webhook }),
     opener,
     view: "settings",
     releaseAnchor: null,
@@ -248,6 +272,38 @@ export function settleBotTeamsList(): void {
   });
 }
 
+/** Opens Triggers at one webhook, at its recent requests, or adding one. */
+export function openBotWebhook(
+  taskId: string,
+  botChatId: string,
+  webhook: BotWebhookOpening,
+  opener: HTMLElement | null,
+): void {
+  if (useBotSettingsDialogStore.getState().target !== null) return;
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "triggers",
+    webhook,
+    opener,
+    releaseAnchor: null,
+  });
+}
+
+/**
+ * Takes what the open settings were opened for. It is carried out once, however
+ * often the settings are drawn anew: true only for the first to take it.
+ */
+export function takeBotWebhookOpening(webhook: BotWebhookOpening): boolean {
+  const { target } = useBotSettingsDialogStore.getState();
+  if (target?.webhook !== webhook) return false;
+  useBotSettingsDialogStore.setState({
+    target: { ...target, webhook: undefined },
+  });
+  return true;
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;
@@ -256,6 +312,7 @@ interface BotViewRequest {
   readonly initialTab?: "profile" | "channels" | "triggers";
   readonly listening?: ConnectorProviderId;
   readonly pickTeams?: true;
+  readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened it, which closing returns focus to. */
@@ -295,6 +352,7 @@ function openBotView(request: BotViewRequest): void {
         ? {}
         : { listening: request.listening }),
       ...(request.pickTeams === undefined ? {} : { pickTeams: true }),
+      ...(request.webhook === undefined ? {} : { webhook: request.webhook }),
       opener,
       anchor: anchorLease(
         request.usageTabId === undefined

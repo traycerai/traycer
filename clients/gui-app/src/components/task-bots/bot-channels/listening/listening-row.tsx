@@ -57,8 +57,11 @@ function Receiver(props: {
             // receiver, which leaves room for its mark alone.
             thread && "max-w-[calc(100%-1.25rem)] shrink-0",
           )}
-          onClick={() =>
-            leaveSettings(() => openTaskChat(bot.taskId, chatId, null))
+          onClick={(event) =>
+            leaveSettings(
+              () => openTaskChat(bot.taskId, chatId, null),
+              event.currentTarget,
+            )
           }
         >
           {role === "thread"

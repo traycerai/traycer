@@ -100,6 +100,13 @@ describe("redactSensitiveText union coverage", () => {
     expect(redactSensitiveText("AKIAIOSFODNN7EXAMPLE")).toBe("<redacted>");
   });
 
+  it("redacts a naked webhook key", () => {
+    const key = `whk_${"a1B2".repeat(6)}`;
+    expect(redactSensitiveText(`refused ${key} at intake`)).toBe(
+      "refused <redacted> at intake",
+    );
+  });
+
   it("keeps the auth scheme and drops the credential", () => {
     expect(
       redactSensitiveText("Authorization: token ghs_aaaaaaaaaaaaaaaaaaaaaaaa"),

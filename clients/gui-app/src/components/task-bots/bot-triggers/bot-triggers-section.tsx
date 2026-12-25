@@ -11,10 +11,17 @@ import {
 } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
+import {
+  BotWebhookRequests,
+  BotWebhooks,
+  WebhookAddFailure,
+  WebhookServiceRow,
+  type LeaveSettings,
+} from "@/components/task-bots/bot-triggers/webhook/bot-webhooks";
+import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { bindingDirty } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   hasNewDraftEdit,
@@ -26,24 +33,25 @@ import {
   useListeningTriggers,
   type ListeningTriggersRead,
 } from "@/hooks/bot-triggers/use-listening-triggers";
-import { hashAppQueryKey } from "@/lib/query/query-key-hash";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 export function BotTriggersSection(props: {
   readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
+  /** Null for a bot the server does not know. */
+  readonly webhooks: BotWebhooksForm | null;
+  /** Asks to close the settings with `close`, for a chat a webhook leads to. */
+  readonly onLeave: LeaveSettings;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
-  const { controller } = props;
+  const { controller, webhooks } = props;
   const { adding, setAdding } = controller;
   const sandboxRemoved = props.sandboxRemoved === true;
   const bot = props.bot;
   const justPicked = useRef<string | null>(null);
-  const viewer = useBotConnectorViewer();
   const changed = controller.bindings.some((binding) =>
     controller.drafts.some(
       (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
@@ -55,6 +63,15 @@ export function BotTriggersSection(props: {
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
+  if (webhooks !== null && webhooks.requestsOf !== null) {
+    return (
+      <BotWebhookRequests
+        form={webhooks}
+        webhook={webhooks.requestsOf}
+        onLeave={props.onLeave}
+      />
+    );
+  }
   return (
     <section
       aria-label="Triggers"
@@ -65,14 +82,19 @@ export function BotTriggersSection(props: {
       <TriggerHeading
         onAsk={props.onAsk}
         controller={controller}
-        empty={controller.bindings.length === 0 && listening.none}
-        canAdd={!sandboxRemoved}
+        webhooks={webhooks}
+        empty={hasNoTriggers(controller, webhooks, listening)}
+        canAdd={offersTriggers(props)}
         choosing={adding === "choose"}
         onToggle={() => setAdding(adding === "choose" ? null : "choose")}
       />
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      <LoadFailed controller={controller} listening={listening} />
-      {controller.phase === "loading" ? (
+      <LoadFailed
+        controller={controller}
+        webhooks={webhooks}
+        listening={listening}
+      />
+      {isLoading(controller, webhooks) ? (
         <AgentSpinningDots
           className={undefined}
           testId="bot-triggers-loading"
@@ -81,9 +103,16 @@ export function BotTriggersSection(props: {
         />
       ) : null}
       <UnavailableEdits controller={controller} />
-      {adding === "choose" && controller.canEdit && !sandboxRemoved ? (
+      {adding === "choose" && offersTriggers(props) ? (
         <TriggerServiceList
-          services={controller.services}
+          first={
+            <WebhookServiceRow
+              form={webhooks}
+              disabled={controller.saving}
+              onAdded={() => setAdding(null)}
+            />
+          }
+          services={controller.canEdit ? controller.services : []}
           disabled={controller.saving}
           onPick={(picked) => {
             justPicked.current = cardKey(picked);
@@ -92,16 +121,16 @@ export function BotTriggersSection(props: {
           onConnect={props.onConnectors}
         />
       ) : null}
+      {webhooks === null ? null : (
+        <>
+          <WebhookAddFailure form={webhooks} />
+          <BotWebhooks form={webhooks} onLeave={props.onLeave} />
+        </>
+      )}
       {bot !== null
         ? controller.services.map((service) => (
             <BotTriggerService
-              // The bot's single webhook gains an install on Create. Keep its
-              // one-time view mounted only within the same bot and session.
-              key={
-                service.provider === "webhook"
-                  ? hashAppQueryKey(botConnectorQueryKeys.webhook(viewer, bot))
-                  : cardKey(service)
-              }
+              key={cardKey(service)}
               service={service}
               bot={bot}
               controller={controller}
@@ -138,6 +167,26 @@ export function BotTriggersSection(props: {
   );
 }
 
+function isLoading(
+  controller: BotTriggersController,
+  webhooks: BotWebhooksForm | null,
+): boolean {
+  return controller.phase === "loading" || webhooks?.loading === true;
+}
+
+/** Whether every read answered, and with no trigger at all. */
+function hasNoTriggers(
+  controller: BotTriggersController,
+  webhooks: BotWebhooksForm | null,
+  listening: ListeningTriggersRead,
+): boolean {
+  if (isLoading(controller, webhooks) || controller.loadFailed) return false;
+  if (webhooks !== null && (webhooks.failed || webhooks.webhooks.length > 0)) {
+    return false;
+  }
+  return controller.bindings.length === 0 && listening.none;
+}
+
 function cardKey({ provider, installKey }: PickedTriggerService): string {
   return serviceDraftKey(provider, installKey ?? provider);
 }
@@ -165,13 +214,34 @@ function UnavailableEdits(props: {
   );
 }
 
+/** Whether the person can add a trigger here: a webhook, or another service's. */
+function offersTriggers(props: {
+  readonly controller: BotTriggersController;
+  readonly webhooks: BotWebhooksForm | null;
+  readonly sandboxRemoved?: boolean;
+}): boolean {
+  const { controller, webhooks } = props;
+  return (
+    props.sandboxRemoved !== true &&
+    (webhooks?.offered === true ||
+      (controller.canEdit && controller.services.length > 0))
+  );
+}
+
 function LoadFailed(props: {
   readonly controller: BotTriggersController;
+  readonly webhooks: BotWebhooksForm | null;
   readonly listening: ListeningTriggersRead;
 }) {
-  const { controller, listening } = props;
-  if (!controller.loadFailed && !listening.failed) return null;
-  const fetching = controller.loadFetching || listening.fetching;
+  const { controller, webhooks, listening } = props;
+  const webhooksFailed = webhooks?.failed === true;
+  // Someone who can only look is refused the other services' triggers.
+  const servicesFailed = controller.loadFailed && webhooks?.canEdit !== false;
+  if (!servicesFailed && !webhooksFailed && !listening.failed) return null;
+  const fetching =
+    (servicesFailed && controller.loadFetching) ||
+    (webhooksFailed && webhooks.fetching) ||
+    (listening.failed && listening.fetching);
   return (
     <div className="flex items-center gap-2">
       <span className="text-ui-xs text-destructive">
@@ -183,7 +253,8 @@ function LoadFailed(props: {
         size="xs"
         disabled={fetching}
         onClick={() => {
-          if (controller.loadFailed) controller.retryLoad();
+          if (servicesFailed) controller.retryLoad();
+          if (webhooksFailed) webhooks.retry();
           if (listening.failed) listening.retry();
         }}
       >
@@ -203,6 +274,7 @@ function LoadFailed(props: {
 function TriggerHeading({
   onAsk,
   controller,
+  webhooks,
   empty,
   canAdd,
   choosing,
@@ -210,28 +282,28 @@ function TriggerHeading({
 }: {
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
+  readonly webhooks: BotWebhooksForm | null;
   readonly empty: boolean;
   readonly canAdd: boolean;
   readonly choosing: boolean;
   readonly onToggle: () => void;
 }) {
+  // What is typed in a webhook's open row comes first.
+  const typing = webhooks !== null && webhooks.draft !== null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-ui-sm font-medium text-foreground">
-        {onAsk !== undefined && controller.phase === "ready" && empty
-          ? "No triggers"
-          : "Event triggers"}
+        {onAsk !== undefined && empty ? "No triggers" : "Event triggers"}
       </h2>
-      {canAdd &&
-      controller.canEdit &&
-      controller.services.some((service) => service.provider !== "webhook") ? (
-        <div className="flex flex-wrap gap-2">
+      {canAdd ? (
+        <div className="flex w-full gap-2 sm:w-auto">
           {onAsk !== undefined ? (
             <Button
               type="button"
-              size="sm"
+              size="default-touch"
               variant={empty ? "default" : "outline"}
-              disabled={onAsk === null || controller.saving}
+              className="flex-1 sm:flex-none"
+              disabled={onAsk === null || controller.saving || typing}
               onClick={onAsk ?? undefined}
             >
               <MessageSquare aria-hidden /> Ask in chat
@@ -239,12 +311,20 @@ function TriggerHeading({
           ) : null}
           <Button
             type="button"
-            size="sm"
+            size="default-touch"
             variant="outline"
+            className="flex-1 sm:flex-none"
             aria-expanded={choosing}
+            disabled={typing}
             onClick={onToggle}
           >
-            <Plus aria-hidden /> Add by hand
+            {choosing ? (
+              "Done"
+            ) : (
+              <>
+                <Plus aria-hidden /> Add by hand
+              </>
+            )}
           </Button>
         </div>
       ) : null}
