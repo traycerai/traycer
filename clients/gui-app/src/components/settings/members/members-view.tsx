@@ -50,6 +50,7 @@ import type {
 import { DashboardLinkButton } from "@/components/settings/host-scope/dashboard-link-button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
 import { useEnvironmentMembersRemovalPreviewQuery } from "@/hooks/environment/use-environment-members-removal-preview-query";
 import {
   useTeamComputerWorkNow,
@@ -107,6 +108,7 @@ function previewState(
   query: UseQueryResult<ConfigurationRemovalPreview, HostRpcError>,
   workNow: TeamComputerWorkNow,
   hostLabel: (hostId: string) => string | null,
+  secretsReachComputers: boolean,
 ): PreviewState<RemovePreviewModel> {
   if (query.isError) {
     return query.isFetching ? { status: "loading" } : { status: "failed" };
@@ -119,6 +121,7 @@ function previewState(
     preview: {
       sandboxesToRekey: query.data.sandboxesToRekey,
       workNow: memberWorkNow(workNow.answer, workNow.hostId, hostLabel),
+      computers: secretsReachComputers ? query.data.computers : null,
     },
   };
 }
@@ -347,7 +350,12 @@ export function MembersView(props: {
       paramsFor: (userId) => ({ environmentId, userId }),
     },
   });
-  const removePreview = previewState(removeQuery, workNow, hostLabel);
+  const removePreview = previewState(
+    removeQuery,
+    workNow,
+    hostLabel,
+    useEnvironmentSecretsReachComputers(environmentId),
+  );
 
   const membersReady = membersRead === "ready";
   // Dismissed here: hidden at once, before the read that carries the seen
@@ -531,6 +539,7 @@ export function MembersView(props: {
         onInvite={onInvite}
       />
       <RemovePreviewDialog
+        environmentId={environmentId}
         open={removing !== null}
         memberName={targetName(removing)}
         memberEmail={removing?.email ?? null}
