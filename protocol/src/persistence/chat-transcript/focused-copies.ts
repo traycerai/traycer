@@ -485,6 +485,7 @@ function messagePlaceCopy(
     threadTitle: place.threadTitle,
     message: place.message,
     asked: place.asked,
+    botsInARow: place.botsInARow,
     url: place.url,
   };
 }
@@ -500,7 +501,8 @@ function messageNoteCopy(note: ExternalMessageNote): ExternalMessageNote {
     case "added":
     case "removed":
     case "stopped":
-    case "held": {
+    case "held":
+    case "told": {
       const copy: NoteOf<typeof note.kind> = { kind: note.kind };
       return copy;
     }
@@ -1800,6 +1802,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         provider: payload.sender.provider,
         standing: undefined,
         detail: payload.sender.detail,
+        accountId: undefined,
       };
       const copy: Every<ExternalPayload> = {
         kind: "external",
@@ -1879,6 +1882,7 @@ function neutralPayload(
         provider: NEUTRAL_ID,
         standing: undefined,
         detail: undefined,
+        accountId: undefined,
       };
       const copy: Every<ExternalPayload> = {
         kind: "external",

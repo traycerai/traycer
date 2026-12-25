@@ -21,13 +21,17 @@ const count = lazySchema(() => z.number().int().nonnegative());
 
 const chatServiceWaitingSchema = lazySchema(() =>
   z.strictObject({
-    /** Admins decide about Traycer in the workspace, or about this bot's own app. */
-    for: z.enum(["workspace", "bot"]),
+    /**
+     * What the admins decide about: Traycer in the workspace, this bot as the
+     * workspace's first ("Waiting for approval of @Reviewer"), or this bot
+     * where they approve every one ("Waiting for approval").
+     */
+    for: z.enum(["workspace", "first_bot", "bot"]),
     /** A person said, or the service told us, that it was turned down. */
     turnedDown: z.boolean(),
     /**
-     * "Finish in Slack". Null for the workspace's own wait: the app then starts
-     * Connect again.
+     * "Finish in Slack". Null for the workspace's own wait, where the app starts
+     * Connect again, and for a wait that ends by itself.
      */
     finishUrl: httpsUrl.nullable(),
   }),
@@ -133,7 +137,9 @@ export function chatServicesOf(
  * - `permissions`: "Allow new permissions", "Request new permissions". The
  *   answer's `openUrl` is the service's page for the person who pressed, or
  *   null when the server asked by itself.
- * - `dismiss`: ✕ on the row of a bot that was removed in the service.
+ * - `dismiss`: ✕ on any row that is remembered without an install: the bot was
+ *   removed in the service, the request was turned down or still waits for the
+ *   workspace's admins, or the install covers a whole organisation.
  */
 export const chatServiceWriteSchema = lazySchema(() =>
   connectorBotKeySchema.extend({
