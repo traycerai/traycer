@@ -256,5 +256,8 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
       appStyles.map((output) => output.fileName),
     );
     expect(held.match(/ as="style"/g)).toHaveLength(1);
+    // The app asks for them in this mode: a link without it fetches in vain.
+    for (const [link] of held.matchAll(/<link\b[^>]*>/g))
+      expect(link).toMatch(/ crossorigin\b/);
   });
 });
