@@ -1,0 +1,235 @@
+import type { ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
+import type { ConnectorScopeCounts } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { useConnectorCounts } from "@/hooks/bot-connectors/use-connector-counts-query";
+import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
+import { useTriggerChanges } from "@/hooks/bot-triggers/use-trigger-changes";
+import {
+  useAskPagerDutyTest,
+  usePagerDutyTest,
+} from "@/hooks/environment/use-pagerduty-test";
+import { useMessageTime } from "@/lib/relative-time";
+import type { AddedTrigger } from "./connector-added-bot";
+import { ConnectorLine } from "./connector-list-row";
+import { ReceivedList } from "./received-list";
+import { useUsageBotLinks } from "./use-usage-bot-links";
+
+const TRY_AN_INCIDENT = "Show me a recent incident you could work on.";
+
+/** How a bot is doing, beside its name. On a phone it has a line of its own. */
+export function BotStanding(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex min-w-0 items-center gap-2 text-ui-sm text-muted-foreground empty:hidden max-sm:basis-full max-sm:pl-8">
+      {props.children}
+    </div>
+  );
+}
+
+/** What a person can press for a bot, last in its row. */
+export function BotActions(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <div className="flex shrink-0 items-center gap-2 empty:hidden max-sm:basis-full max-sm:justify-end">
+      {props.children}
+    </div>
+  );
+}
+
+/**
+ * Whether incidents reach a bot: its computer is off, the last one, or, before
+ * the first, what became of PagerDuty's own test.
+ */
+export function PagerDutyActivity(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly environmentId: string;
+  readonly installKey: string | null;
+  /** Whether this person may ask for another test. */
+  readonly canEdit: boolean;
+}): ReactNode {
+  const { bot, environmentId, installKey } = props;
+  const offSince = bot.computer?.offSince ?? null;
+  if (bot.computer !== undefined && offSince !== null)
+    return (
+      <ComputerOff name={bot.computer.name} since={Date.parse(offSince)} />
+    );
+  if (bot.lastEvent)
+    return installKey === null ? null : (
+      <ReceivedList
+        bot={bot}
+        from={{ environmentId, provider: "pagerduty", installKey }}
+      >
+        <Button type="button" variant="plain-link" size="inline">
+          Last incident <MessageTime at={Date.parse(bot.lastEvent.at)} />
+          <ChevronRight aria-hidden />
+        </Button>
+      </ReceivedList>
+    );
+  // An older server says nothing of the last event, not that there was none.
+  return bot.lastEvent === null ? (
+    <PagerDutyTestLine environmentId={environmentId} canEdit={props.canEdit} />
+  ) : null;
+}
+
+/** "Sam's Mac is off since 02:10": why a bot can't answer. */
+export function ComputerOff(props: {
+  readonly name: string;
+  readonly since: number;
+}): ReactNode {
+  return (
+    <ConnectorLine tone="waiting">
+      {props.name} is off since <MessageTime at={props.since} />
+    </ConnectorLine>
+  );
+}
+
+function MessageTime(props: { readonly at: number }): ReactNode {
+  return useMessageTime(props.at);
+}
+
+function PagerDutyTestLine(props: {
+  readonly environmentId: string;
+  readonly canEdit: boolean;
+}): ReactNode {
+  const read = usePagerDutyTest(props.environmentId);
+  const ask = useAskPagerDutyTest(props.environmentId);
+  if (read === null) return null;
+  const { connection, test } = read;
+  if (test.kind === "arrived")
+    return (
+      <ConnectorLine tone="done">
+        PagerDuty test arrived <MessageTime at={test.at} />
+      </ConnectorLine>
+    );
+  const waiting = test.kind === "waiting";
+  const asking = ask.isPending || (waiting && ask.isSuccess);
+  // The first test is on its way, which nobody here asked for.
+  if (waiting && !asking) return null;
+  return (
+    <>
+      <ConnectorLine tone="failed">PagerDuty test didn't arrive</ConnectorLine>
+      {props.canEdit ? (
+        <Button
+          type="button"
+          size="sm"
+          disabled={asking}
+          onClick={() => ask.mutate(connection)}
+        >
+          Try again
+          {asking ? <MutedAgentSpinner /> : null}
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+/** "31 incidents, 4 high". Null while any part of it isn't known. */
+function weekText(counts: ConnectorScopeCounts | undefined): string | null {
+  const levels = counts?.byLevel ?? null;
+  if (counts === undefined || levels === null) return null;
+  const numbers = Object.values(levels);
+  if (numbers.length === 0 || numbers.includes(null)) return null;
+  const all = numbers.reduce<number>((sum, count) => sum + (count ?? 0), 0);
+  if (all === 0) return "no incidents";
+  // PagerDuty stopped counting, so what is known of each level is no total.
+  if (counts.orMore?.includes("byLevel"))
+    return `${all.toLocaleString()} or more incidents`;
+  const total = `${all.toLocaleString()} ${all === 1 ? "incident" : "incidents"}`;
+  return levels.high ? `${total}, ${levels.high.toLocaleString()} high` : total;
+}
+
+/** What a trigger on every service would have brought: tells how much to expect. */
+export function PagerDutyWeek(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly installKey: string;
+}): ReactNode {
+  const { taskId, botOwnerKey, botChatId } = props.bot;
+  const { data } = useConnectorCounts(
+    { taskId, botOwnerKey, botChatId },
+    {
+      provider: "pagerduty",
+      installKey: props.installKey,
+      scopeKeys: [ALL_SCOPE],
+      want: "levels",
+    },
+    true,
+  );
+  const week = weekText(data?.[0]);
+  return week === null ? null : `Last 7 days: ${week}`;
+}
+
+/** What a person can do with a bot they just gave PagerDuty to. */
+export function AddedBotActions(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly added: AddedTrigger;
+  /** The person moved on: the row is an ordinary one again. */
+  readonly onDone: () => void;
+}): ReactNode {
+  const { bot, added, onDone } = props;
+  const { editing, edit, draft } = useUsageBotLinks();
+  const { applyTriggerChange, pending, failed } = useTriggerChanges({
+    taskId: bot.taskId,
+    botOwnerKey: bot.botOwnerKey,
+    botChatId: bot.botChatId,
+  });
+  const { bindingId } = added;
+  const undoing = pending.has(bindingId);
+  const undo = async (): Promise<void> => {
+    const answer = await applyTriggerChange({
+      op: "remove",
+      bindingId,
+      keep: null,
+    });
+    if (answer?.saved) onDone();
+  };
+  return (
+    <>
+      <BotStanding>
+        {failed.has(bindingId) ? (
+          <ConnectorLine tone="failed">Couldn't undo. Try again.</ConnectorLine>
+        ) : (
+          <ConnectorLine tone="done">Added</ConnectorLine>
+        )}
+      </BotStanding>
+      <BotActions>
+        <Button
+          type="button"
+          size="sm"
+          disabled={undoing}
+          onClick={() => draft(bot, TRY_AN_INCIDENT)}
+        >
+          Try an incident
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-label={`Edit ${bot.title}`}
+          disabled={editing || undoing}
+          onClick={(event) => {
+            edit(bot, "triggers", event.currentTarget, {
+              kind: "trigger",
+              bindingId,
+            });
+            onDone();
+          }}
+        >
+          Edit
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={undoing}
+          onClick={() => void undo()}
+        >
+          Undo
+          {undoing ? <MutedAgentSpinner /> : null}
+        </Button>
+      </BotActions>
+    </>
+  );
+}

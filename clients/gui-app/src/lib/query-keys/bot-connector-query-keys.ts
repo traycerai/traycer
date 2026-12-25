@@ -19,9 +19,23 @@ export interface BotConnectorCountsScope {
   readonly priorityIds?: readonly string[] | undefined;
 }
 
+/** What one connection sent a bot. */
+export interface BotConnectorReceivedScope {
+  readonly environmentId: string;
+  readonly provider: string;
+  readonly installKey: string;
+}
+
 function compareText(left: string, right: string): number {
   if (left < right) return -1;
   return left > right ? 1 : 0;
+}
+
+/** The same filter in any order is one key. Null for none. */
+function filterPart(values: readonly string[] | undefined) {
+  return values === undefined || values.length === 0
+    ? null
+    : [...new Set(values)].sort(compareText);
 }
 
 /**
@@ -124,11 +138,22 @@ export const botConnectorQueryKeys = {
     asked.installKey,
     asked.want,
     asked.scopeKeys,
-    ...[asked.levels, asked.serviceIds, asked.priorityIds].map((only) =>
-      only === undefined || only.length === 0
-        ? null
-        : [...new Set(only)].sort(compareText),
-    ),
+    filterPart(asked.levels),
+    filterPart(asked.serviceIds),
+    filterPart(asked.priorityIds),
+  ],
+  received: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    from: BotConnectorReceivedScope,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "received",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    from.environmentId,
+    from.provider,
+    from.installKey,
   ],
   mentions: (
     scope: BotConnectorReadScope,
