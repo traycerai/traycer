@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   readCliAuthModeSync,
@@ -80,6 +80,12 @@ const storedClaims = z.object({
   cls: z.undefined().optional(),
 });
 
+function tokenPayload(token: string): unknown {
+  return JSON.parse(
+    Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
+  );
+}
+
 interface StoredHostAuth {
   readonly token: string;
   readonly expiresAtMs: number;
@@ -112,11 +118,7 @@ async function readStoredHostAuth(
       const { token } = credentialRecord.parse(
         JSON.parse(await readFile(join(directory, filename), "utf8")),
       );
-      const claims = storedClaims.parse(
-        JSON.parse(
-          Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
-        ),
-      );
+      const claims = storedClaims.parse(tokenPayload(token));
       if (hostId !== null && claims.hostId !== hostId) {
         wrongHost = true;
         continue;
@@ -142,6 +144,50 @@ async function readStoredHostAuth(
     }
   }
   return expired ?? (wrongHost ? "wrong-host" : null);
+}
+
+/**
+ * Whether the host wrote beside its team file that the team's time here has
+ * ended. The mark covers every credential issued up to the second it holds. A
+ * mark without a usable second covers the credential beside it.
+ */
+async function teamTimeEnded(teamFile: string): Promise<boolean> {
+  const mark = await readFile(`${teamFile}.ended`, "utf8").catch(() => null);
+  if (mark === null) return false;
+  try {
+    const ended = z.number().int().parse(JSON.parse(mark));
+    const { token } = credentialRecord.parse(
+      JSON.parse(await readFile(teamFile, "utf8")),
+    );
+    const { iat } = z.object({ iat: z.number() }).parse(tokenPayload(token));
+    return iat <= ended;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Which machine of a team's this is by the host's own credential files, or
+ * null when they name no team. A team's computer keeps its team file until it
+ * leaves the team, whatever the file holds, and the personal credential of
+ * whoever gave it to the team may still lie beside it, so that file is looked
+ * for first. A sandbox has no such file: its device credential names the team.
+ */
+export async function teamMachineOfHostCredential(): Promise<
+  "computer" | "sandbox" | null
+> {
+  const teamFile = join(
+    hostHomeDir(config.environment),
+    "identity",
+    "team-credential.json",
+  );
+  const kept = await access(teamFile).then(
+    () => true,
+    () => false,
+  );
+  if (kept) return (await teamTimeEnded(teamFile)) ? null : "computer";
+  const stored = await readStoredHostAuth(null, "stored-identity");
+  return stored?.identity.kind === "team" ? "sandbox" : null;
 }
 
 /**
@@ -436,13 +482,18 @@ async function readManagedAccount(local: boolean): Promise<ManagedAccount> {
   }
 }
 
+/** `label` with anything that could move or end the printed line replaced. */
+export function printableLabel(label: string): string {
+  return label.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+}
+
 function accountLine(account: ManagedAccount): string {
   if (account.status === "waiting") return MANAGED_CLI_WAITING;
   if (account.status === "stopped") return STOPPED;
   if (account.status === "unreachable") return MANAGED_CLI_RETRY;
   if (!("identity" in account)) return MANAGED_ACCOUNT_UNCONFIRMED;
   const { identity } = account;
-  const label = identity.label.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+  const label = printableLabel(identity.label);
   const display = identity.kind === "team" ? `team ${label}` : label;
   return account.status === "stored-managed"
     ? `Stored Traycer account: ${display} (unverified).`

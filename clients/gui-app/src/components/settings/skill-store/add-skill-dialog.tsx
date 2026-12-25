@@ -41,7 +41,11 @@ import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { readErrorMessage } from "@/lib/read-error-message";
-import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
+import {
+  newSkillAppliesTo,
+  reachesBot,
+  type AppliesTo,
+} from "@/lib/skill-store/skill-applies-to";
 import {
   isLeftOut,
   notASkill,
@@ -57,10 +61,15 @@ import {
   type SkillList,
   type SkillMode,
   type SkillRepository,
+  type SkillRepositoryEmpty,
+  type SkillRepositoryFound,
   type SkillRepositoryScanAnswer,
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
-import { NAME_ALREADY_HERE } from "@/lib/skill-store/skill-store-words";
+import {
+  NAME_ALREADY_HERE,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
@@ -70,7 +79,12 @@ import {
   GivenLine,
 } from "./add-skill-parts";
 import { NewSkillAppliesTo } from "./applies-to-panel";
-import { FoundRepositoryForm, type AddRefusal } from "./found-repository-form";
+import {
+  EmptyRepositoryForm,
+  FoundRepositoryForm,
+  type AddRefusal,
+  type FollowChoice,
+} from "./found-repository-form";
 import {
   NAME_IS_TRAYCERS,
   notASkillLine,
@@ -93,28 +107,31 @@ function unreadableRepositoryMessage(
   return "Traycer can't see this repository. If it is private, ask an admin to connect it.";
 }
 
+/** The list for a skill in use, Activity for one that is a pull request, and Settings for a repository that brought none yet. */
+type AddedShownOn = "skills" | "activity" | "settings";
+
 /**
  * Add skill: a skill folder, a .zip or a SKILL.md dropped or chosen, or the
  * skills of a GitHub repository, followed or imported.
  */
 export function AddSkillDialog(props: {
   readonly environment: SkillsPickEnvironment;
+  /** The bot whose table it was opened from, which a skill starts on; null from anywhere else. */
+  readonly bot: BotPlace | null;
   /**
    * A repository imported already, as a link or `owner/repo`, which the dialog
    * looks up at once to import more of; null to start with nothing given.
    */
   readonly repository: string | null;
-  /** What was added shows on this tab: in the list once it is in use, in Activity while it is a pull request. */
-  readonly onAdded: (shownOn: "skills" | "activity") => void;
+  /** What was added shows on this tab. */
+  readonly onAdded: (shownOn: AddedShownOn) => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { environment } = props;
+  const { environment, bot } = props;
   const { environmentId } = environment;
   const [drop, setDrop] = useState<SkillDrop | null>(null);
   // Kept while a skill given is replaced by another.
-  const [appliesTo, setAppliesTo] = useState<AppliesTo>({
-    kind: "environment",
-  });
+  const [appliesTo, setAppliesTo] = useState(() => newSkillAppliesTo(bot));
   // What was given last: a slower file read or repository scan started before
   // a later action is dropped when it ends.
   const latestReadRef = useRef(0);
@@ -154,7 +171,7 @@ export function AddSkillDialog(props: {
   };
 
   const skill = drop?.kind === "skill" ? drop : null;
-  const found = search.result?.outcome === "ok" ? search.result : null;
+  const found = repositoryToAdd(search.result, reviewer);
   return (
     <Dialog
       open
@@ -201,39 +218,26 @@ export function AddSkillDialog(props: {
                 appliesTo,
                 mode: reviewer ? mode : null,
                 becomesPullRequest,
+                missedBot: missedBot(bot, appliesTo),
               })
             }
           />
         )}
         {found === null ? null : (
-          <FoundRepositoryForm
+          <RepositoryForm
             found={found}
             environment={environment}
-            reviewer={reviewer}
-            starts={settings}
-            // Once followed, the repository is itself in the list.
-            followedAlready={
-              !writes.following && isFollowed(found.source, repositories)
-            }
+            bot={bot}
+            list={list}
+            settings={settings}
+            repositories={repositories}
             importsMore={search.link === props.repository}
-            pending={busy}
-            refusal={writes.refusal}
-            onForgetRefusal={writes.forgetRefusal}
+            writes={writes}
             onChangeSource={() => {
               search.clear();
               writes.forgetRefusal();
             }}
             onCancel={props.onClose}
-            onFollow={(choice) =>
-              writes.followRepository({
-                source: found.source,
-                name: followedRepositoryName(repositories, found.source),
-                ...choice,
-              })
-            }
-            onImport={(choice) =>
-              writes.importSkills({ source: found.source, ...choice })
-            }
           />
         )}
         {skill === null && found === null ? (
@@ -257,10 +261,102 @@ export function AddSkillDialog(props: {
             />
           </div>
         ) : null}
-        <GithubFeedback connection={github} relink={null} />
+        <GithubFeedback connection={github} />
       </DialogContent>
     </Dialog>
   );
+}
+
+/**
+ * What was found, once there is something to do with it. A repository without
+ * skills can only be followed, which an admin does, and only a branch gets some.
+ */
+function repositoryToAdd(
+  result: SkillRepositoryScanAnswer | null,
+  reviewer: boolean,
+): SkillRepositoryFound | SkillRepositoryEmpty | null {
+  if (result?.outcome === "ok") return result;
+  return result?.outcome === "empty" &&
+    result.source.refKind === "branch" &&
+    reviewer
+    ? result
+    : null;
+}
+
+/** The bot, if what is added so does not reach it; null if it does, or outside a bot's table. */
+function missedBot(
+  bot: BotPlace | null,
+  appliesTo: AppliesTo,
+): BotPlace | null {
+  return bot === null || reachesBot(appliesTo, bot) ? null : bot;
+}
+
+/** The form for the repository found, by whether it has skills. */
+function RepositoryForm(props: {
+  readonly found: SkillRepositoryFound | SkillRepositoryEmpty;
+  readonly environment: SkillsPickEnvironment;
+  readonly bot: BotPlace | null;
+  /** Null until read. */
+  readonly list: SkillList | null;
+  readonly settings: AddSettings;
+  readonly repositories: readonly SkillRepository[];
+  readonly importsMore: boolean;
+  readonly writes: AddWrites;
+  readonly onChangeSource: () => void;
+  readonly onCancel: () => void;
+}): ReactNode {
+  const { found, bot, list, settings, repositories, writes } = props;
+  const { source } = found;
+  const shared = {
+    environment: props.environment,
+    starts: settings,
+    // Once followed, the repository is itself in the list.
+    followedAlready: !writes.following && isFollowed(source, repositories),
+    pending: writes.busy,
+    refusal: writes.refusal,
+    onChangeSource: props.onChangeSource,
+    onCancel: props.onCancel,
+    onFollow: (choice: FollowChoice) =>
+      writes.followRepository({
+        source,
+        name: followedRepositoryName(repositories, source),
+        bringsSkills: found.outcome === "ok",
+        ...choice,
+      }),
+  };
+  return found.outcome === "empty" ? (
+    <EmptyRepositoryForm
+      {...shared}
+      found={found}
+      newSkillsGoElsewhere={list === null || list.newSkillsIn !== null}
+    />
+  ) : (
+    <FoundRepositoryForm
+      {...shared}
+      found={found}
+      bot={bot}
+      reviewer={settings.reviewer}
+      importsMore={props.importsMore}
+      onForgetRefusal={writes.forgetRefusal}
+      onImport={(choice) =>
+        writes.importSkills({
+          source,
+          missedBot: missedBot(bot, choice.appliesTo),
+          ...choice,
+        })
+      }
+    />
+  );
+}
+
+interface AddWrites {
+  readonly busy: boolean;
+  readonly following: boolean;
+  readonly refusal: AddRefusal | null;
+  readonly forgetRefusal: () => void;
+  readonly addSkill: (upload: SkillAdd) => void;
+  readonly importSkills: (input: SkillRepositoryImportInput) => void;
+  readonly followRepository: (input: SkillRepositoryFollowInput) => void;
 }
 
 /**
@@ -270,17 +366,9 @@ export function AddSkillDialog(props: {
  */
 function useAddWrites(props: {
   readonly environmentId: string;
-  readonly onAdded: (shownOn: "skills" | "activity") => void;
+  readonly onAdded: (shownOn: AddedShownOn) => void;
   readonly onClose: () => void;
-}): {
-  readonly busy: boolean;
-  readonly following: boolean;
-  readonly refusal: AddRefusal | null;
-  readonly forgetRefusal: () => void;
-  readonly addSkill: (upload: SkillAdd) => void;
-  readonly importSkills: (input: SkillRepositoryImportInput) => void;
-  readonly followRepository: (input: SkillRepositoryFollowInput) => void;
-} {
+}): AddWrites {
   const { environmentId } = props;
   const mark = useJustAddedSkillStore((state) => state.mark);
   const skillsOfRepository = useSkillsOfRepository(environmentId);
@@ -350,7 +438,9 @@ function useAddWrites(props: {
         onSettled: (result) => {
           if (result === undefined) return;
           const { sourceId } = result;
-          showAdded(sourceId === null ? [] : skillsOfRepository(sourceId));
+          if (input.bringsSkills)
+            showAdded(sourceId === null ? [] : skillsOfRepository(sourceId));
+          else props.onAdded("settings");
           props.onClose();
         },
       });
@@ -437,11 +527,17 @@ function useRepositorySearch(props: {
   };
 }
 
-/** Whose environment it is and how skills start in it: as a new one has it, until its list is read. */
+/** Whose environment it is and how skills start in it. */
+type AddSettings = Pick<
+  SkillList,
+  "reviewer" | "newSkillsMode" | "followedSkillsPropose"
+>;
+
+/** The environment's settings: as a new one has them, until its list is read. */
 function settingsOf(
   list: SkillList | null,
   environment: SkillsPickEnvironment,
-): Pick<SkillList, "reviewer" | "newSkillsMode" | "followedSkillsPropose"> {
+): AddSettings {
   return (
     list ?? {
       reviewer: environment.personal,
@@ -991,7 +1087,7 @@ function useSkillGithub({
       ? () => {
           if (github.busy) return;
           connectRead.current = latestRead.current;
-          github.connect();
+          github.connect(null);
         }
       : null;
 

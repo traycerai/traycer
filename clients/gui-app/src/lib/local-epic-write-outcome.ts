@@ -25,6 +25,14 @@ export class ExpiredEpicWriteOutcomeError extends Error {
   }
 }
 
+/** A newer authoritative change to the field took the write's place. */
+export class SupersededEpicWriteError extends Error {
+  constructor() {
+    super("A newer authoritative change superseded this write");
+    this.name = "SupersededEpicWriteError";
+  }
+}
+
 export interface PoolReplacementReparentFailure {
   readonly state: "abandoned";
   readonly commandId: string;

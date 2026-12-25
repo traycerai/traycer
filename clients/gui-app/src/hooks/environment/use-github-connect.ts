@@ -21,10 +21,7 @@ import {
   isAccessDenial,
 } from "@/components/settings/environment/connector-refusal";
 import type { GithubChoice } from "@/components/settings/environment/connector-selection";
-import {
-  useConnectorReturn,
-  useGithubPersonReturn,
-} from "@/components/settings/environment/use-connector-return";
+import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import { invalidateConfigurationReads } from "./environment-host-list-key";
 import {
   captureConnectorServicesContinuation,
@@ -45,7 +42,7 @@ export {
 
 function invalidateGithubAccess(client: QueryClient) {
   void invalidateBotConnectorSettings(client);
-  // Connect, Link and Unlink change the viewer's identity across environments.
+  // Connect and Unlink change the viewer's identity across environments.
   const grants = { queryKey: ["auth", "sandbox-grants"] };
   void client
     .cancelQueries(grants)
@@ -109,20 +106,15 @@ export interface GithubConnection {
   readonly waiting: boolean;
   readonly opener: Element | null;
   readonly message: string | null;
-  readonly install: ReturnView | null;
-  readonly person: ReturnView | null;
-  readonly connect: () => void;
-  readonly link: () => void;
+  readonly attempt: ReturnView | null;
+  /** Connects that account or says why not. Null connects any account. */
+  readonly connect: (account: GithubConnectorAccount | null) => void;
   readonly disconnect: (account: GithubConnectorAccount) => void;
 }
 
 type Action =
-  | { kind: "install" | "person-link" }
+  | { kind: "connect"; account: GithubConnectorAccount | null }
   | { kind: "disconnect"; account: GithubConnectorAccount };
-
-function maySend(action: Action, canEdit: boolean): boolean {
-  return canEdit || action.kind === "person-link";
-}
 
 function selectGithubActionRead(
   rendered: ConnectorServicesRenderedContinuation,
@@ -149,17 +141,12 @@ export function useGithubConnect(
         )
       : undefined;
   const environmentId = row && rendered ? rendered.environmentId : null;
-  const install = useConnectorReturn(
+  const attempt = useConnectorReturn(
     canEdit ? environmentId : null,
     "github",
     null,
   );
-  const person = useGithubPersonReturn(
-    scope === "settings" ? environmentId : null,
-  );
-  const waiting =
-    (install !== null && install.state.kind !== "failed") ||
-    (person !== null && person.state.kind !== "failed");
+  const waiting = attempt !== null && attempt.state.kind !== "failed";
   const identity = JSON.stringify([
     services.viewKey,
     services.answer?.generation,
@@ -188,7 +175,7 @@ export function useGithubConnect(
     };
   }, [identity]);
 
-  // Connect and Link outlive a token refresh, which moves `identity`.
+  // Connect outlives a token refresh, which moves `identity`.
   const view = JSON.stringify([services.viewKey, scope, canEdit]);
   const shown = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -205,7 +192,7 @@ export function useGithubConnect(
       mounted.current !== identity ||
       !row ||
       !rendered ||
-      !maySend(action, canEdit)
+      !canEdit
     )
       return;
     const strict = action.kind === "disconnect";
@@ -230,8 +217,7 @@ export function useGithubConnect(
       ownsView() && (strict ? read.current() : read.accessCurrent());
     held.current = action;
     setNotice(null);
-    if (install) dismissFailedReturn(install);
-    if (person) dismissFailedReturn(person);
+    if (attempt) dismissFailedReturn(attempt);
     const { cloud, environmentId } = read;
     if (action.kind === "disconnect") {
       setRemoving(true);
@@ -275,9 +261,14 @@ export function useGithubConnect(
       name: "GitHub",
       current,
       lifetime: live,
-      target: { kind: "github", row, purpose: action.kind, connected },
+      target: {
+        kind: "github",
+        row,
+        account: action.account,
+        connected,
+      },
       refused: (code, _serverId, failed) => {
-        if (!failed && live()) setNotice(githubRefusalLine(code, null));
+        if (!failed && live()) setNotice(githubRefusalLine(code, {}, null));
       },
     }).finally(() => {
       if (held.current === action) held.current = null;
@@ -291,10 +282,8 @@ export function useGithubConnect(
     busy: removing || waiting,
     message: notice,
     opener,
-    install,
-    person,
-    connect: () => send({ kind: "install" }),
-    link: () => send({ kind: "person-link" }),
+    attempt,
+    connect: (account) => send({ kind: "connect", account }),
     disconnect: (account) => send({ kind: "disconnect", account }),
   };
 }

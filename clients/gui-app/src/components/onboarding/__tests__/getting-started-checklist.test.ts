@@ -10,7 +10,7 @@ function facts(overrides: Partial<GettingStartedFacts>): GettingStartedFacts {
     providerSetUp: false,
     hasTask: false,
     hasSecret: false,
-    hasSecondPersonalComputer: false,
+    hasSecondHost: false,
     sandboxStaged: false,
     creditsAboveZero: false,
     thisComputersMove: "unknown",
@@ -22,7 +22,7 @@ const ALL_BUT_CREDITS: GettingStartedFacts = facts({
   providerSetUp: true,
   hasTask: true,
   hasSecret: true,
-  hasSecondPersonalComputer: true,
+  hasSecondHost: true,
 });
 
 describe("gettingStartedGuideIsComplete", () => {
@@ -82,6 +82,16 @@ describe("gettingStartedGuideIsComplete", () => {
     expect(
       gettingStartedVisibleCards(ALL_BUT_CREDITS).map((card) => card.id),
     ).not.toContain("move");
+  });
+
+  it("leaves the secret out on a computer in no environment, and is complete without it", () => {
+    const inNone = facts({ ...ALL_BUT_CREDITS, hasSecret: null });
+    expect(gettingStartedVisibleCards(inNone).map((card) => card.id)).toEqual([
+      "provider",
+      "task",
+      "install",
+    ]);
+    expect(gettingStartedGuideIsComplete(inNone)).toBe(true);
   });
 
   it("is complete once a staged sandbox's credits balance is above zero and every other step is done", () => {

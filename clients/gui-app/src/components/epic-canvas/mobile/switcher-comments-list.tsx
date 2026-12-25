@@ -2,11 +2,9 @@ import { useMemo } from "react";
 import { CommentSidebarPanel } from "@/components/comments";
 import { SwitcherListEmpty } from "@/components/epic-canvas/mobile/switcher-list-row";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { useEpicArtifact } from "@/lib/epic-selectors";
-import {
-  isCommentArtifactKind,
-  supportsArtifactComments,
-} from "@/lib/comments/artifact-comment-kind";
+import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
+import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
+import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
 
 interface SwitcherCommentsListProps {
@@ -37,20 +35,18 @@ export function SwitcherCommentsList(props: SwitcherCommentsListProps) {
     () => selectMobileTile(canvas)?.ref ?? null,
     [canvas],
   );
-  const file = useEpicArtifact(
+  const file = useArtifactCommentTarget(
     shownTile?.type === "file" ? shownTile.id : null,
+    "file",
   );
-  const artifactId =
+  const artifact =
     shownTile !== null &&
     (isCommentArtifactKind(shownTile.type) ||
-      (shownTile.type === "file" &&
-        file !== null &&
-        "kind" in file &&
-        supportsArtifactComments(file)))
-      ? shownTile.id
+      (shownTile.type === "file" && file?.commentable === true))
+      ? shownTile
       : null;
 
-  if (artifactId === null) {
+  if (artifact === null) {
     return (
       <SwitcherListEmpty
         message="Open an artifact to read its comments."
@@ -60,8 +56,15 @@ export function SwitcherCommentsList(props: SwitcherCommentsListProps) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden pb-safe-bottom">
-      <CommentSidebarPanel epicId={epicId} activeArtifactId={artifactId} />
+    <div
+      {...KEYBOARD_FOCUS_OWNER_PROPS}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <CommentSidebarPanel
+        epicId={epicId}
+        activeArtifactId={artifact.id}
+        activeArtifactType={artifact.type}
+      />
     </div>
   );
 }

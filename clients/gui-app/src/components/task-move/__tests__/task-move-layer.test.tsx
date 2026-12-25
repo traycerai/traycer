@@ -105,7 +105,7 @@ function tree(queryClient: QueryClient, showSurface: boolean): ReactNode {
       <div data-epic-shell-root="true" />
       <TaskMoveControllerHost />
       <TaskMoveHiddenBar epicId="task-1" />
-      {showSurface ? <TaskMoveLayer epicId="task-1" active /> : null}
+      {showSurface ? <TaskMoveLayer epicId="task-1" /> : null}
     </QueryClientProvider>
   );
 }

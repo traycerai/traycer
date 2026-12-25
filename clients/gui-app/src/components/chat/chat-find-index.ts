@@ -12,9 +12,9 @@
  * user text, assistant prose, notices and card text (plans, interviews, tool
  * command lines) and leaves out reasoning, subagent bodies, file changes,
  * artifact operations and tool output by design, so a pure switch would drop
- * matches the client scan finds today. The price of the hybrid is stated in
- * the caveat instead: an older match in excluded text is not found until its
- * row is hydrated.
+ * matches the client scan finds today. The price of the hybrid: an older match
+ * in excluded text is not found until its row is hydrated, and the bar does not
+ * say so.
  *
  * An index hit is only ever a MESSAGE-level claim ("this older message
  * contains the text"), and not one find repeats unread: the host matches text
@@ -137,11 +137,13 @@ export interface ChatFindIndexHit {
 export type ChatFindIndexAnswer =
   /**
    * Every way the index cannot answer: no query, nothing unhydrated, a host
-   * that does not serve it, a refused request, or one still in flight.
-   * One state on purpose - find then behaves exactly as it did without the
-   * index, caveat included, and no error reaches the bar.
+   * that does not serve it, or a refused request. One state on purpose - find
+   * then behaves exactly as it did without the index, caveat included, and no
+   * error reaches the bar.
    */
   | { readonly kind: "absent" }
+  /** The host has been asked and has not answered yet. */
+  | { readonly kind: "pending"; readonly search: ChatFindSearch }
   | {
       readonly kind: "ready";
       /** The search these hits answer; any other search ignores them. */
@@ -502,8 +504,6 @@ export function olderChatFindIndexHits(input: {
  * The bar's caveat once the index has named older messages that have not been
  * read. It replaces the "not loaded" caveat. "May" because an unread hit is a
  * candidate, not a match: the host matches text the transcript does not paint.
- * The tail still has a job: the host does not read every kind of text, so the
- * count is over a narrower corpus than the loaded rows were scanned in.
  *
  * `more` is "the index has pages past the last one read": the count is then
  * a floor, and says so.
@@ -515,7 +515,7 @@ export function chatFindIndexCoverageMessage(
   const count = olderMessages.toLocaleString();
   const noun = olderMessages === 1 ? "message" : "messages";
   const lead = more ? `At least ${count}` : count;
-  return `${lead} older ${noun} may match; older reasoning, subagent and tool output are not searched.`;
+  return `${lead} older ${noun} may match.`;
 }
 
 /** The caveat while a step waits on a candidate's read. */

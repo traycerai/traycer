@@ -572,6 +572,8 @@ function applyKeepRowsLeavingFirstPage(input: {
   // dropping live rows - reset so "Show more" resumes from page 1's cursor.
   const unknownBoundary =
     boundaryIndex < 0 && !isRowInPages(pages, lastNextRow, boundarySort);
+  // A complete page that joins none of the loaded ones says the list has moved
+  // on. Refusing it to keep them would leave every later read refused as well.
   if (!nextFirstPage.hasMore || disjointFirstPages || unknownBoundary) {
     return resetPagesOnBoundaryChange({
       state,
@@ -709,6 +711,10 @@ export function resetCloudEpicTasksPageIdentity(identity: string): void {
 
 /** Each kept-pages read in flight, per identity; a read releases only its own. */
 const keptPagesReadsByIdentity = new Map<string, Set<symbol>>();
+/** Each "Show more" cursor fetch in flight, per identity, shared across hooks. */
+const inFlightNextPageReadsByIdentity = new Map<string, Set<symbol>>();
+/** Moves as each of those fetches starts, and again as it ends. */
+const cursorReadStepsByIdentity = new Map<string, number>();
 interface PendingReopenIntent {
   readonly kind: "kept" | "reset";
   readonly seq: number;
@@ -785,6 +791,46 @@ export async function readCloudEpicTasksFirstPageKeepingPages<Result>(
       keptPagesReadsByIdentity.delete(identity);
     }
   }
+}
+
+/**
+ * Tracks a "Show more" cursor fetch in flight, or a walk through every cursor
+ * page, across every hook observing `identity`, so a background first-page
+ * reader in another hook (such as the tray source) knows not to bypass
+ * `keepRowsLeavingFirstPage` while a further page is still on the wire.
+ */
+export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
+  const token = Symbol(identity);
+  const reads =
+    inFlightNextPageReadsByIdentity.get(identity) ?? new Set<symbol>();
+  reads.add(token);
+  inFlightNextPageReadsByIdentity.set(identity, reads);
+  bumpMapEpoch(cursorReadStepsByIdentity, identity);
+  return () => {
+    reads.delete(token);
+    bumpMapEpoch(cursorReadStepsByIdentity, identity);
+    if (
+      reads.size === 0 &&
+      inFlightNextPageReadsByIdentity.get(identity) === reads
+    ) {
+      inFlightNextPageReadsByIdentity.delete(identity);
+    }
+  };
+}
+
+/** Unchanged between two readings only if no cursor read started or ended. */
+export function cloudEpicTasksCursorReadSteps(identity: string): number {
+  return cursorReadStepsByIdentity.get(identity) ?? 0;
+}
+
+export function hasInFlightCloudEpicTasksNextPage(identity: string): boolean {
+  return (inFlightNextPageReadsByIdentity.get(identity)?.size ?? 0) > 0;
+}
+
+/** Whether pages loaded with "Show more" follow the first page of `identity`. */
+export function hasCloudEpicTasksCursorPages(identity: string): boolean {
+  const { pagesByIdentity } = useCloudEpicTasksPagesStore.getState();
+  return identity in pagesByIdentity && pagesByIdentity[identity].length > 0;
 }
 
 function deleteKeptReopenIntent(identity: string): void {

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  CANVAS_LIST_SELECTOR_MAX_CHARS,
+  CANVAS_SCROLLED_LISTS_MAX,
   CANVAS_STYLE_PROPERTIES,
   parseCanvasBox,
   parseCanvasElement,
   parseCanvasPageError,
   parseCanvasRelativeLink,
+  parseCanvasScroll,
   parseCanvasTextSelection,
 } from "../canvas-bridge";
 
@@ -373,6 +376,47 @@ describe("parseCanvasTextSelection", () => {
         }),
       ),
     ).not.toBeNull();
+  });
+});
+
+describe("parseCanvasScroll", () => {
+  const list = { selector: "#list", x: 0, y: 40 };
+
+  it("drops malformed lists and keeps the rest", () => {
+    expect(
+      parseCanvasScroll({
+        x: 1,
+        y: 2,
+        lists: [
+          null,
+          { x: 0, y: 1 },
+          { ...list, selector: 7 },
+          { ...list, selector: "a".repeat(CANVAS_LIST_SELECTOR_MAX_CHARS + 1) },
+          { ...list, y: "40" },
+          list,
+        ],
+      }),
+    ).toEqual({ x: 1, y: 2, lists: [list] });
+  });
+
+  it("keeps the page's position when there is no list of lists", () => {
+    expect(parseCanvasScroll({ x: 1, y: 2, lists: list })).toEqual({
+      x: 1,
+      y: 2,
+      lists: [],
+    });
+  });
+
+  it("keeps at most 50 lists", () => {
+    const lists = Array.from(
+      { length: CANVAS_SCROLLED_LISTS_MAX + 1 },
+      () => list,
+    );
+    expect(parseCanvasScroll({ x: 0, y: 0, lists })?.lists).toHaveLength(50);
+  });
+
+  it("is null without the page's position", () => {
+    expect(parseCanvasScroll({ lists: [list] })).toBeNull();
   });
 });
 

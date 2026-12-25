@@ -139,6 +139,11 @@ function choiceAvailability(
   };
 }
 
+/** Whether work could start on `host` now, as its picker row reads it. */
+export function hostRowReady(host: HostScopeOption): boolean {
+  return choiceAvailability(host).ready;
+}
+
 function identityCues(
   host: HostScopeOption,
 ): NonNullable<HostChoice["qualifiers"]> {
@@ -295,6 +300,33 @@ export function distinctHostCaptions(
 
 function alphabetical(a: HostChoice, b: HostChoice): number {
   return a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId);
+}
+
+const KIND_ORDER: Record<HostChoice["kind"], number> = {
+  computer: 0,
+  sandbox: 1,
+  "agent-sandbox": 2,
+};
+
+/**
+ * Task rows in the caller's order, then this computer, other computers and
+ * sandboxes by name. The current pick and recents decide which rows are listed,
+ * never where: choosing a host must not move the rows.
+ */
+function sortForShortlist(
+  rows: readonly HostChoice[],
+  choices: readonly HostChoice[],
+): HostChoice[] {
+  const taskRows = choices.filter((row) => row.inTask && rows.includes(row));
+  const others = rows
+    .filter((row) => !row.inTask)
+    .sort(
+      (a, b) =>
+        KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
+        Number(b.local) - Number(a.local) ||
+        alphabetical(a, b),
+    );
+  return [...taskRows, ...others];
 }
 
 const dateTime = new Intl.DateTimeFormat(undefined, {
@@ -458,7 +490,13 @@ function shortlist(
   input: ProjectionInput,
 ): HostChoice[] {
   const byId = new Map(choices.map((choice) => [choice.hostId, choice]));
-  const ready = choices.filter((row) => row.ready && !row.disabled);
+  // An agent-created sandbox is listed only when browsing, unless it is the
+  // current pick or already in this task.
+  const listed = choices.filter(
+    (row) => row.kind !== "agent-sandbox" || row.inTask,
+  );
+  const listedIds = new Set(listed.map((row) => row.hostId));
+  const ready = listed.filter((row) => row.ready && !row.disabled);
   const computers = ready
     .filter((row) => row.kind === "computer")
     .sort((a, b) => Number(b.local) - Number(a.local) || alphabetical(a, b));
@@ -469,7 +507,7 @@ function shortlist(
   // Callers with task order supply their in-task rows in that order.
   for (const row of ready) if (row.inTask) picks.add(row);
   for (const id of input.recentIds) {
-    const row = byId.get(id);
+    const row = listedIds.has(id) ? byId.get(id) : undefined;
     if (row?.ready && !row.disabled) picks.add(row);
   }
   for (const row of computers) picks.add(row);
@@ -477,10 +515,13 @@ function shortlist(
     for (const row of ready.sort(alphabetical)) picks.add(row);
   }
   if (selected === undefined && ready.length === 0) {
-    const sleeping = choices.filter((row) => row.sleeping && !row.disabled);
+    const sleeping = listed.filter((row) => row.sleeping && !row.disabled);
     for (const row of sleeping.sort(alphabetical)) picks.add(row);
   }
-  return [...picks].slice(0, HOST_CHOICE_SHORTLIST_LIMIT);
+  return sortForShortlist(
+    [...picks].slice(0, HOST_CHOICE_SHORTLIST_LIMIT),
+    choices,
+  );
 }
 
 function matchesFilter(row: HostChoice, input: ProjectionInput): boolean {
@@ -503,6 +544,19 @@ function nameRank(row: HostChoice, query: string): number {
   const name = normalize(row.name);
   if (name === query) return 0;
   return name.startsWith(query) ? 1 : 2;
+}
+
+/**
+ * Every row by name, agent-created sandboxes after all other hosts. A search
+ * keeps the two parts and ranks the names within each.
+ */
+function sortForBrowsing(rows: HostChoice[], query: string): void {
+  rows.sort(
+    (a, b) =>
+      Number(a.kind === "agent-sandbox") - Number(b.kind === "agent-sandbox") ||
+      (query ? nameRank(a, query) - nameRank(b, query) : 0) ||
+      alphabetical(a, b),
+  );
 }
 
 export function projectHostChoices(input: ProjectionInput): {
@@ -541,10 +595,6 @@ export function projectHostChoices(input: ProjectionInput): {
     );
     return terms.every((term) => searchable.includes(term));
   });
-  rows.sort(
-    query
-      ? (a, b) => nameRank(a, query) - nameRank(b, query) || alphabetical(a, b)
-      : alphabetical,
-  );
+  sortForBrowsing(rows, query);
   return { rows, hasMore: false };
 }

@@ -89,6 +89,11 @@ export interface HandoffTransitionContext {
   readonly openingSettled: boolean;
 }
 
+type HandoffDeliveryContext = Pick<
+  HandoffTransitionContext,
+  "messages" | "deliveryMessageId" | "openingSettled"
+>;
+
 /**
  * The chat-tile renders frequently; for ordering we evaluate the
  * `failedSendRestoration` branch FIRST so a stale failed send is
@@ -219,9 +224,22 @@ function sendingStep(
   return { kind: "noop" };
 }
 
+/** Whether the handoff's own message went out, so only its follow-ups are left to send. */
+export function handoffMessageIsOut(
+  handoff: InitialChatHandoff,
+  ctx: HandoffDeliveryContext,
+): boolean {
+  return (
+    handoff.status === "sending" ||
+    ctx.openingSettled ||
+    messageInTranscript(handoff, ctx) ||
+    deliveryViewNamesHandoff(handoff, ctx)
+  );
+}
+
 function messageInTranscript(
   handoff: InitialChatHandoff,
-  ctx: HandoffTransitionContext,
+  ctx: Pick<HandoffTransitionContext, "messages">,
 ): boolean {
   return (
     handoff.messageId !== null &&
@@ -234,7 +252,7 @@ function messageInTranscript(
 
 function deliveryViewNamesHandoff(
   handoff: InitialChatHandoff,
-  ctx: HandoffTransitionContext,
+  ctx: Pick<HandoffTransitionContext, "deliveryMessageId">,
 ): boolean {
   return (
     handoff.messageId !== null && handoff.messageId === ctx.deliveryMessageId

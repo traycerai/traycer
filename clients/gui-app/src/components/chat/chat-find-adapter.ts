@@ -33,6 +33,11 @@ export interface ChatFindAdapter extends TileFindAdapter {
   // query, so a closed bar pays no projection cost on streaming updates.
   notifyRowsChanged(): void;
   syncMountedHighlight(): void;
+  /**
+   * Runs `replay`, and only counts what it searches for: nothing is selected
+   * and the page stays where it is until the reader's next step.
+   */
+  countOnly<T>(replay: () => T): T;
   /** Leave the current result without closing the query or discarding matches. */
   dismissActiveMatch(): void;
   /**
@@ -62,8 +67,11 @@ interface ChatFindAdapterOptions {
   readonly tileInstanceId: string;
   // Lazy supplier of the current transcript projection. Invoked when a search
   // opens, the query changes, or a notified message change must be rescanned -
-  // never while the bar is closed.
-  readonly getRows: () => ReadonlyArray<ChatFindRow>;
+  // never while the bar is closed. The rows are for `query` alone: they may
+  // leave out text it cannot match in.
+  readonly getRows: (query: string) => ReadonlyArray<ChatFindRow>;
+  /** Lets go of what `getRows` keeps from one search to the next. */
+  readonly releaseRows: () => void;
   /**
    * Lazy supplier of the caveat describing what `getRows()` could NOT see, read
    * at exactly the moments the rows are.
@@ -94,6 +102,16 @@ interface ChatFindAdapterOptions {
    * the step it served no longer owns the viewport.
    */
   readonly getReaderNavigationGeneration: () => number;
+  /**
+   * The first loaded message the reader sees any of, or one that is not loaded
+   * below everything that is; `null` at the chat's start.
+   */
+  readonly getTopVisibleMessageId: () => string | null;
+  /**
+   * Whether the chat is on screen. While it is not, its list knows neither
+   * where the reader is nor how to take them anywhere: a search only counts.
+   */
+  readonly isOnScreen: () => boolean;
   /** Where the adapter asks for index pages; see `ChatFindIndexDemandSource`. */
   readonly indexDemand: ChatFindIndexDemandSource;
   /**
@@ -253,21 +271,17 @@ const EMPTY_STOPS: ReadonlyArray<ChatFindStop> = [];
 const FIND_RECONCILE_CONTEXT_WINDOW = 32;
 
 /**
- * The find bar's caveat for a transcript the client only partly holds.
+ * The find bar's caveat for a transcript the client only partly holds. The bar
+ * draws it where nothing was found and the host cannot be asked: "No matches"
+ * would claim that the older messages were searched.
  *
  * Takes the count rather than the window so the copy stays a pure function of
  * one number and this module keeps no dependency on the transcript store.
- * Phrased like the diff tiles' `bundleCoverageMessage`, because a user meets
- * these two caveats in the same bar and they should read as one feature.
- *
- * The case this matters most for is not a short count - it is **zero** matches
- * over a subset, which without the caveat reads as a definitive "not in this
- * chat".
  */
 export function chatFindCoverageMessage(unhydratedRows: number): string | null {
   if (unhydratedRows <= 0) return null;
   const noun = unhydratedRows === 1 ? "message is" : "messages are";
-  return `Partial results: ${unhydratedRows.toLocaleString()} older ${noun} not loaded.`;
+  return `${unhydratedRows.toLocaleString()} older ${noun} not loaded.`;
 }
 
 export function createChatFindAdapter(
@@ -281,11 +295,14 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   readonly tileKind = "chat" as const;
   readonly replace = null;
 
-  private readonly getRows: () => ReadonlyArray<ChatFindRow>;
+  private readonly getRows: (query: string) => ReadonlyArray<ChatFindRow>;
+  private readonly releaseRows: () => void;
   private readonly getCoverageMessage: () => string | null;
   private readonly getPlacement: () => ChatFindTranscriptPlacement;
   private readonly getQueuePauseReasonSupport: () => boolean | null;
   private readonly getReaderNavigationGeneration: () => number;
+  private readonly getTopVisibleMessageId: () => string | null;
+  private readonly isOnScreen: () => boolean;
   private readonly indexDemand: ChatFindIndexDemandSource;
   private readonly jumpToIndexHit: (target: string) => void;
   private readonly readIndexHit: (read: ChatFindIndexRead | null) => void;
@@ -313,11 +330,19 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   private indexAnswer: ChatFindIndexAnswer = CHAT_FIND_INDEX_ABSENT;
   // Client matches and older index hits, merged in transcript order.
   private stops: ReadonlyArray<ChatFindStop> = EMPTY_STOPS;
-  // `null` is "no stop selected": the only way to get there is older index
-  // hits arriving for a search whose loaded rows matched nothing, and an
-  // asynchronous answer never navigates on its own - hydrating and scrolling
-  // to a far-away row is the reader's call, one Enter away.
+  // `null` is "no stop selected": a search that was only counted
+  // (`countOnly`), or older index hits arriving for one whose loaded rows
+  // matched nothing. An asynchronous answer never navigates on its own -
+  // hydrating and scrolling to a far-away row is the reader's call, one Enter
+  // away.
   private activeStopIndex: number | null = null;
+  // The match the reader was on before the words changed, or before words that
+  // matched nothing. `null` in a new search, in one that was only counted, and
+  // once the reader let go of the match.
+  private matchBefore: ChatFindMatch | null = null;
+  private countingOnly = false;
+  // The search was only counted, and the reader has not stepped since.
+  private awaitsFirstStep = false;
   private snapshot: TileFindStateSnapshot;
   private paintFrameId: number | null = null;
   private paintGeneration = 0;
@@ -331,6 +356,9 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   // The message an index-stop navigation jumped to, and the targets tried for
   // it, until a landing hands it to the client scan.
   private pendingIndexJump: PendingIndexJump | null = null;
+  // Where the reader stood when the search began, until its older hits were
+  // followed or the reader stepped: see `followOlderHits`.
+  private followOlderFrom: number | null = null;
   // A step back past the oldest entry, while the page that continues it is on
   // its way.
   private awaitingOlderPage: AwaitingOlderPage | null = null;
@@ -351,10 +379,13 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   constructor(options: ChatFindAdapterOptions) {
     this.tileInstanceId = options.tileInstanceId;
     this.getRows = options.getRows;
+    this.releaseRows = options.releaseRows;
     this.getCoverageMessage = options.getCoverageMessage;
     this.getPlacement = options.getPlacement;
     this.getQueuePauseReasonSupport = options.getQueuePauseReasonSupport;
     this.getReaderNavigationGeneration = options.getReaderNavigationGeneration;
+    this.getTopVisibleMessageId = options.getTopVisibleMessageId;
+    this.isOnScreen = options.isOnScreen;
     this.indexDemand = options.indexDemand;
     this.jumpToIndexHit = options.jumpToIndexHit;
     this.readIndexHit = options.readIndexHit;
@@ -364,12 +395,14 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.getMountedMessageRoot = options.getMountedMessageRoot;
     this.getMountedUnitRoot = options.getMountedUnitRoot;
     this.highlighter = new ChatFindHighlighter();
-    // Only the active unit is observed, only while find has a target. Async
-    // diagram rendering can replace its DOM without changing transcript rows.
+    // Observed only while find has a target. Async diagram rendering can
+    // replace the active unit's DOM without changing transcript rows.
     // Ignore our own hit attributes so a repaint cannot schedule itself.
-    this.mountedObserver = new MutationObserver(() =>
-      this.syncMountedHighlight(),
-    );
+    this.mountedObserver = new MutationObserver((records) => {
+      if (records.some((record) => this.disturbsPaintedRoot(record))) {
+        this.syncMountedHighlight();
+      }
+    });
     this.snapshot = createChatFindSnapshot({
       requestId: 0,
       status: "idle",
@@ -395,47 +428,87 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   }
 
   search(input: TileFindInput): void {
-    this.clearReveal();
-    this.cancelScheduledPaint();
-    this.clearHighlight();
-    this.activeMatchDismissed = false;
-    this.pendingIndexJump = null;
-    this.awaitingOlderPage = null;
-    this.cancelRead();
-    this.verdicts.clear();
-    if (input.query.length === 0) {
-      // An empty query needs no projection: skip the supplier entirely and let
-      // publishMatchState reset to the idle snapshot.
-      this.indexDemand.setSearch(null);
-      this.stops = EMPTY_STOPS;
-      this.candidates = [];
-      this.unreadable = 0;
-      this.coverage = null;
-      this.activeStopIndex = null;
-    } else {
-      // A settled query is what the index is asked about - the bar debounces
-      // typing before it calls here, so this is that debounce too.
-      const search = { query: input.query, matchCase: input.matchCase };
-      this.indexDemand.setSearch(search);
-      // Opening or changing the query is the point at which rows must be built.
-      this.rows = this.getRows();
-      this.coverage = this.getCoverageMessage();
-      this.placement = this.getPlacement();
-      this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
-      this.applyScan(search);
-      // The first LOADED match, as before the index existed: a search never
-      // jumps to an older hit by itself.
-      const firstClient = this.stops.findIndex(
-        (stop) => stop.kind === "client",
-      );
-      this.activeStopIndex = firstClient === -1 ? null : firstClient;
+    const { requestId, query, matchCase } = input;
+    if (query.length === 0) {
+      this.endSearch(requestId, matchCase);
+      return;
     }
+    // The bar repeats words typed just before the view was drawn.
+    const countOnly =
+      this.countingOnly ||
+      !this.isOnScreen() ||
+      (this.awaitsFirstStep &&
+        query === this.snapshot.query &&
+        matchCase === this.snapshot.matchCase);
+    this.matchBefore =
+      countOnly || this.activeMatchDismissed
+        ? null
+        : (this.activeClientMatch() ?? this.matchBefore);
+    this.dropPendingWork();
+    // A settled query is what the index is asked about - the bar debounces
+    // typing before it calls here, so this is that debounce too.
+    const search = { query, matchCase };
+    this.indexDemand.setSearch(search);
+    // Opening or changing the query is the point at which rows must be built.
+    this.rows = this.getRows(query);
+    // Its message is gone when a helper's conversation opens over the chat.
+    const kept = this.matchBefore?.messageId;
+    if (!this.rows.some(({ messageId }) => messageId === kept)) {
+      this.matchBefore = null;
+    }
+    this.coverage = this.getCoverageMessage();
+    this.placement = this.getPlacement();
+    this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
+    this.applyScan(search);
+    this.awaitsFirstStep = countOnly;
+    this.activeStopIndex = countOnly ? null : this.firstStop();
+    this.followOlderFrom = countOnly
+      ? null
+      : this.getReaderNavigationGeneration();
     this.publishMatchState({
-      requestId: input.requestId,
-      query: input.query,
-      matchCase: input.matchCase,
-      navigate: true,
+      requestId,
+      query,
+      matchCase,
+      navigate: !countOnly,
     });
+  }
+
+  countOnly<T>(replay: () => T): T {
+    this.countingOnly = true;
+    const result = replay();
+    this.countingOnly = false;
+    return result;
+  }
+
+  /**
+   * Where a search starts: at the first LOADED match from the match the reader
+   * was on, so one that still fits stays put as they type. In a new search,
+   * from the topmost message they see. With none further on, at the nearest one
+   * above. A search that has a loaded match never leaves it for an older hit by
+   * itself.
+   */
+  private firstStop(): number | null {
+    const from = this.matchBefore ?? {
+      messageId: this.getTopVisibleMessageId(),
+      unitIndex: 0,
+      start: 0,
+    };
+    const loadedAt = this.rows.findIndex(
+      (row) => row.messageId === from.messageId,
+    );
+    const fromRow =
+      loadedAt === -1 && from.messageId !== null ? this.rows.length : loadedAt;
+    let first: number | null = null;
+    for (const [index, stop] of this.stops.entries()) {
+      if (stop.kind !== "client") continue;
+      first = index;
+      const { rowIndex, unitIndex, end } = stop.match;
+      // Its end: a word added in front moves the start of the same match back.
+      const ahead =
+        rowIndex - fromRow || unitIndex - from.unitIndex || end - from.start;
+      if (ahead > 0) break;
+    }
+    return first;
   }
 
   next(): void {
@@ -451,10 +524,22 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
    * candidate is read before the step may land on it (see
    * {@link settlePendingRead}); a press in the same direction while one is
    * being read waits for it, since skipping an unread candidate could skip a
-   * real match.
+   * real match. With no counted stop to start from, either key starts at the
+   * newest candidate, the one nearest the reader, and walks back.
    */
-  private step(direction: 1 | -1): void {
-    if (this.snapshot.query.length === 0) return;
+  private step(pressed: 1 | -1): void {
+    const { requestId, query, matchCase } = this.snapshot;
+    if (query.length === 0) return;
+    this.followOlderFrom = null;
+    if (this.awaitsFirstStep) {
+      this.awaitsFirstStep = false;
+      this.activeStopIndex = this.firstStop();
+      if (this.activeStopIndex !== null) {
+        this.publishMatchState({ requestId, query, matchCase, navigate: true });
+        return;
+      }
+    }
+    const direction = this.stops.length === 0 ? -1 : pressed;
     const cancelling = this.pendingRead !== null;
     if (this.pendingRead !== null) {
       if (this.pendingRead.direction === direction) {
@@ -692,34 +777,36 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   }
 
   clear(): void {
-    this.clearReveal();
-    this.cancelScheduledPaint();
+    this.endSearch(this.snapshot.requestId, this.snapshot.matchCase);
+  }
+
+  /**
+   * Nothing is searched for: the bar closed, or its words were deleted. What
+   * is left must cost nothing. `notifyRowsChanged` runs on every streaming
+   * token and is gated only on the query, so the snapshot's is emptied; the
+   * index is asked nothing more; and the chat's text, as large as what is
+   * loaded of it, is let go.
+   */
+  private endSearch(requestId: number, matchCase: boolean): void {
+    this.dropPendingWork();
     this.clearHighlight();
-    // Closing the bar must end scanning. notifyRowsChanged runs from a layout
-    // effect on every `messages` change (i.e. every streaming token) and is
-    // gated only on `snapshot.query.length`, so leaving the query/matches set
-    // keeps re-building rows and re-running findMatches over the whole
-    // transcript forever. Reset the scan state and publish an idle, empty
-    // snapshot so a closed bar does no per-token work; reopening re-runs search
-    // from scratch. The index goes with it: a closed bar asks nothing, and an
-    // in-flight page is dropped.
     this.indexDemand.setSearch(null);
     this.indexAnswer = CHAT_FIND_INDEX_ABSENT;
     this.placement = FULLY_LOADED_TRANSCRIPT;
-    this.pendingIndexJump = null;
-    this.awaitingOlderPage = null;
-    this.cancelRead();
-    this.verdicts.clear();
+    this.rows = [];
+    this.releaseRows();
     this.stops = EMPTY_STOPS;
     this.candidates = [];
     this.unreadable = 0;
     this.coverage = null;
     this.activeStopIndex = null;
+    this.matchBefore = null;
+    this.followOlderFrom = null;
     this.snapshot = createChatFindSnapshot({
-      requestId: this.snapshot.requestId,
+      requestId,
       status: "idle",
       query: "",
-      matchCase: this.snapshot.matchCase,
+      matchCase,
       current: 0,
       total: 0,
       coverageMessage: null,
@@ -729,12 +816,27 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.notify();
   }
 
+  /**
+   * Leaves what is painted: a search that finds a loaded match paints over it.
+   * Taken off first, a line shown whole for the match (`showWholeLine`) would
+   * be cut again until then, and the page would move at every key.
+   */
+  private dropPendingWork(): void {
+    this.clearReveal();
+    this.cancelScheduledPaint();
+    this.activeMatchDismissed = false;
+    this.pendingIndexJump = null;
+    this.awaitingOlderPage = null;
+    this.cancelRead();
+    this.verdicts.clear();
+  }
+
   notifyRowsChanged(): void {
     // While the bar is closed (empty query) we never build the projection: this
     // is the closed-find fast path that keeps streaming token cost off the
     // transcript projection and markdown tokenizer.
     if (this.snapshot.query.length === 0) return;
-    this.rows = this.getRows();
+    this.rows = this.getRows(this.snapshot.query);
     this.coverage = this.getCoverageMessage();
     this.placement = this.getPlacement();
     this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
@@ -746,13 +848,37 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     if (this.snapshot.query.length === 0) return;
     // Against the rows, caveat and placement the loaded scan read: they
     // describe one transcript, and the next row change re-reads all three.
-    const navigate = this.rescanStops();
+    const navigate = this.rescanStops() || this.followOlderHits();
     this.publishMatchState({
       requestId: this.snapshot.requestId,
       query: this.snapshot.query,
       matchCase: this.snapshot.matchCase,
       navigate,
     });
+  }
+
+  /**
+   * A search with no loaded match goes to the newest older hit by itself,
+   * once: the text the reader asked for is only further up. Not once they
+   * have moved or stepped, and never away from a loaded match. Returns
+   * whether that is a navigation.
+   */
+  private followOlderHits(): boolean {
+    const from = this.followOlderFrom;
+    if (from === null) return false;
+    if (this.stops.length > 0) {
+      this.followOlderFrom = null;
+      return false;
+    }
+    const newest = this.candidates.at(-1);
+    if (newest === undefined) return false;
+    this.followOlderFrom = null;
+    if (this.getReaderNavigationGeneration() !== from) return false;
+    return this.enterEntry(
+      { kind: "candidate", key: newest.sortKey, hit: newest },
+      -1,
+      from,
+    );
   }
 
   notifyTranscriptLanding(
@@ -871,40 +997,18 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     readonly matchCase: boolean;
     readonly navigate: boolean;
   }): void {
-    if (args.query.length === 0) {
-      this.stops = EMPTY_STOPS;
-      this.coverage = null;
-      this.activeStopIndex = null;
-      this.clearReveal();
-      this.snapshot = createChatFindSnapshot({
-        requestId: args.requestId,
-        status: "idle",
-        query: args.query,
-        matchCase: args.matchCase,
-        current: 0,
-        total: 0,
-        coverageMessage: null,
-        activeUnitId: null,
-        exactHighlight: "none",
-      });
-      this.clearHighlight();
-      this.notify();
-      return;
-    }
-
     const coverageMessage = this.publishedCoverage();
+    const status = this.publishedStatus(args);
     if (this.stops.length === 0) {
       this.activeStopIndex = null;
       this.clearReveal();
       this.snapshot = createChatFindSnapshot({
         requestId: args.requestId,
-        status: "ready",
+        status,
         query: args.query,
         matchCase: args.matchCase,
         current: 0,
         total: 0,
-        // The load-bearing one: "no matches" over a partial transcript is the
-        // reading a caveat has to qualify, not the one it can be dropped from.
         coverageMessage,
         activeUnitId: null,
         exactHighlight: "none",
@@ -924,7 +1028,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       this.clearReveal();
       this.snapshot = createChatFindSnapshot({
         requestId: args.requestId,
-        status: "ready",
+        status,
         query: args.query,
         matchCase: args.matchCase,
         current: 0,
@@ -941,7 +1045,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     if (this.activeMatchDismissed) {
       this.snapshot = createChatFindSnapshot({
         requestId: args.requestId,
-        status: "ready",
+        status,
         query: args.query,
         matchCase: args.matchCase,
         current,
@@ -962,7 +1066,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       if (args.navigate) this.clearReveal();
       this.snapshot = createChatFindSnapshot({
         requestId: args.requestId,
-        status: "ready",
+        status,
         query: args.query,
         matchCase: args.matchCase,
         current,
@@ -985,7 +1089,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     const activeMatch = activeStop.match;
     this.snapshot = createChatFindSnapshot({
       requestId: args.requestId,
-      status: "ready",
+      status,
       query: args.query,
       matchCase: args.matchCase,
       current,
@@ -1154,12 +1258,14 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       query: this.snapshot.query,
       matchCase: this.snapshot.matchCase,
     });
-    this.activeStopIndex = nextActiveStopIndex(
-      this.stops,
-      this.rows,
-      previous,
-      this.activeStopIndex,
-    );
+    if (!this.awaitsFirstStep) {
+      this.activeStopIndex = nextActiveStopIndex(
+        this.stops,
+        this.rows,
+        previous,
+        this.activeStopIndex,
+      );
+    }
     if (this.pendingRead !== null) return this.settlePendingRead();
     return this.continueOlderWalk();
   }
@@ -1232,16 +1338,50 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.indexDemand.requestPages(answer.pages + 1);
   }
 
+  /**
+   * The bar draws the caveat itself only for a partial result; otherwise it is
+   * the tooltip. Matches are counted as in any other tab. With none, the bar
+   * says "No matches" once the host has looked to the chat's start and each
+   * message it named has been read.
+   */
+  private publishedStatus(
+    search: ChatFindSearch,
+  ): TileFindStateSnapshot["status"] {
+    if (this.coverage === null || this.stops.length > 0) return "ready";
+    if (this.awaitingIndex(search)) return "searching";
+    const answer = this.indexAnswer;
+    if (answer.kind !== "ready" || this.unreadHits() > 0) return "partial";
+    if (answer.loadingMore) return "searching";
+    // Over an index still arriving, a hit can be in a row not named yet.
+    return answer.more || !this.placement.complete ? "partial" : "ready";
+  }
+
+  /** Whether the host has yet to answer `search`: asked, or about to be. */
+  private awaitingIndex(search: ChatFindSearch): boolean {
+    const answer = this.indexAnswer;
+    return (
+      answer.kind === "pending" ||
+      (answer.kind === "ready" &&
+        (answer.search.query !== search.query ||
+          answer.search.matchCase !== search.matchCase))
+    );
+  }
+
+  /** Older messages the host named that no read has settled. */
+  private unreadHits(): number {
+    return this.candidates.length + this.unreadable;
+  }
+
   private publishedCoverage(): string | null {
     if (this.coverage === null) return null;
     if (this.pendingRead !== null) return CHAT_FIND_INDEX_CHECKING_MESSAGE;
-    const unread = this.candidates.length + this.unreadable;
-    if (unread === 0) return this.coverage;
-    const answer = this.indexAnswer;
-    return chatFindIndexCoverageMessage(
-      unread,
-      answer.kind === "ready" && answer.more,
-    );
+    const unread = this.unreadHits();
+    return unread === 0
+      ? this.coverage
+      : chatFindIndexCoverageMessage(
+          unread,
+          this.indexAnswer.kind === "ready" && this.indexAnswer.more,
+        );
   }
 
   private activeClientMatch(): ChatFindMatch | undefined {
@@ -1326,6 +1466,8 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       : unitRoot;
     if (root === null) {
       this.observeMountedRoot(null);
+      // Its row can stay away, as when the reader called its landing off.
+      this.highlighter.clear();
       if (this.getMountedMessageRoot(currentMatch.messageId) !== null) {
         this.clearHighlight();
         if (this.snapshot.exactHighlight !== "pending") {
@@ -1376,15 +1518,33 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     if (this.observedRoot === root) return;
     this.mountedObserver.disconnect();
     this.observedRoot = root;
-    if (root !== null) {
-      this.mountedObserver.observe(root, {
-        subtree: true,
-        childList: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: [FIND_VISIBLE_ATTR],
-      });
+    if (root === null) return;
+    this.mountedObserver.observe(root, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: [FIND_VISIBLE_ATTR],
+    });
+    // The list puts its rows back in reading order a while after a landing. A
+    // moved row keeps its elements, but the move collapses the painted range.
+    for (
+      let ancestor = root.parentElement;
+      ancestor !== null;
+      ancestor = ancestor.parentElement
+    ) {
+      this.mountedObserver.observe(ancestor, { childList: true });
     }
+  }
+
+  /** Whether a change is inside the painted root, or took the root with it. */
+  private disturbsPaintedRoot(record: MutationRecord): boolean {
+    const root = this.observedRoot;
+    if (root === null) return false;
+    return (
+      root.contains(record.target) ||
+      Array.from(record.removedNodes).some((node) => node.contains(root))
+    );
   }
 
   private clearHighlight(): void {

@@ -6,7 +6,7 @@
  * Self-contained per the protocol-test convention (no cross-workspace
  * fixture imports).
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canonicalJsonStringify,
   isJsonValue,
@@ -17,6 +17,7 @@ import {
   InvalidMarkdownRevisionError,
   markdownRevisionEnvelopeSchema,
   markdownRevisionHash,
+  writeMarkdownRevision,
   type MarkdownRevisionEnvelope,
   type MarkdownRevisionManifest,
 } from "@traycer/protocol/persistence/epic/markdown-revision";
@@ -70,7 +71,6 @@ function baseEnvelope(): MarkdownRevisionEnvelope {
     scalars: {
       kind: "ticket",
       title: "Ticket",
-      assignee: "alice",
       status: 0,
     },
     manifest: baseManifest(),
@@ -245,7 +245,7 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
       `{"document":{"content":[{"content":[{"text":"hello","type":"text"}],"type":"paragraph"}],"type":"doc"},` +
       `"format":1,"kind":"markdown","manifest":{"artifactId":"artifact-1","author":{"kind":"system"},` +
       `"createdAt":1700000000000,"editorSessionId":null,"hostId":"host-1","merge":null,"parent":"${HASH_A}",` +
-      `"transient":false},"markdown":"hello\\n","scalars":{"assignee":"alice","kind":"ticket","status":0,"title":"Ticket"}}`;
+      `"transient":false},"markdown":"hello\\n","scalars":{"kind":"ticket","status":0,"title":"Ticket"}}`;
 
     expect(decoder.decode(encodeMarkdownRevision(envelope))).toBe(expected);
     expect(decodeMarkdownRevision(encoder.encode(expected))).toEqual(envelope);
@@ -428,6 +428,84 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
   });
 });
 
+describe("a stored revision that names an assignee", () => {
+  /** Canonical bytes as written while a ticket's scalars carried a name. */
+  const NAMED_JSON =
+    `{"document":{"content":[{"content":[{"text":"hello","type":"text"}],"type":"paragraph"}],"type":"doc"},` +
+    `"format":1,"kind":"markdown","manifest":{"artifactId":"artifact-1","author":{"kind":"person","userId":"user-1"},` +
+    `"createdAt":1700000000000,"editorSessionId":"session-1","hostId":"host-1","merge":null,"parent":"${HASH_A}",` +
+    `"transient":false},"markdown":"hello\\n","scalars":{"assignee":"alice","kind":"ticket","status":0,"title":"Ticket"}}`;
+  const NAMED_HASH =
+    "00938c975b9d73c02e784a3deb907c83320b111c4f3b834c52da37d6e4017d4b";
+  const sink = {
+    block: () => {},
+    markdown: () => {},
+    documentJson: () => {},
+  };
+
+  it("keeps its id and decodes without the name", async () => {
+    const bytes = encoder.encode(NAMED_JSON);
+
+    expect(await markdownRevisionHash(bytes)).toBe(NAMED_HASH);
+    expect(decodeMarkdownRevision(bytes)).toStrictEqual(baseEnvelope());
+    expect(
+      readMarkdownRevisionProjection(byteWindows(bytes, 3), sink).scalars,
+    ).toStrictEqual(baseEnvelope().scalars);
+  });
+
+  it("is refused when the bytes that name it are not canonical", () => {
+    const unsorted = encoder.encode(
+      NAMED_JSON.replace(
+        '"assignee":"alice","kind":"ticket"',
+        '"kind":"ticket","assignee":"alice"',
+      ),
+    );
+
+    expectInvalid(
+      () => decodeMarkdownRevision(unsorted),
+      /not canonically encoded/u,
+    );
+    expectInvalid(
+      () => readMarkdownRevisionProjection(byteWindows(unsorted, 3), sink),
+      /not canonically encoded/u,
+    );
+  });
+
+  it("is not written again with the name, by any writer", () => {
+    const named = {
+      ...baseEnvelope(),
+      scalars: {
+        kind: "ticket",
+        title: "Ticket",
+        assignee: "alice",
+        status: 0,
+      } as const,
+    };
+
+    expectInvalid(() => encodeMarkdownRevision(named), /assignee/u);
+    const send = vi.fn();
+    expectInvalid(() => writeMarkdownRevision(named, send), /assignee/u);
+    expect(send).not.toHaveBeenCalled();
+    expect(() =>
+      streamRevision(named, (out) => {
+        out.paragraph(["hello"]);
+        out.markdown("hello\n");
+      }),
+    ).toThrow(/assignee/u);
+  });
+
+  it("is refused by both readers on a spec, which never carried one", () => {
+    const bytes = encoder.encode(
+      NAMED_JSON.replace('"kind":"ticket","status":0,', '"kind":"spec",'),
+    );
+
+    expectInvalid(() => decodeMarkdownRevision(bytes), /assignee/u);
+    expect(() =>
+      readMarkdownRevisionProjection(byteWindows(bytes, 3), sink),
+    ).toThrow(/assignee/u);
+  });
+});
+
 describe("markdownRevisionHash", () => {
   it("is the lowercase hex sha256 of the bytes", async () => {
     // FIPS 180-2 test vector for "abc".
@@ -448,7 +526,6 @@ describe("markdownRevisionHash", () => {
           scalars: {
             kind: "story",
             title: "Ticket",
-            assignee: "alice",
             status: 0,
           },
         },
@@ -460,19 +537,6 @@ describe("markdownRevisionHash", () => {
           scalars: {
             kind: "ticket",
             title: "Other",
-            assignee: "alice",
-            status: 0,
-          },
-        },
-      ],
-      [
-        "scalars.assignee",
-        {
-          ...base,
-          scalars: {
-            kind: "ticket",
-            title: "Ticket",
-            assignee: "bob",
             status: 0,
           },
         },
@@ -484,7 +548,6 @@ describe("markdownRevisionHash", () => {
           scalars: {
             kind: "ticket",
             title: "Ticket",
-            assignee: "alice",
             status: 1,
           },
         },
@@ -793,11 +856,11 @@ describe("envelope refusals", () => {
     };
     const ticketWithoutStatus = {
       ...baseEnvelope(),
-      scalars: { kind: "ticket", title: "T", assignee: "alice" },
+      scalars: { kind: "ticket", title: "T" },
     };
     const ticketWithBadStatus = {
       ...baseEnvelope(),
-      scalars: { kind: "ticket", title: "T", assignee: "alice", status: 4 },
+      scalars: { kind: "ticket", title: "T", status: 4 },
     };
 
     for (const candidate of [
@@ -1210,7 +1273,6 @@ describe("streamed Markdown revision projection", () => {
       scalars: {
         kind: "ticket",
         title: "Ticket",
-        assignee: "alice",
         status: 9,
       },
     };

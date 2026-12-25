@@ -116,6 +116,15 @@ import { clear, createStore } from "idb-keyval";
 import { worktreeStagingKeyString } from "@/stores/worktree/worktree-intent-staging-store";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import {
+  changeChatDraft,
+  createChatDraft,
+  readChatDraft,
+  sweepClosedChatDrafts,
+  useChatDrafts,
+  type ChatDraft,
+} from "@/stores/task-bots/chat-draft-store";
+import { z } from "zod";
 import { tabItemId } from "@/stores/tabs/layout";
 import type {
   DesktopAuthSessionSnapshot,
@@ -325,6 +334,75 @@ interface PendingStartOptions {
   readonly holdStartupRouteSettlement?: boolean;
   readonly seedNeutralSettingsBeforeBootstrap?: boolean;
   readonly initiallyReadable?: boolean;
+  /** The saved window shows this draft's tab in one of its tasks. */
+  readonly savedChatDraft?: ChatDraft;
+}
+
+const PENDING_START_ACCOUNT_ID = "synthetic-pending-start-account";
+const CHAT_DRAFTS_DB_NAME = "traycer-chat-drafts";
+
+type SavedTaskTabs = Pick<
+  PerWindowSnapshot,
+  "epicTabs" | "activeTabId" | "canvasByTabId"
+>;
+
+/** A task tab holding the draft's tile, as the desktop saves it for a window. */
+function savedDraftTab(draft: ChatDraft): SavedTaskTabs {
+  const canvas = useEpicCanvasStore.getState();
+  const tabId = canvas.openEpicTab(draft.epicId, "Task");
+  canvas.openTileInTab(tabId, {
+    type: "chat-draft",
+    id: draft.id,
+    instanceId: `instance-${draft.id}`,
+    hostId: draft.hostId,
+    name: "New thread",
+  });
+  const saved = z
+    .json()
+    .parse(useEpicCanvasStore.getState().canvasByTabId[tabId]);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  return {
+    epicTabs: [{ id: tabId, epicId: draft.epicId, name: "Task" }],
+    activeTabId: tabId,
+    canvasByTabId: { [tabId]: saved },
+  };
+}
+
+/** A draft of the signed-in account that this window made. */
+async function saveWindowDraft(): Promise<ChatDraft> {
+  const created = await createChatDraft(
+    {
+      userId: PENDING_START_ACCOUNT_ID,
+      epicId: "synthetic-draft-task",
+      hostId: "synthetic-draft-computer",
+      thread: null,
+      fork: null,
+      anchorTitle: null,
+      anchorText: null,
+      startMessage: null,
+    },
+    null,
+  );
+  const saved = await changeChatDraft(created, (current) => ({
+    ...current,
+    windowId: "window-1",
+  }));
+  if (saved === undefined) throw new Error("Expected the saved draft");
+  return saved;
+}
+
+/**
+ * Starts a window whose account is not admitted yet, with one draft whose tab
+ * is in the account's saved layout and one whose tab is closed.
+ */
+async function startUnadmittedWindowWithDrafts() {
+  const open = await saveWindowDraft();
+  const closed = await saveWindowDraft();
+  const pending = await mountVerifiedPendingStart({
+    holdAccountPreferenceInstall: true,
+    savedChatDraft: open,
+  });
+  return { pending, open, closed };
 }
 
 /** What a mounted pending start is checked against. */
@@ -535,7 +613,7 @@ function expectPostClearHistory(
 }
 
 async function mountVerifiedPendingStart(options: PendingStartOptions) {
-  const accountId = "synthetic-pending-start-account";
+  const accountId = PENDING_START_ACCOUNT_ID;
   const legacyDraftId = "legacy-route-held-for-index";
   const content = landingDesktopContent("synthetic held route content");
   let indexReadable = options.initiallyReadable === true;
@@ -763,6 +841,12 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
       writeAdmissionId,
     };
     expectBoundProjection(perWindow, readable, facts);
+    // The account's own tabs, which only an admitted write gives the window.
+    if (options.savedChatDraft !== undefined)
+      await perWindow.update("window-1", {
+        ...savedDraftTab(options.savedChatDraft),
+        landingAdmissionId: writeAdmissionId,
+      });
 
     await preferenceStorage.openDesktopPreferences(main.bridge);
     useAuthStore.setState({
@@ -996,6 +1080,8 @@ describe("<WindowsBridgeProvider />", () => {
     setEpicCanvasBrowserPersistenceHydrating(false);
     await drainCanvasBrowserStorage();
     await clear(createStore(CANVAS_BROWSER_DB_NAME, "canvases"));
+    await clear(createStore(CHAT_DRAFTS_DB_NAME, "drafts"));
+    useChatDrafts.setState(new Map(), true);
     setActiveDesktopPerWindowProjectionBridge(null);
     setLandingDraftDesktopProjectionBridge(null);
     setEpicCanvasDesktopProjectionBridge(null);
@@ -1007,7 +1093,57 @@ describe("<WindowsBridgeProvider />", () => {
     window.localStorage.clear();
   });
 
-  it("projects an automatic local close through the admitted provider and releases only its staging slot", async () => {
+  it("keeps every draft while the window still shows the neutral layout", async () => {
+    const { pending, open, closed } = await startUnadmittedWindowWithDrafts();
+    try {
+      const swept = await saveWindowDraft();
+      expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+
+      // Takes the steps of a sweep the start began behind it, so that one is
+      // done before.
+      await sweepClosedChatDrafts(
+        PENDING_START_ACCOUNT_ID,
+        new Set([open.id, closed.id]),
+      );
+
+      expect(
+        await readChatDraft(PENDING_START_ACCOUNT_ID, swept.id),
+      ).toBeUndefined();
+      for (const draft of [open, closed])
+        expect(
+          await readChatDraft(PENDING_START_ACCOUNT_ID, draft.id),
+        ).toBeDefined();
+    } finally {
+      pending.releaseHeldAccountPreferences();
+      await pending.dispose();
+    }
+  });
+
+  it("sweeps the closed draft once the account's tabs are applied", async () => {
+    const { pending, open, closed } = await startUnadmittedWindowWithDrafts();
+    const removed = Promise.withResolvers<void>();
+    const stop = useChatDrafts.subscribe((drafts) => {
+      if (!drafts.has(closed.id)) removed.resolve();
+    });
+    try {
+      await act(async () => {
+        pending.releaseHeldAccountPreferences();
+        await removed.promise;
+      });
+
+      expect(
+        await readChatDraft(PENDING_START_ACCOUNT_ID, closed.id),
+      ).toBeUndefined();
+      expect(
+        await readChatDraft(PENDING_START_ACCOUNT_ID, open.id),
+      ).toBeDefined();
+    } finally {
+      stop();
+      await pending.dispose();
+    }
+  });
+
+  it("projects a person's local close through the admitted provider and releases only its staging slot", async () => {
     const idleDraftId = "idle-displaced-draft";
     const workingDraftId = "working-displaced-draft";
     const pending = await mountVerifiedPendingStart({
@@ -1161,33 +1297,11 @@ describe("<WindowsBridgeProvider />", () => {
         ).not.toBe(true);
         expect(
           drafts.find(({ id }) => id === workingDraftId)?.closedOnThisDevice,
-        ).not.toBe(true);
+        ).toBe(true);
       });
       await pending.windowFile.flush();
       await pending.main.service.flush();
 
-      const closePatch = pending.updates.find((patch) =>
-        patch.landingDraftEdits?.some(
-          (edit) =>
-            edit.kind === "set" &&
-            edit.draftId === idleDraftId &&
-            edit.fields.closedOnThisDevice === true,
-        ),
-      );
-      expect(closePatch).toMatchObject({
-        landingAdmissionId: pending.writeAdmissionId,
-      });
-      const closeAcknowledgement = pending.updateAcknowledgements.find(
-        ({ patch }) =>
-          patch.landingDraftEdits?.some(
-            (edit) =>
-              edit.kind === "set" &&
-              edit.draftId === idleDraftId &&
-              edit.fields.closedOnThisDevice === true,
-          ) === true,
-      )?.acknowledgement;
-      expect(closeAcknowledgement?.revision).toBeGreaterThan(0);
-      expect(closeAcknowledgement?.landingRejected).toBeUndefined();
       expect(
         pending.perWindow.landingProjection("window-1").landingDrafts,
       ).toEqual(
@@ -1244,8 +1358,8 @@ describe("<WindowsBridgeProvider />", () => {
         await release(pending.legacyDraftId, "keep-selected-open-slot"),
       ).toMatchObject({ outcome: "unchanged" });
       expect(
-        await release(workingDraftId, "keep-working-draft-slot"),
-      ).toMatchObject({ outcome: "unchanged" });
+        await release(workingDraftId, "release-folded-working-slot"),
+      ).toMatchObject({ outcome: "applied" });
       await pending.main.service.flush();
 
       act(() => useLandingDraftStore.getState().openDraft(idleDraftId));
@@ -1261,9 +1375,7 @@ describe("<WindowsBridgeProvider />", () => {
               edit.fields.closedOnThisDevice === null,
           ) === true,
       )?.acknowledgement;
-      expect(reopenedCloseAcknowledgement?.revision).toBeGreaterThan(
-        closeAcknowledgement?.revision ?? 0,
-      );
+      expect(reopenedCloseAcknowledgement?.revision).toBeGreaterThan(0);
       expect(reopenedCloseAcknowledgement?.landingRejected).toBeUndefined();
       await pending.windowFile.flush();
       await pending.main.service.flush();
@@ -1275,15 +1387,21 @@ describe("<WindowsBridgeProvider />", () => {
         expect(
           drafts.find(({ id }) => id === pending.legacyDraftId)
             ?.closedOnThisDevice,
-        ).toBe(true);
+        ).not.toBe(true);
         expect(
           drafts.find(({ id }) => id === workingDraftId)?.closedOnThisDevice,
-        ).not.toBe(true);
+        ).toBe(true);
       });
       expect(
         pending.perWindow
           .landingProjection("window-1")
           .landingDrafts.find(({ id }) => id === idleDraftId)
+          ?.closedOnThisDevice,
+      ).not.toBe(true);
+      expect(
+        pending.perWindow
+          .landingProjection("window-1")
+          .landingDrafts.find(({ id }) => id === pending.legacyDraftId)
           ?.closedOnThisDevice,
       ).not.toBe(true);
       const reopenedStageRequestId = await stage(idleDraftId);
@@ -1302,43 +1420,25 @@ describe("<WindowsBridgeProvider />", () => {
         },
       });
       expect(
-        await release(idleDraftId, "keep-reopened-local-close-slot"),
+        await release(idleDraftId, "check-reopened-slot-before-close"),
+      ).toMatchObject({ outcome: "unchanged" });
+      act(() => useLandingDraftStore.getState().closeDraft(idleDraftId));
+      await pending.main.service.flush();
+      expect(
+        await release(idleDraftId, "release-person-closed-slot"),
+      ).toMatchObject({ outcome: "applied" });
+      expect(
+        await release(pending.legacyDraftId, "keep-front-slot-open"),
       ).toMatchObject({ outcome: "unchanged" });
     } finally {
       await pending.dispose();
     }
   });
 
-  it("neutralizes a projection when local account loss reenters during automatic close", async () => {
+  it("folds legacy ownerless drafts from main without a renderer close projection", async () => {
     const idleDraftId = "reentrant-idle-draft";
     const pending = await mountVerifiedPendingStart({ idleDraftId });
-    let accountLossTriggered = false;
-    let sameStatusNullAuthNotification = false;
-    const stopOnClose = useLandingDraftStore.subscribe((state) => {
-      if (
-        !accountLossTriggered &&
-        state.drafts.some(
-          (draft) =>
-            draft.id === idleDraftId && draft.closedOnThisDevice === true,
-        )
-      ) {
-        accountLossTriggered = true;
-        useAuthStore.setState(useAuthStore.getInitialState(), true);
-      } else if (
-        accountLossTriggered &&
-        !sameStatusNullAuthNotification &&
-        state.drafts.length === 0
-      ) {
-        const signedOut = useAuthStore.getState();
-        expect(signedOut.status).toBe("signed-out");
-        expect(signedOut.profile).toBeNull();
-        expect(signedOut.contextMetadata).toBeNull();
-        sameStatusNullAuthNotification = true;
-        useAuthStore.setState({ ...signedOut }, true);
-      }
-    });
     try {
-      const beforeRecovery = pending.historyEntries.length;
       pending.setIndexReadable(true);
       await act(async () => {
         await pending.main.service.recoverLegacy();
@@ -1346,27 +1446,13 @@ describe("<WindowsBridgeProvider />", () => {
         await pending.windowFile.flush();
       });
       await waitFor(() => {
-        expect(accountLossTriggered).toBe(true);
-        expect(sameStatusNullAuthNotification).toBe(true);
-        expect(useLandingDraftStore.getState().drafts).toEqual([]);
-        expect(pending.router.state.location.pathname).toBe("/draft/new");
-        expect(pending.router.state.status).toBe("idle");
-        expect(desktopPendingLandingStartAdmission()).toBeNull();
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === idleDraftId)?.closedOnThisDevice,
+        ).toBe(true);
       });
-      await act(async () => {
-        await flushActiveDesktopPerWindowProjection();
-        await pending.windowFile.flush();
-        await pending.main.service.flush();
-      });
-      expect(
-        pending.historyEntries
-          .slice(beforeRecovery)
-          .some(
-            ({ pathname }) =>
-              pathname.startsWith("/draft/") && pathname !== "/draft/new",
-          ),
-      ).toBe(false);
-      const idleDraftClosed: unknown = expect.arrayContaining([
+      const idleDraftCloseProjection: unknown = expect.arrayContaining([
         expect.objectContaining({
           kind: "set",
           draftId: idleDraftId,
@@ -1377,7 +1463,7 @@ describe("<WindowsBridgeProvider />", () => {
         expect.arrayContaining([
           expect.objectContaining({
             landingAdmissionId: pending.writeAdmissionId,
-            landingDraftEdits: idleDraftClosed,
+            landingDraftEdits: idleDraftCloseProjection,
           }),
         ]),
       );
@@ -1393,9 +1479,8 @@ describe("<WindowsBridgeProvider />", () => {
           .landingProjection("window-1")
           .landingDrafts.find(({ id }) => id === idleDraftId)
           ?.closedOnThisDevice,
-      ).not.toBe(true);
+      ).toBe(true);
     } finally {
-      stopOnClose();
       await pending.dispose();
     }
   });
@@ -1960,7 +2045,7 @@ describe("<WindowsBridgeProvider />", () => {
       section: "host",
       open: (): void => {
         modalActions.current?.openSettings({
-          section: "worktrees",
+          section: "diagnostics",
           resetToGeneral: false,
           tab: null,
           draft: null,
@@ -2005,7 +2090,7 @@ describe("<WindowsBridgeProvider />", () => {
         if (section === "host") {
           expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
             section: "host",
-            tab: "worktrees",
+            tab: "diagnostics",
           });
         }
       } finally {

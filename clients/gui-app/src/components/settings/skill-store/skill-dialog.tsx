@@ -155,7 +155,7 @@ export function SkillDialog(props: {
     base: skill.shared ?? skill.inUse.version,
   };
   const setMode = useSkillSetMode(environmentId, skill);
-  const options = useSkillSettingOptions(environmentId, skill);
+  const options = useSkillSettingOptions(environmentId, skill, props.onReview);
   const remove = useSkillRemove(environmentId, target);
   const writing = useSkillWriteOnItsWay(skill.skillId);
   const locked = useViewerLock();
@@ -233,6 +233,7 @@ export function SkillDialog(props: {
 function useSkillSettingOptions(
   pageEnvironmentId: string,
   skill: SkillWithCopy,
+  onReview: (change: WaitingChange) => void,
 ): readonly SkillSettingOption<SkillSetting>[] {
   const source = skillSourceOf(skill);
   const followed = skillIsFollowed(skill) ? source : null;
@@ -245,7 +246,7 @@ function useSkillSettingOptions(
     const options = skillModeOptions(source, skill.owner.kind === "user");
     return skill.mode === "self_evolving"
       ? whileInUse(options, skill.waiting, skill.owner)
-      : whileWaiting(options, skill.waiting);
+      : whileWaiting(options, skill.waiting, onReview);
   }
   const mayPropose =
     repositories.data?.some(
@@ -975,7 +976,7 @@ function TakeUpdateButton(props: {
 function SkillPullRequestLine(props: {
   readonly pullRequest: SkillPullRequest;
 }): ReactNode {
-  const { by, number, url } = props.pullRequest;
+  const { number, url } = props.pullRequest;
   const openLink = useOpenLink();
   return (
     <SkillDialogStrip
@@ -994,7 +995,7 @@ function SkillPullRequestLine(props: {
         </Button>
       }
     >
-      {pullRequestLine(authorName(by), number)}
+      {pullRequestLine(props.pullRequest)}
     </SkillDialogStrip>
   );
 }

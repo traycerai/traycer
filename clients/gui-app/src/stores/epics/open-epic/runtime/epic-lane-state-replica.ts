@@ -50,7 +50,7 @@
  */
 import type {
   EpicArtifactRecord,
-  EpicDeletedArtifactRecord,
+  EpicDeletedArtifactRecordV19,
   EpicMeta,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
@@ -290,7 +290,7 @@ function laneSlicesEq(a: EpicLaneStateSlices, b: EpicLaneStateSlices): boolean {
  * rather than merely null.
  */
 function projectTombstone(
-  record: EpicDeletedArtifactRecord,
+  record: EpicDeletedArtifactRecordV19,
 ): DeletedArtifactProjection {
   return {
     id: record.id,
@@ -305,6 +305,10 @@ function projectTombstone(
       record.kind === "ticket" || record.kind === "story"
         ? (record.status ?? null)
         : null,
+    ...(record.removedBy === undefined ? {} : { removedBy: record.removedBy }),
+    ...(record.takenOverByArtifactId === undefined
+      ? {}
+      : { takenOverByArtifactId: record.takenOverByArtifactId }),
   };
 }
 
@@ -565,9 +569,28 @@ export function createEpicLaneStateReplica(
     return table.applyUpsert(held, "complete") !== null;
   }
 
+  function clearRows(): void {
+    resetting = true;
+    try {
+      table.applySnapshot([], table.ingestSeq());
+    } finally {
+      resetting = false;
+    }
+  }
+
   function applyRecordSnapshot(
     event: Extract<EpicStateLaneEvent, { kind: "record-snapshot" }>,
   ): ReplicaApplyOutcome {
+    const replacesDomain =
+      cursor !== null &&
+      (cursor.lane !== event.watermark.lane ||
+        cursor.authorityEpoch !== event.watermark.authorityEpoch);
+    if (replacesDomain) {
+      // A cold snapshot can switch position spaces. Drop the old revision
+      // fences before applying it, without publishing an empty intermediary.
+      table.forgetRetractions();
+      clearRows();
+    }
     epoch = event.watermark.authorityEpoch;
     seedTrust = event.trust;
     // The fence is "everything currently held is older than this answer",
@@ -587,7 +610,7 @@ export function createEpicLaneStateReplica(
     }
     const publication = table.applySnapshot(rows, fence);
     cursor = event.watermark;
-    if (publication !== null) onChanged();
+    if (publication !== null || replacesDomain) onChanged();
     return applied(cursor);
   }
 
@@ -694,12 +717,7 @@ export function createEpicLaneStateReplica(
       // filter, and here it is being handed the empty set anyway, but a later
       // reader must not have to know that to see this is right.
       if (replacesThePositionSpace(cause)) table.forgetRetractions();
-      resetting = true;
-      try {
-        table.applySnapshot([], table.ingestSeq());
-      } finally {
-        resetting = false;
-      }
+      clearRows();
       sources.onRetainedRowsChanged?.(table.retainedRowSize());
       onChanged();
     },

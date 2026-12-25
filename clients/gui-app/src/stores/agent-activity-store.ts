@@ -577,6 +577,22 @@ export function useEpicAgentActivity(
   return useAgentActivityStore(selector);
 }
 
+const NO_RUN_STARTS: ReadonlyMap<string, number> = new Map();
+
+/**
+ * When each working agent's run started, epoch ms, by agent id. An agent is
+ * missing while its host has not said, and a host before that field never
+ * does.
+ */
+export function useEpicAgentRunStarts(
+  epicId: string,
+): ReadonlyMap<string, number> {
+  return useAgentActivityStore(
+    (state) =>
+      selectEpicAgentActivity(state.byHost, epicId).since ?? NO_RUN_STARTS,
+  );
+}
+
 function makeSelectEpicAgentActivity(
   epicId: string | null,
 ): (state: AgentActivityState) => EpicAgentActivity {
@@ -663,25 +679,21 @@ export function useAttestedEpicsWorkingCounts(
 }
 
 /**
- * Working-agent counts for many epics, unioned across hosts the way a single
- * epic's `useEpicAgentActivity` is, of the agents `counts` admits. One
- * subscription, so a list of every task does not mount a hook per row.
+ * Whether an agent `counts` admits is working in any of `epicIds`, unioned
+ * across hosts the way a single epic's `useEpicAgentActivity` is.
  */
-export function useEpicsWorkingCounts(
+export function useAnyEpicWorking(
   epicIds: ReadonlyArray<string>,
   counts: (epicId: string, agentId: string) => boolean,
-): ReadonlyArray<number> {
-  return useAgentActivityStore(
-    useShallow((state) =>
-      epicIds.map((epicId) => {
-        let count = 0;
-        const { working } = selectEpicAgentActivity(state.byHost, epicId);
-        for (const agentId of working) {
-          if (counts(epicId, agentId)) count += 1;
-        }
-        return count;
-      }),
-    ),
+): boolean {
+  return useAgentActivityStore((state) =>
+    epicIds.some((epicId) => {
+      const { working } = selectEpicAgentActivity(state.byHost, epicId);
+      for (const agentId of working) {
+        if (counts(epicId, agentId)) return true;
+      }
+      return false;
+    }),
   );
 }
 

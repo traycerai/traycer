@@ -20,10 +20,14 @@ import {
 } from "@/lib/find-engine/find-blocks";
 
 class TestHighlight {
-  readonly ranges: ReadonlyArray<Range>;
+  readonly ranges: Range[];
 
-  constructor(...ranges: ReadonlyArray<Range>) {
+  constructor(...ranges: Range[]) {
     this.ranges = ranges;
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 
@@ -54,12 +58,8 @@ describe("chat find coverage message", () => {
   });
 
   it("agrees in number with the row it is describing", () => {
-    expect(chatFindCoverageMessage(1)).toBe(
-      "Partial results: 1 older message is not loaded.",
-    );
-    expect(chatFindCoverageMessage(2)).toBe(
-      "Partial results: 2 older messages are not loaded.",
-    );
+    expect(chatFindCoverageMessage(1)).toBe("1 older message is not loaded.");
+    expect(chatFindCoverageMessage(2)).toBe("2 older messages are not loaded.");
   });
 
   it("groups a long chat's digits", () => {
@@ -143,7 +143,7 @@ describe("chat find adapter", () => {
     expect(range?.cloneContents().textContent).toBe("report");
   });
 
-  it("qualifies a ZERO-match answer that only scanned part of a windowed transcript", () => {
+  it("reads partial, not ready, when nothing matches and older messages were not searched", () => {
     const { adapter, setRows, setCoverageMessage } = createChatFindTestAdapter({
       tileInstanceId: "chat-tile-a",
       revealMatch: vi.fn(),
@@ -153,20 +153,20 @@ describe("chat find adapter", () => {
       getMountedUnitRoot: () => null,
     });
     setRows([testRow("row-1", "unit-1", "alpha")]);
-    setCoverageMessage("Partial results: 412 older messages are not loaded.");
+    setCoverageMessage("412 older messages are not loaded.");
 
     void adapter.search({ requestId: 1, query: "zeta", matchCase: false });
 
-    // The reading this exists to prevent: "0 results" over a subset, which is
-    // indistinguishable from "not in this chat" without the caveat.
+    // The bar draws the caveat only for a partial result: "No matches" would
+    // read as "not in this chat".
     expect(adapter.getSnapshot()).toMatchObject({
-      status: "ready",
+      status: "partial",
       total: 0,
-      coverageMessage: "Partial results: 412 older messages are not loaded.",
+      coverageMessage: "412 older messages are not loaded.",
     });
   });
 
-  it("carries the caveat onto a found match and drops it once the window completes", () => {
+  it("reads a found match as ready, with the caveat until the window completes", () => {
     const { adapter, setRows, setCoverageMessage } = createChatFindTestAdapter({
       tileInstanceId: "chat-tile-a",
       revealMatch: vi.fn(),
@@ -176,12 +176,13 @@ describe("chat find adapter", () => {
       getMountedUnitRoot: () => null,
     });
     setRows([testRow("row-1", "unit-1", "alpha beta")]);
-    setCoverageMessage("Partial results: 1 older message is not loaded.");
+    setCoverageMessage("1 older message is not loaded.");
 
     void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
     expect(adapter.getSnapshot()).toMatchObject({
+      status: "ready",
       total: 1,
-      coverageMessage: "Partial results: 1 older message is not loaded.",
+      coverageMessage: "1 older message is not loaded.",
     });
 
     // Hydration completes and the renderer's supplier starts answering null.
@@ -983,21 +984,38 @@ describe("chat find adapter", () => {
     );
   });
 
-  it("ends scanning after clear so post-close streaming does no projection work", () => {
+  it.each([
+    {
+      ending: "the bar closes",
+      endSearch: (adapter: ChatFindAdapter) => adapter.clear(),
+    },
+    {
+      ending: "its words are deleted",
+      endSearch: (adapter: ChatFindAdapter) => {
+        void adapter.search({ requestId: 2, query: "", matchCase: false });
+      },
+    },
+  ])("lets go of the rows and does no more work once $ending", (testCase) => {
     const reconcileMatch = vi.fn();
-    const { adapter, setRows, getRowsCalls } = createChatFindTestAdapter({
-      tileInstanceId: "chat-tile-clear",
-      revealMatch: vi.fn(),
-      reconcileMatch,
-      clearReveal: vi.fn(),
-      getMountedMessageRoot: () => null,
-      getMountedUnitRoot: () => null,
-    });
+    const { adapter, setRows, getRowsCalls, getReleaseRowsCalls } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-clear",
+        revealMatch: vi.fn(),
+        reconcileMatch,
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
     setRows([testRow("row-1", "unit-1", "alpha beta alpha")]);
     void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
     expect(adapter.getSnapshot().total).toBe(2);
+    void adapter.search({ requestId: 1, query: "beta", matchCase: false });
+    setRows([testRow("row-1", "unit-1", "alpha beta alpha beta")]);
+    // A standing query keeps what it has parsed for the next scan.
+    expect(getReleaseRowsCalls()).toBe(0);
 
-    adapter.clear();
+    testCase.endSearch(adapter);
+    expect(getReleaseRowsCalls()).toBe(1);
     expect(adapter.getSnapshot()).toMatchObject({
       query: "",
       total: 0,
@@ -1006,7 +1024,7 @@ describe("chat find adapter", () => {
 
     reconcileMatch.mockClear();
     const closedGetRowsCalls = getRowsCalls();
-    // Simulate streaming tokens after the bar closed: notifyRowsChanged runs
+    // Simulate streaming tokens after the search ended: notifyRowsChanged runs
     // from a layout effect on every messages change. With scanning ended it
     // must neither pull rows from the supplier (no transcript projection /
     // markdown tokenization) nor re-run findMatches, so matches stay empty and
@@ -1022,8 +1040,228 @@ describe("chat find adapter", () => {
     expect(getRowsCalls()).toBe(closedGetRowsCalls);
 
     // Reopening still works: a fresh search scans the current rows again.
-    void adapter.search({ requestId: 2, query: "alpha", matchCase: false });
+    void adapter.search({ requestId: 3, query: "alpha", matchCase: false });
     expect(adapter.getSnapshot().total).toBe(4);
+  });
+
+  it.each([
+    { seen: "row-2", where: "in it", current: 2 },
+    { seen: "row-3", where: "after it", current: 3 },
+    { seen: "row-5", where: "nearest above, with none below", current: 3 },
+  ])(
+    "starts a search at the match $where for a reader at $seen",
+    ({ seen, current }) => {
+      const { adapter, setRows, setTopVisibleMessageId } =
+        createChatFindTestAdapter({
+          tileInstanceId: "chat-tile-from-reader",
+          revealMatch: vi.fn(),
+          reconcileMatch: vi.fn(),
+          clearReveal: vi.fn(),
+          getMountedMessageRoot: () => null,
+          getMountedUnitRoot: () => null,
+        });
+      setRows(ROWS_AROUND_A_READER);
+      setTopVisibleMessageId(seen);
+
+      void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
+
+      expect(adapter.getSnapshot()).toMatchObject({ current, total: 3 });
+    },
+  );
+
+  it("keeps the reader's match as they edit the words, until they delete them all", () => {
+    const { adapter, setRows, setTopVisibleMessageId } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-typing",
+        revealMatch: vi.fn(),
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows([
+      testRow("row-1", "unit-1", "banana banner"),
+      testRow("row-2", "unit-2", "banana"),
+      testRow("row-3", "unit-3", "banner"),
+    ]);
+    let requestId = 0;
+    const type = (query: string): void => {
+      requestId += 1;
+      void adapter.search({ requestId, query, matchCase: false });
+    };
+    setTopVisibleMessageId("row-2");
+    type("b");
+    // A landing leaves the message above the match in view.
+    setTopVisibleMessageId("row-1");
+
+    for (const query of ["ba", "ban"]) {
+      type(query);
+      expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-2" });
+    }
+    // "banner" still fits, further on.
+    type("bann");
+    expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-3" });
+    type("bannx");
+    expect(adapter.getSnapshot()).toMatchObject({ total: 0 });
+    type("bann");
+    expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-3" });
+    type("");
+    type("bann");
+    expect(adapter.getSnapshot()).toMatchObject({ activeUnitId: "unit-1" });
+  });
+
+  it("keeps the reader's match when a letter is put in front of the words", () => {
+    const { adapter, setRows } = createChatFindTestAdapter({
+      tileInstanceId: "chat-tile-front-letter",
+      revealMatch: vi.fn(),
+      reconcileMatch: vi.fn(),
+      clearReveal: vi.fn(),
+      getMountedMessageRoot: () => null,
+      getMountedUnitRoot: () => null,
+    });
+    setRows([
+      testRow("row-1", "unit-1", "xneedle"),
+      testRow("row-2", "unit-2", "xneedle"),
+    ]);
+    void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+
+    void adapter.search({ requestId: 2, query: "xneedle", matchCase: false });
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 2 });
+  });
+
+  it("starts from what the reader sees once they let go of the match", () => {
+    const { adapter, setRows, setTopVisibleMessageId } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-let-go",
+        revealMatch: vi.fn(),
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows(ROWS_AROUND_A_READER);
+    void adapter.search({ requestId: 1, query: "alph", matchCase: false });
+    adapter.dismissActiveMatch();
+    setTopVisibleMessageId("row-4");
+
+    void adapter.search({ requestId: 2, query: "alpha", matchCase: false });
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 3, total: 3 });
+  });
+
+  it("starts at the last match for a reader at a message below every row", () => {
+    const { adapter, setRows, setTopVisibleMessageId } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-below-rows",
+        revealMatch: vi.fn(),
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows([
+      testRow("row-1", "unit-1", "alpha"),
+      testRow("row-2", "unit-2", "alpha alpha"),
+    ]);
+    setTopVisibleMessageId("row-not-loaded");
+
+    void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 3, total: 3 });
+  });
+
+  it("starts at the first match once the chosen match's message is gone", () => {
+    const { adapter, setRows, setRowsUnannounced } = createChatFindTestAdapter({
+      tileInstanceId: "chat-tile-kept-message-gone",
+      revealMatch: vi.fn(),
+      reconcileMatch: vi.fn(),
+      clearReveal: vi.fn(),
+      getMountedMessageRoot: () => null,
+      getMountedUnitRoot: () => null,
+    });
+    setRows([testRow("row-1", "unit-1", "alpha")]);
+    void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
+
+    setRowsUnannounced([testRow("row-2", "unit-2", "alpha alpha")]);
+    void adapter.search({ requestId: 2, query: "alpha", matchCase: false });
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 2 });
+  });
+
+  it("only counts a replayed search, until the reader's next step", () => {
+    const revealMatch = vi.fn();
+    const { adapter, setRows, setTopVisibleMessageId } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-count-only",
+        revealMatch,
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows(ROWS_AROUND_A_READER);
+    setTopVisibleMessageId("row-2");
+
+    void adapter.countOnly(() =>
+      adapter.search({ requestId: 1, query: "alpha", matchCase: false }),
+    );
+    expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 3 });
+    // The bar repeats words typed just before the view was drawn.
+    void adapter.search({ requestId: 2, query: "alpha", matchCase: false });
+    expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 3 });
+
+    setRows([...ROWS_AROUND_A_READER, testRow("row-6", "unit-6", "alpha")]);
+    expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 4 });
+    expect(revealMatch).not.toHaveBeenCalled();
+
+    void adapter.next();
+    expect(adapter.getSnapshot().current).toBe(2);
+    expect(revealMatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "row-2" }),
+    );
+    void adapter.next();
+    expect(adapter.getSnapshot().current).toBe(3);
+
+    // Only a repeat of what was counted is held back: not another match case,
+    // and not other words.
+    for (const { query, matchCase } of [
+      { query: "alpha", matchCase: true },
+      { query: "gamma", matchCase: false },
+    ]) {
+      void adapter.countOnly(() =>
+        adapter.search({ requestId: 3, query: "alpha", matchCase: false }),
+      );
+      void adapter.search({ requestId: 4, query, matchCase });
+      expect(adapter.getSnapshot().current).toBeGreaterThan(0);
+    }
+  });
+
+  it("only counts while the chat is off screen, until the reader's next step", () => {
+    const revealMatch = vi.fn();
+    const { adapter, setRows, setTopVisibleMessageId, setOnScreen } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-off-screen",
+        revealMatch,
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows(ROWS_AROUND_A_READER);
+    setTopVisibleMessageId("row-2");
+    setOnScreen(false);
+
+    void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
+    expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 3 });
+    expect(revealMatch).not.toHaveBeenCalled();
+
+    setOnScreen(true);
+    void adapter.next();
+    expect(adapter.getSnapshot()).toMatchObject({ current: 2, total: 3 });
+    expect(revealMatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "row-2" }),
+    );
   });
 
   it("does not rebuild the projection on message changes while the bar is closed", () => {
@@ -1055,6 +1293,14 @@ describe("chat find adapter", () => {
     expect(adapter.getSnapshot().total).toBe(2);
   });
 });
+
+const ROWS_AROUND_A_READER: ReadonlyArray<ChatFindRow> = [
+  testRow("row-1", "unit-1", "alpha"),
+  testRow("row-2", "unit-2", "alpha"),
+  testRow("row-3", "unit-3", "gamma"),
+  testRow("row-4", "unit-4", "alpha"),
+  testRow("row-5", "unit-5", "gamma"),
+];
 
 function activeHighlightParent(
   registry: MockHighlightRegistry,
@@ -1116,14 +1362,20 @@ interface ChatFindTestAdapter {
   // renderer's per-message layout effect. The adapter only rebuilds matches
   // while a find session is active, so this is a no-op for a closed bar.
   readonly setRows: (rows: ReadonlyArray<ChatFindRow>) => void;
+  // A helper's conversation opening over the chat searches again with no
+  // rows-changed notice first, so the old matches are still held.
+  readonly setRowsUnannounced: (rows: ReadonlyArray<ChatFindRow>) => void;
   // Number of times the adapter has pulled rows from the supplier - used to
   // prove a closed find session does no projection work.
   readonly getRowsCalls: () => number;
+  readonly getReleaseRowsCalls: () => number;
   // Stand in for a windowed transcript that only partly hydrated. Mirrors the
   // renderer, which recomputes the caveat from the CURRENT window every time
   // the adapter asks.
   readonly setCoverageMessage: (next: string | null) => void;
   readonly getCoverageCalls: () => number;
+  readonly setTopVisibleMessageId: (next: string) => void;
+  readonly setOnScreen: (next: boolean) => void;
 }
 
 function createChatFindTestAdapter(
@@ -1131,13 +1383,19 @@ function createChatFindTestAdapter(
 ): ChatFindTestAdapter {
   let rows: ReadonlyArray<ChatFindRow> = [];
   let getRowsCalls = 0;
+  let releaseRowsCalls = 0;
   let coverageMessage: string | null = null;
   let getCoverageCalls = 0;
+  let topVisibleMessageId: string | null = null;
+  let onScreen = true;
   const adapter = createChatFindAdapter({
     tileInstanceId: callbacks.tileInstanceId,
     getRows: () => {
       getRowsCalls += 1;
       return rows;
+    },
+    releaseRows: () => {
+      releaseRowsCalls += 1;
     },
     getCoverageMessage: () => {
       getCoverageCalls += 1;
@@ -1152,6 +1410,8 @@ function createChatFindTestAdapter(
     getPlacement: () => FULLY_LOADED_TRANSCRIPT,
     getQueuePauseReasonSupport: () => null,
     getReaderNavigationGeneration: () => 0,
+    getTopVisibleMessageId: () => topVisibleMessageId,
+    isOnScreen: () => onScreen,
     indexDemand: new ChatFindIndexDemandSource(),
     jumpToIndexHit: () => undefined,
     readIndexHit: () => undefined,
@@ -1162,11 +1422,21 @@ function createChatFindTestAdapter(
       rows = next;
       adapter.notifyRowsChanged();
     },
+    setRowsUnannounced: (next) => {
+      rows = next;
+    },
     getRowsCalls: () => getRowsCalls,
+    getReleaseRowsCalls: () => releaseRowsCalls,
     setCoverageMessage: (next) => {
       coverageMessage = next;
     },
     getCoverageCalls: () => getCoverageCalls,
+    setTopVisibleMessageId: (next) => {
+      topVisibleMessageId = next;
+    },
+    setOnScreen: (next) => {
+      onScreen = next;
+    },
   };
 }
 

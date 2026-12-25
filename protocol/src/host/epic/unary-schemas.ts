@@ -6,6 +6,7 @@ import {
   chatRunSettingsStrictSchema,
 } from "@traycer/protocol/persistence/epic/foundation";
 import { browserAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/messages";
+import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
 /**
  * Host ↔ client wire shapes for the `epic.*` RPC surface.
  *
@@ -1977,42 +1978,6 @@ export const teamShareGrantSchema = lazySchema(() =>
 );
 export type TeamShareGrant = z.infer<typeof teamShareGrantSchema>;
 
-// ─── Unified artifact light (RPC registry only) ──────────────────────────────
-// Specs, tickets, stories, and reviews share mostly the same catalog
-// fields, differing only in two optional columns (`assignee` and `status`).
-// The `epic.*` RPC surface uses a single `kind` discriminator rather than
-// four per-kind top-level schemas.
-
-export const epicArtifactLightSchema = lazySchema(() =>
-  z.object({
-    kind: EpicArtifactKindSchemaPreHtml,
-    id: z.string(),
-    epicId: z.string(),
-    title: z.string(),
-    createdAt: z.number(),
-    updatedAt: z.number(),
-    createdBy: z.string(),
-    assignee: z.string().optional(),
-    status: z.optional(TicketStatusSchemaPreCancelled),
-  }),
-);
-export type EpicArtifactLight = z.infer<typeof epicArtifactLightSchema>;
-
-export const epicArtifactLightDeltaSchema = lazySchema(() =>
-  z.object({
-    kind: EpicArtifactKindSchemaPreHtml,
-    id: z.string(),
-    epicId: z.string(),
-    title: z.string().optional(),
-    updatedAt: z.number().optional(),
-    assignee: z.string().optional(),
-    status: z.optional(TicketStatusSchemaPreCancelled),
-  }),
-);
-export type EpicArtifactLightDelta = z.infer<
-  typeof epicArtifactLightDeltaSchema
->;
-
 // ─── Artifact CRUD (epic.createArtifact / deleteArtifact / updateArtifactStatus / renameArtifact) ──
 
 export const createArtifactRequestSchemaPreHtml = lazySchema(() =>
@@ -2988,39 +2953,65 @@ export const commentAnchorSchemaPreCanvasPoint = lazySchema(() =>
       }),
   ]),
 );
+const elementAnchorSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("element"),
+    artboard: z.string(),
+    elementId: z.string(),
+    label: z.string(),
+  }),
+);
+const textAnchorSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("text"),
+      artboard: z.string(),
+      elementId: z.string(),
+      startOffset: z.number().int().nonnegative(),
+      endOffset: z.number().int().nonnegative(),
+      label: z.string(),
+    })
+    .refine((anchor) => anchor.endOffset >= anchor.startOffset, {
+      message: "Text anchor end must not precede its start",
+      path: ["endOffset"],
+    }),
+);
+const canvasPointAnchorSchemaPreNoteId = lazySchema(() =>
+  z.object({
+    kind: z.literal("canvas-point"),
+    page: z.string(),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    label: z.string(),
+  }),
+);
+/**
+ * `noteId` is the drawn item the comment is on: its key under `notes` in the
+ * canvas's layout. `x` and `y` stay the spot that was clicked, which is all a
+ * reader without the item, or without this field, has to go by.
+ */
+const canvasPointAnchorSchema = lazySchema(() =>
+  canvasPointAnchorSchemaPreNoteId.extend({ noteId: z.string().optional() }),
+);
 /**
  * 1.3 adds `canvas-point`: a spot pinned on a canvas page outside every
  * board, in canvas-space coordinates. 1.2 keeps its frozen anchor union.
  */
+const commentAnchorSchemaPreNoteId = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("artifact") }),
+    canvasPointAnchorSchemaPreNoteId,
+    elementAnchorSchema,
+    textAnchorSchema,
+  ]),
+);
+/** The anchor a thread stores, with the drawn item a point is on. */
 export const commentAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("artifact") }),
-    z.object({
-      kind: z.literal("canvas-point"),
-      page: z.string(),
-      x: z.number().finite(),
-      y: z.number().finite(),
-      label: z.string(),
-    }),
-    z.object({
-      kind: z.literal("element"),
-      artboard: z.string(),
-      elementId: z.string(),
-      label: z.string(),
-    }),
-    z
-      .object({
-        kind: z.literal("text"),
-        artboard: z.string(),
-        elementId: z.string(),
-        startOffset: z.number().int().nonnegative(),
-        endOffset: z.number().int().nonnegative(),
-        label: z.string(),
-      })
-      .refine((anchor) => anchor.endOffset >= anchor.startOffset, {
-        message: "Text anchor end must not precede its start",
-        path: ["endOffset"],
-      }),
+    canvasPointAnchorSchema,
+    elementAnchorSchema,
+    textAnchorSchema,
   ]),
 );
 export type CommentAnchor = z.infer<typeof commentAnchorSchema>;
@@ -3032,18 +3023,179 @@ export const createCommentThreadRequestSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor; 1.2 keeps its frozen union. */
-export const createCommentThreadRequestSchema = lazySchema(() =>
+export const createCommentThreadRequestSchemaPreIds = lazySchema(() =>
   createCommentThreadRequestSchemaPreAnchor.extend({
-    anchor: commentAnchorSchema.optional(),
+    anchor: commentAnchorSchemaPreNoteId.optional(),
   }),
+);
+
+const commentClientIdSchema = lazySchema(() => z.uuid());
+
+/**
+ * Writes `anchor.elementId` as the `data-tid` of the element at this position,
+ * in the same call as the comment. The position is read against the board
+ * bytes that hash to `servedSha256`.
+ */
+export const commentAnchorInsertSchema = lazySchema(() =>
+  z.object({
+    boardPath: artifactManifestPathSchema,
+    servedSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    startTagOffset: z.number().int().nonnegative(),
+    tagName: z.string().min(1),
+  }),
+);
+export type CommentAnchorInsert = z.infer<typeof commentAnchorInsertSchema>;
+
+/** An id that is already in the board may have any form; one to be written is a UUID. */
+function insertedElementIdIsUuid(anchor: {
+  readonly elementId: string;
+  readonly insert?: CommentAnchorInsert | undefined;
+}): boolean {
+  return (
+    anchor.insert === undefined ||
+    commentClientIdSchema.safeParse(anchor.elementId).success
+  );
+}
+const INSERTED_ELEMENT_ID_ISSUE = {
+  message: "An element id to insert must be a UUID",
+  path: ["elementId"],
+};
+
+/** The comment points at `artboard`, so its id is written there and nowhere else. */
+function insertIsOnAnchorBoard(anchor: {
+  readonly artboard: string;
+  readonly insert?: CommentAnchorInsert | undefined;
+}): boolean {
+  return (
+    anchor.insert === undefined || anchor.insert.boardPath === anchor.artboard
+  );
+}
+const INSERT_BOARD_ISSUE = {
+  message: "An element id must be inserted in the board the anchor names",
+  path: ["insert", "boardPath"],
+};
+
+const insertableElementAnchorSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("element"),
+      artboard: z.string(),
+      elementId: z.string(),
+      label: z.string(),
+      insert: commentAnchorInsertSchema.optional(),
+    })
+    .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE)
+    .refine(insertIsOnAnchorBoard, INSERT_BOARD_ISSUE),
+);
+const insertableTextAnchorSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("text"),
+      artboard: z.string(),
+      elementId: z.string(),
+      startOffset: z.number().int().nonnegative(),
+      endOffset: z.number().int().nonnegative(),
+      label: z.string(),
+      insert: commentAnchorInsertSchema.optional(),
+    })
+    .refine((anchor) => anchor.endOffset >= anchor.startOffset, {
+      message: "Text anchor end must not precede its start",
+      path: ["endOffset"],
+    })
+    .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE)
+    .refine(insertIsOnAnchorBoard, INSERT_BOARD_ISSUE),
+);
+/** The anchor a 1.4 create sends; 1.5 adds the drawn item a point is on. */
+const createCommentThreadAnchorSchemaPreNoteId = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("artifact") }),
+    canvasPointAnchorSchemaPreNoteId,
+    insertableElementAnchorSchema,
+    insertableTextAnchorSchema,
+  ]),
+);
+/**
+ * The anchor a create sends: {@link commentAnchorSchema} plus `insert`.
+ * `insert` is an instruction for the call, never part of the stored anchor.
+ */
+export const createCommentThreadAnchorSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("artifact") }),
+    canvasPointAnchorSchema,
+    insertableElementAnchorSchema,
+    insertableTextAnchorSchema,
+  ]),
+);
+export type CreateCommentThreadAnchor = z.infer<
+  typeof createCommentThreadAnchorSchema
+>;
+
+function insertHasIds(request: {
+  readonly anchor?: CreateCommentThreadAnchor | undefined;
+  readonly ids?: object | undefined;
+}): boolean {
+  const { anchor, ids } = request;
+  return (
+    ids !== undefined ||
+    anchor === undefined ||
+    !("insert" in anchor) ||
+    anchor.insert === undefined
+  );
+}
+
+const createCommentIdsSchema = lazySchema(() =>
+  z.object({
+    threadId: commentClientIdSchema,
+    commentId: commentClientIdSchema,
+  }),
+);
+const INSERT_IDS_ISSUE = {
+  message: "Inserting an element id needs the caller's ids",
+  path: ["ids"],
+};
+/**
+ * 1.4 lets the caller choose the thread and comment ids, which make a repeated
+ * create of the same comment write nothing, and insert the element's id.
+ * `insert` is refused without `ids`: a create that writes the page must be one
+ * its repeat can be matched to.
+ */
+export const createCommentThreadRequestSchemaPreNoteId = lazySchema(() =>
+  createCommentThreadRequestSchemaPreAnchor
+    .extend({
+      anchor: createCommentThreadAnchorSchemaPreNoteId.optional(),
+      ids: createCommentIdsSchema.optional(),
+    })
+    .refine(insertHasIds, INSERT_IDS_ISSUE),
+);
+/** 1.5 adds the drawn item a canvas-point anchor is on; 1.4 stays frozen. */
+export const createCommentThreadRequestSchema = lazySchema(() =>
+  createCommentThreadRequestSchemaPreAnchor
+    .extend({
+      anchor: createCommentThreadAnchorSchema.optional(),
+      ids: createCommentIdsSchema.optional(),
+    })
+    .refine(insertHasIds, INSERT_IDS_ISSUE),
 );
 export type CreateCommentThreadRequest = z.infer<
   typeof createCommentThreadRequestSchema
 >;
 
-export const createCommentThreadResponseSchema = lazySchema(() =>
+export const createCommentThreadResponseSchemaPreIds = lazySchema(() =>
   z.object({
     threadId: z.string(),
+  }),
+);
+/**
+ * 1.4 names the comment. `board` is present when this call inserted the
+ * element's id, with the hash of the board it wrote.
+ */
+export const createCommentThreadResponseSchema = lazySchema(() =>
+  createCommentThreadResponseSchemaPreIds.extend({
+    /** Empty when the peer is below 1.4 and did not report it. */
+    commentId: z.string(),
+    board: z
+      .object({ sha256After: z.string().regex(/^[0-9a-f]{64}$/) })
+      .optional(),
   }),
 );
 export type CreateCommentThreadResponse = z.infer<
@@ -3219,7 +3371,7 @@ export const commentThreadDataSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor kind; 1.2 keeps its frozen enum. */
-export const commentThreadDataSchema = lazySchema(() =>
+const commentThreadDataSchemaPreNoteId = lazySchema(() =>
   commentThreadDataSchemaPreCanvasPoint.extend({
     anchorKind: z
       .enum(["artifact", "canvas-point", "element", "text"])
@@ -3229,6 +3381,10 @@ export const commentThreadDataSchema = lazySchema(() =>
     x: z.number().finite().optional(),
     y: z.number().finite().optional(),
   }),
+);
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const commentThreadDataSchema = lazySchema(() =>
+  commentThreadDataSchemaPreNoteId.extend({ noteId: z.string().optional() }),
 );
 
 export const commentThreadWireSchemaPreAnchor = lazySchema(() =>
@@ -3243,6 +3399,11 @@ export const commentThreadWireSchemaPreAnchor = lazySchema(() =>
 export const commentThreadWireSchemaPreCanvasPoint = lazySchema(() =>
   commentThreadWireSchemaPreAnchor.extend({
     data: commentThreadDataSchemaPreCanvasPoint,
+  }),
+);
+export const commentThreadWireSchemaPreNoteId = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreNoteId,
   }),
 );
 export const commentThreadWireSchema = lazySchema(() =>
@@ -3278,6 +3439,12 @@ export const listCommentThreadsResponseSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor kind; 1.2 keeps its frozen enum. */
+export const listCommentThreadsResponseSchemaPreNoteId = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreNoteId),
+  }),
+);
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
 export const listCommentThreadsResponseSchema = lazySchema(() =>
   listCommentThreadsResponseSchemaPreAnchor.extend({
     threads: z.array(commentThreadWireSchema),

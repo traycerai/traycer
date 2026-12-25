@@ -403,6 +403,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
     },
     composer: {
       sessionSettingsSeed: SETTINGS,
+      supplyFiles: () => null,
       fallbackSettingsSeed: SETTINGS,
       nodeId: WORKER_ID,
       isActive: true,
@@ -533,6 +534,7 @@ export function BotsPane(): ReactNode {
               isActive={isFront}
               sendDisabled={false}
               sendDisabledHint={null}
+              sendDisabledNotice="toast"
               mentionRoots={[]}
               runWorkingDirectory={null}
               fallbackToGlobalMentionRoots={false}
@@ -549,6 +551,7 @@ export function BotsPane(): ReactNode {
               steerProtocolSupported={false}
               autoPermissionModeProtocolSupported={null}
               ultracodeProtocolSupported={false}
+              supplyFiles={() => null}
               getDraftBlobBridgeSupported={() => false}
               getActiveTurnForSteer={() => null}
               editingQueueItemId={null}

@@ -8,14 +8,7 @@ import {
   newWorld,
 } from "./environment-connectors-github-test-support";
 import { Fragment, createElement } from "react";
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import { expect } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
@@ -48,6 +41,14 @@ import {
   poolSource,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+import {
+  connectorNamed,
+  standingOf,
+  offeredBy,
+  rowButton,
+  waitForOffer,
+  choose,
+} from "./connector-list-test-support";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 
 export const REVISION_POLL_MS = 5_000;
@@ -149,67 +150,14 @@ export function slackServiceRow(
   };
 }
 
-/** All rendered list items whose display title matches `label` exactly. */
-export function itemsNamed(label: string): HTMLElement[] {
-  return screen
-    .getAllByRole("listitem")
-    .filter(
-      (item) => within(item).queryByText(label, { exact: true }) !== null,
-    );
-}
-
-/** The single rendered list item named `label`, throwing otherwise. */
-export function requireSingleItem(label: string): HTMLElement {
-  const matches = itemsNamed(label);
-  expect(matches).toHaveLength(1);
-  const item = matches.at(0);
-  if (item === undefined) throw new Error(`Missing list item for ${label}.`);
-  return item;
-}
-
-/** What a row lets a person press, leaving out the buttons that only expand something. */
-export function rowActions(row: HTMLElement): string[] {
-  return within(row)
-    .queryAllByRole("button")
-    .filter((button) => !button.hasAttribute("aria-expanded"))
-    .map((button) => button.getAttribute("aria-label") ?? button.textContent);
-}
-
-/** The group heading a rendered row is listed under, or "" before headings draw. */
-export function headingOver(row: HTMLElement): string {
-  let node = row.previousElementSibling;
-  while (node !== null && node.getAttribute("role") !== "presentation")
-    node = node.previousElementSibling;
-  return node?.textContent ?? "";
-}
-
 /** Asserts that a rendered row shows active return wait controls for `name`. */
 export function expectWaitingRow(row: HTMLElement, name: string): void {
-  expect(within(row).getByText(`Waiting for ${name}`)).toBeTruthy();
+  expect(standingOf(row)).toBe(`Waiting for ${name}`);
+  // "Having trouble?" only opens a menu, so `offeredBy` leaves it out.
+  expect(offeredBy(row)).toEqual(["Cancel"]);
   expect(
-    within(row).getByRole("button", { name: "Enter return code" }),
+    within(row).getByRole("button", { name: "Having trouble?" }),
   ).toBeTruthy();
-  expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
-}
-
-/** Asserts that `row` is a plain catalogue row without switch, Remove, or Disconnect. */
-export function expectPlainRow(row: HTMLElement, label: string): void {
-  expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
-  expect(within(row).queryByRole("button", { name: "Disconnect" })).toBeNull();
-  expect(within(row).queryByRole("switch")).toBeNull();
-  expect(
-    within(row).queryByRole("button", { name: `Remove ${label}` }),
-  ).toBeNull();
-  expect(within(row).queryByText("Connected", { exact: true })).toBeNull();
-}
-
-/** Asserts that `row` is a plain catalogue row with enabled Connect. */
-export function expectPlainConnectRow(row: HTMLElement, label: string): void {
-  expectPlainRow(row, label);
-  expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
-    "disabled",
-    false,
-  );
 }
 
 export function mountEnvPage(options: {
@@ -255,6 +203,9 @@ export function defaultSlackDisconnectedService(): EnvironmentConnectorSummary {
 }
 
 export const REFUSED_LINE = "This connector changed. Try again.";
+/** What a row of the list says for a Connect refused as changed. */
+export const LIST_CHANGED_LINE =
+  "The connector changed while you were connecting";
 export const SERVICES_READ = `GET ${CONNECTOR_SERVICES_PATH}`;
 export const CUSTOM_NAME = "my-tools";
 const CUSTOM_SERVER_ID = "33333333-3333-4333-8333-333333333333";
@@ -394,15 +345,14 @@ export async function settled(harness: TeamPageHarness): Promise<void> {
   });
 }
 
-export async function press(row: string, button: string): Promise<void> {
-  const control = await waitFor(() => {
-    const found = within(requireSingleItem(row)).getByRole("button", {
-      name: button,
-    });
-    expect(found).toHaveProperty("disabled", false);
-    return found;
+/** Does `action` on the connector named `name` once it is offered and free. */
+export async function press(name: string, action: string): Promise<void> {
+  await waitForOffer(() => {
+    const row = connectorNamed(name);
+    expect(offeredBy(row)).toContain(action);
+    expect(rowButton(row, action)?.hasAttribute("disabled")).not.toBe(true);
   });
-  fireEvent.click(control);
+  choose(connectorNamed(name), action);
 }
 
 /** Answers every request to `route` with `answer` until the returned restore. */
@@ -423,4 +373,88 @@ export async function rereadServices(harness: TeamPageHarness): Promise<void> {
       queryKey: connectorServicesEnvironmentKey("env-a"),
     }),
   );
+}
+
+export const HELD_INSTALL_SNAPSHOT = {
+  tools: null,
+  install: {
+    installKey: "ee0a1111-2222-4333-8444-555566667777",
+    ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+    credentialRevision: 7,
+  },
+} as const;
+
+export function disconnectRoute(provider: string): string {
+  return `POST /api/v3/environments/env-a/connector-services/${provider}/disconnect`;
+}
+
+/** A service's row holding one install, until its disconnect lands. */
+export function mountHeldServiceRow(options: {
+  readonly provider: "discord" | "sentry" | "teams";
+  readonly status: "connected" | "awaiting_approval";
+  readonly teamsAddUrl: string | null;
+  readonly role: "editor" | "viewer";
+}): {
+  readonly harness: TeamPageHarness;
+  readonly connect: () => void;
+  readonly leave: () => void;
+} {
+  negotiateMethods(ALL_METHODS);
+  const { provider, teamsAddUrl } = options;
+  let status = options.status;
+  let held = true;
+  const harness = mountSignedInTeamPage(
+    poolSource(options.role),
+    handlers({ servers: () => [], hostServers: [] }),
+  );
+  const heldRow = () => ({
+    catalogueId: provider,
+    tools: null,
+    events: {
+      status,
+      installs: [
+        {
+          id: HELD_INSTALL_SNAPSHOT.install.installKey,
+          environmentId: "env-a",
+          provider,
+          vendorAccountId: "tenant-1",
+          vendorAccountLabel: null,
+          botAddress: null,
+          status,
+          statusReason: null,
+        },
+      ],
+    },
+    actionSnapshot: HELD_INSTALL_SNAPSHOT,
+    ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
+  });
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+    status: 200,
+    text: JSON.stringify({
+      connectors: [
+        held
+          ? heldRow()
+          : {
+              catalogueId: provider,
+              tools: null,
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+            },
+      ],
+    }),
+  }));
+  harness.cloudResponses.set(disconnectRoute(provider), () => {
+    held = false;
+    return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
+  });
+  const view = render(createElement(EnvironmentMcpServersPage), {
+    wrapper: harness.Wrapper,
+  });
+  return {
+    harness,
+    leave: view.unmount,
+    connect: () => {
+      status = "connected";
+    },
+  };
 }

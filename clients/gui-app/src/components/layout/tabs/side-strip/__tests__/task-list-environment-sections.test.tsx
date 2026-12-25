@@ -39,6 +39,13 @@ import {
 
 const queryClient = new QueryClient();
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
     tasks: world.tasks,
@@ -65,6 +72,12 @@ vi.mock(
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => ({ getActiveHostId: () => null }),
+}));
+// The task hover card reads its host's client through this module. The real
+// `@/lib/host` index imports it too, so whether it sees the mock above depends
+// on which module loads `@/lib/host` first; mocking it directly does not.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
 }));
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =

@@ -1,11 +1,16 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import { useMemo, type ReactElement } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
 } from "@/components/chat/chat-messages";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
+import {
+  withWorkerSkillChanges,
+  workerSkillChangesByTurn,
+} from "@/components/chat/worker-skill-changes";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
@@ -13,9 +18,14 @@ import {
   CourierOldHistoryContext,
   CourierSkinContext,
 } from "@/components/courier/courier-skin-context";
+import {
+  TileFindContext,
+  type TileFindContextValue,
+} from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   OrdinalRange,
@@ -40,10 +50,14 @@ export interface SceneProps {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
+  /** Whether a windowed list is bound to its host, which mounts find's index sources. */
+  readonly boundWhenWindowed: boolean;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly scrollRequest: ChatMessageScrollRequest | null;
   readonly oldHistory: ChatOldHistory | null;
   readonly messages: readonly ChatMessage[];
+  /** What the bot's workers changed, laid into `messages` as the tile does. */
+  readonly workerSkillChanges: readonly WorkerSkillChange[];
   /** The browser height cap the list slices a long chat under; `null` keeps it whole. */
   readonly heightCap: number | null;
   /** Whether the list draws the bots view; `false` is the Detailed view's transcript. */
@@ -53,6 +67,8 @@ export interface SceneProps {
   readonly getMessageActions:
     | ((message: ChatMessage) => ChatMessageActions | null)
     | null;
+  /** The tile find the list registers its search with; `null` offers none. */
+  readonly tileFind: TileFindContextValue | null;
   /** The viewport report the list makes, as the tile hands it to the session store. */
   readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
 }
@@ -64,7 +80,20 @@ function noMessageActions(): null {
 function Scene(props: SceneProps): ReactElement {
   const drillIn = useSubagentDrillIn(true);
   // The windowed line reads a host connection these tests do not provide.
-  const windowed = props.transcriptWindow !== null;
+  const unbound = props.transcriptWindow !== null && !props.boundWhenWindowed;
+  const workerSkillChanges = useMemo(
+    () =>
+      workerSkillChangesByTurn(
+        props.workerSkillChanges,
+        props.messages,
+        props.transcriptWindow,
+      ),
+    [props.messages, props.transcriptWindow, props.workerSkillChanges],
+  );
+  const messages = useMemo(
+    () => withWorkerSkillChanges(props.messages, workerSkillChanges),
+    [props.messages, workerSkillChanges],
+  );
   return (
     <CourierSkinContext value={props.courierSkin}>
       <CourierOldHistoryContext value={props.oldHistory}>
@@ -74,7 +103,7 @@ function Scene(props: SceneProps): ReactElement {
           sessionHostId={props.hostId}
           messageInput
           loaded
-          messages={props.messages}
+          messages={messages}
           transcriptWindow={props.transcriptWindow}
         >
           <div
@@ -83,37 +112,43 @@ function Scene(props: SceneProps): ReactElement {
             data-group-id="pane-fold"
             style={{ height: 700, width: 800 }}
           >
-            <ElementHeightCapOverrideContext value={props.heightCap}>
-              <ChatMessages
-                // As the chat tile keys it: the conversation and the full
-                // transcript list different rows, so a switch remounts the list.
-                key={props.courierSkin ? "courier" : "transcript"}
-                taskTitle="Old bot"
-                taskId={props.chatId}
-                epicId={props.epicId}
-                hostId={windowed ? null : props.hostId}
-                payerHostId={windowed ? null : props.hostId}
-                messages={props.messages}
-                transcriptWindow={props.transcriptWindow}
-                onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
-                onFindReadOrdinalChange={() => undefined}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={props.getMessageActions ?? noMessageActions}
-                nextStepActions={null}
-                instanceId="instance-fold"
-                visible={props.visible}
-                systemOverlayActive={false}
-                scrollRequest={props.scrollRequest}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={80}
-                subagentDrillIn={drillIn}
-              />
-            </ElementHeightCapOverrideContext>
+            <WorkerSkillChangesContext value={workerSkillChanges}>
+              <ElementHeightCapOverrideContext value={props.heightCap}>
+                <ChatMessages
+                  // As the chat tile keys it: the conversation and the full
+                  // transcript list different rows, so a switch remounts the list.
+                  key={props.courierSkin ? "courier" : "transcript"}
+                  taskTitle="Old bot"
+                  taskId={props.chatId}
+                  epicId={props.epicId}
+                  hostId={unbound ? null : props.hostId}
+                  payerHostId={unbound ? null : props.hostId}
+                  messages={messages}
+                  transcriptWindow={props.transcriptWindow}
+                  onVisibleOrdinalRangeChange={
+                    props.onVisibleOrdinalRangeChange
+                  }
+                  onFindReadOrdinalChange={() => undefined}
+                  baselineEpoch={0}
+                  hydrationSequence={0}
+                  coldRewrittenMessageIds={new Set()}
+                  backgroundItems={undefined}
+                  getMessageActions={
+                    props.getMessageActions ?? noMessageActions
+                  }
+                  nextStepActions={null}
+                  instanceId="instance-fold"
+                  visible={props.visible}
+                  systemOverlayActive={false}
+                  scrollRequest={props.scrollRequest}
+                  onScrollRequestSettled={null}
+                  onReaderMoved={null}
+                  layoutHandleRef={null}
+                  composerOverlayHeight={80}
+                  subagentDrillIn={drillIn}
+                />
+              </ElementHeightCapOverrideContext>
+            </WorkerSkillChangesContext>
           </div>
         </CourierConversationScope>
       </CourierOldHistoryContext>
@@ -134,7 +169,9 @@ export function SceneProviders(props: SceneProvidersProps): ReactElement {
       <TooltipProvider>
         <EpicSessionContext value={props.handle}>
           <TabHostContext value={props.scene.hostId}>
-            <Scene {...props.scene} />
+            <TileFindContext value={props.scene.tileFind}>
+              <Scene {...props.scene} />
+            </TileFindContext>
           </TabHostContext>
         </EpicSessionContext>
       </TooltipProvider>

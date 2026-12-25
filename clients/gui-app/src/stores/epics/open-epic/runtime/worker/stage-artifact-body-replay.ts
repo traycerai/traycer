@@ -17,6 +17,7 @@ import {
   ArrivedEdits,
   NO_SESSION_RECORDS,
   type SessionRecords,
+  type UnansweredDeletes,
 } from "../session-records";
 import { ServedBody } from "./served-body";
 import { statePlacing } from "./own-body-edits";
@@ -57,12 +58,13 @@ type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
 
-/** Reads `update` into `doc`, with what is in `takenBack` deleted. */
+/** Reads `update` into `doc`, without what the writer typed and took back. */
 function readWithout(
   doc: Y.Doc,
   update: Uint8Array,
-  takenBack: Y.Snapshot["ds"] | undefined,
+  unanswered: UnansweredDeletes | undefined,
 ): void {
+  const takenBack = unanswered?.takenBack;
   if (!takenBack?.clients.size) {
     Y.applyUpdate(doc, update);
     return;
@@ -94,13 +96,13 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   replay: readonly Uint8Array[] | BodyReplayBlocks,
 ): ArtifactBodyReplayPlacement {
-  const takenBack = "translated" in replay ? replay.takenBack : undefined;
+  const unanswered = "translated" in replay ? replay.unanswered : undefined;
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
     try {
-      readWithout(base, source.baseUpdate, takenBack);
-      readWithout(local, source.localUpdate, takenBack);
+      readWithout(base, source.baseUpdate, unanswered);
+      readWithout(local, source.localUpdate, unanswered);
       if (!("translated" in replay))
         for (const update of replay) Y.applyUpdate(local, update);
     } catch {
@@ -251,7 +253,7 @@ function stageSingleCut(
     raw: Uint8Array | undefined;
     binding: string | undefined;
     served: ServedBody;
-    takenBack: Y.Snapshot["ds"] | undefined;
+    unanswered: UnansweredDeletes | undefined;
   },
 ) {
   if (input.work === null) {
@@ -302,11 +304,15 @@ function readArrivedEdits(
     arrived.hold(source, () => readBodyBatchProof(updateOf(source)));
   for (const { source, raw } of refused)
     arrived.hold(source, () => readBodyBatchProof(authoredUpdate(source, raw)));
-  for (const { source, update, cut } of edits)
+  for (const { source, sequence, update, cut } of edits)
     arrived.hold(
       {
         sourceDocGuid: source.docGuid,
         restored: cut?.readHeld?.()?.basis.restored,
+        includedLocalSequence: sequence,
+        get localUpdate() {
+          return cut?.capture()?.localUpdate;
+        },
       },
       () => readBodyBatchProof(update),
     );
@@ -394,14 +400,19 @@ export function stageBodyObligation(
     const raw =
       frames.length === 0 && prior === null ? source.workerUpdate : undefined;
     const hasArrived =
-      input.work?.hasArrived(input.binding, replay, raw, arrived) === true;
+      input.work?.hasArrived(
+        input.binding,
+        replay,
+        { raw, typed: undefined },
+        arrived,
+      ) === true;
     const wrote =
       !hasArrived &&
       stageSingleCut(input, replay, sourcePass, {
         raw,
         binding: input.binding,
         served,
-        takenBack: arrived.takenBack(source.sourceDocGuid),
+        unanswered: arrived.unansweredDeletes(source.sourceDocGuid),
       }).wrote;
     for (const [index, edit] of tail.entries()) {
       rendererUpdates.push({
@@ -416,13 +427,20 @@ export function stageBodyObligation(
   /** What was typed since a refused placing was typed on the edits in it. */
   function placeRefused(): void {
     for (const { binding, source, raw } of refused) {
-      if (input.work?.hasArrived(binding, source, raw, arrived) === true)
+      if (
+        input.work?.hasArrived(
+          binding,
+          source,
+          { raw, typed: raw },
+          arrived,
+        ) === true
+      )
         continue;
       const staged = stageSingleCut(input, source, editPass, {
         raw,
         binding,
         served,
-        takenBack: arrived.takenBack(source.sourceDocGuid),
+        unanswered: arrived.unansweredDeletes(source.sourceDocGuid),
       });
       editsPlaced.wrote ||= staged.wrote;
     }
@@ -439,13 +457,21 @@ export function stageBodyObligation(
       throw new Error("The renderer's body edit is no longer owed");
     const { binding } = edit.cut;
     input.work.noteTyped(binding, capture, edit.update);
-    if (input.work.hasArrived(binding, capture, edit.update, arrived)) return;
+    if (
+      input.work.hasArrived(
+        binding,
+        capture,
+        { raw: edit.update, typed: edit.update },
+        arrived,
+      )
+    )
+      return;
     if (capture instanceof SequentialRendererCut) read.inspect([capture]);
     const staged = stageSingleCut(input, capture, editPass, {
       raw: edit.update,
       binding,
       served,
-      takenBack: arrived.takenBack(edit.source.docGuid),
+      unanswered: arrived.unansweredDeletes(edit.source.docGuid),
     });
     editsPlaced.wrote ||= staged.wrote;
   }
@@ -691,7 +717,7 @@ function prepareMarkdownPlacement({
     const placement = placeAuthoredBodyChanges(original, edited, seed, {
       previous: blocks?.previous,
       served: blocks?.served,
-      answered: blocks?.takenBack === undefined,
+      unanswered: blocks?.unanswered,
     });
     shadow.transact(() => {
       writeBodyChildren(

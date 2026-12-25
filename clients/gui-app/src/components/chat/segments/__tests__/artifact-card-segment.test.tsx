@@ -9,6 +9,13 @@ import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 
+import {
+  buildChatFindRows,
+  chatFindSegmentUnitId,
+} from "@/components/chat/chat-find";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { expectUnits } from "@/components/chat/__tests__/chat-find-drawn-units";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 type TestArtifactProjection = {
   readonly id: string;
@@ -100,13 +107,24 @@ const tileNavigation = vi.hoisted(() => ({
 // The card renders its live form only inside an Epic session (the gate asks
 // the session handle); outside one it is inert, which the bot transcript
 // suite covers. This suite is the in-session half.
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => {
-    hookCalls.openEpicHandle += 1;
-    return { epicId: "epic-1" };
-  },
-  useOpenEpicHandle: () => ({ epicId: "epic-1" }),
-}));
+vi.mock("@/providers/use-open-epic-handle", async () => {
+  const { createStore } = await import("zustand/vanilla");
+  const { NO_INDEX_WRITES } =
+    await import("@/stores/epics/artifact-index/index-write-overlay");
+  // One handle for every render, as a session's is: its store answers the
+  // drawn index's `indexWrites` read.
+  const handle = {
+    epicId: "epic-1",
+    store: createStore(() => ({ indexWrites: NO_INDEX_WRITES })),
+  };
+  return {
+    useMaybeOpenEpicHandle: () => {
+      hookCalls.openEpicHandle += 1;
+      return handle;
+    },
+    useOpenEpicHandle: () => handle,
+  };
+});
 vi.mock("@/lib/epic-selectors", () => ({
   useArtifactById: (id: string | null) => {
     hookCalls.artifactById += 1;
@@ -223,6 +241,53 @@ describe("<ArtifactCardSegment />", () => {
     expect(screen.getByText("Auth Spec")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open Auth Spec" })).toBeTruthy();
     expect(screen.queryByText("Open")).toBeNull();
+  });
+
+  it("lights the name find counts, not the card's kind or change", () => {
+    projection.artifacts["a1"] = {
+      id: "a1",
+      kind: "spec",
+      title: "Retry the upload",
+      status: null,
+    };
+    const unitId = chatFindSegmentUnitId("document-1");
+    const [row] = buildChatFindRows(
+      [
+        {
+          ...makeMessage(2, "assistant"),
+          segments: [
+            {
+              id: "document-1",
+              kind: "artifact_operation",
+              operation: "update",
+              artifactKind: "spec",
+              artifactId: "a1",
+              title: "Retry the upload",
+              change: null,
+              changedAt: 1,
+            },
+          ],
+        },
+      ],
+      "artifact-card-tile",
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    );
+    render(
+      <ArtifactCardSegment
+        findUnitId={unitId}
+        operation="update"
+        artifactKind="spec"
+        artifactId="a1"
+        title={null}
+        change={null}
+      />,
+    );
+
+    expectUnits(row.units, { [unitId]: "Retry the upload" }, [
+      "spec",
+      "Updated",
+    ]);
   });
 
   it("shows the file-diff toggle when the artifact has a captured change", () => {

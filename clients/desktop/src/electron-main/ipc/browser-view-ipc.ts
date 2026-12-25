@@ -159,9 +159,11 @@ import {
   type RemoteNetworkAnswer,
 } from "../browser-view/remote-network/remote-networks";
 import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
+import { fetchHostTrustAnchor } from "../browser-view/remote-network/remote-trust-anchor";
 import {
   acknowledgeRemotePartitionForget,
   flushPendingRemotePartitionWriteBack,
+  followListedMachines,
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
@@ -671,13 +673,7 @@ export function registerBrowserViewIpc(
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) {
         return { release: () => undefined };
       }
-      const held = holdBackgroundRendering(window.webContents);
-      return {
-        // A closed window's WebContents throws on any call.
-        release: () => {
-          if (!window.isDestroyed()) held.release();
-        },
-      };
+      return holdBackgroundRendering(window.webContents);
     },
     nativeCaptureDrawSignal,
     // Electron's own box for a page dialog, with its buttons, so a relayed
@@ -1473,6 +1469,16 @@ export function registerBrowserViewIpc(
       if (stillWanted) guestsClosedForWipe.push(...closed);
     },
     lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
+    fetchTrustAnchor: (hostId) => {
+      const principal = jarPlanePrincipal();
+      return principal === null
+        ? Promise.resolve(null)
+        : fetchHostTrustAnchor(
+            bridge.options.authnBaseUrl,
+            principal.token,
+            hostId,
+          );
+    },
     onPartitionDelta: ({ userId, hostId, delta }) =>
       sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
   });
@@ -1582,9 +1588,26 @@ export function registerBrowserViewIpc(
     });
   };
   bridge.authSession.on("change", followAccountForRemoteTabs);
+  let followedListing: ReadonlySet<string> | null = null;
+  const removeProfilesOfGoneMachines = (): void => {
+    const userId = jarPlanePrincipal()?.userId ?? null;
+    const listed = browserSessionsDirectory.listedHostIds();
+    if (userId === null || listed === null || listed === followedListing) {
+      return;
+    }
+    followedListing = listed;
+    void followListedMachines(userId, listed, Date.now()).catch(
+      (error: unknown) => {
+        log.warn("[remote-network] following the listed machines failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+  };
   const stopFollowingDirectoryForRemoteTabs =
     browserSessionsDirectory.subscribe(() => {
       createdRemoteNetworks.followDirectory();
+      removeProfilesOfGoneMachines();
     });
 
   bridge.handleInvoke(

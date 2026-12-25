@@ -1,0 +1,418 @@
+/**
+ * The index export reader: one frozen plan from the serving computer, current
+ * bodies by planned id, and an answer only when the plan ran to its end
+ * under the authority it opened with. Run against a fake stream client that
+ * sends the plan under the contract's credit window and checks every frame
+ * against the protocol's schemas.
+ */
+import { afterEach, describe, expect, it } from "vitest";
+import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type { EpicIndexExportSelectionOpenRequestV10 } from "@traycer/protocol/host/epic/index-export";
+import {
+  createFakeIndexExportStreamClient,
+  endFrame,
+  entryFrame,
+  PLAN_EPOCH,
+  skippedFrame,
+  unavailablePlanFrame,
+  type FakeIndexExportStreamClient,
+  type PlanFrame,
+} from "@/lib/host/test-support/fake-index-export-stream-client";
+import { readIndexedArtifactExport } from "@/lib/artifacts/index-artifact-export";
+
+const EPIC_ID = "epic-export-reader";
+const INTERRUPTED = "The export was interrupted.";
+
+const SELECTION: EpicIndexExportSelectionOpenRequestV10 = {
+  epicId: EPIC_ID,
+  selection: {
+    kind: "selection",
+    selection: { positions: [], include: ["a-1", "a-2"], exclude: [] },
+    includeNested: false,
+  },
+};
+const TASK: EpicIndexExportSelectionOpenRequestV10 = {
+  epicId: EPIC_ID,
+  selection: { kind: "task" },
+};
+
+let client: FakeIndexExportStreamClient;
+let abort: AbortController;
+
+afterEach(() => {
+  abort.abort();
+});
+
+function entry(id: string, parentId: string | null): PlanFrame {
+  return entryFrame({
+    id,
+    parentId,
+    title: `Title ${id}`,
+    authorityEpoch: PLAN_EPOCH,
+  });
+}
+
+function end(entries: number, skipped: number): PlanFrame {
+  return endFrame({ entries, skipped, authorityEpoch: PLAN_EPOCH });
+}
+
+function read(request: EpicIndexExportSelectionOpenRequestV10) {
+  return readIndexedArtifactExport({
+    client: client.stream,
+    request,
+    authorityEpoch: PLAN_EPOCH,
+    signal: abort.signal,
+  });
+}
+
+function bodyOf(id: string): string {
+  return `Body of ${id}`;
+}
+
+function bodyRequest(artifactId: string) {
+  return {
+    epicId: EPIC_ID,
+    artifactId,
+    authorityEpoch: PLAN_EPOCH,
+    identityGuard: null,
+  };
+}
+
+function start(frames: ReadonlyArray<PlanFrame>): void {
+  client = createFakeIndexExportStreamClient();
+  abort = new AbortController();
+  client.servePlan(frames);
+  client.serveBodies((body) => body.emitDoc(bodyOf(body.artifactId)));
+}
+
+describe("readIndexedArtifactExport", () => {
+  it("reads every entry with the planned id and task epoch and counts what it wrote", async () => {
+    start([
+      entry("a-1", null),
+      entry("a-2", "a-1"),
+      entry("a-3", null),
+      end(3, 0),
+    ]);
+
+    const result = await read(SELECTION);
+
+    expect([result.planned, result.read, result.skipped]).toEqual([3, 3, 0]);
+    expect(
+      result.artifacts.map((artifact) => [
+        artifact.id,
+        artifact.title,
+        artifact.parentId,
+        artifact.markdown,
+      ]),
+    ).toEqual([
+      ["a-1", "Title a-1", null, bodyOf("a-1")],
+      ["a-2", "Title a-2", "a-1", bodyOf("a-2")],
+      ["a-3", "Title a-3", null, bodyOf("a-3")],
+    ]);
+    expect(client.plans).toHaveLength(1);
+    expect(client.plans[0].request).toEqual(SELECTION);
+    expect(client.bodies.map((body) => body.request)).toEqual([
+      bodyRequest("a-1"),
+      bodyRequest("a-2"),
+      bodyRequest("a-3"),
+    ]);
+    expect(client.bodies.map((body) => body.version.minor)).toEqual([
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+    ]);
+    // The window is two: one credit, for the first entry, releases the third
+    // frame and the terminal end, and the reader closes the plan at end, so no
+    // later credit is sent for the bodies it was already reading.
+    expect(client.plans[0].grants).toEqual([1]);
+    expect(client.plans[0].closed).toBe(true);
+  });
+
+  it("reads past a keepalive pong that arrives before the body", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) => {
+      body.emitPong();
+      body.emitDoc(bodyOf(body.artifactId));
+    });
+
+    const result = await read(SELECTION);
+
+    expect(result.artifacts.map((artifact) => artifact.markdown)).toEqual([
+      bodyOf("a-1"),
+    ]);
+    expect([result.planned, result.read, result.skipped]).toEqual([1, 1, 0]);
+  });
+
+  it("reads a whole task through the same plan, with no other stream", async () => {
+    start([entry("a-1", null), entry("a-2", null), end(2, 0)]);
+
+    const result = await read(TASK);
+
+    expect(result.artifacts.map((artifact) => artifact.id)).toEqual([
+      "a-1",
+      "a-2",
+    ]);
+    expect(client.plans[0].request).toEqual(TASK);
+    expect(client.opened).toEqual([
+      "epic.index.exportSelection",
+      "artifact.subscribe",
+      "artifact.subscribe",
+    ]);
+  });
+
+  it("reopens a moved body as a new stream with the same ordinary request", async () => {
+    start([entry("a-1", null), entry("a-2", null), end(2, 0)]);
+    client.serveBodies((body) => {
+      if (body.artifactId === "a-1" && body.attempt === 0) {
+        body.emitUnavailable("bodyMoved", true);
+        return;
+      }
+      body.emitDoc(bodyOf(body.artifactId));
+    });
+
+    const result = await read(SELECTION);
+
+    expect(result.artifacts.map((artifact) => artifact.markdown)).toEqual([
+      bodyOf("a-1"),
+      bodyOf("a-2"),
+    ]);
+    expect(client.bodies.map((body) => [body.request, body.closed])).toEqual([
+      [bodyRequest("a-1"), true],
+      [bodyRequest("a-1"), true],
+      [bodyRequest("a-2"), true],
+    ]);
+    expect(client.plans).toHaveLength(1);
+    expect(result.skipped).toBe(0);
+  });
+
+  it("skips a moved body if a reopen could only read the old room", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) => {
+      client.setSchemaVersion("artifact.subscribe", { major: 1, minor: 1 });
+      body.emitUnavailable("bodyMoved", true);
+    });
+
+    const result = await read(SELECTION);
+
+    expect(client.bodies).toHaveLength(1);
+    expect(result.artifacts.map((artifact) => artifact.markdown)).toEqual([
+      null,
+    ]);
+    expect([result.planned, result.read, result.skipped]).toEqual([1, 0, 1]);
+  });
+
+  it("gives a body that moves twice up as skipped rather than opening a third stream", async () => {
+    start([entry("a-1", null), entry("a-2", null), end(2, 0)]);
+    client.serveBodies((body) => {
+      if (body.artifactId === "a-1") {
+        body.emitUnavailable("bodyMoved", true);
+        return;
+      }
+      body.emitDoc(bodyOf(body.artifactId));
+    });
+
+    const result = await read(SELECTION);
+
+    expect(
+      client.bodies.filter((body) => body.artifactId === "a-1"),
+    ).toHaveLength(2);
+    expect(
+      result.artifacts.map((artifact) => [artifact.id, artifact.markdown]),
+    ).toEqual([
+      ["a-1", null],
+      ["a-2", bodyOf("a-2")],
+    ]);
+    expect([result.planned, result.read, result.skipped]).toEqual([2, 1, 1]);
+  });
+
+  it("counts a plan skip and a missing body as skipped, and keeps the missing body as an unread row", async () => {
+    start([
+      entry("a-1", null),
+      skippedFrame({
+        id: "a-9",
+        reason: "notMarkdown",
+        title: "A canvas",
+        authorityEpoch: PLAN_EPOCH,
+      }),
+      entry("a-2", null),
+      end(2, 1),
+    ]);
+    client.serveBodies((body) => {
+      if (body.artifactId === "a-2") {
+        body.emitUnavailable("artifactNotFound", true);
+        return;
+      }
+      body.emitDoc(bodyOf(body.artifactId));
+    });
+
+    const result = await read(SELECTION);
+
+    expect(
+      result.artifacts.map((artifact) => [artifact.id, artifact.markdown]),
+    ).toEqual([
+      ["a-1", bodyOf("a-1")],
+      ["a-2", null],
+    ]);
+    expect([result.planned, result.read, result.skipped]).toEqual([2, 1, 2]);
+    // One credit, for the first entry, releases the last entry and the end;
+    // the plan is closed by then, so the skipped frame's credit is never sent.
+    expect(client.plans[0].grants).toEqual([1]);
+  });
+
+  it("treats a body closed by its caller as skipped", async () => {
+    start([entry("a-1", null), entry("a-2", null), end(2, 0)]);
+    client.serveBodies((body) => {
+      if (body.artifactId === "a-1") {
+        body.closeWith({ kind: "caller" });
+        return;
+      }
+      body.emitDoc(bodyOf(body.artifactId));
+    });
+
+    const result = await read(SELECTION);
+
+    expect(
+      result.artifacts.map((artifact) => [artifact.id, artifact.markdown]),
+    ).toEqual([
+      ["a-1", null],
+      ["a-2", bodyOf("a-2")],
+    ]);
+    expect([result.read, result.skipped]).toEqual([1, 1]);
+  });
+
+  it("refuses a plan the computer cannot make, and reads no body", async () => {
+    start([unavailablePlanFrame()]);
+
+    await expect(read(SELECTION)).rejects.toThrow(
+      "The export plan is not available yet.",
+    );
+
+    expect(client.bodies).toHaveLength(0);
+    expect(client.plans[0].closed).toBe(true);
+  });
+
+  it("is interrupted when a refusal follows entries", async () => {
+    start([entry("a-1", null), unavailablePlanFrame()]);
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+
+    expect(client.plans[0].closed).toBe(true);
+  });
+
+  it("is interrupted when the plan names another authority epoch", async () => {
+    start([
+      entry("a-1", null),
+      entryFrame({
+        id: "a-2",
+        parentId: null,
+        title: "Title a-2",
+        authorityEpoch: "epoch-2",
+      }),
+      end(2, 0),
+    ]);
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+
+    expect(client.plans[0].closed).toBe(true);
+  });
+
+  it("skips a body addressed to a different artifact", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) =>
+      body.emitDocFor("a-2", PLAN_EPOCH, "Body of a-2"),
+    );
+
+    const result = await read(SELECTION);
+
+    expect(result.artifacts.map((artifact) => artifact.markdown)).toEqual([
+      null,
+    ]);
+    expect([result.planned, result.read, result.skipped]).toEqual([1, 0, 1]);
+  });
+
+  it("is interrupted when a body frame names a different authority epoch", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) =>
+      body.emitDocFor("a-1", "epoch-2", bodyOf("a-1")),
+    );
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+  });
+
+  it("is interrupted when an ordinary body open is refused for stale authority", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) =>
+      body.emitUnavailable("staleAuthorityEpoch", true),
+    );
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+
+    expect(client.plans[0].closed).toBe(true);
+    expect(client.bodies.every((body) => body.closed)).toBe(true);
+  });
+
+  it("is interrupted when access to a body ends, and does not call it a skip", async () => {
+    start([entry("a-1", null), end(1, 0)]);
+    client.serveBodies((body) =>
+      body.closeWith({
+        kind: "fatalError",
+        details: {
+          code: "FORBIDDEN",
+          reason: "The task was unshared.",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+        signInVerdict: null,
+      }),
+    );
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+  });
+
+  it("is interrupted when the plan stream drops after it was sent, and does not declare the plan again", async () => {
+    start([entry("a-1", null)]);
+    client.serveBodies(() => undefined);
+    const pending = read(SELECTION);
+    const plan = client.plans[0];
+    await expect.poll(() => client.bodies.length).toBe(1);
+
+    plan.setStatus("reconnecting");
+
+    await expect(pending).rejects.toThrow(INTERRUPTED);
+    expect(client.plans).toHaveLength(1);
+    expect(plan.closed).toBe(true);
+    expect(client.bodies[0].closed).toBe(true);
+  });
+
+  it("is interrupted when the caller aborts while a body is being read", async () => {
+    start([entry("a-1", null)]);
+    client.serveBodies(() => undefined);
+    const pending = read(SELECTION);
+    await expect.poll(() => client.bodies.length).toBe(1);
+
+    abort.abort();
+
+    await expect(pending).rejects.toThrow(INTERRUPTED);
+    expect(client.plans[0].closed).toBe(true);
+    expect(client.bodies[0].closed).toBe(true);
+  });
+
+  it("is interrupted when the end disagrees with the entries it followed", async () => {
+    start([entry("a-1", null), end(2, 0)]);
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+  });
+
+  it("is interrupted when an entry names a parent the plan has not sent", async () => {
+    start([entry("a-2", "a-1"), end(1, 0)]);
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+    expect(client.bodies).toHaveLength(0);
+  });
+
+  it("is interrupted when the plan names one artifact twice", async () => {
+    start([entry("a-1", null), entry("a-1", null), end(2, 0)]);
+
+    await expect(read(SELECTION)).rejects.toThrow(INTERRUPTED);
+  });
+});

@@ -30,6 +30,15 @@ export function getActiveTileOwner(): ActiveTileOwner | null {
   return useTileFindStore.getState().activeOwner;
 }
 
+/** Whether that tile is `tileInstanceId`, followed as another takes over. */
+export function useIsActiveTileOwner(tileInstanceId: string | null): boolean {
+  return useTileFindStore(
+    (state) =>
+      tileInstanceId !== null &&
+      state.activeOwner?.tileInstanceId === tileInstanceId,
+  );
+}
+
 /**
  * True when a blocker holds global keys while canvas tiles are still mounted
  * behind it.

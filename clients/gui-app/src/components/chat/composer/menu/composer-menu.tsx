@@ -1,4 +1,5 @@
 import {
+  use,
   useCallback,
   useEffect,
   useId,
@@ -26,6 +27,7 @@ import {
   type MentionStepChromeStatus,
 } from "@/lib/composer/mentions";
 import type { MentionPreview } from "@/lib/composer/types";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 import { subscribeNativeKeyboardState } from "@/lib/native-keyboard";
 import { cn } from "@/lib/utils";
 
@@ -55,6 +57,7 @@ import {
 } from "./composer-menu-middleware";
 import { composerMenuOptionId } from "./composer-menu-option-id";
 import { SlashMenuItem } from "./slash-menu-item";
+import { useDismissMenuOnPhone } from "./use-dismiss-menu-on-phone";
 import { ZERO_DOM_RECT } from "./zero-dom-rect";
 
 const SLASH_MENU_COPY = {
@@ -193,6 +196,7 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const previewPanelRef = useRef<HTMLDivElement | null>(null);
   const isMobile = useIsMobileViewport();
+  useDismissMenuOnPhone(() => pickerStore.getState().dismiss?.());
 
   const renderedItems = useMemo<ReadonlyArray<RenderedItem>>(
     () =>
@@ -257,7 +261,8 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
   // software keyboard covers: the keyboard inset is read on every pass, and a
   // keyboard opening or closing - which moves nothing `autoUpdate` observes -
   // repositions it too. On the focus layout's one row it keeps clear of the
-  // row as well, while three rows fit above it (`clearOfRow`).
+  // row as well, and elsewhere on a phone of the line being typed when it opens
+  // above it, while two rows fit there (`clearOfRow`).
   useLayoutEffect(() => {
     const floating = floatingRef.current;
     if (floating === null) return;
@@ -271,22 +276,26 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
 
     const reposition = (): void => {
       const edges = readComposerMenuReservedEdges();
-      const row = replyRow?.current ?? null;
+      const caret = pickerStore.getState().clientRect?.() ?? null;
+      const placement = initialComposerMenuPlacement(
+        caret,
+        window.innerHeight,
+        edges,
+      );
+      const row = replyRow?.current?.getBoundingClientRect() ?? null;
+      const typedLine = isMobile && placement === "top-start" ? caret : null;
+      const keptClear = row ?? typedLine;
       const reserved =
-        row === null
+        keptClear === null
           ? edges
           : clearOfRow(
               edges,
-              row.getBoundingClientRect().top,
+              keptClear.top,
               window.innerHeight,
               firstRowsHeight(floating),
             );
       void computePosition(virtualReference, floating, {
-        placement: initialComposerMenuPlacement(
-          pickerStore.getState().clientRect?.() ?? null,
-          window.innerHeight,
-          reserved,
-        ),
+        placement,
         middleware: composerMenuMiddleware(reserved),
       }).then(({ x, y }) => {
         floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(
@@ -302,7 +311,7 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
       stopAutoUpdate();
       unsubscribeKeyboard();
     };
-  }, [pickerStore, replyRow]);
+  }, [pickerStore, replyRow, isMobile]);
 
   const headerLabel = copy.header;
   // A step can say something truer than the provider's generic copy - an empty
@@ -420,6 +429,7 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
             pickerStore={pickerStore}
             appendedStatus={chrome?.appendedStatus ?? null}
           />
+          <AsleepSandboxRow />
         </div>
       </div>
     </RemoveScroll>
@@ -452,6 +462,17 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
         />
       )}
     </>
+  );
+}
+
+/** Says that the list is what was read before the sandbox went to sleep. */
+function AsleepSandboxRow(): ReactNode {
+  const asleep = use(AsleepSandboxContext);
+  if (asleep === null || !asleep.listsFromIt) return null;
+  return (
+    <div className="px-3 py-2 text-ui-xs text-muted-foreground/80">
+      The rest is listed once {asleep.name} is running.
+    </div>
   );
 }
 
@@ -623,7 +644,7 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
         data-active={isActive}
         data-disabled={disabled}
         className={cn(
-          "px-2 py-0.5 text-ui-sm outline-none",
+          "flex items-center px-2 py-0.5 text-ui-sm outline-none pointer-coarse:min-h-11",
           disabled ? "cursor-default opacity-50" : "cursor-pointer",
           rowHighlightClass(isActive, disabled),
         )}

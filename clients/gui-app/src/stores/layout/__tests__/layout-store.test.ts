@@ -202,7 +202,7 @@ describe("useLayoutStore", () => {
         ...DEFAULT_ARRANGEMENT,
         minimapSide: "left",
         tabStripPlacement: "left",
-        sidebarSide: "right",
+        sidebarSide: "left",
         usageHost: "header",
         usageSide: "left",
         dock: [...DEFAULT_ARRANGEMENT.dock].reverse(),
@@ -1336,11 +1336,14 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     const { state } = await relaunchStore();
 
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
-    // An untouched v1.4.0 `"text"` is what v1.4.0 drew, not a pick: it gets
-    // today's Default, the gauge alone.
-    expect(
-      effectiveLayoutValues("default", state().overrides).contextUsage.style,
-    ).toBe("ring-only");
+    // An untouched v1.4.0 value is what v1.4.0 drew, not a pick: it gets
+    // today's Default, the gauge alone and the composer's chips.
+    const values = effectiveLayoutValues("default", state().overrides);
+    expect(values.contextUsage.style).toBe("ring-only");
+    expect(values.changedFiles.size).toBe("chip");
+    expect(values.runningAgents.size).toBe("chip");
+    expect(values.background.size).toBe("chip");
+    expect(values.access.size).toBe("chip");
   });
 
   describe("the context usage style against what v1.4.0 drew", () => {
@@ -1876,7 +1879,7 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toMatchObject({
       tabStripPlacement: "left",
       minimapSide: "right",
-      sidebarSide: "left",
+      sidebarSide: "right",
       sidebarStartCollapsed: false,
     });
     expect(railStacks(state().arrangement.rail)).toEqual([
@@ -1888,16 +1891,16 @@ describe("the defaults that changed for a new install only", () => {
     expect(storedLayoutVersion()).toBe(11);
   });
 
-  it("keeps the right-hand panel a version-9 record holds, whether picked or written while it was the default", async () => {
+  it("keeps the left-hand panel a stored record holds, whether picked or written while it was the default", async () => {
     writeLayoutRecord({
       basePreset: "default",
       overrides: {},
-      arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "right" },
+      arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "left" },
     });
 
     const { state } = await relaunchStore();
 
-    expect(state().arrangement.sidebarSide).toBe("right");
+    expect(state().arrangement.sidebarSide).toBe("left");
   });
 
   it.each([
@@ -2099,6 +2102,36 @@ describe("the defaults that changed for a new install only", () => {
     });
 
     expect(getLayoutSnapshot().arrangement.sidebarStartCollapsed).toBe(true);
+  });
+
+  it("reads the stored title buttons in the menu's order, without one this build does not know", async () => {
+    await rehydrateFrom({
+      basePreset: "default",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        taskTitleActions: ["cleanUpWorktrees", "usage", "dashboard"],
+      },
+    });
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+
+    // Applying a preset keeps them.
+    useLayoutStore.getState().applyPreset("compact");
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+  });
+
+  it("reads a record from before the title buttons as none chosen", async () => {
+    const arrangement: Record<string, unknown> = { ...DEFAULT_ARRANGEMENT };
+    delete arrangement.taskTitleActions;
+    await rehydrateFrom({ basePreset: "default", overrides: {}, arrangement });
+
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([]);
   });
 
   it("migrates a former schema-order usageProviders list saved alongside an unrelated edit on upgrade, while preserving custom orders", async () => {

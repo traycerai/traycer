@@ -152,6 +152,7 @@ function inChat(computerOutOfReach: boolean, children: ReactNode): QueryClient {
                 hostId: HOST_ID,
                 servingHostId: POOL_HOST_ID,
                 computerOutOfReach,
+                imageWaitsFor: null,
                 hostVersion: null,
                 client: null,
               }}

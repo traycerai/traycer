@@ -83,6 +83,7 @@ function newTaskSection(
     environments: ENVIRONMENTS,
     viewerId: VIEWER,
     activeItemId: DRAFT_ITEM.id,
+    assistantTaskId: null,
   });
   return groupTaskList({
     rows,

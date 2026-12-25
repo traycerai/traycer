@@ -32,6 +32,7 @@ export interface TileFindState {
     registeredAt: number | null,
   ) => void;
   readonly setOwnerBlocker: (blocker: TileFindOwnerBlocker | null) => void;
+  readonly setFindSilent: (tileInstanceId: string, silent: boolean) => void;
   readonly openForTile: (tileInstanceId: string) => boolean;
   readonly openActiveOwner: () => boolean;
   readonly advanceActiveOwner: (direction: 1 | -1) => boolean;
@@ -75,6 +76,9 @@ const adapterSubscriptions = new Map<string, TileFindAdapterSubscription>();
 // covering the desktop-menu Find Next/Previous path, which calls the store
 // directly and never goes through the bar's own `handleNavigate` flush.
 const pendingSearchFlushes = new Map<string, () => boolean>();
+
+// Tiles where Find has nothing to search and stays silent.
+const silentTiles = new Set<string>();
 
 // Durable chat-key mirror of a tile's find session
 // (query + bar state only), keyed by `(epicId, contentId)` - the same
@@ -205,20 +209,19 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
         ...state.targetsByTileInstanceId,
         [registration.tileInstanceId]: target,
       };
-      const existingUi = state.uiByTileInstanceId[registration.tileInstanceId];
-      const uiByTileInstanceId =
-        existingUi === undefined
-          ? {
-              ...state.uiByTileInstanceId,
-              [registration.tileInstanceId]: createInitialUiState(
-                adapterSnapshot,
-                durable,
-              ),
-            }
-          : state.uiByTileInstanceId;
+      const ui =
+        state.uiByTileInstanceId[registration.tileInstanceId] ??
+        createInitialUiState(adapterSnapshot, durable);
       return {
         targetsByTileInstanceId,
-        uiByTileInstanceId,
+        uiByTileInstanceId: {
+          ...state.uiByTileInstanceId,
+          // An open bar's search goes on in the new adapter. A closed bar has
+          // no search: it keeps its words and shows the new adapter's reading.
+          [registration.tileInstanceId]: ui.isOpen
+            ? ui
+            : { ...ui, lastSnapshot: adapterSnapshot },
+        },
         activeOwner: resolveActiveOwner(
           targetsByTileInstanceId,
           state.ownerBlocker,
@@ -227,11 +230,15 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
       };
     });
     get().applyAdapterSnapshot(registration.tileInstanceId, adapterSnapshot);
-    replayRegisteredAdapterSearch(
-      registration.tileInstanceId,
-      registration.adapter,
-      adapterSnapshot,
-    );
+    // Words still waiting for their search are searched now, as a replay is:
+    // later, the reader is in the view or the tab they just went to.
+    if (!flushPendingSearch(registration.tileInstanceId)) {
+      replayRegisteredAdapterSearch(
+        registration.tileInstanceId,
+        registration.adapter,
+        adapterSnapshot,
+      );
+    }
 
     return () => {
       get().unregisterTarget(registration.tileInstanceId, registeredAt);
@@ -276,9 +283,19 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     });
   },
 
+  setFindSilent: (tileInstanceId, silent) => {
+    if (!silent) {
+      silentTiles.delete(tileInstanceId);
+      return;
+    }
+    silentTiles.add(tileInstanceId);
+    get().close(tileInstanceId);
+  },
+
   openForTile: (tileInstanceId) => {
     const target = get().targetsByTileInstanceId[tileInstanceId];
     if (target === undefined) return false;
+    if (silentTiles.has(tileInstanceId)) return true;
     set((state) => {
       const ui = getUiState(state, target);
       return {
@@ -450,13 +467,16 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
       const target = state.targetsByTileInstanceId[tileInstanceId];
       if (target === undefined) return state;
       const currentUi = getUiState(state, target);
-      if (snapshot.requestId < currentUi.currentRequestId) return state;
+      if (snapshot.requestId < currentUi.lastSnapshot.requestId) return state;
       return {
         uiByTileInstanceId: {
           ...state.uiByTileInstanceId,
           [tileInstanceId]: {
             ...currentUi,
-            currentRequestId: snapshot.requestId,
+            currentRequestId: Math.max(
+              currentUi.currentRequestId,
+              snapshot.requestId,
+            ),
             lastSnapshot: snapshot,
           },
         },
@@ -472,6 +492,7 @@ export function resetFind(): void {
   adapterSubscriptions.forEach((subscription) => subscription.unsubscribe());
   adapterSubscriptions.clear();
   pendingSearchFlushes.clear();
+  silentTiles.clear();
   durableTileFindUiCache.clear();
   // A late unmount must not unregister a new adapter with the same tile id.
   useTileFindStore.setState((state) => ({
@@ -568,7 +589,8 @@ function createInitialUiState(
       replaceExpanded: durable.replaceExpanded,
       currentRequestId: durable.currentRequestId,
       focusRequestNonce: 0,
-      lastSnapshot: snapshot,
+      // Ahead of the adapter, which has yet to run a restored bar's search.
+      lastSnapshot: { ...snapshot, requestId: durable.currentRequestId },
     };
   }
   return {
@@ -613,14 +635,11 @@ function replayRegisteredAdapterSearch(
   if (target === undefined || target.adapter !== adapter) return;
   if (ui === undefined) return;
   // Replay exists to restore an OPEN search when a tile's adapter is swapped
-  // (e.g. a diff tile going loading -> loaded). A closed bar has nothing to
-  // restore: close() keeps query/currentRequestId so reopening remembers the
-  // last query, but does not reset them - so without this guard a fresh adapter
-  // (requestId 0) registering after close (e.g. on an isActive flip) would
-  // replay the stale query and re-run search, re-painting chat highlights with
-  // no visible find bar.
-  if (!ui.isOpen) return;
-  if (ui.currentRequestId <= adapterSnapshot.requestId) return;
+  // (e.g. a diff tile going loading -> loaded): only then is the reading ahead
+  // of the adapter. `currentRequestId` cannot tell, as closing the bar keeps it:
+  // a bar opened again after a swap would search its old words by itself the
+  // next time the tile registers, which a change of pane focus does.
+  if (ui.lastSnapshot.requestId <= adapterSnapshot.requestId) return;
 
   runAdapterCommand(
     tileInstanceId,

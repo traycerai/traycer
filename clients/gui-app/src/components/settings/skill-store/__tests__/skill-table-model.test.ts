@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { botPlaceOf } from "@/lib/skill-store/skill-applies-to";
 import {
   skillListSchema,
   type SkillPlace,
@@ -11,17 +12,20 @@ import {
   ALL_OPEN,
   AS_GROUPED,
   type Folding,
+  NEAREST_FIRST,
   NEWEST_FIRST,
   NO_TICKS,
+  OPENING_BOT_VIEW,
   OPENING_VIEW,
   type SkillSort,
   type SkillTicks,
   type ValueColumn,
 } from "../skill-list-view";
 import {
+  botTableContents,
+  fromValue,
   groupedRows,
   isFolded,
-  markedForBot,
   matchingRows,
   nextSort,
   offersSearch,
@@ -34,7 +38,6 @@ import {
   tickedNames,
   tickState,
   ticksInTable,
-  viewForBot,
   withToggled,
   type TableContents,
   type TableValue,
@@ -86,7 +89,7 @@ function tableIn(
     skills,
     traycerSkills,
   });
-  return tableContents(environment, listRows(environment, list), null);
+  return tableContents(environment, listRows(environment, list));
 }
 
 /** A team's table with none of Traycer's skills. */
@@ -246,6 +249,7 @@ describe("ticking", () => {
   it("counts what ticking a value would show: the search and the other column apply, the column's own ticks do not", () => {
     const table = tableOf(teamWorld());
     const ticks = {
+      ...NO_TICKS,
       who: ticking(table, "who", "All of traycerai"),
       source: ticking(table, "source", "acme/skills"),
     };
@@ -272,8 +276,8 @@ describe("ticking", () => {
   it("lets a tick whose value has left the list hide nothing, and keeps it for when a skill brings the value back", () => {
     const before = tableOf(teamWorld());
     const ticks = {
+      ...NO_TICKS,
       who: ticking(before, "who", "Hotfix bot"),
-      source: new Set<string>(),
     };
 
     const after = tableOf(
@@ -291,22 +295,23 @@ describe("ticking", () => {
 describe("sorting", () => {
   it("starts newest first, and takes a head through its own order, that order turned round, and newest first again", () => {
     expect(OPENING_VIEW.sort).toEqual({ column: "changed", reversed: false });
+    const table = tableOf(teamWorld());
     const columns = ["name", "who", "source"] as const;
     for (const column of columns) {
-      const first = nextSort(NEWEST_FIRST, column);
-      const second = nextSort(first, column);
-      expect([first, second, nextSort(second, column)]).toEqual([
+      const first = nextSort(table, NEWEST_FIRST, column);
+      const second = nextSort(table, first, column);
+      expect([first, second, nextSort(table, second, column)]).toEqual([
         { column, reversed: false },
         { column, reversed: true },
         NEWEST_FIRST,
       ]);
     }
     // Last changed is already in its own order, so its first click turns it round.
-    const oldest = nextSort(NEWEST_FIRST, "changed");
+    const oldest = nextSort(table, NEWEST_FIRST, "changed");
     expect(oldest).toEqual({ column: "changed", reversed: true });
-    expect(nextSort(oldest, "changed")).toEqual(NEWEST_FIRST);
+    expect(nextSort(table, oldest, "changed")).toEqual(NEWEST_FIRST);
     // Another head starts on its own order, whatever the last one was on.
-    expect(nextSort({ column: "name", reversed: true }, "who")).toEqual({
+    expect(nextSort(table, { column: "name", reversed: true }, "who")).toEqual({
       column: "who",
       reversed: false,
     });
@@ -463,6 +468,26 @@ describe("a task or bot the person may not open", () => {
     });
   });
 
+  it("marks a named bot with its chat, its saved look and the task its sheet icon is read from", () => {
+    const look: SkillPlace = {
+      kind: "bot",
+      taskId: RELEASE_TASK_ID,
+      chatId: "chat-docs",
+      name: "Docs bot",
+      appearance: { mark: { kind: "mascot", shape: "cat" }, color: "#e5484d" },
+      taskName: "Release 2.1",
+      taskKind: "task",
+      taskAppearance: null,
+    };
+
+    expect(placeValue(TEAM_ENVIRONMENT, look).mark).toEqual({
+      kind: "bot",
+      chatId: "chat-docs",
+      appearance: look.appearance,
+      taskId: RELEASE_TASK_ID,
+    });
+  });
+
   it("is one value for all the hidden tasks, listed last, and a hidden bot of a task the person can open stays under that task", () => {
     const table = tableOf([
       skillOn(TEAM_OWNER, "on-one-hidden-task", [hiddenTask("task-x")]),
@@ -616,7 +641,7 @@ describe("headings", () => {
     const groups = groupedRows(table, table.rows, "source", NO_TICKS);
     const folded = (folding: Folding, ticks: SkillTicks) =>
       groups
-        .filter((group) => isFolded(group, { folding, ticks }))
+        .filter((group) => isFolded(group, "source", { folding, ticks }))
         .map((group) => group.value.label);
 
     expect(folded(AS_GROUPED, NO_TICKS)).toEqual([
@@ -674,64 +699,89 @@ describe("Personal", () => {
   });
 });
 
-describe("the list opened from a bot's Browse", () => {
-  it("ticks what reaches the bot, also a task and a bot no skill is set on, with no search or grouping", () => {
-    const view = viewForBot(RELEASE_BOT_PICK);
-    const skills = [
-      skillOn(TEAM_OWNER, "whole-env", [WHOLE_ENVIRONMENT]),
+describe("one bot's table", () => {
+  const bot = botPlaceOf(RELEASE_BOT_PICK);
+
+  /** The Release bot's table in an environment whose list answers these. */
+  function botTable(
+    skills: readonly ListedSkill[],
+    traycerSkills: readonly TraycerSkill[],
+  ): TableContents {
+    const { environment, rows } = tableIn(
+      TEAM_ENVIRONMENT,
+      skills,
+      traycerSkills,
+    );
+    return botTableContents(environment, bot, rows);
+  }
+
+  /** One skill on each level that reaches the bot. */
+  function levels(): ListedSkill[] {
+    return [
+      skillOn(TEAM_OWNER, "own", [releaseBot]),
+      skillOn(TEAM_OWNER, "tasks", [RELEASE_TASK]),
+      skillOn(TEAM_OWNER, "environments", [WHOLE_ENVIRONMENT]),
       skillOn(TEAM_OWNER, "everywhere", [EVERYWHERE]),
+    ];
+  }
+
+  /** Another bot's, another task's and that task's bot's. */
+  function elsewhere(): ListedSkill[] {
+    return [
       skillOn(TEAM_OWNER, "docs-only", [docsBot]),
+      skillOn(TEAM_OWNER, "hotfix-own", [HOTFIX_TASK]),
       skillOn(TEAM_OWNER, "triage", [hotfixBot]),
     ];
-    const { rows, environment } = tableOf(skills);
-    const table = tableContents(environment, rows, view.openedFor?.bot ?? null);
-    const ticks = ticksInTable(table, view.ticks);
+  }
 
-    expect(namesLeft(table, view.search, ticks)).toEqual([
-      "everywhere",
-      "whole-env",
-    ]);
-    expect(tickedNames(table.values.who, ticks.who)).toEqual([
-      "All of traycerai",
-      "Everywhere",
-      "Release 2.1",
-      "Release bot",
-    ]);
-    // The task's other bot stays unticked, so the task reads partly ticked.
-    expect(tickState(valueOf(table, "who", "Release 2.1"), ticks.who)).toBe(
-      "mixed",
+  it("holds only what reaches the bot, a skill on several levels once, from the nearest", () => {
+    const table = botTable(
+      [
+        ...levels(),
+        ...elsewhere(),
+        skillOn(TEAM_OWNER, "own-and-wider", [WHOLE_ENVIRONMENT, releaseBot]),
+        skillOn(TEAM_OWNER, "tasks-and-wider", [EVERYWHERE, RELEASE_TASK]),
+      ],
+      [],
     );
-    expect([view.search, view.groupBy]).toEqual(["", null]);
-  });
 
-  it("leaves the task's own skills in and another bot's out", () => {
-    const view = viewForBot(RELEASE_BOT_PICK);
-    const { rows, environment } = tableOf([
-      skillOn(TEAM_OWNER, "release-own", [RELEASE_TASK]),
-      skillOn(TEAM_OWNER, "bots-own", [releaseBot]),
-      skillOn(TEAM_OWNER, "docs-only", [docsBot]),
-    ]);
-    const table = tableContents(environment, rows, view.openedFor?.bot ?? null);
-
-    expect(namesLeft(table, "", view.ticks)).toEqual([
-      "bots-own",
-      "release-own",
+    expect(
+      table.rows
+        .map((row) => [row.name, fromValue(table.environment, bot, row).label])
+        .toSorted(),
+    ).toEqual([
+      ["environments", "traycerai"],
+      ["everywhere", "Everywhere"],
+      ["own", "Own"],
+      ["own-and-wider", "Own"],
+      ["tasks", "Release 2.1"],
+      ["tasks-and-wider", "Release 2.1"],
     ]);
   });
-});
 
-describe("a skill the bot does not use", () => {
-  const bot = viewForBot(RELEASE_BOT_PICK).openedFor?.bot;
+  it("offers its own, its task, the environment and Everywhere in that order, and no level without a skill", () => {
+    const offered = (skills: readonly ListedSkill[]) =>
+      botTable(skills, []).values.from.map((value) => value.label);
+
+    expect(offered(levels().toReversed())).toEqual([
+      "Own",
+      "Release 2.1",
+      "traycerai",
+      "Everywhere",
+    ]);
+    expect(offered([...levels().slice(2), ...elsewhere()])).toEqual([
+      "traycerai",
+      "Everywhere",
+    ]);
+  });
 
   /** Each row's skill as "id" or "id, not in use for <the id used>". */
   function marked(
     skills: readonly ListedSkill[],
     traycerSkills: readonly TraycerSkill[],
   ): readonly string[] {
-    if (bot === undefined) throw new Error("the view names no bot");
-    const { rows } = tableIn(TEAM_ENVIRONMENT, skills, traycerSkills);
-    return markedForBot(bot, rows)
-      .map((row) =>
+    return botTable(skills, traycerSkills)
+      .rows.map((row) =>
         row.notInUse === null
           ? row.key
           : `${row.key}, not in use for ${row.notInUse.usedInstead?.skillId ?? "Traycer's"}`,
@@ -743,7 +793,7 @@ describe("a skill the bot does not use", () => {
   const named = (id: string, places: readonly Place[]) =>
     skillWithCopy(TEAM_OWNER, id, { name: "review", places });
 
-  it("is every one of a name but the nearest: its own, then its task's, the environment's, Everywhere's and last Traycer's, as the store decides it", () => {
+  it("marks every one of a name but the nearest: its own, then its task's, the environment's, Everywhere's and last Traycer's, as the store decides it", () => {
     const own = named("own", [releaseBot]);
     const tasks = named("tasks", [RELEASE_TASK]);
     const environments = named("environments", [WHOLE_ENVIRONMENT]);
@@ -777,7 +827,7 @@ describe("a skill the bot does not use", () => {
     ]);
   });
 
-  it("is the higher id of two equally near, and never one that does not reach the bot", () => {
+  it("marks the higher id of two equally near, and leaves another bot's of that name out", () => {
     expect(
       marked(
         [
@@ -787,7 +837,78 @@ describe("a skill the bot does not use", () => {
         ],
         [],
       ),
-    ).toEqual(["a-first", "b-second, not in use for a-first", "docs-bots"]);
+    ).toEqual(["a-first", "b-second, not in use for a-first"]);
+  });
+
+  it("sorts nearest first, Traycer's among the environment's and so over Everywhere's, newest first within a level both ways", () => {
+    const at = (name: string, place: Place, minutes: number) =>
+      skillWithCopy(TEAM_OWNER, name, {
+        places: [place],
+        changedAt: minutesAgo(minutes),
+      });
+    const table = botTable(
+      [
+        at("everywhere", EVERYWHERE, 1),
+        at("older-env", WHOLE_ENVIRONMENT, 60),
+        at("newer-env", WHOLE_ENVIRONMENT, 2),
+        at("tasks", RELEASE_TASK, 30),
+        at("own", releaseBot, 90),
+      ],
+      TRAYCER_SKILLS,
+    );
+    const order = (reversed: boolean) =>
+      names(sortedRows(table, table.rows, { column: "from", reversed }));
+
+    expect(order(false)).toEqual([
+      "own",
+      "tasks",
+      "newer-env",
+      "older-env",
+      "traycer-review",
+      "everywhere",
+    ]);
+    expect(order(true)).toEqual([
+      "everywhere",
+      "newer-env",
+      "older-env",
+      "traycer-review",
+      "tasks",
+      "own",
+    ]);
+  });
+
+  it("takes Inherited from to farthest first and back, and ends any other head's third click on nearest first", () => {
+    const table = botTable(levels(), []);
+    const farthest = nextSort(table, OPENING_BOT_VIEW.sort, "from");
+
+    expect([farthest, nextSort(table, farthest, "from")]).toEqual([
+      { column: "from", reversed: true },
+      NEAREST_FIRST,
+    ]);
+    for (const column of ["name", "source", "changed"] as const) {
+      const first = nextSort(table, OPENING_BOT_VIEW.sort, column);
+      const second = nextSort(table, first, column);
+      expect([first.column, nextSort(table, second, column)]).toEqual([
+        column,
+        NEAREST_FIRST,
+      ]);
+    }
+  });
+
+  it("starts the environment's and Everywhere's headings folded, unless ticked, and its own and its task's open", () => {
+    const table = botTable(levels(), []);
+    const groups = groupedRows(table, table.rows, "from", NO_TICKS);
+    const folded = (ticks: SkillTicks) =>
+      groups
+        .filter((group) =>
+          isFolded(group, "from", { folding: AS_GROUPED, ticks }),
+        )
+        .map((group) => group.value.label);
+
+    expect(folded(NO_TICKS)).toEqual(["traycerai", "Everywhere"]);
+    expect(
+      folded({ ...NO_TICKS, from: ticking(table, "from", "Everywhere") }),
+    ).toEqual(["traycerai"]);
   });
 });
 

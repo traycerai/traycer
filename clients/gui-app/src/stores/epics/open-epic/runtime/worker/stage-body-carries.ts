@@ -27,6 +27,7 @@ import {
   ArrivedEdits,
   NO_SESSION_RECORDS,
   type SessionRecords,
+  type UnansweredDeletes,
 } from "../session-records";
 import { ServedBody } from "./served-body";
 import type { PlacedSessions } from "./own-body-edits";
@@ -42,10 +43,21 @@ interface BodyCarryPlacement {
 export interface StagedBodyCarryBatch<Placement> {
   readonly seedSnapshot: Uint8Array;
   readonly update: Uint8Array | null;
+  /** `update` as the edits it was joined from, when it was joined from several. */
+  readonly parts?: readonly Uint8Array[];
   readonly placedCarries: readonly Placement[];
   readonly unplacedCarries: Placement[];
+  /**
+   * The last of `parts` that holds any of a placed carry, -1 where it wrote
+   * nothing, undefined for a carry this batch did not place. Given with
+   * `parts`: once every part up to that one is answered, the server has the
+   * whole carry.
+   */
+  readonly lastPartOf?: (carry: Placement) => number | undefined;
   /** What can be stated of the earlier documents with this batch. */
   readonly readPlaced?: () => PlacedSessions;
+  /** The same, of what the parts up to and including `part` place. */
+  readonly readPlacedThrough?: (part: number) => PlacedSessions;
 }
 
 interface CarryCandidate {
@@ -108,6 +120,11 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   /** The server's document already has these: nothing to write. */
   private readonly arrivedCarries: Placement[] = [];
   private readonly placedCarries: Placement[] = [];
+  /** How many chunks and sequence updates the pass held once each was placed. */
+  private readonly reached = new Map<
+    Placement,
+    { readonly chunks: number; readonly sequences: number }
+  >();
   private readonly works = new Set<OwedBodyWork>();
   private readonly unplacedCarries: Placement[] = [];
   private tail: { readonly last: Placement; readonly phase: RunPhase } | null =
@@ -142,9 +159,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       nativeSequence([tail.last, added[0]], 0).length > 1
     )
       return false;
-    return !added.some((carry) =>
-      this.arrived.takesBack(carry.source.sourceDocGuid, () => editOf(carry)),
-    );
+    return !added.some(({ source }) => this.arrived.deletesMore(source));
   }
 
   stage(offered: readonly Placement[]): void {
@@ -166,24 +181,58 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   }
 
   result(): StagedBodyCarryBatch<Placement> {
+    const writes = this.accounted.wrote || this.sequenceBytes.length > 0;
+    const parts = writes ? this.output.parts(this.sequenceBytes) : [];
+    const chunks = parts.length - this.sequenceBytes.length;
+    const last = new Map<Placement, number>();
+    for (const carry of this.arrivedCarries) last.set(carry, -1);
+    for (const [carry, at] of this.reached)
+      last.set(
+        carry,
+        at.sequences > 0
+          ? chunks + at.sequences - 1
+          : this.output.lastPart(at.chunks),
+      );
     return {
       seedSnapshot: this.seedSnapshot,
-      update:
-        this.accounted.wrote || this.sequenceBytes.length > 0
-          ? this.output.merged(this.sequenceBytes)
-          : null,
+      update: writes ? this.output.merged(this.sequenceBytes) : null,
+      ...(parts.length > 1
+        ? { parts, lastPartOf: (carry: Placement) => last.get(carry) }
+        : {}),
       placedCarries: [...this.arrivedCarries, ...this.placedCarries],
       unplacedCarries: [...this.unplacedCarries],
-      readPlaced: () => {
-        const { candidate, attempt, records } = this.target;
-        return [...this.works].flatMap((work) =>
-          work.readPlaced(candidate, candidate.guid, {
-            records: records ?? NO_SESSION_RECORDS,
-            attempt,
-          }),
+      readPlaced: () => this.readPlaced(undefined),
+      readPlacedThrough: (part) => {
+        const holds = heldWith(
+          Y.decodeSnapshot(this.seedSnapshot),
+          parts.slice(0, part + 1),
         );
+        return holds === null ? [] : this.readPlaced(holds);
       },
     };
+  }
+
+  /**
+   * What can be stated of the earlier documents for the target as it stands
+   * with `holds`, or with everything this batch placed.
+   */
+  private readPlaced(holds: Y.Snapshot | undefined): PlacedSessions {
+    const { candidate, attempt, records } = this.target;
+    return [...this.works].flatMap((work) =>
+      work.readPlaced(candidate, candidate.guid, {
+        records: records ?? NO_SESSION_RECORDS,
+        attempt,
+        ...(holds === undefined ? {} : { holds }),
+      }),
+    );
+  }
+
+  private notePlaced(carry: Placement): void {
+    this.placedCarries.push(carry);
+    this.reached.set(carry, {
+      chunks: this.output.size,
+      sequences: this.sequenceBytes.length,
+    });
   }
 
   private holdEdits(offered: readonly Placement[]): void {
@@ -203,7 +252,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       carry.work.hasArrived(
         carry.sourceBinding,
         carry.source,
-        carriedUpdate(carry),
+        { raw: carriedUpdate(carry), typed: typedUpdate(carry) },
         this.arrived,
       )
     );
@@ -215,13 +264,13 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       staging: this.staging,
       output: this.output,
       served: this.served,
-      takenBack: this.arrived.takenBack(carry.source.sourceDocGuid),
+      unanswered: this.arrived.unansweredDeletes(carry.source.sourceDocGuid),
     });
     if (placed.kind === "unplaced") {
       this.unplacedCarries.push(carry);
       return;
     }
-    this.placedCarries.push(carry);
+    this.notePlaced(carry);
     this.accounted.wrote ||= placed.wrote;
   }
 
@@ -320,7 +369,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       return false;
     this.accounted.wrote = true;
     for (let index = 0; index < run.length; index++)
-      this.placedCarries.push(carries[index]);
+      this.notePlaced(carries[index]);
     return true;
   }
 
@@ -335,7 +384,8 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     const first = carries[at];
     if (!authority || !attempt) return 0;
     // A run is appended as it was typed, with what was deleted again after it.
-    if (this.arrived.takenBack(first.source.sourceDocGuid)?.clients.size)
+    const { sourceDocGuid } = first.source;
+    if (this.arrived.unansweredDeletes(sourceDocGuid)?.takenBack.clients.size)
       return 0;
     const bytes = first.work.placeTranslatedSequence(
       this.artifactId,
@@ -350,9 +400,10 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       },
     );
     if (bytes === null) return 0;
-    for (const update of bytes) this.sequenceBytes.push(update);
-    for (let index = 0; index < bytes.length; index++)
-      this.placedCarries.push(carries[at + index]);
+    for (const [index, update] of bytes.entries()) {
+      this.sequenceBytes.push(update);
+      this.notePlaced(carries[at + index]);
+    }
     return bytes.length;
   }
 
@@ -381,7 +432,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       this.accounted.wrote ||= native;
       if (native) {
         for (let index = start; index < end; index++)
-          this.placedCarries.push(carries[index]);
+          this.notePlaced(carries[index]);
         this.tail = { last: carries[end - 1], phase: "native" };
         return end;
       }
@@ -410,6 +461,32 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     if (!seeking) return { last, phase: "closed" };
     return { last, phase: this.accounted.wrote ? "translated" : "seeking" };
   }
+}
+
+/**
+ * `seed` with `parts` in it. Null when a part does not continue what stands
+ * before it: what the parts hold by themselves cannot be said then.
+ */
+function heldWith(
+  seed: Y.Snapshot,
+  parts: readonly Uint8Array[],
+): Y.Snapshot | null {
+  const clocks = new Map(seed.sv);
+  const deleted = [seed.ds];
+  const added: { client: number; clock: number; end: number }[] = [];
+  for (const part of parts) {
+    const { structs, deletes } = readBodyBatchProof(part);
+    deleted.push(deletes);
+    for (const [client, ranges] of structs)
+      for (const { clock, end } of ranges) added.push({ client, clock, end });
+  }
+  added.sort((left, right) => left.clock - right.clock);
+  for (const { client, clock, end } of added) {
+    const held = clocks.get(client) ?? 0;
+    if (clock > held) return null;
+    if (end > held) clocks.set(client, end);
+  }
+  return Y.createSnapshot(Y.mergeDeleteSets(deleted), clocks);
 }
 
 /** `batch`: place the carries after those it holds, on its candidate. */
@@ -518,12 +595,12 @@ function stageCarry(
     staging,
     output,
     served,
-    takenBack,
+    unanswered,
   }: {
     staging: BodyCarryStaging;
     output: PassOutput;
     served: ServedBody;
-    takenBack: Y.Snapshot["ds"] | undefined;
+    unanswered: UnansweredDeletes | undefined;
   },
 ) {
   return carry.work.place(
@@ -539,7 +616,7 @@ function stageCarry(
       staging,
       output,
       served,
-      takenBack,
+      unanswered,
       authority,
       binding: carry.sourceBinding,
     },

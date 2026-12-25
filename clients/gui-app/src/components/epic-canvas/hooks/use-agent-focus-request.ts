@@ -1,8 +1,8 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
-  readChatOwnerPoolState,
-  useChatOwnerPoolState,
-} from "@/lib/chats/chat-owner-pool-state";
+  readAddressServingHost,
+  useAddressServingHost,
+} from "@/lib/chats/address-open-serving";
 import { useChatTileSurfaceRevision } from "@/lib/chats/chat-tile-surface-owner";
 import {
   hasUnprovenChatOccupant,
@@ -12,24 +12,18 @@ import {
   useHeldChatOpenExpectation,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
-import {
-  ChatServingWitnessContext,
-  type ChatServingForOpen,
-  readChatServingNow,
-  useChatServingHostId,
-  useChatServingSettled,
-} from "@/lib/chats/chat-serving-witness";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import {
   use,
   useCallback,
   useEffect,
   useEffectEvent,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
-import { useStore } from "zustand";
 import {
   isTransientHostRpcFailure,
   type HostRpcError,
@@ -38,7 +32,7 @@ import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subsc
 import {
   AGENT_NOT_IDENTIFIED_NOTICE,
   decideAgentOpen,
-  listedAgentMatch,
+  listedAgentMatchIn,
   type AgentOpenVerdict,
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
@@ -67,7 +61,13 @@ import {
   useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  agentArtifactRecordBudget,
+  agentOpenTaskServed,
+  holdAgentArtifactRecord,
+  type AgentArtifactRecordBudget,
+} from "@/components/chat/agent-artifact-record-hold";
 import type { ResolveAgentReferenceResponse } from "@traycer/protocol/host/agent/reference";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -187,6 +187,26 @@ export function canSpendAgentFocusAnswer(viewerUserId: string): boolean {
  */
 const published = new Map<string, AgentFocusRequest>();
 const appliedRequests = new Set<string>();
+/**
+ * The match each request's wait for its task's index lane latched: `pending`
+ * once its one budget ran out with the record unanswered, `collides` once the
+ * lane answered a live artifact at the chat id. It stands until the request,
+ * renewed by the person's return, refuses on its lookup as it can be asked
+ * now and on an answered record ({@link publishesUnderLatch}); an open the
+ * renewal decides is placed under it.
+ */
+const latchedMatches = new Map<string, "pending" | "collides">();
+/** Latched requests the person returned to, whose wait asks again under the latch. */
+const renewedLatches = new Set<string>();
+/**
+ * Renewed latches whose request decided an open: the route reads and places
+ * it on the record as it is then, while the latch keeps the landing held.
+ */
+const renewedOpens = new Set<string>();
+/** The refusal notice each request last said, until it stands otherwise. */
+const saidRefusals = new Map<string, string>();
+/** How many times each request was returned to: each return asks afresh. */
+const requestReturns = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function keyOf(key: AgentFocusRequestKey): string {
@@ -211,18 +231,104 @@ function subscribe(listener: () => void): () => void {
 
 /**
  * A completed route request keeps its answer when the tile it just opened
- * has not mounted yet. Returning to the request releases it to decide again.
+ * has not mounted yet, and a retired one keeps it unplaced; either holds
+ * nothing for its wait. Returning to the request releases it to decide again
+ * ({@link returnToAgentFocusRequest}).
  */
-export function setAgentFocusRequestApplied(
+export function markAgentFocusRequestApplied(
   request: AgentFocusRequestKey | null,
-  applied: boolean,
 ): void {
   if (request === null) return;
   const key = keyOf(request);
-  if (appliedRequests.has(key) === applied) return;
-  if (applied) appliedRequests.add(key);
-  else appliedRequests.delete(key);
+  if (appliedRequests.has(key)) return;
+  appliedRequests.add(key);
   for (const listener of listeners) listener();
+}
+
+/**
+ * The person came back to the request: it decides again, its wait with a new
+ * budget. A match its wait latched stands, the landing held, until the
+ * request decides on its current lookup and an answered record
+ * ({@link publishesUnderLatch}): a refusal then ends the latch, and a refusal
+ * said on it may be said again; an open is placed with the landing still
+ * held. A wait that runs out or meets a live artifact latches again. Called
+ * once per return.
+ *
+ * An applied request decides nothing more, so a renewed open it kept no
+ * longer stands on current facts: the return withdraws it before the route
+ * reads it, and the request places only an open it decides again.
+ */
+export function returnToAgentFocusRequest(
+  request: AgentFocusRequestKey | null,
+): void {
+  if (request === null) return;
+  const key = keyOf(request);
+  requestReturns.set(key, (requestReturns.get(key) ?? 0) + 1);
+  if (appliedRequests.delete(key) && renewedOpens.delete(key)) {
+    publish(key, REFUSED_WITH_LANDING_HELD);
+  }
+  if (latchedMatches.has(key)) renewedLatches.add(key);
+  for (const listener of listeners) listener();
+}
+
+/**
+ * Whether the request publishes `standing`, given its latch. Under a latch
+ * only the refusal on the latched match is published and said: what the
+ * lookup does meanwhile (no longer asked, unsupported, failed) is neither
+ * said again nor left for the landing to read once the latch goes. A wait a
+ * return renewed publishes once it decides an open or a refusal and
+ * `renewalDecided` holds. A refusal ends the latch in the same step, so the
+ * route never reads an older standing in between. An open keeps it until the
+ * open is placed: the route places it on the record as it is then, and a
+ * decision that stops standing withdraws it, the landing held, while the wait
+ * goes on. A pending standing, the serving line's included, keeps the latch:
+ * what it waits on can still turn.
+ */
+function publishesUnderLatch(
+  key: string,
+  standing: Verdict,
+  renewalDecided: () => boolean,
+): boolean {
+  if (!latchedMatches.has(key)) return true;
+  if (!renewedLatches.has(key)) {
+    return standing.kind === "refused" && standing.holdsLanding === true;
+  }
+  if (standing.kind === "pending" || !renewalDecided()) {
+    if (renewedOpens.delete(key)) publish(key, REFUSED_WITH_LANDING_HELD);
+    return false;
+  }
+  if (standing.kind === "open") renewedOpens.add(key);
+  else endRecordWait(key, null);
+  return true;
+}
+
+/**
+ * Ends a request's wait on its match: latched `pending` or `collides`, or
+ * `null` once a wait renewed under its latch is decided.
+ */
+function endRecordWait(
+  key: string,
+  match: "pending" | "collides" | null,
+): void {
+  renewedLatches.delete(key);
+  renewedOpens.delete(key);
+  if (match !== null) latchedMatches.set(key, match);
+  else if (latchedMatches.delete(key)) saidRefusals.delete(key);
+  for (const listener of listeners) listener();
+}
+
+/**
+ * The match the request's wait latched, `null` while none is or a renewed
+ * request's open stands. Read at the moment of each check, so an open answer
+ * published before the latch places nothing from then on, whatever the route
+ * read before; a renewed open is placed on the record as it is then.
+ */
+export function latchedAgentFocusMatch(
+  request: AgentFocusRequestKey | null,
+): ListedAgentMatch | null {
+  if (request === null) return null;
+  const key = keyOf(request);
+  return renewedOpens.has(key) ? null : (latchedMatches.get(key) ?? null);
 }
 
 export function agentFocusRefusalNoticeId(
@@ -248,9 +354,22 @@ function useAgentFocusRequest(input: {
     publicId === undefined
       ? null
       : keyOf({ epicId, tabId, publicId, focusedAt });
-  return useSyncExternalStore(subscribe, () =>
-    key === null ? NONE : (published.get(key) ?? ASKING),
-  );
+  return useSyncExternalStore(subscribe, () => routeStandingOf(key));
+}
+
+/**
+ * A request whose wait latched its match refuses and holds the landing until
+ * the latch goes ({@link publishesUnderLatch}) or the request changes: a
+ * lookup that can no longer be asked, is unsupported or fails must not let
+ * the landing open the chat it refused. A renewed request's open is read
+ * while it stands, and the landing waits on it as on any open.
+ */
+function routeStandingOf(key: string | null): AgentFocusRequest {
+  if (key === null) return NONE;
+  if (latchedMatches.has(key) && !renewedOpens.has(key)) {
+    return REFUSED_WITH_LANDING_HELD;
+  }
+  return published.get(key) ?? ASKING;
 }
 
 /** The route's explicit focus request, in either form, as the focus sync reads it. */
@@ -440,15 +559,34 @@ function answeredPlacementIn(
   return hit === null ? "places" : `reuses:${hit.instanceId}`;
 }
 
+/** The tile an answered placement lands on, and whether another owner holds its address. */
+function answeredPlacementFacts(placement: AnsweredPlacement): {
+  readonly existingInstanceId: string | null;
+  readonly answeredHeldByOtherOwner: boolean;
+} {
+  return {
+    existingInstanceId: placement.includes(":")
+      ? placement.slice(placement.indexOf(":") + 1)
+      : null,
+    answeredHeldByOtherOwner:
+      placement === "held-by-other-owner" || placement.startsWith("unproven:"),
+  };
+}
+
 /** Every fact outside the answer a focus request's verdict is decided on. */
 interface FocusVerdictFacts {
   readonly support: boolean | null;
   /** The peer asked to look the agent up is Traycer cloud. */
   readonly lookupPeerIsPool: boolean;
   readonly listed: ListedAgentMatch;
+  /**
+   * The request's wait for its task's index lane latched `listed`: it ran out
+   * while the match was `pending`, which is not checked, or the lane answered
+   * a live artifact at the chat id.
+   */
+  readonly listedLatched: boolean;
   readonly answeredPlacement: AnsweredPlacement;
   readonly heldExpectation: ChatOpenExpectationEntry | null;
-  readonly servingSettled: boolean;
   readonly servingUnserved: boolean;
   readonly servingPeerIsPool: boolean;
   readonly servingVersion: SchemaVersion | null;
@@ -511,104 +649,86 @@ function decideFocusVerdict(input: {
   if (agent.publicId === null) {
     return { kind: "refused", notice: AGENT_MATCH_UNAVAILABLE_NOTICE };
   }
-  if (
-    agent.identity.taskId !== epicId ||
-    agent.publicId.toLowerCase() !== publicId.toLowerCase()
-  ) {
+  if (!answersFocusRequest(agent, epicId, publicId)) {
     return { kind: "refused", notice: AGENT_TARGET_CHANGED_NOTICE };
   }
-  return decideFocusOpen({
-    agent,
-    askedText: publicId,
-    epicId,
-    viewerUserId: input.viewerUserId,
-    listed: facts.listed,
-    existingInstanceId: facts.answeredPlacement.includes(":")
-      ? facts.answeredPlacement.slice(facts.answeredPlacement.indexOf(":") + 1)
-      : null,
-    answeredHeldByOtherOwner:
-      facts.answeredPlacement === "held-by-other-owner" ||
-      facts.answeredPlacement.startsWith("unproven:"),
-    heldExpectation: facts.heldExpectation,
-    servingSettled: facts.servingSettled,
-    servingUnserved: facts.servingUnserved,
-    servingPeerIsPool: facts.servingPeerIsPool,
-    servingVersion: facts.servingVersion,
-  });
+  if (facts.listed === "pending" && !facts.listedLatched) return ASKING;
+  return withLatchedLanding(
+    decideFocusOpen({
+      agent,
+      askedText: publicId,
+      epicId,
+      viewerUserId: input.viewerUserId,
+      listed: facts.listed,
+      ...answeredPlacementFacts(facts.answeredPlacement),
+      heldExpectation: facts.heldExpectation,
+      servingUnserved: facts.servingUnserved,
+      servingPeerIsPool: facts.servingPeerIsPool,
+      servingVersion: facts.servingVersion,
+    }),
+    facts.listedLatched,
+  );
 }
 
 /**
- * The serving peer of the answered chat and its `chat.subscribe` line: whether
- * the peer is decided (the tile waits for the same answer before it
- * subscribes), which peer it is, and the line its handshake recorded. Nothing
- * is read for no answer.
+ * Marks a refusal decided on the request's latched match as holding the
+ * landing: under the latch it is the one standing the request publishes and
+ * says ({@link publishesUnderLatch}).
+ */
+function withLatchedLanding(verdict: Verdict, latched: boolean): Verdict {
+  return latched && verdict.kind === "refused"
+    ? { ...verdict, holdsLanding: true }
+    : verdict;
+}
+
+const NO_ANSWERED_CHAT: ChatServingKey = { hostId: "", epicId: "", chatId: "" };
+
+/**
+ * The host that answers for the answered chat, or `null` while none does, and
+ * the `chat.subscribe` line that its handshake recorded.
  */
 function useAnsweredServingLine(input: {
   readonly answered: ChatServingKey | null;
+  readonly answeredOwnerUserId: string | null;
   readonly sessionHostId: string | null;
 }): {
-  readonly servingSettled: boolean;
-  readonly servingUnserved: boolean;
-  readonly servingPeerIsPool: boolean;
-  /** The serving decision as it stands now; null while it waits. */
-  readonly readServingNow: () => ChatServingForOpen | null;
-  readonly servingHostId: string;
+  readonly servingHostId: string | null;
   readonly servingVersion: SchemaVersion | null;
+  readonly readServingHostNow: () => string | null;
 } {
-  const { answered, sessionHostId } = input;
-  const servingKey = answered ?? { hostId: "", epicId: "", chatId: "" };
-  const servingSettled = useChatServingSettled(servingKey);
-  const witnessHostId = useChatServingHostId(servingKey);
-  const ownerPoolState = useChatOwnerPoolState(answered?.hostId ?? null);
-  const servingPeerIsPool =
-    (servingSettled && witnessHostId === POOL_HOST_ID) ||
-    ownerPoolState === "offline" ||
-    ownerPoolState === "connecting";
-  const servingHostId = servingPeerIsPool ? POOL_HOST_ID : witnessHostId;
-  const servingVersion = useNegotiatedStreamMethodVersion(
-    answered === null ? null : servingHostId,
-    "chat.subscribe",
-  );
-  const servingWitness = use(ChatServingWitnessContext);
+  const { answered, answeredOwnerUserId, sessionHostId } = input;
   const handle = useOpenEpicHandle();
   const directory = useHostBinding()?.directory ?? null;
-  const subscribeWitness = useCallback(
-    (listener: () => void): (() => void) =>
-      servingWitness === null
-        ? () => undefined
-        : servingWitness.subscribe(listener),
-    [servingWitness],
-  );
-  // Read by the chip's own reader: a stream the pool ended before any state
-  // is the one outcome after which the peer is never decided.
-  const readServingNow = useCallback((): ChatServingForOpen | null => {
-    if (answered === null) return null;
-    const ownerState = readChatOwnerPoolState(answered.hostId, directory);
-    if (ownerState === "offline" || ownerState === "connecting") {
-      return { kind: "served", hostId: POOL_HOST_ID };
-    }
-    return readChatServingNow({
-      chat: answered,
-      witness: servingWitness,
-      readFacts: () => ({
-        chatHost: directory?.findById(answered.hostId) ?? null,
-        listedStore: handle.store,
-        listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
-      }),
-    });
-  }, [answered, servingWitness, directory, handle, sessionHostId]);
-  const servingUnserved = useSyncExternalStore(
-    subscribeWitness,
-    () => readServingNow()?.kind === "unserved",
-  );
-  return {
-    servingSettled: servingSettled || servingPeerIsPool,
-    servingUnserved,
-    servingPeerIsPool,
-    readServingNow,
+  const witness = use(ChatServingWitnessContext);
+  const listHostId = getEpicSessionHandleHostId(handle) ?? sessionHostId;
+  const answeringHostId = useAddressServingHost({
+    chat: answered ?? NO_ANSWERED_CHAT,
+    ownerUserId: answeredOwnerUserId,
+    listedStore: handle.store,
+    listHostId,
+  });
+  const servingHostId = answered === null ? null : answeringHostId;
+  const servingVersion = useNegotiatedStreamMethodVersion(
     servingHostId,
-    servingVersion,
-  };
+    "chat.subscribe",
+  );
+  const readServingHostNow = useCallback(
+    (): string | null =>
+      answered === null || answeredOwnerUserId === null
+        ? null
+        : readAddressServingHost({
+            chat: answered,
+            ownerUserId: answeredOwnerUserId,
+            facts: {
+              listedStore: handle.store,
+              listHostId: getEpicSessionHandleHostId(handle) ?? sessionHostId,
+              witness,
+            },
+            directory,
+          }),
+    [answered, answeredOwnerUserId, witness, directory, handle, sessionHostId],
+  );
+  return { servingHostId, servingVersion, readServingHostNow };
 }
 
 /**
@@ -620,15 +740,15 @@ function useAnsweredServingLine(input: {
  */
 function useServingLineAttemptSettled(input: {
   readonly awaiting: boolean;
-  readonly servingHostId: string;
+  readonly servingHostId: string | null;
   readonly requestKey: string;
-}): (hostId: string) => boolean {
+}): (hostId: string | null) => boolean {
   const { awaiting, servingHostId, requestKey } = input;
   const settleSharedSessionAttempt = useSharedSessionAttempt();
-  const attemptKey = `${requestKey}\u0000${servingHostId}`;
+  const attemptKey = `${requestKey}\u0000${servingHostId ?? ""}`;
   const [settledKey, setSettledKey] = useState<string | null>(null);
   useEffect(() => {
-    if (!awaiting) return;
+    if (!awaiting || servingHostId === null) return;
     const attempt = new AbortController();
     void settleSharedSessionAttempt(servingHostId, attempt.signal).then(() => {
       if (!attempt.signal.aborted) setSettledKey(attemptKey);
@@ -638,7 +758,8 @@ function useServingLineAttemptSettled(input: {
     };
   }, [awaiting, servingHostId, attemptKey, settleSharedSessionAttempt]);
   return useCallback(
-    (hostId: string) => settledKey === `${requestKey}\u0000${hostId}`,
+    (hostId: string | null) =>
+      hostId !== null && settledKey === `${requestKey}\u0000${hostId}`,
     [settledKey, requestKey],
   );
 }
@@ -652,7 +773,10 @@ interface FocusOpenInput {
   readonly existingInstanceId: string | null;
   readonly answeredHeldByOtherOwner: boolean;
   readonly heldExpectation: ChatOpenExpectationEntry | null;
-  readonly servingSettled: boolean;
+  /**
+   * No host answers for the chat now, or the one that does states no
+   * `chat.subscribe` line.
+   */
   readonly servingUnserved: boolean;
   readonly servingPeerIsPool: boolean;
   readonly servingVersion: SchemaVersion | null;
@@ -662,7 +786,7 @@ interface FocusOpenInput {
  * The open a focus request's answer earns, once the answer names an agent of
  * this task by the requested public id. Only an open that files an
  * expectation depends on the serving peer's line, so only it waits for that
- * peer to be known.
+ * line.
  */
 function decideFocusOpen(input: FocusOpenInput): Verdict {
   const { agent, heldExpectation } = input;
@@ -690,8 +814,7 @@ function decideFocusOpen(input: FocusOpenInput): Verdict {
     !input.servingPeerIsPool &&
     unlined.kind === "open-here" &&
     unlined.expected !== null;
-  const settled =
-    !needsLine || (input.servingSettled && input.servingVersion !== null);
+  const settled = !needsLine || input.servingVersion !== null;
   const decided =
     needsLine && settled ? decideAt(input.servingVersion) : unlined;
   if (decided.kind === "not-checked" || input.servingUnserved) {
@@ -720,7 +843,7 @@ function decideFocusOpen(input: FocusOpenInput): Verdict {
   }
   if (!settled) {
     if (input.servingUnserved) return unavailableFocusVerdict(input.listed);
-    return input.servingSettled ? AWAITING_LINE : ASKING;
+    return AWAITING_LINE;
   }
   return focusAnswerVerdict(input, decided);
 }
@@ -789,6 +912,100 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
 }
 
 /**
+ * A focus request's wait for its task's index lane to say whether an
+ * artifact holds the answered chat id. It holds the record until the route
+ * has spent the request (`applied`), the request ends, or the wait latches
+ * its match: `pending` when its budget runs out with the record pending, or
+ * `collides` when the lane answers a live artifact at the chat id. From a
+ * latch on nothing is held again, until the person returns to the request:
+ * the wait then holds again under the latch while the request decides on the
+ * record as it is now ({@link publishesUnderLatch}), and a wait that runs out
+ * or meets a live artifact latches again. One
+ * budget per ask of the request (each visit to `key`, and each return to
+ * it), counted from its first hold and carried, with whether the record was
+ * pending, across a handle replacement. An answer that cannot open for this
+ * request holds nothing. Returns the latched match, `null` while none is or
+ * a return renews the wait.
+ */
+function useAnsweredRecordWait(input: {
+  readonly handle: OpenEpicStoreHandle;
+  readonly key: string;
+  readonly epicId: string;
+  readonly publicId: string;
+  readonly agent: ReferencedAgent | null;
+  readonly applied: boolean;
+}): ListedAgentMatch | null {
+  const { handle, key, agent, applied } = input;
+  const latched = useSyncExternalStore(
+    subscribe,
+    () => latchedMatches.get(key) ?? null,
+  );
+  const returns = useSyncExternalStore(
+    subscribe,
+    () => requestReturns.get(key) ?? 0,
+  );
+  const renewing = useSyncExternalStore(subscribe, () =>
+    renewedLatches.has(key),
+  );
+  const budget = useRef<{
+    readonly ask: string;
+    readonly budget: AgentArtifactRecordBudget;
+  } | null>(null);
+  // The route moving off a request releases what it asked: coming back to it,
+  // its returns count from none again, and its last visit's budget is spent.
+  useEffect(
+    () => () => {
+      budget.current = null;
+    },
+    [key],
+  );
+  const chatId =
+    !applied &&
+    (latched === null || renewing) &&
+    agent !== null &&
+    answersFocusRequest(agent, input.epicId, input.publicId)
+      ? agent.identity.chatId
+      : null;
+  useEffect(() => {
+    if (chatId === null) return undefined;
+    const ask = `${key}\u0000${String(returns)}`;
+    if (budget.current?.ask !== ask) {
+      budget.current = { ask, budget: agentArtifactRecordBudget() };
+    }
+    const ended = new AbortController();
+    // A replaced handle ends its hold `lost`: the next handle takes the rest
+    // of the budget when this effect runs again for it.
+    const hold = holdAgentArtifactRecord(handle, chatId, {
+      signal: ended.signal,
+      budget: budget.current.budget,
+      endsOnLive: true,
+      onEnd: (end) => {
+        if (end === "expired") endRecordWait(key, "pending");
+        else if (end === "collided") endRecordWait(key, "collides");
+      },
+    });
+    return () => {
+      ended.abort();
+      hold.release();
+    };
+  }, [chatId, handle, key, returns]);
+  return renewing ? null : latched;
+}
+
+/** Whether `agent` is an agent of task `epicId` under the public id the request names. */
+function answersFocusRequest(
+  agent: ReferencedAgent,
+  epicId: string,
+  publicId: string,
+): boolean {
+  return (
+    agent.publicId !== null &&
+    agent.identity.taskId === epicId &&
+    agent.publicId.toLowerCase() === publicId.toLowerCase()
+  );
+}
+
+/**
  * Asks about a focus request that names an agent by its public id
  * (`focusAgentPublicId`), which a chip click in another task sends instead of
  * the agent's address. This task asks `agent.resolveReference` itself, through
@@ -838,14 +1055,48 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const result = answer.data?.result;
   const agent = result?.match === "agent" ? result.agent : null;
   const answeredChatId = agent?.identity.chatId ?? null;
-  const listedIn = useCallback(
-    (state: OpenEpicState): ListedAgentMatch =>
-      agent === null || sessionHostId === null
-        ? "absent"
-        : listedAgentMatch(state, agent, sessionHostId),
-    [agent, sessionHostId],
+  const key = keyOf({ epicId, tabId, publicId, focusedAt });
+  const applied = useSyncExternalStore(subscribe, () =>
+    appliedRequests.has(key),
   );
-  const listed = useStore(handle.store, listedIn);
+  // From the moment this request's wait latched its match, the match stays
+  // latched, whatever answer arrives later, until the person returns to the
+  // request and it decides again: `pending` is not checked, and `collides`
+  // refuses.
+  const listedLatched =
+    useAnsweredRecordWait({
+      handle,
+      key,
+      epicId,
+      publicId,
+      agent,
+      applied,
+    }) !== null;
+  const listedIn = useCallback(
+    (task: OpenEpicStoreHandle): ListedAgentMatch => {
+      if (agent === null || sessionHostId === null) return "absent";
+      // A return's renewed wait decides on the record as it is now.
+      const latched = renewedLatches.has(key)
+        ? undefined
+        : latchedMatches.get(key);
+      return latched ?? listedAgentMatchIn(task, agent, sessionHostId);
+    },
+    [agent, sessionHostId, key],
+  );
+  // The match reads the store and the index lane's answers, which do not
+  // reach the store.
+  const subscribeListed = useCallback(
+    (onChange: () => void) => {
+      const offStore = handle.store.subscribe(onChange);
+      const offRecords = handle.subscribeArtifactRecords(onChange);
+      return () => {
+        offStore();
+        offRecords();
+      };
+    },
+    [handle],
+  );
+  const listed = useSyncExternalStore(subscribeListed, () => listedIn(handle));
   const answeredHostId = agent?.ownerHostId ?? null;
   const answeredOwnerUserId = agent?.identity.ownerUserId ?? null;
   // The route opens the answer into this request's tab with a plain intent
@@ -874,20 +1125,14 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     [answeredHostId, epicId, answeredChatId],
   );
   const heldExpectation = useHeldChatOpenExpectation(answeredServingKey);
-  // The line of the peer the tile will dial: the chat's host while it is
-  // live, the pool at rest. Decided only once that peer is (the tile waits
-  // for the same answer before it subscribes).
-  const {
-    servingSettled,
-    servingUnserved,
-    servingPeerIsPool,
-    readServingNow,
-    servingHostId,
-    servingVersion,
-  } = useAnsweredServingLine({
-    answered: answeredServingKey,
-    sessionHostId,
-  });
+  const { servingHostId, servingVersion, readServingHostNow } =
+    useAnsweredServingLine({
+      answered: answeredServingKey,
+      answeredOwnerUserId,
+      sessionHostId,
+    });
+  const servingUnserved = answeredServingKey !== null && servingHostId === null;
+  const servingPeerIsPool = servingHostId === POOL_HOST_ID;
 
   const decisionInput = useMemo(
     () => ({
@@ -903,9 +1148,9 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed,
+        listedLatched,
         answeredPlacement,
         heldExpectation,
-        servingSettled,
         servingUnserved,
         servingPeerIsPool,
         servingVersion,
@@ -921,9 +1166,9 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       support,
       lookupPeerIsPool,
       listed,
+      listedLatched,
       answeredPlacement,
       heldExpectation,
-      servingSettled,
       servingUnserved,
       servingPeerIsPool,
       servingVersion,
@@ -961,9 +1206,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   // this request's own and is never refetched.
   const revalidate = useEffectEvent((): Verdict => {
     const support = readSupport();
-    const serving = readServingNow();
-    const peer = serving?.kind === "served" ? serving.hostId : null;
-    const currentListed = listedIn(handle.store.getState());
+    const peer = readServingHostNow();
+    const currentListed = listedIn(handle);
     const servingVersion =
       peer === null
         ? null
@@ -984,27 +1228,39 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         lookupPeerIsPool,
         listed: currentListed,
+        listedLatched: latchedMatches.has(key) && !renewedLatches.has(key),
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null
             ? null
             : readChatOpenExpectation(answeredServingKey),
-        servingSettled: peer !== null,
         servingUnserved:
-          serving?.kind === "unserved" ||
-          (servingVersion === null &&
-            peer !== null &&
-            lineAttemptSettledOn(peer)),
+          peer === null ||
+          (servingVersion === null && lineAttemptSettledOn(peer)),
         servingPeerIsPool: peer === POOL_HOST_ID,
         servingVersion,
       },
     });
   });
 
-  const key = keyOf({ epicId, tabId, publicId, focusedAt });
-  const applied = useSyncExternalStore(subscribe, () =>
-    appliedRequests.has(key),
-  );
+  // A return's renewed wait is decided once the lookup, as it can be asked
+  // now, answers the agent and the record of its chat id, read on a handle
+  // that still serves the task, is answered: a pending record is not, and a
+  // live artifact latches again.
+  const renewalDecided = useEffectEvent((): boolean => {
+    if (agent === null || sessionHostId === null) return false;
+    if (!agentOpenTaskServed(handle)) return false;
+    const listedNow = listedAgentMatchIn(handle, agent, sessionHostId);
+    return (
+      readSupport() === true &&
+      answer.isEnabled &&
+      canSpendAgentFocusAnswer(viewerUserId) &&
+      answer.error === null &&
+      answersFocusRequest(agent, epicId, publicId) &&
+      listedNow !== "pending" &&
+      listedNow !== "collides"
+    );
+  });
 
   // Publishing carries the expectation and files none: the route installs it
   // in the step that places the tile. A refusal is said and published only
@@ -1015,7 +1271,9 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     const standing =
       isRefusal(verdict) || verdict.kind === "open" ? revalidate() : verdict;
     if (isRefusal(verdict) && !isRefusal(standing)) return;
+    if (!publishesUnderLatch(key, standing, renewalDecided)) return;
     if (standing.kind === "fault") {
+      saidRefusals.delete(key);
       toastFromHostError(
         standing.error,
         isUnservedMethodCode(standing.error.code)
@@ -1024,19 +1282,25 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       );
       publish(key, REFUSED);
     } else if (standing.kind === "refused") {
-      toast.error(standing.notice, {
-        id: `agent-focus-refused:${key}`,
-        ...(standing.connectComputer === true
-          ? {
-              action: {
-                label: "Connect a computer",
-                onClick: openConnectComputer,
-              },
-            }
-          : {}),
-      });
+      // A refusal decided again unchanged is said once: a latch read in the
+      // commit that rendered an open answer decides it before the next render.
+      if (saidRefusals.get(key) !== standing.notice) {
+        saidRefusals.set(key, standing.notice);
+        toast.error(standing.notice, {
+          id: `agent-focus-refused:${key}`,
+          ...(standing.connectComputer === true
+            ? {
+                action: {
+                  label: "Connect a computer",
+                  onClick: openConnectComputer,
+                },
+              }
+            : {}),
+        });
+      }
       publish(key, standing.holdsLanding ? REFUSED_WITH_LANDING_HELD : REFUSED);
     } else {
+      saidRefusals.delete(key);
       publish(key, standing);
     }
   }, [verdict, key, applied, openConnectComputer]);
@@ -1044,6 +1308,11 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   useEffect(
     () => () => {
       appliedRequests.delete(key);
+      latchedMatches.delete(key);
+      renewedLatches.delete(key);
+      renewedOpens.delete(key);
+      saidRefusals.delete(key);
+      requestReturns.delete(key);
       publish(key, null);
     },
     [key],

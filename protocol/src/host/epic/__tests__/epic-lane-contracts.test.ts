@@ -19,8 +19,12 @@ import {
   epicStateSubscribeServerFrameSchemaV14,
   epicStateSubscribeServerFrameSchemaV15,
   epicStateSubscribeServerFrameSchemaV16,
+  epicDeletedArtifactRecordSchemaV19,
   epicStateSubscribeServerFrameSchemaV17,
+  epicStateSubscribeServerFrameSchemaV18,
+  epicStateSubscribeServerFrameSchemaV19,
   epicStateSubscribeV13,
+  epicStateSubscribeV19,
   epicStateSubscribeV14,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
@@ -30,7 +34,7 @@ import {
   epicStatusSubscribeClientFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV11,
-  EPIC_STATUS_CHAT_MIGRATION_MINOR,
+  EPIC_STATUS_ARTIFACT_PAIR_MINOR,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   epicCloudSyncStatusSchema,
@@ -39,7 +43,7 @@ import {
 } from "@traycer/protocol/host/epic/subscribe";
 import {
   ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR,
-  ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR,
+  ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
   artifactSubscribeClientFrameSchemaV10,
   artifactSubscribeOpenRequestSchemaV10,
   artifactSubscribeSeedOfferSchema,
@@ -85,18 +89,19 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `epic.state.subscribe` grew `@1.1` (tombstones carry artifact metadata)
     // `@1.2` (the epic files arm) and `@1.3` (the html, canvas and file
     // artifact kinds) and `@1.4` (anchor fields on comment thread records),
-    // `@1.5` through `@1.7` (point anchors, markdown heads and the cancelled
-    // status),
-    // `epic.status.subscribe` grew `@1.1` to `@1.3` after `@1.0` shipped, and
+    // `@1.5` through `@1.8` (point anchors, markdown heads, the cancelled
+    // status and the drawn item a comment is on),
+    // `epic.status.subscribe` grew `@1.1` to `@1.4` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
     // `@1.5` for the optional chain position, `@1.6` for a client position
-    // request, `@1.7` for the records of earlier documents and `@1.8` for
-    // what a client placed again.
+    // request, `@1.7` for the records of earlier documents, `@1.8` for what a
+    // client placed again, `@1.9` for the artifact identity guard and `@1.10`
+    // for records that could not be read.
     for (const [method, latestMinor] of [
-      ["epic.state.subscribe", 7],
-      ["epic.status.subscribe", 3],
-      ["artifact.subscribe", 8],
+      ["epic.state.subscribe", 9],
+      ["epic.status.subscribe", 4],
+      ["artifact.subscribe", 10],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
       expect(majorLine.latestMinor).toBe(latestMinor);
@@ -108,15 +113,15 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `@1.0` staying INSTALLED is the durable half of what the split promised;
     // the top of each line is not. cli-v1.3.0 shipped all three at `@1.0`;
     // `epic.status.subscribe` has since grown `@1.1` for the durability legs
-    // `@1.2` for `artifactSync` and `@1.3` for the chat migration, and
+    // `@1.2` for `artifactSync`, `@1.3` for the chat migration and `@1.4` for the artifact pair, and
     // `epic.state.subscribe` `@1.1` for tombstone metadata - which is the
     // correct way for a shipped lane to grow, so the table above pins each
     // line's top rather than a flat `latestMinor: 0`.
     expect(hostStreamRpcRegistry["epic.status.subscribe"][1].latestMinor).toBe(
-      EPIC_STATUS_CHAT_MIGRATION_MINOR,
+      EPIC_STATUS_ARTIFACT_PAIR_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
-      ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR,
+      ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
     );
   });
 
@@ -248,9 +253,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords through first-message-without-time minor 15", () => {
+  it("installs epic.listChatRecords through parent-kind minor 16", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(15);
+    expect(majorLine.latestMinor).toBe(16);
     expect(Object.keys(majorLine.versions)).toEqual([
       "7",
       "8",
@@ -261,6 +266,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "13",
       "14",
       "15",
+      "16",
     ]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,
@@ -299,6 +305,11 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     expect(majorLine.versions[15]?.contract.schemaVersion).toEqual({
       major: 1,
       minor: 15,
+    });
+    // @1.16 adds what the chat's parent is.
+    expect(majorLine.versions[16]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 16,
     });
   });
 });
@@ -378,6 +389,37 @@ const commentThreadFixture = {
   artifactId: "artifact-1",
   revision: 0,
 };
+
+/** A delta that upserts one comment thread row, and nothing else. */
+function threadDelta(thread: typeof commentThreadFixture) {
+  return {
+    kind: "delta" as const,
+    authorityEpoch: "epoch-1",
+    seq: 9,
+    artifactUpserts: [],
+    artifactTombstones: [],
+    commentThreadUpserts: [thread],
+    commentThreadRemovals: [],
+    epicMeta: null,
+    hasBinaryPayload: false,
+  };
+}
+
+/** A snapshot that holds one comment thread row, and no artifact. */
+function threadSnapshot(thread: typeof commentThreadFixture) {
+  return {
+    kind: "snapshot" as const,
+    authorityEpoch: "epoch-1",
+    position: 9,
+    basis: "cold" as const,
+    reconciledWithCloud: false,
+    epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
+    artifactRecords: [],
+    deletedArtifacts: [],
+    commentThreads: [thread],
+    hasBinaryPayload: false,
+  };
+}
 
 const commentThreadRemovalFixture = {
   artifactId: "artifact-1",
@@ -1544,7 +1586,7 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
   // What the live session builds after #1215: a tombstone that remembers
   // enough of the artifact to revive it. `@1.0` shipped in 1.3.0 without any
   // of it, and a released `@1.0` peer strict-decodes the whole frame.
-  const richTicketTombstone = {
+  const olderRichTicketTombstone = {
     kind: "ticket" as const,
     id: "ticket-1",
     title: "A ticket",
@@ -1557,7 +1599,7 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
     assignee: "user-1",
     status: 1,
   };
-  const richSpecTombstone = {
+  const olderRichSpecTombstone = {
     kind: "spec" as const,
     id: "spec-1",
     title: "A spec",
@@ -1575,7 +1617,7 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
     authorityEpoch: "epoch-1",
     seq: 7,
     artifactUpserts: [],
-    artifactTombstones: [richTicketTombstone, richSpecTombstone],
+    artifactTombstones: [olderRichTicketTombstone, olderRichSpecTombstone],
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
@@ -1615,7 +1657,8 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
   });
 
   it("@1.0 still refuses a ticket tombstone without a status - the released peer would too", () => {
-    const { status: _dropped, ...ticketWithoutStatus } = richTicketTombstone;
+    const { status: _dropped, ...ticketWithoutStatus } =
+      olderRichTicketTombstone;
     const result = epicStateSubscribeServerFrameSchemaV10.safeParse({
       ...delta,
       artifactTombstones: [ticketWithoutStatus],
@@ -1670,7 +1713,7 @@ describe("epic.state.subscribe@1.3: html, canvas and file artifact records and t
     id: "spec-1",
     layout: "folder" as const,
   };
-  const tombstoneBase = {
+  const olderTombstoneBase = {
     title: "Gone",
     deletedAt: "2026-01-01T00:00:00.000Z",
     revision: 6,
@@ -1682,7 +1725,7 @@ describe("epic.state.subscribe@1.3: html, canvas and file artifact records and t
     status: null,
   };
   const tombstones = (["html", "canvas", "file"] as const).map((kind) => ({
-    ...tombstoneBase,
+    ...olderTombstoneBase,
     kind,
     id: `${kind}-gone`,
   }));
@@ -1835,29 +1878,8 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     ...commentThreadFixture,
     data: { ...commentThreadFixture.data, ...anchorData },
   };
-  const delta = {
-    kind: "delta" as const,
-    authorityEpoch: "epoch-1",
-    seq: 9,
-    artifactUpserts: [],
-    artifactTombstones: [],
-    commentThreadUpserts: [anchoredThread],
-    commentThreadRemovals: [],
-    epicMeta: null,
-    hasBinaryPayload: false,
-  };
-  const snapshot = {
-    kind: "snapshot" as const,
-    authorityEpoch: "epoch-1",
-    position: 9,
-    basis: "cold" as const,
-    reconciledWithCloud: false,
-    epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
-    artifactRecords: [],
-    deletedArtifacts: [],
-    commentThreads: [anchoredThread],
-    hasBinaryPayload: false,
-  };
+  const delta = threadDelta(anchoredThread);
+  const snapshot = threadSnapshot(anchoredThread);
 
   it("@1.4 keeps the anchor fields on an upserted thread in a delta and in a snapshot", () => {
     const parsedDelta = epicStateSubscribeServerFrameSchemaV14.parse(delta);
@@ -1896,14 +1918,53 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     ).toBe(true);
   });
 
-  it("stays installed at minor 4, below the @1.7 head, with @1.3 still installed", () => {
+  it("stays installed at minor 4, below the @1.9 head, with @1.3 still installed", () => {
     expect(epicStateSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(7);
+    expect(line.latestMinor).toBe(9);
     expect(line.versions[4].contract).toBe(epicStateSubscribeV14);
     expect(line.versions[3].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV13,
     );
+  });
+});
+
+describe("epic.state.subscribe@1.8: comment thread records carry the drawn item; @1.7 stays frozen", () => {
+  const spot = {
+    anchorKind: "canvas-point" as const,
+    page: "page-1",
+    x: 10,
+    y: -4,
+    label: "rectangle",
+  };
+  const onItem = {
+    ...commentThreadFixture,
+    data: { ...commentThreadFixture.data, ...spot, noteId: "note-7" },
+  };
+
+  /** The one thread's data, as that minor's delta and snapshot give it. */
+  function parsedData(minor: 7 | 8) {
+    const schema =
+      hostStreamRpcRegistry["epic.state.subscribe"][1].versions[minor].contract
+        .serverFrameSchema;
+    const delta = schema.parse(threadDelta(onItem));
+    const snapshot = schema.parse(threadSnapshot(onItem));
+    if (delta.kind !== "delta" || snapshot.kind !== "snapshot") {
+      throw new Error("expected a delta and a snapshot");
+    }
+    return [
+      delta.commentThreadUpserts[0]?.data,
+      snapshot.commentThreads[0]?.data,
+    ];
+  }
+
+  it("@1.8 keeps the item on a thread in a delta and in a snapshot", () => {
+    expect(parsedData(8)).toEqual([onItem.data, onItem.data]);
+  });
+
+  it("@1.7 keeps the spot and drops the item", () => {
+    const atSpot = { ...commentThreadFixture.data, ...spot };
+    expect(parsedData(7)).toEqual([atSpot, atSpot]);
   });
 });
 
@@ -1918,7 +1979,7 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
     { minor: "1.6", schema: epicStateSubscribeServerFrameSchemaV16 },
   ];
 
-  function row(kind: string, status: number) {
+  function olderRow(kind: string, status: number) {
     return {
       ...specArtifactFixture,
       kind,
@@ -1927,7 +1988,7 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
     };
   }
 
-  function tombstone(kind: string, status: number) {
+  function olderTombstone(kind: string, status: number) {
     return {
       ...deletedSpecArtifactFixture,
       kind,
@@ -1974,10 +2035,10 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
   /** One frame for each place a row or a tombstone of `kind` travels. */
   function framesNaming(kind: string, status: number) {
     return {
-      snapshotRow: snapshot([row(kind, status)], []),
-      snapshotTombstone: snapshot([], [tombstone(kind, status)]),
-      deltaRow: delta([row(kind, status)], []),
-      deltaTombstone: delta([], [tombstone(kind, status)]),
+      snapshotRow: snapshot([olderRow(kind, status)], []),
+      snapshotTombstone: snapshot([], [olderTombstone(kind, status)]),
+      deltaRow: delta([olderRow(kind, status)], []),
+      deltaTombstone: delta([], [olderTombstone(kind, status)]),
     };
   }
 
@@ -2035,7 +2096,8 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
     "@$minor refuses a cancelled status on the tombstone of a kind that is not a ticket or story",
     ({ schema, kinds }) => {
       for (const kind of kinds) {
-        const frame = (status: number) => delta([], [tombstone(kind, status)]);
+        const frame = (status: number) =>
+          delta([], [olderTombstone(kind, status)]);
         expect({ kind, success: schema.safeParse(frame(2)).success }).toEqual({
           kind,
           success: true,
@@ -2054,8 +2116,8 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
   it.each(["spec", "ticket", "story", "review"])(
     "@1.6 refuses a cancelled status in the head scalars of a %s row",
     (kind) => {
-      const headed = (status: number) => ({
-        ...row(kind, 2),
+      const olderHeaded = (status: number) => ({
+        ...olderRow(kind, 2),
         head: {
           files: {
             "revision.json": {
@@ -2076,8 +2138,8 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
         },
       });
       const frames = (status: number) => ({
-        snapshotRow: snapshot([headed(status)], []),
-        deltaRow: delta([headed(status)], []),
+        snapshotRow: snapshot([olderHeaded(status)], []),
+        deltaRow: delta([olderHeaded(status)], []),
       });
 
       expect(
@@ -2091,6 +2153,124 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
       ).toEqual({ snapshotRow: true, deltaRow: true });
     },
   );
+});
+
+describe("epic.state.subscribe@1.9: tombstone removal attribution and takeover pointer; @1.8 stays frozen", () => {
+  const baseTombstone = {
+    id: "file-1",
+    kind: "file" as const,
+    title: "look.css",
+    deletedAt: "2026-12-24T12:00:00.000Z",
+    revision: 3,
+  };
+
+  it("registers @1.9 at latestMinor 9 while keeping @1.8 frozen", () => {
+    expect(epicStateSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });
+    const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
+    expect(line.latestMinor).toBe(9);
+    expect(line.versions[9].contract).toBe(epicStateSubscribeV19);
+    expect(line.versions[8].contract.serverFrameSchema).toBe(
+      epicStateSubscribeServerFrameSchemaV18,
+    );
+  });
+
+  it("preserves removedBy and takenOverByArtifactId on @1.9 (alongside @1.8 noteId) and drops them on @1.8 and @1.7", () => {
+    const withPerson = {
+      ...baseTombstone,
+      removedBy: { kind: "person" as const, userId: "user-alice" },
+    };
+    const withAgent = {
+      ...baseTombstone,
+      id: "spec-1",
+      kind: "spec" as const,
+      title: "Design",
+      removedBy: { kind: "agent" as const },
+    };
+    const withTakeover = {
+      ...baseTombstone,
+      id: "file-2",
+      takenOverByArtifactId: "page-1",
+    };
+
+    const parsedV19Person =
+      epicDeletedArtifactRecordSchemaV19.parse(withPerson);
+    const parsedV19Agent = epicDeletedArtifactRecordSchemaV19.parse(withAgent);
+    const parsedV19Takeover =
+      epicDeletedArtifactRecordSchemaV19.parse(withTakeover);
+    expect(parsedV19Person.removedBy).toEqual({
+      kind: "person",
+      userId: "user-alice",
+    });
+    expect(parsedV19Agent.removedBy).toEqual({ kind: "agent" });
+    expect(parsedV19Takeover.takenOverByArtifactId).toBe("page-1");
+
+    // Frozen pre-1.9 tombstone schema must not leak @1.9 fields onto older peers.
+    const parsedFrozen = epicDeletedArtifactRecordSchema.parse(withPerson);
+    expect("removedBy" in parsedFrozen).toBe(false);
+    const parsedFrozenTakeover =
+      epicDeletedArtifactRecordSchema.parse(withTakeover);
+    expect("takenOverByArtifactId" in parsedFrozenTakeover).toBe(false);
+
+    const threadWithNoteId = {
+      ...commentThreadFixture,
+      data: {
+        ...commentThreadFixture.data,
+        anchorKind: "canvas-point" as const,
+        page: "page-1",
+        x: 10,
+        y: -4,
+        label: "rectangle",
+        noteId: "note-7",
+      },
+    };
+    const frame = {
+      kind: "delta" as const,
+      authorityEpoch: "epoch-1",
+      seq: 5,
+      artifactUpserts: [],
+      artifactTombstones: [withPerson, withAgent, withTakeover],
+      commentThreadUpserts: [threadWithNoteId],
+      commentThreadRemovals: [],
+      epicMeta: null,
+      hasBinaryPayload: false as const,
+    };
+    const v19Frame = epicStateSubscribeServerFrameSchemaV19.parse(frame);
+    expect(v19Frame.kind).toBe("delta");
+    if (v19Frame.kind === "delta") {
+      expect(v19Frame.artifactTombstones[0]?.removedBy).toEqual({
+        kind: "person",
+        userId: "user-alice",
+      });
+      expect(v19Frame.artifactTombstones[1]?.removedBy).toEqual({
+        kind: "agent",
+      });
+      expect(v19Frame.artifactTombstones[2]?.takenOverByArtifactId).toBe(
+        "page-1",
+      );
+      expect(v19Frame.commentThreadUpserts[0]?.data).toEqual(
+        threadWithNoteId.data,
+      );
+    }
+    const v18Frame = epicStateSubscribeServerFrameSchemaV18.parse(frame);
+    expect(v18Frame.kind).toBe("delta");
+    if (v18Frame.kind === "delta") {
+      expect("removedBy" in (v18Frame.artifactTombstones[0] ?? {})).toBe(false);
+      expect(
+        "takenOverByArtifactId" in (v18Frame.artifactTombstones[2] ?? {}),
+      ).toBe(false);
+      expect(v18Frame.commentThreadUpserts[0]?.data).toEqual(
+        threadWithNoteId.data,
+      );
+    }
+    const v17Frame = epicStateSubscribeServerFrameSchemaV17.parse(frame);
+    expect(v17Frame.kind).toBe("delta");
+    if (v17Frame.kind === "delta") {
+      expect("removedBy" in (v17Frame.artifactTombstones[0] ?? {})).toBe(false);
+      expect(
+        "takenOverByArtifactId" in (v17Frame.artifactTombstones[2] ?? {}),
+      ).toBe(false);
+    }
+  });
 });
 
 const artifactFrameBase = {

@@ -25,6 +25,8 @@ import {
   pdfFile,
   typedPathSpans,
 } from "@/lib/composer/__tests__/file-drop-fixtures";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
   applyNewChatHostDelete,
@@ -64,7 +66,8 @@ import { NewConversationTransientContext } from "../new-conversation-transient-c
  * A staged sandbox is where the staged send runs the draft, though the
  * modal's placement has not moved. The placement host is this machine here, so
  * a path typed into the draft would be one the placement can read and the
- * sandbox cannot: the dropped file travels as an attachment instead.
+ * sandbox cannot: the dropped file is an attachment instead, which this device
+ * keeps for the send.
  *
  * Nothing between the drop and the document is stubbed: the modal's own
  * `useComposerHashPaste` drives the real `ComposerPromptEditor` (through the
@@ -93,6 +96,7 @@ function Harness() {
                 parentId={null}
                 hostId={null}
                 dismissPickerRef={dismissPickerRef}
+                inTile={false}
                 onSubmitted={() => undefined}
               />
             </NewConversationTransientContext.Provider>
@@ -134,11 +138,13 @@ function inlineHashImageContent(
   };
 }
 
+type NewChatDocument = Extract<DraftDocument, { readonly kind: "new-chat" }>;
+
 function newChatDocument(
   revision: number,
   content: JsonContent,
   draftId: string,
-): Extract<DraftDocument, { readonly kind: "new-chat" }> {
+): NewChatDocument {
   return {
     kind: "new-chat",
     draftId,
@@ -165,6 +171,13 @@ function newChatDocument(
       closed: false,
     },
   };
+}
+
+/** `document` as the draft that replaced the one the dialog holds. */
+function inPlaceOfHeldDraft(document: NewChatDocument): NewChatDocument {
+  const held =
+    useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+  return { ...document, supersedes: held?.draftId ?? null };
 }
 
 function editorDocument(): JsonContent {
@@ -207,6 +220,7 @@ async function waitForDropToLand(): Promise<void> {
 }
 
 beforeEach(() => {
+  installFreshIndexedDb();
   resetDraftMirrorCoordinatorForTests();
   useAuthStore.setState({
     status: "signed-in",
@@ -262,7 +276,7 @@ describe("new-conversation modal: a file dropped while a sandbox is staged", () 
       target: stagedExistingTarget("sandbox-host"),
     },
   ])(
-    "is uploaded as an attachment, with no path typed, when $staged is staged",
+    "is attached with no path typed, and not uploaded, when $staged is staged",
     async ({ target }) => {
       await mountModal();
       stageOnModalSurface(target);
@@ -272,12 +286,8 @@ describe("new-conversation modal: a file dropped while a sandbox is staged", () 
 
       expect(typedPathSpans(editorDocument())).toEqual([]);
       expect(attachedFileNames(editorDocument())).toEqual(["report.pdf"]);
-      await waitFor(() => expect(testState.putBlob).toHaveBeenCalledTimes(1));
-      expect(testState.putBlob.mock.calls[0][1]).toMatchObject({
-        kind: "file",
-        fileName: "report.pdf",
-        mediaType: "application/pdf",
-      });
+      expect(containsPendingFileAttachment(editorDocument())).toBe(false);
+      expect(testState.putBlob).not.toHaveBeenCalled();
     },
   );
 });
@@ -535,6 +545,7 @@ describe("new-conversation modal mounted editor host updates", () => {
             DEFAULT_NEW_CHAT_DRAFT_ID,
             3,
             patch.generation,
+            undefined,
           ),
         );
         await applyIncomingDraftDocument({
@@ -647,7 +658,9 @@ describe("new-conversation modal mounted editor host updates", () => {
       newChatDocument(2, typed("pending host body"), originalDraftId),
     );
     expect(editorDocument()).toEqual(originalBody);
-    await applyIncomingDraftDocument(newChatDocument(1, nextBody, nextDraftId));
+    await applyIncomingDraftDocument(
+      inPlaceOfHeldDraft(newChatDocument(1, nextBody, nextDraftId)),
+    );
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
         ?.draftId,
@@ -744,6 +757,7 @@ describe("new-conversation modal mounted editor host updates", () => {
         originalDraftId,
         originalWrite.write.revision + 1,
         originalPatch.generation,
+        undefined,
       ),
     );
     expect(
@@ -758,7 +772,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       replacementDraftId,
     );
     await applyIncomingDraftDocument({
-      ...replacementDocument,
+      ...inPlaceOfHeldDraft(replacementDocument),
       portable: {
         ...replacementDocument.portable,
         selection: replacementSelection,
@@ -827,7 +841,7 @@ describe("new-conversation modal mounted editor host updates", () => {
 
     const replacement = newChatDocument(1, body, replacementDraftId);
     await applyIncomingDraftDocument({
-      ...replacement,
+      ...inPlaceOfHeldDraft(replacement),
       portable: { ...replacement.portable, selection: caret },
     });
     expect(editorDocument()).toEqual(body);
@@ -888,7 +902,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     const editorHadFocusBeforeReplacement = editor.view.hasFocus();
     const replacement = newChatDocument(1, body, replacementDraftId);
     await applyIncomingDraftDocument({
-      ...replacement,
+      ...inPlaceOfHeldDraft(replacement),
       portable: { ...replacement.portable, selection: null },
     });
     expect(editor.state.selection).toMatchObject(initialLiveCaret);
@@ -969,7 +983,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       for (const draftId of [middleDraftId, newestDraftId]) {
         const incoming = newChatDocument(1, body, draftId);
         await applyIncomingDraftDocument({
-          ...incoming,
+          ...inPlaceOfHeldDraft(incoming),
           portable: { ...incoming.portable, selection: null },
         });
       }
@@ -1059,7 +1073,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     try {
       const middle = newChatDocument(1, changedBody, middleDraftId);
       await applyIncomingDraftDocument({
-        ...middle,
+        ...inPlaceOfHeldDraft(middle),
         portable: { ...middle.portable, selection: caret },
       });
       expect(
@@ -1075,7 +1089,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       ).toBe(true);
       const newest = newChatDocument(1, mountedA, newestDraftId);
       await applyIncomingDraftDocument({
-        ...newest,
+        ...inPlaceOfHeldDraft(newest),
         portable: { ...newest.portable, selection: caret },
       });
       expect(editorDocument()).toEqual(mountedA);
@@ -1166,7 +1180,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     try {
       const middle = newChatDocument(1, changedBody, middleDraftId);
       await applyIncomingDraftDocument({
-        ...middle,
+        ...inPlaceOfHeldDraft(middle),
         portable: { ...middle.portable, selection: null },
       });
       expect(
@@ -1181,7 +1195,7 @@ describe("new-conversation modal mounted editor host updates", () => {
 
       const newest = newChatDocument(1, mountedA, newestDraftId);
       await applyIncomingDraftDocument({
-        ...newest,
+        ...inPlaceOfHeldDraft(newest),
         portable: { ...newest.portable, selection: null },
       });
       expect(editorDocument()).toEqual(mountedA);
@@ -1274,7 +1288,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     });
     const replacement = newChatDocument(1, body, replacementDraftId);
     await applyIncomingDraftDocument({
-      ...replacement,
+      ...inPlaceOfHeldDraft(replacement),
       portable: { ...replacement.portable, selection: null },
     });
 
@@ -1342,7 +1356,7 @@ describe("new-conversation modal mounted editor host updates", () => {
 
     const nextDocument = newChatDocument(1, body, nextId);
     await applyIncomingDraftDocument({
-      ...nextDocument,
+      ...inPlaceOfHeldDraft(nextDocument),
       portable: { ...nextDocument.portable, selection: null },
     });
     expect(editorDocument()).toEqual(body);
@@ -1408,11 +1422,11 @@ describe("new-conversation modal mounted editor host updates", () => {
     const isReady = vi.spyOn(editorHandle, "isReady").mockReturnValue(false);
 
     await applyIncomingDraftDocument({
-      ...documentB,
+      ...inPlaceOfHeldDraft(documentB),
       portable: { ...documentB.portable, selection: null },
     });
     await applyIncomingDraftDocument({
-      ...documentC,
+      ...inPlaceOfHeldDraft(documentC),
       portable: { ...documentC.portable, selection: null },
     });
     expect(editorDocument()).toEqual(body);
@@ -1482,7 +1496,7 @@ describe("new-conversation modal mounted editor host updates", () => {
 
     const replacementDocument = newChatDocument(1, body, replacementId);
     await applyIncomingDraftDocument({
-      ...replacementDocument,
+      ...inPlaceOfHeldDraft(replacementDocument),
       portable: { ...replacementDocument.portable, selection: null },
     });
     expect(editorDocument()).toEqual(body);

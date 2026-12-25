@@ -2280,13 +2280,23 @@ export function removeTerminalTiles(
   hostId: string,
   terminalId: string,
 ): EpicCanvasState {
+  return closeTabsWhere(
+    state,
+    (ref) =>
+      ref.type === "terminal" &&
+      !isUnsupportedEpicTerminalRef(ref) &&
+      ref.hostId === hostId &&
+      ref.id === terminalId,
+  );
+}
+
+/** Close every tab whose tile matches, each with the cascade of {@link closeTab}. */
+export function closeTabsWhere(
+  state: EpicCanvasState,
+  matches: (ref: EpicCanvasTileRef) => boolean,
+): EpicCanvasState {
   const instanceIds = Object.values(state.tilesByInstanceId).flatMap((ref) =>
-    ref?.type === "terminal" &&
-    !isUnsupportedEpicTerminalRef(ref) &&
-    ref.hostId === hostId &&
-    ref.id === terminalId
-      ? [ref.instanceId]
-      : [],
+    ref !== undefined && matches(ref) ? [ref.instanceId] : [],
   );
   return instanceIds.reduce((current, instanceId) => {
     const pane = collectPanes(current.root).find((candidate) =>
@@ -2356,6 +2366,24 @@ export function updateSnapshotDiffTilePayload(
     (ref) => {
       if (!isSnapshotDiffTileRef(ref)) return ref;
       return ref.diff === diff ? ref : { ...ref, diff };
+    },
+  );
+}
+
+/** Turns a dashboard tile to a tab of the dashboard; `null` is its first. */
+export function showDashboardTileTab(
+  state: EpicCanvasState,
+  tileId: string,
+  dashboardTabId: string | null,
+): EpicCanvasState {
+  return updateTilesWhere(
+    state,
+    (ref) => ref.id === tileId && ref.type === "dashboard",
+    (ref) => {
+      if (ref.type !== "dashboard") return ref;
+      return ref.dashboardTabId === dashboardTabId
+        ? ref
+        : { ...ref, dashboardTabId };
     },
   );
 }

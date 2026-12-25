@@ -22,6 +22,8 @@ export interface AnchoredDraftSendToChatSurface {
   readonly scope: CanvasAnnotationScope;
   /** The mounted frame the selection's board is showing in, if any. */
   readonly frameFor: (boardPath: string) => HTMLIFrameElement | null;
+  /** What the board is read under now (`canvasSourceAuthority`). */
+  readonly authorityFor: (boardPath: string) => number | null;
 }
 
 interface AnchoredDraftSendToChatProps {
@@ -29,6 +31,8 @@ interface AnchoredDraftSendToChatProps {
   readonly selection: CanvasSelection;
   readonly readDraft: () => JsonContent;
   readonly disabled: boolean;
+  /** Told when a send starts, and when it has ended either way. */
+  readonly onSending: (sending: boolean) => void;
   readonly onSent: () => void;
   readonly onFailure: (text: string) => void;
 }
@@ -71,13 +75,17 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
   const menuClosed = useSendToMenuClosed();
   const send = useMutation({
     mutationKey: canvasMutationKeys.attach(scope.artifactId),
+    onMutate: () => props.onSending(true),
     mutationFn: async (chatId: string | null) => {
       // Read the text before anything moves: the capture and the attach are
       // async, and the box is gone once they land.
       const record = canvasSelectionAnnotationRecord(
         scope,
         props.selection,
-        source.data,
+        {
+          source: source.data,
+          authority: props.surface.authorityFor(props.selection.boardPath),
+        },
         commentDraftText(props.readDraft()),
       );
       const capture = {
@@ -109,6 +117,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
     onError: (error: Error) => {
       props.onFailure(error.message);
     },
+    onSettled: () => props.onSending(false),
   });
   return (
     <SendToButton

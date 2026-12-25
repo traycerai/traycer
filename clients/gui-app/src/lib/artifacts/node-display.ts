@@ -56,6 +56,17 @@ export function isEpicArtifactKind(
   );
 }
 
+/**
+ * The kinds {@link isMarkdownArtifactKind} admits, strictly ascending: the
+ * spelling a set of kinds takes in an `epic.index.*` request.
+ */
+export const MARKDOWN_ARTIFACT_KINDS: readonly MarkdownArtifactKind[] = [
+  "review",
+  "spec",
+  "story",
+  "ticket",
+];
+
 // Markdown editing and sidebar comments require a Markdown body.
 export function isMarkdownArtifactKind(
   value: string | null | undefined,
@@ -183,6 +194,16 @@ export const DEFAULT_EPIC_NODE_ICON_COLORS: EpicNodeIconColors = {
   file: "#94a3b8",
   terminal: "#94a3b8",
 };
+
+/** Whether any kind has a color of its own. By value: a saved set is a copy. */
+export function hasCustomEpicNodeIconColors(
+  colors: EpicNodeIconColors,
+): boolean {
+  return EPIC_NODE_KINDS.some(
+    (kind) => colors[kind] !== DEFAULT_EPIC_NODE_ICON_COLORS[kind],
+  );
+}
+
 function createEpicNodeIconColors(
   getColor: (kind: EpicNodeKind) => string,
 ): EpicNodeIconColors {

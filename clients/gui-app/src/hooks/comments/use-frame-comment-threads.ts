@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicCommentRoomAvailability } from "@/lib/epic-selectors";
 import { useEpicCommentThreadsForClient } from "./use-epic-comment-threads";
+import { useThreadsWithPending } from "./use-threads-with-pending";
 import {
   resolveArtifactCommentThreads,
   useEpicLaneCommentThreads,
@@ -24,7 +25,7 @@ export function useFrameCommentThreads(
     artifactType,
     options: { enabled: availability.kind === "available", laneDroppedAt },
   });
-  return useMemo(
+  const threads = useMemo(
     () =>
       resolveArtifactCommentThreads({
         laneThreads,
@@ -34,4 +35,5 @@ export function useFrameCommentThreads(
       }).threads,
     [laneThreads, laneDroppedAt, query.data],
   );
+  return useThreadsWithPending(epicId, artifactId, threads);
 }

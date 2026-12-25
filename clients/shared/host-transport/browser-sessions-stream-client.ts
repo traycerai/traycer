@@ -31,13 +31,16 @@ import {
   type BrowserTabInfo,
   type BrowserTabInfoV24,
 } from "@traycer/protocol/host/browser/contracts";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { DesktopMainStreamRpcRegistry } from "@traycer/protocol/host/desktop-main-streams";
 import type {
   IStreamSession,
   StatusChangeHandler,
   StreamFrameEnvelope,
 } from "./i-stream-session";
 import type { IHostStreamClient } from "./host-stream-client";
+
+/** From this minor on a host sends two fingers that move together in one step. */
+const BROWSER_SESSIONS_FINGER_PAIR_MINOR = 13;
 
 export interface BrowserSessionsStreamCallbacks {
   /**
@@ -54,7 +57,7 @@ export interface BrowserSessionsStreamCallbacks {
 }
 
 export type BrowserSessionsStreamClientOptions = BrowserSessionsOpenRequest & {
-  readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly wsStreamClient: IHostStreamClient<DesktopMainStreamRpcRegistry>;
   readonly callbacks: BrowserSessionsStreamCallbacks;
 };
 
@@ -247,6 +250,11 @@ export class BrowserSessionsStreamClient {
 
   supportsDesktopTouch(): boolean {
     return this.supportsV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR);
+  }
+
+  /** Whether the host sends two fingers that move together in one step. */
+  sendsFingerPairs(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_FINGER_PAIR_MINOR);
   }
 
   supportsHybridIdentity(): boolean {

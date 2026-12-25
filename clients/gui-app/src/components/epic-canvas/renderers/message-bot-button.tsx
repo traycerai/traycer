@@ -156,6 +156,7 @@ export function MessageBotButton(props: {
           <BotMascot
             chatId={targets.primary.id}
             appearance={targets.primary.appearance ?? null}
+            taskId={null}
             size="xs"
           />
           <span className="max-w-48 truncate">
@@ -208,6 +209,7 @@ export function MessageBotButton(props: {
                   <BotMascot
                     chatId={bot.id}
                     appearance={bot.appearance ?? null}
+                    taskId={null}
                     size="xs"
                   />
                   <span className="min-w-0 truncate">
@@ -245,8 +247,6 @@ function useMessageBotTargets(
   readonly refresh: () => void;
 } {
   const chats = useTaskSlice(handle, selectChats);
-  const artifacts = useTaskSlice(handle, selectArtifacts);
-  const deletedArtifacts = useTaskSlice(handle, selectDeletedArtifacts);
   const chatMigration = useTaskSlice(handle, selectChatMigration);
   const [version, refresh] = useReducer((count: number) => count + 1, 0);
   const hostKey = useMemo(() => {
@@ -280,36 +280,19 @@ function useMessageBotTargets(
   }, [hostKey, taskId]);
   const targets = useMemo(() => {
     void version;
-    if (
-      chats === null ||
-      artifacts === null ||
-      deletedArtifacts === null ||
-      chatMigration === null ||
-      sessionHostId === null
-    ) {
+    if (chats === null || chatMigration === null || sessionHostId === null) {
       return null;
     }
     if (chatRow(chats.byId, chatId) === null) return null;
     const state = {
       epicId: taskId,
       chats,
-      artifacts,
-      deletedArtifacts,
       chatMigration,
     };
     return messageBotTargets(state, chatId, (bot) =>
       personCanWriteIn(state, bot, sessionHostId),
     );
-  }, [
-    artifacts,
-    chatId,
-    chatMigration,
-    chats,
-    deletedArtifacts,
-    sessionHostId,
-    taskId,
-    version,
-  ]);
+  }, [chatId, chatMigration, chats, sessionHostId, taskId, version]);
   return { targets, refresh };
 }
 
@@ -323,11 +306,6 @@ function taskTiles(taskId: string): object | null {
 
 const selectChats = (state: OpenEpicState): OpenEpicState["chats"] =>
   state.chats;
-const selectArtifacts = (state: OpenEpicState): OpenEpicState["artifacts"] =>
-  state.artifacts;
-const selectDeletedArtifacts = (
-  state: OpenEpicState,
-): OpenEpicState["deletedArtifacts"] => state.deletedArtifacts;
 const selectChatMigration = (
   state: OpenEpicState,
 ): OpenEpicState["chatMigration"] => state.chatMigration;

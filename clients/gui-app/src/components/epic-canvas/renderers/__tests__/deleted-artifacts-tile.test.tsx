@@ -25,6 +25,9 @@ import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import { createAppQueryClient } from "@/lib/query-client";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { openActiveTileFind } from "@/lib/commands/tile-find";
+import { useTileFindStore } from "@/stores/tile-find";
 
 const state = vi.hoisted(() => ({
   entries: [] as DeletedArtifactEntry[],
@@ -132,6 +135,19 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/host/use-host-query")>();
   const cachedHostQuery = actual.useHostQuery;
+  // One answer per list, as the query cache keeps it: a new object on every
+  // render would read as a new answer each time.
+  let legacyPage: {
+    readonly source: "legacy";
+    readonly entries: readonly DeletedArtifactEntry[];
+    readonly nextCursor: null;
+  } | null = null;
+  const legacyPageOf = (entries: readonly DeletedArtifactEntry[]) => {
+    if (legacyPage === null || legacyPage.entries !== entries) {
+      legacyPage = { source: "legacy", entries, nextCursor: null };
+    }
+    return legacyPage;
+  };
   const fakeHostQuery = (args: {
     readonly method: string;
     readonly params: Record<string, unknown>;
@@ -167,11 +183,7 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     }
     if (args.method === "epic.deletedArtifacts.list") {
       return {
-        data: {
-          source: "legacy",
-          entries: state.entries,
-          nextCursor: null,
-        },
+        data: legacyPageOf(state.entries),
         isLoading: state.loading,
         isError: state.error,
         refetch: () => state.refetchCalls.push(args.method),
@@ -333,7 +345,15 @@ function renderTile(epicId: string): {
     <QueryClientProvider client={queryClient}>
       <PaneVisibilityContext value={state.paneVisible}>
         <TabBodySelectedContext value={state.tabSelected}>
-          <DeletedArtifactsTile node={node} />
+          <TileFindScope
+            node={node}
+            viewTabId="view-1"
+            tileId="pane-1"
+            epicId={epicId}
+            isActive
+          >
+            <DeletedArtifactsTile node={node} />
+          </TileFindScope>
         </TabBodySelectedContext>
       </PaneVisibilityContext>
     </QueryClientProvider>
@@ -419,6 +439,7 @@ describe("<DeletedArtifactsTile />", () => {
   afterEach(() => {
     cleanup();
     queryClient.clear();
+    useTileFindStore.getState().resetForTests();
     resetNegotiatedManifests();
   });
 
@@ -715,8 +736,45 @@ describe("<DeletedArtifactsTile />", () => {
       name: "Quarterly numbers",
       object: { ...FILE_OBJECT, status: "published" },
       readSpan: ANY_FUNCTION,
+      guard: null,
       toolbarControls: null,
     });
+  });
+
+  it("closes the find bar on a deleted file when a markdown entry is picked, and keeps its words", () => {
+    negotiateKindAwareHost();
+    state.entries = [
+      objectEntry("artifact-file", "Upload", "file"),
+      objectEntry("artifact-plan", "Plan", "spec"),
+    ];
+    state.reads = new Map([["artifact-file", FILE_READ]]);
+    renderTile(EPIC_ID);
+    const pick = (title: string): void => {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: `Preview deleted artifact ${title}`,
+        }),
+      );
+    };
+    const findBox = (): HTMLInputElement | null =>
+      screen.queryByRole<HTMLInputElement>("textbox", { name: "Find in tile" });
+
+    pick("Upload");
+    act(() => {
+      openActiveTileFind();
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "total" },
+    });
+
+    pick("Plan");
+    expect(findBox()).toBeNull();
+
+    pick("Upload");
+    act(() => {
+      openActiveTileFind();
+    });
+    expect(findBox()?.value).toBe("total");
   });
 
   it.each([

@@ -53,6 +53,7 @@ import { LandingTerminalTombstoneRecoveryBridge } from "@/providers/landing-term
 import { EpicTabExistenceReconciler } from "@/providers/epic-tab-existence-reconciler";
 import { PoolSessionMount } from "@/providers/pool-session-mount";
 import { ChatServingWitnessProvider } from "@/providers/chat-serving-witness-provider";
+import { CloudDraftChangesMount } from "@/providers/cloud-draft-changes-mount";
 import { EnvironmentArmScopeMount } from "@/providers/environment-arm-scope-mount";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
@@ -75,6 +76,7 @@ import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { SupportContextRegistryBridge } from "@/providers/support-context-registry-bridge";
 import { SupportEnvironmentBridge } from "@/providers/support-environment-bridge";
+import { SupportRotationsRead } from "@/providers/support-rotations-read";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeAuthSessionBridge } from "@/providers/windows-bridge-auth-session";
 import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
@@ -84,15 +86,15 @@ import { createAppRouter, type AppRouter } from "@/router";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
 import {
   SelectedRestoredChatDraftContext,
-  useClaimedRestoredChatDraft,
-  useSelectedRestoredChatDraft,
+  useShownRestoredChatDraft,
 } from "@/lib/composer/restored-chat-draft";
-import { epicPathname } from "@/lib/routes";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
 import "@/lib/window-controls-overlay";
+import { installCaretRest } from "@/lib/dom/caret-rest";
+import { readNewTaskHost } from "@/lib/composer/new-bot-account-facts";
+import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
 import { installOpenSelection } from "@/lib/perf/open-selection";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
 import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
@@ -102,8 +104,9 @@ import { appLogger, describeLogError } from "@/lib/logger";
 // by a busy main thread are visible directly. Gated to dev / opt-in.
 startMainThreadBlockProbe();
 markStartupFirstPaint();
+installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider, useRouterState } from "@tanstack/react-router";
+import { RouterProvider } from "@tanstack/react-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { LazyMotion, domMax } from "motion/react";
@@ -190,6 +193,7 @@ export interface TraycerAppProps {
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
   useEffect(installOpenSelection, []);
+  useEffect(installCaretRest, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
   const router = useMemo(
     () => createAppRouter(props.initialRoute ?? null, desktopWindowId),
@@ -229,18 +233,11 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
         withStartupNavigationIntent(previous, "desktop-menu"),
     });
   }, [router]);
-  // THE FIRST of a launch's three boot surfaces - see
-  // `HostRuntimeBootFallback` for why it is the same card as the other two and
-  // why it reserves the header's slot.
+  // THE FIRST of a launch's boot surfaces - see `HostRuntimeBootFallback` for
+  // why it draws what the gate's covers draw and reserves the header's slot.
   const hostRuntimeFallback = useMemo(
-    () => (
-      <HostRuntimeBootFallback
-        onConfigureShell={configureShell}
-        onOpenSettings={openSettings}
-        onMenuOpenSettings={openSettingsFromMenu}
-      />
-    ),
-    [configureShell, openSettings, openSettingsFromMenu],
+    () => <HostRuntimeBootFallback onMenuOpenSettings={openSettingsFromMenu} />,
+    [openSettingsFromMenu],
   );
 
   return (
@@ -277,6 +274,9 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         that clears a refusal is heard while the error screen
                         is up, for as long as the runtime lives. */}
                       <DoorClearStatusRead />
+                      {/* As far up, so a report opened on the error screen
+                        still reads what it sends. */}
+                      <SupportRotationsRead />
                       <HostCompatibilityProvider>
                         <AppHostReadinessController
                           router={router}
@@ -320,25 +320,7 @@ function AppHostReadinessController(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const startPageShown = useStartPageShown(props.router);
-  const restoredDraft = useSelectedRestoredChatDraft();
-  const pathname = useRouterState({
-    router: props.router,
-    select: (state) => state.location.pathname,
-  });
-  const onboardingDone = useOnboardingStore(
-    (state) => state.completedAt !== null,
-  );
-  const matchesRestoredRoute =
-    onboardingDone &&
-    restoredDraft !== null &&
-    pathname ===
-      epicPathname({
-        epicId: restoredDraft.tile.epicId,
-        tabId: restoredDraft.tile.viewTabId,
-      });
-  const claimedRestore = useClaimedRestoredChatDraft(
-    matchesRestoredRoute ? restoredDraft : null,
-  );
+  const claimedRestore = useShownRestoredChatDraft(props.router);
   return (
     <SelectedRestoredChatDraftContext value={claimedRestore}>
       <HostReadinessControllerProvider
@@ -384,6 +366,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <HostStreamProvider>
                     <ProfileUsageRetirementsMount />
                     <PoolDraftsIngestMount />
+                    <CloudDraftChangesMount />
                     <HostScopeReady scope="default-host">
                       <WorktreeChangedStreamMount />
                       <ProvidersChangedDefaultHostMount />

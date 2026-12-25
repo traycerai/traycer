@@ -1,4 +1,5 @@
 import { useCallback, useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { SquareStack } from "lucide-react";
@@ -23,6 +24,7 @@ import {
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicUpdateTitle } from "@/hooks/epic/use-epic-title-mutation";
 import { resolveTaskTabTitleRequester } from "@/lib/epic-title-requester";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -67,15 +69,19 @@ import {
  * editor gate.
  *
  * Drawn only in the `bar` form: in the `pane` form each tile's own header
- * opens the drawer.
+ * opens the drawer. Beside a status column it joins the tile's own controls on
+ * the rail, after them.
  */
 export function EpicMobileSwitcherTrigger(props: { readonly tabId: string }) {
   const { tabId } = props;
   const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
   const mounted = useIsMobileSwitcherMounted(tabId);
   const form = useMobileTileListForm(tabId);
+  const rail = useMobileHeaderStore((state) =>
+    state.railSlot?.dataset.tabId === tabId ? state.railSlot : null,
+  );
   if (form !== "bar") return null;
-  return (
+  const trigger = (
     <Button
       type="button"
       variant="muted"
@@ -84,11 +90,12 @@ export function EpicMobileSwitcherTrigger(props: { readonly tabId: string }) {
       data-testid="mobile-epic-switcher-trigger"
       disabled={!mounted}
       onClick={() => setOpen(tabId, true)}
-      className="shrink-0"
+      className="order-last shrink-0"
     >
       <SquareStack className="size-4" />
     </Button>
   );
+  return rail === null ? trigger : createPortal(trigger, rail);
 }
 
 /**
@@ -123,7 +130,9 @@ export function MobileEpicHeaderTitle(props: {
   const titlePermission = useRegisteredEpicPermissionRole(epicId);
   const titleBusy = useRegisteredTaskTitleBusy(epicId);
   const moving = useTaskMoveFreeze(epicId) !== null;
+  const assistantTask = useIsAssistantTask(epicId);
   const canEdit =
+    !assistantTask &&
     !moving &&
     isEditableRole(titlePermission) &&
     (localHome || cloudAuthorized);

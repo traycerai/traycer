@@ -14,6 +14,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // What the store tests of a person's reaction share: one chat's store on a
 // simulated stream, opened on an idle snapshot, and the sends a test makes.
@@ -59,15 +60,24 @@ export const REACTION_CONTENT = personReactionContent({
 export interface Harness {
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatSubscribeClientFrame[];
+  /** The ids of the transcript ranges the store asked for. */
+  readonly rangeRequestIds: string[];
   callbacks(): ChatStreamCallbacks;
 }
 
 export function createHarness(): Harness {
+  return createServedHarness(HOST_ID);
+}
+
+/** The store of that chat, its stream served by `servingHostId`. */
+export function createServedHarness(servingHostId: string): Harness {
   const sent: ChatSubscribeClientFrame[] = [];
+  const rangeRequestIds: string[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: HOST_ID,
+    servingHostId,
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     userId: OWNER_ID,
@@ -83,7 +93,9 @@ export function createHarness(): Harness {
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
-        requestTranscriptRange: () => undefined,
+        requestTranscriptRange: (request) => {
+          rangeRequestIds.push(request.requestId);
+        },
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
         close: () => undefined,
@@ -93,12 +105,45 @@ export function createHarness(): Harness {
   return {
     handle,
     sent,
+    rangeRequestIds,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
     },
   };
 }
+
+const CHAT = {
+  id: CHAT_ID,
+  parentId: null,
+  userId: OWNER_ID,
+  hostId: HOST_ID,
+  title: "Host Chat",
+  createdAt: 1,
+  updatedAt: 1,
+  isTitleEditedByUser: false,
+  settings: SETTINGS,
+  activeSessionChain: null,
+  claudePendingWakes: [],
+  archivedAt: null,
+  pinnedUserProviderHandle: null,
+};
+
+const IDLE = {
+  access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+  queue: { status: "idle", items: [] },
+  runStatus: "idle",
+  activeTurn: null,
+  pendingApprovals: [],
+  pendingInterviews: [],
+  pendingRequests: [],
+  worktreeBinding: null,
+  missingWorktreePaths: [],
+  pendingFileEditApprovals: [],
+  managedCommands: [],
+  heldUpdates: [],
+  portForwards: [],
+} satisfies Partial<ChatSnapshot>;
 
 /** The chat's snapshot: idle, with the seeded message, over `patch`. */
 export function emitSnapshot(
@@ -111,38 +156,70 @@ export function emitSnapshot(
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     snapshot: {
-      chat: {
-        id: CHAT_ID,
-        parentId: null,
-        userId: OWNER_ID,
-        hostId: HOST_ID,
-        title: "Host Chat",
-        createdAt: 1,
-        updatedAt: 1,
-        isTitleEditedByUser: false,
-        settings: SETTINGS,
-        activeSessionChain: null,
-        claudePendingWakes: [],
-        messages: [SEEDED_MESSAGE],
-        events: [],
-        archivedAt: null,
-        pinnedUserProviderHandle: null,
-      },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      activeTurn: null,
-      pendingApprovals: [],
-      pendingInterviews: [],
-      pendingRequests: [],
-      worktreeBinding: null,
-      missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
+      ...IDLE,
+      chat: { ...CHAT, messages: [SEEDED_MESSAGE], events: [] },
       accumulatedFileChanges: [],
-      managedCommands: [],
-      heldUpdates: [],
-      portForwards: [],
       ...patch,
+    },
+  });
+}
+
+type WindowedSnapshot = Parameters<
+  ChatStreamCallbacks["onWindowedSnapshot"]
+>[0]["snapshot"];
+
+/** The same chat on the windowed line: idle and with no message, over `patch`. */
+export function emitWindowedSnapshot(
+  harness: Harness,
+  patch: Partial<WindowedSnapshot>,
+): void {
+  harness.callbacks().onWindowedSnapshot({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    snapshot: {
+      ...IDLE,
+      chat: CHAT,
+      accumulatedFileChangeCount: 0,
+      transcriptEpoch: 1,
+      rowCount: 0,
+      indexRevision: null,
+      tail: { fromOrdinal: 0, messages: [], events: [] },
+      derived: {
+        latestAssistantUsage: null,
+        pinnedTodo: null,
+        pinnedTaskTodoItems: [],
+        latestForkableAssistantMessageId: null,
+        restorableSetupInterruption: null,
+        interviewAnswerability: [],
+        latestAssistantAuthFailureTurnKey: null,
+        setupCardWindows: [],
+      },
+      ...patch,
+    },
+  });
+}
+
+/** The seeded message as the one row the store last asked for. */
+export function answerRange(harness: Harness): void {
+  const requestId = harness.rangeRequestIds.at(-1);
+  if (requestId === undefined) throw new Error("the store asked for no range");
+  harness.callbacks().onRange({
+    kind: "range",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    range: {
+      requestId,
+      epoch: 1,
+      fromOrdinal: 0,
+      rowIds: ["row-0"],
+      messages: [SEEDED_MESSAGE],
+      events: [],
+      rowContext: {},
+      reachedStart: true,
+      reachedEnd: true,
     },
   });
 }
@@ -182,7 +259,7 @@ export function sentAction(harness: Harness): DispatchedSend {
 /** A person's reaction, as production sends it: no restore copy, nothing of the composer's. */
 export function dispatchReaction(harness: Harness): DispatchedSend {
   harness.handle.store.getState().sendMessage({
-    content: REACTION_CONTENT,
+    content: sendable(REACTION_CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],

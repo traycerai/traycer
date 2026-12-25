@@ -50,7 +50,7 @@ interface Start {
   readonly chips: ChipsState;
   readonly view?: ViewState;
   readonly chat?: ChatMode;
-  readonly preset?: "compact" | "default";
+  readonly preset?: "compact" | "detailed";
   readonly agents?: number;
   readonly background?: number;
   readonly failed?: number;
@@ -1248,7 +1248,7 @@ function expectSameBox(
 }
 
 for (const width of [1280, 390] as const) {
-  for (const preset of ["compact", "default"] as const) {
+  for (const preset of ["compact", "detailed"] as const) {
     test.describe(`bot worker line parity between Focus and Detailed at ${String(width)}px (${preset} preset)`, () => {
       test.use({ viewport: { width, height: 800 }, deviceScaleFactor: 1 });
 
@@ -1347,7 +1347,7 @@ test.describe("Stop all in the open working workers list", () => {
   }
 });
 
-for (const preset of ["compact", "default"] as const) {
+for (const preset of ["compact", "detailed"] as const) {
   test.describe(`Stop all touch hit target at 390x800 (${preset} preset)`, () => {
     test.use({
       viewport: { width: 390, height: 800 },

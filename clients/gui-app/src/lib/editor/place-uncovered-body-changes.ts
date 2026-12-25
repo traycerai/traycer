@@ -117,10 +117,12 @@ interface Placing {
   readonly previous: BodyBlockTargets | undefined;
   readonly served: ServedBlock | undefined;
   /**
-   * False where the server does not say which of the writer's edits arrived.
-   * The seed's lines can be someone else's there, whatever they read like.
+   * All that was gone from the writer's document once their last edit was made,
+   * whoever deleted it. Undefined where the server says which of their edits
+   * arrived. Where it does not, the seed's lines can be someone else's,
+   * whatever they read like.
    */
-  readonly answered: boolean;
+  readonly unanswered: { readonly all: Y.Snapshot["ds"] } | undefined;
 }
 
 type Match = readonly [number, number];
@@ -623,23 +625,16 @@ function inlineElements({ child }: Block): string[] {
     : [];
 }
 
-/** Whether the writer only typed on at the end of the block. */
-function typesOn(base: Block, authored: Block): boolean {
-  const before = Array.from(contentText(base));
-  return (
-    !deletesIn(base, authored) &&
-    textChanges(before, Array.from(contentText(authored))).every(
-      ({ baseFrom }) => baseFrom === before.length,
-    )
-  );
-}
-
 /**
- * The seed's block as it is, where the server does not say what arrived. What
- * the writer typed goes to its end if the block is as they knew it, and else
- * into a block of their own below it, and so does what they formatted. What
- * they deleted stays.
- * Null where that is no question: the block is theirs, or keeps its text.
+ * The seed's block as it is, where the server does not say what arrived.
+ * If the seed's block still matches the writer's base (`seed.key === base.key`),
+ * the edit applies in place — deletions included. Where the seed's block
+ * differs from the base, a deletion-only edit leaves the seed's block alone
+ * (protecting a colleague's change and skipping a deletion that already
+ * arrived), and typed or formatted changes stand in a block of the writer's
+ * own below it.
+ * Null where that is no question: the block is unchanged, theirs, or keeps
+ * its text.
  */
 function keepUnanswered(
   base: Block | undefined,
@@ -648,9 +643,10 @@ function keepUnanswered(
   placing: Placing,
 ): Block[] | null {
   if (
-    placing.answered ||
+    placing.unanswered === undefined ||
     base === undefined ||
     seed === undefined ||
+    seed.key === base.key ||
     authored?.key === base.key ||
     placing.previous?.get(base.id)?.own === true
   )
@@ -660,7 +656,7 @@ function keepUnanswered(
   return merged ? [merged] : keepUnmerged(base, authored, seed);
 }
 
-/** As `keepUnanswered`, for a block that is one text or no text at all. */
+/** As `keepUnanswered`, for a changed block that is one text or no text at all. */
 function keepUnmerged(
   base: Block,
   authored: Block,
@@ -675,9 +671,7 @@ function keepUnmerged(
     if (seed.key === authored.key || onlyDeletesIn(base, authored))
       return [seed];
   }
-  return seed.key === base.key && typesOn(base, authored)
-    ? null
-    : [seed, authored];
+  return [seed, authored];
 }
 
 function mergeSlot(
@@ -908,9 +902,9 @@ function validContainerChildren(
 function setsUnanswered(
   base: Block,
   authored: Block,
-  { answered }: Placing,
+  { unanswered }: Placing,
 ): boolean {
-  return !answered && authored.id === base.id;
+  return unanswered !== undefined && authored.id === base.id;
 }
 
 function mergeContainer(

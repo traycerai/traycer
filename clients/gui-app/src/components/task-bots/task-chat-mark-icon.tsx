@@ -21,6 +21,8 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
  */
 export function ResolvedTaskChatMarkIcon(props: {
   readonly mark: ResolvedTaskChatMark | null;
+  /** The chat's task where the caller knows it; `null` takes the surrounding open task's. */
+  readonly taskId: string | null;
   readonly className: string;
   readonly fallback: ReactNode;
   readonly mascotSize?: BotMascotSize;
@@ -35,6 +37,7 @@ export function ResolvedTaskChatMarkIcon(props: {
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
+          taskId={props.taskId}
           size={props.mascotSize ?? "xs"}
         />
       );
@@ -76,6 +79,7 @@ export function TaskChatTabIcon(props: {
         <BotMascot
           chatId={props.tab.chatId}
           appearance={null}
+          taskId={props.epicId ?? null}
           size={mascotSize}
         />
       );
@@ -90,6 +94,7 @@ export function TaskChatTabIcon(props: {
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
+          taskId={props.epicId ?? null}
           size={mascotSize}
         />
       );
@@ -138,6 +143,7 @@ export function TaskChatMark(props: {
   return (
     <ResolvedTaskChatMarkIcon
       mark={mark}
+      taskId={null}
       className={props.className}
       fallback={props.fallback}
       mascotSize={props.mascotSize}
@@ -162,6 +168,7 @@ export function OpenTaskChatMark(props: {
   return (
     <ResolvedTaskChatMarkIcon
       mark={mark}
+      taskId={props.epicId}
       className={props.className}
       fallback={props.fallback}
       mascotSize={props.mascotSize}

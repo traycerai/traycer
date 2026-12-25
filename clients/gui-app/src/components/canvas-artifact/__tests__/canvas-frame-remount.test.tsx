@@ -97,12 +97,17 @@ function commenting(): CanvasNodeActions {
     navigation: {},
     resize: () => undefined,
     setNoteText: () => undefined,
+    removeNote: () => undefined,
     updateNote: () => undefined,
     editingNote: null,
     setEditingNote: () => undefined,
     growNoteHeight: () => undefined,
     fitBoardHeight: () => undefined,
     fullscreen: () => undefined,
+    textHistory: {
+      recordText: () => undefined,
+      settleText: () => undefined,
+    },
   };
 }
 
@@ -172,8 +177,10 @@ describe("<CanvasBoardFrame /> reloads", () => {
     await flush();
     const replacement = waitingFrameIn(document.body);
     expect(onScreen(TITLE)).toBe(previous);
-    await pageIn(replacement).serve();
+    const page = pageIn(replacement);
+    await page.serve();
     expect(onScreen(TITLE)).toBe(replacement);
+    page.painted();
     expect(iframesIn(document.body)).toEqual([replacement]);
   }
 
@@ -276,8 +283,13 @@ describe("<CanvasBoardFrame /> reloads", () => {
     await flush();
     const again = next.answer();
     // The document the query loaded is a new one: it needs the mode and cover,
-    // and is already where the navigation asks.
+    // and is already where the navigation asks. Ahead of them is the scroll
+    // position sent to the document it replaced.
     expect(asked(again)).toEqual([
+      {
+        method: "traycer/canvas/scroll-to",
+        params: { x: 0, y: 0, lists: [] },
+      },
       { method: "traycer/canvas/set-mode", params: { mode: "play" } },
       { method: "traycer/canvas/set-covered", params: { covered: true } },
     ]);
@@ -400,9 +412,90 @@ describe("<CanvasBoardFrame /> reloads", () => {
       params: { mode: "play" },
     });
 
+    while (next.answer().length > 0) await flush();
+    expect(onScreen(TITLE)).toBe(next.iframe);
+  });
+
+  const SCROLLED = {
+    x: 0,
+    y: 240,
+    lists: [{ selector: "#list", x: 0, y: 80 }],
+  };
+
+  function scrollAsked(requests: readonly PageRequest[]): unknown[] {
+    return asked(
+      requests.filter(({ method }) =>
+        method.startsWith("traycer/canvas/scroll"),
+      ),
+    );
+  }
+
+  it("scrolls the replacement to where the page on screen is, before it takes the screen", async () => {
+    const { first, show } = await mountBoard(
+      artifactSource("entry-1", "sibling-1", {}),
+      events,
+      undefined,
+      EDITING,
+    );
+    first.scrolledTo(SCROLLED);
+    await show(artifactSource("entry-2", "sibling-1", {}), EDITING);
+    const next = pageIn(waitingFrameIn(document.body));
+    next.open();
+    await flush();
+    next.answer();
+    await flush();
+
+    expect(scrollAsked(next.requests)).toEqual([
+      { method: "traycer/canvas/scroll-to", params: SCROLLED },
+    ]);
+    expect(onScreen(TITLE)).toBe(first.iframe);
+
     next.answer();
     await flush();
     expect(onScreen(TITLE)).toBe(next.iframe);
+  });
+
+  it("starts a board whose play stopped at its top", async () => {
+    const playing: BoardOptions = { mode: "play", actions: null };
+    const source = artifactSource("entry-1", "sibling-1", {});
+    const { first, rerender } = await mountBoard(
+      source,
+      events,
+      { search: "", hash: "#two", visit: 1 },
+      playing,
+    );
+    first.scrolledTo(SCROLLED);
+
+    rerender(tree(source, events, undefined, EDITING));
+    await flush();
+    const next = pageIn(waitingFrameIn(document.body));
+    await next.serve();
+
+    expect(onScreen(TITLE)).toBe(next.iframe);
+    expect(scrollAsked(first.requests)).toEqual([]);
+    expect(scrollAsked(next.requests)).toEqual([]);
+  });
+
+  it("waits half a second, and no longer, for a page on screen that does not say where it is", async () => {
+    const { first, show } = await mountBoard(
+      artifactSource("entry-1", "sibling-1", {}),
+      events,
+      undefined,
+      EDITING,
+    );
+    first.scrolledTo(null);
+    await show(artifactSource("entry-2", "sibling-1", {}), EDITING);
+    const next = pageIn(waitingFrameIn(document.body));
+    next.open();
+    await flush();
+    next.answer();
+
+    await advance(499);
+    expect(onScreen(TITLE)).toBe(first.iframe);
+
+    await advance(1);
+    expect(onScreen(TITLE)).toBe(next.iframe);
+    expect(scrollAsked(next.requests)).toEqual([]);
   });
 
   it("reports the old revision until the swap, then the new one with its bridge", async () => {

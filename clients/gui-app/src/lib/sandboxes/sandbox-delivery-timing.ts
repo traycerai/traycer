@@ -7,24 +7,30 @@ import type {
 
 /**
  * What a held message reaches on its way from the sandbox's hand-off to the
- * host's recorded answer. `settings`, `agent` and `model` can be reached in
- * any order; the rest follow one another.
+ * host's recorded answer. `agents` and `providers` are the sandbox's two lists,
+ * and `agent` the requested agent ready by them; `listed` is the sandbox list
+ * read that lets a claimed message go. Up to `model` they can be reached in any
+ * order; the rest follow one another.
  */
 type SandboxDeliveryStep =
   | "handoff"
   | "settings"
+  | "agents"
+  | "providers"
   | "agent"
   | "model"
   | "prepare"
   | "content"
   | "claimed"
+  | "listed"
   | "issue"
   | "answer"
   | "receipt";
 
 /**
  * `failed`: the create or message left and nothing says whether it arrived.
- * `withdrawn`: given back or stopped before it was delivered. The kind of a
+ * `withdrawn`: given back or stopped before it was delivered. `interrupted`:
+ * this window stopped driving it, as when its account signs out. The kind of a
  * line's failure: the attempt stopped there for the person, `not-sent` for an
  * upload or a claim that failed.
  */
@@ -34,18 +40,20 @@ export type SandboxDeliveryOutcome =
   | "failed"
   | "unrecorded"
   | "withdrawn"
+  | "interrupted"
   | NonNullable<StagedSandbox["failure"]>["kind"];
 
 interface SandboxDelivery {
   readonly startedAt: number;
   /** When each step was first reached, in ms since the start. */
   readonly reached: Map<SandboxDeliveryStep, number>;
+  /** How long the read behind `listed` took. */
+  listReadMs: number | null;
 }
 
 const deliveries = new Map<string, SandboxDelivery>();
 
-/** This module's own clock: a test that moves it leaves React's scheduler alone. */
-export const sandboxDeliveryClock = { now: () => performance.now() };
+let readNow: () => number = () => performance.now();
 
 /** The steps an attempt can begin at; `issue` is a Retry of a claimed message. */
 const FIRST_STEPS: ReadonlySet<SandboxDeliveryStep> = new Set([
@@ -63,11 +71,11 @@ export function markSandboxDelivery(
   pendingId: string,
   step: SandboxDeliveryStep,
 ): void {
-  const now = sandboxDeliveryClock.now();
+  const now = readNow();
   let delivery = deliveries.get(pendingId);
   if (delivery === undefined) {
     if (!FIRST_STEPS.has(step)) return;
-    delivery = { startedAt: now, reached: new Map() };
+    delivery = { startedAt: now, reached: new Map(), listReadMs: null };
     deliveries.set(pendingId, delivery);
   }
   if (!delivery.reached.has(step))
@@ -77,11 +85,25 @@ export function markSandboxDelivery(
 export function markSandboxDeliveryReadiness(
   pendingId: string,
   facts: Pick<PendingSendFacts, "settingsReady" | "agentReady" | "modelReady">,
+  answered: { readonly agents: boolean; readonly providers: boolean },
 ): void {
   markSandboxDelivery(pendingId, "handoff");
   if (facts.settingsReady) markSandboxDelivery(pendingId, "settings");
+  if (answered.agents) markSandboxDelivery(pendingId, "agents");
+  if (answered.providers) markSandboxDelivery(pendingId, "providers");
   if (facts.agentReady) markSandboxDelivery(pendingId, "agent");
   if (facts.modelReady) markSandboxDelivery(pendingId, "model");
+}
+
+/** The first list read that counts for a claimed message, sent at `readSentAt`. */
+export function markSandboxDeliveryListed(
+  pendingId: string,
+  readSentAt: number,
+): void {
+  const delivery = deliveries.get(pendingId);
+  if (delivery === undefined || delivery.reached.has("listed")) return;
+  markSandboxDelivery(pendingId, "listed");
+  delivery.listReadMs = Date.now() - readSentAt;
 }
 
 /**
@@ -99,10 +121,13 @@ export function finishSandboxDelivery(
   appLogger.info("[sandbox-delivery]", {
     pendingId,
     outcome,
-    totalMs: Math.round(sandboxDeliveryClock.now() - delivery.startedAt),
+    totalMs: Math.round(readNow() - delivery.startedAt),
     ...Object.fromEntries(
       [...delivery.reached].map(([step, ms]) => [`${step}Ms`, ms]),
     ),
+    ...(delivery.listReadMs === null
+      ? {}
+      : { listReadMs: delivery.listReadMs }),
   });
 }
 
@@ -139,4 +164,11 @@ export function stagedResubmitTiming(
       sendMs: Date.now() - issuedAt,
     });
   };
+}
+
+/** Moves only this module's clock: React's scheduler reads `performance.now` too. */
+export function setSandboxDeliveryClockForTests(
+  clock: (() => number) | null,
+): void {
+  readNow = clock ?? (() => performance.now());
 }

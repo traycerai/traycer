@@ -98,6 +98,7 @@ export function CourierQuoteStrip(props: {
     return (
       <div
         data-testid="courier-bubble-quote"
+        data-courier-quote-strip=""
         data-chat-find-unit={findUnit}
         style={style}
         className={cn(STRIP, GROUND[ground])}
@@ -112,6 +113,7 @@ export function CourierQuoteStrip(props: {
     <button
       type="button"
       data-testid="courier-bubble-quote"
+      data-courier-quote-strip=""
       data-chat-find-unit={findUnit}
       // Find paints no text inside a button unless the button says so.
       data-find-include={findUnit === undefined ? undefined : "true"}

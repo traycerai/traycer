@@ -20,6 +20,12 @@ import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threa
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
+import { notePendingPinDrawn } from "@/lib/comments/pending-comment-sender";
+import {
+  markDocumentPin,
+  pendingCommentText,
+} from "@/lib/comments/pending-comment-text";
+import { useIsActiveTileOwner } from "@/stores/active-tile-owner";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import {
   ownsAnchoredDraft,
@@ -27,6 +33,7 @@ import {
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { useActiveThreadId } from "@/stores/comments/comment-threads-store";
+import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
 import type { FileCommentScope } from "../document-preview/file-comment-context";
 import {
   encodePdfCommentBox,
@@ -185,6 +192,8 @@ interface PdfCommentMark {
   readonly picked: boolean;
   readonly label: string;
   readonly threadId: string | null;
+  readonly saveText: string | null;
+  readonly saveFailed: boolean;
 }
 
 export function PdfComments({
@@ -204,25 +213,22 @@ export function PdfComments({
   const client = useTabHostClient();
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
+  const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
   const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
   const active = useActiveThreadId(epicId);
+  const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();
   const [requested, setRequested] = useState(false);
   const [drawing, setDrawing] = useState(false);
   const [hasText, setHasText] = useState(false);
   const [draftElement, setDraftElement] = useState<HTMLElement>();
   const draft = useAnchoredDraftStore((state) => state.byEpicId[epicId]);
-  const draftAnchor =
-    ownsAnchoredDraft(draft, scope) &&
-    draft.artifactId === artifactId &&
-    draft.anchor.kind === "element"
-      ? draft.anchor
+  const ownDraft =
+    ownsAnchoredDraft(draft, scope) && draft.artifactId === artifactId
+      ? draft
       : null;
-  const ownDraft = readPdfCommentAnchor(
-    draftAnchor?.artboard,
-    draftAnchor?.elementId,
-    sha256,
-  );
+  const draftAnchor =
+    ownDraft?.anchor.kind === "element" ? ownDraft.anchor : null;
   const available = ready && supported && threads !== null;
   const commenting = available && (requested || ownDraft !== null);
 
@@ -255,7 +261,8 @@ export function PdfComments({
       epicId,
       artifactId,
       tileId,
-      isActive: focused,
+      draftOwner: { tileId },
+      isActive: focused && inActiveTile,
       reveal(threadId) {
         const anchor = targets.get(threadId);
         const container = containerRef.current;
@@ -285,7 +292,16 @@ export function PdfComments({
       unregister();
       report.close();
     };
-  }, [epicId, artifactId, tileId, focused, targets, containerRef, rotation]);
+  }, [
+    epicId,
+    artifactId,
+    tileId,
+    focused,
+    inActiveTile,
+    targets,
+    containerRef,
+    rotation,
+  ]);
 
   const marks = useMemo(() => {
     const result: PdfCommentMark[] = [];
@@ -296,20 +312,26 @@ export function PdfComments({
         (thread.resolved && thread.threadId !== active)
       )
         continue;
+      const status = pendingStatuses.get(thread.threadId);
       result.push({
         anchor,
         picked: thread.threadId === active,
         threadId: thread.threadId,
         label: thread.data.label ?? `Page ${anchor.page}`,
+        saveText: pendingCommentText(status),
+        saveFailed: status?.state === "failed",
       });
     }
     return result;
-  }, [threads, targets, active]);
+  }, [threads, targets, active, pendingStatuses]);
   useEffect(() => {
     const container = containerRef.current;
     if (!commenting || container === null) return;
-    const owned: { readonly page: number; readonly element: HTMLElement }[] =
-      [];
+    const owned: {
+      readonly page: number;
+      readonly threadId: string | null;
+      readonly element: HTMLElement;
+    }[] = [];
     function addMark(mark: PdfCommentMark) {
       const element = document.createElement("div");
       element.className = "pdf-comment-mark";
@@ -324,13 +346,18 @@ export function PdfComments({
         pin.type = "button";
         pin.className = "pdf-comment-pin";
         pin.textContent = "•";
-        pin.setAttribute("aria-label", "Show comment on " + mark.label);
         pin.onclick = () => activate(threadId);
+        markDocumentPin(
+          pin,
+          "Show comment on " + mark.label,
+          mark.saveText,
+          mark.saveFailed,
+        );
         element.append(pin);
       } else {
         setDraftElement(element);
       }
-      owned.push({ page: mark.anchor.page, element });
+      owned.push({ page: mark.anchor.page, threadId, element });
     }
     for (const mark of marks) addMark(mark);
     const selected =
@@ -342,12 +369,22 @@ export function PdfComments({
             sha256,
           );
     if (selected !== null)
-      addMark({ anchor: selected, picked: true, threadId: null, label: "" });
+      addMark({
+        anchor: selected,
+        picked: true,
+        threadId: null,
+        label: "",
+        saveText: null,
+        saveFailed: false,
+      });
     if (owned.length === 0) return;
     const mountMarks = () => {
-      for (const { page, element } of owned) {
-        if (!container.contains(element))
-          findPage(container, page)?.append(element);
+      for (const { page, threadId, element } of owned) {
+        if (container.contains(element)) continue;
+        const target = findPage(container, page);
+        if (target === null) continue;
+        target.append(element);
+        if (threadId !== null) notePendingPinDrawn(threadId);
       }
     };
     mountMarks();
@@ -423,9 +460,27 @@ export function PdfComments({
     return watchRegionDrag(container, (pick) => openRegionDraft(pick));
   }, [commenting, drawing, containerRef, rotation]);
 
+  // Shown for every draft that is this tile's, also one written on a file that
+  // was replaced since: nowhere else would its text be on screen.
+  const box =
+    ownDraft === null ? null : (
+      <AnchoredDraftPopover
+        epicId={epicId}
+        artifactId={artifactId}
+        tileId={tileId}
+        hostClient={client}
+        onCreated={activate}
+        onClosed={() => setRequested(true)}
+        anchorElement={draftElement?.isConnected ? draftElement : undefined}
+        sendToChat={null}
+      />
+    );
   if (!available)
     return (
-      <FrameCommentsUnavailable reason="Comments are unavailable for this PDF." />
+      <>
+        <FrameCommentsUnavailable reason="Comments are unavailable for this PDF." />
+        {box}
+      </>
     );
 
   return (
@@ -452,18 +507,7 @@ export function PdfComments({
           }}
         />
       ) : null}
-      {ownDraft !== null && (
-        <AnchoredDraftPopover
-          epicId={epicId}
-          artifactId={artifactId}
-          tileId={tileId}
-          hostClient={client}
-          onCreated={activate}
-          onClosed={() => setRequested(true)}
-          anchorElement={draftElement?.isConnected ? draftElement : undefined}
-          sendToChat={null}
-        />
-      )}
+      {box}
     </>
   );
 }

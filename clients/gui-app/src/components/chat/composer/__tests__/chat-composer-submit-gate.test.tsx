@@ -128,6 +128,7 @@ describe("chat-composer submit gate (path resolution)", () => {
           hasPendingApprovals: false,
           sendDisabled: false,
           sendDisabledHint: null,
+          sendNoticeRef: null,
           workspaceBlocked: false,
           imagesUnsupported: false,
           attachmentPreparationPending: pending,
@@ -137,6 +138,7 @@ describe("chat-composer submit gate (path resolution)", () => {
           queueEditTargetId: null,
           // The gate is off in these fixtures: they predate it and assert the
           // inline behaviour, which is what `false` preserves exactly.
+          supplyFiles: () => null,
           getDraftBlobBridgeSupported: () => false,
         }),
       { initialProps: true },
@@ -990,6 +992,7 @@ function mountSubmitHookWith(args: {
         hasPendingApprovals: false,
         sendDisabled: args.sendDisabled,
         sendDisabledHint: args.sendDisabledHint,
+        sendNoticeRef: null,
         workspaceBlocked: args.workspaceBlocked,
         imagesUnsupported: false,
         attachmentPreparationPending: false,
@@ -999,6 +1002,7 @@ function mountSubmitHookWith(args: {
         queueEditTargetId: null,
         // The gate is off in these fixtures: they predate it and assert the
         // inline behaviour, which is what `false` preserves exactly.
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
       }),
     { wrapper: args.wrapper },

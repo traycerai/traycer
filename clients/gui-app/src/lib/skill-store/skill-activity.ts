@@ -3,13 +3,16 @@ import type {
   ActivitySkill,
   Author,
   PullRequestEvent,
+  PullRequestSave,
   SkillActivity,
   SkillDecision,
 } from "./skill-store-answers";
 import {
-  authorIsAgent,
+  agentShown,
   authorName,
   authorNameInLine,
+  knownMaker,
+  personKey,
 } from "./skill-store-words";
 
 /** Activity's periods as its list offers them. */
@@ -58,8 +61,13 @@ export type Happened = {
 } & (
   | { readonly saved: SkillRun }
   | { readonly decision: SkillDecision }
-  | { readonly event: PullRequestEvent }
+  | { readonly event: PullRequestHappening }
 );
+
+/** What happened to a pull request, or the last of the changes one agent put on it in a row. */
+export type PullRequestHappening =
+  | PullRequestEvent
+  | (PullRequestSave & { readonly kind: "changed" });
 
 /** What one row tells of a skill's saves, and the skill. */
 export interface SkillRun {
@@ -75,7 +83,7 @@ export function whatHappened(
   answer: SkillActivity,
   newAfter: number,
 ): Happened[] {
-  const { skills, decisions, pullRequests } = answer;
+  const { skills, decisions, pullRequests, laterSaves } = answer;
   return [
     ...skills.filter(appliesHere).flatMap((skill) =>
       changeRuns(
@@ -96,6 +104,11 @@ export function whatHappened(
       at: event.at,
       isNew: isNewSince(event, newAfter),
       event,
+    })),
+    ...lastSavesInARow(laterSaves).map((save) => ({
+      at: save.at,
+      isNew: save.at > newAfter,
+      event: { ...save, kind: "changed" as const },
     })),
   ].sort((a, b) => b.at - a.at);
 }
@@ -148,35 +161,36 @@ function changeRuns(
 
 /** `later` is the same maker's next save after `earlier`, on the same day of the reader's. */
 function isNextSave(later: ActivityChange, earlier: ActivityChange): boolean {
-  const maker = knownMaker(later);
+  const maker = knownMaker(later.by);
   return (
     maker !== null &&
-    maker === knownMaker(earlier) &&
+    maker === knownMaker(earlier.by) &&
     isPlainEdit(later) &&
     (isPlainEdit(earlier) || earlier.change.kind === "created") &&
-    new Date(later.at).toDateString() === new Date(earlier.at).toDateString()
+    onOneDay(later.at, earlier.at)
   );
+}
+
+/** Changes one agent put on a pull request in a row on one day are one, told at the last. Newest first, as `saves`. */
+function lastSavesInARow(saves: readonly PullRequestSave[]): PullRequestSave[] {
+  return saves.filter((save, index) => {
+    const next = saves.slice(0, index).findLast(({ url }) => url === save.url);
+    const maker = knownMaker(save.by);
+    return (
+      next === undefined ||
+      maker === null ||
+      maker !== knownMaker(next.by) ||
+      !onOneDay(save.at, next.at)
+    );
+  });
+}
+
+function onOneDay(a: number, b: number): boolean {
+  return new Date(a).toDateString() === new Date(b).toDateString();
 }
 
 function isPlainEdit({ change }: ActivityChange): boolean {
   return change.kind === "changed" && change.text && !change.places;
-}
-
-/**
- * Who made a change, to know their next one by. Null for a repository, whose
- * updates are each a version of its own, and for a maker whose name the reader
- * is not told: joining would tell them which of the unnamed ones are the same.
- */
-function knownMaker({ by }: ActivityChange): string | null {
-  if (by.source !== null) return null;
-  if (by.agent !== null) return by.agent.name === null ? null : by.agent.chatId;
-  if (by.bot !== null) return by.bot.name === null ? null : by.bot.chatId;
-  return personKey(by);
-}
-
-/** The answer has no id of a person, so two are told apart by name and picture. Null for one without a name. */
-function personKey({ person, avatarUrl }: Author): string | null {
-  return person === null ? null : JSON.stringify([person, avatarUrl]);
 }
 
 /** What was decided on. A change of where a skill applies is a Change. */
@@ -211,7 +225,9 @@ export function decidedFrom({
   if (kind === "update" && outcome === "accepted") return null;
   const admin = personKey(by);
   const adminsOwn =
-    admin !== null && !authorIsAgent(askedBy) && admin === personKey(askedBy);
+    admin !== null &&
+    agentShown(askedBy) === null &&
+    admin === personKey(askedBy);
   return adminsOwn ? null : `from ${authorNameInLine(askedBy)}`;
 }
 

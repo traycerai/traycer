@@ -36,13 +36,13 @@ import {
   invalidHostResponseError,
   isManagedDoorRefusal,
   isRequestVersionProjectionError,
-  parseCanonicalHostResponse,
   parseUserInput,
   PLAIN_DISPATCH,
   resolveEndpoint,
   resolveManagedEndpoint,
   type HostRpcDispatch,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import {
   isManagedSignIn,
   readManagedActor,
@@ -391,7 +391,12 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                   state: "sandbox",
                   ...fingerprint,
                   writtenAt: Date.now(),
-                  plan: await planTaskSandbox(cloud, opts.team, input.settings),
+                  plan: await planTaskSandbox(
+                    cloud,
+                    opts.team,
+                    input.settings,
+                    ctx.output,
+                  ),
                   hostId: null,
                 };
           if (existing.kind !== "sandbox") {

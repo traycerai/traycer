@@ -8,6 +8,8 @@ import {
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -19,6 +21,8 @@ export {
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -117,6 +121,25 @@ function requireDeferredTriggers(
   }
 }
 
+/** Whether the negotiated line answers a secret request with `requestSecretSaved`. */
+export function chatSubscribeSupportsSecretSaved(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SECRET_SAVED_MINOR
+  );
+}
+
+function requireSecretSaved(negotiated: SchemaVersion | null): void {
+  if (!chatSubscribeSupportsSecretSaved(negotiated)) {
+    throw new Error(
+      `requestSecretSaved requires chat.subscribe@1.${CHAT_SUBSCRIBE_SECRET_SAVED_MINOR} or newer`,
+    );
+  }
+}
+
 export function projectChatActionAckForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -124,6 +147,7 @@ export function projectChatActionAckForVersion(
   if (frame.kind !== "actionAck") return frame;
   if (frame.action === "dismissWaitingTrigger")
     requireDeferredTriggers(frame.action, negotiated);
+  if (frame.action === "requestSecretSaved") requireSecretSaved(negotiated);
   const minor =
     negotiated !== null && negotiated.major === 1 ? negotiated.minor : null;
   let projected = frame;
@@ -2169,6 +2193,7 @@ export function projectChatClientFrameForVersion(
   ) {
     requireDeferredTriggers(frame.kind, negotiated);
   }
+  if (frame.kind === "requestSecretSaved") requireSecretSaved(negotiated);
   if (
     frame.kind === "retryHistoryBackfill" &&
     !chatSubscribeSupportsHistoryFact(negotiated)
@@ -2192,6 +2217,17 @@ export function projectChatClientFrameForVersion(
         `queueEdit.worktreeIntent requires chat.subscribe@1.${CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR} or newer`,
       );
     }
+    projected = rest;
+  }
+  if (
+    projected.kind === "send" &&
+    "spoken" in projected &&
+    !(
+      negotiated?.major === 1 &&
+      negotiated.minor >= CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR
+    )
+  ) {
+    const { spoken: _spoken, ...rest } = projected;
     projected = rest;
   }
   if (
@@ -2396,30 +2432,40 @@ function carriesQueuedWorktreeIntent(
   );
 }
 
-function omitQueuedWorktreeIntent(queue: unknown): unknown {
+/**
+ * Keys of a queued prompt item and the first minor that carries each. A peer
+ * below it receives the item without the key.
+ */
+const QUEUED_PROMPT_KEY_MINORS = [
+  ["worktreeIntent", CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR],
+  ["spoken", CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR],
+] as const;
+
+function omitQueuedItemKeys(queue: unknown, keys: readonly string[]): unknown {
   if (!isRecord(queue) || !Array.isArray(queue.items)) return queue;
   const original: unknown[] = queue.items;
-  const items = original.map((item) => {
-    if (!isRecord(item) || !("worktreeIntent" in item)) return item;
-    const { worktreeIntent: _worktreeIntent, ...rest } = item;
-    return rest;
-  });
+  const items = original.map((item) =>
+    isRecord(item) ? withoutKeys(item, keys) : item,
+  );
   return items.every((item, index) => item === original[index])
     ? queue
     : { ...queue, items };
 }
 
-function projectQueuedWorktreeIntentFrame(
+function projectQueuedPromptKeysFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  if (carriesQueuedWorktreeIntent(negotiated)) return frame;
+  const keysTheLineLacks = QUEUED_PROMPT_KEY_MINORS.filter(
+    ([, minor]) => !(negotiated?.major === 1 && negotiated.minor >= minor),
+  ).map(([key]) => key);
+  if (keysTheLineLacks.length === 0) return frame;
   if (frame.kind === "queueChanged") {
-    const queue = omitQueuedWorktreeIntent(frame.queue);
+    const queue = omitQueuedItemKeys(frame.queue, keysTheLineLacks);
     return queue === frame.queue ? frame : { ...frame, queue };
   }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
-  const queue = omitQueuedWorktreeIntent(frame.snapshot.queue);
+  const queue = omitQueuedItemKeys(frame.snapshot.queue, keysTheLineLacks);
   return queue === frame.snapshot.queue
     ? frame
     : { ...frame, snapshot: { ...frame.snapshot, queue } };
@@ -2515,6 +2561,21 @@ function projectCodexGoalFrame(
   return frame;
 }
 
+function projectEnvironmentSecretsFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    chatSubscribeSupportsSecretSaved(negotiated) ||
+    frame.kind !== "snapshot" ||
+    !isRecord(frame.snapshot) ||
+    !("environmentSecretsUsable" in frame.snapshot)
+  )
+    return frame;
+  const { environmentSecretsUsable: _usable, ...snapshot } = frame.snapshot;
+  return { ...frame, snapshot };
+}
+
 function projectHistoryFactFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2539,7 +2600,7 @@ export function projectChatServerFrameForVersion(
     projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(
         projectProviderSelectionFrame(
-          projectQueuedWorktreeIntentFrame(
+          projectQueuedPromptKeysFrame(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
@@ -2547,7 +2608,10 @@ export function projectChatServerFrameForVersion(
                     projectHostCardFrame(
                       projectHeldRecordsFrame(
                         projectHistoryFactFrame(
-                          projectCodexGoalFrame(frame, negotiated),
+                          projectCodexGoalFrame(
+                            projectEnvironmentSecretsFrame(frame, negotiated),
+                            negotiated,
+                          ),
                           negotiated,
                         ),
                         negotiated,

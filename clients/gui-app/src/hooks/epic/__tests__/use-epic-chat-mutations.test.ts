@@ -259,6 +259,10 @@ import type {
   SetChatArchivedResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  setDraftTargetsGoneListener,
+  type DraftTargetsGone,
+} from "@/lib/drafts/draft-local-edits";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -273,6 +277,7 @@ import {
   BRANCH_COMPUTER_METHODS,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { chatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 function makeError(code: RpcErrorCode): HostRpcError {
   return new HostRpcError({
@@ -659,7 +664,7 @@ describe("useEpicCreateChatForHostClient", () => {
         initialMessage: {
           messageId: "message-1",
           clientActionId: "action-1",
-          content: { type: "doc", content: [] },
+          content: sendable({ type: "doc", content: [] }),
           sender: { type: "user", userId: "user-at-submit" },
           settings: { ...PRESTART_SETTINGS, harnessId: "claude" },
           accountContext: { type: "PERSONAL" },
@@ -915,7 +920,7 @@ function pendingCreateVariables(): PendingChatMutationInput {
       initialMessage: {
         messageId: "message-2",
         clientActionId: "action-2",
-        content: hashOnlyAttachmentDoc("a".repeat(64)),
+        content: sendable(hashOnlyAttachmentDoc("a".repeat(64))),
         sender: { type: "user", userId: pendingOwner },
         settings: {
           ultracode: false,
@@ -1391,6 +1396,78 @@ describe("useEpicRenameChat", () => {
 });
 
 describe("useEpicDeleteChat", () => {
+  const gone: DraftTargetsGone[] = [];
+  beforeEach(() => {
+    gone.length = 0;
+    setDraftTargetsGoneListener((targets) => {
+      gone.push(targets);
+    });
+  });
+  afterEach(() => {
+    setDraftTargetsGoneListener(null);
+  });
+
+  it("names only the deleted chat's drafts as gone", () => {
+    renderHook(() => useEpicDeleteChat(), { wrapper: makeWrapper() });
+    const opts = getCapturedMutation("epic.deleteChat")
+      .options as DeleteChatMutationOptions;
+    if (opts.onSuccess === undefined) {
+      throw new Error("expected deleteChat success handler");
+    }
+
+    opts.onSuccess(
+      { deleted: true, publicationChatId: null, outcome: "applied" },
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-test" },
+      {
+        hostId: "host-test",
+        viewerHostId: "host-test",
+        viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
+        ownerUserId: null,
+        servingHostId: "host-test",
+        cloudDeletionToken: null,
+      },
+      { client: new QueryClient(), meta: undefined },
+    );
+
+    expect(gone.map(({ hostId }) => hostId)).toEqual(["host-test"]);
+    expect(
+      [
+        { epicId: "epic-1", chatId: "chat-1", blockId: null },
+        { epicId: "epic-1", chatId: "chat-1", blockId: "block-1" },
+        { epicId: "epic-1", chatId: "chat-2", blockId: null },
+        { epicId: "epic-1", chatId: null, blockId: null },
+        { epicId: "epic-2", chatId: "chat-1", blockId: null },
+      ].map((target) => gone[0]?.includes(target, null)),
+    ).toEqual([true, true, false, false, false]);
+  });
+
+  it("names none when the host answers that nothing was deleted", () => {
+    renderHook(() => useEpicDeleteChat(), { wrapper: makeWrapper() });
+    const opts = getCapturedMutation("epic.deleteChat")
+      .options as DeleteChatMutationOptions;
+    if (opts.onSuccess === undefined) {
+      throw new Error("expected deleteChat success handler");
+    }
+
+    opts.onSuccess(
+      { deleted: false, publicationChatId: null, outcome: "applied" },
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-test" },
+      {
+        hostId: "host-test",
+        viewerHostId: "host-test",
+        viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
+        ownerUserId: null,
+        servingHostId: "host-test",
+        cloudDeletionToken: null,
+      },
+      { client: new QueryClient(), meta: undefined },
+    );
+
+    expect(gone).toEqual([]);
+  });
+
   it("force-releases the deleted chat session on success", () => {
     const store = useEpicCanvasStore.getState();
     const targetTabId = store.openEpicTab("epic-1", "Target");
@@ -1497,6 +1574,39 @@ describe("useEpicDeleteChat", () => {
         target.instanceId
       ],
     ).toEqual(target);
+    expect(gone).toEqual([]);
+  });
+
+  it("scopes gone draft targets to the deleted chat's owning computer", () => {
+    renderHook(() => useEpicDeleteChat(), { wrapper: makeWrapper() });
+    const opts = getCapturedMutation("epic.deleteChat")
+      .options as DeleteChatMutationOptions;
+    if (opts.onSuccess === undefined) {
+      throw new Error("expected deleteChat success handler");
+    }
+
+    opts.onSuccess(
+      { deleted: true, publicationChatId: null, outcome: "applied" },
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-test" },
+      {
+        hostId: "host-test",
+        viewerHostId: "host-test",
+        viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
+        ownerUserId: null,
+        servingHostId: "host-test",
+        cloudDeletionToken: null,
+      },
+      { client: new QueryClient(), meta: undefined },
+    );
+
+    expect(gone).toHaveLength(1);
+    const notified = gone[0];
+    expect(notified.hostId).toBe("host-test");
+    const target = { epicId: "epic-1", chatId: "chat-1", blockId: null };
+    expect(notified.includes(target, "host-test")).toBe(true);
+    expect(notified.includes(target, null)).toBe(true);
+    expect(notified.includes(target, "host-other")).toBe(false);
   });
 
   it("shows fallback on error", () => {
@@ -1514,6 +1624,7 @@ describe("useEpicDeleteChat", () => {
       useEpicCanvasStore.getState().selfDeletedArtifactIds.has("chat-1"),
     ).toBe(false);
     expect(toast.error).toHaveBeenCalledWith("Couldn't delete agent.");
+    expect(gone).toEqual([]);
   });
 
   it("says the owning host is unreachable when the delete never reached it", () => {

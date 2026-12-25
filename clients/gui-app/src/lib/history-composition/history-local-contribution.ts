@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ViewReplicaAddress } from "@traycer-clients/shared/view-replica/identity";
 import {
@@ -67,12 +68,25 @@ export async function readHistoryHostContribution(input: {
 
 const ABSENT: HistoryHostContribution = { kind: "absent" };
 
+/** A computer's answer, with the start of the read it came from. */
+export interface SettledHistoryContribution {
+  readonly contribution: HistoryHostContribution;
+  /**
+   * From {@link startUnfilteredHistoryContributionRead}, in any window; a
+   * whole millisecond once handed to another.
+   */
+  readonly readStartedAt: number;
+}
+
 /** The last answer learned for each (account, host) scope. */
-const settled = new Map<string, HistoryHostContribution>();
-/** When the read behind each scope's settled answer started. */
-const settledReadStartedAt = new Map<string, number>();
-/** Orders reads by when they started; see {@link startUnfilteredHistoryContributionRead}. */
-let readSequence = 0;
+const settled = new Map<string, SettledHistoryContribution>();
+/** The newest read start this window has seen, its own or another window's. */
+let latestReadStart = 0;
+/**
+ * Orders this window's reads within a millisecond without reaching the next.
+ * A power of two, so adding it to a clock time is exact.
+ */
+const READ_START_STEP = 1 / 1024;
 /**
  * The reads of each scope still in flight. A scope is `pending` while any is,
  * so one reader giving up never releases the paint another still holds, in
@@ -89,6 +103,13 @@ function scopeKey(
   return JSON.stringify([accountId, hostId, filters]);
 }
 
+function isEqualDeep(
+  held: HistoryHostContribution,
+  next: HistoryHostContribution,
+): boolean {
+  return replaceEqualDeep(held, next) === held;
+}
+
 function notify(): void {
   for (const listener of [...listeners]) listener();
 }
@@ -96,19 +117,19 @@ function notify(): void {
 /**
  * Stamps an unfiltered read as it starts, for
  * {@link noteUnfilteredHistoryContribution}: two reads of a scope can finish
- * in either order, and only their start says which snapshot is newer.
+ * in either order, and only their start says which snapshot is newer. The
+ * windows of one computer hand answers to each other, so the stamp is on the
+ * clock they share, and always after every start this window has seen.
  */
 export function startUnfilteredHistoryContributionRead(): number {
-  readSequence += 1;
-  return readSequence;
+  latestReadStart = Math.max(latestReadStart + READ_START_STEP, Date.now());
+  return latestReadStart;
 }
 
 /**
  * Records what the host contributes to the unfiltered listing. An answer
  * supersedes every read still in flight for the scope: the paint has what it
- * waited for. An answer whose read started before the settled one's is older
- * than what the scope holds (it can predate a local delete the settled answer
- * tombstones), so it is dropped.
+ * waited for. Dropped like any other in {@link noteHistoryContribution}.
  */
 export function noteUnfilteredHistoryContribution(
   accountId: string,
@@ -123,26 +144,36 @@ export function noteUnfilteredHistoryContribution(
   });
 }
 
-/** Records a computer's contribution independently of the account listing. */
+/**
+ * Records a computer's contribution independently of the account listing, and
+ * says whether it did. An answer whose read did not start after the settled
+ * one's is dropped: it can predate a local delete the settled answer
+ * tombstones. An equal start is another window's, and which came first is not
+ * known.
+ */
 export function noteHistoryContribution(
   accountId: string,
   hostId: string,
-  input: {
+  input: SettledHistoryContribution & {
     readonly filters: TaskFilters | null;
-    readonly contribution: HistoryHostContribution;
-    readonly readStartedAt: number;
   },
-): void {
+): boolean {
   const { filters, contribution, readStartedAt } = input;
+  latestReadStart = Math.max(latestReadStart, readStartedAt);
   const key = scopeKey(accountId, hostId, filters);
-  const settledStartedAt = settledReadStartedAt.get(key);
-  if (settledStartedAt !== undefined && readStartedAt < settledStartedAt) {
-    return;
-  }
-  settled.set(key, contribution);
-  settledReadStartedAt.set(key, readStartedAt);
+  const held = settled.get(key);
+  if (held !== undefined && readStartedAt <= held.readStartedAt) return false;
+  settled.set(key, {
+    // An equal answer keeps its identity, so it wakes no list.
+    contribution:
+      held !== undefined && isEqualDeep(held.contribution, contribution)
+        ? held.contribution
+        : contribution,
+    readStartedAt,
+  });
   holds.delete(key);
   notify();
+  return true;
 }
 
 /**
@@ -182,7 +213,31 @@ export function historyContribution(
   filters: TaskFilters | null,
 ): HistoryHostContributionState | undefined {
   const key = scopeKey(accountId, hostId, filters);
-  return holds.has(key) ? PENDING : settled.get(key);
+  return holds.has(key) ? PENDING : settled.get(key)?.contribution;
+}
+
+/** What the computer last contributed, whatever is being read since. */
+export function lastHistoryContribution(
+  accountId: string,
+  hostId: string,
+  filters: TaskFilters | null,
+): HistoryHostContribution | undefined {
+  return settled.get(scopeKey(accountId, hostId, filters))?.contribution;
+}
+
+/** The answer to hand to another window; `null` while there is none to give. */
+export function settledHistoryContribution(
+  accountId: string,
+  hostId: string,
+  filters: TaskFilters | null,
+): SettledHistoryContribution | null {
+  const key = scopeKey(accountId, hostId, filters);
+  const held = settled.get(key);
+  if (held === undefined || holds.has(key)) return null;
+  // The fraction orders this window's reads only; it says nothing in another.
+  const readStartedAt = Math.floor(held.readStartedAt);
+  // Ahead of the clock, which was set back: no other window can place it.
+  return readStartedAt > Date.now() ? null : { ...held, readStartedAt };
 }
 
 const PENDING: HistoryHostContributionState = { kind: "pending" };
@@ -196,11 +251,11 @@ export function subscribeUnfilteredHistoryContributions(
   };
 }
 
-/** Test-only: forget every recorded contribution. */
+/** Test-only: forget every recorded contribution and read start. */
 export function __resetHistoryContributionsForTests(): void {
   settled.clear();
-  settledReadStartedAt.clear();
   holds.clear();
+  latestReadStart = 0;
 }
 
 const cachedRequestScopeSchema = z.object({

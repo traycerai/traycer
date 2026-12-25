@@ -40,6 +40,7 @@ import {
   partitionSetupCardWindows,
   type SetupCardWindow,
 } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
+import { contentBlocksById } from "@traycer/protocol/persistence/chat-transcript/pinned-todo-fold";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   EMPTY_ROW_CONTEXT,
@@ -7571,10 +7572,33 @@ function preferFresherHeldMessages(
     ) {
       return;
     }
+    if (holdsLaterPartOf(held, messages)) return;
     substitutions.set(index, held);
   });
   if (substitutions.size === 0) return messages;
   return messages.map((message, index) => substitutions.get(index) ?? message);
+}
+
+/**
+ * Whether `held` has a block that `served` brings in a later part of the same
+ * message, `<message id>:cont:<n>`.
+ *
+ * A host stores a long turn's message in such parts and sends it as one
+ * message. A build that does not know them sends each part as a message, so
+ * keeping a copy from before that build took over would show the other parts'
+ * blocks twice. A held copy without any of them is the first part alone.
+ */
+function holdsLaterPartOf(
+  held: OpenMessage,
+  served: readonly OpenMessage[],
+): boolean {
+  if (held.role !== "assistant") return false;
+  const laterParts = served.filter((message) =>
+    message.messageId.startsWith(`${held.messageId}:cont:`),
+  );
+  if (laterParts.length === 0) return false;
+  const laterBlocks = contentBlocksById(laterParts);
+  return held.blocks.some((block) => laterBlocks.has(block.blockId));
 }
 
 /**

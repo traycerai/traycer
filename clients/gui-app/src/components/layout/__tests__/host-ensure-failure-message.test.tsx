@@ -415,11 +415,17 @@ describe("host-ensure-failure-message", () => {
         Promise.reject(new Error("convergeReady must not run in this test")),
     });
 
-    mountRealChainWithNarrator(spy.management, false);
+    const { queryClient } = mountRealChainWithNarrator(spy.management, false);
 
+    await screen.findByRole("main");
     await waitFor(() => {
-      expect(narratorSurface()).not.toBeNull();
+      expect(
+        queryClient.getQueryData(
+          runnerQueryKeys.hostControllerStatus(spy.management),
+        ),
+      ).toBeDefined();
     });
+    expect(narratorSurface()).toBeNull();
     expect(screen.queryByTestId("host-ensure-failure-message")).toBeNull();
   });
 

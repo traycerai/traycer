@@ -54,11 +54,16 @@ import {
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
+  ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
   artifactSubscribeServerFrameSchemaV17,
+  artifactSubscribeServerFrameSchemaV110,
   type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import {
+  epicStatusSubscribeServerFrameSchemaV11,
+  epicStatusSubscribeV13,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { ArtifactLaneStreamClient } from "@traycer-clients/shared/epic-lanes";
@@ -292,6 +297,20 @@ export interface PoolTaskTransportSpy {
    * that has no entry here is one that keeps no record at all.
    */
   readonly sessionRecords: Map<string, Y.Snapshot>;
+  /** Every `needSessionRecords` question the spy has seen, in order. */
+  readonly askedSessionRecords: {
+    readonly docGuid: string;
+    readonly sessions: readonly string[];
+  }[];
+  /**
+   * Set while a server cannot read its records: of the documents in `only`, or
+   * of every document asked about. It says so where the connection has the
+   * minor for it, with `askAgain`, and leaves the document out below it.
+   */
+  unreadRecords: {
+    readonly askAgain: boolean;
+    readonly only: ReadonlySet<string> | null;
+  } | null;
   /** Runs once a server was asked for its records, before it answers. */
   beforeRecordsAnswer: ((asked: CapturedPoolBodyLane) => void) | null;
   /** Hands the app a server's answer on what it took in; at once by default. */
@@ -358,6 +377,8 @@ export function installPoolTaskTransportSpy(
     sessions: [],
     workers: [],
     sessionRecords: new Map(),
+    askedSessionRecords: [],
+    unreadRecords: null,
     beforeRecordsAnswer: null,
     deliverSessionRecords: queueMicrotask,
     retryMigration: () => absentLaneUnaries().retryMigration(),
@@ -494,29 +515,48 @@ export function installPoolTaskTransportSpy(
           },
           awareness: () => undefined,
           needSessionRecords: (docGuid, requestId, sessions) => {
+            const unread = spy.unreadRecords;
             if (
-              spy.sessionRecords.size === 0 ||
+              (spy.sessionRecords.size === 0 && unread === null) ||
               session.artifactMinor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
             )
               return false;
-            const frame = artifactSubscribeServerFrameSchemaV17.parse({
+            spy.askedSessionRecords.push({
+              docGuid,
+              sessions: [...sessions],
+            });
+            const names =
+              session.artifactMinor >= ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR;
+            const frame = (
+              names
+                ? artifactSubscribeServerFrameSchemaV110
+                : artifactSubscribeServerFrameSchemaV17
+            ).parse({
               kind: "sessionRecords",
               hasBinaryPayload: false,
               authorityEpoch: lane.authorityEpoch,
               artifactId: lane.artifactId,
               docGuid,
               requestId,
-              records: sessions.map((session) => {
+              records: sessions.flatMap((session) => {
+                if (unread !== null && (unread.only?.has(session) ?? true)) {
+                  const { askAgain } = unread;
+                  return names
+                    ? [{ result: "unread", docGuid: session, askAgain }]
+                    : [];
+                }
                 const record = spy.sessionRecords.get(session);
                 return record === undefined
-                  ? { result: "none", docGuid: session }
-                  : {
-                      result: "record",
-                      docGuid: session,
-                      snapshotBase64: btoa(
-                        String.fromCharCode(...Y.encodeSnapshot(record)),
-                      ),
-                    };
+                  ? [{ result: "none", docGuid: session }]
+                  : [
+                      {
+                        result: "record",
+                        docGuid: session,
+                        snapshotBase64: btoa(
+                          String.fromCharCode(...Y.encodeSnapshot(record)),
+                        ),
+                      },
+                    ];
               }),
             });
             if (frame.kind !== "sessionRecords")
@@ -780,7 +820,11 @@ export class FakePoolEndpoint {
     this.omittedStreamMethodsByBackend =
       options.omittedStreamMethodsByBackend ?? {};
     this.statusSnapshotsByBackend = options.statusSnapshotsByBackend ?? {};
-    this.streamVersionOverrides = options.streamVersionOverrides ?? {};
+    this.streamVersionOverrides = {
+      // The scripted status snapshots predate task pair selection.
+      [epicStatusSubscribeV13.method]: epicStatusSubscribeV13.schemaVersion,
+      ...options.streamVersionOverrides,
+    };
     this.omittedRpcMethodsByBackend = options.omittedRpcMethodsByBackend ?? {};
     this.acknowledgeOpen = options.acknowledgeOpen;
     const advertised =

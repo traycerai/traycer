@@ -4,7 +4,12 @@ import {
   sandboxListQueryOptions,
   useSandboxRowSelect,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type Query,
+} from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -45,11 +50,12 @@ const SANDBOX_SETUP_OFF_POLL_MS = SANDBOX_SETUP_BACKOFF_CAP_MS;
 type SetupAnswerStanding = "no-route" | "off" | "poll" | "settled";
 
 /**
- * Each setup query's `errorUpdateCount` as of its last good fetch, so the
- * interval can tell how many fetches have failed since. The query's state
- * keeps no such count, and every mount shares the one Query object.
+ * Each setup query's `errorUpdateCount` as of its last good fetch or its last
+ * "Try again", so the interval can tell how many fetches have failed since.
+ * The query's state keeps no such count, and every mount shares the one Query
+ * object.
  */
-const errorCountAtLastAnswer = new WeakMap<object, number>();
+const errorCountAtStreakStart = new WeakMap<object, number>();
 
 /**
  * The interval of every setup read that polls, from the query's state alone.
@@ -57,11 +63,11 @@ const errorCountAtLastAnswer = new WeakMap<object, number>();
  * last fetch did. A failed last fetch, whatever the failure, and whether or
  * not an answer is held: 5 s, doubling for each further failed fetch in the
  * streak up to 60 s, so every failure recovers on its own within a minute of
- * the service answering again. A good fetch ends the streak. No answer yet:
- * 5 s. Otherwise the held answer's standing decides: `off` every 60 s,
- * `poll` every 5 s, `settled` none. Mount and window focus read again in
- * every case. A fetch is a request and the app's one query retry, so the
- * error shows only after both failed.
+ * the service answering again. A good fetch or "Try again" ends the streak.
+ * No answer yet: 5 s. Otherwise the held answer's standing decides: `off`
+ * every 60 s, `poll` every 5 s, `settled` none. Mount and window focus read
+ * again in every case. A fetch is a request and the app's one query retry, so
+ * the error shows only after both failed.
  */
 function sandboxSetupReadInterval<Answer>(
   query: {
@@ -76,21 +82,20 @@ function sandboxSetupReadInterval<Answer>(
   const { data, error, errorUpdateCount } = query.state;
   // An observer reads its interval on every update of the query, so a good
   // fetch is recorded before the next one can fail. Only a held answer marks
-  // one: with none, a refetch clears `error` before it has answered, and no
-  // fetch has been good since the query was made or reset.
-  if (data !== undefined && error === null)
-    errorCountAtLastAnswer.set(query, errorUpdateCount);
+  // one: with none, a refetch clears `error` before it has answered. A count
+  // of 0 is a query just made or reset, whose earlier streak is over.
+  if (errorUpdateCount === 0) errorCountAtStreakStart.delete(query);
+  else if (data !== undefined && error === null)
+    errorCountAtStreakStart.set(query, errorUpdateCount);
   if (data !== undefined && standing(data) === "no-route") return false;
   if (error !== null) {
-    // A failure raises the count past the base recorded at a good fetch, so a
-    // base not below it was recorded before `Query.reset()` restarted the
-    // count: the streak then counts from 0, and is never under 1.
-    const recorded =
-      data === undefined ? 0 : (errorCountAtLastAnswer.get(query) ?? 0);
-    const answeredAt = recorded < errorUpdateCount ? recorded : 0;
-    const streak = errorUpdateCount - answeredAt;
+    // A failure raises the count past a streak's start, so a start not below it
+    // was recorded before `Query.reset()` restarted the count: the streak then
+    // counts from 0, and is never under 1.
+    const recorded = errorCountAtStreakStart.get(query) ?? 0;
+    const start = recorded < errorUpdateCount ? recorded : 0;
     return Math.min(
-      SANDBOX_SETUP_POLL_MS * 2 ** (streak - 1),
+      SANDBOX_SETUP_POLL_MS * 2 ** (errorUpdateCount - start - 1),
       SANDBOX_SETUP_BACKOFF_CAP_MS,
     );
   }
@@ -193,7 +198,38 @@ export function useSandboxSetupBuilds(
   );
 }
 
-export interface SandboxSetupAnswer {
+/** Without an answer to keep, a further read clears the last one's error. */
+function lastReadFailed({ state }: Query): boolean {
+  return (
+    state.error !== null ||
+    (state.data === undefined && state.errorUpdateCount > 0)
+  );
+}
+
+/**
+ * Reads again, at once, everything of the setup whose last read failed, also
+ * while such a read is waiting or running. It resolves once each has answered
+ * or failed. The person's press is no part of the failure streak: the streak
+ * starts over, so a press that fails never puts the next poll further off.
+ */
+export function useReadSandboxSetupAgain(
+  environmentId: string | null,
+): () => Promise<void> {
+  const { userId } = useSandboxSetupIdentity();
+  const queryClient = useQueryClient();
+  return () => {
+    const filters = {
+      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+      type: "active",
+      predicate: lastReadFailed,
+    } as const;
+    for (const query of queryClient.getQueryCache().findAll(filters))
+      errorCountAtStreakStart.set(query, query.state.errorUpdateCount);
+    return queryClient.refetchQueries(filters);
+  };
+}
+
+interface SandboxSetupAnswer {
   readonly target: SandboxSetupTarget;
   readonly settings: SandboxSetupSettings;
   readonly builds: readonly SandboxSetupBuild[];
@@ -247,6 +283,30 @@ export function useSandboxSetupVersion(
   environmentId: string,
   versionId: string | null,
 ) {
+  return useVersionRead(environmentId, versionId, null);
+}
+
+/**
+ * Whether a version's answer is at the setup generation (`turnOnCount`) of the
+ * Settings answer shown with it. While it is not, the version is read again on
+ * the interval whatever its state, since a version nobody waits for is not
+ * read again by itself. `null`, for Settings that are off, never agrees and
+ * asks for no read.
+ */
+export function useSandboxSetupVersionAgrees(
+  environmentId: string,
+  versionId: string,
+  turnOnCount: number | null,
+): boolean {
+  const { data } = useVersionRead(environmentId, versionId, turnOnCount);
+  return data?.setup.turnOnCount === turnOnCount;
+}
+
+function useVersionRead(
+  environmentId: string,
+  versionId: string | null,
+  settingsTurnOnCount: number | null,
+) {
   const { auth, userId, reads } = useSandboxSetupIdentity();
   return useQuery(
     queryOptions({
@@ -267,11 +327,14 @@ export function useSandboxSetupVersion(
             ),
       enabled: reads && auth !== null && userId !== null && versionId !== null,
       // While on, an answer is read again on the interval only while the
-      // version is still waiting (`ready` or `sent`).
+      // version is still waiting (`ready` or `sent`) or is behind Settings.
       refetchInterval: (query) =>
         sandboxSetupReadInterval(query, (read) =>
-          switchStanding(read, ({ version }) =>
-            version.state === "ready" || version.state === "sent"
+          switchStanding(read, ({ setup, version }) =>
+            version.state === "ready" ||
+            version.state === "sent" ||
+            (settingsTurnOnCount !== null &&
+              setup.turnOnCount !== settingsTurnOnCount)
               ? "poll"
               : "settled",
           ),

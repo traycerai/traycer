@@ -11,7 +11,11 @@ import {
   openAgreesWithHeldExpectation,
   publicIdsEqual,
 } from "@/lib/chats/chat-open-expectations";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ArtifactRecord } from "@/stores/epics/open-epic/artifact-record";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { listedOwnersOf } from "./use-listed-chat-rows";
 
 export { AGENT_NOT_IDENTIFIED_NOTICE } from "@/lib/chats/address-open-notices";
@@ -48,23 +52,36 @@ export function sameAgentAddress(
  * is still converting from a terminal agent.
  * Every owner's row counts (`listedOwnersOf`), since tiles and sessions are
  * keyed by the bare chat id. A string, so a store selector can return it.
+ *
+ * `pending`: no collision is known, but the task's index lane has not said
+ * whether an artifact holds the id. It never authorizes an open: a check
+ * waits on it or refuses.
  */
 export type ListedAgentMatch =
   | "absent"
   | "same"
   | "public-id-changed"
-  | "collides";
+  | "collides"
+  | "pending";
 
-/** `fallbackHostId` is the host a projection chat without its own `hostId` is served from. */
+/**
+ * `fallbackHostId` is the host a projection chat without its own `hostId` is
+ * served from. `pinned` is the record of the chat id the task's index lane
+ * answers (`OpenEpicStoreHandle.pinnedArtifactRecordIn`), `null` where the
+ * projection holds every artifact: only a live one collides, and one not
+ * answered yet leaves the match `pending` unless the chat rows collide.
+ */
 export function listedAgentMatch(
   state: OpenEpicState,
   agent: Pick<ReferencedAgent, "identity" | "ownerHostId" | "publicId">,
   fallbackHostId: string,
+  pinned: ArtifactRecord | null,
 ): ListedAgentMatch {
   const { chatId, ownerUserId } = agent.identity;
+  // A collision the projection already shows refuses whatever the lane says.
   if (Object.hasOwn(state.artifacts.byId, chatId)) return "collides";
+  if (pinned?.state === "live") return "collides";
   const rows = listedOwnersOf(state, chatId);
-  if (rows.length === 0) return "absent";
   const sameAddress = rows.every(
     (row) =>
       row.ownerUserId === ownerUserId &&
@@ -72,6 +89,8 @@ export function listedAgentMatch(
       !row.pendingMove,
   );
   if (!sameAddress) return "collides";
+  if (pinned?.state === "pending") return "pending";
+  if (rows.length === 0) return "absent";
   const publicId = agent.publicId;
   return publicId !== null &&
     rows.some(
@@ -81,6 +100,32 @@ export function listedAgentMatch(
     )
     ? "public-id-changed"
     : "same";
+}
+
+/**
+ * {@link listedAgentMatch} in `handle`'s task now: its store's state, and the
+ * record its index lane answers for the chat id against that same state.
+ */
+export function listedAgentMatchIn(
+  handle: OpenEpicStoreHandle,
+  agent: Pick<ReferencedAgent, "identity" | "ownerHostId" | "publicId">,
+  fallbackHostId: string,
+): ListedAgentMatch {
+  const state = handle.store.getState();
+  return listedAgentMatch(
+    state,
+    agent,
+    fallbackHostId,
+    handle.pinnedArtifactRecordIn(state, agent.identity.chatId),
+  );
+}
+
+/**
+ * Whether a match refuses a new tile for an open that states its
+ * expectation: a known collision, or a record not answered yet.
+ */
+export function listedRefusesNewOpen(listed: ListedAgentMatch): boolean {
+  return listed === "collides" || listed === "pending";
 }
 
 type HeldAgentExpectation = ChatOpenExpectation & { readonly token?: string };
@@ -155,7 +200,8 @@ const NOT_CHECKED: AgentOpenVerdict = { kind: "not-checked" };
  *
  * - The collision rule: tiles and sessions are keyed by the bare chat id, so a
  *   record of the open task with that id under another owner or host, or of
- *   another kind, refuses (not identified).
+ *   another kind, refuses (not identified). While the task's index lane has
+ *   not said whether an artifact holds the id (`pending`), it is not checked.
  * - An answer without a public id opens on the owner alone only for a chip
  *   the list drew, of a chat the list holds at the whole address. That cannot
  *   tell a same-owner recreation of the chat under the same storage id; it is
@@ -185,14 +231,11 @@ export function decideAgentOpen(input: {
 }): AgentOpenVerdict {
   const { agent, openTask } = input;
   if (openTask === null || openTask.epicId !== agent.identity.taskId) {
-    // Asked again where it opens, against that task's list. An agent with no
-    // public id cannot be asked there.
-    return agent.publicId === null
-      ? NOT_CHECKED
-      : { kind: "open-elsewhere", agent, publicId: agent.publicId };
+    return openElsewhere(agent);
   }
   const listed = openTask.matchFor(agent);
   if (listed === "collides") return NOT_IDENTIFIED;
+  if (listed === "pending") return NOT_CHECKED;
   if (openTask.heldByOtherOwner(agent)) return NOT_CHECKED;
   if (
     agent.publicId === null &&
@@ -219,6 +262,16 @@ export function decideAgentOpen(input: {
     },
     joinsHeldExpectation: false,
   };
+}
+
+/**
+ * An agent of another task: asked again where it opens, against that task's
+ * list. An agent with no public id cannot be asked there.
+ */
+function openElsewhere(agent: ReferencedAgent): AgentOpenVerdict {
+  return agent.publicId === null
+    ? NOT_CHECKED
+    : { kind: "open-elsewhere", agent, publicId: agent.publicId };
 }
 
 /** The open the app's old lookup stands on: unpinned, joining an expectation the address holds. */

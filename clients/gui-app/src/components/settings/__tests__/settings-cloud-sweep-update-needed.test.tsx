@@ -1,6 +1,5 @@
 import { vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -8,6 +7,7 @@ import {
   hostOptionsFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
+import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
 import { STUDIO_ID } from "./settings-cloud-sweep-record";
 import {
   concealedNullBoundReads,
@@ -98,8 +98,7 @@ registerSweepHarness("desktop");
 afterEach(cleanup);
 
 describe("settings cloud sweep, a computer below the minimum host version: served by Traycer cloud", () => {
-  it("the host's Diagnostics and Worktrees tabs hold their bodies hidden behind the update notice, and the hidden bodies' reads stay out of the report", async () => {
-    const user = userEvent.setup();
+  it("the host's Diagnostics tab holds its body hidden behind the update notice, and the hidden body's reads stay out of the report", async () => {
     selectComputerScope("host-group", STUDIO_ID, "Studio");
     const { SettingsPanelForSection } =
       await import("@/components/settings/settings-modal-content");
@@ -119,14 +118,32 @@ describe("settings cloud sweep, a computer below the minimum host version: serve
     // The hidden body did read with no computer, so the filter has work to do.
     expect(concealedNullBoundReads()).toEqual(["diagnostics.logs.list@none"]);
     expect(refusalReport()).toEqual([]);
+  });
 
-    await user.click(screen.getByTestId("host-overview-tab-worktrees"));
+  it("the Worktrees page shows the update notice and hides its body", async () => {
+    selectComputerScope("host-group", STUDIO_ID, "Studio");
+    const { SettingsPanelForSection } =
+      await import("@/components/settings/settings-modal-content");
+    render(
+      sweepTree(
+        createElement(SettingsPanelForSection, { section: "worktrees" }),
+      ),
+    );
     await settle();
+
+    const notice = screen.getByTestId("host-scope-update-needed");
+    expect(isConcealed(notice)).toBe(false);
+    // The toolbar stays above the gate, with nothing to refresh.
     expect(
-      within(
-        screen.getByTestId("host-overview-tab-panel-worktrees"),
-      ).getByTestId("host-scope-update-needed"),
-    ).toBeTruthy();
+      screen
+        .getByRole("button", { name: "Refresh worktrees" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    // The body under the gate is mounted but hidden.
+    const body = screen.getByText(
+      /Worktrees can only be managed on a reachable host/,
+    );
+    expect(isConcealed(body)).toBe(true);
     expect(refusalReport()).toEqual([]);
   });
 });

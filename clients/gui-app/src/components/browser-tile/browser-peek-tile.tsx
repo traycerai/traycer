@@ -6,6 +6,7 @@ import { useBrowserViewerId } from "./use-browser-viewer-id";
 import { BrowserViewportFrame } from "./browser-viewport-frame";
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -42,6 +43,7 @@ import {
   openNativelyElsewhereSentence,
 } from "./browser-native-elsewhere";
 import { BrowserStartPage } from "./browser-start-page";
+import { BrowserTileRebuildContext } from "./browser-tile-rebuild";
 import { FocusKeepingButton } from "./focus-keeping-button";
 import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
@@ -979,12 +981,14 @@ function UnavailableSurface(props: {
   const [request, setRequest] = useState<
     "pending" | BrowserActionRefusal | null
   >(null);
+  const { end: endRebuild } = useContext(BrowserTileRebuildContext);
   const { node, recover } = props;
   const pending = request === "pending";
   const retry = (): void => {
     if (!props.crashed) return props.retryCapture();
     if (recover === undefined || pending || props.agentHoldsSize) return;
     setRequest("pending");
+    endRebuild();
     void recover(node.sessionId, node.tabId, props.viewerId).then(
       () => setRequest(null),
       (error: unknown) =>

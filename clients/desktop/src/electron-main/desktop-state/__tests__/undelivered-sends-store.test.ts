@@ -33,6 +33,7 @@ import {
   UNDELIVERED_SENDS_FILE_NAME,
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
+  type WriteAtEnd,
 } from "../undelivered-sends-store";
 import {
   FakeClock,
@@ -82,6 +83,14 @@ class FailingFs implements UndeliveredSendsFs {
       throw ioError("EIO");
     }
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void {
+    nodeUndeliveredSendsFs.writeAt(path, at, data, end);
   }
 
   rename(from: string, to: string): void {

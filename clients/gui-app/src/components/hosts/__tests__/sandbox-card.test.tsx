@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ReactNode } from "react";
 import {
   act,
@@ -35,6 +43,7 @@ import {
   frozenDestroyAt,
   type SandboxRunwayWarning,
 } from "@/lib/sandboxes/sandbox-balance";
+import { SANDBOX_REFUSAL_CODE_BUSY } from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
   refusal,
@@ -48,11 +57,9 @@ import {
   expectGrowingRestingAwakeRateCard,
   GROWING_RESTING_CARD_OVERRIDES,
 } from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  ConfigurationSourceContext,
-  type ConfigurationRole,
-} from "@/components/settings/environment/configuration-source";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import {
@@ -206,6 +213,13 @@ vi.mock("@/hooks/home-focus/use-focus-model", async () => {
     await import("@/lib/home-focus/build-focus-model");
   return { useFocusModel: () => EMPTY_FOCUS_MODEL };
 });
+// The sandbox's own host answers this one; `useSandboxSettingsStatus` has its own tests.
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
+  useSandboxSettingsStatus: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
+  useSandboxCost: () => ({ data: undefined, isLoading: false }),
+}));
 vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
   useSandboxRunwayWarning: () => mocks.warning,
 }));
@@ -232,6 +246,8 @@ import {
   buildHostScopeOptions,
   type HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const NAME = "build-box";
 const AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
@@ -418,7 +434,10 @@ beforeEach(() => {
   mocks.toastWarning.mockClear();
   mocks.toastFromAuthError.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setSystemTabModalApi(null);
+});
 
 const FIRECRACKER_CATALOGUE: SandboxCatalogue = {
   providers: [
@@ -581,6 +600,47 @@ describe("per state", () => {
     );
   });
 
+  it.each([
+    [
+      "resume:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "resume:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
+  ] as const)(
+    "shows the suspended row's new wake notice for %s (saving: %s)",
+    (failureCode, filesStillSaving, expected) => {
+      renderCard(
+        sandboxOf("suspended", false, {
+          failureCode,
+          ...(filesStillSaving
+            ? {
+                operation: {
+                  at: 1_791_000_020_000,
+                  fromState: "resuming",
+                  state: "suspended",
+                  cause: "wake",
+                  outcomeCause: "failure",
+                  outcomeDetail: failureCode,
+                  filesStillSaving: true,
+                  actor: null,
+                  gesture: null,
+                },
+              }
+            : {}),
+        }),
+      );
+
+      expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+        expected,
+      );
+    },
+  );
+
   it("keeps the suspended card's usual status without a last-attempt line", () => {
     renderCard(
       sandboxOf("suspended", false, {
@@ -605,7 +665,7 @@ describe("per state", () => {
     expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
   });
 
-  it("shows its shape, region, rate and idle rule, and the Created-by line only for a burst row", () => {
+  it("shows its shape, region, rate and idle rule, and who started it", () => {
     renderCard(
       sandboxOf("awake", false, {
         burst: true,
@@ -623,15 +683,18 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-region")).toBeNull();
     expect(screen.getByText("$0.12 an hour")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Suspends after 2 h idle",
+      "Suspends after 2 h",
     );
-    expect(screen.getByText("An agent, for one task")).toBeDefined();
+    expect(screen.getByTestId("sandbox-card-started-by").textContent).toBe(
+      "An agent",
+    );
     cleanup();
 
     renderCard(sandboxOf("awake", false, { burst: false }));
-    expect(screen.queryByText("An agent, for one task")).toBeNull();
+    // No `createdBy`, and the teams are not read: it may be a team's.
+    expect(screen.queryByTestId("sandbox-card-started-by")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Suspends after 10 min idle",
+      "Suspends after 10 min",
     );
   });
 
@@ -671,209 +734,75 @@ describe("per state", () => {
         }),
       );
       expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-        "Destroyed after 10 min idle",
+        "Destroyed after 10 min",
       );
     },
   );
 
   const removalDate = Date.UTC(2027, 0, 15, 12);
-  const removalLine = `Will be removed on ${formatSandboxDate(removalDate, true)}`;
-
-  /** Renders the card with its header `More` menu closed, as in the live app, so `MenuOpenMarker` does not suppress hover tooltips. */
-  function renderCardWithMenuClosed(sandbox: HostScopeSandbox): void {
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        mutations: { retry: false },
-        queries: { retry: false },
-      },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <SandboxHeaderActions
-          hostName="Host name"
-          sandbox={sandbox}
-          onDestroyed={null}
-          renderActions={(primary, menuItems) => (
-            <>
-              {primary}
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <button type="button" aria-label="More actions for Host name">
-                    More
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent>{menuItems}</DropdownMenuContent>
-              </DropdownMenu>
-            </>
-          )}
-        />
-        <div data-testid="sandbox-header-cost">
-          <SandboxHeaderCost sandbox={sandbox} />
-        </div>
-        <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
-        <SandboxInstallationGroup sandbox={sandbox} />
-      </QueryClientProvider>,
-    );
-  }
+  const removalDay = formatSandboxDate(removalDate, true);
 
   it.each([
-    { frozen: true, destroyAt: null, period: null },
-    { frozen: false, destroyAt: removalDate - 86_400_000, period: 10_080 },
-  ])(
-    "hides removal policy after a failed sandbox refresh (frozen $frozen)",
-    ({ frozen, destroyAt, period }) => {
-      const sandbox = resolvedSandbox({
-        listed: { state: "suspended", frozen },
-        sandboxListFailed: true,
-        summary: {
-          state: "awake",
-          destroyAt,
-          destroyAfterRestingMinutes: period,
-        },
-      });
-      expect(sandbox).toMatchObject({
-        state: "suspended",
-        frozen,
-        lifecycleFromRegistry: true,
-        summary: {
-          state: "awake",
-          frozen: false,
-          destroyAt,
-          destroyAfterRestingMinutes: period,
-        },
-      });
-      renderCardWithMenuClosed(sandbox);
-      expect(
-        screen.queryByRole("button", { name: "Removal policy" }),
-      ).toBeNull();
-    },
-  );
-
-  it("hides removal policy after a failed sandbox refresh with only a cached summary", () => {
-    const destroyAt = removalDate - 86_400_000;
-    const sandbox = resolvedSandbox({
-      listed: "absent",
-      sandboxListFailed: true,
-      summary: {
-        destroyAt,
-        destroyAfterRestingMinutes: 10_080,
-      },
-    });
-    expect(sandbox.lifecycleFromRegistry).not.toBe(true);
-    expect(sandbox).toMatchObject({
-      state: "suspended",
-      frozen: false,
-      summary: { state: "suspended", destroyAt },
-    });
-    renderCardWithMenuClosed(sandbox);
-    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
-  });
-
-  it("shows the current removal deadline after a successful sandbox refresh", async () => {
-    renderCardWithMenuClosed(
-      resolvedSandbox({
-        listed: { state: "suspended", frozen: false },
-        sandboxListFailed: false,
-        summary: {
-          destroyAt: removalDate,
-          destroyAfterRestingMinutes: 10_080,
-        },
-      }),
-    );
-    const trigger = screen.getByRole("button", { name: "Removal policy" });
-    fireEvent.keyDown(document.body, { key: "Tab" });
-    fireEvent.focus(trigger);
-    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
-  });
-
-  it.each(["suspended", "stopped"] as const)(
-    "shows the %s card's removal deadline on hover",
-    (state) => {
-      vi.useFakeTimers();
-      try {
-        renderCardWithMenuClosed(
-          sandboxOf(state, false, { destroyAt: removalDate }),
-        );
-        const trigger = screen.getByRole("button", { name: "Removal policy" });
-        const idle = screen.getByTestId("sandbox-card-idle");
-        const inline = idle.textContent;
-        expect(inline).toMatch(/^Suspends after 10 min idle/);
-        fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
-        fireEvent.mouseEnter(trigger);
-        act(() => {
-          vi.advanceTimersByTime(500);
-        });
-        expect(screen.getByRole("tooltip").textContent).toBe(removalLine);
-        expect(idle.textContent).toBe(inline);
-        expect(inline).not.toContain(removalLine);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it("shows the removal deadline on keyboard focus and dismisses it on Escape", async () => {
-    renderCardWithMenuClosed(
-      sandboxOf("suspended", false, { destroyAt: removalDate }),
-    );
-    const trigger = screen.getByRole("button", { name: "Removal policy" });
-    fireEvent.keyDown(document.body, { key: "Tab" });
-    fireEvent.focus(trigger);
-    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
-    fireEvent.keyDown(trigger, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-  });
-
-  it.each([
-    { destroyAt: removalDate, period: 10_080, line: removalLine },
-    { destroyAt: null, period: 0, line: "Kept until you destroy it" },
-    {
-      destroyAt: null,
-      period: 10_080,
-      line: "Destroyed after 7 days suspended or stopped",
-    },
-  ])(
-    "opens one removal policy on tap ($line)",
-    async ({ destroyAt, period, line }) => {
-      renderCardWithMenuClosed(
-        sandboxOf("stopped", false, {
-          destroyAt,
-          destroyAfterRestingMinutes: period,
-        }),
+    [0, "Kept until you destroy it"],
+    [null, "Kept until you destroy it"],
+    [10_080, "Destroyed after 7 days"],
+  ] as const)(
+    "says how long a sandbox is kept asleep (resting period %s)",
+    (period, line) => {
+      renderCard(
+        sandboxOf("suspended", false, { destroyAfterRestingMinutes: period }),
       );
-      const trigger = screen.getByRole("button", { name: "Removal policy" });
-      fireEvent.pointerDown(trigger, { pointerType: "touch" });
-      fireEvent.pointerUp(trigger, { pointerType: "touch" });
-      fireEvent.click(trigger);
-      const popover = await screen.findByRole("dialog");
-      expect(popover.textContent).toBe(line);
-      expect(screen.queryByRole("tooltip")).toBeNull();
-      expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
-        line,
-      );
-    },
-  );
-
-  it.each(["awake", "suspending", "stopping", "destroying"] as const)(
-    "has no removal policy while %s",
-    (state) => {
-      renderCard(sandboxOf(state, false, { destroyAt: removalDate }));
-      expect(
-        screen.queryByRole("button", { name: "Removal policy" }),
-      ).toBeNull();
+      expect(screen.getByTestId("sandbox-card-asleep").textContent).toBe(line);
+      expect(screen.queryByTestId("sandbox-card-destroyed-on")).toBeNull();
     },
   );
 
   it.each([
-    { frozen: true },
-    { withdrawalEndsAt: removalDate },
     { kind: "automation" },
     { burst: true, setupBuild: true },
+    { withdrawalEndsAt: removalDate },
     { burst: true, destroyAfterRestingMinutes: null },
-  ] as const)("has no removal policy for %o", (overrides) => {
-    renderCard(sandboxOf("stopped", false, { destroyAt: null, ...overrides }));
-    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
+  ] as const)("says nothing about sleep for %o", (overrides) => {
+    renderCard(sandboxOf("stopped", false, overrides));
+    expect(screen.queryByTestId("sandbox-card-asleep")).toBeNull();
   });
+
+  it.each([
+    { rowFrozen: true, summaryFrozen: false },
+    { rowFrozen: false, summaryFrozen: true },
+  ])(
+    "says nothing about sleep out of credits (row $rowFrozen, summary $summaryFrozen)",
+    ({ rowFrozen, summaryFrozen }) => {
+      renderCard(
+        sandboxOf("stopped", rowFrozen, {
+          frozen: summaryFrozen,
+          destroyAfterRestingMinutes: 10_080,
+        }),
+      );
+      expect(screen.queryByTestId("sandbox-card-asleep")).toBeNull();
+    },
+  );
+
+  it.each([
+    [false, `${removalDay} unless used`],
+    [true, removalDay],
+  ])("names the day it is destroyed (frozen: %s)", (frozen, line) => {
+    renderCard(sandboxOf("suspended", frozen, { destroyAt: removalDate }));
+    expect(screen.getByTestId("sandbox-card-destroyed-on").textContent).toBe(
+      line,
+    );
+  });
+
+  it.each([{ lifecycleFromRegistry: true }, { cachedListOnly: true }] as const)(
+    "names no destroy day after a failed list refresh (%o)",
+    (stale) => {
+      renderCard({
+        ...sandboxOf("suspended", false, { destroyAt: removalDate }),
+        ...stale,
+      });
+      expect(screen.queryByTestId("sandbox-card-destroyed-on")).toBeNull();
+    },
+  );
 
   it("shows no keeps suffix on an agent's sandbox when the provider's suspend fidelity is unknown", () => {
     mocks.catalogue = {
@@ -884,7 +813,7 @@ describe("per state", () => {
     };
     renderCard(sandboxOf("awake", false, { burst: true }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Suspends after 10 min idle",
+      "Suspends after 10 min",
     );
   });
 
@@ -1050,7 +979,7 @@ describe("per state", () => {
     // A failed agent's sandbox is destroyed once idle, never suspended.
     renderCard(sandboxOf("failed", false, { burst: true }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Destroyed after 10 min idle",
+      "Destroyed after 10 min",
     );
     cleanup();
     // An Automations row is released, never suspended.
@@ -1058,7 +987,7 @@ describe("per state", () => {
       sandboxOf("released", false, { burst: false, kind: "automation" }),
     );
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Stops after 10 min idle",
+      "Stops after 10 min",
     );
   });
 
@@ -1321,14 +1250,14 @@ describe("facts as the scope resolves them", () => {
       listed: { state: "failed", frozen: false },
       summaryState: "creating",
       setupBuild: false,
-      expectedIdle: "Destroyed after 12 min idle",
+      expectedIdle: "Destroyed after 12 min",
     },
     {
       label: "registry awake over a cached failed burst",
       listed: { state: "awake", frozen: false },
       summaryState: "failed",
       setupBuild: false,
-      expectedIdle: "Suspends after 12 min idle · keeps memory",
+      expectedIdle: "Suspends after 12 min · keeps memory",
     },
     {
       label: "failed setup build before ordinary burst policy",
@@ -1766,6 +1695,45 @@ describe("verbs", () => {
     expect(mocks.toastInfo).not.toHaveBeenCalled();
   });
 
+  it("offers Suspend anyway after a Suspend is refused as busy", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u1", username: "ada" },
+    });
+    onTestFinished(() => {
+      useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+    });
+    const binding = mocks.binding;
+    const sandbox = sandboxOf("awake", false, {});
+    if (binding === null || sandbox.summary === null) {
+      throw new Error("Expected the signed-in binding and a summary");
+    }
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(409, SANDBOX_REFUSAL_CODE_BUSY),
+      forceSuspendSupported: true,
+    });
+    const client = new QueryClient();
+    // The card reads the list its surface has read; it starts no read itself.
+    client.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
+      sandboxes: [sandbox.summary],
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <SandboxHeaderActions
+          hostName="Host name"
+          sandbox={sandbox}
+          onDestroyed={null}
+          renderActions={renderSandboxHeaderActions}
+        />
+      </QueryClientProvider>,
+    );
+    suspend();
+
+    expect(
+      await screen.findByRole("button", { name: "Suspend anyway" }),
+    ).toBeTruthy();
+  });
+
   it("a Suspend the server answers with a stopped row toasts Stopped, not Suspended", async () => {
     mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
       kind: "ok",
@@ -1869,7 +1837,7 @@ describe("Automations row", () => {
     );
     expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Stops after 10 min idle · files kept · the next shell starts it",
+      "Stops after 10 min · files kept · the next shell starts it",
     );
     expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
   });
@@ -1962,60 +1930,66 @@ describe("Automations row", () => {
 });
 
 it.each(["suspend", "destroy"] as const)(
-  "keeps the failed %s details visible but allows Retry only with edit access",
+  "keeps the failed %s details visible and lets a team viewer Retry, a Destroy asking again first",
   async (action) => {
+    // Settings can open, so only the header itself keeps Details off.
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     const request =
       action === "destroy"
         ? mocks.binding?.auth.destroySandbox
         : mocks.binding?.auth.runSandboxVerb;
     request?.mockResolvedValueOnce(refusal(502, "provider_failed"));
     const sandbox = sandboxOf("awake", false, {});
+    const onDestroyed = vi.fn<() => void>();
     const queryClient = new QueryClient({
       defaultOptions: {
         mutations: { retry: false },
         queries: { retry: false },
       },
     });
-    const tree = (role: ConfigurationRole) => (
+    render(
       <QueryClientProvider client={queryClient}>
-        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+        <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
           <SandboxHeaderActions
             hostName="Host name"
             sandbox={sandbox}
-            onDestroyed={null}
+            onDestroyed={onDestroyed}
             renderActions={renderSandboxHeaderActions}
           />
         </ConfigurationSourceContext.Provider>
-      </QueryClientProvider>
+      </QueryClientProvider>,
     );
-    const view = render(tree("editor"));
-    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
-    if (action === "destroy") {
+    const confirmDestroy = async (): Promise<void> => {
       fireEvent.change(
         await screen.findByTestId("sandbox-confirm-destroy-typed"),
-        {
-          target: { value: NAME },
-        },
+        { target: { value: NAME } },
       );
       fireEvent.click(screen.getByTestId("confirm-action"));
-    }
+    };
+    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
+    if (action === "destroy") await confirmDestroy();
     await screen.findByRole("alert");
 
-    view.rerender(tree("viewer"));
     const failure = within(screen.getByRole("alert"));
-    expect(
-      failure.getByRole<HTMLButtonElement>("button", { name: "Details" })
-        .disabled,
-    ).toBe(false);
+    // The header is on the sandbox's own page, so there is nowhere to go.
+    expect(failure.queryByRole("button", { name: "Details" })).toBeNull();
     const retry = failure.getByRole<HTMLButtonElement>("button", {
       name: "Retry",
     });
-    expect(retry.disabled).toBe(true);
+    expect(retry.disabled).toBe(false);
     fireEvent.click(retry);
-    expect(request).toHaveBeenCalledTimes(1);
-
-    view.rerender(tree("editor"));
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    if (action === "destroy") {
+      await screen.findByTestId("confirm-destructive-dialog");
+      expect(request).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByTestId("confirm-cancel"));
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull(),
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await confirmDestroy();
+      await waitFor(() => expect(onDestroyed).toHaveBeenCalledTimes(1));
+    }
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   },
 );

@@ -21,7 +21,7 @@ import {
   QueryClientProvider,
   useMutation,
 } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type {
@@ -65,6 +65,13 @@ import {
 import { isDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 
 import { sandboxReplyProbe } from "@/hooks/sandboxes/__tests__/sandbox-list-reply";
+import {
+  clearBrowserGuestTilePlacement,
+  markBrowserGuestTile,
+  setBrowserGuestTilePlacement,
+  startPersistentBrowserGuestHost,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 
 const HOST_ID = "host-sbx-1";
 
@@ -182,6 +189,12 @@ import { useSandboxWakeForOpenedTile } from "@/hooks/sandboxes/use-sandbox-wake-
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { hostSandboxStateWord } from "@traycer/protocol/host/host-status";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 function registryItem(kind: "personal" | "sandbox"): HostListItem {
   return {
@@ -386,9 +399,12 @@ beforeEach(() => {
   mocks.useRealCosts = false;
   mocks.costs = null;
   mocks.entryReads.mockClear();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
 });
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   resetHostDirectoryRows();
 });
 
@@ -515,15 +531,19 @@ describe("<SandboxTileStateFrame />", () => {
       expect(
         within(alert).getByRole("button", { name: "Retry" }),
       ).toBeDefined();
-      expect(
-        within(alert).getByRole("button", { name: "Details" }),
-      ).toBeDefined();
+      const details = within(alert).getByRole("button", { name: "Details" });
       if (label === "credits") {
         expect(alert.textContent).toContain("$0.21");
         expect(
           within(alert).getByRole("button", { name: "Add credits ↗" }),
         ).toBeDefined();
       }
+      fireEvent.click(details);
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx_1",
+        created: null,
+        returnTo: null,
+      });
       expect(toastFromAuthError).not.toHaveBeenCalled();
     },
   );
@@ -1231,10 +1251,10 @@ describe("<SandboxTileStateFrame />", () => {
 });
 
 describe("<SandboxTileStateFrame /> on a computer that refuses this account", () => {
-  function setWindowHost(hostId: string): void {
+  function setWindowHost(hostId: string, targetHostId: string): void {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      targetHostId: hostId,
+      targetHostId,
       effectiveHostId: hostId,
       servingPeer: { kind: "computer", hostId },
       noPeerPresentation: null,
@@ -1254,7 +1274,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       registryItem("personal"),
       "wss://relay.example.test",
     );
-    setWindowHost("window-host");
+    setWindowHost("window-host", "window-host");
   });
   afterEach(() => {
     useSelectionAuthorityStore.getState().reset();
@@ -1320,6 +1340,20 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
     expect(tileButtons()).toEqual([]);
   });
 
+  it("covers a tile of a computer the window only tries while its own is away, when nobody is signed in there", () => {
+    act(() => setWindowHost(HOST_ID, "window-host"));
+    noteHostDoorState({
+      hostId: HOST_ID,
+      kind: "nobody-signed-in",
+      detail: null,
+    });
+    renderFrame(null);
+
+    expect(screen.getByTestId("tile-door-cover").dataset.kind).toBe(
+      "nobody-signed-in",
+    );
+  });
+
   it("covers the tile with two lines and no button when the computer's remote door says nobody is signed in there", () => {
     appHostDoorObserver(HOST_ID).refused({
       code: "UNAUTHORIZED",
@@ -1351,7 +1385,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
   });
 
   it("leaves the tile to the window's own cover when its computer is the window's", () => {
-    setWindowHost(HOST_ID);
+    setWindowHost(HOST_ID, HOST_ID);
     noteHostDoorState({ hostId: HOST_ID, kind: "not-a-member", detail: null });
     renderFrame(null);
 
@@ -1571,5 +1605,102 @@ describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", 
     await renderCatchingUp("host-sbx-2");
 
     expect(overlayKind()).toBe("moving");
+  });
+});
+
+describe("<SandboxTileStateFrame /> over a page drawn natively", () => {
+  const REGISTRATION = "reg-native";
+  let stopHost = (): void => {};
+
+  /** A browser tile whose page the guest host draws outside it, over the app. */
+  function NativePageTile(props: { readonly paneId: string }): ReactNode {
+    const { paneId } = props;
+    const surfaceRef = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+      const surface = surfaceRef.current;
+      if (surface === null) return;
+      const owner = Symbol("native-page-tile");
+      markBrowserGuestTile(surface, REGISTRATION);
+      setBrowserGuestTilePlacement(owner, {
+        registrationId: REGISTRATION,
+        instanceId: "tile-1",
+        viewTabId: "view-1",
+        viewTabKind: "draft",
+        paneId,
+        presented: true,
+        viewport: null,
+      });
+      return () => clearBrowserGuestTilePlacement(owner, REGISTRATION);
+    }, [paneId]);
+    return <div ref={surfaceRef} data-testid="tile-body" />;
+  }
+
+  function renderNativePageFrame() {
+    const queryClient = new QueryClient();
+    const tree = (paneId: string): ReactNode => (
+      <QueryClientProvider client={queryClient}>
+        <SandboxTileStateFrame chat={null}>
+          <NativePageTile paneId={paneId} />
+        </SandboxTileStateFrame>
+      </QueryClientProvider>
+    );
+    const view = render(tree("pane-1"));
+    return {
+      rerenderFrame: () => view.rerender(tree("pane-1")),
+      moveToPane: (paneId: string) => view.rerender(tree(paneId)),
+    };
+  }
+
+  function page(): HTMLElement {
+    const wrapper = document.querySelector(
+      `[data-browser-guest-registration="${REGISTRATION}"]`,
+    );
+    if (!(wrapper instanceof HTMLElement)) throw new Error("no page");
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    const bridge = new FakeBrowserViewBridge({});
+    stopHost = startPersistentBrowserGuestHost(bridge, {
+      pointerDown: () => {},
+      focus: () => {},
+    });
+    bridge.emitGuestMountRequested({
+      registrationId: REGISTRATION,
+      partition: "persist:native",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    stopHost();
+  });
+
+  it("takes the page off screen while the sandbox sleeps, so the cover shows and takes the pointer, and draws it again when it wakes", () => {
+    setSandboxEntry("awake", false);
+    const { rerenderFrame } = renderNativePageFrame();
+    expect(page().getAttribute("data-browser-guest-state")).toBe("presented");
+
+    setSandboxEntry("suspended", false);
+    rerenderFrame();
+    expect(
+      screen.getByTestId("sandbox-tile-overlay").getAttribute("data-kind"),
+    ).toBe("asleep");
+    expect(page().getAttribute("data-browser-guest-state")).toBe("retained");
+    expect(page().style.pointerEvents).toBe("none");
+    expect(page().inert).toBe(true);
+
+    setSandboxEntry("awake", false);
+    rerenderFrame();
+    expect(page().getAttribute("data-browser-guest-state")).toBe("presented");
+    expect(page().style.pointerEvents).toBe("auto");
+  });
+
+  it("keeps the page of a tile that opens on a sleeping sandbox off screen, and when the tile moves to another pane", () => {
+    setSandboxEntry("suspended", false);
+    const { moveToPane } = renderNativePageFrame();
+    expect(page().getAttribute("data-browser-guest-state")).toBe("retained");
+
+    moveToPane("pane-2");
+    expect(page().getAttribute("data-browser-guest-state")).toBe("retained");
   });
 });

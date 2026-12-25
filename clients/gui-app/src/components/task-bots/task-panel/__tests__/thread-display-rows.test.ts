@@ -11,6 +11,7 @@ function thread(
     id,
     title: id,
     parentId: "bot",
+    parentKind: "chat",
     threadOf: "bot",
     chatKind: "thread",
     appearance: undefined,

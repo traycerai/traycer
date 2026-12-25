@@ -52,6 +52,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const resolveMocks = vi.hoisted(() => ({
   resolveDraftImageBytes: vi.fn<
@@ -214,6 +215,8 @@ function baseInput(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -245,6 +248,7 @@ function baseInput(
     queuedCount: 0,
     // Bridge DOWN by default - see the file docblock. Every case below that
     // does not override this runs the pre-bridge behaviour unchanged.
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
     ...overrides,
   };

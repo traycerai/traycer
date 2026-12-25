@@ -120,6 +120,28 @@ change (#6233) and its removal here. No release carried it: host-v1.5.1 cut
 epic 3.0 before that change, and epic 4.0 is uncut. The generated fixture removes
 only that property and its required-key entry; no released record changes.
 
+### Logged removal: a ticket's and a story's assignee
+
+The contracts no release carries have no assignee: epic 5.0 (the rows and the
+deleted rows), the scalars of a markdown revision and of the head that names it,
+`epic.state.subscribe` from 1.7, and the confirmed and local references of
+`epic.index.subscribe`, which carry that head.
+
+- **A stored row can still hold one.** A reader drops it. What stores a row it
+  has read has to take the name from the stored row, or the name is lost.
+- **The revision format stays 1.** A revision's id is the hash of its bytes, so
+  a stored one keeps the field for good. The canonical check runs on the bytes
+  as they are, and only then is the name dropped
+  (`markdownRevisionScalarsFromStoredSchema` reads scalars that lie outside a
+  revision). That schema accepts the field, so the `storage` surface lists it as
+  optional in a head. A new revision that names an assignee is refused.
+- **Older rows are unchanged.** A ticket and a story of epic 2.0, 3.0 and 4.0
+  and of stream minors through 1.6 require the field in the row. Epic 4.0 and
+  stream 1.6 also require it in the scalars of a ticket's or a story's markdown
+  head; the older ones carry no markdown head. The arms down from 5.0 give a row
+  an empty assignee, and the arm to 4.0 a head too. The revision that the head
+  names keeps its bytes and its id.
+
 ### Logged change: the delivery stamp's offline hint
 
 `tool_call.agentMessageDelivery` gained `targetHostOffline` (traycer#2421), a

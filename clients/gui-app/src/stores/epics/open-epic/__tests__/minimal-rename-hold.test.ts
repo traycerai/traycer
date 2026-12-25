@@ -295,13 +295,16 @@ function makeRig(
     resumeProvider: ConstructorParameters<
       typeof EpicStateStreamClient
     >[0]["resumeProvider"],
-  ) =>
-    new EpicStateStreamClient({
+  ) => {
+    const client = new EpicStateStreamClient({
       wsStreamClient: transport,
       epicId,
       callbacks,
       resumeProvider,
     });
+    stateSession().negotiatedSchemaVersion = { major: 1, minor: 6 };
+    return client;
+  };
   const statusStreamClientFactory = (
     epicId: string,
     callbacks: ConstructorParameters<
@@ -586,6 +589,8 @@ type QueuedArtifactIntent = Exclude<
 >;
 type SpecRecord = Extract<EpicArtifactRecord, { readonly kind: "spec" }>;
 type TicketRecord = Extract<EpicArtifactRecord, { readonly kind: "ticket" }>;
+/** A 1.6 ticket, which names an assignee. */
+type OlderTicketRecord = TicketRecord & { readonly assignee: string };
 type SpecTombstone = Extract<
   EpicDeletedArtifactRecord,
   { readonly kind: "spec" }
@@ -617,11 +622,11 @@ function specRecord(
   };
 }
 
-function ticketRecord(
+function olderTicketRecord(
   title: string,
   status: TicketStatus,
   revision: number,
-): TicketRecord {
+): OlderTicketRecord {
   return {
     kind: "ticket",
     id: TICKET_ID,
@@ -727,10 +732,10 @@ const STATUS_HOLD: ArtifactWriteScenario = {
     artifactType: "ticket",
     status: 1,
   },
-  seed: [ticketRecord("Task", 0, 1)],
-  targetUpserts: [ticketRecord("Task", 1, 2)],
+  seed: [olderTicketRecord("Task", 0, 1)],
+  targetUpserts: [olderTicketRecord("Task", 1, 2)],
   targetTombstones: [],
-  changedUpserts: [ticketRecord("Task", 2, 3)],
+  changedUpserts: [olderTicketRecord("Task", 2, 3)],
   changedTombstones: [],
   expectTarget: (rig) =>
     expect(rig.handle.store.getState().artifacts.byId[TICKET_ID]?.status).toBe(
@@ -832,7 +837,7 @@ const ARTIFACT_SUCCESSOR_CASES: readonly ArtifactSuccessorScenario[] = [
       artifactType: "ticket",
       status: 2,
     },
-    successorUpserts: [ticketRecord("Task", 2, 3)],
+    successorUpserts: [olderTicketRecord("Task", 2, 3)],
   },
 ];
 
@@ -3314,7 +3319,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
     const rig = makeRig(POOL_HOST, undefined);
     try {
       await rig.emitArtifactChanges(
-        [...RENAME_HOLD.seed, ticketRecord("Task", 0, 1)],
+        [...RENAME_HOLD.seed, olderTicketRecord("Task", 0, 1)],
         [],
         2,
       );
@@ -3356,7 +3361,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
       const secondResult = rig.handle.store
         .getState()
         .waitForWriteCommand(secondId);
-      await rig.emitArtifactChanges([ticketRecord("Task", 1, 2)], [], 4);
+      await rig.emitArtifactChanges([olderTicketRecord("Task", 1, 2)], [], 4);
       expect(recordFor(rig.handle, secondId)).toMatchObject({
         state: "pending",
         delivery: "sending",
@@ -3376,7 +3381,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
     let secondDispatch: Promise<SentWrite> | null = null;
     try {
       await rig.emitArtifactChanges(
-        [...RENAME_HOLD.seed, ticketRecord("Task", 0, 1)],
+        [...RENAME_HOLD.seed, olderTicketRecord("Task", 0, 1)],
         [],
         2,
       );
@@ -3443,7 +3448,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
         attempts: 1,
       });
 
-      await rig.emitArtifactChanges([ticketRecord("Task", 1, 5)], [], 5);
+      await rig.emitArtifactChanges([olderTicketRecord("Task", 1, 5)], [], 5);
       second.resolve({ hostId: POOL_HOST });
       expect(await secondResult).toMatchObject({
         state: "committed",

@@ -69,7 +69,10 @@ function peerAt(hostId: string, queryClient: QueryClient): Peer {
     registry: hostRpcRegistry,
     requestId: () => `req-${hostId}`,
     handlers: {
-      "epic.createCommentThread": () => ({ threadId: `thread-${hostId}` }),
+      "epic.createCommentThread": () => ({
+        threadId: `thread-${hostId}`,
+        commentId: "comment-1",
+      }),
       "epic.listCommentThreads": () => ({ threads: [] }),
       "epic.listCollaborators": () => ({
         collaborators: [],
@@ -106,6 +109,7 @@ function ChatRowSurface() {
             screen: { x: 10, y: 10 },
             canvas: { x: 1, y: 2 },
             page: "index.html",
+            on: null,
           })
         }
       >

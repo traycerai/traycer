@@ -392,11 +392,13 @@ const LAUNCHER_CLI_COLD_START_MS = 10_000;
 
 /**
  * CLI cold starts between the OS manager launching the service launcher and
- * the supervisor consuming its grant, on the nonce-bearing path every launcher
- * takes (`buildHostStartLauncherScript`, Desktop's
- * `inject-host-launch-agent.cjs`, the Windows VBS): `host capabilities --has
- * service-label`, `host capabilities --has host-start-adoption-v2`, `host
- * adoption-nonce`, and `host start` itself.
+ * the supervisor consuming its grant. Desktop's `inject-host-launch-agent.cjs`
+ * and the Windows VBS take four: `host capabilities --has service-label`,
+ * `host capabilities --has host-start-adoption-v2`, `host adoption-nonce`, and
+ * `host start` itself. `buildHostStartLauncherScript` takes two with a current
+ * CLI, and five when its definition meets an older one: its first question
+ * gets a no before those four. The bound stays at four, because a cold start
+ * already counts for far more than a packaged CLI needs.
  */
 const LAUNCHER_CLI_COLD_STARTS = 4;
 
@@ -409,12 +411,21 @@ export const SUPERVISOR_LAUNCH_MARGIN_MS =
   LAUNCHER_CLI_COLD_STARTS * LAUNCHER_CLI_COLD_START_MS;
 
 /**
- * From the consume to the acknowledgement: the supervisor's target resolution,
- * its synchronous `spawn()` of the host, the parent-liveness re-check and the
- * acknowledgement write. Local work inside the process that already paid its
- * cold start.
+ * What one check of whether the grant's publisher still exists may cost. The
+ * bound is the Windows one, every probe at its timeout: `tasklist` 3s, the
+ * start-identity read 5s, the denied-read fallback 5s
+ * (`host-lock/process-identity.ts`). macOS runs one `ps`, Linux reads `/proc`.
  */
-export const SUPERVISOR_SPAWN_ACK_MARGIN_MS = 10_000;
+const PUBLISHER_CHECK_MS = 13_000;
+
+/**
+ * From the consume to the acknowledgement: two checks of the publisher, one
+ * when the grant is claimed and one after the spawn, and 10s for the local
+ * work around them - the wait for a supervisor that is leaving
+ * (`SUPERVISOR_LEAVING_WAIT_MS`), the target resolution, the synchronous
+ * `spawn()` of the host and the acknowledgement write.
+ */
+export const SUPERVISOR_SPAWN_ACK_MARGIN_MS = 10_000 + 2 * PUBLISHER_CHECK_MS;
 
 /**
  * The longest any controller call holds its grant's clock after its first
@@ -496,28 +507,28 @@ export function finiteDurationMs(name: string, value: number): number {
  * launch it requested, and at most the bound above after the edge - so it
  * ends by bound + launch margin + ack margin = this window + the ack margin.
  * That holds only while every call's return stays inside the bound, so every
- * published call's end is named here (edge to return, then the 50s ack wait;
+ * published call's end is named here (edge to return, then the 76s ack wait;
  * `host-start-adoption-window.test.ts` pins each row):
  *
- *   macOS install, kickstart times out              184s    -> 234s     the cap
- *   Windows install, verify fails, then `/Query`    135.25s -> 185.25s
+ *   macOS install, kickstart times out              184s    -> 260s     the cap
+ *   Windows install, verify fails, then `/Query`    135.25s -> 211.25s
  *     (the budgeted `/Create` 55s, the `/Run`
  *     gate's ownership read 25s, the verified
  *     `/Run` 45s, one late poll, the `/Query` 10s)
- *   Windows restart, same, then the stop-intent     69.75s  -> 119.75s
+ *   Windows restart, same, then the stop-intent     69.75s  -> 145.75s
  *     retirement probe (`withStopIntent`: 1.5s
  *     activity probe + 13s process identity -
  *     `tasklist` 3s, the start-identity read 5s,
  *     the denied-read fallback 5s)
- *   Linux install, `enable --now` runs its whole    72s     -> 122s
+ *   Linux install, `enable --now` runs its whole    72s     -> 148s
  *     job timeout and returns (one that TIMES OUT
  *     rolls the unit back - `disable --now` and
  *     `daemon-reload`, 10s each - and throws at
  *     92s, cancelling the lease at the throw)
- *   Windows start / relaunch, verify fails          55.25s  -> 105.25s
- *   Linux start / restart / relaunch job            62s     -> 112s
- *   macOS restart / relaunch (`kickstart -k`)       67s     -> 117s
- *   macOS start (plain kickstart)                   10s     ->  60s
+ *   Windows start / relaunch, verify fails          55.25s  -> 131.25s
+ *   Linux start / restart / relaunch job            62s     -> 138s
+ *   macOS restart / relaunch (`kickstart -k`)       67s     -> 143s
+ *   macOS start (plain kickstart)                   10s     ->  86s
  *
  * The quarter seconds are the Windows verify loop's last poll
  * (`WINDOWS_START_SPAWN_POLL_MS`): the launch bound is exact, because evidence
@@ -543,7 +554,7 @@ export function finiteDurationMs(name: string, value: number): number {
  *     lock, each child's exit after its timeout fires (one that ignores the
  *     timeout's SIGTERM is SIGKILLed `PROCESS_TIMEOUT_KILL_GRACE_MS`, 2s,
  *     later - `service/process-runner.ts`). So the Windows install
- *     ends at <= 185.25s plus that fs/exit latency, and a supervisor its
+ *     ends at <= 211.25s plus that fs/exit latency, and a supervisor its
  *     `/Run` launched at the very end of the verify can miss the window by it.
  *   - An ADOPTED capability (a child run with `--attempt-adoption`). Its
  *     authority re-check re-probes the parent's process identity on every
@@ -569,7 +580,7 @@ export const HOST_START_ADOPTION_MAX_AGE_MS = finiteDurationMs(
 
 /**
  * How long the parent waits, after its controller call returns, for the
- * supervisor to acknowledge its spawn: 40s + 10s = 50s. The call returns at or
+ * supervisor to acknowledge its spawn: 40s + 36s = 76s. The call returns at or
  * after the launch, so this has to cover the whole launcher and the
  * supervisor's own spawn - and never be shorter than the launch margin the
  * window above already grants. It was 30s: a launch the window admitted could

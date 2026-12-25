@@ -86,6 +86,36 @@ export function courierDocumentsListOrder(
   });
 }
 
+/** A line and the list it opens, worked out once for both and for find. */
+export interface CourierDocumentsLayout {
+  readonly rows: ReadonlyArray<CourierDocumentsRow>;
+  /** `namedInLine`: find counts the document there, and passes over it here. */
+  readonly list: ReadonlyArray<{
+    readonly document: CourierDocumentChange;
+    readonly namedInLine: boolean;
+  }>;
+}
+
+export function courierDocumentsLayout(
+  documents: ReadonlyArray<CourierDocumentChange>,
+): CourierDocumentsLayout {
+  const rows = courierDocumentsRows(documents);
+  const named = documentsNamedIn(rows);
+  return {
+    rows,
+    list: courierDocumentsListOrder(documents).map((document) => ({
+      document,
+      namedInLine: named.includes(document),
+    })),
+  };
+}
+
+export function documentsNamedIn(
+  rows: ReadonlyArray<CourierDocumentsRow>,
+): ReadonlyArray<CourierDocumentChange> {
+  return rows.flatMap((row) => ("named" in row ? row.named : []));
+}
+
 /** What a list row says on its right about the document's changes. */
 export function courierDocumentTag(document: CourierDocumentChange): string {
   if (document.change === "created") return "New";

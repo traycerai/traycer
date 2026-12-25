@@ -21,6 +21,7 @@ import type { CourierUnseen } from "@/components/courier/use-courier-chat";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
+import { shallow } from "zustand/shallow";
 
 /**
  * How a bot's chat groups its conversation, read by the rows it marks. Every
@@ -73,6 +74,60 @@ export interface CourierThreadMarks {
    * seen, which the New divider stands above; `null` for none.
    */
   readonly unreadFrom: string | null;
+  /** How many bubbles the person had not seen, of those in rows that are
+   *  loaded. */
+  readonly unreadCount: number;
+  /**
+   * Rows that are not loaded stand after everything known to be seen, so
+   * they may hold more that is new: `unreadCount` is then a floor.
+   */
+  readonly unreadMore: boolean;
+}
+
+/**
+ * One check per mark, so a mark added to {@link CourierThreadMarks} fails the
+ * build here until it is compared: a missed one would freeze what it draws.
+ */
+const MARK_UNCHANGED: {
+  readonly [K in keyof CourierThreadMarks]: (
+    a: CourierThreadMarks,
+    b: CourierThreadMarks,
+  ) => boolean;
+} = {
+  dayBefore: (a, b) => shallow(a.dayBefore, b.dayBefore),
+  botBubbleTime: (a, b) => sameBubbleTimes(a.botBubbleTime, b.botBubbleTime),
+  personBubbleTime: (a, b) =>
+    sameBubbleTimes(a.personBubbleTime, b.personBubbleTime),
+  afterRunEnd: (a, b) => shallow(a.afterRunEnd, b.afterRunEnd),
+  group: (a, b) => a.group === b.group,
+  authorStart: (a, b) => shallow(a.authorStart, b.authorStart),
+  otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
+  cardRunTime: (a, b) => shallow(a.cardRunTime, b.cardRunTime),
+  unreadFrom: (a, b) => a.unreadFrom === b.unreadFrom,
+  unreadCount: (a, b) => a.unreadCount === b.unreadCount,
+  unreadMore: (a, b) => a.unreadMore === b.unreadMore,
+};
+
+const MARK_CHECKS = Object.values(MARK_UNCHANGED);
+
+/** Whether two builds of the marks draw the same conversation. */
+export function sameCourierThreadMarks(
+  a: CourierThreadMarks,
+  b: CourierThreadMarks,
+): boolean {
+  return MARK_CHECKS.every((unchanged) => unchanged(a, b));
+}
+
+function sameBubbleTimes(
+  a: ReadonlyMap<string, CourierBubbleTime>,
+  b: ReadonlyMap<string, CourierBubbleTime>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, time] of a) {
+    const other = b.get(key);
+    if (other?.at !== time.at || other.label !== time.label) return false;
+  }
+  return true;
 }
 
 /** What the marks read beside the rows. */
@@ -148,6 +203,9 @@ interface MutableMarks {
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
+  unreadCount: number;
+  /** A row not loaded has been passed since the last thing known seen. */
+  unreadMore: boolean;
 }
 
 export function courierSegmentKey(
@@ -414,8 +472,11 @@ function walkTurn(
         courierSegmentKey(message.id, segment.id),
         at,
       );
-      if (marks.unreadFrom === null && isUnseen(walk.unseen, at)) {
-        marks.unreadFrom = rowKey;
+      if (isUnseen(walk.unseen, at)) {
+        marks.unreadFrom ??= rowKey;
+        marks.unreadCount += 1;
+      } else if (isSeen(walk.unseen, at)) {
+        marks.unreadMore = false;
       }
     }
   }
@@ -427,6 +488,12 @@ function walkTurn(
 /** Whether a bubble sent at `at` is one the person had not seen. */
 function isUnseen(unseen: CourierUnseen | null, at: number): boolean {
   return unseen !== null && at > unseen.after && at <= unseen.upTo;
+}
+
+/** Sent by the time the person last saw the conversation: so was everything
+ *  before it. */
+function isSeen(unseen: CourierUnseen | null, at: number): boolean {
+  return unseen !== null && at <= unseen.after;
 }
 
 /**
@@ -482,7 +549,8 @@ function isGroupChat(
 
 /**
  * Runs and day separators over the rows as the list draws them, in render
- * order. A system row or a placeholder closes a run. A day separator compares
+ * order. A system row or a placeholder closes a run, and a system row is a run
+ * of its own, so the row after it stands apart. A day separator compares
  * a message's day with the previous hydrated message's, so a placeholder does
  * not open a day. A long turn drawn as several items is one message: its
  * separator goes on its first item and its run's end on its last. A greeting
@@ -508,6 +576,8 @@ export function courierThreadMarks(
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
   const walk: Walk = {
     run: null,
@@ -527,6 +597,7 @@ export function courierThreadMarks(
       closeRun(walk.run, marks);
       walk.run = null;
       previousMessageId = null;
+      marks.unreadMore = true;
       continue;
     }
     const message = row.model;
@@ -559,8 +630,10 @@ export function courierThreadMarks(
     if (message.role !== "user") {
       closeRun(walk.run, marks);
       walk.run = null;
+      marks.runEnd.add(row.key);
       continue;
     }
+    if (isSeen(walk.unseen, at)) marks.unreadMore = false;
     const side = marks.group ? personSide(message, authorship) : "you";
     walkPersonRow(
       walk,
@@ -582,5 +655,7 @@ export function courierThreadMarks(
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,
     unreadFrom: marks.unreadFrom,
+    unreadCount: marks.unreadCount,
+    unreadMore: marks.unreadMore,
   };
 }

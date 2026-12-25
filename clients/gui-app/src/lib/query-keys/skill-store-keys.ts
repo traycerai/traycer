@@ -82,6 +82,9 @@ export const skillStoreQueryKeys = {
       search.environmentId,
       search.taskId,
     ] as const,
+  /** What the workers of a bot, or of its thread, changed, for its chat. */
+  workerChanges: (userId: string | null, taskId: string, chatId: string) =>
+    ["skillStore", userId, "workerChanges", taskId, chatId] as const,
   /**
    * The bell's configurations for one sign-in: the raw directory of Personal
    * and the person's teams, each team set its own read.
@@ -160,7 +163,6 @@ export const skillStoreMutationKeys = {
   /** A check or a stop of one repository, whichever control sent it. */
   repository: (userId: string | null, sourceId: string) =>
     ["skillStore.repository", userId, sourceId] as const,
-  /** A bot's settings finding its row for Settings ▸ Skills. */
-  browseBot: (taskId: string, chatId: string) =>
-    ["skillStore.browseBot", taskId, chatId] as const,
+  /** Finding a bot's row for Settings ▸ Skills, from its settings or its menu. */
+  openBotSkills: () => ["skillStore.openBotSkills"] as const,
 };

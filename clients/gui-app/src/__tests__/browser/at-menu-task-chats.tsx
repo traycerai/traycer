@@ -253,6 +253,7 @@ export function Page(): ReactNode {
                     isActive
                     sendDisabled={false}
                     sendDisabledHint={null}
+                    sendDisabledNotice="toast"
                     mentionRoots={[]}
                     runWorkingDirectory={null}
                     fallbackToGlobalMentionRoots={false}
@@ -269,6 +270,7 @@ export function Page(): ReactNode {
                     steerProtocolSupported={false}
                     autoPermissionModeProtocolSupported={null}
                     ultracodeProtocolSupported={false}
+                    supplyFiles={() => null}
                     getDraftBlobBridgeSupported={() => false}
                     getActiveTurnForSteer={() => null}
                     editingQueueItemId={null}

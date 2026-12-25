@@ -35,6 +35,12 @@ export const NO_SESSION_RECORDS: SessionRecords = new Map();
 export const SESSION_RECORDS_WAIT_MS = 60_000;
 
 /**
+ * How long the app pauses before asking again when a computer could not read
+ * an earlier document's records and said asking again may help.
+ */
+export const SESSION_RECORDS_ASK_AGAIN_MS = 2_000;
+
+/**
  * `records` for a document that changed after the server gave them. The edits
  * they name are in it. The others cannot be taken as missing: the change may
  * have been another server's version that holds them, which looks here just
@@ -153,7 +159,10 @@ function broughtIn(update: Uint8Array): Map<number, ClockRange[]> {
   return content;
 }
 
-type HeldSource = Pick<ArtifactBodyReplaySource, "sourceDocGuid" | "restored">;
+type HeldSource = Pick<ArtifactBodyReplaySource, "sourceDocGuid" | "restored"> &
+  Partial<
+    Pick<ArtifactBodyReplaySource, "includedLocalSequence" | "localUpdate">
+  >;
 
 /** What an edit typed, as the ranges its deletions are written in. */
 function asClockRanges(
@@ -172,11 +181,27 @@ function typedRanges(
     .toSorted((left, right) => left.clock - right.clock);
 }
 
+/** What the held edits of a document delete, where it is not known what arrived. */
+export interface UnansweredDeletes {
+  /**
+   * All that was gone from the document once the last of them was made, whoever
+   * deleted it, whichever of them is placed first.
+   */
+  readonly all: Y.Snapshot["ds"];
+  /**
+   * What the writer typed and deleted again, without what is shown to have
+   * arrived: that still has to be deleted there. It is not typed again.
+   */
+  readonly takenBack: Y.Snapshot["ds"];
+}
+
 /** Which of a pass's held edits the document it places them in already has. */
 export class ArrivedEdits {
   /** What the held edits themselves hold, by the document they are of. */
   private readonly held = new Map<string, (() => BodyBatchProof)[]>();
-  private readonly unanswered = new Map<string, Y.Snapshot["ds"]>();
+  /** The last held edit of each document. */
+  private readonly last = new Map<string, HeldSource>();
+  private readonly unanswered = new Map<string, UnansweredDeletes>();
   /** What the held edits typed that are shown to have arrived. */
   private readonly arrived = new Map<string, BodyBatchProof[]>();
   /** The documents some held edits of which were read back from the device. */
@@ -205,10 +230,14 @@ export class ArrivedEdits {
    * did not arrive as it was typed does not say that it did not arrive where
    * it was placed before the app closed.
    */
-  hold(
-    { sourceDocGuid: docGuid, restored }: HeldSource,
-    read: () => BodyBatchProof,
-  ): void {
+  hold(source: HeldSource, read: () => BodyBatchProof): void {
+    const { sourceDocGuid: docGuid, restored } = source;
+    const { includedLocalSequence = -1 } = source;
+    if (
+      includedLocalSequence >
+      (this.last.get(docGuid)?.includedLocalSequence ?? -1)
+    )
+      this.last.set(docGuid, source);
     if (restored) this.doubt(docGuid);
     const held = this.held.get(docGuid) ?? [];
     held.push(read);
@@ -229,12 +258,8 @@ export class ArrivedEdits {
     this.unanswered.delete(docGuid);
   }
 
-  /**
-   * What the held edits of `docGuid` typed and deleted again, without what is
-   * shown to have arrived: that still has to be deleted there. Undefined where
-   * it is known which of them arrived.
-   */
-  takenBack(docGuid: string): Y.Snapshot["ds"] | undefined {
+  /** Undefined where it is known which edits of `docGuid` arrived. */
+  unansweredDeletes(docGuid: string): UnansweredDeletes | undefined {
     if (this.answers(docGuid)) return undefined;
     const known = this.unanswered.get(docGuid);
     if (known !== undefined) return known;
@@ -254,8 +279,14 @@ export class ArrivedEdits {
       const both = intersectRanges(typed, ranges);
       if (both.length > 0) takenBack.clients.set(client, both);
     }
-    this.unanswered.set(docGuid, takenBack);
-    return takenBack;
+    const shown = this.last.get(docGuid)?.localUpdate;
+    const all =
+      shown === undefined
+        ? deleted
+        : Y.mergeDeleteSets([deleted, Y.decodeUpdate(shown).ds]);
+    const deletes = { all, takenBack };
+    this.unanswered.set(docGuid, deletes);
+    return deletes;
   }
 
   /**
@@ -282,21 +313,19 @@ export class ArrivedEdits {
   }
 
   /**
-   * Whether an edit deletes what an earlier held one typed, and it is not known
-   * whether that arrived. The earlier one is then placed without it.
+   * Whether something was deleted up to a later edit that was still there for
+   * the held ones, and it is not known which of those arrived. They are then
+   * placed differently: without it, or not in the line it was deleted from.
    */
-  takesBack(docGuid: string, read: () => BodyBatchProof): boolean {
-    if (this.answers(docGuid)) return false;
-    const { clients } = read().deletes;
+  deletesMore({
+    sourceDocGuid: docGuid,
+    localUpdate,
+  }: ArtifactBodyReplaySource): boolean {
+    if (!this.held.has(docGuid)) return false;
+    const known = this.unansweredDeletes(docGuid);
     return (
-      clients.size > 0 &&
-      this.heldEdits(docGuid).some(({ structs }) =>
-        [...structs].some(
-          ([client, typed]) =>
-            intersectRanges(asClockRanges(typed), clients.get(client) ?? [])
-              .length > 0,
-        ),
-      )
+      known !== undefined &&
+      !containsDeleteRanges(known.all, Y.decodeUpdate(localUpdate).ds)
     );
   }
 

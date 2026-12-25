@@ -32,6 +32,7 @@ import {
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
+  sandboxWakeRefusalMessage,
   updateSandboxVersionPolicyViaHttp,
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
@@ -43,7 +44,13 @@ import {
   type SandboxWakeBudget,
   type SandboxWakeLimit,
 } from "../sandbox-control";
-import { sandboxSummarySchema } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_RESUME_SLOT_UNAVAILABLE,
+  SANDBOX_RESUME_UNANSWERED,
+  SANDBOX_START_SLOT_UNAVAILABLE,
+  SANDBOX_START_UNANSWERED,
+  sandboxSummarySchema,
+} from "@traycer/protocol/host/sandbox-control";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
 const BASE = "https://server.example.test";
@@ -263,6 +270,28 @@ describe("runSandboxVerbViaHttp", () => {
     );
     expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
       answerOnceRecorded: true,
+    });
+  });
+
+  it("sends force on a stop, as signing out everywhere asks", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "stop",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      true,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+      force: true,
     });
   });
 
@@ -633,6 +662,85 @@ describe("runSandboxVerbViaHttp", () => {
         VERB_TIMEOUT_MS,
       ),
     ).toEqual({ kind: "unauthorized" });
+  });
+
+  it("carries filesStillSaving: true from a 502 refusal's sandbox operation and omits it when absent", async () => {
+    const operation = {
+      at: 1_791_000_020_000,
+      fromState: "stopped",
+      state: "stopped",
+      cause: "wake",
+      outcomeCause: "failure",
+      outcomeDetail: SANDBOX_START_SLOT_UNAVAILABLE,
+      actor: null,
+      gesture: null,
+    };
+    stubFetch(async () =>
+      jsonResponse(502, {
+        code: "provider_failed",
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+        sandbox: { operation: { ...operation, filesStillSaving: true } },
+      }),
+    );
+    expect(
+      await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        "start",
+        null,
+        VERB_TIMEOUT_MS,
+      ),
+    ).toEqual({
+      kind: "refused",
+      status: 502,
+      code: "provider_failed",
+      reason: null,
+      failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+      filesStillSaving: true,
+      shortfallMc: null,
+      creditSource: null,
+      newRateMcPerHour: null,
+      currentAwakeBurnMcPerHour: null,
+      message: null,
+    });
+
+    for (const body of [
+      {
+        code: "provider_failed",
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+      },
+      {
+        code: "provider_failed",
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+        sandbox: { operation },
+      },
+    ]) {
+      stubFetch(async () => jsonResponse(502, body));
+      const plain = await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        "start",
+        null,
+        VERB_TIMEOUT_MS,
+      );
+      expect(plain).toEqual({
+        kind: "refused",
+        status: 502,
+        code: "provider_failed",
+        reason: null,
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+        shortfallMc: null,
+        creditSource: null,
+        newRateMcPerHour: null,
+        currentAwakeBurnMcPerHour: null,
+        message: null,
+      });
+      expect(plain).not.toHaveProperty("filesStillSaving");
+    }
   });
 
   it("collapses an untyped 5xx and an HTML body into a network error without echoing the body", async () => {
@@ -2629,6 +2737,100 @@ describe("ensureSandboxAwake", () => {
     },
   );
 
+  it.each([true, false] as const)(
+    "carries filesStillSaving (%s) from a 502 wake refusal and omits it when absent",
+    async (filesStillSaving) => {
+      const outcome = await ensureSandboxAwake(
+        deps({
+          initial: suspended,
+          wake: async () => ({
+            kind: "refused",
+            status: 502,
+            code: "provider_failed",
+            reason: null,
+            failureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+            ...(filesStillSaving ? { filesStillSaving: true as const } : {}),
+            shortfallMc: null,
+            creditSource: null,
+            newRateMcPerHour: null,
+            currentAwakeBurnMcPerHour: null,
+            message: null,
+          }),
+          reads: [awake],
+        }),
+      );
+      expect(outcome).toEqual({
+        kind: "failed",
+        detail: "the control plane refused the wake (provider_failed)",
+        failureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+        ...(filesStillSaving ? { filesStillSaving: true } : {}),
+      });
+      if (!filesStillSaving) {
+        expect(outcome).not.toHaveProperty("filesStillSaving");
+      }
+    },
+  );
+
+  it.each([
+    {
+      label: "with filesStillSaving: true",
+      filesStillSaving: true,
+      enriched: true,
+    },
+    {
+      label: "without filesStillSaving on the operation",
+      filesStillSaving: false,
+      enriched: true,
+    },
+    {
+      label: "with no operation enrichment",
+      filesStillSaving: false,
+      enriched: false,
+    },
+  ] as const)(
+    "carries filesStillSaving from a polled resting row $label",
+    async ({ filesStillSaving, enriched }) => {
+      const outcome = await ensureSandboxAwake(
+        deps({
+          initial: suspended,
+          wake: async () => ok,
+          reads: [
+            {
+              ...suspended,
+              state: "suspended",
+              failureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+              lastTransitionAt: suspended.lastTransitionAt + 1,
+              operation: enriched
+                ? {
+                    at: suspended.lastTransitionAt + 1,
+                    fromState: "resuming",
+                    state: "suspended",
+                    cause: "wake",
+                    outcomeCause: "failure",
+                    outcomeDetail: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+                    ...(filesStillSaving
+                      ? { filesStillSaving: true as const }
+                      : {}),
+                    actor: null,
+                    gesture: null,
+                  }
+                : null,
+            },
+          ],
+        }),
+      );
+      expect(outcome).toEqual({
+        kind: "failed",
+        detail: "the sandbox stopped before it was awake",
+        failureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
+        ...(filesStillSaving ? { filesStillSaving: true } : {}),
+      });
+      if (!filesStillSaving) {
+        expect(outcome).not.toHaveProperty("filesStillSaving");
+      }
+    },
+  );
+
   describe("a wake answered awake", () => {
     const answeredRow = sandboxSummarySchema.parse({
       ...SUMMARY,
@@ -3858,6 +4060,39 @@ describe("a redirect answered to a sandbox control call", () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(fetchMock.mock.calls[0][1]?.redirect).toBe("manual");
+    },
+  );
+});
+
+describe("sandboxWakeRefusalMessage", () => {
+  const FILES_STILL_SAVING =
+    "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.";
+  const NO_ROOM =
+    "No room to start this sandbox right now. Its files are safe.";
+  const UNANSWERED =
+    "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.";
+
+  it.each([
+    [SANDBOX_START_SLOT_UNAVAILABLE, true, FILES_STILL_SAVING],
+    [SANDBOX_RESUME_SLOT_UNAVAILABLE, true, FILES_STILL_SAVING],
+    [SANDBOX_START_SLOT_UNAVAILABLE, false, NO_ROOM],
+    [SANDBOX_RESUME_SLOT_UNAVAILABLE, false, NO_ROOM],
+    [SANDBOX_START_UNANSWERED, false, UNANSWERED],
+    [SANDBOX_RESUME_UNANSWERED, true, UNANSWERED],
+    [
+      "start:firecracker-node-template-mismatch",
+      false,
+      "The sandbox image failed verification. The sandbox was stopped.",
+    ],
+    ["start:provider-timeout", true, null],
+    [null, true, null],
+    [undefined, false, null],
+  ] as const)(
+    "orders files-still-saving, no-room, unanswered and image verification for %s (saving: %s)",
+    (failureCode, filesStillSaving, expected) => {
+      expect(sandboxWakeRefusalMessage(failureCode, filesStillSaving)).toBe(
+        expected,
+      );
     },
   );
 });

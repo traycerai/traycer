@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
@@ -32,6 +33,8 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import { answerClaimedSystemBack } from "@/lib/system-back-claims";
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
@@ -240,6 +243,37 @@ async function renderPopoverWithPermission(
 
 async function renderPopover(canUseServer: boolean) {
   return renderPopoverWithPermission(canUseServer, () => true);
+}
+
+/** The popover as a phone's tile draws it: in the row under the document. */
+async function renderDockedPopover(canSubmit: () => boolean) {
+  const dock = document.createElement("div");
+  document.body.appendChild(dock);
+  artifactElement.setAttribute("data-artifact-body-scroll", "");
+  render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={epicHandle}>
+        <TileDockContext value={dock}>
+          <FloatingDraftPopover
+            epicId={EPIC_ID}
+            hostClient={hostClient}
+            artifactType="spec"
+            artifactId={ARTIFACT_ID}
+            tileId={TILE_ID}
+            editor={artifactEditor}
+            onCreated={onCreated}
+            canUseServer
+            canSubmit={canSubmit}
+          />
+        </TileDockContext>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("button", { name: /^Comment/ });
+}
+
+function openDraft() {
+  return useCommentThreadsStore.getState().draftByEpicId[EPIC_ID] ?? null;
 }
 
 function useStandaloneEditorForExistingRemountCase(): void {
@@ -491,7 +525,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     typeIntoEditor(composerEditorAt(0), "looks good");
     fireEvent.click(submitButton());
     await waitFor(() => expect(creates).toHaveLength(1));
-    createAt(0).answer.resolve({ threadId: "thread-standalone" });
+    createAt(0).answer.resolve({
+      threadId: "thread-standalone",
+      commentId: "comment-1",
+    });
     await waitFor(() =>
       expect(onCreated).toHaveBeenCalledWith("thread-standalone"),
     );
@@ -524,7 +561,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       );
     });
     expect(editorYjsBinding(artifactEditor)?.doc).toBe(successor);
-    createAt(0).answer.resolve({ threadId: "thread-old" });
+    createAt(0).answer.resolve({
+      threadId: "thread-old",
+      commentId: "comment-1",
+    });
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("thread-old"));
     expect(paintedAnchors()).toEqual([]);
     successor.destroy();
@@ -639,7 +679,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(createAt(0).request.quotedText).toBe("commentable");
     expect(JSON.stringify(createAt(0).request.content)).toContain("looks good");
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledTimes(1);
     });
@@ -661,7 +704,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     // there is one; a build that let the repeat through would answer two, and
     // only the later call's `onSuccess` would run.
     for (const [index, recorded] of creates.entries()) {
-      recorded.answer.resolve({ threadId: `thread-${String(index + 1)}` });
+      recorded.answer.resolve({
+        threadId: `thread-${String(index + 1)}`,
+        commentId: "comment-1",
+      });
       await settle();
     }
 
@@ -707,7 +753,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       expect(creates).toHaveLength(2);
     });
 
-    createAt(1).answer.resolve({ threadId: "thread-retry" });
+    createAt(1).answer.resolve({
+      threadId: "thread-retry",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-retry");
     });
@@ -747,7 +796,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       expect(keys).toEqual([expect.any(String), expect.any(String)]);
       if (edited) expect(keys[1]).not.toBe(keys[0]);
       else expect(keys[1]).toBe(keys[0]);
-      createAt(1).answer.resolve({ threadId: "thread-retry" });
+      createAt(1).answer.resolve({
+        threadId: "thread-retry",
+        commentId: "comment-1",
+      });
       await waitFor(() =>
         expect(onCreated).toHaveBeenCalledWith("thread-retry"),
       );
@@ -766,7 +818,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     act(() => {
       artifactEditor.commands.insertContentAt(1, "Well, ");
     });
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
 
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
@@ -797,7 +852,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     act(() => {
       artifactEditor.commands.insertContentAt(DRAFT_FROM + 4, "-changed");
     });
-    createAt(0).answer.resolve({ threadId: "thread-invalidated" });
+    createAt(0).answer.resolve({
+      threadId: "thread-invalidated",
+      commentId: "comment-1",
+    });
 
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-invalidated");
@@ -823,7 +881,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
         to: 1 + DOCUMENT_TEXT.length,
       });
     });
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
 
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledTimes(1);
@@ -860,7 +921,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(submitButton().hasAttribute("disabled")).toBe(true);
     expect(remounted.getText()).toBe("saving comment");
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
     });
@@ -910,7 +974,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       "new comment",
     );
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
     });
@@ -921,7 +988,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
     ).toMatchObject({ quotedText: "world" });
 
-    createAt(1).answer.resolve({ threadId: "thread-2" });
+    createAt(1).answer.resolve({
+      threadId: "thread-2",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-2");
     });
@@ -936,14 +1006,20 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     await openDraftWhileFirstCreateIsInFlight();
     await sendNewDraft();
 
-    createAt(1).answer.resolve({ threadId: "thread-2" });
+    createAt(1).answer.resolve({
+      threadId: "thread-2",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-2");
     });
     expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
     expect(paintedAnchors()).toEqual([{ threadId: "thread-2", text: "world" }]);
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
     });
@@ -960,7 +1036,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(newEditor.isEditable).toBe(true);
     typeIntoEditor(newEditor, "new comment");
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
     });
@@ -986,7 +1065,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     act(() => {
       artifactEditor.destroy();
     });
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
 
     // The thread is saved, so the draft must not stay open to be resubmitted.
     await waitFor(() => {
@@ -1024,12 +1106,99 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     act(() => {
       artifactEditor.destroy();
     });
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await settle();
 
     expect(
       useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
     ).toMatchObject({ draftId: "draft-2" });
     expect(onCreated).not.toHaveBeenCalled();
+  });
+});
+
+describe("<FloatingDraftPopover /> naming what the comment is on", () => {
+  it("quotes the chosen words above the field, and nothing for a draft without words", async () => {
+    await renderPopover(true);
+    const box = screen.getByRole("dialog", { name: "New comment" });
+    expect(within(box).getByText('"commentable"')).toBeTruthy();
+
+    const draft = openDraft();
+    if (draft === null) throw new Error("expected the comment draft");
+    // As on a picture.
+    act(() => {
+      useCommentThreadsStore.getState().setDraft(EPIC_ID, {
+        ...draft,
+        draftId: "draft-picture",
+        quotedText: "",
+      });
+    });
+    const next = screen.getByRole("dialog", { name: "New comment" });
+    expect(within(next).queryByText(/^".*"$/)).toBeNull();
+  });
+});
+
+describe("<FloatingDraftPopover /> in the row under a phone's document", () => {
+  it("leaves the reader on the page once posted: the thread is not brought forward", async () => {
+    await renderDockedPopover(() => true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(creates).toHaveLength(1));
+    createAt(0).answer.resolve({
+      threadId: "thread-phone",
+      commentId: "comment-1",
+    });
+
+    await waitFor(() =>
+      expect(paintedAnchors()).toEqual([
+        { threadId: "thread-phone", text: "commentable" },
+      ]),
+    );
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("lets the phone's Back drop a draft that cannot be sent, as with the connection lost", async () => {
+    await renderDockedPopover(() => false);
+
+    act(() => {
+      expect(answerClaimedSystemBack()).toBe(true);
+    });
+
+    expect(openDraft()).toBeNull();
+  });
+
+  it("keeps a draft that is being saved when the phone's Back is pressed", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await renderDockedPopover(() => true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(creates).toHaveLength(1));
+
+    act(() => {
+      expect(answerClaimedSystemBack()).toBe(true);
+    });
+
+    expect(openDraft()?.draftId).toBe("draft-1");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("gives a tap on the text nothing to open while the draft is kept", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    await renderDockedPopover(() => true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    // Stands for the link, or the thread's mark, under the finger.
+    const under = artifactEditor.view.dom.querySelector("p");
+    if (under === null) throw new Error("the document has no paragraph");
+    const opened = vi.fn<() => void>();
+    under.addEventListener("click", opened);
+
+    fireEvent.mouseDown(under);
+    fireEvent.click(under);
+
+    expect(window.confirm).toHaveBeenCalledOnce();
+    expect(openDraft()?.draftId).toBe("draft-1");
+    expect(opened).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   environmentConfigurationItemPutRequestSchema,
   type EnvironmentConfigurationItem,
@@ -21,7 +21,6 @@ import {
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { ConfigurationScopePanel } from "@/components/settings/environment/configuration-scope-panel";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
-import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
@@ -29,9 +28,7 @@ import { negotiateMethodsOn, reachableHost } from "./mcp-skills-test-support";
 import {
   configurationItem,
   hostIdsOf,
-  registerBorrowableRemoteSession,
   resetTeamPageHarness,
-  TEAM_TEST_VIEWER,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 import {
@@ -302,7 +299,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
   });
 
-  it("never dials providers.list across offline/unborrowed computers and suspended sandboxes, and enforces provider_enabled defaults + last-enabled guard", async () => {
+  it("reads providers.list from every computer and sandbox it can reach and never from an offline one, and enforces provider_enabled defaults + last-enabled guard", async () => {
     const itemsList: EnvironmentConfigurationItem[] = [
       configurationItem({
         kind: "provider_enabled",
@@ -311,7 +308,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         revision: 1,
       }),
     ];
-    let providerListCalls = 0;
     const harness = await mountProvidersPage({
       items: () => itemsList,
       extraHandlers: {
@@ -326,13 +322,13 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
             {
               ...reachableHost,
               hostId: "host-b",
-              hostLabel: "Unborrowed Remote",
+              hostLabel: "Unconnected Remote",
               reachable: true,
             },
             {
               ...reachableHost,
-              hostId: "sb-suspended",
-              hostLabel: "Suspended Sandbox",
+              hostId: "host-a",
+              hostLabel: "Awake Sandbox",
               kind: "sandbox" as const,
               reachable: true,
             },
@@ -342,10 +338,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
           secrets: [cursorKey],
           removed: [],
         }),
-        "providers.list": () => {
-          providerListCalls += 1;
-          return { providers: [], native: null };
-        },
+        "providers.list": () => ({ providers: [], native: null }),
         "environment.configuration.items.put": () => ({
           outcome: "saved" as const,
           revision: 2,
@@ -369,9 +362,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
                 sandboxState: null,
               },
               {
-                hostId: "sb-suspended",
+                hostId: "host-a",
                 purgePending: false,
-                sandboxState: "suspended",
+                sandboxState: "awake",
               },
             ],
           });
@@ -393,7 +386,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
             },
             {
               hostId: "host-b",
-              hostName: "Unborrowed Remote",
+              hostName: "Unconnected Remote",
               hostPlatform: "darwin",
               enrolledByUserId: "u-1",
               hostKind: "personal",
@@ -405,8 +398,8 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
               items: [],
             },
             {
-              hostId: "sb-suspended",
-              hostName: "Suspended Sandbox",
+              hostId: "host-a",
+              hostName: "Awake Sandbox",
               hostPlatform: "linux",
               enrolledByUserId: "u-1",
               hostKind: "sandbox",
@@ -422,49 +415,22 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       },
     );
 
-    // host-b is dialable in the directory but has no session to borrow.
-    negotiateMethodsOn("host-b", {
-      "providers.list": { major: 10, minor: 20 },
-    });
+    // host-b and the sandbox, host-a, are dialable in the directory and this
+    // window has no session with either; host-offline has no route.
+    const methods = { "providers.list": { major: 10, minor: 20 } };
+    negotiateMethodsOn("host-b", methods);
+    negotiateMethodsOn("host-a", methods);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
       expect(railButton("Claude Code")).toBeTruthy();
     });
-    const inventoryKey = environmentCloudQuery(
-      "environment.host.list",
-      { environmentId: "env-a" },
-      TEAM_TEST_VIEWER,
-      [],
-    ).queryKey;
-    const inventoryHash = harness.queryClient.defaultQueryOptions({
-      queryKey: inventoryKey,
-    }).queryHash;
     await waitFor(() => {
-      expect(harness.queryClient.getQueryData(inventoryKey)).toMatchObject({
-        hosts: [
-          { hostId: "host-offline" },
-          { hostId: "host-b" },
-          { hostId: "sb-suspended" },
-        ],
-      });
-      // Membership has reached the model once both non-sandbox computers
-      // have observers. Neither observer may start a request.
-      const reports = harness.queryClient.getQueryCache().findAll({
-        predicate: (query) =>
-          query.meta?.providerInventory === inventoryHash &&
-          query.getObserversCount() > 0,
-      });
-      expect(reports).toHaveLength(2);
-      expect(reports.every((query) => !query.isActive())).toBe(true);
+      expect(hostIdsOf(harness, "providers.list").toSorted()).toEqual([
+        "host-a",
+        "host-b",
+      ]);
     });
-    vi.useFakeTimers();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    vi.useRealTimers();
-    expect(providerListCalls).toBe(0);
-    expect(hostIdsOf(harness, "providers.list")).toEqual([]);
 
     // Default-when-no-row rules: claude/antigravity on, traycer off, cursor configured->on, opencode unconfigured->off, codex explicit off.
     expect(
@@ -512,11 +478,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
           value: { enabled: false },
         }),
       );
-    });
-
-    act(() => registerBorrowableRemoteSession("host-b"));
-    await waitFor(() => {
-      expect(hostIdsOf(harness, "providers.list")).toEqual(["host-b"]);
     });
 
     // When only one provider stays enabled (Claude Code), last-enabled guard disables the toggle.

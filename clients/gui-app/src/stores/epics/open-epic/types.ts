@@ -17,6 +17,7 @@
  * `OpenEpicState.getArtifactFragment(id)` - the editor escape hatch.
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { EpicArtifactRemover } from "@traycer/protocol/host/epic/state-subscribe";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type {
   ChatRunSettings,
@@ -28,7 +29,9 @@ import type {
   ChatOldHistory,
   ChatRecordRemovalReason,
   ChatRecordSummary,
+  ChatParentKind,
   ChatRecordSummaryV112,
+  ChatRecordSummaryV116,
   ChatRecordWatermark,
   ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -93,6 +96,10 @@ export interface DeletedArtifactProjection {
   readonly parentId?: string | null;
   /** Last known status (0=Todo, 1=InProgress, 2=Done). Null for spec/review. */
   readonly status: number | null;
+  /** Who removed the artifact, when stated on `epic.state.subscribe@1.9`. */
+  readonly removedBy?: EpicArtifactRemover;
+  /** Live page/canvas artifact that took over this file, when stated on `@1.9`. */
+  readonly takenOverByArtifactId?: string;
 }
 
 export interface DeletedArtifactsSlice {
@@ -123,6 +130,12 @@ export interface ChatProjection {
   readonly anchorMessageId?: string | undefined;
   readonly anchorAt?: number | undefined;
   readonly chatKind?: ChatKind | undefined;
+  /**
+   * What `parentId` names, as the serving computer stated it
+   * (`chatParentKindSchema`). Absent reads as `unconfirmed`: classifying a
+   * chat with no stated kind waits for it.
+   */
+  readonly parentKind?: ChatParentKind | undefined;
   /**
    * Where a conversation from before bots in tasks ends, as the chat's host
    * recorded it (`chatOldHistorySchema`). Absent when the host stated nothing.
@@ -254,7 +267,8 @@ export interface HeldChatRecordRow
       | "oldHistory"
       | "external"
       | "description"
-    > {
+    >,
+    Partial<Pick<ChatRecordSummaryV116, "parentKind">> {
   /** The latest archive confirmation on the owner's revision clock. */
   readonly remoteArchive?:
     | {

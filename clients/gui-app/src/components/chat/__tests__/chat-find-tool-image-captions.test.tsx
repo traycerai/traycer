@@ -1,3 +1,4 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,12 +125,12 @@ function unitsFor(segment: ToolSegment): ReadonlyArray<ChatFindUnit> {
     ...makeMessage(1, "assistant"),
     segments: [segment],
   };
-  return buildChatFindRows([message], TILE_INSTANCE_ID, new Set(), {
-    hideReasoning: false,
-    queuePauseReasonProtocolSupported: null,
-    splitLongTurns: true,
-    drawnReplyQuote: null,
-  })[0].units;
+  return buildChatFindRows(
+    [message],
+    TILE_INSTANCE_ID,
+    new Set(),
+    PLAIN_FIND_RENDERING,
+  )[0].units;
 }
 
 function captionUnit(units: ReadonlyArray<ChatFindUnit>): ChatFindUnit {
@@ -333,9 +334,13 @@ describe("Chat Find highlighter over the generic tool gallery", () => {
     vi.stubGlobal(
       "Highlight",
       class {
-        readonly ranges: readonly Range[];
-        constructor(...ranges: readonly Range[]) {
+        readonly ranges: Range[];
+        constructor(...ranges: Range[]) {
           this.ranges = ranges;
+        }
+
+        add(range: Range): void {
+          this.ranges.push(range);
         }
       },
     );

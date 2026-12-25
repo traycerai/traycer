@@ -59,7 +59,7 @@ import { cn } from "@/lib/utils";
  *
  * It draws everything that is switched on, at every width. Which accounts
  * appear and how much each reading says are both the user's choices - the
- * panel's per-account switches, the Layout page's display switches - and a
+ * panel's per-account switches, the Layout tab's display switches - and a
  * strip that quietly hid one of them to fit a window would be overriding a
  * choice it was asked to show. So when the readings outgrow the strip they
  * SCROLL (`StatusBarUsageScroller`), with a fade on whichever edge hides

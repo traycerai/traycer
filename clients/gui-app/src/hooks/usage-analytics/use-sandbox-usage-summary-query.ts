@@ -24,7 +24,8 @@ import {
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 
 const METHOD = "host.usage.sandboxSummary";
-const TASK_SANDBOX_PAGE_ROWS = 10;
+/** How many of a task's sandboxes a list reads at a time by default. */
+export const TASK_SANDBOX_PAGE_ROWS = 10;
 
 type SandboxUsageRequest = RequestOfMethod<HostRpcRegistry, typeof METHOD>;
 
@@ -77,7 +78,7 @@ export function useSandboxUsageSummary(input: {
 }
 
 /**
- * The sandboxes a task was charged for in the period, largest charge first,
+ * The sandboxes a task was charged for in the period, in the order asked for,
  * one page at a time. `data` is one report over the pages read so far. A
  * reload reads them again from the first, so no sandbox falls between two
  * pages read at different times.
@@ -86,10 +87,12 @@ export function useTaskSandboxUsage(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly epicId: string;
   readonly windowDays: number;
+  readonly sortBy: "charge" | "awake";
+  readonly pageRows: number;
   readonly enabled: boolean;
   readonly membershipKey: string | null;
 }): UseInfiniteQueryResult<HostSandboxUsageSummaryResponse, HostRpcError> {
-  const { epicId, windowDays, membershipKey } = input;
+  const { epicId, windowDays, sortBy, pageRows, membershipKey } = input;
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
   const params = useMemo(
@@ -98,10 +101,10 @@ export function useTaskSandboxUsage(input: {
       owner: null,
       timezone: getViewerTimeZone(),
       windowDays,
-      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor: null },
+      page: { limit: pageRows, cursor: null, sortBy },
       sandboxId: null,
     }),
-    [epicId, windowDays],
+    [epicId, windowDays, sortBy, pageRows],
   );
   return useHostInfiniteQuery<
     HostRpcRegistry,
@@ -114,7 +117,7 @@ export function useTaskSandboxUsage(input: {
     params,
     pageRequest: (cursor) => ({
       ...params,
-      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor },
+      page: { limit: pageRows, cursor, sortBy },
     }),
     nextCursor: (page) => page.nextCursor,
     checkPage: refuseUnavailableLaterPage,

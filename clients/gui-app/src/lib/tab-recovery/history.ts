@@ -6,10 +6,21 @@ import {
   type ClosedHeaderPlacement,
 } from "./header-layout";
 import { create } from "zustand";
-import { createStore, get, set, del, type UseStore } from "idb-keyval";
+import {
+  createStore,
+  get,
+  promisifyRequest,
+  set,
+  del,
+  type UseStore,
+} from "idb-keyval";
 import { z } from "zod";
 import { v4 as uuidv4 } from "uuid";
-import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import { closeTabsWhere } from "@/stores/epics/canvas/actions";
+import {
+  isWindowOnlyTile,
+  parseEpicCanvasState,
+} from "@/stores/epics/canvas/migrate-canvas";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -456,8 +467,12 @@ export function closedHeaderRef(item: ClosedHeaderTab): TabRef {
     ? { kind: "epic", id: item.tab.tabId }
     : { kind: "draft", id: item.draftId };
 }
-export function recordClosedHeaderTab(item: ClosedHeaderTab): void {
+export function recordClosedHeaderTab(closed: ClosedHeaderTab): void {
   if (suppressed > 0) return;
+  const item: ClosedHeaderTab =
+    closed.kind === "epic"
+      ? { ...closed, canvas: closeTabsWhere(closed.canvas, isWindowOnlyTile) }
+      : closed;
   if (batch !== null) {
     batch.items.push({
       ...item,
@@ -732,21 +747,49 @@ export function discardRecoveryTab(tabId: string): void {
   );
 }
 
-export function recoveryTiles(): ReadonlyArray<{
+interface RecoveryTile {
   readonly epicId: string;
   readonly tile: EpicCanvasTileRef;
-}> {
-  return useTabRecoveryHistory
-    .getState()
-    .entries.flatMap((entry) =>
-      entry.items.flatMap((item) =>
-        item.kind === "epic"
-          ? Object.values(item.canvas.tilesByInstanceId).flatMap((tile) =>
-              tile === undefined ? [] : [{ epicId: item.tab.epicId, tile }],
-            )
-          : [],
-      ),
-    );
+}
+
+function recoveryEntryTiles(entry: TabRecoveryEntry): readonly RecoveryTile[] {
+  return entry.items.flatMap((item) =>
+    item.kind === "epic"
+      ? Object.values(item.canvas.tilesByInstanceId).flatMap((tile) =>
+          tile === undefined ? [] : [{ epicId: item.tab.epicId, tile }],
+        )
+      : [],
+  );
+}
+
+export function recoveryTiles(): readonly RecoveryTile[] {
+  return useTabRecoveryHistory.getState().entries.flatMap(recoveryEntryTiles);
+}
+
+/**
+ * The unsent new chats that "Reopen closed tab" can still bring back to a
+ * window of `identity`. Rejects when a journal cannot be read. This window's
+ * closes count as they are at the call: its journal gets them only once it has
+ * loaded and the writes before them are through.
+ */
+export async function closedTabChatDraftIds(
+  identity: string,
+): Promise<ReadonlySet<string>> {
+  const everyWindow = tabRecoveryKey(identity, "");
+  const closedHere =
+    bucket?.startsWith(everyWindow) === true
+      ? useTabRecoveryHistory.getState().entries
+      : [];
+  const journals = await database()("readonly", (store) =>
+    promisifyRequest<unknown[]>(
+      store.getAll(IDBKeyRange.bound(everyWindow, `${everyWindow}\uffff`)),
+    ),
+  );
+  return new Set(
+    [...closedHere, ...journals.flatMap(parseRecoveryJournal)]
+      .flatMap(recoveryEntryTiles)
+      .flatMap(({ tile }) => (tile.type === "chat-draft" ? [tile.id] : [])),
+  );
 }
 
 function invalidateRecoveryHistory(): void {

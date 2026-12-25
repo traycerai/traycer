@@ -1,6 +1,7 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useMemo, useRef, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { useStore } from "zustand";
+import { createStore, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -27,9 +28,16 @@ import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierOldHistoryContext } from "@/components/courier/courier-skin-context";
+import {
+  DiffContentFrame,
+  DiffContentPrimitive,
+} from "@/components/diff/diff-content-primitive";
+import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { useChatTileRevealPaintHold } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
@@ -39,10 +47,14 @@ import {
 import { EpicSurfaceSheets } from "@/components/epic-tabs/epic-surface";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { buildSnapshotUnifiedPatch } from "@/lib/diff/snapshot-diff-patch";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
 import { foldTraycerNoticeRows } from "@/stores/chats/traycer-notice-fold";
@@ -58,6 +70,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { useSurfaceViewStore } from "@/stores/chats/surface-view-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import type { OrdinalRange } from "@/stores/chats/transcript-window";
 import {
@@ -73,6 +86,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * KEPT THREAD SWITCH: two task tabs, each a REAL `EpicSurfaceSheets` holding a
@@ -94,6 +108,21 @@ import "@/index.css";
 const options = new URLSearchParams(window.location.search);
 /** `?steps=` sizes the long thread: a test mounts the smallest one its claim needs. */
 const STEPS = Number(options.get("steps") ?? 200);
+/** `?samePane`: both threads are chats of one task, in one pane, as two tabs of it. */
+const SAME_PANE = options.has("samePane");
+/**
+ * `?opensShort=left` or `right`: the long thread's task is shown first, and the
+ * short one's mounts at its first showing, as `TopLevelTabHost` mounts a task
+ * that was not shown yet. It stands on that side of the other in the strip.
+ */
+const OPENS_SHORT = options.get("opensShort");
+/** `?opensLong`: the short thread is shown first, and the long one's task mounts at its first showing. */
+const OPENS_LONG = options.has("opensLong");
+/** `?phone`: the installed phone app, as its entry point says it. */
+if (options.has("phone")) {
+  setMobileApp(true);
+  setPhoneLayoutOnly(true);
+}
 const TAIL_BYTES = 256 * 1024;
 const OWNER_ID = "owner-switch";
 const HOST_ID = "host-switch";
@@ -111,10 +140,10 @@ interface ThreadSpec {
 const THREADS: Readonly<Record<ThreadName, ThreadSpec>> = {
   short: {
     name: "short",
-    epicId: "epic-short",
+    epicId: SAME_PANE ? "epic-long" : "epic-short",
     chatId: "chat-short",
     instanceId: "tile-short",
-    paneId: "pane-short",
+    paneId: SAME_PANE ? "pane-long" : "pane-short",
   },
   long: {
     name: "long",
@@ -587,21 +616,40 @@ function chatTile(spec: ThreadSpec): EpicCanvasTileRef {
   };
 }
 
+const EPIC_IDS = [
+  ...new Set(Object.values(THREADS).map((spec) => spec.epicId)),
+];
+if (OPENS_SHORT === "right") EPIC_IDS.reverse();
 const epicHandles = new Map(
-  Object.values(THREADS).map((spec) => {
+  EPIC_IDS.map((epicId) => {
     const handle = openStoreForTest({
-      epicId: spec.epicId,
+      epicId,
       userId: null,
       factories: silentLaneFactories(),
       writeCommand: null,
     });
-    getOpenEpicRegistry().acquire(spec.epicId, () => handle);
-    return [spec.epicId, handle] as const;
+    getOpenEpicRegistry().acquire(epicId, () => handle);
+    return [epicId, handle] as const;
   }),
 );
 
 function epicRef(spec: ThreadSpec): TabRef {
   return { kind: "epic", id: spec.epicId };
+}
+
+function threadsOf(epicId: string): ThreadSpec[] {
+  return Object.values(THREADS).filter((spec) => spec.epicId === epicId);
+}
+
+/** The strip with these tasks' tabs. */
+function stripOf(epicIds: ReadonlyArray<string>) {
+  const stripOrder = epicIds.map((id): TabRef => ({ kind: "epic", id }));
+  const items = stripOrder.map((ref): StripItem => ({
+    kind: "tab",
+    id: tabItemId(ref),
+    ref,
+  }));
+  return { items, stripOrder };
 }
 
 function seedStores(): void {
@@ -612,42 +660,70 @@ function seedStores(): void {
   }
   useEpicCanvasStore.setState((state) => {
     const canvasByTabId = { ...state.canvasByTabId };
-    for (const spec of Object.values(THREADS)) {
-      const tile = chatTile(spec);
-      canvasByTabId[spec.epicId] = {
+    for (const epicId of EPIC_IDS) {
+      const specs = threadsOf(epicId);
+      const instanceIds = specs.map((spec) => spec.instanceId);
+      canvasByTabId[epicId] = {
         root: {
           kind: "pane",
-          id: spec.paneId,
-          tabInstanceIds: [tile.instanceId],
-          activeTabId: tile.instanceId,
+          id: specs[0].paneId,
+          tabInstanceIds: instanceIds,
+          activeTabId: specs[0].instanceId,
           previewTabId: null,
-          activationHistory: [tile.instanceId],
+          activationHistory: instanceIds,
         },
-        activePaneId: spec.paneId,
-        tilesByInstanceId: { [tile.instanceId]: tile },
+        activePaneId: specs[0].paneId,
+        tilesByInstanceId: Object.fromEntries(
+          specs.map((spec) => [spec.instanceId, chatTile(spec)]),
+        ),
         sizesByGroupId: {},
       };
     }
     return { canvasByTabId };
   });
-  const refs = Object.values(THREADS).map(epicRef);
-  const items: StripItem[] = refs.map((ref) => ({
-    kind: "tab",
-    id: tabItemId(ref),
-    ref,
-  }));
   useTabsStore.setState({
     version: 2,
-    items,
-    activeItemId: tabItemId(epicRef(THREADS.short)),
-    stripOrder: refs,
+    ...stripOf(EPIC_IDS),
+    activeItemId: tabItemId(
+      epicRef(THREADS[OPENS_SHORT === null ? "short" : "long"]),
+    ),
     systemTabs: { history: null, settings: null },
   });
 }
 seedStores();
 
-function activeThreadName(activeItemId: string | null): ThreadName {
-  return activeItemId === tabItemId(epicRef(THREADS.long)) ? "long" : "short";
+/** The thread shown: the pane's selected chat, or the strip's active task. */
+const activeThread = createStore<{
+  readonly name: ThreadName;
+  /** The tasks shown so far, which stay mounted. */
+  readonly opened: ReadonlyArray<string>;
+}>(() => {
+  if (OPENS_SHORT !== null)
+    return { name: "long", opened: [THREADS.long.epicId] };
+  return {
+    name: "short",
+    opened: OPENS_LONG ? [THREADS.short.epicId] : EPIC_IDS,
+  };
+});
+
+function activateThread(name: ThreadName): void {
+  activeThread.setState(({ opened }) => ({
+    name,
+    opened: [...new Set([...opened, THREADS[name].epicId])],
+  }));
+  useTabsStore.setState({
+    ...stripOf(EPIC_IDS),
+    activeItemId: tabItemId(epicRef(THREADS[name])),
+  });
+}
+
+/** A hidden task is not kept any more, chat and all: its next showing mounts it anew. */
+function dropThread(name: ThreadName): void {
+  const { epicId } = THREADS[name];
+  activeThread.setState(({ opened }) => ({
+    opened: opened.filter((id) => id !== epicId),
+  }));
+  useTabsStore.setState(stripOf(EPIC_IDS.filter((id) => id !== epicId)));
 }
 
 /** The session fields a hidden thread draws from its snapshot, as the chat tile does. */
@@ -834,8 +910,9 @@ function renderThreadBody(environment: ReadyTileSurfaceEnvironment): ReactNode {
   );
 }
 
-/** The epic sidebar column's width and height, as filler rows. */
+/** The epic sidebar column's width and height, as filler rows. A phone has no such column. */
 function SidebarStandIn(props: { readonly name: string }): ReactNode {
+  if (options.has("phone")) return null;
   return (
     <div className="flex w-72 shrink-0 flex-col gap-2 border-e p-3 text-ui-sm">
       {SIDEBAR_ROWS.map((row) => (
@@ -849,17 +926,47 @@ function SidebarStandIn(props: { readonly name: string }): ReactNode {
 
 const SIDEBAR_ROWS = Array.from({ length: 12 }, (_unused, i) => i + 1);
 
+/** One chat of a pane, concealed as `TabGroupView` conceals an unselected one. */
+function PaneChat(props: {
+  readonly spec: ThreadSpec;
+  readonly selected: boolean;
+}): ReactNode {
+  const { spec, selected } = props;
+  return (
+    <div
+      aria-hidden={selected ? undefined : true}
+      className={cn(
+        "absolute inset-0 min-h-0",
+        selected
+          ? "visible pointer-events-auto"
+          : "invisible pointer-events-none",
+      )}
+    >
+      <TileSurfaceSlot
+        node={chatTile(spec)}
+        epicId={spec.epicId}
+        paneId={spec.paneId}
+        viewTabId={spec.epicId}
+        tabSelected={selected}
+        canvasPaneActive
+      />
+    </div>
+  );
+}
+
 /** One task's surface, laid out as `EpicSurface` lays it out. */
 function TaskSurface(props: {
-  readonly spec: ThreadSpec;
-  readonly visible: boolean;
+  readonly epicId: string;
+  readonly active: ThreadName;
 }): ReactNode {
-  const { spec, visible } = props;
-  const handle = epicHandles.get(spec.epicId) ?? null;
+  const { epicId, active } = props;
+  const visible = THREADS[active].epicId === epicId;
+  const specs = threadsOf(epicId);
+  const handle = epicHandles.get(epicId) ?? null;
   return (
     <div
       aria-hidden={!visible}
-      data-testid={`top-level-surface-epic-${spec.epicId}`}
+      data-testid={`top-level-surface-epic-${epicId}`}
       className={cn(
         "absolute inset-y-0 flex h-full min-h-0 min-w-0 flex-col overflow-clip",
         visible && "inset-x-0",
@@ -870,22 +977,21 @@ function TaskSurface(props: {
         <SurfacePresentationBoundary visible={visible} focused={visible}>
           <EpicSessionContext value={handle}>
             <EpicSurfaceSheets
-              tabId={spec.epicId}
+              tabId={epicId}
               sidebarSide="left"
-              sidebar={<SidebarStandIn name={spec.name} />}
+              sidebar={<SidebarStandIn name={specs[0].name} />}
             >
               <div
                 data-epic-canvas-frame
-                className="min-h-0 flex-1 border border-canvas-border/70"
+                className="relative min-h-0 flex-1 border border-canvas-border/70"
               >
-                <TileSurfaceSlot
-                  node={chatTile(spec)}
-                  epicId={spec.epicId}
-                  paneId={spec.paneId}
-                  viewTabId={spec.epicId}
-                  tabSelected
-                  canvasPaneActive
-                />
+                {specs.map((spec) => (
+                  <PaneChat
+                    key={spec.name}
+                    spec={spec}
+                    selected={specs.length === 1 || spec.name === active}
+                  />
+                ))}
               </div>
             </EpicSurfaceSheets>
           </EpicSessionContext>
@@ -899,8 +1005,7 @@ function TaskSurface(props: {
 let paintedSwitches = 0;
 
 function Strip(): ReactNode {
-  const activeItemId = useTabsStore((state) => state.activeItemId);
-  const active = activeThreadName(activeItemId);
+  const active = useStore(activeThread, (state) => state.name);
   return (
     <div className="flex shrink-0 gap-2 border-b p-2">
       {(["short", "long"] as const).map((name) => (
@@ -915,9 +1020,7 @@ function Strip(): ReactNode {
           )}
           onClick={() => {
             performance.mark("kept-switch-start");
-            useTabsStore.setState({
-              activeItemId: tabItemId(epicRef(THREADS[name])),
-            });
+            activateThread(name);
             requestAnimationFrame(() => {
               requestAnimationFrame(() => {
                 performance.mark("kept-switch-painted");
@@ -946,20 +1049,16 @@ function usePlacementRemeasure(active: ThreadName): void {
 
 /** `TopLevelTabHost`'s box and its placement remeasure. */
 function TopLevelStandIn(): ReactNode {
-  const activeItemId = useTabsStore((state) => state.activeItemId);
-  const active = activeThreadName(activeItemId);
+  const active = useStore(activeThread, (state) => state.name);
+  const opened = useStore(activeThread, (state) => state.opened);
   usePlacementRemeasure(active);
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 overflow-clip"
       data-testid="top-level-tab-host"
     >
-      {(["short", "long"] as const).map((name) => (
-        <TaskSurface
-          key={name}
-          spec={THREADS[name]}
-          visible={name === active}
-        />
+      {EPIC_IDS.filter((epicId) => opened.includes(epicId)).map((epicId) => (
+        <TaskSurface key={epicId} epicId={epicId} active={active} />
       ))}
       <StableTileSurfaceHost renderRecordBody={renderThreadBody} />
     </div>
@@ -989,9 +1088,139 @@ function scrollNodeOf(name: ThreadName): HTMLElement | null {
   );
 }
 
+type LateContent = "picture" | "comparison" | "pair" | "page";
+
+const LATE_PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="320" height="240" fill="teal"/></svg>')}`;
+const LATE_PATCH = buildSnapshotUnifiedPatch({
+  filePath: "src/late.ts",
+  beforeContent: Array.from(
+    { length: 12 },
+    (_unused, i) => `const before${String(i)} = ${String(i)};\n`,
+  ).join(""),
+  afterContent: Array.from(
+    { length: 12 },
+    (_unused, i) => `const after${String(i)} = ${String(i)};\n`,
+  ).join(""),
+  ignoreWhitespace: false,
+});
+
+/**
+ * A page that counts in `#count` by a timer, for as long as it runs, and keeps
+ * there whether the browser last told it that the number is in view.
+ */
+const LATE_PAGE = `<main><p id="count">0</p></main><script>
+  const counted = document.getElementById("count");
+  setInterval(() => {
+    counted.textContent = String(Number(counted.textContent) + 1);
+  }, 20);
+  new IntersectionObserver((entries) => {
+    counted.dataset.inView = String(entries.at(-1).isIntersecting);
+  }).observe(counted);
+</script>`;
+
+/**
+ * Content that a row waits for and that sizes itself: an `<img>` with no
+ * source yet, or the code comparison a file row draws. It sits in a real
+ * transcript row, outside the row's own React tree, so its arrival reaches the
+ * transcript by size alone, as a finished download or highlight does.
+ *
+ * A `pair` is a picture and a box above it that takes the picture's height from
+ * a ResizeObserver. The row grows twice: with the picture, and again from
+ * inside that delivery. A ResizeObserver reports the second growth of an
+ * element it has just reported only in the next frame, so the transcript needs
+ * two frames of layout to come to rest.
+ */
+function putLateContent(
+  name: ThreadName,
+  rowKey: string,
+  kind: LateContent,
+): () => void {
+  const row = scrollNodeOf(name)?.querySelector<HTMLElement>(
+    `[data-row-key="${CSS.escape(rowKey)}"]`,
+  );
+  if (row === null || row === undefined) throw new Error(`no row ${rowKey}`);
+  const place = document.createElement("div");
+  place.dataset.testid = "late-content";
+  row.append(place);
+  if (kind === "picture" || kind === "pair") {
+    const picture = document.createElement("img");
+    picture.style.display = "block";
+    if (kind === "pair") {
+      const follower = document.createElement("div");
+      place.append(follower);
+      new ResizeObserver(() => {
+        follower.style.height = `${String(picture.offsetHeight)}px`;
+      }).observe(picture);
+    }
+    place.append(picture);
+    return () => {
+      picture.src = LATE_PICTURE;
+    };
+  }
+  const root = createRoot(place);
+  if (kind === "page") {
+    return () => {
+      root.render(
+        <QueryClientProvider client={createPageQueryClient()}>
+          <TooltipProvider>
+            <SandboxFrame
+              source={{ kind: "html", html: LATE_PAGE }}
+              kind="page"
+              title="A page in the chat"
+              appName={null}
+              networkPolicy="open"
+              appCsp={null}
+              permissions={[]}
+              appRequests={null}
+              className=""
+              height={100}
+              onSize={() => undefined}
+              onStatus={() => undefined}
+              onRequestTeardown={() => undefined}
+              displayMode="inline"
+              pageNavigation={null}
+              onBridge={null}
+              ref={null}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+    };
+  }
+  return () => {
+    root.render(
+      <ThemeProvider>
+        <DiffWorkerPoolProvider>
+          <DiffContentFrame
+            sizing="content"
+            banner={null}
+            scrollContainerRef={null}
+            onScroll={null}
+            fileIdentity={null}
+          >
+            <DiffContentPrimitive
+              patch={LATE_PATCH}
+              cacheScope="late"
+              mode="unified"
+              wordWrap={false}
+              backgrounds
+              lineNumbers
+              indicatorStyle="bars"
+              fileHeaders={false}
+              isEmptyFile={false}
+            />
+          </DiffContentFrame>
+        </DiffWorkerPoolProvider>
+      </ThemeProvider>,
+    );
+  };
+}
+
+let deliverLateContent: (() => void) | null = null;
+
 /** The thread a reader sees: the one whose tab is active. */
 function shownName(): ThreadName {
-  return activeThreadName(useTabsStore.getState().activeItemId);
+  return activeThread.getState().name;
 }
 
 interface ThreadView {
@@ -1020,6 +1249,8 @@ declare global {
       readonly view: () => ThreadView | null;
       /** A row's top relative to the shown transcript's top, or null when unmounted. */
       readonly rowTop: (rowKey: string) => number | null;
+      /** The lowest row of the thread, by its place on the screen. */
+      readonly lastRow: (name: ThreadName) => HTMLElement;
       /** The host appends a turn to a thread, whether it is shown or hidden. */
       readonly appendTurn: (
         name: ThreadName,
@@ -1032,6 +1263,19 @@ declare global {
       readonly hasText: (name: ThreadName, text: string) => boolean;
       /** A turn the host is streaming: the thread's transcript is then not at rest. */
       readonly setTurn: (name: ThreadName, streaming: boolean) => void;
+      /** The thread's hidden task is unmounted; its next showing mounts it anew. */
+      readonly drop: (name: ThreadName) => void;
+      /** Puts content that has not arrived yet at the end of a row. */
+      readonly putLateContent: (
+        name: ThreadName,
+        rowKey: string,
+        kind: LateContent,
+      ) => void;
+      readonly deliverLateContent: () => void;
+      /** Every place on the canvas is measured again, as a layout that moves one does. */
+      readonly remeasure: () => void;
+      /** The person chooses a theme and a text size in Settings. */
+      readonly chooseLook: (theme: "light" | "dark", textSize: number) => void;
       /** The thread's record as painted: its computed opacity and whether its paint is held. */
       readonly paint: (name: ThreadName) => {
         readonly opacity: number;
@@ -1039,6 +1283,23 @@ declare global {
       } | null;
     };
   }
+}
+
+/**
+ * By place, not by order in the document: the list puts its rows in order there
+ * once they have stood still for half a second, and until then a row far above
+ * the view can come last.
+ */
+function lastRowOf(name: ThreadName): HTMLElement {
+  const row = Array.from(
+    scrollNodeOf(name)?.querySelectorAll<HTMLElement>("[data-row-key]") ?? [],
+  )
+    .sort(
+      (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
+    )
+    .at(-1);
+  if (row === undefined) throw new Error(`the ${name} thread has no row`);
+  return row;
 }
 
 function rowTopIn(node: HTMLElement, rowKey: string): number | null {
@@ -1087,6 +1348,7 @@ window.__switchProbe = {
     const node = scrollNodeOf(shownName());
     return node === null ? null : rowTopIn(node, rowKey);
   },
+  lastRow: lastRowOf,
   appendTurn: (name, marker, paragraphs) =>
     threads[name].host.appendTurn(marker, paragraphs),
   rowCount: (name) =>
@@ -1098,6 +1360,19 @@ window.__switchProbe = {
       runStatus: streaming ? "running" : "idle",
       turnInProgress: streaming,
     });
+  },
+  drop: dropThread,
+  putLateContent: (name, rowKey, kind) => {
+    deliverLateContent = putLateContent(name, rowKey, kind);
+  },
+  deliverLateContent: () => {
+    if (deliverLateContent === null) throw new Error("nothing is waited for");
+    deliverLateContent();
+  },
+  remeasure: remeasureTileSurfaceGeometry,
+  chooseLook: (theme, textSize) => {
+    useSettingsStore.getState().setTheme(theme);
+    useSettingsStore.getState().setUiFontSize(textSize);
   },
   paint: (name) => {
     const record = recordOf(name);
@@ -1111,4 +1386,10 @@ window.__switchProbe = {
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("kept thread switch root missing");
-createRoot(container).render(<Fixture />);
+createRoot(container).render(
+  <ThemeProvider>
+    <QueryClientProvider client={createPageQueryClient()}>
+      <Fixture />
+    </QueryClientProvider>
+  </ThemeProvider>,
+);

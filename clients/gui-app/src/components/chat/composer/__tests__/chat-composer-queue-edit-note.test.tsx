@@ -23,10 +23,8 @@ const captured = vi.hoisted(() => ({
   toolbarStore: null as ComposerToolbarStore | null,
 }));
 
-// A chat composer on a sandbox host refuses an unrunnable agent at Send;
-// nothing in this suite sits on one, nor on a resting sandbox's chat.
+// A resting sandbox's chat can be refused at Send; nothing here is one.
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
   useRestingSandboxAgentGate: () => ({
     blocked: false,
     hint: null,
@@ -34,6 +32,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 
@@ -148,6 +147,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -298,6 +298,7 @@ function mountEditingComposer(input: {
         isActive
         sendDisabled={false}
         sendDisabledHint={null}
+        sendDisabledNotice="toast"
         mentionRoots={["/repo"]}
         runWorkingDirectory={null}
         fallbackToGlobalMentionRoots={false}
@@ -314,6 +315,7 @@ function mountEditingComposer(input: {
         steerProtocolSupported
         autoPermissionModeProtocolSupported={null}
         ultracodeProtocolSupported={false}
+        supplyFiles={() => null}
         getDraftBlobBridgeSupported={() => false}
         getActiveTurnForSteer={() => null}
         editingQueueItemId="queue-item-1"

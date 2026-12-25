@@ -125,7 +125,7 @@ describe("what the page can see as changed", () => {
       { hiddenProviders: [PROVIDER] },
       { dock: [...DEFAULT_ARRANGEMENT.dock].reverse() },
       { tabStripPlacement: "top" },
-      { sidebarSide: "right" },
+      { sidebarSide: "left" },
       { taskTabLayout: "shrink" },
       { readingWidth: "wide" },
       { wideReadingWidthPx: 1600 },
@@ -242,6 +242,48 @@ describe("the pinned breakdown's field order (C2)", () => {
   });
 });
 
+describe("the buttons by the task title", () => {
+  const chosen = snapshotWith({
+    ...DEFAULT_ARRANGEMENT,
+    taskTitleActions: ["workerOffice"],
+  });
+
+  it("is a change while any button is chosen, and none while a list holds nothing", () => {
+    expect(layoutChanges(chosen).arrangement).toEqual([
+      {
+        kind: "field",
+        field: "taskTitleActions",
+        current: ["workerOffice"],
+        baseline: [],
+      },
+    ]);
+    // A list emptied by hand is not the shipped array, and says the same.
+    const emptied = snapshotWith({
+      ...DEFAULT_ARRANGEMENT,
+      taskTitleActions: [],
+    });
+    expect(layoutChanges(emptied).arrangement).toEqual([]);
+    expect(layoutModified(chosen)).toBe(false);
+  });
+
+  it("is put back by its change line, by its session line and by Reset layout", () => {
+    const [change] = layoutChanges(chosen).arrangement;
+    expect(revertLayoutChange(chosen, change).arrangement).toEqual(
+      DEFAULT_ARRANGEMENT,
+    );
+
+    const current = snapshotWith(DEFAULT_ARRANGEMENT);
+    expect(
+      revertSessionLine(current, chosen, {
+        kind: "changes",
+        changes: sessionLayoutChanges(chosen, current).arrangement,
+      }).arrangement.taskTitleActions,
+    ).toEqual(["workerOffice"]);
+
+    expect(resetLayout(chosen).arrangement.taskTitleActions).toEqual([]);
+  });
+});
+
 describe("Reset layout (L-20)", () => {
   it("puts back the preset, every value and every arrangement field", () => {
     const before: LayoutSnapshot = {
@@ -260,7 +302,7 @@ describe("Reset layout (L-20)", () => {
         // "Reset layout" restores the tab strip placement and the
         // sidebar side too.
         tabStripPlacement: "right",
-        sidebarSide: "right",
+        sidebarSide: "left",
         wideReadingWidthPx: 1600,
       },
     };
@@ -272,7 +314,7 @@ describe("Reset layout (L-20)", () => {
     expect(layoutModified(after)).toBe(false);
     expect(resetWouldChange(after)).toBe(false);
     expect(after.arrangement.tabStripPlacement).toBe("left");
-    expect(after.arrangement.sidebarSide).toBe("left");
+    expect(after.arrangement.sidebarSide).toBe("right");
     expect(after.arrangement.wideReadingWidthPx).toBe(
       DEFAULT_ARRANGEMENT.wideReadingWidthPx,
     );

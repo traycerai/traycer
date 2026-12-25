@@ -51,6 +51,7 @@ import {
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import {
+  isProjectingRoutedStore,
   persistRouted,
   projectRoutedStore,
   routedRecordStorage,
@@ -100,11 +101,25 @@ import {
   parseBrowserAnnotationRecords,
   type BrowserAnnotationRecord,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
+import {
+  continuesDraftNumbering,
+  givesWayToDraft,
+  heldCloudRevision,
+  parseDraftNumbering,
+  parseSupersedesRevision,
+  renumberedDraftFields,
+  sameDraftNumbering,
+  unsavedDraftFields,
+  type DraftNumbering,
+  type DraftNumberingLine,
+  type DraftRenumbering,
+} from "@/lib/drafts/draft-numbering";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import {
   type CanvasAnnotationsByDraft,
@@ -165,8 +180,8 @@ export interface DraftState {
   readonly resetEpoch: number;
   /**
    * Bumped on every real content change - typed/pasted edits via
-   * `setSnapshot` AND external replacements via `replaceDraft` (queue-edit
-   * restore, failed-send handoff, `clearDraft`). A compare-and-swap token for
+   * `setSnapshot` AND external replacements (`replaceDraft`: queue-edit
+   * restore, failed-send handoff; `clearDraft`). A compare-and-swap token for
    * an asynchronous reader that captures it alongside the address and only
    * acts on this draft while the revision it captured still matches, so an
    * edit made while that read was in flight is kept.
@@ -181,6 +196,8 @@ export interface DraftState {
   readonly draftId: string | null;
   /** Last host revision we applied or upserted; 0 if never synced. */
   readonly hostRevision: number;
+  /** Who counts `hostRevision` ({@link DraftNumbering}). */
+  readonly numberedBy?: "cloud" | undefined;
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
@@ -194,6 +211,8 @@ export interface DraftState {
    * row. Cleared on that ACK so no later write repeats it.
    */
   readonly supersedes: string | null;
+  /** The cloud's revision of `supersedes` that was copied, if known. */
+  readonly supersedesRevision?: number | undefined;
   readonly publication: DraftPublication | null;
   /**
    * Display snapshots for the drafts list, recorded by the mounted composer
@@ -278,18 +297,19 @@ interface ComposerDraftStore {
   ) => void;
   /**
    * Resets a chat's draft to empty in place - empty annotations, then the
-   * same `replaceDraft` broadcast used by queue-edit restore / failed-send
-   * handoff - instead of deleting the map entry. A delete can't reliably
-   * notify every mounted composer for this address (split panes, keep-alive
-   * tabs): a sibling's `resetEpoch` selector falls back to the same `?? 0`
+   * broadcast `replaceDraft` makes - instead of deleting the map entry. A
+   * delete can't reliably notify every mounted composer for this address
+   * (split panes, keep-alive tabs): a sibling's `resetEpoch` selector falls back to the same `?? 0`
    * whether the entry never existed or was just removed, so a delete after
    * routine (non-bumping) keystrokes produces no observable change and the
    * sibling's stale Tiptap document never clears. Bumping `resetEpoch` in
    * place is the only way every mounted `useChatComposerDraft` for this
    * address reliably observes the clear. The explicit empty-document caret
    * applies the reset without invoking `setContent(..., null)`'s focus-at-end
-   * behavior in sibling composers. Going through `replaceDraft` is also what
-   * routes the clear to the host mirror.
+   * behavior in sibling composers. The broadcast is also what routes the
+   * clear to the host mirror. It is not announced to the desktop's main
+   * process as `replaceDraft` is: an announced empty box would replace text
+   * another window has typed since.
    */
   readonly clearDraft: (address: ChatDraftAddress) => void;
   /**
@@ -935,13 +955,12 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       replaceDraft: (address, content, selection) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
-        const draftId = touchLocalComposerDraft(key, {
-          content,
-          selection,
-          bumpRevision: true,
-          bumpResetEpoch: true,
-        });
-        notifyDraftLocalEdit(draftId);
+        replaceComposerRow(key, content, selection, false);
+        // As typing does: after a send the desktop's main process keeps only
+        // an edit announced to it, and its next record would empty the box.
+        // A restore announces its own write.
+        if (!isProjectingRoutedStore(COMPOSER_DRAFTS_KEY))
+          recordComposerAuthoredEdit(address);
       },
       addBrowserAnnotation: (address, record) => {
         const key = writableChatDraftKey(address);
@@ -1011,7 +1030,20 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       clearDraft: (address) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
-        // Sidecar first, document second: `replaceDraft` is the broadcast
+        // A box that held only cards has no draft id, and clearing it gives it
+        // none: the desktop's main process refuses a row whose id it never saw,
+        // so its next record would drop a card added after the send.
+        if (ensureDraft(get().drafts, key).draftId === null) {
+          set((state) => ({
+            drafts: {
+              ...state.drafts,
+              [key]: clearedSubmittedRow(ensureDraft(state.drafts, key)),
+            },
+          }));
+          scheduleLandingImageReconcile();
+          return;
+        }
+        // Sidecar first, document second: `replaceComposerRow` is the broadcast
         // (resetEpoch bump + host notify), and the sidecar wipe must already
         // be in the state that broadcast is observed against.
         set((state) => {
@@ -1024,10 +1056,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             },
           };
         });
-        get().replaceDraft(
-          address,
+        replaceComposerRow(
+          key,
           EMPTY_COMPOSER_CONTENT,
           EMPTY_COMPOSER_SELECTION,
+          false,
         );
         scheduleLandingImageReconcile();
       },
@@ -1946,6 +1979,7 @@ function parsePersistedComposerDrafts(
       draftEditId:
         typeof value.draftEditId === "string" ? value.draftEditId : undefined,
       hostRevision,
+      ...parseDraftNumbering(value.numberedBy),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
       // A cleared row owes no write. A saved, acknowledged row must take a
@@ -1955,6 +1989,7 @@ function parsePersistedComposerDrafts(
       ownerHostId: normalizedNullableId(value.ownerHostId),
       origin: normalizedOrigin(value.origin),
       supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
+      ...parseSupersedesRevision(value.supersedesRevision),
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
@@ -2002,6 +2037,32 @@ export function readComposerDraftSnapshot(
   return ensureDraft(
     useComposerDraftStore.getState().drafts,
     chatDraftKey(address),
+  );
+}
+
+/**
+ * Puts a message that was not sent back in the box at `address` and answers
+ * whether the box took it. Newer text there wins, a sibling window's that this
+ * window has not heard of yet included.
+ */
+export function giveBackToComposer(
+  address: ChatDraftAddress,
+  content: JsonContent,
+  annotations: readonly BrowserAnnotationRecord[],
+): boolean {
+  return (
+    restoreComposerDraft(
+      address,
+      () => {
+        if (contentIsSubmittable(readComposerDraftSnapshot(address).content))
+          return false;
+        const store = useComposerDraftStore.getState();
+        store.replaceDraft(address, content, null);
+        store.restoreBrowserAnnotations(address, annotations);
+        return true;
+      },
+      null,
+    ) === "restored"
   );
 }
 
@@ -2186,6 +2247,7 @@ function forkedDraft(
     ownerHostId: null,
     origin: null,
     supersedes: previousId,
+    supersedesRevision: heldCloudRevision(current),
     publication: null,
     generation: current.generation + 1,
   };
@@ -2200,12 +2262,22 @@ export function replaceForeignComposerDraft(
 ): void {
   const key = writableChatDraftKey(address);
   if (key === null) return;
+  replaceComposerRow(key, content, selection, true);
+  recordComposerAuthoredEdit(address);
+}
+
+function replaceComposerRow(
+  key: string,
+  content: JsonContent,
+  selection: DraftSelection | null,
+  fork: boolean,
+): void {
   const draftId = touchLocalComposerDraft(key, {
     content,
     selection,
     bumpRevision: true,
     bumpResetEpoch: true,
-    fork: true,
+    fork,
   });
   notifyDraftLocalEdit(draftId);
 }
@@ -2458,23 +2530,42 @@ export function submittedDraftReceiptsForHost(
 }
 
 /** One host acknowledgement of a composer draft, as `rememberSynced` takes it. */
-interface ComposerDraftSync {
+interface ComposerDraftSync extends DraftNumberingLine {
   readonly confirmedOwn?: boolean;
   readonly draftId: string;
   readonly hostRevision: number;
   readonly collectedGeneration: number;
-  readonly ownerHostId: string | null;
 }
 
 export function composerDraftRememberSynced(
   draftId: string,
   hostRevision: number,
   collectedGeneration: number,
-  ownerHostId: string | null,
+  { ownerHostId, numberedBy }: DraftNumberingLine,
 ): void {
   composerDraftsRememberSynced(
-    [{ draftId, hostRevision, collectedGeneration, ownerHostId }],
+    [{ draftId, hostRevision, collectedGeneration, ownerHostId, numberedBy }],
     new Map(),
+  );
+}
+
+/** Puts the draft into a place's numbering, with this device's text kept. */
+export function renumberComposerDraft(
+  draftId: string,
+  renumbering: DraftRenumbering,
+): void {
+  const { drafts } = useComposerDraftStore.getState();
+  const key = rowKeyIndex.find(drafts, draftId);
+  const current = key === undefined ? undefined : drafts[key];
+  if (key === undefined || current === undefined) return;
+  withPhoneComposerWrite("host", () =>
+    useComposerDraftStore.setState({
+      drafts: withRowAt(drafts, key, {
+        ...current,
+        ...renumberedDraftFields(renumbering),
+        ...unsavedDraftFields(current, renumbering),
+      }),
+    }),
   );
 }
 
@@ -2526,6 +2617,7 @@ function draftsWithSync(
     collectedGeneration,
     ownerHostId,
     confirmedOwn,
+    numberedBy,
   }: ComposerDraftSync,
   installedAt: string | undefined,
 ): Partial<Record<string, DraftState>> {
@@ -2549,11 +2641,13 @@ function draftsWithSync(
   // line the ACK names; clamping is safe within it and only within it. A
   // different owner is a different numbering and replaces rather than
   // clamps, exactly as landing does, and a null on either side is
-  // "not known to be different" - which clamps, the safe half.
+  // "not known to be different" - which clamps, the safe half. So is the
+  // cloud's count against the computer's own.
   const sameLine =
-    ownerHostId === null ||
-    current.ownerHostId === null ||
-    current.ownerHostId === ownerHostId;
+    continuesDraftNumbering(current, { numberedBy }) &&
+    (ownerHostId === null ||
+      current.ownerHostId === null ||
+      current.ownerHostId === ownerHostId);
   return withRowAt(drafts, found, {
     ...current,
     origin: syncedOrigin(
@@ -2576,6 +2670,7 @@ function draftsWithSync(
     hostRevision: sameLine
       ? Math.max(current.hostRevision, hostRevision)
       : hostRevision,
+    numberedBy,
     // Record whose revision it is: this is the ONLY thing that ever
     // sets an owner on a draft that was published but never sent a
     // host document, and the fence is keyed on owner equality.
@@ -2795,7 +2890,7 @@ function replacesSelectedRevision(
  */
 function draftsWithHostDocument(
   drafts: Partial<Record<string, DraftState>>,
-  document: Extract<DraftDocument, { kind: "chat-composer" }>,
+  document: Extract<DraftDocument, { kind: "chat-composer" }> & DraftNumbering,
   source: ComposerSource,
 ): {
   readonly drafts: Partial<Record<string, DraftState>>;
@@ -2816,8 +2911,7 @@ function draftsWithHostDocument(
   const current = ensureDraft(drafts, key);
   if (
     current.draftId !== null &&
-    current.draftId !== document.draftId &&
-    document.supersedes !== current.draftId
+    !givesWayToDraft({ ...current, draftId: current.draftId }, document)
   ) {
     return null;
   }
@@ -2838,6 +2932,7 @@ function draftsWithHostDocument(
   if (
     current.draftId === document.draftId &&
     current.ownerHostId === document.ownerHostId &&
+    sameDraftNumbering(current, document) &&
     document.revision > 0 &&
     current.hostRevision > document.revision &&
     !replacesSelectedRevision(current, key, source)
@@ -2859,6 +2954,7 @@ function draftsWithHostDocument(
         ...current,
         draftId: document.draftId,
         hostRevision: document.revision,
+        numberedBy: document.numberedBy,
         ownerHostId: document.ownerHostId,
         origin: document.origin,
         publication: document.publication,
@@ -2874,6 +2970,7 @@ function draftsWithHostDocument(
       selection: document.portable.selection,
       draftId: document.draftId,
       hostRevision: document.revision,
+      numberedBy: document.numberedBy,
       lastTouchedAt: document.lastTouchedAt,
       resetEpoch: current.resetEpoch + 1,
       [COMPOSER_HOST_REFRESH_EPOCH]:

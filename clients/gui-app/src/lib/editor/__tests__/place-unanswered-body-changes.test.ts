@@ -1,7 +1,9 @@
 /**
  * Edits the server never answered, placed in the document another server
- * serves. It is unknown whether they arrived there, so what the writer deleted
- * stays, and everything else they did has to be there.
+ * serves. Where the served block still matches the writer's base, the edit
+ * applies in place — deletions included. Where the served block differs from
+ * the base, a deletion-only edit leaves it alone and typed or formatted
+ * changes stand in a block of the writer's own below it.
  */
 import { updateYFragment } from "@tiptap/y-tiptap";
 import { expect, it, onTestFinished } from "vitest";
@@ -46,6 +48,20 @@ const tasks = (...items: readonly Json[]): Json =>
   node("taskList", undefined, items);
 const bullet = (...parts: readonly Json[]): Json =>
   node("bulletList", undefined, [node("listItem", undefined, parts)]);
+const bullets = (...items: readonly (readonly Json[])[]): Json =>
+  node(
+    "bulletList",
+    undefined,
+    items.map((parts) => node("listItem", undefined, parts)),
+  );
+const tableRow = (...cells: readonly Part[]): Json =>
+  node(
+    "tableRow",
+    undefined,
+    cells.map((cell) => node("tableCell", undefined, [line(cell)])),
+  );
+const table = (...rows: readonly Json[]): Json =>
+  node("table", undefined, rows);
 const mention = (id: string): Json => ({
   type: "mention",
   attrs: { id, label: id },
@@ -87,12 +103,12 @@ function documentWith(content: readonly Json[]): Y.Doc {
   return doc;
 }
 
-/** The body after `edit` of `base` was placed in the server's `served`. */
-function placed(
+/** What placing `edit` of `base` in the server's `served` writes, and the body. */
+function place(
   base: readonly Json[],
   edit: Edit,
   served: readonly Json[],
-): string {
+): { readonly body: string; readonly update: Uint8Array | null } {
   const local = documentWith(base);
   const baseUpdate = Y.encodeStateAsUpdate(local);
   if (typeof edit === "function")
@@ -111,13 +127,27 @@ function placed(
     {
       previous: new Map(),
       translated: new Map(),
-      takenBack: Y.createDeleteSet(),
+      unanswered: { all: Y.createDeleteSet(), takenBack: Y.createDeleteSet() },
       client: undefined,
       served: undefined,
     },
   );
-  expect(result.kind).toBe("placed");
-  return server.getXmlFragment(BODY).toJSON();
+  if (result.kind !== "placed") throw new Error("expected it to be placed");
+  return {
+    body: server.getXmlFragment(BODY).toJSON(),
+    update: result.update,
+  };
+}
+
+/** The body after `edit` of `base` was placed in the server's `served`. */
+const placed = (
+  base: readonly Json[],
+  edit: Edit,
+  served: readonly Json[],
+): string => place(base, edit, served).body;
+
+function deletesNothing(update: Uint8Array | null): boolean {
+  return update !== null && Y.decodeUpdate(update).ds.clients.size === 0;
 }
 
 /** How a document of `content` reads. */
@@ -138,6 +168,17 @@ const replaceInline =
     paragraph.insert(1, [item]);
   };
 
+/** Deletes `count` characters of the first line's text and types `text` there. */
+const typeOver =
+  (at: number, count: number, text: string) =>
+  (body: Y.XmlFragment): void => {
+    const paragraph = body.get(0);
+    const leaf = paragraph instanceof Y.XmlElement ? paragraph.get(0) : null;
+    if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+    leaf.delete(at, count);
+    leaf.insert(at, text);
+  };
+
 const A = mention("A");
 const B = mention("B");
 
@@ -146,53 +187,56 @@ it.each<{ name: string; base: Json[]; edit: Edit; body: Json[] }>([
     name: "a mention deleted and another put in",
     base: [line("see ", A, " ok")],
     edit: replaceInline(B),
-    body: [line("see ", A, " ok"), line("see ", B, " ok")],
+    body: [line("see ", B, " ok")],
   },
   {
     name: "a line break swapped for a mention",
     base: [line("see", br, "ok")],
     edit: [line("see", B, "ok")],
-    body: [line("see", br, "ok"), line("see", B, "ok")],
+    body: [line("see", B, "ok")],
   },
   {
     name: "a mention swapped for a line break",
     base: [line("see", A, "ok")],
     edit: [line("see", br, "ok")],
-    body: [line("see", A, "ok"), line("see", br, "ok")],
+    body: [line("see", br, "ok")],
   },
   {
     name: "a mention changed and a word deleted",
     base: [line("see it ", A, " ok")],
     edit: [line("see ", B, " ok")],
-    body: [line("see it ", A, " ok"), line("see ", B, " ok")],
+    body: [line("see ", B, " ok")],
   },
   {
     name: "a word made bold and another deleted",
     base: [line("one two three")],
     edit: [line("one ", bold("three"))],
-    body: [line("one two three"), line("one ", bold("three"))],
+    body: [line("one ", bold("three"))],
   },
   {
     name: "a heading's level changed and a word deleted",
     base: [heading(1, "one two")],
     edit: [heading(2, "one")],
-    body: [heading(1, "one two"), heading(2, "one")],
+    body: [heading(2, "one")],
   },
   {
     name: "a code block's language changed and a word deleted",
     base: [code("js", "one two")],
     edit: [code("ts", "one")],
-    body: [code("js", "one two"), code("ts", "one")],
+    body: [code("ts", "one")],
   },
   {
     name: "a task ticked and a word in it deleted",
     base: [tasks(task(false, "buy milk now"), task(false, "rest"))],
     edit: [tasks(task(true, "buy milk"), task(false, "rest"))],
-    body: [tasks(task(true, "buy milk now"), task(false, "rest"))],
+    body: [tasks(task(true, "buy milk"), task(false, "rest"))],
   },
-])("keeps $name", ({ base, edit, body }) => {
-  expect(placed(base, edit, base)).toBe(reads(...body));
-});
+])(
+  "applies $name in place when the served block is unchanged",
+  ({ base, edit, body }) => {
+    expect(placed(base, edit, base)).toBe(reads(...body));
+  },
+);
 
 it("ticks the task that someone else added a word to", () => {
   expect(
@@ -251,13 +295,13 @@ it.each<{ name: string; base: Json[]; edit: Edit; body: Json[] }>([
     name: "a tick beside a word deleted in another task",
     base: [tasks(task(false, "buy milk"), task(false, "rest well"))],
     edit: [tasks(task(true, "buy milk"), task(false, "rest"))],
-    body: [tasks(task(true, "buy milk"), task(false, "rest well"))],
+    body: [tasks(task(true, "buy milk"), task(false, "rest"))],
   },
 ])("places $name once", ({ base, edit, body }) => {
   expect(placed(base, edit, base)).toBe(reads(...body));
 });
 
-it.each<{ name: string; base: Json[]; edit: Edit }>([
+it.each<{ name: string; base: Json[]; edit: Json[] }>([
   {
     name: "a word",
     base: [line("one two", bold("three"))],
@@ -288,9 +332,12 @@ it.each<{ name: string; base: Json[]; edit: Edit }>([
     base: [line("see ", link("the whole page"), " ok")],
     edit: [line("see ", link("the page"), " ok")],
   },
-])("leaves one line where the writer only deleted $name", ({ base, edit }) => {
-  expect(placed(base, edit, base)).toBe(reads(...base));
-});
+])(
+  "applies deleting $name when the served block is unchanged",
+  ({ base, edit }) => {
+    expect(placed(base, edit, base)).toBe(reads(...edit));
+  },
+);
 
 it.each<{ name: string; base: Json[]; edit: Json[] }>([
   {
@@ -318,18 +365,26 @@ it.each<{ name: string; base: Json[]; edit: Json[] }>([
 });
 
 it.each([
-  { name: "left as it was", served: "buy milk now" },
-  { name: "added a word to", served: "buy milk now please" },
+  {
+    name: "left as it was (deletes in the unchanged paragraph)",
+    served: "buy milk now",
+    expected: "buy milk",
+  },
+  {
+    name: "added a word to (keeps their edited paragraph)",
+    served: "buy milk now please",
+    expected: "buy milk now please",
+  },
 ])(
   "leaves a task once that someone else ticked too and $name",
-  ({ served }) => {
+  ({ served, expected }) => {
     expect(
       placed(
         [tasks(task(false, "buy milk now"))],
         [tasks(task(true, "buy milk"))],
         [tasks(task(true, served))],
       ),
-    ).toBe(reads(tasks(task(true, served))));
+    ).toBe(reads(tasks(task(true, expected))));
   },
 );
 
@@ -338,4 +393,298 @@ it("places a typed letter although the server's line reads the same", () => {
   expect(placed([line("one two three")], edit, edit)).toBe(
     reads(...edit, ...edit),
   );
+});
+
+const known = line("alpha zwei one");
+
+it.each<{ name: string; base: Json[]; edit: Json[] }>([
+  {
+    name: "in the middle",
+    base: [known],
+    edit: [line("alpha zwei Zug one")],
+  },
+  {
+    name: "at the start",
+    base: [known],
+    edit: [line("Zug alpha zwei one")],
+  },
+  {
+    name: "at the end",
+    base: [known],
+    edit: [line("alpha zwei one Zug")],
+  },
+  {
+    name: "in the middle of another word",
+    base: [known],
+    edit: [line("alpha zwZugei one")],
+  },
+  {
+    name: "in the second of two equal lines",
+    base: [known, known],
+    edit: [known, line("alpha zwei Zug one")],
+  },
+  {
+    name: "in the first of two equal lines",
+    base: [known, known],
+    edit: [line("alpha zwei Zug one"), known],
+  },
+  {
+    name: "in an empty line",
+    base: [line("above"), line(), line("below")],
+    edit: [line("above"), line("Zug"), line("below")],
+  },
+  {
+    name: "before a bold word",
+    base: [line("alpha ", bold("zwei"), " one")],
+    edit: [line("alpha Zug ", bold("zwei"), " one")],
+  },
+  {
+    name: "in a bold word",
+    base: [line("alpha ", bold("zwei"), " one")],
+    edit: [line("alpha ", bold("zwZugei"), " one")],
+  },
+  {
+    name: "in bold in the middle",
+    base: [known],
+    edit: [line("alpha zwei ", bold("Zug"), " one")],
+  },
+  {
+    name: "before a mention",
+    base: [line("see it ", A, " ok")],
+    edit: [line("see Zug it ", A, " ok")],
+  },
+  {
+    name: "after a mention",
+    base: [line("see it ", A, " all ok")],
+    edit: [line("see it ", A, " all Zug ok")],
+  },
+  {
+    name: "in the middle of a heading",
+    base: [heading(1, "alpha one")],
+    edit: [heading(1, "alpha Zug one")],
+  },
+  {
+    name: "in the middle of code",
+    base: [code("js", "let a;\nlet b;")],
+    edit: [code("js", "let a;\nlet Zug;\nlet b;")],
+  },
+  {
+    name: "in the middle of a task",
+    base: [tasks(task(false, "buy milk now"), task(false, "rest"))],
+    edit: [tasks(task(false, "buy Zug milk now"), task(false, "rest"))],
+  },
+])("puts a word typed $name in the line", ({ base, edit }) => {
+  const { body, update } = place(base, edit, base);
+  expect(body).toBe(reads(...edit));
+  expect(deletesNothing(update)).toBe(true);
+});
+
+it.each([
+  { name: "before it", at: 6, text: "neu ", reads: "alpha neu zwei Zug one" },
+  { name: "at the end", at: 18, text: " neu", reads: "alpha zwei Zug one neu" },
+])(
+  "puts a word in the middle and another one $name in the line",
+  ({ at, text, reads: both }) => {
+    const { body, update } = place(
+      [known],
+      (written) => {
+        typeOver(11, 0, "Zug ")(written);
+        typeOver(at, 0, text)(written);
+      },
+      [known],
+    );
+    expect(body).toBe(reads(line(both)));
+    expect(deletesNothing(update)).toBe(true);
+  },
+);
+
+it.each<{ name: string; edit: Edit; served: Json[]; body: Json[] }>([
+  {
+    name: "a line someone else typed in",
+    edit: [line("alpha zwei Zug one")],
+    served: [line("alpha zwei one more")],
+    body: [line("alpha zwei one more"), line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line someone else deleted a word in",
+    edit: [line("alpha zwei Zug one")],
+    served: [line("alpha one")],
+    body: [line("alpha one"), line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line that has such a word already",
+    edit: [line("alpha zwei Zug one")],
+    served: [line("alpha zwei Zug one")],
+    body: [line("alpha zwei Zug one"), line("alpha zwei Zug one")],
+  },
+])("keeps $name and the writer's below it", ({ edit, served, body }) => {
+  expect(placed([known], edit, served)).toBe(reads(...body));
+});
+
+it.each<{ name: string; edit: Edit; body: Json[] }>([
+  {
+    name: "a line the writer deleted another word in",
+    edit: [line("alpha Zug one")],
+    body: [line("alpha Zug one")],
+  },
+  {
+    name: "a line a word of which the writer deleted and typed again",
+    edit: typeOver(6, 4, "zwei Zug"),
+    body: [line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line the writer typed two words in, and what is between them again",
+    edit: [line("alpha neu zwei Zug one")],
+    body: [line("alpha neu zwei Zug one")],
+  },
+  {
+    name: "a line whose text the writer's editor wrote anew",
+    edit: (body) => {
+      const paragraph = body.get(0);
+      if (!(paragraph instanceof Y.XmlElement))
+        throw new Error("expected a line");
+      paragraph.delete(0, 1);
+      paragraph.insert(0, [new Y.XmlText("alpha zwei Zug one")]);
+    },
+    body: [line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line the writer put a mention in the middle of",
+    edit: [line("alpha zwei ", A, " one")],
+    body: [line("alpha zwei ", A, " one")],
+  },
+  {
+    name: "a line the writer broke in the middle",
+    edit: [line("alpha zwei", br, " one")],
+    body: [line("alpha zwei", br, " one")],
+  },
+])(
+  "updates $name in place when the served block is unchanged",
+  ({ edit, body }) => {
+    expect(placed([known], edit, [known])).toBe(reads(...body));
+  },
+);
+
+it("keeps a word typed in the middle of a line someone else deleted", () => {
+  expect(
+    placed(
+      [line("above"), known, line("below")],
+      [line("above"), line("alpha zwei Zug one"), line("below")],
+      [line("above"), line("below")],
+    ),
+  ).toBe(reads(line("above"), line("alpha zwei Zug one"), line("below")));
+});
+
+it.each<{
+  name: string;
+  base: Json[];
+  edit: Json[];
+  served: Json[];
+  body: Json[];
+}>([
+  {
+    name: "a whole paragraph when unchanged",
+    base: [line("above"), line("remove me"), line("below")],
+    edit: [line("above"), line("below")],
+    served: [line("above"), line("remove me"), line("below")],
+    body: [line("above"), line("below")],
+  },
+  {
+    name: "a whole heading when unchanged",
+    base: [heading(2, "remove me"), line("below")],
+    edit: [line("below")],
+    served: [heading(2, "remove me"), line("below")],
+    body: [line("below")],
+  },
+  {
+    name: "a whole image block when unchanged",
+    base: [line("above"), image("A"), line("below")],
+    edit: [line("above"), line("below")],
+    served: [line("above"), image("A"), line("below")],
+    body: [line("above"), line("below")],
+  },
+  {
+    name: "a bullet list item while a colleague edited another item",
+    base: [bullets([line("first")], [line("remove me")], [line("third")])],
+    edit: [bullets([line("first")], [line("third")])],
+    served: [
+      bullets([line("first colleague")], [line("remove me")], [line("third")]),
+    ],
+    body: [bullets([line("first colleague")], [line("third")])],
+  },
+  {
+    name: "text inside a bullet list item while a colleague edited another item",
+    base: [bullets([line("alpha zwei one")], [line("second")])],
+    edit: [bullets([line("alpha zw one")], [line("second")])],
+    served: [bullets([line("alpha zwei one")], [line("second colleague")])],
+    body: [bullets([line("alpha zw one")], [line("second colleague")])],
+  },
+  {
+    name: "a task item while a colleague edited another task item",
+    base: [tasks(task(false, "remove me"), task(false, "keep"))],
+    edit: [tasks(task(false, "keep"))],
+    served: [tasks(task(false, "remove me"), task(false, "keep colleague"))],
+    body: [tasks(task(false, "keep colleague"))],
+  },
+  {
+    name: "a table row while a colleague edited another row",
+    base: [table(tableRow("r1c1", "r1c2"), tableRow("r2c1", "r2c2"))],
+    edit: [table(tableRow("r2c1", "r2c2"))],
+    served: [
+      table(tableRow("r1c1", "r1c2"), tableRow("r2c1 colleague", "r2c2")),
+    ],
+    body: [table(tableRow("r2c1 colleague", "r2c2"))],
+  },
+  {
+    name: "text inside a table cell while a colleague edited a sibling cell in the same row",
+    base: [table(tableRow("alpha zwei one", "right cell"))],
+    edit: [table(tableRow("alpha zw one", "right cell"))],
+    served: [table(tableRow("alpha zwei one", "right cell colleague"))],
+    body: [table(tableRow("alpha zw one", "right cell colleague"))],
+  },
+])("deletes $name", ({ base, edit, served, body }) => {
+  expect(placed(base, edit, served)).toBe(reads(...body));
+});
+
+it.each<{
+  name: string;
+  base: Json[];
+  edit: Json[];
+  served: Json[];
+}>([
+  {
+    name: "a paragraph a colleague edited",
+    base: [line("above"), line("remove me"), line("below")],
+    edit: [line("above"), line("below")],
+    served: [line("above"), line("remove me colleague"), line("below")],
+  },
+  {
+    name: "a word inside a paragraph a colleague edited",
+    base: [line("alpha zwei one")],
+    edit: [line("alpha zw one")],
+    served: [line("alpha zwei one colleague")],
+  },
+  {
+    name: "a word inside a table cell a colleague edited",
+    base: [table(tableRow("alpha zwei one", "right cell"))],
+    edit: [table(tableRow("alpha zw one", "right cell"))],
+    served: [table(tableRow("alpha zwei one colleague", "right cell"))],
+  },
+])(
+  "keeps $name when a colleague changed that same block",
+  ({ base, edit, served }) => {
+    const result = place(base, edit, served);
+    expect(result.body).toBe(reads(...served));
+    expect(result.update).toBeNull();
+  },
+);
+
+it("writes nothing when a pure deletion had already arrived", () => {
+  const result = place(
+    [line("alpha zwei one")],
+    [line("alpha zw one")],
+    [line("alpha zw one")],
+  );
+  expect(result.body).toBe(reads(line("alpha zw one")));
+  expect(result.update).toBeNull();
 });

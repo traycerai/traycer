@@ -8,13 +8,26 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, type ComponentType, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { NodeProps } from "@xyflow/react";
 import { parseHtmlSource } from "@traycer/html-source";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  clearCommentIds,
+  noteSavedTid,
+  noteStampedTid,
+} from "@/lib/comments/board-file-order";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type {
   CanvasElement,
@@ -459,6 +472,24 @@ describe("the editing stack over a real canvas document", () => {
       });
     });
 
+    it("asks the page for the text by place while the element's id is only live", async () => {
+      noteStampedTid("headline");
+      onTestFinished(clearCommentIds);
+      const { describeElement } = await selectedAndLoaded();
+      await doubleClick(headline());
+      const field = await screen.findByRole("textbox", {
+        name: "Edit element text",
+      });
+      describeElement.mockClear();
+      fireEvent.change(field, { target: { value: "Hello there" } });
+      fireEvent.keyDown(field, { code: "Enter" });
+      await waitFor(() => expect(pendingSaves).toHaveLength(1));
+
+      expect(describeElement).toHaveBeenCalledWith({
+        marker: headline().marker,
+      });
+    });
+
     it("adopts a double-clicked element that is not the selected one and opens its editor", async () => {
       await selectedAndLoaded();
       await doubleClick(paragraph());
@@ -877,6 +908,32 @@ describe("the editing stack over a real canvas document", () => {
         expect(texts()).toEqual(["Plain mixed word"]);
       });
 
+      it("stays for an id only the live page has until the file is known to have it", async () => {
+        noteStampedTid("p1");
+        onTestFinished(clearCommentIds);
+        const { view } = await unanswered(
+          "no answer",
+          { ...paragraph(), tid: "p1" },
+          "Plain mixed word",
+        );
+        // Another paragraph with that text, where the element was.
+        boardAt.set(NEXT, HTML.replace("</b> text", "</b> word"));
+        await view.replaceBoard(NEXT);
+        await boardIsRead(NEXT);
+        expect(texts()).toEqual(["Plain mixed word"]);
+
+        noteSavedTid("p1");
+        // The id takes room from the style, so the file keeps its length.
+        boardAt.set(
+          OTHER,
+          HTML.replace("--accent:#ff0000;--gap:12px", " ".repeat(13))
+            .replace("<p>", '<p data-tid="p1">')
+            .replace("</b> text", "</b> word"),
+        );
+        await view.replaceBoard(OTHER);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
+
       it("stays with its message on a board without the text, and can be sent again", async () => {
         const { view, field } = await unanswered("no answer", headline(), TEXT);
         boardAt.set(OTHER, HTML.replace("Welcome home", "Someone else"));
@@ -986,6 +1043,11 @@ describe("the editing stack over a real canvas document", () => {
       const { field } = await opened();
       await sends(field, "Hello there", "click elsewhere");
       await settleSave(0, { ok: false, reason: "stale", detail: REFUSAL });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      fireEvent.keyDown(field, { code: "Escape" });
+      expect(texts()).toEqual(["Hello there"]);
+
+      confirm.mockReturnValue(true);
       fireEvent.keyDown(field, { code: "Escape" });
       expect(texts()).toEqual([]);
 
@@ -1079,6 +1141,11 @@ describe("the editing stack over a real canvas document", () => {
 
       it("goes on Escape, and without a save when the text is back as it was", async () => {
         const { field } = await typedAndReplaced(headline());
+        const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+        fireEvent.keyDown(field, { code: "Escape" });
+        expect(texts()).toEqual(["Typed text"]);
+
+        confirm.mockReturnValue(true);
         fireEvent.keyDown(field, { code: "Escape" });
         expect(texts()).toEqual([]);
         cleanup();

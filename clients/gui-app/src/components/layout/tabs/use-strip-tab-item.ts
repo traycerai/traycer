@@ -35,6 +35,7 @@ import {
 } from "@/stores/auth/auth-store";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useEpicWaitingReason } from "@/hooks/epic/use-epic-activity-status";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   getEpicSessionHandleHostClient,
@@ -181,6 +182,8 @@ export interface StripTabItem {
  */
 function canEditEpicTabTitle(input: {
   readonly isEpicTab: boolean;
+  /** The assistant task keeps the name it was created with. */
+  readonly isAssistantTask: boolean;
   readonly permissionRole: PermissionRole | null;
   readonly localHome: boolean;
   readonly cloudAuthorized: boolean;
@@ -189,6 +192,7 @@ function canEditEpicTabTitle(input: {
 }): boolean {
   return (
     input.isEpicTab &&
+    !input.isAssistantTask &&
     !input.moving &&
     isEditableRole(input.permissionRole) &&
     (input.localHome || input.cloudAuthorized)
@@ -289,8 +293,10 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
   );
   const titleBusy = useRegisteredTaskTitleBusy(tabEpicId);
   const moving = useTaskMoveFreeze(tabEpicId ?? "") !== null;
+  const isAssistantTask = useIsAssistantTask(tabEpicId);
   const canEditTitle = canEditEpicTabTitle({
     isEpicTab: tab.kind === "epic",
+    isAssistantTask,
     permissionRole,
     localHome,
     cloudAuthorized,

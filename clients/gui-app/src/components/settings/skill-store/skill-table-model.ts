@@ -4,12 +4,11 @@ import {
   skillIsFollowed,
   type SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
-import type { TaskOrBotPlace } from "@/lib/skill-store/skill-store-words";
 import type {
-  BotPick,
-  SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
-import { botPlaceOf } from "@/lib/skill-store/skill-applies-to";
+  BotPlace,
+  TaskOrBotPlace,
+} from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   TRAYCER_SOURCE,
   ownedHere,
@@ -20,7 +19,7 @@ import {
   type ListRow,
 } from "./skill-list-model";
 import {
-  NEWEST_FIRST,
+  OPENING_BOT_VIEW,
   OPENING_VIEW,
   type SkillListView,
   type SkillSort,
@@ -31,6 +30,7 @@ import {
 export const COLUMN_NAMES: Readonly<Record<SkillSort["column"], string>> = {
   name: "Name",
   who: "Who gets it",
+  from: "Inherited from",
   source: "Source",
   changed: "Last changed",
 };
@@ -41,6 +41,7 @@ export const SORT_WORDS: Readonly<
 > = {
   name: ["A → Z", "Z → A"],
   who: ["Widest first", "Narrowest first"],
+  from: ["Nearest first", "Farthest first"],
   source: ["A → Z", "Z → A"],
   changed: ["Newest first", "Oldest first"],
 };
@@ -55,6 +56,8 @@ export type ValueMark =
       readonly kind: "bot";
       readonly chatId: string;
       readonly appearance: ChatAppearance | null;
+      /** The bot's task, where its sheet icon is read from; null when not said. */
+      readonly taskId: string | null;
     }
   | { readonly kind: "hidden-bot" }
   | { readonly kind: "repository" }
@@ -114,7 +117,10 @@ export function placeValue(
         : {
             key,
             label: place.name,
-            title: `Task · ${place.name}`,
+            title:
+              place.taskKind === "assistant"
+                ? place.name
+                : `Task · ${place.name}`,
             mark: { kind: "task" },
           };
     case "bot":
@@ -133,6 +139,7 @@ export function placeValue(
           kind: "bot",
           chatId: place.chatId,
           appearance: place.appearance,
+          taskId: place.taskId,
         },
       };
   }
@@ -169,31 +176,58 @@ export interface TableValue extends ColumnValue {
 /** The rows and what each column of them can be filtered and grouped by. */
 export interface TableContents {
   readonly environment: SkillsPickEnvironment;
+  /** Whose skills these are; null in the whole list. */
+  readonly bot: BotPlace | null;
   readonly rows: readonly ListRow[];
+  /** None for a column the table does not have (`secondColumn`). */
   readonly values: Readonly<Record<ValueColumn, readonly TableValue[]>>;
 }
 
-/** `openedFor` is offered though no skill may be set on it or on its task: the bot the list was opened for. */
+/** The whole list: `rows` as they are. */
 export function tableContents(
   environment: SkillsPickEnvironment,
   rows: readonly ListRow[],
-  openedFor: BotPlace | null,
 ): TableContents {
   return {
     environment,
+    bot: null,
     rows,
     values: {
-      who: whoValues(environment, [
-        ...rows.flatMap((row) => row.places),
-        ...(openedFor === null ? [] : [openedFor]),
-      ]),
+      who: whoValues(
+        environment,
+        rows.flatMap((row) => row.places),
+      ),
+      from: [],
       source: sourceValues(environment, rows),
     },
   };
 }
 
+/** One bot's table: the ones of the environment's rows that reach it. */
+export function botTableContents(
+  environment: SkillsPickEnvironment,
+  bot: BotPlace,
+  environmentRows: readonly ListRow[],
+): TableContents {
+  const rows = rowsOfBot(bot, environmentRows);
+  return {
+    environment,
+    bot,
+    rows,
+    values: {
+      who: [],
+      from: fromValues(environment, bot, rows),
+      source: sourceValues(environment, rows),
+    },
+  };
+}
+
+/** What stands between a table's Name and Source. */
+export function secondColumn({ bot }: TableContents): "who" | "from" {
+  return bot === null ? "who" : "from";
+}
+
 type TaskPlace = Extract<TaskOrBotPlace, { kind: "factory" }>;
-type BotPlace = Extract<TaskOrBotPlace, { kind: "bot" }>;
 
 /** The whole environment, Everywhere, then each task by name, with its bots by name. */
 function whoValues(
@@ -257,6 +291,53 @@ function byName(a: TaskOrBotPlace, b: TaskOrBotPlace): number {
   return a.name.localeCompare(b.name);
 }
 
+/**
+ * The bot's own, its task, the environment and Everywhere, in that order. A
+ * level no skill comes from is left out.
+ */
+function fromValues(
+  environment: SkillsPickEnvironment,
+  bot: BotPlace,
+  rows: readonly ListRow[],
+): readonly TableValue[] {
+  const levels = new Map(
+    rows
+      .map((row) => nearestPlace(bot, row))
+      .sort((a, b) => distanceTo(bot, a) - distanceTo(bot, b))
+      .map((place) => [placeKey(place), place]),
+  );
+  return [...levels.values()].map((place) => {
+    const { key, label, mark } = inheritedValue(environment, place);
+    return { key, label, mark, keys: [key], bots: [] };
+  });
+}
+
+/** Where the bot has a skill of its table from, as its cell, its filter and its heading name it. */
+export function fromValue(
+  environment: SkillsPickEnvironment,
+  bot: BotPlace,
+  row: ListRow,
+): PlaceValue {
+  return inheritedValue(environment, nearestPlace(bot, row));
+}
+
+function inheritedValue(
+  environment: SkillsPickEnvironment,
+  place: SkillPlace,
+): PlaceValue {
+  const value = placeValue(environment, place);
+  switch (place.kind) {
+    case "bot":
+      return { ...value, label: "Own", title: "Own" };
+    case "environment":
+    case "all_environments":
+      return { ...value, label: environment.name };
+    case "factory":
+    case "all_users":
+      return value;
+  }
+}
+
 /** "Made here", each repository, in Personal each team, then Traycer. */
 function sourceValues(
   environment: SkillsPickEnvironment,
@@ -278,11 +359,18 @@ function sourceValues(
 }
 
 function keysIn(
-  { environment }: TableContents,
+  { environment, bot }: TableContents,
   column: ValueColumn,
   row: ListRow,
 ): readonly string[] {
-  return column === "who" ? whoKeys(row) : [sourceKey(environment, row)];
+  switch (column) {
+    case "who":
+      return whoKeys(row);
+    case "from":
+      return bot === null ? [] : [placeKey(nearestPlace(bot, row))];
+    case "source":
+      return [sourceKey(environment, row)];
+  }
 }
 
 /**
@@ -297,12 +385,16 @@ export function ticksInTable(
     const keys = new Set(table.values[column].flatMap((value) => value.keys));
     return new Set([...ticks[column]].filter((key) => keys.has(key)));
   };
-  return { who: known("who"), source: known("source") };
+  return {
+    who: known("who"),
+    from: known("from"),
+    source: known("source"),
+  };
 }
 
 /**
  * The rows the search and the ticks leave: any ticked value of a column, in
- * both columns. `except` leaves one column's ticks out, for what ticking a
+ * every column. `except` leaves one column's ticks out, for what ticking a
  * value of it would show.
  */
 export function matchingRows(
@@ -319,6 +411,7 @@ export function matchingRows(
     (row) =>
       rowMatches(row, search) &&
       letsThrough("who", row) &&
+      letsThrough("from", row) &&
       letsThrough("source", row),
   );
 }
@@ -377,13 +470,15 @@ export function tickedNames(
   });
 }
 
-/** A click on a head: its own order, then that turned round, then newest first again. */
+/** A click on a head: its own order, then that turned round, then as the table opens again. */
 export function nextSort(
+  { bot }: TableContents,
   sort: SkillSort,
   column: SkillSort["column"],
 ): SkillSort {
   if (sort.column !== column) return { column, reversed: false };
-  return sort.reversed ? NEWEST_FIRST : { column, reversed: true };
+  if (!sort.reversed) return { column, reversed: true };
+  return (bot === null ? OPENING_VIEW : OPENING_BOT_VIEW).sort;
 }
 
 /** Equal rows stand newest first, then by name. */
@@ -414,6 +509,13 @@ function comparatorOf(
     case "who": {
       const width = widthOf(table.values.who);
       return (a, b) => width(a) - width(b);
+    }
+    case "from": {
+      const level = (row: ListRow) =>
+        table.values.from.findIndex(({ key }) =>
+          keysIn(table, "from", row).includes(key),
+        );
+      return (a, b) => level(a) - level(b);
     }
     case "source": {
       const label = (row: ListRow) => sourceValue(table.environment, row).label;
@@ -496,82 +598,76 @@ function howItComes(table: TableContents, value: TableValue): RowGroup["how"] {
     : "Imported";
 }
 
-/** A repository's heading starts folded, unless that repository is ticked. */
+/**
+ * A repository's heading starts folded, and in a bot's table the environment's
+ * and Everywhere's, unless it is ticked.
+ */
 export function isFolded(
   { value }: RowGroup,
+  column: ValueColumn,
   { folding, ticks }: Pick<SkillListView, "folding" | "ticks">,
 ): boolean {
   const set = folding.pressed.get(value.key) ?? folding.every;
   if (set !== null) return set === "folded";
-  return value.mark?.kind === "repository" && !ticks.source.has(value.key);
-}
-
-/** The list filtered to what reaches a bot: the whole environment's skills, Everywhere's, its task's and its own. */
-export function viewForBot(bot: BotPick): SkillListView {
-  const place = botPlaceOf(bot);
-  const reachedBy: readonly SkillPlace[] = [
-    { kind: "environment" },
-    { kind: "all_users" },
-    taskOf(place),
-    place,
-  ];
-  const who = new Set(reachedBy.map(placeKey));
-  return {
-    ...OPENING_VIEW,
-    ticks: { ...OPENING_VIEW.ticks, who },
-    openedFor: { bot: place, who },
-  };
+  if (ticks[column].has(value.key)) return false;
+  const kind = value.mark?.kind;
+  return (
+    kind === "repository" ||
+    (column === "from" && (kind === "environment" || kind === "everywhere"))
+  );
 }
 
 /**
- * The rows with "not in use" as this bot has it: of several skills with one
- * name it gets the nearest, and of two equally near the lower id. The order is
- * the store's own (`skill-precedence.ts` in the services' repository).
+ * The rows that reach the bot, with "not in use" as this bot has it: of several
+ * skills with one name it gets the nearest, and of two equally near the lower
+ * id. The order is the store's own (`skill-precedence.ts` in the services'
+ * repository), where Traycer's skills come after Everywhere's.
  */
-export function markedForBot(
+function rowsOfBot(
   bot: BotPlace,
-  rows: readonly ListRow[],
+  environmentRows: readonly ListRow[],
 ): readonly ListRow[] {
-  const reaches = (row: ListRow) =>
-    distanceTo(bot, row) !== Number.POSITIVE_INFINITY;
+  const rows = environmentRows.filter((row) =>
+    row.places.some((place) => Number.isFinite(distanceTo(bot, place))),
+  );
+  const precedence = (row: ListRow) =>
+    row.skill === null ? 5 : distanceTo(bot, nearestPlace(bot, row));
   const used = new Map<string, ListRow>();
-  for (const row of rows
-    .filter(reaches)
-    .sort(
-      (a, b) =>
-        distanceTo(bot, a) - distanceTo(bot, b) || (a.key < b.key ? -1 : 1),
-    ))
+  for (const row of [...rows].sort(
+    (a, b) => precedence(a) - precedence(b) || (a.key < b.key ? -1 : 1),
+  ))
     if (!used.has(row.name)) used.set(row.name, row);
   return rows.map((row) => {
     const winner = used.get(row.name);
-    return winner === undefined || winner === row || !reaches(row)
+    return winner === undefined || winner === row
       ? row
       : { ...row, notInUse: { usedInstead: winner.skill } };
   });
 }
 
-function distanceTo(bot: BotPlace, row: ListRow): number {
-  if (row.skill === null) return 5;
-  return Math.min(
-    ...row.places.map((place) => {
-      switch (place.kind) {
-        case "bot":
-          return placeKey(place) === placeKey(bot)
-            ? 0
-            : Number.POSITIVE_INFINITY;
-        case "factory":
-          return placeKey(place) === placeKey(taskOf(bot))
-            ? 1
-            : Number.POSITIVE_INFINITY;
-        case "environment":
-          return 2;
-        case "all_environments":
-          return 3;
-        case "all_users":
-          return 4;
-      }
-    }),
+/** The nearest of a skill's places that reaches the bot. */
+function nearestPlace(bot: BotPlace, { places }: ListRow): SkillPlace {
+  return places.reduce((nearest, place) =>
+    distanceTo(bot, place) < distanceTo(bot, nearest) ? place : nearest,
   );
+}
+
+/** How far a place is from the bot, from its own to Everywhere; infinite for one that does not reach it. */
+function distanceTo(bot: BotPlace, place: SkillPlace): number {
+  switch (place.kind) {
+    case "bot":
+      return placeKey(place) === placeKey(bot) ? 0 : Number.POSITIVE_INFINITY;
+    case "factory":
+      return placeKey(place) === placeKey(taskOf(bot))
+        ? 1
+        : Number.POSITIVE_INFINITY;
+    case "environment":
+      return 2;
+    case "all_environments":
+      return 3;
+    case "all_users":
+      return 4;
+  }
 }
 
 /** More tasks and bots than this, and the filter's list gets a search. */

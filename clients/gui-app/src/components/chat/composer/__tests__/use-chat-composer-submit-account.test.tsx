@@ -203,6 +203,7 @@ function mountComposer(
         hasPendingApprovals: false,
         sendDisabled: false,
         sendDisabledHint: null,
+        sendNoticeRef: null,
         workspaceBlocked: false,
         imagesUnsupported: false,
         attachmentPreparationPending: false,
@@ -210,6 +211,7 @@ function mountComposer(
         onSideChat: null,
         targetHostId: host.hostId,
         queueEditTargetId: null,
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
       }),
     {

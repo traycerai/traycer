@@ -34,7 +34,7 @@
  *
  * P1.1 landed the kernel, its inventory and its attach choreography with the
  * producers deliberately unwired; P1.3 wired them through
- * {@link TransportEvidenceReporter}, which this class declares `implements`
+ * {@link SelectionEvidenceTarget}, which this class declares `implements`
  * against so a signature drift fails the build rather than silently orphaning
  * a producer. The transports feeding it are the remote session's connect loop
  * (`host-transport/remote/remote-session.ts` - one `reportDial*` per connect
@@ -71,7 +71,7 @@ import {
   WAKE_SETTLE_MS,
   type AuthorityLog,
 } from "./selection-authority-engine";
-import { type TransportEvidenceReporter } from "./transport-evidence";
+import { type SelectionEvidenceTarget } from "./transport-evidence";
 
 /**
  * Windows render the authority's aggregated leases and selection.
@@ -147,7 +147,7 @@ interface HeldReport {
  * the authority subscriptions and performs the attach that carries the
  * window's complete live-session inventory.
  */
-export class SelectionEvidenceKernel implements TransportEvidenceReporter {
+export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
   private readonly options: SelectionEvidenceKernelOptions;
   /**
    * The window's live sessions, keyed by the reporter-generated sessionId.
@@ -691,6 +691,14 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     } else {
       this.pendingFinalStops.push(report);
     }
+  }
+
+  reportNobodySignedIn(hostId: string): void {
+    void this.options.client.reportEvidence({
+      kind: "nobody-signed-in",
+      hostId,
+      at: this.options.now(),
+    });
   }
 
   // ------------------------------------------------------------- internals

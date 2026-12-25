@@ -114,7 +114,10 @@ import {
 } from "./manager/browser-view-guest-rest";
 import { BrowserViewPagePrompts } from "./manager/browser-view-page-prompts";
 import { BrowserViewPasskeyPickers } from "./manager/browser-view-passkey-pickers";
-import { isRemotePartitionSession } from "./remote-network/remote-networks";
+import {
+  isRemotePartitionSession,
+  mayBeSignedByPartitionsMachine,
+} from "./remote-network/remote-networks";
 import {
   BrowserViewNativeCapture,
   type BrowserViewNativeDialogEvent,
@@ -637,6 +640,7 @@ export class BrowserViewManager {
     });
     this.entryFactory = new BrowserViewEntryFactory({
       entries: this.entries,
+      throttling: this.guestThrottling,
       annotations: this.annotations,
       find: this.find,
       observeGuestMouse: (entry, mouse, sender) =>
@@ -1378,7 +1382,7 @@ export class BrowserViewManager {
       command.kind === "cdpDispatchTouchEvent" &&
       input.target.kind === "root"
     ) {
-      debugSession.touchArrived(command);
+      debugSession.touchArrived(command, input.sendsFingerPairs);
     }
     if (
       command.kind === "cdpApplyTextEdit" &&
@@ -1894,6 +1898,17 @@ export class BrowserViewManager {
   ): void {
     const entry = this.findEntryByWebContentsId(change.webContentsId);
     if (entry === null || entry.surface === null) return;
+    // The page shows the plain error: trusting this certificate by hand would
+    // trust it in every tab here, and in other apps, not for this machine only.
+    if (
+      change.error === "net::ERR_CERT_AUTHORITY_INVALID" &&
+      mayBeSignedByPartitionsMachine(
+        entry.webContents.session,
+        change.certificatePem,
+      )
+    ) {
+      return;
+    }
     const tileChange: BrowserViewCertificateErrorChange = {
       ...toTileKey(entry.surface),
       certificateErrorId: change.certificateErrorId,

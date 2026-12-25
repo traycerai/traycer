@@ -7,8 +7,9 @@ import {
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import {
-  sandboxCardRestingRetentionLine,
   sandboxCardActions,
+  sandboxCardIdleSettingsOffered,
+  sandboxCardKeepOffered,
   sandboxFrozenLine,
   sandboxGuestConfigFailure,
   sandboxHeaderFailureLine,
@@ -286,6 +287,104 @@ describe("sandboxHeaderFailureLine", () => {
     ).toBe("The sandbox image failed verification. The sandbox was stopped.");
   });
 
+  it.each([
+    ["stopped", "start:firecracker-node-unanswered"],
+    ["suspended", "resume:firecracker-node-unanswered"],
+  ] as const)(
+    "tells a %s row whose wake went unanswered (%s) that it may still start",
+    (state, failureCode) => {
+      expect(lineOf(state, { failureCode }, false)).toBe(
+        "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+      );
+    },
+  );
+
+  it.each([
+    [
+      "stopped",
+      "start:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    ["suspended", "resume:firecracker-node-slot-unavailable", null],
+  ] as const)(
+    "distinguishes files still saving from plain no-room on a %s row (%s)",
+    (state, failureCode, withoutFlag) => {
+      expect(
+        lineOf(
+          state,
+          {
+            failureCode,
+            operation: sandboxOperationFixture({
+              state,
+              outcomeCause: "failure",
+              outcomeDetail: failureCode,
+              filesStillSaving: true,
+            }),
+          },
+          false,
+        ),
+      ).toBe(
+        "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+      );
+      expect(
+        lineOf(
+          state,
+          {
+            failureCode,
+            operation: sandboxOperationFixture({
+              state,
+              outcomeCause: "failure",
+              outcomeDetail: failureCode,
+            }),
+          },
+          false,
+        ),
+      ).toBe(withoutFlag);
+      expect(lineOf(state, { failureCode, operation: null }, false)).toBe(
+        withoutFlag,
+      );
+    },
+  );
+
+  it("leaves a suspended row silent for unrelated, missing, cancelled or frozen failure codes", () => {
+    expect(
+      lineOf("suspended", { failureCode: "resume:provider-timeout" }, false),
+    ).toBeNull();
+    expect(
+      lineOf("suspended", { failureCode: "suspend-unanswered" }, false),
+    ).toBeNull();
+    expect(
+      lineOf(
+        "suspended",
+        { failureCode: "resume:firecracker-node-template-mismatch" },
+        false,
+      ),
+    ).toBeNull();
+    expect(
+      lineOf(
+        "suspended",
+        {
+          failureCode: "resume:firecracker-node-unanswered",
+          operation: sandboxOperationFixture({
+            fromState: "resuming",
+            state: "suspended",
+            outcomeCause: "failure",
+            outcomeDetail: "capacity-wait-cancelled",
+          }),
+        },
+        false,
+      ),
+    ).toBeNull();
+    expect(lineOf("suspended", { failureCode: null }, false)).toBeNull();
+    expect(
+      lineOf(
+        "suspended",
+        { failureCode: "resume:firecracker-node-unanswered" },
+        true,
+      ),
+    ).toBeNull();
+  });
+
   it("says nothing for a stopped row with no failure code", () => {
     expect(lineOf("stopped", null, false)).toBeNull();
     expect(lineOf("stopped", { failureCode: null }, false)).toBeNull();
@@ -448,7 +547,7 @@ describe("sandboxIdleLine", () => {
         summaryOf({ kind: "automation", idleMinutes: 30 }),
         "awake",
       ),
-    ).toBe("Stops after 30 min idle · files kept · the next shell starts it");
+    ).toBe("Stops after 30 min · files kept · the next shell starts it");
   });
 
   it("keeps only the period for a released Automations row, whose state line says the rest", () => {
@@ -457,34 +556,34 @@ describe("sandboxIdleLine", () => {
         summaryOf({ kind: "automation", idleMinutes: 30 }),
         "released",
       ),
-    ).toBe("Stops after 30 min idle");
+    ).toBe("Stops after 30 min");
   });
 
   it("says Suspends for a normal row and an agent's, and Destroyed for a failed agent's", () => {
     expect(
       sandboxIdleLine(summaryOf({ burst: false, idleMinutes: 30 }), "awake"),
-    ).toBe("Suspends after 30 min idle");
+    ).toBe("Suspends after 30 min");
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "awake"),
-    ).toBe("Suspends after 30 min idle");
+    ).toBe("Suspends after 30 min");
     expect(
       sandboxIdleLine(
         summaryOf({ burst: true, idleMinutes: 30, state: "failed" }),
         "failed",
       ),
-    ).toBe("Destroyed after 30 min idle");
+    ).toBe("Destroyed after 30 min");
   });
 
   it("takes the 10-minute default when the row sets no idle period", () => {
     expect(sandboxIdleLine(summaryOf({ idleMinutes: null }), "awake")).toBe(
-      "Suspends after 10 min idle",
+      "Suspends after 10 min",
     );
     expect(
       sandboxIdleLine(
         summaryOf({ burst: true, idleMinutes: null, state: "failed" }),
         "failed",
       ),
-    ).toBe("Destroyed after 10 min idle");
+    ).toBe("Destroyed after 10 min");
   });
 
   it("words an hour boundary, a whole number of hours and a fractional one", () => {
@@ -753,92 +852,39 @@ describe("sandboxBilledPriceField", () => {
   });
 });
 
-describe("sandboxCardRestingRetentionLine", () => {
-  const date = Date.UTC(2027, 0, 15, 12);
-  const dated = summaryOf({ state: "suspended", destroyAt: date });
-
-  it("omits the policy when only the resolved row is frozen", () => {
-    expect(
-      sandboxCardRestingRetentionLine(
-        { ...dated, frozen: false },
-        "suspended",
-        true,
-        false,
-      ),
-    ).toBeNull();
-  });
-
-  it.each([null, date])(
-    "withholds the cached policy when the registry supplies lifecycle (deadline %s)",
-    (destroyAt) => {
-      expect(
-        sandboxCardRestingRetentionLine(
-          { ...dated, frozen: false, destroyAt },
-          "suspended",
-          false,
-          true,
-        ),
-      ).toBeNull();
-    },
-  );
-
+describe("sandboxCardIdleSettingsOffered", () => {
   it.each(HOST_SANDBOX_STATES)(
-    "only gives the removal date at rest (%s)",
+    "offers the change only once awake or at rest (%s)",
     (state) => {
-      const expected =
-        state === "suspended" || state === "stopped"
-          ? `Will be removed on ${formatSandboxDate(date, true)}`
-          : null;
-      expect(sandboxCardRestingRetentionLine(dated, state, false, false)).toBe(
-        expected,
-      );
       expect(
-        sandboxCardRestingRetentionLine(
-          { ...dated, state },
-          null,
-          false,
-          false,
-        ),
-      ).toBe(expected);
+        sandboxCardIdleSettingsOffered(summaryOf({ state }), state, false),
+      ).toBe(["awake", "suspended", "stopped"].includes(state));
     },
   );
 
-  it.each([
-    [0, "Kept until you destroy it"],
-    [null, "Kept until you destroy it"],
-    [10_080, "Destroyed after 7 days suspended or stopped"],
-  ] as const)(
-    "describes resting retention before a deadline is stamped (%s)",
-    (period, line) => {
+  it.each([{ kind: "automation" }, { burst: true, setupBuild: true }] as const)(
+    "offers none for %o",
+    (overrides) => {
       expect(
-        sandboxCardRestingRetentionLine(
-          {
-            ...dated,
-            destroyAt: null,
-            destroyAfterRestingMinutes: period,
-          },
-          null,
-          false,
-          false,
-        ),
-      ).toBe(line);
+        sandboxCardIdleSettingsOffered(summaryOf(overrides), "awake", false),
+      ).toBe(false);
+    },
+  );
+});
+
+describe("sandboxCardKeepOffered", () => {
+  it.each(HOST_SANDBOX_STATES)(
+    "claims an agent's sandbox only while it can still be used (%s)",
+    (state) => {
+      expect(
+        sandboxCardKeepOffered(summaryOf({ burst: true, state }), state, false),
+      ).toBe(!["failed", "destroying", "destroyed"].includes(state));
     },
   );
 
-  it.each([
-    { frozen: true },
-    { withdrawalEndsAt: date },
-    { kind: "automation" },
-    { burst: true, setupBuild: true },
-    { burst: true, destroyAt: null, destroyAfterRestingMinutes: null },
-  ] as const)("omits a resting policy for %o", (overrides) => {
+  it("offers no Keep while the state is unknown", () => {
     expect(
-      sandboxCardRestingRetentionLine(
-        { ...dated, ...overrides },
-        null,
-        false,
-        false,
-      ),
-    ).toBeNull();
+      sandboxCardKeepOffered(summaryOf({ burst: true }), null, false),
+    ).toBe(false);
   });
 });

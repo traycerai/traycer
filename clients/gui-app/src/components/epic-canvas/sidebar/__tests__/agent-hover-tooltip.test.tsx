@@ -43,6 +43,10 @@ import {
   shortPriceLabel,
   TASK_FILES,
 } from "@/lib/sandboxes/sandbox-strings";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 /**
  * Only the nondeterministic boundaries are replaced: the cloud reads, the host
@@ -80,7 +84,6 @@ const h = vi.hoisted(() => {
     configurations: SandboxConfigurations;
     queriedMethods: string[];
     setPanel: Mock;
-    openDetails: Mock;
     openTile: Mock;
     chats: Record<string, HoverEpicChat>;
   } = {
@@ -101,7 +104,6 @@ const h = vi.hoisted(() => {
     configurations: NO_CONFIGURATIONS,
     queriedMethods: [],
     setPanel: vi.fn(),
-    openDetails: vi.fn(),
     openTile: vi.fn(),
     chats: {
       "agent-1": { id: "agent-1", hostId: "host-t", title: "Reviewer" },
@@ -111,6 +113,16 @@ const h = vi.hoisted(() => {
   };
   return state;
 });
+
+const EPIC_ID = "epic-1";
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
 
 const viewport = vi.hoisted(() => ({ phone: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
@@ -255,9 +267,6 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
   useEpicLeftPanelStore: (selector: (state: unknown) => unknown) =>
     selector({ setActivePanelIdAndExpand: h.setPanel }),
 }));
-vi.mock("@/stores/sandboxes/sandbox-details-store", () => ({
-  openSandboxDetails: h.openDetails,
-}));
 vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
   SandboxKeepDialog: (props: { readonly sandbox: { readonly id: string } }) => (
     <div data-testid="keep-dialog">{props.sandbox.id}</div>
@@ -308,7 +317,7 @@ function hoverTree(overrides: HoverOverrides) {
     <TooltipProvider>
       <AgentHoverTooltip
         trigger={<button type="button">Reviewer</button>}
-        epicId="epic-1"
+        epicId={EPIC_ID}
         nodeId="agent-1"
         nodeName="Reviewer"
         hostId={overrides.hostId}
@@ -352,7 +361,7 @@ afterEach(() => {
     personalEnvironmentId: null,
   };
   h.setPanel.mockClear();
-  h.openDetails.mockClear();
+  clearSandboxPageRequest();
   h.openTile.mockClear();
   h.chats = {
     "agent-1": { id: "agent-1", hostId: "host-t", title: "Reviewer" },
@@ -361,6 +370,7 @@ afterEach(() => {
   };
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   viewport.phone = false;
+  assistant.task = false;
 });
 
 /**
@@ -443,7 +453,7 @@ describe("AgentHoverTooltip", () => {
               Reviewer
             </button>
           }
-          epicId="epic-1"
+          epicId={EPIC_ID}
           nodeId="agent-1"
           nodeName="Reviewer"
           hostId={null}
@@ -1003,7 +1013,7 @@ describe("AgentHoverTooltip host section", () => {
     expect(screen.queryByRole("button", { name: "Creator, build" })).toBeNull();
     expect(h.refetchAgents).toHaveBeenCalled();
     expect(h.refetchTerminals).toHaveBeenCalled();
-    expect(h.openDetails).not.toHaveBeenCalled();
+    expect(useSandboxPageRequestStore.getState().request).toBeNull();
     for (const name of ["Open terminal", "Files", "Details"]) {
       expect(screen.getByRole("button", { name })).toBeDefined();
     }
@@ -1056,6 +1066,19 @@ describe("AgentHoverTooltip host section", () => {
     await userEvent.click(screen.getByRole("button", { name: "Files" }));
 
     expect(h.setPanel).toHaveBeenCalledWith("tab-1", "file-tree");
+  });
+
+  it("leaves a sandbox host's Files button out in the assistant task, which has no File Tree", () => {
+    assistant.task = true;
+    h.sandboxes = [sandboxRow({})];
+    renderAgent({
+      hostId: "host-sbx",
+      ownerKind: "chat",
+      ownerHostUnreachable: false,
+    });
+
+    expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open terminal" })).toBeDefined();
   });
 
   describe("a task-only host's task files button, by the Artifacts panel", () => {
@@ -1481,7 +1504,11 @@ describe("AgentHoverTooltip host section", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(h.openDetails).toHaveBeenCalledWith("sbx-1");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-1",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it("shows only the approved label, configuration, reach and task files for a task-only host", async () => {
@@ -1616,8 +1643,8 @@ describe("AgentHoverTooltip host section", () => {
       "team-box was destroyed on Oct 27 at 06:21 by Ada. Its files are gone; this conversation stays readable.",
     );
     // A destroyed host has no sandbox row to open: the viewer's sandbox
-    // details are never asked for.
-    expect(h.openDetails).not.toHaveBeenCalled();
+    // page is never asked for.
+    expect(useSandboxPageRequestStore.getState().request).toBeNull();
   });
 
   it("names the configuration generically when the viewer is not in the team, and omits the reach sentence for a reachable host", async () => {

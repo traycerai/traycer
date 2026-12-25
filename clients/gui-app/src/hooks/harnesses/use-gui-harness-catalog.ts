@@ -388,7 +388,7 @@ function invalidateAutoJudgeOnAutomaticInputs(
 export function useGuiHarnessesQueryForClient(
   client: HostClient<HostRpcRegistry> | null,
   activity: QueryActivityOptions,
-): UseQueryResult<CachedGuiHarnessesResponse, HostRpcError> {
+): SingleHostQueryResult<CachedGuiHarnessesResponse> {
   return useHostQueryWithResponseMap<
     HostRpcRegistry,
     "agent.gui.listHarnesses",

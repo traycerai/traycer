@@ -168,6 +168,7 @@ describe("SideTabHoverCardBody", () => {
           "agent-1": chatProjection("agent-1", {
             title: "",
             parentId: "parent-1",
+            parentKind: "chat",
           }),
         },
       },

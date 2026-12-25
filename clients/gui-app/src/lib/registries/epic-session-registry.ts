@@ -15,7 +15,6 @@ import { getEpicRuntimeWorkerFactoryOverride } from "./epic-runtime-worker-facto
 import {
   OpenEpicSessionRegistry,
   type RetainedHandleIdentity,
-  type UnsyncedEditsEntry,
 } from "@/stores/epics/open-epic/session-registry";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { heldBodyJournal } from "@/lib/persist/held-body-journal";
@@ -33,6 +32,7 @@ export {
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -212,6 +212,17 @@ export function getEpicSessionHandleHostClient(
 export const handleStreamClients = new WeakMap<
   OpenEpicStoreHandle,
   IHostStreamClient<HostStreamRpcRegistry>
+>();
+
+/**
+ * Where the artifact index store opened beside a handle is charged: the book
+ * of the runtime the handle was built with. Beside {@link handleStreamClients}
+ * for its reason. A handle with no entry (one a test built) opens an index
+ * store that nothing charges.
+ */
+export const handleArtifactIndexAccounts = new WeakMap<
+  OpenEpicStoreHandle,
+  ArtifactIndexAccount
 >();
 
 /**
@@ -873,26 +884,28 @@ export function useEpicLocalHomeReading(epicId: string): EpicLocalHomeReading {
   );
 }
 
+/** Whether edits kept on the device still wait to be put back in this document. */
+export function useHasWaitingHeldEdits(
+  epicId: string,
+  artifactId: string,
+): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) => registry.subscribe(listener),
+    [],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => registry.hasWaitingHeldEdits(epicId, artifactId),
+    () => false,
+  );
+}
+
 /**
  * True when the Epic session for `epicId` currently has unsynced edits
  * that the host has not yet proven coverage for.
  */
 export function epicHasUnsyncedEdits(epicId: string): boolean {
   return registry.hasUnsyncedEdits(epicId);
-}
-
-/**
- * The epics holding work that can NEVER reach a server.
- *
- * Distinct from {@link epicHasUnsyncedEdits}, which asks whether there is
- * unsynced work at all. This asks whether that work is still SAVEABLE, and it
- * is the only honest basis for destroying it without asking: a dirty live
- * session drains through its transport, a buffer retained across a host
- * re-point had `detachTransport()` called on it and no epic `Y.Doc` has local
- * persistence anywhere, so the transport was its only route out.
- */
-export function unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
-  return registry.unsyncableWork();
 }
 
 /**

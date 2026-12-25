@@ -1,4 +1,7 @@
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostListItem,
   HostRegistryKind,
@@ -101,8 +104,8 @@ export interface HostScopeOption {
  * What a sandbox row knows about its sandbox. `state` and `frozen` come with
  * the host list; `summary` is the control plane's row (`GET /api/sandboxes`),
  * which alone says whether the sandbox is `burst`, and is `null` until that
- * list has answered. A picker reads `null` as "might be burst" and leaves the
- * row out (see `hostOptionPickerGroup`).
+ * list has answered. A picker reads `null` as "might be the Automations host"
+ * and leaves the row out (see `hostOptionPickerGroup`).
  */
 export interface HostScopeSandbox {
   readonly state: HostSandboxState | null;
@@ -777,6 +780,12 @@ export function unavailableHostOption(
     kind: null,
     sandbox: null,
   };
+}
+
+/** What a composer shows as its host while no computer can take its work. */
+export function noComputerOption(): HostScopeOption {
+  const none = unavailableHostOption(POOL_HOST_ID, "No computer");
+  return { ...none, health: { ...none.health, state: "unknown", label: "" } };
 }
 
 /** Keep a selected host visible while its fleet or directory row is pending. */

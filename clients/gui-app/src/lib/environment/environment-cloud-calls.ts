@@ -1,11 +1,11 @@
-import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
-import { normaliseConfigurationItemsResponse } from "@traycer-clients/shared/environment/configuration-item-os";
 import type {
   AuthnSecretsCreateResponse,
   AuthnSecretsReplaceValueResponse,
+  SecretsList,
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import {
   EnvironmentCloudError,
+  EnvironmentTransportError,
   GithubToolsRefusal,
   SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
@@ -20,10 +20,12 @@ import {
   putConfigurationItem,
   type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
-  readConfigurationItems,
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
+  type ConfigurationItemWriteProof,
+  type McpServerSwitchAnswer,
+  type PolicyPutAnswer,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   inviteConfigurationMember,
@@ -36,7 +38,6 @@ import {
   consentToSecret,
   createSecret,
   destroySecretVersion,
-  listSecrets,
   readSecretRotation,
   readSecretVersions,
   replaceSecretValue,
@@ -45,16 +46,18 @@ import {
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import {
   HostRpcError,
+  mayHaveReachedHost,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
+import { askSecretsList } from "@/lib/environment/secrets-list-asks";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /** Reads: each answers what authn holds and changes nothing. */
 type EnvironmentCloudReadMethod =
   | "environment.configuration.revision"
-  | "environment.configuration.items"
   | "environment.configuration.mcpServers.list"
   | "environment.members.seats"
   | "environment.plans.list"
@@ -89,23 +92,44 @@ export type EnvironmentCloudMethod =
 
 /**
  * Authn's value writes answer no host-side pending-upload arm. A put's
- * refusal also says which row it named, which a rename needs.
+ * refusal also says which row it named, which a rename needs, and its answer
+ * how far it moved the environment, as a server's switch and the policy's do.
+ * The secrets list carries what only the app asks authn for.
  */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
-  ResponseOfMethod<HostRpcRegistry, Method> &
-    (Method extends "environment.secrets.create"
-      ? AuthnSecretsCreateResponse
-      : unknown) &
-    (Method extends "environment.secrets.replaceValue"
-      ? AuthnSecretsReplaceValueResponse
-      : unknown) &
-    (Method extends "environment.configuration.items.put"
-      ? ConfigurationItemPutRefusal
-      : unknown);
+  Method extends "environment.secrets.list"
+    ? SecretsList
+    : ResponseOfMethod<HostRpcRegistry, Method> &
+        (Method extends "environment.secrets.create"
+          ? AuthnSecretsCreateResponse
+          : unknown) &
+        (Method extends "environment.secrets.replaceValue"
+          ? AuthnSecretsReplaceValueResponse
+          : unknown) &
+        (Method extends "environment.configuration.items.put"
+          ? ConfigurationItemPutRefusal & ConfigurationItemWriteProof
+          : unknown) &
+        (Method extends "environment.configuration.mcpServers.setEnabled"
+          ? McpServerSwitchAnswer
+          : unknown) &
+        (Method extends "environment.configuration.policy.put"
+          ? PolicyPutAnswer
+          : unknown);
+
+/**
+ * The query a read answers. TanStack aborts `signal` when it cancels the
+ * query, and only once a read has touched `signal`: a read that never does is
+ * not cancelled.
+ */
+export interface EnvironmentCloudOwnReadQuery {
+  readonly signal: AbortSignal;
+}
 
 type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (
   cloud: EnvironmentCloud,
   request: RequestOfMethod<HostRpcRegistry, Method>,
+  /** Null for a send of an operation: nothing cancels one. */
+  query: EnvironmentCloudOwnReadQuery | null,
 ) => Promise<EnvironmentCloudResponse<Method>>;
 
 /** A null environment is refused here, unsent, as a host with no environment refused it. */
@@ -121,22 +145,19 @@ const READ_CALLS: {
 } = {
   "environment.configuration.revision": (cloud, request) =>
     readConfigurationRevision(cloud, request.environmentId),
-  // Settings resolves a folded profile to the item its account record reads, as authn does.
-  // A kind with no per-OS rows answers os null; readers match that as the all-OS row.
-  "environment.configuration.items": async (cloud, request) =>
-    normaliseConfigurationItemsResponse(
-      await readConfigurationItems(cloud, request.environmentId, [
-        MANAGED_PROFILE_IDENTITY_CAPABILITY,
-      ]),
-    ),
   "environment.configuration.mcpServers.list": (cloud, request) =>
     listConfigurationMcpServers(cloud, request.environmentId),
   "environment.members.seats": (cloud, request) =>
     readConfigurationSeats(cloud, request.environmentId),
   "environment.plans.list": (cloud, request) =>
     listConfigurationPlans(cloud, request.environmentId),
-  "environment.secrets.list": (cloud, request) =>
-    listSecrets(cloud, namedEnvironment(request.environmentId)),
+  // The one read big enough to be worth stopping when a newer one replaces it.
+  "environment.secrets.list": (cloud, request, query) =>
+    askSecretsList(
+      cloud,
+      namedEnvironment(request.environmentId),
+      query?.signal ?? null,
+    ),
   "environment.secrets.versions": (cloud, request) =>
     readSecretVersions(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.rotation": (cloud, request) =>
@@ -221,8 +242,41 @@ export function environmentCloudHostError(
     method,
     fatalDetails: null,
   });
-  if (error instanceof GithubToolsRefusal) hostError.cause = error;
+  if (error instanceof GithubToolsRefusal || mayHaveLanded(error)) {
+    hostError.cause = error;
+  }
   return hostError;
+}
+
+/**
+ * Whether authn may have carried out the call that failed: its answer never
+ * came, what came was not authn's own refusal, or the press's sign-in ended
+ * once its requests may have gone out.
+ */
+export function mayHaveLanded(error: unknown): boolean {
+  if (error instanceof SettingsSaveSignInEndedError) {
+    return mayHaveReachedHost(error);
+  }
+  const failure = error instanceof HostRpcError ? error.cause : error;
+  return (
+    failure instanceof EnvironmentTransportError ||
+    (failure instanceof EnvironmentCloudError && failure.kind === "unavailable")
+  );
+}
+
+/**
+ * What a page says of a write that failed: `unconfirmed` when it may have
+ * landed, else the failure's own words, or `failed` when it has none.
+ */
+export function failedWriteLine(
+  error: unknown,
+  unconfirmed: string,
+  failed: string,
+): string {
+  if (mayHaveLanded(error)) return unconfirmed;
+  return error instanceof Error && error.message.length > 0
+    ? error.message
+    : failed;
 }
 
 /**
@@ -235,13 +289,33 @@ export type EnvironmentCloudSend = <Method extends EnvironmentCloudMethod>(
 ) => Promise<EnvironmentCloudResponse<Method>>;
 
 /**
- * A write authn answered in `environmentId`, handed to the computers a person
- * launches on next, so a terminal or agent started there once the write
- * settles has it. An answer that refuses the write is handed over too: it
- * costs one read, and a refusal over someone else's change is worth one. It
- * never fails: a host that cannot take it settles as today.
+ * {@link EnvironmentCloudSend} for a write whose page reads authn again:
+ * `onAnswer` starts with authn's answer, beside the hand-over, and the write
+ * settles once it has, and an awaited hand-over with it.
  */
-export type EnvironmentHandOver = (environmentId: string) => Promise<void>;
+export type EnvironmentCloudFollowedSend = <
+  Method extends EnvironmentCloudMethod,
+>(
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+  onAnswer: (answer: EnvironmentCloudResponse<Method>) => Promise<void> | void,
+) => Promise<EnvironmentCloudResponse<Method>>;
+
+/**
+ * Tells the computers a person launches on next to read a write authn answered
+ * in `environmentId`. It returns nothing, so no save waits for a computer. An
+ * answer that refuses the write is told too: it costs one read, and a refusal
+ * over someone else's change is worth one.
+ */
+export type EnvironmentHandOver = (environmentId: string) => void;
+
+/**
+ * {@link EnvironmentHandOver} for a save whose next step needs the computer to
+ * have read it: settles once each has read, or could not. It never fails.
+ */
+export type AwaitedEnvironmentHandOver = (
+  environmentId: string,
+) => Promise<void>;
 
 const CALLS: {
   readonly [Method in EnvironmentCloudMethod]: EnvironmentCloudCall<Method>;
@@ -259,24 +333,52 @@ function environmentIdOf(request: object): string | null {
     : null;
 }
 
-/** A write is handed over (`handOver`) before it answers; a read never is. */
+/** What a call waits for between authn's answer and its own. */
+interface EnvironmentCloudFollowUp<Method extends EnvironmentCloudMethod> {
+  /** Every write is handed over; a read never is. */
+  readonly handOver: EnvironmentHandOver | AwaitedEnvironmentHandOver;
+  /** Starts with the answer, beside the hand-over. */
+  readonly onAnswer: (
+    answer: EnvironmentCloudResponse<Method>,
+  ) => Promise<void> | void;
+}
+
+/** Answers one page's `query` with what authn answered. */
+export function readEnvironmentCloud<Method extends EnvironmentCloudMethod>(
+  cloud: EnvironmentCloud,
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+  query: EnvironmentCloudOwnReadQuery,
+): Promise<EnvironmentCloudResponse<Method>> {
+  const call: EnvironmentCloudCall<Method> = CALLS[method];
+  return call(cloud, request, query);
+}
+
+/** Answers what authn answered, once its `followUp` has settled. */
 export async function callEnvironmentCloud<
   Method extends EnvironmentCloudMethod,
 >(
   cloud: EnvironmentCloud,
   method: Method,
   request: RequestOfMethod<HostRpcRegistry, Method>,
-  handOver: EnvironmentHandOver,
+  followUp: EnvironmentCloudFollowUp<Method>,
 ): Promise<EnvironmentCloudResponse<Method>> {
   const call: EnvironmentCloudCall<Method> = CALLS[method];
   let answer: EnvironmentCloudResponse<Method>;
   try {
-    answer = await call(cloud, request);
+    answer = await call(cloud, request, null);
   } catch (error) {
     throw environmentCloudHostError(method, error);
   }
+  const followed = followUp.onAnswer(answer);
   const environmentId = environmentIdOf(request);
-  if (isWriteMethod(method) && environmentId !== null)
-    await handOver(environmentId);
+  const handedOver =
+    isWriteMethod(method) && environmentId !== null
+      ? followUp.handOver(environmentId)
+      : undefined;
+  // A read waits for nothing, so it answers in the turn authn did.
+  if (followed !== undefined || handedOver !== undefined) {
+    await Promise.all([followed, handedOver]);
+  }
   return answer;
 }

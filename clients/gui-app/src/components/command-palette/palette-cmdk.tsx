@@ -246,7 +246,12 @@ function OpenerChatIdentityMark(props: { readonly meta: OpenerChatRowMeta }) {
   const { meta } = props;
   if (meta.kind === "bot") {
     return (
-      <BotMascot chatId={meta.chatId} appearance={meta.appearance} size="xs" />
+      <BotMascot
+        chatId={meta.chatId}
+        appearance={meta.appearance}
+        taskId={meta.taskId}
+        size="xs"
+      />
     );
   }
   if (meta.kind === "thread") {
@@ -321,6 +326,7 @@ function OpenerChatRowTrailing(props: {
             <BotMascot
               chatId={meta.parentBot.botChatId}
               appearance={meta.parentBot.appearance}
+              taskId={meta.taskId}
               size="xs"
             />
           ) : null}
@@ -455,7 +461,11 @@ function rowValue(
 }
 
 function itemHaystack(item: CommandItemShape): RankHaystack {
-  return { value: buildCmdkValue(item), keywords: item.keywords };
+  return {
+    value: buildCmdkValue(item),
+    keywords: item.keywords,
+    matchedFor: item.matchedFor ?? null,
+  };
 }
 
 /**
@@ -812,7 +822,11 @@ function AgentSubpageView(props: {
     const results = rankForOpener(
       openerRows,
       [...activeItems, ...archivedItems],
-      (item) => ({ value: buildCmdkValue(item), keywords: rowKeywords(item) }),
+      (item) => ({
+        value: buildCmdkValue(item),
+        keywords: rowKeywords(item),
+        matchedFor: item.matchedFor ?? null,
+      }),
     );
     return (
       <>
@@ -1363,6 +1377,7 @@ export function SubpageView(props: SubpageViewProps) {
         ...item.keywords,
         ...(descendantKeywords.get(item.artifactTreeRow?.nodeId ?? "") ?? []),
       ],
+      matchedFor: item.matchedFor ?? null,
     }));
     rows = <ArtifactSubpageRows items={shown} onSelect={onSelect} />;
   } else if (items.some((item) => item.pathTreeRow !== undefined)) {
@@ -1571,6 +1586,7 @@ function OpenerDeepItemList(
           buildCmdkValue(item),
         ].join(" "),
         keywords: [...item.keywords, ...pathSegments, ...legacyAliases],
+        matchedFor: item.matchedFor ?? null,
       },
     };
   });

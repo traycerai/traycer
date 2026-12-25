@@ -140,6 +140,7 @@ function mountSubmit(args: {
       hasPendingApprovals: false,
       sendDisabled: false,
       sendDisabledHint: null,
+      sendNoticeRef: null,
       workspaceBlocked: false,
       imagesUnsupported: false,
       attachmentPreparationPending: false,
@@ -149,6 +150,7 @@ function mountSubmit(args: {
       queueEditTargetId: null,
       // The gate is off in these fixtures: they predate it and assert the
       // inline behaviour, which is what `false` preserves exactly.
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => false,
     }),
   );

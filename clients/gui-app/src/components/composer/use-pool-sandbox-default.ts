@@ -2,7 +2,6 @@ import type { StagedWorkspaceGate } from "@/components/composer/use-staged-works
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { shallow } from "zustand/shallow";
@@ -16,29 +15,18 @@ import {
 import { wakeString } from "@/lib/sandboxes/sandbox-strings";
 import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import {
+  holdForDraft,
+  markSuggestion,
+  suggestionIsEditable,
+  yieldsToThisComputer,
+} from "@/lib/sandboxes/sandbox-suggestions";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
-  type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
-
-// A re-pick of the same New row keeps the target, including its generated name.
-const suggestions = new WeakSet<StagedSandboxTarget>();
-
-export function confirmSandboxPick(target: StagedSandboxTarget): void {
-  suggestions.delete(target);
-}
-
-export function suggestionIsEditable(stage: StagedSandbox): boolean {
-  return (
-    stage.phase === "staged" &&
-    stage.clientRequestId === null &&
-    !stage.sendTaken &&
-    suggestions.has(stage.target)
-  );
-}
 
 function nextSuggestion(
   catalogue: SandboxCatalogue,
@@ -84,37 +72,17 @@ export function composerDraftReadyToSend(input: {
   );
 }
 
-// The app never moves itself to a sandbox, nor to a team's computer other
-// than this one, so a connection held to either is no computer coming back.
-function connectsOnItsOwn(host: HostScopeOption): boolean {
-  return (
-    host.kind !== "sandbox" &&
-    (host.isLocalMachine ||
-      (host.item?.owner?.kind ?? host.entry?.owner?.kind) !== "team")
-  );
-}
-
-// The pool can serve before discovery finishes and while a returning
-// computer proves it can stay connected. Neither warrants a paid default.
-function useNoReadyComputer(hosts: readonly HostScopeOption[]): boolean {
-  const accountId = useAuthStore(
-    (state) => state.profile?.userId ?? state.contextMetadata?.userId ?? null,
-  );
-  return useSelectionAuthorityStore(
-    (state) =>
-      state.attached &&
-      state.servingPeer?.kind === "pool" &&
-      accountId !== null &&
-      state.fleetMembership?.complete === true &&
-      state.fleetMembership.accountId === accountId &&
-      !state.leases.some(
-        (lease) =>
-          lease.status === "ready" &&
-          !hosts.some(
-            (host) => host.hostId === lease.hostId && !connectsOnItsOwn(host),
-          ),
-      ),
-  );
+function useThisComputerServes(hosts: readonly HostScopeOption[]): boolean {
+  return useSelectionAuthorityStore((state) => {
+    const peer = state.servingPeer;
+    return (
+      peer?.kind === "computer" &&
+      state.leases.some(
+        (lease) => lease.hostId === peer.hostId && lease.status === "ready",
+      ) &&
+      hosts.some((host) => host.hostId === peer.hostId && host.isLocalMachine)
+    );
+  });
 }
 
 // A returned send may have been restored since render. Keep any such
@@ -127,23 +95,25 @@ function suggestionKey(surfaceKey: string, draftId: string | null): string {
     : surfaceKey;
 }
 
-/** Only offer a paid draft start while discovery still supports the default. */
+/** Only offer a paid draft start while nothing can take the bot. */
 export function usePoolSandboxDefault(input: {
   readonly hosts: readonly HostScopeOption[];
   readonly surfaceKey: string | null;
   readonly landingDraftId: string | null;
   readonly active: boolean;
   readonly pinnedHostId: string | null;
+  /** `newBotHost` found nothing that can take the bot. */
   readonly unavailable: boolean;
   readonly hasDraft: boolean;
+  /** This machine may take the bot, and then a typed suggestion's place. */
+  readonly thisComputerAllowed: boolean;
 }): boolean {
   const { hasDraft } = input;
   const surfaceKey = input.active ? input.surfaceKey : null;
   const claimDraftId = hasDraft ? input.landingDraftId : null;
-  const unavailable =
-    useNoReadyComputer(input.hosts) &&
-    input.unavailable &&
-    input.pinnedHostId === null;
+  const unavailable = input.unavailable && input.pinnedHostId === null;
+  const thisComputerServes =
+    useThisComputerServes(input.hosts) && input.thisComputerAllowed;
   const enabled = surfaceKey !== null && unavailable;
   const catalogue = useSandboxCatalogue(enabled).data;
   const defaults = useSandboxDefaultsLookup(enabled);
@@ -171,8 +141,18 @@ export function usePoolSandboxDefault(input: {
       store.stage(claimKey, stage.target);
       store.clear(surfaceKey);
     }
-    confirmSandboxPick(stage.target);
+    holdForDraft(stage.target);
   }, [claimDraftId, hasDraft, surfaceKey]);
+
+  // An untouched suggestion is cleared below, as soon as the pool is not needed.
+  useEffect(() => {
+    if (surfaceKey === null || !thisComputerServes) return;
+    const claimKey = suggestionKey(surfaceKey, claimDraftId);
+    const stage = readStagedSandbox(claimKey);
+    if (stage === null || !yieldsToThisComputer(stage)) return;
+    offered.current = null;
+    useStagedSandboxStore.getState().clear(claimKey);
+  }, [claimDraftId, surfaceKey, thisComputerServes]);
 
   // Run after the draft's returned sandbox has had a chance to restore its key.
   useEffect(() => {
@@ -205,7 +185,7 @@ export function usePoolSandboxDefault(input: {
     );
     if (target === null) return;
     offered.current = { key: claimKey, teardowns };
-    if (!hasDraft) suggestions.add(target);
+    markSuggestion(target, hasDraft);
     store.stage(claimKey, target);
   }, [
     catalogue,

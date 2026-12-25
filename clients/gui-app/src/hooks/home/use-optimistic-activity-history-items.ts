@@ -77,7 +77,7 @@ const removalGenerations = new Map<string, number>();
 const scheduledGenerations = new Map<string, number>();
 const settledGenerations = new Map<string, number>();
 interface ScopeSubscriber {
-  listRefetch: () => Promise<unknown>;
+  listRefetch: (notBefore: number) => Promise<unknown>;
   contextBatches: readonly EpicTaskContextRefetchBatch[];
 }
 const scopeSubscribers = new Map<string, Map<symbol, ScopeSubscriber>>();
@@ -103,6 +103,8 @@ interface RefreshState {
    */
   settledElsewhere: boolean;
   newEdgeInFlight: boolean;
+  /** When this scope last came to need a newer page than it had. */
+  neededSince: number;
 }
 const refreshes = new Map<string, RefreshState>();
 
@@ -409,6 +411,26 @@ export function requestHistoryActivityRefresh(userId: string): void {
   changed(userId);
 }
 
+/**
+ * Counts all of a viewer's activity so far as read by one list. A list that
+ * comes on screen reads its page itself, so what happened while it was hidden
+ * owes it no second read.
+ */
+export function markHistoryActivityHandled(list: {
+  readonly hostId: string | null;
+  readonly userId: string;
+  readonly refreshScope: string;
+}): void {
+  const generation = generations.get(list.userId);
+  if (generation === undefined) return;
+  const scope = JSON.stringify([list.hostId, list.userId, list.refreshScope]);
+  settledGenerations.delete(scope);
+  settledGenerations.set(scope, generation);
+  if (settledGenerations.size <= MAX_SETTLED_REFRESH_SCOPES) return;
+  const oldest = settledGenerations.keys().next().value;
+  if (oldest !== undefined) settledGenerations.delete(oldest);
+}
+
 /** Settles in the durable clock domain; the browser clock only places the row. */
 function durableKeyCatchesUp(stamp: ActivityStamp, durableAt: number): boolean {
   // A matching accepted record can confirm a key learned during this edge.
@@ -616,8 +638,8 @@ function hasUnsettledStamps(userId: string, now: number): boolean {
  * Answers whether the list read delivered a page: a refused dispatch resolves
  * with nothing and a failed one with its error.
  */
-async function refetchActivityScope(scope: string): Promise<boolean> {
-  const subscribers = scopeSubscribers.get(scope);
+async function refetchActivityScope(state: RefreshState): Promise<boolean> {
+  const subscribers = scopeSubscribers.get(state.scope);
   if (subscribers === undefined || subscribers.size === 0) return false;
   const eligible = [...subscribers.values()];
   const listRefetch = eligible[0].listRefetch;
@@ -632,7 +654,7 @@ async function refetchActivityScope(scope: string): Promise<boolean> {
     }
   }
   const [listRead] = await Promise.all([
-    Promise.resolve().then(listRefetch),
+    Promise.resolve().then(() => listRefetch(state.neededSince)),
     ...[...contextRefetches.values()].map((refetch) =>
       Promise.resolve().then(refetch),
     ),
@@ -669,7 +691,7 @@ function scheduleActivityRefresh(state: RefreshState, delay: number): void {
     state.attempts += 1;
     state.readAfterSettle = !hasUnsettledStamps(state.userId, startedAt);
     state.settledElsewhere = false;
-    void refetchActivityScope(state.scope)
+    void refetchActivityScope(state)
       .catch(() => false)
       .then((delivered) => {
         state.inFlight = false;
@@ -692,7 +714,12 @@ function scheduleActivityRefresh(state: RefreshState, delay: number): void {
           state.attempts - 1,
           REFRESH_RETRY_DELAYS_MS.length - 1,
         );
-        scheduleActivityRefresh(state, REFRESH_RETRY_DELAYS_MS[retryIndex]);
+        const retryDelay = REFRESH_RETRY_DELAYS_MS[retryIndex];
+        state.neededSince = Math.max(
+          state.neededSince,
+          now + Math.floor(retryDelay / 2),
+        );
+        scheduleActivityRefresh(state, retryDelay);
       });
   }, delay);
 }
@@ -710,7 +737,8 @@ function queueActivityRefresh(
   const existing = refreshes.get(scope);
   if (existing !== undefined) {
     if (generation > (scheduledGenerations.get(scope) ?? 0)) {
-      existing.deadline = Date.now() + STAMP_TTL_MS;
+      existing.neededSince = Date.now();
+      existing.deadline = existing.neededSince + STAMP_TTL_MS;
       existing.removalReadsOwed = Math.max(
         existing.removalReadsOwed,
         removalReadsOwed,
@@ -728,17 +756,19 @@ function queueActivityRefresh(
     scheduleActivityRefresh(existing, REFRESH_DEBOUNCE_MS);
     return;
   }
+  const now = Date.now();
   const state: RefreshState = {
     scope,
     userId,
     timer: null,
     inFlight: false,
     attempts: 0,
-    deadline: Date.now() + STAMP_TTL_MS,
+    deadline: now + STAMP_TTL_MS,
     removalReadsOwed,
     readAfterSettle: false,
     settledElsewhere: false,
     newEdgeInFlight: false,
+    neededSince: now,
   };
   refreshes.set(scope, state);
   scheduledGenerations.set(scope, generation);
@@ -754,7 +784,8 @@ export interface OptimisticActivityHistoryInput {
   readonly refreshEnabled?: boolean;
   /** The actual list request key; distinct filters own distinct retries. */
   readonly refreshScope?: string;
-  readonly refetch: () => Promise<unknown>;
+  /** Reads the page, or takes one whose read began at `notBefore` or later. */
+  readonly refetch: (notBefore: number) => Promise<unknown>;
 }
 
 function useActivityLocalHomeBackfill(
@@ -891,6 +922,8 @@ export function useOptimisticActivityHistoryItems(
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [subscriberId] = useState(() => Symbol("history-activity-subscriber"));
   const refreshEnabled = input.refreshEnabled ?? input.enabled;
+  // Stamps expire on time for a list that shows them, read or not.
+  const projectsStamps = input.enabled || refreshEnabled;
   const refreshScope = input.refreshScope ?? "";
   const scope = JSON.stringify([input.hostId, input.userId, refreshScope]);
   const workingEpicIds = useOwnTurnEpicIds(input.userId);
@@ -1047,6 +1080,7 @@ export function useOptimisticActivityHistoryItems(
     for (const other of refreshes.values()) {
       if (other.userId === input.userId && other.scope !== scope) {
         other.settledElsewhere = true;
+        other.neededSince = Date.now();
       }
     }
     const state = refreshes.get(scope);
@@ -1059,7 +1093,7 @@ export function useOptimisticActivityHistoryItems(
     }
   }, [backfilled, input.enabled, input.items, input.userId, scope]);
   useEffect(() => {
-    if (!refreshEnabled || input.userId === null || stamps.size === 0) return;
+    if (!projectsStamps || input.userId === null || stamps.size === 0) return;
     const earliestExpiry = Math.min(
       ...[...stamps.values()].map((stamp) => stamp.expiresAt),
     );
@@ -1071,7 +1105,7 @@ export function useOptimisticActivityHistoryItems(
       Math.max(0, earliestExpiry - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [activitySnapshot, refreshEnabled, input.userId]);
+  }, [activitySnapshot, projectsStamps, input.userId]);
   if (!input.enabled || input.userId === null) return pageItems;
   if (pageItems.length === 0 && backfilled.length === 0) return EMPTY_ITEMS;
   return projectOptimisticHistoryItems(

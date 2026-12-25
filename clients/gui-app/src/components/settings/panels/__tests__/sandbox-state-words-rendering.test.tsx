@@ -1,15 +1,15 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  HOST_FROZEN_WORD,
   HOST_SANDBOX_STATES,
-  hostSandboxStateWord,
+  type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 
 const fixtures = vi.hoisted(() => ({ rows: [] as readonly SandboxSummary[] }));
@@ -21,14 +21,16 @@ vi.mock("@/components/settings/settings-panel-shell", () => ({
 vi.mock("@/components/settings/panels/sandbox-defaults-section", () => ({
   SandboxDefaultsSection: () => null,
 }));
-vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
-  SandboxDestroyAllIdleDialog: () => null,
-}));
 vi.mock("@/components/hosts/sandbox-reported-sessions", () => ({
   SandboxSessionPillBadge: () => null,
 }));
 vi.mock("@/components/settings/panels/sandbox-row-actions", () => ({
-  SandboxRowActions: () => null,
+  SandboxRowActions: (props: {
+    readonly children: (use: {
+      readonly outcome: null;
+      readonly menu: ReactNode;
+    }) => ReactNode;
+  }) => props.children({ outcome: null, menu: null }),
 }));
 vi.mock("@/components/settings/panels/use-open-automation-terminal", () => ({
   useOpenAutomationTerminal: () => ({ starting: false, run: vi.fn() }),
@@ -122,10 +124,22 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   }),
 }));
 
-function row(
-  state: (typeof HOST_SANDBOX_STATES)[number],
-  index: number,
-): SandboxSummary {
+const STATE_LINES: Record<HostSandboxState, string> = {
+  creating: "Creating…",
+  awake: "Awake",
+  suspending: "Suspending…",
+  suspended: "Suspended",
+  resuming: "Resuming…",
+  stopping: "Stopping…",
+  stopped: "Stopped",
+  starting: "Starting…",
+  destroying: "Destroying…",
+  destroyed: "Destroyed",
+  failed: "Failed to start",
+  released: "Not running",
+};
+
+function row(state: HostSandboxState, index: number): SandboxSummary {
   return sandboxSummaryFixture({
     id: `state-${state}`,
     displayName: state,
@@ -133,28 +147,44 @@ function row(
     state,
     lastTransitionAt: 1_791_000_000_000 + index,
     lastActivityAt: null,
-    frozen: state === "suspended",
   });
 }
 
 describe("sandbox state words in the settings list", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    resetSandboxesPage();
+  });
 
-  it("renders every state word, and keeps frozen beside its state", () => {
-    fixtures.rows = HOST_SANDBOX_STATES.map(row);
+  it("reads every state on its row, and Out of credits on a frozen one", () => {
+    fixtures.rows = [
+      ...HOST_SANDBOX_STATES.map(row),
+      {
+        ...row("suspended", HOST_SANDBOX_STATES.length),
+        id: "frozen",
+        displayName: "frozen",
+        frozen: true,
+      },
+    ];
     renderWithQueryClient(<SandboxesSettingsPanel />);
 
-    for (const state of HOST_SANDBOX_STATES) {
-      const renderedRow = screen.getByText(state).closest("li");
-      if (renderedRow === null) throw new Error(`Missing ${state} row`);
-      expect(
-        within(renderedRow).getByTestId("sandboxes-row-state").textContent,
-      ).toBe(hostSandboxStateWord(state));
+    const words = new Map<string, string>();
+    const next = screen.getByRole("button", { name: "Go to next page" });
+    for (;;) {
+      for (const renderedRow of screen.getAllByTestId("sandboxes-row")) {
+        const row = within(renderedRow);
+        words.set(
+          row.getByTestId("sandboxes-row-name").textContent,
+          row.getByTestId("sandboxes-row-state").textContent,
+        );
+      }
+      if (next.getAttribute("aria-disabled") === "true") break;
+      fireEvent.click(next);
     }
 
-    const suspendedRow = screen.getByText("suspended").closest("li");
-    if (suspendedRow === null) throw new Error("Missing suspended row");
-    expect(within(suspendedRow).getByText(HOST_FROZEN_WORD)).toBeTruthy();
+    expect(words).toEqual(
+      new Map([...Object.entries(STATE_LINES), ["frozen", "Out of credits"]]),
+    );
   });
 
   it("sorts resuming and starting rows with the awake by last activity, ahead of one waiting for a machine", () => {

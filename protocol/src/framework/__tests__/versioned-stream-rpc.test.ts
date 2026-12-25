@@ -144,8 +144,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // root-inline fragment; @1.2 remains frozen for older peers. @1.4 adds
     // the seed coverage receipt, @1.5 the optional chain position, @1.6
     // the client's minimum published-position request, @1.7 its question for
-    // the records of earlier documents and @1.8 what it placed again of them.
-    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(8);
+    // the records of earlier documents, @1.8 what it placed again of them,
+    // @1.9 the export identity guard and @1.10 records that could not be read.
+    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(10);
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
@@ -156,8 +157,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.63 access and publication; @1.64 the revisioned chat history fact;
     // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`;
     // @1.66 forwards on any port from 1; @1.67 a Codex chat's goal; @1.68 a waiting trigger card;
-    // @1.69 the delivery's sender.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(69);
+    // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save;
+    // @1.71 a send's `spoken`, and the same mark on a queued prompt.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(71);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
@@ -167,10 +169,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // of a thread to chat-record rows; @1.12 states each row's transfer
     // watermark and has every `remove` name the whole chat identity; @1.13
     // states when each chat's first message was accepted; @1.14 adds positive
-    // evidence of writing without a known time.
+    // evidence of writing without a known time; @1.15 adds the required parent
+    // kind.
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
-    ).toBe(14);
+    ).toBe(15);
     // @1.1 adds optional creator attribution to environment-owned chat rows.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,
@@ -183,7 +186,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(2);
     // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries
-    // and @1.11 `request.opened`; cloudFeed @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
+    // and @1.11 `request.opened`; cloudFeed @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7
     // its feedback-only widening.
     expect(
@@ -192,7 +195,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,
-    ).toBe(13);
+    ).toBe(14);
     // @1.1 carries the in-flight `opening` list and the session identity;
     // `simulator.stream` is still on the @1.0 it opened with.
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);

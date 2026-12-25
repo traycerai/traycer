@@ -18,7 +18,6 @@ import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   SettingsDetailHeader,
   SettingsMasterDetail,
-  SettingsMasterSelect,
 } from "@/components/settings/settings-master-detail";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
@@ -82,23 +81,17 @@ interface ProviderNavigationRow {
   readonly subtitle: string | null;
 }
 
-/**
- * How a phone reaches a provider: a list that opens a detail with Back, or
- * (Local Connectors, which keeps its own page) one select.
- */
-type ProvidersPhoneNavigation =
-  | {
-      readonly kind: "list";
-      /**
-       * Changes on each navigation to a provider (a link, a sign-in, an
-       * arrival at a named provider), which opens its detail; null opens on
-       * the list. A background change of the default provider is not one.
-       */
-      readonly revealKey: number | null;
-      /** The open provider tapped again: the caller counts it as chosen. */
-      readonly onReopen: () => void;
-    }
-  | { readonly kind: "select" };
+/** How a phone reaches a provider: a list that opens a detail with Back. */
+interface ProvidersPhoneNavigation {
+  /**
+   * Changes on each navigation to a provider (a link, a sign-in, an arrival at
+   * a named provider), which opens its detail; null opens on the list. A
+   * background change of the default provider is not one.
+   */
+  readonly revealKey: number | null;
+  /** The open provider tapped again: the caller counts it as chosen. */
+  readonly onReopen: () => void;
+}
 
 export function ProvidersLayout({
   rows,
@@ -116,8 +109,8 @@ export function ProvidersLayout({
   readonly children: ReactNode;
 }): ReactNode {
   const mobile = useIsMobileViewport();
-  const revealKey = phone.kind === "list" ? phone.revealKey : null;
-  const [phoneList, setPhoneList] = useState(revealKey === null);
+  const { revealKey } = phone;
+  const [showList, setShowList] = useState(revealKey === null);
   const [seen, setSeen] = useState({ revealKey, mobile });
   if (seen.revealKey !== revealKey || seen.mobile !== mobile) {
     setSeen({ revealKey, mobile });
@@ -127,10 +120,9 @@ export function ProvidersLayout({
       (revealKey !== null && revealKey !== seen.revealKey) ||
       (mobile && !seen.mobile)
     ) {
-      setPhoneList(false);
+      setShowList(false);
     }
   }
-  const showList = phone.kind === "list" && phoneList;
   // Filtering never changes the selected provider or discards its draft.
   const [railView, setRailView] = useState<ProviderRailView>(
     DEFAULT_PROVIDER_RAIL_VIEW,
@@ -143,6 +135,7 @@ export function ProvidersLayout({
     // affordance and must never narrow what a phone can reach.
     <SettingsMasterDetail
       railLabel="Providers"
+      railSize="default"
       phoneDetailHidden={showList}
       // Built only on a phone: a wide window would otherwise hold a second,
       // hidden list of every provider beside the rail.
@@ -154,8 +147,8 @@ export function ProvidersLayout({
             rows={rows}
             providerId={providerId}
             onSelect={onSelect}
-            onOpenDetail={() => setPhoneList(false)}
-            onBack={() => setPhoneList(true)}
+            onOpenDetail={() => setShowList(false)}
+            onBack={() => setShowList(true)}
           />
         ) : null
       }
@@ -184,7 +177,7 @@ export function ProvidersLayout({
                 // counts as choosing it.
                 onSelect={(id) => {
                   if (id !== providerId) onSelect(id);
-                  else if (phone.kind === "list") phone.onReopen();
+                  else phone.onReopen();
                 }}
               />
             )}
@@ -206,27 +199,7 @@ function ProvidersPhoneNav(props: {
   readonly onOpenDetail: () => void;
   readonly onBack: () => void;
 }): ReactNode {
-  const { rows, providerId, onSelect } = props;
-  const { phone } = props;
-  if (phone.kind === "select") {
-    return (
-      <SettingsMasterSelect
-        label="Provider"
-        value={providerId}
-        options={rows.map((provider) => ({
-          value: provider.providerId,
-          label: PROVIDER_DISPLAY_NAMES[provider.providerId],
-          icon: (
-            <HarnessIcon
-              harnessId={providerIdToGuiHarnessId(provider.providerId)}
-            />
-          ),
-          trailing: null,
-        }))}
-        onSelect={onSelect}
-      />
-    );
-  }
+  const { phone, rows, providerId, onSelect } = props;
   if (props.showList) {
     return (
       <ProviderRailList

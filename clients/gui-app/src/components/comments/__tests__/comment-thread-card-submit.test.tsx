@@ -1,5 +1,6 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,6 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useMemo, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -27,6 +29,7 @@ import type {
   EditCommentResponse,
   ReplyToCommentThreadRequest,
   ReplyToCommentThreadResponse,
+  SetCommentThreadResolvedResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -39,6 +42,12 @@ import {
   canvasCommentDraftStore,
 } from "@/components/comments/canvas-comment-drafts";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
+import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending";
+import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
+import {
+  readPendingThreadChanges,
+  usePendingThreadChangeStore,
+} from "@/stores/comments/pending-thread-change-store";
 import { toast } from "sonner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -55,9 +64,9 @@ import {
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
- * The sidebar's reply and edit composers go through the same single-flight
- * rule as the new-comment popover. The host is real (a mock messenger behind
- * the real client and mutation hooks) and answers only when the test says so.
+ * A reply, an edit and a resolve show in the sidebar's card at the press and are
+ * saved behind it. The host is real (a mock messenger behind the real client and
+ * mutation hooks) and answers only when the test says so.
  */
 
 const EPIC_ID = "epic-1";
@@ -83,6 +92,7 @@ let replies: Array<
   RecordedCall<ReplyToCommentThreadRequest, ReplyToCommentThreadResponse>
 >;
 let edits: Array<RecordedCall<EditCommentRequest, EditCommentResponse>>;
+let resolves: Deferred<SetCommentThreadResolvedResponse>[];
 let createCount: number;
 let threadListReads: number;
 let threadListResponse: CommentThreadWire;
@@ -143,6 +153,7 @@ beforeEach(() => {
   expandedChanges.mockClear();
   replies = [];
   edits = [];
+  resolves = [];
   createCount = 0;
   threadListReads = 0;
   threadListResponse = thread;
@@ -191,7 +202,7 @@ beforeEach(() => {
         if (writeNotStartedMethod === "epic.createCommentThread") {
           throw writeNotStartedWireAnswer("epic.createCommentThread");
         }
-        return { threadId: "unexpected-thread" };
+        return { threadId: "unexpected-thread", commentId: COMMENT_ID };
       },
       "epic.listCommentThreads": () => {
         threadListReads += 1;
@@ -213,7 +224,9 @@ beforeEach(() => {
         if (writeNotStartedMethod === "epic.setCommentThreadResolved") {
           throw writeNotStartedWireAnswer("epic.setCommentThreadResolved");
         }
-        return { ok: true as const };
+        const answer = createDeferred<SetCommentThreadResolvedResponse>();
+        resolves.push(answer);
+        return answer.promise;
       },
       "epic.deleteCommentThread": () => {
         if (unknownMethod === "epic.deleteCommentThread") {
@@ -270,13 +283,29 @@ beforeEach(() => {
   epicHandle.store.setState({ durabilityStatus: null });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Drop the changes first, so a reply still waiting its turn is never sent,
+  // then answer what is out: the next reply of a thread waits for it.
+  act(() => {
+    usePendingThreadChangeStore.getState().clear();
+  });
+  for (const call of [...replies, ...edits]) call.answer.resolve({ ok: true });
+  for (const answer of resolves) answer.resolve({ ok: true });
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   cleanup();
   epicHandle.dispose();
   queryClient.clear();
   useAuthStore.getState().setSignedOut();
   useSelectionAuthorityStore.getState().reset();
 });
+
+/** The card as a surface mounts it: on its list with pending changes applied. */
+function ShownThreadCard(props: ComponentProps<typeof CommentThreadCard>) {
+  const listed = useMemo(() => [props.thread], [props.thread]);
+  const shown = useThreadsWithPending(props.epicId, props.artifactId, listed);
+  const thread = shown?.[0] ?? props.thread;
+  return <CommentThreadCard {...props} thread={thread} />;
+}
 
 function cardElement(
   threadToRender: CommentThreadWire,
@@ -289,7 +318,7 @@ function cardElement(
         {observeThreadRead ? (
           <CommentThreadReadProbe client={hostClient} />
         ) : null}
-        <CommentThreadCard
+        <ShownThreadCard
           epicId={EPIC_ID}
           hostClient={hostClient}
           artifactType="spec"
@@ -388,6 +417,68 @@ function editAt(
   return recorded;
 }
 
+function sentKeys(method: string): (string | null)[] {
+  return messenger.calls
+    .filter((call) => call.method === method)
+    .map((call) => call.idempotencyKey);
+}
+
+/** Opens the first comment's editor, appends `text` and presses Save. */
+async function saveEdit(text: string): Promise<void> {
+  const user = userEvent.setup();
+  // Radix opens the menu on pointerdown, which `userEvent` synthesizes.
+  await user.click(commentActionsButton(0));
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  const saveButton = await screen.findByRole("button", { name: /^Save/ });
+  typeIntoEditor(composerEditorAt(0), text);
+  fireEvent.click(saveButton);
+}
+
+/**
+ * jsdom runs no animations, so a closed menu unmounts at once. This gives menus
+ * the closing animation they have in the app: a closed one stays mounted until
+ * `endClosingAnimation`, and hands its focus on only then. The caller restores
+ * the returned spy.
+ */
+function giveMenusAClosingAnimation() {
+  const computedStyle = window.getComputedStyle.bind(window);
+  return vi
+    .spyOn(window, "getComputedStyle")
+    .mockImplementation((element, pseudo) => {
+      const style = computedStyle(element, pseudo);
+      if (element.getAttribute("role") === "menu") {
+        Object.defineProperty(style, "animationName", {
+          configurable: true,
+          get: () =>
+            element.getAttribute("data-state") === "closed" ? "exit" : "enter",
+        });
+      }
+      return style;
+    });
+}
+
+function endClosingAnimation(menu: HTMLElement): void {
+  const end = new Event("animationend");
+  Object.defineProperty(end, "animationName", { value: "exit" });
+  fireEvent(menu, end);
+}
+
+/** Chooses Edit in the `index`th comment menu, and returns once the menu is gone. */
+async function chooseEdit(index: number): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(commentActionsButton(index));
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
+
+/** The box has the focus, with nothing selected and the caret behind its text. */
+async function expectCaretAtEnd(editorIndex: number): Promise<void> {
+  const editor = composerEditorAt(editorIndex);
+  await waitFor(() => expect(document.activeElement).toBe(editor.view.dom));
+  const { selection, doc } = editor.state;
+  expect([selection.empty, selection.to]).toEqual([true, doc.content.size - 1]);
+}
+
 async function waitForCommentMutationError(
   variables: Readonly<Record<string, unknown>>,
 ): Promise<void> {
@@ -436,226 +527,200 @@ describe("<CommentThreadCard /> reply submit", () => {
     await settle();
   });
 
-  it("sends one reply for repeated submits, then accepts the next reply after the ack resets the composer", async () => {
+  it("shows a reply at the press and leaves an empty, editable composer", async () => {
     await renderExpandedCard(thread, false);
-    const replyEditor = composerEditorAt(0);
-    typeIntoEditor(replyEditor, "first reply");
+    const editor = composerEditorAt(0);
+    typeIntoEditor(editor, "first reply");
 
     fireEvent.click(replyButton());
-    await waitFor(() => {
-      expect(replies).toHaveLength(1);
-      expect(replyButton().hasAttribute("disabled")).toBe(true);
-    });
-    fireEvent.click(replyButton());
-    fireEvent.keyDown(replyEditor.view.dom, { key: "Enter", ctrlKey: true });
-    await settle();
 
-    expect(replies).toHaveLength(1);
+    expect(screen.getByText("first reply")).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe("Saving");
+    expect(editor.isEmpty).toBe(true);
+    // The composer freezes for the submit it was pressed with, not for the save.
+    await waitFor(() => expect(editor.isEditable).toBe(true));
+
+    fireEvent.click(replyButton());
+    fireEvent.keyDown(editor.view.dom, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(replies).toHaveLength(1));
+    expect(screen.getByText("2 comments")).toBeDefined();
     expect(JSON.stringify(replyAt(0).request.content)).toContain("first reply");
+    expect(createCount).toBe(0);
+  });
+
+  it("sends a thread's second reply only after the first is answered", async () => {
+    await renderExpandedCard(thread, false);
+    const editor = composerEditorAt(0);
+    typeIntoEditor(editor, "first reply");
+    fireEvent.click(replyButton());
+    await waitFor(() => expect(replies).toHaveLength(1));
+
+    typeIntoEditor(editor, "second reply");
+    fireEvent.click(replyButton());
+    expect(screen.getByText("second reply")).toBeDefined();
+    // A resolve is sent at once, so a second reply sent beside the first would
+    // be at the host before it.
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() => expect(resolves).toHaveLength(1));
+    expect(replies).toHaveLength(1);
 
     replyAt(0).answer.resolve({ ok: true });
-    await waitFor(() => {
-      expect(replyEditor.isEmpty).toBe(true);
-    });
-
-    typeIntoEditor(replyEditor, "second reply");
-    await waitFor(() => {
-      expect(replyButton().hasAttribute("disabled")).toBe(false);
-    });
-    fireEvent.click(replyButton());
-    await waitFor(() => {
-      expect(replies).toHaveLength(2);
-    });
+    await waitFor(() => expect(replies).toHaveLength(2));
     expect(JSON.stringify(replyAt(1).request.content)).toContain(
       "second reply",
     );
-    expect(createCount).toBe(0);
-
-    replyAt(1).answer.resolve({ ok: true });
-    await settle();
   });
 
-  it("keeps an unconfirmed reply draft after the exact pool wire answer", async () => {
+  it("keeps a refused reply in the thread, to send again with its key or to discard", async () => {
+    await renderExpandedCard(thread, false);
+    typeIntoEditor(composerEditorAt(0), "refused reply");
+    fireEvent.click(replyButton());
+    await waitFor(() => expect(replies).toHaveLength(1));
+
+    replyAt(0).answer.reject(new Error("network error"));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      SAVE_COMMENT_FAILED,
+    );
+    expect(screen.getByText("refused reply")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(replies).toHaveLength(2));
+    expect(replyAt(1).request).toEqual(replyAt(0).request);
+    const [first, second] = sentKeys("epic.replyToCommentThread");
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+
+    replyAt(1).answer.reject(new Error("network error"));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+
+    expect(screen.queryByText("refused reply")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("1 comment")).toBeDefined();
+  });
+
+  it("keeps a reply the pool could not confirm in the thread as failed", async () => {
     hostClient = poolHostClient;
     unknownMethod = "epic.replyToCommentThread";
     await renderExpandedCard(thread, false);
-    const editor = composerEditorAt(0);
-    typeIntoEditor(editor, "pool reply draft");
+    typeIntoEditor(composerEditorAt(0), "pool reply");
 
     fireEvent.click(replyButton());
 
-    await waitFor(() => {
-      expect(
-        messenger.calls.some(
-          (call) => call.method === "epic.replyToCommentThread",
-        ),
-      ).toBe(true);
-    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      SAVE_COMMENT_FAILED,
+    );
+    expect(screen.getByText("pool reply")).toBeDefined();
     expect(
       messenger.calls.find(
         (call) => call.method === "epic.replyToCommentThread",
       )?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
-    expect(editor.getText()).toBe("pool reply draft");
-    expect(replies).toHaveLength(0);
     expect(createCount).toBe(0);
-  });
-});
-
-describe("<CommentThreadCard /> reply submit across a remount", () => {
-  it("keeps text typed in a reopened reply composer when the earlier reply is acknowledged", async () => {
-    const view = await renderCard(thread, false);
-    typeIntoEditor(composerEditorAt(0), "old reply");
-    fireEvent.click(replyButton());
-    await waitFor(() => {
-      expect(replies).toHaveLength(1);
-    });
-
-    // Collapse and reopen the thread while the reply is in flight.
-    await view.setExpanded(false);
-    await view.setExpanded(true);
-    const reopenedEditor = composerEditorAt(0);
-    typeIntoEditor(reopenedEditor, "fresh text");
-
-    replyAt(0).answer.resolve({ ok: true });
-    await waitFor(() => {
-      expect(replyButton().hasAttribute("disabled")).toBe(false);
-    });
-    await settle();
-
-    expect(reopenedEditor.getText()).toBe("fresh text");
   });
 });
 
 describe("<CommentThreadCard /> edit submit", () => {
-  it("saves an edit through editComment once and never creates a thread", async () => {
+  it("shows an edit's text at the press and closes the edit box", async () => {
     await renderExpandedCard(thread, false);
-    const user = userEvent.setup();
 
-    // Radix opens the menu on pointerdown, which `userEvent` synthesizes.
-    await user.click(screen.getByRole("button", { name: "Comment actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
-    const saveButton = await screen.findByRole("button", { name: /^Save/ });
-    // The edit composer mounts above the reply composer.
-    expect(composerEditors()).toHaveLength(2);
-    typeIntoEditor(composerEditorAt(0), " (edited)");
+    await saveEdit(" with more");
 
-    fireEvent.click(saveButton);
-    await waitFor(() => {
-      expect(edits).toHaveLength(1);
-    });
-    fireEvent.click(saveButton);
-    await settle();
-
-    expect(edits).toHaveLength(1);
+    expect(composerEditors()).toHaveLength(1);
+    expect(screen.getByText(/with more/)).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe("Saving");
+    expect(
+      screen.queryByRole("button", { name: "Comment actions" }),
+    ).toBeNull();
+    await waitFor(() => expect(edits).toHaveLength(1));
     expect(editAt(0).request.commentId).toBe(COMMENT_ID);
-    expect(JSON.stringify(editAt(0).request.content)).toContain("(edited)");
+    expect(JSON.stringify(editAt(0).request.content)).toContain("with more");
     expect(createCount).toBe(0);
     expect(replies).toHaveLength(0);
-
-    editAt(0).answer.resolve({ ok: true });
-
-    // The edit composer closes on the ack.
-    await waitFor(() => {
-      expect(composerEditors()).toHaveLength(1);
-    });
-    expect(createCount).toBe(0);
   });
 
-  it("keeps a second comment's edit open when the first comment's save is acknowledged", async () => {
-    const secondComment = {
-      ...thread.comments[0],
-      commentId: "comment-2",
-    };
-    await renderCard(
-      {
-        ...thread,
-        comments: [...thread.comments, secondComment],
-      },
-      false,
+  it("leaves the cursor behind the comment's text once Edit's menu has closed", async () => {
+    await renderExpandedCard(thread, false);
+    const closingAnimation = giveMenusAClosingAnimation();
+    const user = userEvent.setup();
+    await user.click(commentActionsButton(0));
+    const edit = await screen.findByRole("menuitem", { name: "Edit" });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(edit);
+      // The box arrives while the menu is still closing.
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      act(() => {
+        endClosingAnimation(screen.getByRole("menu"));
+      });
+      await act(() => vi.advanceTimersByTimeAsync(200));
+    } finally {
+      vi.useRealTimers();
+      closingAnimation.mockRestore();
+    }
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    await expectCaretAtEnd(0);
+  });
+
+  it("says a refused edit was not saved, and Discard restores the listed text", async () => {
+    await renderExpandedCard(thread, false);
+    await saveEdit(" with more");
+    await waitFor(() => expect(edits).toHaveLength(1));
+
+    editAt(0).answer.reject(new Error("network error"));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      SAVE_COMMENT_FAILED,
     );
-    const user = userEvent.setup();
+    expect(screen.getByText(/with more/)).toBeDefined();
 
-    await user.click(commentActionsButton(0));
-    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
-    typeIntoEditor(composerEditorAt(0), " one");
-    fireEvent.click(await screen.findByRole("button", { name: /^Save/ }));
-    await waitFor(() => {
-      expect(edits).toHaveLength(1);
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
 
-    // Move on to the second comment while the first save is still in flight.
-    await user.click(commentActionsButton(1));
-    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
-    const secondEditor = composerEditorAt(0);
-    typeIntoEditor(secondEditor, " two");
-
-    editAt(0).answer.resolve({ ok: true });
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /^Save/ }).hasAttribute("disabled"),
-      ).toBe(false);
-    });
-    await settle();
-
-    expect(composerEditors()).toHaveLength(2);
-    expect(secondEditor.getText()).toContain("two");
+    expect(screen.queryByText(/with more/)).toBeNull();
+    expect(screen.getByText("original comment")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps text typed in a reopened edit composer when the earlier save is acknowledged", async () => {
-    const view = await renderCard(thread, false);
-    const user = userEvent.setup();
-
-    await user.click(commentActionsButton(0));
-    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
-    typeIntoEditor(composerEditorAt(0), " old");
-    fireEvent.click(await screen.findByRole("button", { name: /^Save/ }));
-    await waitFor(() => {
-      expect(edits).toHaveLength(1);
-    });
-
-    // Collapse and reopen the thread; the comment is still the one being edited.
-    await view.setExpanded(false);
-    await view.setExpanded(true);
-    const reopenedEditor = composerEditorAt(0);
-    typeIntoEditor(reopenedEditor, " fresh");
-
-    editAt(0).answer.resolve({ ok: true });
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /^Save/ }).hasAttribute("disabled"),
-      ).toBe(false);
-    });
-    await settle();
-
-    expect(composerEditors()).toHaveLength(2);
-    expect(reopenedEditor.getText()).toContain("fresh");
-  });
-
-  it("keeps an unconfirmed edit open after the exact pool wire answer", async () => {
+  it("keeps an edit the pool could not confirm on screen as failed", async () => {
     hostClient = poolHostClient;
     unknownMethod = "epic.editComment";
     await renderExpandedCard(thread, false);
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Comment actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
-    const editor = composerEditorAt(0);
-    typeIntoEditor(editor, " (pool edit draft)");
-    fireEvent.click(await screen.findByRole("button", { name: /^Save/ }));
 
-    await waitFor(() => {
-      expect(
-        messenger.calls.some((call) => call.method === "epic.editComment"),
-      ).toBe(true);
-    });
+    await saveEdit(" (pool edit)");
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      SAVE_COMMENT_FAILED,
+    );
+    expect(screen.getByText(/\(pool edit\)/)).toBeDefined();
     expect(
       messenger.calls.find((call) => call.method === "epic.editComment")
         ?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
-    expect(editor.getText()).toContain("original comment");
-    expect(editor.getText()).toContain("pool edit draft");
-    expect(edits).toHaveLength(0);
     expect(createCount).toBe(0);
+  });
+});
+
+describe("<CommentThreadCard /> resolve", () => {
+  it("flips the thread at the press and flips it back when refused", async () => {
+    await renderExpandedCard(thread, false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    expect(screen.getByText("Resolved")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Reopen" }).hasAttribute("disabled"),
+    ).toBe(true);
+    await waitFor(() => expect(resolves).toHaveLength(1));
+
+    resolves[0].reject(new Error("network error"));
+
+    const resolveButton = await screen.findByRole("button", {
+      name: "Resolve",
+    });
+    expect(resolveButton.hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByText("Resolved")).toBeNull();
   });
 });
 
@@ -667,37 +732,21 @@ describe("<CommentThreadCard /> other comment verbs", () => {
     "epic.deleteCommentThread",
     "epic.setCommentThreadResolved",
   ] as const)(
-    "keeps the %s surface unchanged after the exact pool E_WRITE_NOT_STARTED answer",
+    "keeps the text or the listed state after the exact pool E_WRITE_NOT_STARTED answer for %s",
     async (method) => {
       hostClient = poolHostClient;
       writeNotStartedMethod = method;
       await renderExpandedCard(thread, false);
 
       if (method === "epic.replyToCommentThread") {
-        const editor = composerEditorAt(0);
-        typeIntoEditor(editor, "refused reply draft");
+        typeIntoEditor(composerEditorAt(0), "refused reply text");
         fireEvent.click(replyButton());
-        await waitFor(() =>
-          expect(messenger.calls.some((call) => call.method === method)).toBe(
-            true,
-          ),
-        );
-        expect(editor.getText()).toBe("refused reply draft");
+        await screen.findByRole("alert");
+        expect(screen.getByText("refused reply text")).toBeDefined();
       } else if (method === "epic.editComment") {
-        const user = userEvent.setup();
-        await user.click(
-          screen.getByRole("button", { name: "Comment actions" }),
-        );
-        await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
-        const editor = composerEditorAt(0);
-        typeIntoEditor(editor, " (refused edit draft)");
-        fireEvent.click(await screen.findByRole("button", { name: /^Save/ }));
-        await waitFor(() =>
-          expect(messenger.calls.some((call) => call.method === method)).toBe(
-            true,
-          ),
-        );
-        expect(editor.getText()).toContain("refused edit draft");
+        await saveEdit(" (refused edit)");
+        await screen.findByRole("alert");
+        expect(screen.getByText(/\(refused edit\)/)).toBeDefined();
       } else if (method === "epic.deleteComment") {
         const user = userEvent.setup();
         await user.click(
@@ -729,7 +778,7 @@ describe("<CommentThreadCard /> other comment verbs", () => {
             true,
           ),
         );
-        expect(screen.getByRole("button", { name: "Resolve" })).toBeDefined();
+        await screen.findByRole("button", { name: "Resolve" });
       }
 
       const request = messenger.calls.find((call) => call.method === method);
@@ -889,6 +938,12 @@ describe("<CommentThreadCard /> resolving closes the card", () => {
       ).toBe(true),
     );
     expect(expandedChanges).toHaveBeenCalledExactlyOnceWith(false);
+    resolves[0].resolve({ ok: true });
+    await waitFor(() =>
+      expect(
+        readPendingThreadChanges(EPIC_ID).map(({ status }) => status),
+      ).toEqual(["saved"]),
+    );
 
     cleanup();
     expandedChanges.mockClear();
@@ -915,7 +970,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
   function pairElement() {
     const drafts = canvasCommentDraftStore(hostClient, "shared-pair");
     const card = (
-      <CommentThreadCard
+      <ShownThreadCard
         epicId={EPIC_ID}
         hostClient={hostClient}
         artifactType="canvas"
@@ -942,7 +997,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
     );
   }
 
-  it("mirrors a typed reply into the other instance, keeps it there on a failed submit, and clears both on success", async () => {
+  it("mirrors a typed reply into the other instance and clears both at the press", async () => {
     render(pairElement());
     await screen.findAllByRole("button", { name: /^Reply/ });
 
@@ -952,39 +1007,34 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
     });
 
     fireEvent.click(screen.getAllByRole("button", { name: /^Reply/ })[0]);
-    await waitFor(() => {
-      expect(replies).toHaveLength(1);
-    });
-    await waitFor(() => {
-      const buttons = screen.getAllByRole("button", { name: /^Reply/ });
-      expect(buttons).toHaveLength(2);
-      expect(buttons.every((button) => button.hasAttribute("disabled"))).toBe(
-        true,
-      );
-    });
 
-    replyAt(0).answer.reject(new Error("network error"));
-    await waitFor(() => {
-      const buttons = screen.getAllByRole("button", { name: /^Reply/ });
-      expect(buttons).toHaveLength(2);
-      expect(buttons.some((button) => button.hasAttribute("disabled"))).toBe(
-        false,
-      );
-    });
-    // A failed submit is the single-flight rule's whole point: the draft it
-    // was holding stays right where it was, in every instance that shares it.
-    expect(composerEditorAt(0).getText()).toBe("shared reply text");
-    expect(composerEditorAt(1).getText()).toBe("shared reply text");
+    expect(composerEditorAt(0).isEmpty).toBe(true);
+    expect(composerEditorAt(1).isEmpty).toBe(true);
+    expect(screen.getAllByText("shared reply text")).toHaveLength(2);
+    await waitFor(() => expect(replies).toHaveLength(1));
+  });
 
-    fireEvent.click(screen.getAllByRole("button", { name: /^Reply/ })[0]);
-    await waitFor(() => {
-      expect(replies).toHaveLength(2);
-    });
-    replyAt(1).answer.resolve({ ok: true });
-    await waitFor(() => {
-      expect(composerEditorAt(0).isEmpty).toBe(true);
-      expect(composerEditorAt(1).isEmpty).toBe(true);
-    });
+  it("focuses the edit box of the card whose menu chose Edit, and the menu button again on Escape", async () => {
+    render(pairElement());
+    await screen.findAllByRole("button", { name: /^Reply/ });
+
+    await chooseEdit(1);
+
+    // Each card draws its edit box above its reply box: 2 is the second's edit.
+    await expectCaretAtEnd(2);
+
+    // Opened and dismissed again, the menu keeps the focus for its button.
+    const user = userEvent.setup();
+    await user.click(commentActionsButton(1));
+    const menu = await screen.findByRole("menu");
+    await waitFor(() =>
+      expect(menu.contains(document.activeElement)).toBe(true),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(commentActionsButton(1)),
+    );
   });
 
   it("mirrors an in-progress edit's text into the other instance", async () => {

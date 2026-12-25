@@ -2,9 +2,8 @@
 // directory, and for `cdp-client-browser.mjs`, which CI runs
 // (`.github/workflows/browser-regressions.yml`). The CI-run regressions are
 // Playwright specs in `browser-tests/` and launch Chrome through Playwright.
-// Two manual instruments (`window-host-modal-alignment-browser.mjs`,
-// `host-boot-family-gallery-browser.mjs`) still carry their own standalone
-// launchers.
+// One manual instrument (`host-boot-family-gallery-browser.mjs`) still carries
+// its own standalone launcher.
 //
 // Each driver used to carry its own copy of "find Chrome, spawn it, wait for
 // DevTools", and the copies drifted: only one of them honoured `CHROME_BIN`,

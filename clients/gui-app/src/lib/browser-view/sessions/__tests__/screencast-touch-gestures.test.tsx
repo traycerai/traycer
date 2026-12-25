@@ -124,6 +124,13 @@ const SELECTION = {
 
 /** An armed tab on a coarse pointer, as a phone's native touch drives it. */
 function mountPhone(): MountedController {
+  const mounted = mountUnarmedPhone();
+  armViaGesture(mounted, 1);
+  return mounted;
+}
+
+/** A phone's tab the host has not armed yet. */
+function mountUnarmedPhone(): MountedController {
   coarsePointer();
   const mounted = mountController({
     readHostIsMac: () => false,
@@ -131,7 +138,6 @@ function mountPhone(): MountedController {
   });
   mounted.controller.notePresentedFrame(presentedAt(7));
   mounted.controller.noteViewportEpoch(VIEW.viewportEpoch);
-  armViaGesture(mounted, 1);
   return mounted;
 }
 
@@ -141,7 +147,9 @@ function fingerDown(
   pointerId: number,
   point: { readonly clientX: number; readonly clientY: number },
 ): void {
-  fireEvent.pointerDown(mounted.overlay, {
+  const event = new PointerEvent("pointerdown", {
+    bubbles: true,
+    cancelable: true,
     pointerId,
     pointerType: "touch",
     isPrimary: true,
@@ -149,6 +157,8 @@ function fingerDown(
     buttons: 1,
     ...point,
   });
+  Object.defineProperty(event, "timeStamp", { value: 100 });
+  fireEvent(mounted.overlay, event);
 }
 
 function fingerUp(
@@ -156,7 +166,9 @@ function fingerUp(
   pointerId: number,
   point: { readonly clientX: number; readonly clientY: number },
 ): void {
-  fireEvent.pointerUp(mounted.overlay, {
+  const event = new PointerEvent("pointerup", {
+    bubbles: true,
+    cancelable: true,
     pointerId,
     pointerType: "touch",
     isPrimary: true,
@@ -164,6 +176,8 @@ function fingerUp(
     buttons: 0,
     ...point,
   });
+  Object.defineProperty(event, "timeStamp", { value: 500 });
+  fireEvent(mounted.overlay, event);
 }
 
 /** A second finger, which the page never sees while a handle is held. */
@@ -291,6 +305,7 @@ describe("touch menu, selection and drag frames", () => {
       },
       selection: null,
       drag: null,
+      heldText: false,
       gesture: 0,
     });
 
@@ -312,6 +327,7 @@ describe("touch menu, selection and drag frames", () => {
         x: 5,
         y: 6,
       },
+      heldText: false,
       gesture: 0,
     });
 
@@ -349,6 +365,7 @@ describe("touch menu, selection and drag frames", () => {
       menu: null,
       selection: null,
       drag,
+      heldText: false,
       gesture: 1,
     });
   });
@@ -387,6 +404,7 @@ describe("a view the tile no longer shows", () => {
       menu: null,
       selection: SELECTION,
       drag: null,
+      heldText: false,
       gesture: 0,
     });
   });
@@ -421,6 +439,7 @@ describe("dismissing the menu", () => {
       menu: null,
       selection: SELECTION,
       drag: null,
+      heldText: false,
       gesture: 0,
     });
     expect(mounted.sent).toHaveLength(sent);
@@ -859,6 +878,615 @@ describe("a selection handle held", () => {
     expect(framesOf(mounted, "pointer").map((frame) => frame.type)).toContain(
       "touchStart",
     );
+  });
+});
+
+describe("a finger beside others still on the page", () => {
+  const START = { clientX: 100, clientY: 100 } as const;
+
+  /** Takes the first finger's gesture from the page, with it still down. */
+  function holdInputAwhile(mounted: MountedController): void {
+    mounted.controller.setInputEnabled(false);
+    mounted.controller.setInputEnabled(true);
+    armViaGesture(mounted, 2);
+  }
+
+  const pointerTypes = (mounted: MountedController): string[] =>
+    framesOf(mounted, "pointer").map((frame) => frame.type);
+
+  it("starts nothing when it joins a gesture the page has lost", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    holdInputAwhile(mounted);
+    secondFingerDown(mounted, 2);
+
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  /** A lift the overlay does not hear: the finger is over another element. */
+  function liftElsewhere(
+    ending: "pointerUp" | "pointerCancel",
+    pointerId: number,
+  ): void {
+    const elsewhere = document.body.appendChild(document.createElement("div"));
+    fireEvent[ending](elsewhere, { pointerId, pointerType: "touch" });
+    elsewhere.remove();
+  }
+
+  it.each(["pointerUp", "pointerCancel"] as const)(
+    "begins a gesture once a lost finger has ended with %s elsewhere in the app",
+    (ending) => {
+      const mounted = mountPhone();
+      fingerDown(mounted, 1, START);
+      holdInputAwhile(mounted);
+      liftElsewhere(ending, 1);
+      secondFingerDown(mounted, 2);
+
+      expect(pointerTypes(mounted)).toEqual([
+        "touchStart",
+        "touchCancel",
+        "touchStart",
+      ]);
+    },
+  );
+
+  it("still counts a lost finger when another finger lifts elsewhere", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    holdInputAwhile(mounted);
+    liftElsewhere("pointerUp", 9);
+    secondFingerDown(mounted, 2);
+
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  it("listens on the window for lifts only while a finger is down", () => {
+    const mounted = mountPhone();
+    // Ids no earlier test leaves down: its controller still listens too.
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const liftListeners = (calls: typeof added.mock.calls) =>
+      calls.filter(
+        ([type]) => type === "pointerup" || type === "pointercancel",
+      );
+    fingerDown(mounted, 91, START);
+    secondFingerDown(mounted, 92);
+
+    fingerUp(mounted, 92, START);
+    expect(liftListeners(removed.mock.calls)).toEqual([]);
+
+    fingerUp(mounted, 91, START);
+    // The second finger's adds repeat the first's, which the window drops.
+    expect(liftListeners(removed.mock.calls)).toEqual(
+      liftListeners(added.mock.calls).slice(0, 2),
+    );
+  });
+
+  it("is not noted as a lost press when it joins a lost gesture while the page takes no input", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    fireEvent.pointerMove(mounted.overlay, {
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 100,
+      clientY: 160,
+    });
+    holdInputAwhile(mounted);
+    mounted.controller.setOpening(true);
+    secondFingerDown(mounted, 2);
+    fingerUp(mounted, 2, { clientX: 200, clientY: 300 });
+    mounted.controller.setOpening(false);
+    fireEvent(
+      mounted.imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: "typed after",
+      }),
+    );
+
+    expect(framesOf(mounted, "insertText").map((frame) => frame.text)).toEqual([
+      "typed after",
+    ]);
+  });
+
+  it("starts nothing when the first one landed while input was off", () => {
+    const mounted = mountPhone();
+    mounted.controller.setInputEnabled(false);
+    fingerDown(mounted, 1, START);
+    mounted.controller.setInputEnabled(true);
+    armViaGesture(mounted, 2);
+    secondFingerDown(mounted, 2);
+
+    expect(pointerTypes(mounted)).toEqual([]);
+
+    fingerUp(mounted, 2, START);
+    fingerUp(mounted, 1, START);
+    fingerDown(mounted, 3, START);
+    expect(pointerTypes(mounted)).toEqual(["touchStart"]);
+  });
+
+  it("does not hold back a new primary finger after a lift that never arrived", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    holdInputAwhile(mounted);
+
+    fingerDown(mounted, 2, START);
+    fireEvent.pointerMove(mounted.overlay, {
+      pointerId: 2,
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 100,
+      clientY: 160,
+    });
+    fingerUp(mounted, 2, { clientX: 100, clientY: 160 });
+
+    expect(pointerTypes(mounted)).toEqual([
+      "touchStart",
+      "touchCancel",
+      "touchStart",
+      "touchMove",
+      "touchEnd",
+    ]);
+  });
+});
+
+describe("a finger held on text that then moves", () => {
+  const LANDING = { clientX: 25, clientY: 40 } as const;
+  const RIGHT = { clientX: 125, clientY: 40 } as const;
+  const TEXT_MENU: ServerFrame<"touchContextMenu"> = {
+    ...menuFrame(VIEW),
+    menu: {
+      target: "text",
+      href: null,
+      linkText: null,
+      src: null,
+      rect: RECT,
+    },
+  };
+  const IMAGE_MENU: ServerFrame<"touchContextMenu"> = {
+    ...menuFrame(VIEW),
+    menu: {
+      target: "image",
+      href: null,
+      linkText: null,
+      src: "https://example.com/logo.png",
+      rect: RECT,
+    },
+  };
+
+  /** What the host reports while the finger rests. */
+  function report(
+    mounted: MountedController,
+    menu: ServerFrame<"touchContextMenu">,
+    selection: ServerFrame<"touchSelection">["selection"],
+  ): void {
+    mounted.controller.noteTouchGestureFrame(menu);
+    mounted.controller.noteTouchGestureFrame(selectionFrame(VIEW, selection));
+  }
+
+  function moveFingerAt(
+    mounted: MountedController,
+    point: { readonly clientX: number; readonly clientY: number },
+    afterMs: number,
+  ): void {
+    const event = new PointerEvent("pointermove", {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      ...point,
+    });
+    Object.defineProperty(event, "timeStamp", { value: 100 + afterMs });
+    fireEvent(mounted.overlay, event);
+    vi.advanceTimersToNextFrame();
+  }
+
+  function moveFinger(
+    mounted: MountedController,
+    point: { readonly clientX: number; readonly clientY: number },
+  ): void {
+    moveFingerAt(mounted, point, 400);
+  }
+
+  const pointerTypes = (mounted: MountedController): string[] =>
+    framesOf(mounted, "pointer").map((frame) => frame.type);
+
+  /** Each handle frame, at its point in the tile's own pixels. */
+  const handles = (mounted: MountedController) =>
+    framesOf(mounted, "touchSelectionHandle").map((frame) => ({
+      which: frame.which,
+      phase: frame.phase,
+      x: Math.round(frame.normalizedX * 800),
+      y: Math.round(frame.normalizedY * 600),
+    }));
+
+  it.each([
+    { how: "right", landing: LANDING, to: RIGHT },
+    { how: "down", landing: LANDING, to: { clientX: 25, clientY: 140 } },
+    {
+      how: "right, having landed just beside the marked text",
+      landing: { clientX: 45, clientY: 40 },
+      to: RIGHT,
+    },
+  ])(
+    "drags the selection's end from the landing point when it moves $how",
+    ({ landing, to }) => {
+      const mounted = mountPhone();
+      fingerDown(mounted, 1, landing);
+      report(mounted, TEXT_MENU, SELECTION);
+
+      moveFinger(mounted, to);
+      moveFinger(mounted, { clientX: 200, clientY: 160 });
+      fingerUp(mounted, 1, { clientX: 200, clientY: 160 });
+
+      const start = { x: landing.clientX, y: landing.clientY };
+      expect(handles(mounted)).toEqual([
+        { which: "end", phase: "start", ...start },
+        { which: "end", phase: "move", x: to.clientX, y: to.clientY },
+        { which: "end", phase: "move", x: 200, y: 160 },
+        { which: "end", phase: "end", x: 200, y: 160 },
+      ]);
+      expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
+    },
+  );
+
+  it.each([
+    { how: "left", to: { clientX: 0, clientY: 40 } },
+    { how: "up", to: { clientX: 25, clientY: 5 } },
+    { how: "more left than down", to: { clientX: 0, clientY: 52 } },
+  ])("drags the selection's start when it moves $how", ({ to }) => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, SELECTION);
+    moveFinger(mounted, to);
+
+    expect(handles(mounted)[0]).toMatchObject({
+      which: "start",
+      phase: "start",
+    });
+  });
+
+  it("drags the start of right-to-left text when it moves right", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, {
+      ...SELECTION,
+      start: SELECTION.end,
+      end: SELECTION.start,
+    });
+    moveFinger(mounted, RIGHT);
+
+    expect(handles(mounted)[0]).toMatchObject({
+      which: "start",
+      phase: "start",
+    });
+  });
+
+  it.each([
+    {
+      when: "it landed away from the menu's text, beside an older selection",
+      menu: TEXT_MENU,
+      selection: SELECTION,
+      landing: { clientX: 200, clientY: 300 },
+    },
+    {
+      when: "there is a selection and no menu",
+      menu: closeMenuFrame(VIEW),
+      selection: SELECTION,
+      landing: LANDING,
+    },
+    {
+      when: "a text menu came with nothing selected",
+      menu: TEXT_MENU,
+      selection: null,
+      landing: LANDING,
+    },
+    {
+      when: "the selection is editable",
+      menu: TEXT_MENU,
+      selection: { ...SELECTION, editable: true },
+      landing: LANDING,
+    },
+    {
+      when: "a link's menu is up",
+      menu: menuFrame(VIEW),
+      selection: SELECTION,
+      landing: LANDING,
+    },
+    {
+      when: "a picture's menu is up",
+      menu: IMAGE_MENU,
+      selection: SELECTION,
+      landing: LANDING,
+    },
+  ])("scrolls as before when $when", ({ menu, selection, landing }) => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, landing);
+    report(mounted, menu, selection);
+    moveFinger(mounted, {
+      clientX: landing.clientX + 100,
+      clientY: landing.clientY,
+    });
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchMove"]);
+  });
+
+  const FIELD_SELECTION = { ...SELECTION, editable: true } as const;
+
+  /** The page's own report of whether one of its fields has focus. */
+  function reportFocus(mounted: MountedController, editable: boolean): void {
+    mounted.controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 1,
+        documentRevision: VIEW.documentRevision,
+        settledTapId: null,
+        editable,
+      }),
+    );
+  }
+
+  it("drags the selection's end in a field that its long press focused", () => {
+    const mounted = mountPhone();
+    mounted.controller.noteTextFocusReady(true);
+    reportFocus(mounted, false);
+    fingerDown(mounted, 1, LANDING);
+    reportFocus(mounted, true);
+    report(mounted, editableMenuFrame(VIEW), FIELD_SELECTION);
+    moveFinger(mounted, RIGHT);
+
+    expect(handles(mounted)).toEqual([
+      { which: "end", phase: "start", x: 25, y: 40 },
+      { which: "end", phase: "move", x: 125, y: 40 },
+    ]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  it.each([
+    {
+      when: "a field had focus as the finger landed",
+      focus: true,
+      menu: editableMenuFrame(VIEW),
+      selection: FIELD_SELECTION,
+    },
+    {
+      when: "the page has not said whether a field has focus",
+      focus: null,
+      menu: editableMenuFrame(VIEW),
+      selection: FIELD_SELECTION,
+    },
+    {
+      when: "a field's menu is up and the selection is not in a field",
+      focus: false,
+      menu: editableMenuFrame(VIEW),
+      selection: SELECTION,
+    },
+    {
+      when: "a text's menu is up and the selection is in a field",
+      focus: false,
+      menu: TEXT_MENU,
+      selection: FIELD_SELECTION,
+    },
+  ])("scrolls as before when $when", ({ focus, menu, selection }) => {
+    const mounted = mountPhone();
+    mounted.controller.noteTextFocusReady(true);
+    if (focus !== null) reportFocus(mounted, focus);
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, menu, selection);
+    moveFinger(mounted, RIGHT);
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchMove"]);
+  });
+
+  it("leaves both fingers on the page when a second one is down", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    secondFingerDown(mounted, 2);
+    report(mounted, TEXT_MENU, SELECTION);
+    moveFinger(mounted, RIGHT);
+    fingerUp(mounted, 1, RIGHT);
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).not.toContain("touchCancel");
+    expect(pointerTypes(mounted)).toContain("touchMove");
+  });
+
+  it("goes on scrolling when the menu comes after it began to scroll", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    moveFinger(mounted, RIGHT);
+    report(mounted, TEXT_MENU, SELECTION);
+    moveFinger(mounted, { clientX: 160, clientY: 40 });
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).toEqual([
+      "touchStart",
+      "touchMove",
+      "touchMove",
+    ]);
+  });
+
+  it("stays on the page while no handle can begin", () => {
+    const mounted = mountUnarmedPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, SELECTION);
+    moveFinger(mounted, RIGHT);
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).not.toContain("touchCancel");
+  });
+
+  it("is captured by the overlay again after the page's touch is cancelled", () => {
+    const mounted = mountPhone();
+    const taken = vi.fn<HTMLElement["setPointerCapture"]>();
+    const released = vi.fn<HTMLElement["releasePointerCapture"]>();
+    mounted.overlay.setPointerCapture = taken;
+    mounted.overlay.releasePointerCapture = released;
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, SELECTION);
+    moveFinger(mounted, RIGHT);
+
+    expect(released).toHaveBeenCalledWith(1);
+    expect(taken).toHaveBeenLastCalledWith(1);
+    expect(Math.max(...taken.mock.invocationCallOrder)).toBeGreaterThan(
+      Math.max(...released.mock.invocationCallOrder),
+    );
+  });
+
+  it.each([
+    { where: "on", x: 40 },
+    { where: "just beside", x: 60 },
+  ])(
+    "compares a landing $where the marked text in the page's pixels on a page wider than the tile",
+    ({ x }) => {
+      const mounted = mountPhone();
+      mounted.controller.setFrameSize({ width: 1600, height: 1200 });
+      fingerDown(mounted, 1, LANDING);
+      report(
+        mounted,
+        {
+          ...TEXT_MENU,
+          menu: {
+            target: "text",
+            href: null,
+            linkText: null,
+            src: null,
+            rect: { x, y: 70, width: 30, height: 30 },
+          },
+        },
+        SELECTION,
+      );
+      moveFinger(mounted, RIGHT);
+
+      expect(handles(mounted)[0]).toMatchObject({
+        which: "end",
+        phase: "start",
+      });
+    },
+  );
+
+  it("says it holds text from the first handle move to the lift", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, SELECTION);
+    expect(lastState(mounted).heldText).toBe(false);
+
+    moveFinger(mounted, RIGHT);
+    expect(lastState(mounted).heldText).toBe(true);
+    moveFinger(mounted, { clientX: 200, clientY: 40 });
+    expect(lastState(mounted).heldText).toBe(true);
+
+    fingerUp(mounted, 1, { clientX: 200, clientY: 40 });
+    expect(lastState(mounted).heldText).toBe(false);
+  });
+
+  it("scrolls without a handle when an older menu arrives and the finger swipes after 100 ms", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, SELECTION);
+    moveFingerAt(mounted, RIGHT, 100);
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchMove"]);
+  });
+
+  it.each([
+    {
+      writing: "left-to-right broken over two rows",
+      start: { x: 70, y: 20, width: 2, height: 20 },
+      end: { x: 40, y: 40, width: 2, height: 20 },
+      which: "end",
+    },
+    {
+      writing: "right-to-left broken over two rows from the box's right edge",
+      start: { x: 110, y: 20, width: 2, height: 20 },
+      end: { x: 60, y: 40, width: 2, height: 20 },
+      which: "start",
+    },
+    {
+      writing: "right-to-left on one row inside a wider box",
+      start: { x: 80, y: 20, width: 2, height: 20 },
+      end: { x: 30, y: 20, width: 2, height: 20 },
+      which: "start",
+    },
+  ])("drags $which when moving right on $writing", ({ start, end, which }) => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(
+      mounted,
+      {
+        ...TEXT_MENU,
+        menu: {
+          target: "text",
+          href: null,
+          linkText: null,
+          src: null,
+          rect: { x: 10, y: 20, width: 100, height: 40 },
+        },
+      },
+      { start, end, editable: false },
+    );
+    moveFinger(mounted, RIGHT);
+
+    expect(handles(mounted)[0]).toMatchObject({ which, phase: "start" });
+  });
+
+  it.each([
+    {
+      before: "no move came before the lift",
+      nudge: null,
+      expectedPointers: ["touchStart", "touchCancel"],
+    },
+    {
+      before: "only a 2 px move came before the lift",
+      nudge: { clientX: 27, clientY: 40 },
+      expectedPointers: ["touchStart", "touchMove", "touchCancel"],
+    },
+  ])(
+    "drags and releases the handle on the lift alone when $before",
+    ({ nudge, expectedPointers }) => {
+      const mounted = mountPhone();
+      fingerDown(mounted, 1, LANDING);
+      report(mounted, TEXT_MENU, SELECTION);
+      if (nudge !== null) moveFinger(mounted, nudge);
+
+      fingerUp(mounted, 1, RIGHT);
+
+      expect(handles(mounted)).toEqual([
+        {
+          which: "end",
+          phase: "start",
+          x: LANDING.clientX,
+          y: LANDING.clientY,
+        },
+        { which: "end", phase: "move", x: RIGHT.clientX, y: RIGHT.clientY },
+        { which: "end", phase: "end", x: RIGHT.clientX, y: RIGHT.clientY },
+      ]);
+      expect(pointerTypes(mounted)).toEqual(expectedPointers);
+      expect(lastState(mounted).heldText).toBe(false);
+    },
+  );
+
+  it("keeps a lift without movement on held text as a lift", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, LANDING);
+    report(mounted, TEXT_MENU, SELECTION);
+
+    fingerUp(mounted, 1, LANDING);
+
+    expect(handles(mounted)).toEqual([]);
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchEnd"]);
+    expect(lastState(mounted).heldText).toBe(false);
   });
 });
 
@@ -1578,6 +2206,118 @@ describe("copies in flight", () => {
       await expect(writes[0].getType("text/plain")).rejects.toThrow();
       expect(error).toHaveBeenCalledExactlyOnceWith("Could not copy text");
       expect(mounted.fieldConflicts.filter(Boolean)).toEqual([]);
+    },
+  );
+});
+
+describe("a cut sent before another viewer took the tab", () => {
+  /**
+   * A cut and then a copy are sent, and the tab is taken. The copy fails there
+   * and then; its report is the signal that the takeover has been handled.
+   */
+  async function takenWhileCutting() {
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    const writes: ClipboardItem[] = [];
+    stubClipboard({
+      write: async (items) => {
+        writes.push(...items);
+        await items[0].getType("text/plain");
+      },
+    });
+    let toasted: () => void = () => undefined;
+    const nextTold = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        toasted = resolve;
+      });
+    const error = vi.spyOn(toast, "error").mockImplementation(() => {
+      toasted();
+      return "toast";
+    });
+    const mounted = mountPhone();
+    mounted.controller.chooseTouchMenuAction("cut");
+    mounted.controller.chooseTouchMenuAction("copy");
+    const [cut] = framesOf(mounted, "touchMenuAction");
+
+    const copyFailed = nextTold();
+    mounted.controller.noteArmDisplaced();
+    await copyFailed;
+    await expect(writes[1].getType("text/plain")).rejects.toThrow();
+    expect(error).toHaveBeenCalledExactlyOnceWith("Could not copy text");
+
+    const cutText = async (): Promise<string> =>
+      (await writes[0].getType("text/plain")).text();
+    return { mounted, cut, cutText, error, nextTold };
+  }
+
+  it("writes the text the host still answers with, and tells nobody", async () => {
+    const { mounted, cut, cutText, error } = await takenWhileCutting();
+
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(cut, "word"));
+
+    expect(await cutText()).toBe("word");
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(mounted.fieldConflicts.filter(Boolean)).toEqual([]);
+  });
+
+  it("tells the person once when the host answers null", async () => {
+    const { mounted, cut, cutText, error, nextTold } =
+      await takenWhileCutting();
+    const told = nextTold();
+
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(cut, null));
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(cut, null));
+    await told;
+
+    await expect(cutText()).rejects.toThrow();
+    expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it("still writes the text, once, after the viewer took the tab back", async () => {
+    const { mounted, cut, cutText, error } = await takenWhileCutting();
+    armViaGesture(mounted, 2);
+
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(cut, "word"));
+
+    expect(await cutText()).toBe("word");
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      ending: "the host ends the viewer",
+      end: (mounted: MountedController) => {
+        mounted.controller.noteViewerEnded();
+      },
+    },
+    {
+      ending: "a new stream opens over the open one",
+      end: (mounted: MountedController) => {
+        mounted.controller.noteStreamOpened(false);
+      },
+    },
+    {
+      ending: "the stream is lost and redials",
+      end: (mounted: MountedController) => {
+        mounted.controller.noteStreamLost(true);
+      },
+    },
+    {
+      ending: "the stream is lost for good",
+      end: (mounted: MountedController) => {
+        mounted.controller.noteStreamLost(false);
+      },
+    },
+  ])(
+    "stops waiting and tells the person once when $ending",
+    async ({ end }) => {
+      const { mounted, cutText, error, nextTold } = await takenWhileCutting();
+      const told = nextTold();
+
+      end(mounted);
+      await told;
+
+      await expect(cutText()).rejects.toThrow();
+      expect(error).toHaveBeenCalledTimes(2);
     },
   );
 });

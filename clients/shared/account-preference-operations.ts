@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { PreferenceOperation } from "./preference-field-edits";
-import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscribe";
+import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import {
   worktreeEntryScriptsSchema,
   worktreeFolderIntentSchema,

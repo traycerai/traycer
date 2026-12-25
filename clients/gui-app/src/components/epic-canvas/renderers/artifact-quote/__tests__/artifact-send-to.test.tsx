@@ -94,6 +94,7 @@ function renderSelectionBar(
             ),
           }}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>
     </EpicSessionContext.Provider>,

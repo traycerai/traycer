@@ -87,6 +87,24 @@ vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
   useEpicExportArtifacts,
 }));
 
+const indexedExportCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("@/hooks/epic/use-index-artifact-export", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-index-artifact-export")
+    >();
+  return {
+    ...actual,
+    useIndexArtifactExport: (
+      ...args: Parameters<typeof actual.useIndexArtifactExport>
+    ) => {
+      indexedExportCalls.count += 1;
+      return actual.useIndexArtifactExport(...args);
+    },
+  };
+});
+
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicDeleteChat: () => ({ mutate: deleteChatMutate, isPending: false }),
   useEpicRenameChat: () => ({
@@ -585,7 +603,9 @@ describe("artifact export", () => {
     expect(document.activeElement).toBe(items[0]);
   });
 
-  it("has no export items on a chat row", () => {
+  it("has no export items on a chat row, and mounts neither exporter for it", () => {
+    useEpicExportArtifacts.mockClear();
+    indexedExportCalls.count = 0;
     render(
       <SwitcherRowActions
         epicId={EPIC_ID}
@@ -606,6 +626,8 @@ describe("artifact export", () => {
       screen.queryByTestId(`switcher-export-markdown-${NODE_ID}`),
     ).toBeNull();
     expect(screen.queryByTestId(`switcher-export-pdf-${NODE_ID}`)).toBeNull();
+    expect(useEpicExportArtifacts).not.toHaveBeenCalled();
+    expect(indexedExportCalls.count).toBe(0);
   });
 
   it("keeps the artifact menu without a role, with export enabled and Rename disabled", () => {

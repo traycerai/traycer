@@ -9,8 +9,11 @@ import {
 } from "react";
 import type { IntroDraft } from "@/components/task-bots/intro-drafts";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import { useAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { LANDING_DRAFT_TITLE_FALLBACK } from "@/lib/composer/landing-draft-title";
 import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
+import { isMobileApp } from "@/lib/mobile-app";
 import {
   cloudTaskIdsForAccount,
   readsForAccount,
@@ -473,6 +476,7 @@ export function useTaskListRows(input: {
     return hosts;
   }, [tabs]);
   const facts = useOpenTaskFacts(openEpicIds, servingHostById);
+  const assistantTaskId = useAssistantTaskId();
   const rows = useMemo(
     () =>
       taskListTabRows({
@@ -486,9 +490,11 @@ export function useTaskListRows(input: {
         environments,
         viewerId: facts.viewerId,
         activeItemId,
+        assistantTaskId,
       }),
     [
       activeItemId,
+      assistantTaskId,
       environments,
       facts.byId,
       facts.localHostById,
@@ -565,6 +571,8 @@ export function taskListTabRows(input: {
   readonly viewerId: string | null;
   /** The strip item in front. */
   readonly activeItemId: string | null;
+  /** The person's assistant task, which is never the one that places a row. */
+  readonly assistantTaskId: string | null;
 }): readonly TaskListTabRow[] {
   const itemsById = new Map(input.items.map((item) => [item.id, item]));
   const introById = new Map(
@@ -591,8 +599,16 @@ export function taskListTabRows(input: {
     const inFront = stripRow.itemId === input.activeItemId;
     // A pair is placed, titled and named by its first listed member that is
     // not a draft, else by its draft: a task split beside History, or beside
-    // a draft not sent yet, is that task's row.
-    const listed = memberTabs.filter((member) => listsTab(member, inFront));
+    // a draft not sent yet, is that task's row. A pair with Tracy is the other
+    // tab's row, Settings and History included, since no fixed row draws it.
+    const others = memberTabs.filter(
+      (member) =>
+        !(member.kind === "epic" && member.epicId === input.assistantTaskId),
+    );
+    const besideTracy = others.length < memberTabs.length;
+    const listed = others.filter(
+      (member) => besideTracy || listsTab(member, inFront),
+    );
     const tab =
       listed.find((member) => member.kind !== "draft") ?? listed.at(0);
     if (tab === undefined) continue;
@@ -626,8 +642,8 @@ export function taskListTabRows(input: {
 }
 
 /**
- * Whether the list lists `tab`: a task, the draft tab (one draft stays open,
- * `closeExtraOpenDrafts`), and a layout session while it is in front.
+ * Whether the list lists `tab`: a task, each open draft, and a layout session
+ * while it is in front.
  * Settings and History are reached from their own buttons.
  */
 function listsTab(tab: HeaderTab, inFront: boolean): boolean {
@@ -700,7 +716,8 @@ function factsOf(
     return {
       ...groupInputInEnvironment({
         id: tab.id,
-        title: "New task",
+        // The phone has one draft, so its row needs no name of its own.
+        title: isMobileApp() ? LANDING_DRAFT_TITLE_FALLBACK : tab.name,
         kind: intro.kind,
         environment: sources.newTaskEnvironment,
         viewerId,

@@ -20,7 +20,10 @@ import type {
   TaskAppearance,
   TaskKind,
 } from "@traycer/protocol/host/epic/task-kind";
-import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
+import type {
+  TraycerSkill,
+  WorkerSkillChange,
+} from "@/lib/skill-store/skill-store-answers";
 import {
   mountTeamPage,
   poolSource,
@@ -174,6 +177,8 @@ export type PullRequest = {
   readonly number: number;
   readonly url: string;
   readonly by: Author;
+  /** A server from before bots shared a pull request leaves it out. */
+  readonly alsoBy?: readonly Author[];
   readonly at: number;
 };
 
@@ -520,6 +525,29 @@ export function pullRequestEvent(fields: {
   };
 }
 
+/** A change a later bot put on pull request `number` of `acme/skills`, as `activity` sends it. */
+export function laterSave(fields: {
+  readonly at: number;
+  readonly number: number;
+  readonly skillId: string;
+  readonly name: string;
+  readonly by: Author;
+}): {
+  readonly at: number;
+  readonly number: number;
+  readonly skillId: string;
+  readonly name: string;
+  readonly by: Author;
+  readonly repository: string;
+  readonly url: string;
+} {
+  return {
+    ...fields,
+    repository: "acme/skills",
+    url: `https://github.com/acme/skills/pull/${String(fields.number)}`,
+  };
+}
+
 /** One skill in an `activity` answer. Changes are newest first, and at least one. */
 export function activitySkill(fields: {
   readonly skillId: string;
@@ -548,8 +576,9 @@ export function activitySkill(fields: {
 
 /**
  * A worker's save, named for a person who may open its chat: a worker called
- * `name` under the bot Scribe. Override only what a case is about; a null
- * `name` is a chat the person cannot open.
+ * `name` under the bot Scribe, told as the server tells it, with the bot
+ * above in `bot` too. Override only what a case is about; a null `name` is a
+ * chat the person cannot open, a null `botChatId` a worker with no known bot.
  */
 export function byAgent(fields: Partial<SavedByAgent>): Author {
   const agent: SavedByAgent = {
@@ -565,8 +594,26 @@ export function byAgent(fields: Partial<SavedByAgent>): Author {
   };
   return {
     person: null,
-    bot: agent.botChatId === null ? null : { name: agent.botName },
+    bot:
+      agent.botChatId === null
+        ? null
+        : { chatId: agent.botChatId, name: agent.botName, appearance: null },
     agent,
+  };
+}
+
+/**
+ * A save by a thread or worker of the bot `of` names (`byBotChat`), with that
+ * bot's look; override what a case says of the agent itself.
+ */
+export function byWorkerOf(of: Author, fields: Partial<SavedByAgent>): Author {
+  return {
+    ...byAgent({
+      botChatId: of.bot?.chatId ?? null,
+      botName: of.bot?.name ?? null,
+      ...fields,
+    }),
+    bot: of.bot,
   };
 }
 
@@ -727,6 +774,8 @@ export class SkillStoreShell {
    */
   places: PlaceRow[] = [];
   placesPageSize = 30;
+  /** What the workers under the chat asked about changed. */
+  workerChanges: readonly WorkerSkillChange[] = [];
   deleted: DeletedSkill[] = [];
   histories = new Map<string, HistoryVersion[]>();
   /** A skill with no entry answers History without saying what it was drafted from, as an older server does. */
@@ -779,6 +828,8 @@ export class SkillStoreShell {
     readonly skills: readonly unknown[];
     /** What happened to pull requests; a case that leaves it out has none. */
     readonly pullRequests?: readonly unknown[];
+    /** What later bots put on them; a case that leaves it out has none. */
+    readonly laterSaves?: readonly unknown[];
     /** What admins decided; a case that leaves it out has none. */
     readonly decisions?: readonly unknown[];
   } = () => ({
@@ -824,6 +875,7 @@ export class SkillStoreShell {
     // across all of the person's.
     if (
       route !== "places" &&
+      route !== "worker-changes" &&
       this.environmentId !== null &&
       caller.environmentId !== this.environmentId
     ) {
@@ -906,7 +958,8 @@ export class SkillStoreShell {
   }
 
   /**
-   * `places` searches across environments; the rest are one person's routes.
+   * `places` searches across environments and `worker-changes` goes by a chat;
+   * the rest are one person's routes in an environment.
    * Split so each method stays within the complexity limit. The answers are unchanged.
    */
   private answerTo(
@@ -914,11 +967,13 @@ export class SkillStoreShell {
     body: Record<string, unknown>,
   ): ShellAnswer {
     if (route === "places") return answered(this.placesAnswer(body));
+    if (route === "worker-changes")
+      return answered({ changes: this.workerChanges });
     return this.personAnswer(route, body);
   }
 
   private personAnswer(
-    route: Exclude<SkillsRoute, "places">,
+    route: Exclude<SkillsRoute, "places" | "worker-changes">,
     body: Record<string, unknown>,
   ): ShellAnswer {
     if (route === "repository/scan") {

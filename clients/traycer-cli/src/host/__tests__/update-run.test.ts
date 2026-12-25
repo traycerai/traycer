@@ -23,6 +23,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
@@ -5409,6 +5410,33 @@ describe("ported: update-progress marker (T16)", () => {
     });
   });
 
+  it("records a disk-full refusal with the same message in the attempt and the marker", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const message = "Not enough disk space. Free up at least 320 MB.";
+    mocks.applyHostWithAttempt.mockRejectedValue(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_DISK_FULL,
+        message,
+        details: {},
+        exitCode: 1,
+      }),
+    );
+
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: "E_HOST_DISK_FULL",
+      message,
+    });
+
+    const record = await requireRecord();
+    expect(record.phase).toBe("failed");
+    expect(record.error).toMatchObject({ code: "E_HOST_DISK_FULL", message });
+    expect(mocks.disk.current).toMatchObject({
+      state: "failed",
+      error: message,
+    });
+  });
+
   it("never writes a marker for an already-at-latest run that applies nothing", async () => {
     await seedInstalled("2.0.0");
     world.runningVersion = "2.0.0";
@@ -5943,26 +5971,47 @@ describe("ported: update-progress marker (T16)", () => {
   // conclude, and a script polling the record must not read this run as done.
   // -------------------------------------------------------------------------
   it.each([
-    { refusal: "rejected" as const },
-    { refusal: "durability-unverified" as const },
+    {
+      refusal: "rejected" as const,
+      reason: "record-fail-closed",
+      wording: "was refused (record-fail-closed), and the next run",
+    },
+    {
+      refusal: "durability-unverified" as const,
+      reason: null,
+      wording: "was refused, and the next run",
+    },
   ])(
     "Q11: a $refusal completion write leaves the record alone and exits non-zero",
-    async ({ refusal }) => {
+    async ({ refusal, reason, wording }) => {
       await seedInstalled("1.0.0");
       world.runningVersion = "1.0.0";
       mocks.refuseCompletion = refusal;
 
-      await expect(runUpdate({})).rejects.toMatchObject({
+      const failure = await runUpdate({}).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(failure).toMatchObject({
         code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
         exitCode: 1,
-        // The refusal kind is reported, and it is the ONLY thing that differs
-        // between these two rows. Everything asserted below is identical.
+        // The refusal and its reason are reported, and they are the ONLY
+        // things that differ between these two rows. Everything asserted about
+        // the disk below is identical.
+        message: expect.stringContaining(wording),
         details: {
           environment: ENVIRONMENT,
           version: "2.0.0",
           outcome: refusal,
+          reason,
         },
       });
+      // A durability cause is free text from the file system.
+      if (!(failure instanceof CliError))
+        throw new Error("expected a CliError");
+      expect(JSON.stringify([failure.message, failure.details])).not.toContain(
+        "post-write-roundtrip-mismatch",
+      );
 
       // The update itself WORKED - that is the whole premise, and the reason
       // stamping a failure would be a lie rather than a pessimism.
@@ -6093,6 +6142,324 @@ describe("ported: update-progress marker (T16)", () => {
     expect(record.error).toBeNull();
     // The trace is the direct evidence: no `failed` write was even attempted.
     expect(phaseTrace()).not.toContain("failed");
+  });
+
+  /** What one check of the host finds, once the target has been applied. */
+  type HostReading =
+    | "healthy"
+    | "unanswered"
+    | "refused"
+    | "replaced"
+    | "install-unreadable";
+
+  function observationOfReading(
+    reading: HostReading,
+  ): AttemptRecoveryEvidenceObservation {
+    const healthy = observationOfWorld();
+    switch (reading) {
+      case "healthy":
+        return healthy;
+      case "unanswered":
+        return {
+          ...healthy,
+          evidence: { ...healthy.evidence, running: { kind: "unreadable" } },
+          runningDiagnosis: "host-rpc-unreachable",
+          identityCompared: false,
+        };
+      case "refused":
+        return {
+          ...healthy,
+          evidence: { ...healthy.evidence, running: { kind: "unreadable" } },
+          runningDiagnosis: "host-refuses-authenticated-rpc",
+          runningRefusal:
+            "UNAUTHORIZED: no applicable key found in the JSON Web Key Set",
+          identityCompared: false,
+        };
+      case "replaced":
+        return {
+          ...healthy,
+          evidence: {
+            ...healthy.evidence,
+            installed: { kind: "verified", version: "2.0.1" },
+          },
+        };
+      case "install-unreadable":
+        return {
+          ...healthy,
+          evidence: { ...healthy.evidence, installed: { kind: "unreadable" } },
+          installIdentity: null,
+        };
+    }
+  }
+
+  const READINGS_BUDGET_MS = 60_000;
+
+  interface RunWithReadings {
+    readonly failure: unknown;
+    /** Both `null` when the run never got to a check of the host. */
+    readonly recordAtFirstCheck: string | null;
+    readonly markerAtFirstCheck: HostUpdateProgress | null;
+  }
+
+  /**
+   * One update whose checks of the host find `readings`, in order. A check
+   * after a healthy one is the completion's own, under its lock. A check past
+   * the end of the list throws, so a run that goes on too long cannot pass.
+   *
+   * Each check moves `Date.now` on by `checkTakesMs`, so the time limit is
+   * reached after a known number of checks whatever the machine's speed.
+   */
+  async function runUpdateWithReadings(
+    readings: readonly HostReading[],
+    checkTakesMs: number,
+  ): Promise<RunWithReadings> {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const realNow = Date.now.bind(Date);
+    let checksTookMs = 0;
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + checksTookMs);
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
+    const recordPath = updateAttemptRecordPath(currentHome.value);
+    let recordAtFirstCheck: string | null = null;
+    let markerAtFirstCheck: HostUpdateProgress | null = null;
+    let checks = 0;
+    mocks.observeAttemptRecoveryEvidence.mockImplementation(async () => {
+      const reading = readings[checks];
+      checks += 1;
+      if (reading === undefined) {
+        throw new Error("the host was checked more often than expected");
+      }
+      if (checks === 1) {
+        recordAtFirstCheck = await readFile(recordPath, "utf8");
+        markerAtFirstCheck = mocks.disk.current;
+      }
+      checksTookMs += checkTakesMs;
+      return observationOfReading(reading);
+    });
+
+    const failure = await runHostUpdate(
+      { ...runArgs({}), verifyBudgetMs: READINGS_BUDGET_MS },
+      {},
+    ).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    return { failure, recordAtFirstCheck, markerAtFirstCheck };
+  }
+
+  /** Nothing was written from the first check of the host on. */
+  async function expectLeftAsAtFirstCheck(run: RunWithReadings): Promise<void> {
+    expect(run.recordAtFirstCheck).not.toBeNull();
+    expect(
+      await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+    ).toBe(run.recordAtFirstCheck);
+    expect((await requireRecord()).phase).toBe("verifying");
+    expect(phaseTrace()).not.toContain("failed");
+    expect(run.markerAtFirstCheck).toMatchObject({
+      state: "updating",
+      targetVersion: "2.0.0",
+    });
+    expect(mocks.disk.current).toEqual(run.markerAtFirstCheck);
+  }
+
+  /** The completion that follows `checks` checks of the host throws `error`. */
+  function failCompletionAfter(checks: number, error: Error): void {
+    let failed = false;
+    mocks.beforeAttemptMutation.mockImplementation(async () => {
+      if (
+        failed ||
+        mocks.observeAttemptRecoveryEvidence.mock.calls.length !== checks
+      ) {
+        return;
+      }
+      failed = true;
+      throw error;
+    });
+  }
+
+  it.each<{ readonly label: string; readonly readings: HostReading[] }>([
+    {
+      label: "once",
+      readings: ["healthy", "unanswered", "healthy", "healthy"],
+    },
+    {
+      label: "several times in a row",
+      readings: [
+        "healthy",
+        "unanswered",
+        "healthy",
+        "unanswered",
+        "healthy",
+        "unanswered",
+        "healthy",
+        "healthy",
+      ],
+    },
+    {
+      // Two refusals in a row end the wait for a host that was never healthy.
+      label: "once, and two refusals follow",
+      readings: [
+        "healthy",
+        "unanswered",
+        "refused",
+        "refused",
+        "healthy",
+        "healthy",
+      ],
+    },
+  ])(
+    "a host the completion does not confirm is checked again: $label",
+    async ({ readings }) => {
+      const run = await runUpdateWithReadings(readings, 0);
+
+      expect(run.failure).toBeNull();
+      expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(
+        readings.length,
+      );
+      expect((await requireRecord()).phase).toBe("complete");
+      expect(mocks.disk.current).toBeNull();
+    },
+  );
+
+  it("a host that was healthy and then refuses until the time limit leaves the record unconcluded, not failed", async () => {
+    const run = await runUpdateWithReadings(
+      ["healthy", "refused", "refused", "refused", "refused", "refused"],
+      READINGS_BUDGET_MS / 6,
+    );
+
+    expect(run.failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+      exitCode: 1,
+      details: {
+        environment: ENVIRONMENT,
+        version: "2.0.0",
+        outcome: "host-not-verified",
+        reason: "host-refuses-authenticated-rpc",
+      },
+    });
+    expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(6);
+    await expectLeftAsAtFirstCheck(run);
+  });
+
+  it("a completion that does not confirm the host does not start the time limit again", async () => {
+    const run = await runUpdateWithReadings(
+      [
+        "healthy",
+        "unanswered",
+        "healthy",
+        "unanswered",
+        "healthy",
+        "unanswered",
+      ],
+      READINGS_BUDGET_MS / 6,
+    );
+
+    expect(run.failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+      details: { outcome: "host-not-verified", reason: "host-rpc-unreachable" },
+    });
+    expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(6);
+    await expectLeftAsAtFirstCheck(run);
+  });
+
+  it.each<{
+    readonly label: string;
+    readonly readings: HostReading[];
+    readonly reason: string;
+  }>([
+    {
+      label: "version that changes before the check under the lock",
+      readings: ["healthy", "replaced"],
+      reason: "installed-version-mismatch",
+    },
+    {
+      label: "version that changes between two later checks",
+      readings: ["healthy", "refused", "refused", "replaced"],
+      reason: "installed-version-mismatch",
+    },
+    {
+      label: "record that cannot be read under the lock",
+      readings: ["healthy", "install-unreadable"],
+      reason: "install-record-unreadable",
+    },
+  ])(
+    "an install $label ends the wait at once",
+    async ({ readings, reason }) => {
+      const run = await runUpdateWithReadings(readings, 0);
+
+      expect(run.failure).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+        details: { outcome: "host-not-verified", reason },
+      });
+      expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(
+        readings.length,
+      );
+      await expectLeftAsAtFirstCheck(run);
+    },
+  );
+
+  it.each<{ readonly label: string; readonly readings: HostReading[] }>([
+    { label: "first", readings: ["healthy"] },
+    { label: "second", readings: ["healthy", "unanswered", "healthy"] },
+  ])(
+    "a $label completion that throws leaves the record unconcluded and names the code",
+    async ({ readings }) => {
+      failCompletionAfter(
+        readings.length,
+        cliError({
+          code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+          message: "another command holds the CLI lock",
+          details: null,
+          exitCode: 1,
+        }),
+      );
+
+      const run = await runUpdateWithReadings(readings, 0);
+
+      expect(run.failure).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+        exitCode: 1,
+        details: {
+          environment: ENVIRONMENT,
+          version: "2.0.0",
+          outcome: "completion-error",
+          reason: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+        },
+      });
+      await expectLeftAsAtFirstCheck(run);
+    },
+  );
+
+  it("a completion that throws an unknown error keeps its text to the log", async () => {
+    const text = "EIO: i/o error, open '/home/someone/.traycer/lock'";
+    failCompletionAfter(1, new Error(text));
+
+    const run = await runUpdateWithReadings(["healthy"], 0);
+
+    const { failure } = run;
+    if (!(failure instanceof CliError)) {
+      throw new Error("expected a CliError");
+    }
+    expect(failure).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+      exitCode: 1,
+    });
+    expect(failure.details).toEqual({
+      environment: ENVIRONMENT,
+      version: "2.0.0",
+      outcome: "completion-error",
+      reason: "unexpected-error",
+    });
+    expect(failure.message).not.toContain(text);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ errorMessage: text }),
+    );
+    await expectLeftAsAtFirstCheck(run);
   });
 
   it("Q11 control: a GENUINE verification timeout still stamps `failed`", async () => {
@@ -11510,4 +11877,50 @@ describe("forced host update verifies a registry archive before apply", () => {
       await Promise.all(servers.map(closeFaultServer));
     }
   });
+});
+
+// The stage a cut-off update left is checked by its executable only, so a new
+// boot costs it: the next try transfers again.
+describe("runHostUpdate - over an update cut off in preparing", () => {
+  afterEach(() => {
+    __setBootIdForTest(undefined);
+  });
+
+  /** A 2.0.0 stage on disk under a `preparing` record old enough to be dead. */
+  async function cutOffInPreparing(recordBootId: string): Promise<void> {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    await editRecordOnDisk((parsed) => {
+      parsed.phase = "preparing";
+      parsed.execution = "active";
+      parsed.continuation = null;
+      parsed.updatedAt = "2026-01-01T00:00:00.000Z";
+      parsed.bootId = recordBootId;
+    });
+    mocks.downloadAndStageHostInSegment.mockClear();
+    mocks.transferStageIds.length = 0;
+    __setBootIdForTest("boot-b");
+  }
+
+  it.each([
+    ["another boot", "boot-a", 1],
+    ["this boot", "boot-b", 0],
+  ])(
+    "completes over a record of %s (%s) with %i transfer(s)",
+    async (_label, recordBootId, transfers) => {
+      await cutOffInPreparing(recordBootId);
+
+      const outcome = await runUpdate({});
+
+      expect(outcome.legacy.version).toBe("2.0.0");
+      expect((await requireRecord()).phase).toBe("complete");
+      expect(mocks.downloadAndStageHostInSegment).toHaveBeenCalledTimes(
+        transfers,
+      );
+    },
+  );
 });

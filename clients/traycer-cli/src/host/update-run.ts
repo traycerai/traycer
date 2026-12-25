@@ -16,7 +16,6 @@ import {
   sameAttemptIdentity,
   type AttemptAdvance,
   type AttemptClaimRefresh,
-  type AttemptCommitOutcome,
   type HostUpdateAttemptClaimBaseline,
   type HostUpdateAttemptContinuation,
   type HostUpdateAttemptIdentity,
@@ -112,6 +111,8 @@ import {
   type ExecutorClaimOutcome,
   type ExecutorClaimSelection,
   type ExecutorSegmentOutcome,
+  type CompleteExecutorSegment,
+  type ExecutorCompletionOutcome,
 } from "./update-executor";
 import {
   describeUpdateLockHolder,
@@ -132,6 +133,7 @@ import {
   type AttemptRecoveryEvidenceObservation,
 } from "./update-recovery-evidence";
 import { VERIFY_BUDGET_MS } from "./update-budget";
+import { dropStageOfCutOffUpdate } from "./cut-off-update";
 import { currentInstallPlatform } from "../installer/install";
 
 export function runStagedHostApplyWithAttempt(
@@ -595,6 +597,8 @@ export async function runHostUpdate(
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
     contendedVersionPick = (await waitOutUpdateLock(args)) && isVersionPick;
+    // Before the plan, which would count on that stage.
+    await dropStageOfCutOffUpdate(environment);
     // The legacy service check updates deferred markers. An origin-guarded
     // child proves eligibility in its first selector with a read-only check.
     const preSwapWarning =
@@ -2661,7 +2665,7 @@ interface RunArmInput {
   readonly onProgress: (info: ProgressInfo) => void;
   readonly capability: UpdateMutationCapability;
   readonly claim: Extract<ExecutorClaimOutcome, { readonly kind: "claimed" }>;
-  readonly complete: () => Promise<AttemptCommitOutcome>;
+  readonly complete: CompleteExecutorSegment;
   /**
    * The segment's own non-terminal write. `capability` stays alongside it
    * because the ACTUATORS still take it directly - the apply, the stop, the
@@ -2740,13 +2744,13 @@ async function writeFailure(
   //
   // WHAT THIS GUARD ASSUMES, stated because it is not visible from here (cold
   // review B). The rule is "over a host verified HEALTHY at the target"; the
-  // test is an error CODE. Those coincide only because the code has exactly
-  // ONE throw site - `runner/errors.ts` declares it once, `verifyUnderClaim`
-  // throws it once, past the verify loop's `break`, and this is its only
-  // reader. A second throw from a path that has not verified health - a
-  // refused write at `applying`, say - would inherit the carve-out silently
-  // and leave an active record with nothing stamped and no one reconciling it.
-  // Adding one means re-deriving this, not reusing it.
+  // test is an error CODE. Those coincide only because the code is built in
+  // ONE place, `recordNotConcluded`, which `verifyUnderClaim` reaches only
+  // after it has seen the host healthy at the target. A second throw from a
+  // path that has not verified health - a refused write at `applying`, say -
+  // would inherit the carve-out silently and leave an active record with
+  // nothing stamped and no one reconciling it. Adding one means re-deriving
+  // this, not reusing it.
   if (
     err instanceof CliError &&
     err.code === CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED
@@ -4447,22 +4451,29 @@ async function verifyUnderClaim(
   const pollMs = args.verifyPollIntervalMs ?? VERIFY_POLL_INTERVAL_MS;
   const deadline = Date.now() + budgetMs;
   let consecutiveRefusals = 0;
+  // Set once this run has seen the target installed and healthy. From then on
+  // nothing below may stamp `failed`: every end is a commit or
+  // `recordNotConcluded`.
+  let seenHealthy = false;
   for (;;) {
-    const observation = await observeAttemptRecoveryEvidence(
+    let observation = await observeAttemptRecoveryEvidence(
       args.environment,
       home,
       stampPolicy,
     );
-    const { installed, running } = observation.evidence;
-    if (
-      installed.kind === "verified" &&
-      installed.version === target &&
-      running.kind === "verified" &&
-      running.owner === "host-home-bound" &&
-      running.version === target
-    ) {
-      break;
+    if (healthyAt(observation, target)) {
+      const completion = await completeAfterHealthyCheck(input);
+      if (completion.kind === "committed") {
+        await input.mirror.record(completion.record);
+        return;
+      }
+      // The completion reads the host again under its lock, and a host that
+      // has just started can turn that one call away: a sandbox's host changes
+      // its sign-in key a second or two after its start.
+      observation = completion.observation;
+      seenHealthy = true;
     }
+    const { installed, running } = observation.evidence;
     // Every attempt, at DEBUG: the whole shape the deadline will otherwise
     // summarise into one token, so a support log has the sequence and not just
     // the last frame. No pid and no path - `runningDiagnosis` already names
@@ -4474,6 +4485,25 @@ async function verifyUnderClaim(
       runningKind: running.kind,
       diagnosis: verifyDiagnosisToken(observation, target),
     });
+    if (seenHealthy) {
+      // A changed install is another actor's work, so only the running half is
+      // worth another reading. Refusals do not end this wait early: the host
+      // has already accepted this client once.
+      if (
+        installed.kind !== "verified" ||
+        installed.version !== target ||
+        Date.now() >= deadline
+      ) {
+        throw noLongerConfirmed(
+          args.environment,
+          target,
+          "host-not-verified",
+          verifyDiagnosisToken(observation, target),
+        );
+      }
+      await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+      continue;
+    }
     // Q19: a host that ANSWERED and refused this client ends the leg now.
     //
     // Two consecutive refusals, not one. The messenger below this already
@@ -4593,81 +4623,168 @@ async function verifyUnderClaim(
     }
     await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
   }
-  // No argument: the completion derives its own policy from the canonical
-  // record under its lock, so the terminal write's strictness is never a
-  // caller's to choose. Both decisions read the same target, so they agree.
-  const committed = await input.complete();
-  if (committed.kind !== "committed") {
-    // The update WORKED. Reaching this line is only possible past the loop's
-    // `break`, whose condition is the strictest in the file - installed
-    // verified AT the target, running verified AT the target, host-home-bound
-    // - so the host is demonstrably serving the new version right now, and
-    // what failed is that we could not write down that it concluded (Q11).
-    //
-    // This used to fall through to the health-failure arm above: a
-    // `verify-timeout` record and `E_HOST_UPDATE_HEALTH_CHECK_FAILED`. The
-    // record stamp is the half that mattered - the exit code never leaves the
-    // shell, but the record is mirrored onto `host.status.operation.error`,
-    // and `phase: "failed"` is what renders the red card. It told the operator
-    // their update failed while their host ran the new version, and it told
-    // them so in the SAME record vocabulary as a genuine timeout twenty lines
-    // up, so nothing downstream could tell the two apart.
-    //
-    // NOTHING is written here - not the record, not the marker. That is the
-    // whole fix, and it generalises `supersede()`'s round-14 rule one case
-    // further: never stamp `failed` over a host that is verified healthy at
-    // the target. The record is LEFT where the verify loop had it, and the
-    // shape it is left in - a verify-side phase, an executor that is about to
-    // die, `host.status` running exactly this `targetVersion` - is itself the
-    // signal a client reads as "finalizing". Stamping over it would destroy
-    // the evidence rather than add to it.
-    //
-    // Both refusal kinds take this arm and leave disk BYTE-IDENTICAL. That is
-    // deliberate, not laziness: `rejected` (the intent was refused - a fenced
-    // path, a fail-closed store) and `durability-unverified` (the medium
-    // itself is broken - a symlinked record path, a roundtrip mismatch) are
-    // one situation to the operator, and on `durability-unverified` a
-    // consolation write would travel the same broken path and fail the same
-    // way. Distinguishing them on disk would only manufacture two renderings
-    // of one truth.
-    //
-    // WHO concludes it (Q11's reconciler citation), pinned rather than
-    // asserted - "Q11: the NEXT run concludes the record it could not" runs it.
-    //
-    // The record this arm leaves behind is `verifying`, `execution: "active"`,
-    // with no live holder - which is precisely the shape recovery exists for.
-    // The next run takes the recovery lock, observes bytes installed at the
-    // target AND a host positively bound to this home running it, and that
-    // exact pair is `decideAttemptRecovery`'s `terminalize-complete`
-    // (`shared/host-update/transition.ts:385`): it bypasses the ordinary
-    // `verifying -> complete` edge because it holds the same substantive proof
-    // the edge would have demanded. `afterTerminalizingRecovery` then writes
-    // the terminal, the selector finds nothing left to do, and the run releases
-    // `recovered-complete` at exit 0 with the marker withdrawn.
-    //
-    // Note it is NOT the `activate` continuation, which is the plausible-
-    // sounding wrong answer: `recoveryContinuation` is only consulted once the
-    // installed-and-running pair has already failed to hold.
-    //
-    // The exit stays non-zero all the same - the attempt did not durably
-    // conclude, and a script that polls the record must not read this run as
-    // done - which is why it needs its own code rather than the health-check
-    // one it used to borrow. Nothing timed out here and the health check is
-    // the thing that had just PASSED.
-    throw cliError({
-      code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
-      message: `host update: ${target} is installed and the host is running it. The update itself is done - only the completion write for the attempt record was refused, and the next run will conclude the record.`,
-      details: {
-        environment: args.environment,
-        version: target,
-        // HOW the write was refused. Reported for the operator and for logs;
-        // both kinds take the identical path above.
-        outcome: committed.kind,
-      },
-      exitCode: 1,
+}
+
+/** Installed and running both verified at `target`, the host bound to this home. */
+function healthyAt(
+  observation: AttemptRecoveryEvidenceObservation,
+  target: string,
+): boolean {
+  const { installed, running } = observation.evidence;
+  return (
+    installed.kind === "verified" &&
+    installed.version === target &&
+    running.kind === "verified" &&
+    running.owner === "host-home-bound" &&
+    running.version === target
+  );
+}
+
+/**
+ * The executor's terminal write, for a host `verifyUnderClaim` has just seen
+ * healthy at the target. Returns the commit, or the observation that did not
+ * confirm the host under the lock; every refused write throws.
+ *
+ * An error thrown on the way, such as a CLI lock another command holds too
+ * long, ends the run as unconcluded, never as failed: the update has worked.
+ */
+async function completeAfterHealthyCheck(
+  input: RunArmInput,
+): Promise<
+  Extract<
+    ExecutorCompletionOutcome,
+    { readonly kind: "committed" | "host-not-verified" }
+  >
+> {
+  const { environment, logger } = input.args;
+  const target = input.claim.record.targetVersion;
+  let outcome: ExecutorCompletionOutcome;
+  try {
+    // No argument: the completion derives its own policy from the canonical
+    // record under its lock, so the terminal write's strictness is never a
+    // caller's to choose. Both decisions read the same target, so they agree.
+    outcome = await input.complete();
+  } catch (err) {
+    // The error this run ends with names only a code, so the log keeps the rest.
+    logger.warn("Host update could not complete its attempt record", {
+      environment,
+      targetVersion: target,
+      errorMessage: err instanceof Error ? err.message : String(err),
     });
+    throw noLongerConfirmed(
+      environment,
+      target,
+      "completion-error",
+      err instanceof CliError ? err.code : "unexpected-error",
+    );
   }
-  await input.mirror.record(committed.record);
+  if (outcome.kind === "committed" || outcome.kind === "host-not-verified") {
+    return outcome;
+  }
+  // The update WORKED. `verifyUnderClaim` calls this only for a host it has
+  // just seen at the strictest condition in the file - installed verified AT
+  // the target, running verified AT the target, host-home-bound - so what
+  // failed is that we could not write down that it concluded (Q11).
+  //
+  // This used to fall through to the health-failure arm above: a
+  // `verify-timeout` record and `E_HOST_UPDATE_HEALTH_CHECK_FAILED`. The
+  // record stamp is the half that mattered - the exit code never leaves the
+  // shell, but the record is mirrored onto `host.status.operation.error`,
+  // and `phase: "failed"` is what renders the red card. It told the operator
+  // their update failed while their host ran the new version, and it told
+  // them so in the SAME record vocabulary as a genuine timeout twenty lines
+  // up, so nothing downstream could tell the two apart.
+  //
+  // NOTHING is written here - not the record, not the marker. That is the
+  // whole fix, and it generalises `supersede()`'s round-14 rule one case
+  // further: never stamp `failed` over a host that is verified healthy at
+  // the target. The record is LEFT where the verify loop had it, and the
+  // shape it is left in - a verify-side phase, an executor that is about to
+  // die, `host.status` running exactly this `targetVersion` - is itself the
+  // signal a client reads as "finalizing". Stamping over it would destroy
+  // the evidence rather than add to it.
+  //
+  // Both refusal kinds take this arm and leave disk BYTE-IDENTICAL. That is
+  // deliberate, not laziness: `rejected` (the intent was refused - a fenced
+  // path, a fail-closed store) and `durability-unverified` (the medium
+  // itself is broken - a symlinked record path, a roundtrip mismatch) are
+  // one situation to the operator, and on `durability-unverified` a
+  // consolation write would travel the same broken path and fail the same
+  // way. Distinguishing them on disk would only manufacture two renderings
+  // of one truth.
+  //
+  // WHO concludes it (Q11's reconciler citation), pinned rather than
+  // asserted - "Q11: the NEXT run concludes the record it could not" runs it.
+  //
+  // The record this arm leaves behind is `verifying`, `execution: "active"`,
+  // with no live holder - which is precisely the shape recovery exists for.
+  // The next run takes the recovery lock, observes bytes installed at the
+  // target AND a host positively bound to this home running it, and that
+  // exact pair is `decideAttemptRecovery`'s `terminalize-complete`
+  // (`shared/host-update/transition.ts:385`): it bypasses the ordinary
+  // `verifying -> complete` edge because it holds the same substantive proof
+  // the edge would have demanded. `afterTerminalizingRecovery` then writes
+  // the terminal, the selector finds nothing left to do, and the run releases
+  // `recovered-complete` at exit 0 with the marker withdrawn.
+  //
+  // Note it is NOT the `activate` continuation, which is the plausible-
+  // sounding wrong answer: `recoveryContinuation` is only consulted once the
+  // installed-and-running pair has already failed to hold.
+  //
+  // The exit stays non-zero all the same - the attempt did not durably
+  // conclude, and a script that polls the record must not read this run as
+  // done - which is why it needs its own code rather than the health-check
+  // one it used to borrow. Nothing timed out here and the health check is
+  // the thing that had just PASSED.
+  //
+  // `durability-unverified` carries free text from the file system, so only the
+  // closed set of a rejection is named.
+  const reason = outcome.kind === "rejected" ? outcome.reason : null;
+  throw recordNotConcluded(
+    environment,
+    target,
+    `host update: ${target} is installed and the host is running it. The update itself is done - only the completion write for the attempt record was refused${reason === null ? "" : ` (${reason})`}, and the next run will conclude the record.`,
+    outcome.kind,
+    reason,
+  );
+}
+
+/** The end of a run that saw the host healthy and then could not conclude it. */
+function noLongerConfirmed(
+  environment: Environment,
+  target: string,
+  outcome: "host-not-verified" | "completion-error",
+  reason: string,
+): CliError {
+  const missed =
+    outcome === "completion-error"
+      ? "its result could not be recorded"
+      : "this could not be confirmed again";
+  return recordNotConcluded(
+    environment,
+    target,
+    `host update: ${target} was installed and the host was running it, but ${missed} (${reason}). The update is not marked as failed, and the next run will conclude the record. Run 'traycer host status' to see the host.`,
+    outcome,
+    reason,
+  );
+}
+
+/** `reason` is always from a closed set: no path, no account, no host text. */
+function recordNotConcluded(
+  environment: Environment,
+  target: string,
+  message: string,
+  outcome:
+    | Exclude<ExecutorCompletionOutcome["kind"], "committed">
+    | "completion-error",
+  reason: string | null,
+): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UPDATE_RECORD_NOT_CONCLUDED,
+    message,
+    details: { environment, version: target, outcome, reason },
+    exitCode: 1,
+  });
 }
 
 /**

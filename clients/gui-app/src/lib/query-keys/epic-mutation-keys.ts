@@ -1,5 +1,7 @@
 export const epicMutationKeys = {
   create: () => ["epic.create"] as const,
+  openAssistant: () => ["epic.openAssistant"] as const,
+  findTask: () => ["epic.getTaskContexts"] as const,
   batchDelete: () => ["epic.batchDelete"] as const,
   discardCreated: () => ["epic.discardCreated"] as const,
   sweepWorktrees: () => ["epic.sweepWorktrees"] as const,
@@ -32,7 +34,6 @@ export const epicMutationKeys = {
     ["epic.chatSharing", viewerUserId] as const,
   prepareArtifactImage: () => ["epic.prepareArtifactImage"] as const,
   finishArtifactImage: () => ["epic.finishArtifactImage"] as const,
-  addImageToArtifact: () => ["epic.addImageToArtifact"] as const,
   archiveChats: () => ["epic.archiveChats"] as const,
   saveBotSettings: () => ["epic.saveBotSettings"] as const,
   removeBot: () => ["epic.removeBot"] as const,

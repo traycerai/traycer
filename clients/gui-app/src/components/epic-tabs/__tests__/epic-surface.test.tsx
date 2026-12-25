@@ -1,3 +1,4 @@
+import { isEpicSurfaceVisible } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -48,7 +49,15 @@ interface EpicMatch {
   };
 }
 let route: EpicMatch | null = null;
-const renderBody = vi.fn<(props: EpicRouteSessionBodyProps) => void>();
+const sidebarDraws = vi.fn<(tabId: string) => void>();
+/** What the session body reads from the surface around it, at each draw. */
+interface BodyReading extends EpicRouteSessionBodyProps {
+  readonly active: boolean;
+  readonly focusedAt: number | undefined;
+  readonly focusArtifactId: string | undefined;
+  readonly focusTileInstanceId: string | undefined;
+}
+const renderBody = vi.fn<(reading: BodyReading) => void>();
 
 vi.mock("@tanstack/react-router", () => ({
   useMatch: (options: { readonly select: (match: EpicMatch) => unknown }) =>
@@ -161,12 +170,24 @@ vi.mock(
   }),
 );
 
-vi.mock("@/components/epic-canvas/epic-route-session-body", () => ({
-  EpicRouteSessionBody: (props: EpicRouteSessionBodyProps) => {
-    renderBody(props);
-    return <div data-testid={`epic-canvas-body-${props.tabId}`} />;
-  },
-}));
+vi.mock("@/components/epic-canvas/epic-route-session-body", async () => {
+  const { useEpicSurfaceActive, useEpicSurfaceAddress } =
+    await import("@/components/epic-tabs/epic-surface-route-context");
+  return {
+    EpicRouteSessionBody: (props: EpicRouteSessionBodyProps) => {
+      const active = useEpicSurfaceActive();
+      const address = useEpicSurfaceAddress();
+      renderBody({
+        ...props,
+        active,
+        focusedAt: address?.focusedAt,
+        focusArtifactId: address?.focusArtifactId,
+        focusTileInstanceId: address?.focusTileInstanceId,
+      });
+      return <div data-testid={`epic-canvas-body-${props.tabId}`} />;
+    },
+  };
+});
 
 vi.mock("@/components/epic-canvas/pip/agent-browser-pip", async () => {
   const { useEffect, useState } = await import("react");
@@ -174,7 +195,6 @@ vi.mock("@/components/epic-canvas/pip/agent-browser-pip", async () => {
     AgentBrowserPip: (props: {
       readonly epicId: string;
       readonly viewTabId: string;
-      readonly surfaceVisible: boolean;
     }) => {
       const [mountId] = useState(() => {
         const id = pipMountState.nextId;
@@ -191,7 +211,6 @@ vi.mock("@/components/epic-canvas/pip/agent-browser-pip", async () => {
         <div
           data-epic-id={props.epicId}
           data-mount-id={String(mountId)}
-          data-surface-visible={String(props.surfaceVisible)}
           data-testid="agent-browser-pip"
           data-view-tab-id={props.viewTabId}
         />
@@ -199,6 +218,12 @@ vi.mock("@/components/epic-canvas/pip/agent-browser-pip", async () => {
     },
   };
 });
+
+vi.mock("@/components/task-bots/bot-settings-dialog", () => ({
+  BotSettingsDialogMount: (props: { readonly usageActive?: boolean }) => (
+    <output data-testid="usage-active">{String(props.usageActive)}</output>
+  ),
+}));
 
 // The bridge reads the open task's store, which this suite's fake handle lacks.
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
@@ -214,6 +239,7 @@ vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-column", async () => {
       readonly epicId: string;
       readonly tabId: string;
     }) => {
+      sidebarDraws(props.tabId);
       const sessions = useBrowserSessionsContext();
       return (
         <aside
@@ -265,6 +291,7 @@ describe("<EpicSurface />", () => {
     cleanup();
     route = null;
     renderBody.mockClear();
+    sidebarDraws.mockClear();
     openEpicHandleState.handle = null;
     readySessionsState.items = [];
     viewport.mobile = false;
@@ -344,6 +371,60 @@ describe("<EpicSurface />", () => {
     expect(renderBody).toHaveBeenLastCalledWith(
       expect.objectContaining({ active: false, focusedAt: 2 }),
     );
+  });
+
+  it("lets Usage open on the task's own page while it has the focus, and not before", () => {
+    const pane = (focused: boolean) => (
+      <TabSurfaceActivityProvider activity={{ visible: true, focused }}>
+        <EpicSurface epicId="epic-a" tabId="tab-a" />
+      </TabSurfaceActivityProvider>
+    );
+    const usageActive = () => screen.getByTestId("usage-active").textContent;
+    // From its Send until the page moves, the task has the focus and the page
+    // is still the draft's.
+    const { rerender } = render(pane(true));
+    expect(usageActive()).toBe("false");
+
+    route = {
+      params: { epicId: "epic-a", tabId: "tab-a" },
+      search: {
+        focusedAt: 1,
+        focusArtifactId: "artifact-a",
+        focusTileInstanceId: "tile-a",
+      },
+    };
+    rerender(pane(true));
+    expect(usageActive()).toBe("true");
+
+    rerender(pane(false));
+    expect(usageActive()).toBe("false");
+  });
+
+  it("draws no side bar when its task is shown or left", () => {
+    const surface = <EpicSurface epicId="epic-a" tabId="tab-a" />;
+    const pane = (shown: boolean) => (
+      <TabSurfaceActivityProvider activity={{ visible: shown, focused: shown }}>
+        {surface}
+      </TabSurfaceActivityProvider>
+    );
+    route = {
+      params: { epicId: "epic-a", tabId: "tab-a" },
+      search: {
+        focusedAt: 1,
+        focusArtifactId: "artifact-a",
+        focusTileInstanceId: "tile-a",
+      },
+    };
+    const { rerender } = render(pane(true));
+    expect(isEpicSurfaceVisible("epic-a")).toBe(true);
+    sidebarDraws.mockClear();
+
+    rerender(pane(false));
+    expect(isEpicSurfaceVisible("epic-a")).toBe(false);
+    rerender(pane(true));
+    expect(isEpicSurfaceVisible("epic-a")).toBe(true);
+
+    expect(sidebarDraws).not.toHaveBeenCalled();
   });
 
   it("cold-starts browser sessions with a null open-epic handle, then mounts the ready provider when the handle resolves", () => {
