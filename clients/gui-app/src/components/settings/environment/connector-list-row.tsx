@@ -31,6 +31,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { ConnectorListMark } from "./connector-mark";
 
 /**
@@ -54,6 +55,7 @@ export function ConnectorRow(props: {
   return (
     <li
       data-connector={props.connector}
+      data-settings-anchor={connectorAnchor(props.connector)}
       tabIndex={-1}
       className={cn("min-w-0 outline-none", fresh && "connector-row-connected")}
     >
@@ -187,18 +189,6 @@ export function ConnectorStatus(props: {
       <span data-connector-status={props.name}>{props.line}</span>
       {props.children}
     </ConnectorLine>
-  );
-}
-
-/** What follows a standing in its line, "· 3 bots". It breaks before the dot. */
-export function ConnectorStatusCount(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <>
-      {" "}
-      <span className="whitespace-nowrap">· {props.children}</span>
-    </>
   );
 }
 
@@ -339,7 +329,11 @@ export function ConnectorTile(props: {
 }): ReactNode {
   const { name, onPress, held } = props;
   return (
-    <li data-connector={props.connector} className="min-w-0">
+    <li
+      data-connector={props.connector}
+      data-settings-anchor={connectorAnchor(props.connector)}
+      className="min-w-0"
+    >
       <ConnectorTileButton
         connector={props.connector}
         name={name}

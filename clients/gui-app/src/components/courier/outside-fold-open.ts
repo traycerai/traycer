@@ -10,14 +10,15 @@ export function outsideFoldOpenId(eventId: string): string {
   return `${OPEN_ID_PREFIX}${eventId}`;
 }
 
-/** The outside messages whose folds the reader opened, by id. */
-export function useOpenOutsideEvents(
+/** The outside messages whose folds the reader opened, or closed, by id. */
+export function useChosenOutsideEvents(
   store: StoreApi<ActivityGroupOpenState>,
+  choice: "openIds" | "closedIds",
 ): ReadonlyArray<string> {
   return useStore(
     store,
     useShallow((state) =>
-      [...state.openIds]
+      [...state[choice]]
         .filter((id) => id.startsWith(OPEN_ID_PREFIX))
         .map((id) => id.slice(OPEN_ID_PREFIX.length)),
     ),

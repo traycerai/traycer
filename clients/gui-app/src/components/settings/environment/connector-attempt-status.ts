@@ -53,7 +53,9 @@ export function attemptStatus(
     case "choosing":
       return { tone: "busy", line: waiting };
     case "waiting": {
-      const line = view.second ? COPY.oneMoreApproval(view.workspace) : waiting;
+      const line = view.second
+        ? COPY.oneMoreApproval(view.approvedPlace ?? view.workspace)
+        : waiting;
       const copied = view.state.kind === "waiting" && view.state.copied;
       return {
         tone: "busy",

@@ -8,6 +8,11 @@ import {
   type GithubConnectorAccount,
   type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
+import {
+  connectorApprovalEnded,
+  connectorApprovalWait,
+  type ConnectorApprovalWait,
+} from "@/components/settings/environment/connector-approval";
 
 /**
  * The chat an injected answer is about. `ownerUserId` stays null: this card
@@ -52,6 +57,8 @@ export type ProposalCardView =
       readonly connectEnabled: boolean;
       /** A part of the service is connected already. */
       readonly reconnect: boolean;
+      /** The service's own admin has to approve it first. */
+      readonly approval: ConnectorApprovalWait | null;
     }
   | { readonly kind: "dismiss-only"; readonly name: string };
 
@@ -74,6 +81,20 @@ export function connectedGithubAccount(
         status === "connected" &&
         accountLogin?.toLowerCase() === owner.toLowerCase(),
     ) ?? null
+  );
+}
+
+/** Whether the service works for what the card asks for. */
+function worksFor(
+  entry: EnvironmentConnectorSummary,
+  githubOwner: string | null,
+): boolean {
+  return (
+    connectorServiceConnection(entry) === "connected" &&
+    !connectorApprovalEnded(entry) &&
+    (githubOwner === null ||
+      !("github" in entry) ||
+      connectedGithubAccount(entry, githubOwner) !== null)
   );
 }
 
@@ -109,19 +130,18 @@ export function proposalCardView(input: {
   if (entry.catalogueId === "github" && !("github" in entry)) {
     return { kind: "dismiss-only", name };
   }
-  const connection = connectorServiceConnection(entry);
-  if (
-    connection === "connected" &&
-    (input.githubOwner === null ||
-      !("github" in entry) ||
-      connectedGithubAccount(entry, input.githubOwner) !== null)
-  )
-    return { kind: "connected", name };
+  if (worksFor(entry, input.githubOwner)) return { kind: "connected", name };
+  const approval = connectorApprovalWait(entry);
   return {
     kind: "connect",
     name,
     connectEnabled: input.connectReady,
-    // A GitHub request that waits is not an account that was connected.
-    reconnect: !("github" in entry) && connection === "partly_connected",
+    // A request that waits is not an account that was connected.
+    reconnect:
+      connectorApprovalEnded(entry) ||
+      (!("github" in entry) &&
+        approval === null &&
+        connectorServiceConnection(entry) === "partly_connected"),
+    approval,
   };
 }

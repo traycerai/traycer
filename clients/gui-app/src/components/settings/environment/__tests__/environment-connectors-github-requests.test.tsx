@@ -390,10 +390,8 @@ async function mountBotList(): Promise<TeamPageHarness> {
   );
   const github = await githubItem();
   await settled(harness);
-  fireEvent.keyDown(within(github).getByRole("button", { name: "1 bot" }), {
-    key: "Enter",
-  });
-  expect(screen.getByRole("menuitem", { name: "Review bot" })).toBeTruthy();
+  fireEvent.click(within(github).getByRole("button", { name: "1 bot" }));
+  expect(screen.getByText("Review bot")).toBeTruthy();
   return harness;
 }
 
@@ -414,7 +412,7 @@ function holdServices(harness: TeamPageHarness): () => Promise<void> {
 }
 
 describe("while a repeated read is under way", () => {
-  it("leaves the open list of GitHub's bots", async () => {
+  it("leaves the open list of bots under GitHub's row", async () => {
     const harness = await mountBotList();
     const before = servicesReads(harness);
     const answer = holdServices(harness);
@@ -422,9 +420,9 @@ describe("while a repeated read is under way", () => {
     await act(() => vi.advanceTimersByTimeAsync(60_000));
 
     expect(servicesReads(harness)).toBe(before + 1);
-    expect(screen.getByRole("menuitem", { name: "Review bot" })).toBeTruthy();
+    expect(screen.getByText("Review bot")).toBeTruthy();
     await answer();
-    expect(screen.getByRole("menuitem", { name: "Review bot" })).toBeTruthy();
+    expect(screen.getByText("Review bot")).toBeTruthy();
   });
 
   it("keeps a Connect view's row and its button", async () => {

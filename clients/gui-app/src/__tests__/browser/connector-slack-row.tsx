@@ -43,11 +43,12 @@ import { createPageQueryClient } from "./page-query-client";
  * - `menu`: the same, and the open task holds one more;
  * - `adding`: no bot in Slack, two in the open task;
  * - `waiting`: the workspace's admins have been asked, for one bot of the task;
- * - `left`: the person who connected Slack left.
+ * - `left`: the person who connected Slack left;
+ * - `all`: three bots in Slack, beside Sentry and Webhook with bots of theirs.
  *
  * `?role=viewer` looks as a person who may change nothing.
  */
-type Scene = "bots" | "menu" | "adding" | "waiting" | "left";
+type Scene = "bots" | "menu" | "adding" | "waiting" | "left" | "all";
 
 const query = new URLSearchParams(window.location.search);
 const scene: Scene = (() => {
@@ -55,7 +56,8 @@ const scene: Scene = (() => {
   return given === "menu" ||
     given === "adding" ||
     given === "waiting" ||
-    given === "left"
+    given === "left" ||
+    given === "all"
     ? given
     : "bots";
 })();
@@ -97,6 +99,7 @@ const IN_SLACK: Readonly<Record<Scene, readonly Bot[]>> = {
   adding: [],
   waiting: [],
   left: [REVIEWER, SUPPORT, RELEASE],
+  all: [REVIEWER, SUPPORT, RELEASE],
 };
 const IN_OPEN_TASK: Readonly<Record<Scene, readonly Bot[]>> = {
   bots: [REVIEWER, SUPPORT],
@@ -104,6 +107,7 @@ const IN_OPEN_TASK: Readonly<Record<Scene, readonly Bot[]>> = {
   adding: [REVIEWER, SUPPORT],
   waiting: [REVIEWER],
   left: [REVIEWER, SUPPORT, TRIAGE],
+  all: [REVIEWER, SUPPORT],
 };
 const WAITING_BOTS: Partial<Record<Scene, readonly WaitingBot[]>> = {
   waiting: [
@@ -124,6 +128,11 @@ world.accounts = [githubAccount(1, "acme", {})];
 world.setBots("github", 3);
 world.connect("linear", "Acme", 3);
 if (scene !== "waiting") world.connect("slack", "Acme", IN_SLACK[scene].length);
+if (scene === "all") {
+  world.connect("sentry", "Acme", 1);
+  world.change("sentry", { tools: null, saved: false });
+  world.setBots("webhook", 2);
+}
 // Slack's and Linear's rows are their bots alone: no tools of their own.
 for (const service of ["slack", "linear"])
   world.change(service, { tools: null, saved: false });

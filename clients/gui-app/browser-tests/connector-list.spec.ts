@@ -143,7 +143,9 @@ test("bots that couldn't be read show as unknown, with nothing to open", async (
 }) => {
   await open(page, "unreadBots");
 
-  await expect(connector(page, "slack")).toContainText("Bots unknown");
+  await expect(
+    connector(page, "slack").getByText("Unknown", { exact: true }),
+  ).toBeVisible();
   await expect(
     connector(page, "slack").getByRole("button", { name: /bots/iu }),
   ).toHaveCount(0);
@@ -162,7 +164,10 @@ async function expectNothingBeyond(page: Page): Promise<void> {
     ]
       .filter((element) => {
         const box = element.getBoundingClientRect();
-        return box.width > 0 && box.right > window.innerWidth + 0.5;
+        return (
+          box.width > 0 &&
+          (box.left < -0.5 || box.right > window.innerWidth + 0.5)
+        );
       })
       .map((element) => element.textContent),
   }));
@@ -224,6 +229,106 @@ for (const size of [
     await expect(done).toBeInViewport({ ratio: 1 });
   });
 }
+
+/** Sentry's row in each of its states, with the buttons that row must show. */
+const SENTRY_SCENES = [
+  {
+    scene: "sentryAsked",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: ["Copy message", "Cancel"],
+  },
+  {
+    scene: "sentryAsked&asked=teammate",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: ["Cancel"],
+  },
+  {
+    scene: "sentryAsked&role=viewer",
+    line: "Waiting for a Sentry admin · Acme",
+    buttons: [],
+  },
+  {
+    scene: "sentryLinkEnded",
+    line: "The link has ended · Acme",
+    buttons: ["Copy new message", "Cancel"],
+  },
+  {
+    scene: "sentryApproved",
+    line: "A Sentry admin approved Acme",
+    buttons: ["Connect", "Cancel"],
+  },
+  { scene: "sentryLost", line: "Not connected", buttons: ["Reconnect"] },
+  {
+    scene: "sentryApprovalEnded",
+    line: "Sentry approval ended",
+    buttons: ["Reconnect"],
+  },
+];
+
+for (const { scene, line, buttons } of SENTRY_SCENES) {
+  test(`${scene}: Sentry stands above Slack and fits at 390 px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await open(page, scene);
+    await expect(
+      connector(page, "sentry").getByText(line, { exact: true }),
+    ).toBeVisible();
+    for (const name of buttons)
+      await expect(buttonIn(page, "sentry", name)).toBeInViewport({ ratio: 1 });
+
+    const order = await ids(rows(page));
+    expect(order.filter((id) => id === "sentry" || id === "slack")).toEqual([
+      "sentry",
+      "slack",
+    ]);
+    for (const button of await connector(page, "sentry")
+      .getByRole("button")
+      .all())
+      await expect(button).toBeInViewport({ ratio: 1 });
+    await expectNothingBeyond(page);
+  });
+}
+
+test("focus stays in Sentry's row when it turns out an admin has to approve", async ({
+  page,
+}) => {
+  await open(page, "empty");
+  await connectByKeyboard(page, "sentry", "Sentry");
+
+  await page.evaluate(() => {
+    window.__connectorList?.answer("status", {
+      kind: "result",
+      result: { kind: "awaiting_approval" },
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await expect(
+    connector(page, "sentry").getByText("Waiting for a Sentry admin · Acme", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expectFocusIn(page, "sentry");
+  await expect(connector(page, "sentry")).toBeInViewport();
+});
+
+test("Copy new message keeps focus on its button", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await open(page, "sentryLinkEnded");
+
+  await buttonIn(page, "sentry", "Copy new message").press("Enter");
+
+  await expect(
+    connector(page, "sentry").getByText("Waiting for a Sentry admin · Acme", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(buttonIn(page, "sentry", "Copied")).toBeFocused();
+});
 
 test("focus goes from a pressed tile to its row, and back on Cancel", async ({
   page,
@@ -383,19 +488,20 @@ test("closing Tools gives focus back to the row's ⋯", async ({ page }) => {
   await expect(more).toBeFocused();
 });
 
-test("the bots button's list takes focus, and Escape gives it back", async ({
+test("the bots button opens and closes the list under its row, and keeps the focus", async ({
   page,
 }) => {
   await open(page, "settled");
   const bots = buttonIn(page, "slack", "3 bots");
+  const first = buttonIn(page, "slack", "Release bot");
 
   await bots.press("Enter");
 
-  await expect(
-    page.getByRole("menuitem", { name: /^Release bot/u }),
-  ).toBeFocused();
-  await page.keyboard.press("Escape");
+  await expect(first).toBeVisible();
+  await expect(bots).toBeFocused();
+  await page.keyboard.press("Enter");
 
+  await expect(first).toHaveCount(0);
   await expect(bots).toBeFocused();
 });
 
@@ -416,4 +522,82 @@ test("closing a dialog gives focus back to what opened it", async ({
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(add).toBeFocused();
+});
+
+test("Disconnect keeps its buttons in view, however many bots it names", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await open(page, "manyBots");
+  await expect(buttonIn(page, "linear", "30 bots")).toBeVisible();
+
+  await buttonIn(page, "linear", "More for Linear").click();
+  await item(page, "Disconnect").click();
+
+  const dialog = page.getByRole("dialog");
+  const names = dialog.getByRole("listitem");
+  await expect(names).toHaveCount(30);
+  for (const name of ["Cancel", "Disconnect"]) {
+    const button = dialog.getByRole("button", { name, exact: true });
+    await expect(button).toBeInViewport({ ratio: 1 });
+    // Every check a press makes, the hit test included, without pressing.
+    await button.click({ trial: true });
+  }
+  // The names' parent is the part of the dialog that scrolls.
+  const scroller = dialog.getByRole("list").locator("..");
+  await expect(scroller).toHaveCSS("overflow-y", "auto");
+  for (const part of [dialog, scroller]) {
+    expect(
+      await part.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
+  }
+  await expect(names.last()).not.toBeInViewport();
+  await names.last().scrollIntoViewIfNeeded();
+  await expect(names.last()).toBeInViewport({ ratio: 1 });
+});
+
+test("a bot's row stays inside its connector on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await open(page, "openNow");
+  await buttonIn(page, "sentry", "1 bot").click();
+
+  const row = connector(page, "sentry");
+  const rowBox = await row.boundingBox();
+  if (rowBox === null) throw new Error("The connector has no box");
+  for (const part of [
+    row.getByText("Incident triage", { exact: true }),
+    row.getByText("All projects · Issue created · All levels"),
+    buttonIn(page, "sentry", "Edit Incident triage"),
+  ]) {
+    await expect(part).toBeVisible();
+    const box = await part.boundingBox();
+    if (box === null) throw new Error("A part of the row has no box");
+    expect(box.x).toBeGreaterThanOrEqual(rowBox.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+  }
+  for (const scroller of [row, page.locator("html")]) {
+    expect(
+      await scroller.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
+  }
+});
+
+test("a bot picked for a connector leaves focus off the page body", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "noBots");
+  await buttonIn(page, "sentry", "Add to a bot").click();
+
+  await page
+    .getByRole("menu", { name: "Add Sentry to a bot" })
+    .getByRole("menuitem", { name: /Incident triage/u })
+    .click();
+
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.locator("body")).not.toBeFocused();
 });

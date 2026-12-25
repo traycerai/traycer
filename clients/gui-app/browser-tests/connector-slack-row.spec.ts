@@ -15,6 +15,10 @@ const add = (page: Page): Locator =>
     name: "Add a bot to Slack",
     exact: true,
   });
+const bots = (page: Page, connector: string): Locator =>
+  page
+    .locator(`li[data-connector="${connector}"]`)
+    .getByRole("button", { name: /^\d+ bots?$/u });
 const more = (page: Page): Locator =>
   slack(page).getByRole("button", { name: "More for Slack" });
 const item = (page: Page, name: string | RegExp): Locator =>
@@ -76,54 +80,54 @@ async function picture(page: Page, name: string): Promise<void> {
   });
 }
 
-test.describe("phone, by touch", () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
-
-  test("a finger above the count opens the bots, and ⋯ keeps its own menu", async ({
-    page,
-  }) => {
-    await open(page, "bots");
-    const count = slack(page).getByRole("button", {
-      name: "3 bots",
-      exact: true,
-    });
-    await expect(count).toBeVisible();
-    const box = await count.boundingBox();
-    if (box === null) throw new Error("the count has no box");
-
-    await page.touchscreen.tap(box.x + box.width / 2, box.y - 15);
-    await expect(item(page, /^Reviewer/u)).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
-
-    await more(page).tap();
-    await expect(item(page, "Disconnect for Acme Team")).toBeVisible();
-    await expect(item(page, /^Reviewer/u)).toHaveCount(0);
-  });
-});
-
 for (const size of SIZES) {
   test.describe(size.name, () => {
     test.use({ viewport: { width: size.width, height: size.height } });
 
-    test("conn-bots: a row's count opens its bots by task", async ({
+    test("conn-bots: the button opens Slack's bots by task, under the row", async ({
       page,
     }) => {
       await open(page, "bots");
-      await expect(status(page)).toHaveText("Connected · Acme · 3 bots");
-      await slack(page)
-        .getByRole("button", { name: "3 bots", exact: true })
-        .click();
+      await expect(status(page)).toHaveText("Connected · Acme");
+      await bots(page, "slack").click();
       for (const [bot, task] of [
         ["Reviewer", "Web app"],
         ["Support", "Web app"],
         ["Release notes", "Docs site"],
       ])
         await expect(
-          item(page, new RegExp(`^${bot}.*${task}$`, "u")),
+          slack(page).getByRole("button", {
+            name: new RegExp(`^${bot}.*${task}$`, "u"),
+          }),
         ).toBeVisible();
       await expectFits(page);
       await picture(page, `conn-bots-${size.name}`);
+      await bots(page, "slack").click();
+      await expect(slack(page).getByRole("list")).toHaveCount(0);
+    });
+
+    test("every connector's row has the same button of bots in the same place", async ({
+      page,
+    }) => {
+      await open(page, "all");
+      const places: number[] = [];
+      for (const id of ["github", "slack", "sentry", "webhook"]) {
+        await expect(bots(page, id)).toBeVisible();
+        const box = await bots(page, id).boundingBox();
+        if (box === null) throw new Error(`${id} has no button of bots`);
+        places.push(Math.round(box.x + box.width));
+      }
+      expect(new Set(places).size).toBe(1);
+      await expectFits(page);
+      await picture(page, `rows-${size.name}`);
+      for (const id of ["slack", "sentry", "webhook"])
+        await bots(page, id).click();
+      await expectFits(page);
+      await page.screenshot({
+        path: test.info().outputPath(`rows-open-${size.name}.png`),
+        animations: "disabled",
+        fullPage: true,
+      });
     });
 
     test("GitHub's row counts its bots in its line too", async ({ page }) => {
@@ -139,7 +143,7 @@ for (const size of SIZES) {
 
     test("conn-menu: what Slack's ⋯ holds", async ({ page }) => {
       await open(page, "menu");
-      await expect(status(page)).toHaveText("Connected · Acme · 3 bots");
+      await expect(status(page)).toHaveText("Connected · Acme");
       await more(page).click();
       await expect(page.getByRole("menuitem")).toHaveText([
         "Add a bot to Slack",
@@ -170,7 +174,7 @@ for (const size of SIZES) {
 
     test("conn-after: connected with no bot yet", async ({ page }) => {
       await open(page, "adding");
-      await expect(status(page)).toHaveText("Connected · Acme · No bots yet");
+      await expect(status(page)).toHaveText("Connected · Acme");
       await expect(add(page)).toBeVisible();
       await expectFits(page);
       await picture(page, `conn-after-${size.name}`);
@@ -180,7 +184,7 @@ for (const size of SIZES) {
       page,
     }) => {
       await open(page, "bots");
-      await expect(status(page)).toHaveText("Connected · Acme · 3 bots");
+      await expect(status(page)).toHaveText("Connected · Acme");
       await more(page).click();
       await item(page, "Disconnect for Acme Team").click();
       const dialog = page.getByRole("alertdialog").or(page.getByRole("dialog"));
@@ -216,7 +220,7 @@ for (const size of SIZES) {
 
     test("fail-rows: the person who connected Slack left", async ({ page }) => {
       await open(page, "left");
-      await expect(status(page)).toContainText("Acme · 3 bots");
+      await expect(status(page)).toHaveText("Acme");
       const line = await status(page).evaluate(
         (node) => node.getBoundingClientRect().height,
       );
@@ -233,12 +237,12 @@ for (const size of SIZES) {
       await picture(page, `fail-rows-left-${size.name}`);
     });
 
-    test("conn-teammate: nothing to press for a person who can only view", async ({
+    test("conn-teammate: a person who can only view opens the bots and changes nothing", async ({
       page,
     }) => {
       await open(page, "bots&role=viewer");
-      await expect(status(page)).toHaveText("Connected · Acme · 3 bots");
-      await expect(slack(page).getByRole("button")).toHaveCount(0);
+      await expect(status(page)).toHaveText("Connected · Acme");
+      await expect(slack(page).getByRole("button")).toHaveText(["3 bots"]);
       await expect(
         page.getByRole("button", { name: /^More for /u }),
       ).toHaveCount(0);

@@ -29,6 +29,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   chatDraftOccupied,
   createChatDraft,
+  createWrittenChatDraft,
   draftHasInput,
   closeChatDraft,
   readChatDraft,
@@ -345,6 +346,41 @@ const NEW_BOT = {
   startMessage: null,
   hostIds: null,
 } as const;
+
+/**
+ * Saves a new bot of `taskId` with its first message written and returns its
+ * tab. The task needs a session in this window, not a tab.
+ */
+export async function draftTaskBot(
+  taskId: string,
+  message: JsonContent,
+): Promise<ChatDraftTileRef> {
+  const userId = useAuthStore.getState().profile?.userId;
+  if (getOpenEpicRegistry().peek(taskId) === null || !userId)
+    throw new Error("A new bot needs an open task and a signed-in person.");
+  const hostId = readNextBotHostId(taskId) ?? POOL_HOST_ID;
+  const draft = await createWrittenChatDraft(
+    {
+      epicId: taskId,
+      userId,
+      hostId,
+      hostChosenBy: "rule",
+      thread: null,
+      fork: null,
+      anchorTitle: null,
+      anchorText: null,
+      startMessage: null,
+    },
+    message,
+  );
+  return {
+    type: "chat-draft",
+    id: draft.id,
+    instanceId: uuidv4(),
+    hostId,
+    name: displayTitle("", "bot"),
+  };
+}
 
 export function createTaskBot(taskId: string): void {
   openDraft(taskId, NEW_BOT, null);

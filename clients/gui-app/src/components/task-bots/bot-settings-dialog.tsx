@@ -24,7 +24,10 @@ import {
   useBotVisibility,
   type BotVisibility,
 } from "@/components/task-bots/use-bot-privacy-control";
-import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
+import {
+  LeaveBotSettingsContext,
+  ShowBotTaskContext,
+} from "@/components/task-bots/bot-settings-leave";
 import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import { isProjectOff } from "./bot-channels/mention-model";
 import {
@@ -42,6 +45,7 @@ import {
   type BotSettingsFieldWrite as FieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
+import { HostTeamPeopleProvider } from "@/hooks/identity/use-host-team-people";
 import {
   WebhookDiscardQuestion,
   type LeaveSettings,
@@ -58,6 +62,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorSettingsIntent } from "@/lib/settings-navigation";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
+import { useTriggersOpening } from "@/hooks/bot-triggers/use-triggers-opening";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
@@ -71,6 +76,7 @@ import {
   closeBotSettings,
   settleUsageBotSettings,
   type PendingUsage,
+  type TriggersOpening,
   useBotSettingsDialogStore,
   type BotSettingsAnchorLease,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -103,9 +109,9 @@ import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-t
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 
-import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useUsageBotStatus } from "./use-usage-bot-status";
 import { taskChatRowOf } from "./task-panel/task-bots-model";
 import { openBotWithDraft } from "./task-panel/task-panel-open";
 import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
@@ -123,8 +129,6 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
-/** Missing chats are conclusive only after the session has projected its
- * first list. A failed re-point may still be establishing a successor. */
 function PendingUsageEditor({
   request,
   tabId,
@@ -132,7 +136,6 @@ function PendingUsageEditor({
   readonly request: PendingUsage;
   readonly tabId: string;
 }): ReactNode {
-  const presentation = use(EpicSessionPresentationContext);
   // Mounted only once the destination is focused. Retire the request on
   // departure, allowing Strict Mode's immediate effect replay to reclaim it.
   const active = useRef(false);
@@ -145,28 +148,11 @@ function PendingUsageEditor({
       });
     };
   }, [request]);
-  const { bot } = request;
-  const status = useMaybeEpicStore((state) => {
-    if (state.chatRecordListFailed) return "failed";
-    if (!state.snapshotLoaded || !state.chatRecordListAuthoritative)
-      return "pending";
-    const chat = chatRow(state.chats.byId, bot.botChatId);
-    return chat !== null &&
-      chat.userId === bot.botOwnerKey &&
-      chat.archivedAt === null
-      ? "ready"
-      : "failed";
-  }, "pending");
+  const status = useUsageBotStatus(request.bot);
   useEffect(() => {
-    if (presentation?.kind === "establishing") return;
-    if (presentation?.kind === "failed") {
-      if (!presentation.successorPending && !presentation.retryAtCapacity)
-        settleUsageBotSettings(request, null);
-      return;
-    }
     if (status !== "pending")
       settleUsageBotSettings(request, status === "ready" ? tabId : null);
-  }, [request, tabId, status, presentation]);
+  }, [request, tabId, status]);
   return null;
 }
 
@@ -192,7 +178,7 @@ export function BotSettingsDialogMount(props: {
   }
   if (
     target === null ||
-    (target.usageTabId !== undefined && target.usageTabId !== viewTabId) ||
+    (target.holderId ?? target.usageTabId ?? viewTabId) !== viewTabId ||
     target.taskId !== props.epicId ||
     viewTabId === null ||
     handle === null
@@ -217,6 +203,7 @@ export function BotSettingsDialogMount(props: {
       key={target.opening}
       botOwnerKey={target.botOwnerKey}
       initialTab={target.initialTab ?? null}
+      triggersOn={target.triggersOn}
       webhook={target.webhook ?? null}
       opening={target.opening}
       epicId={props.epicId}
@@ -231,6 +218,7 @@ export function BotSettingsDialogMount(props: {
 function BotSettingsDialog(props: {
   readonly botOwnerKey: string | undefined;
   readonly initialTab: string | null;
+  readonly triggersOn: TriggersOpening | null;
   readonly webhook: BotWebhookOpening | null;
   readonly epicId: string;
   readonly viewTabId: string;
@@ -272,6 +260,7 @@ function BotSettingsDialog(props: {
 }
 function BotSettingsEditor(props: {
   readonly initialTab: string | null;
+  readonly triggersOn: TriggersOpening | null;
   readonly webhook: BotWebhookOpening | null;
   readonly epicId: string;
   readonly opening: number;
@@ -285,6 +274,7 @@ function BotSettingsEditor(props: {
   const { chat, hostId, sheet, viewTabId } = props;
   const formProps: BotSettingsFormProps = {
     initialTab: chat.userId === null ? "profile" : props.initialTab,
+    triggersOn: props.triggersOn,
     sheet,
     opener: props.opener,
     anchor: props.anchor,
@@ -494,6 +484,7 @@ interface BotConnectorForms {
 interface BotSettingsFormProps {
   /** Null for a window opened on no tab in particular. */
   readonly initialTab: string | null;
+  readonly triggersOn: TriggersOpening | null;
   readonly sheet: boolean;
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -617,9 +608,12 @@ function ConnectorSections(props: {
   /** A write of this window is under way, so nothing else may start. */
   readonly busy: boolean;
   readonly name: string;
+  readonly triggersOn: TriggersOpening | null;
+  /** Closes the window, once what it holds unsaved is settled. */
+  readonly onLeave: () => void;
   readonly visit: EditorVisit | null;
   /** Runs `close` now, or once nothing unsaved is lost by it. */
-  readonly onLeave: LeaveSettings;
+  readonly leaveFor: LeaveSettings;
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
@@ -639,6 +633,7 @@ function ConnectorSections(props: {
     onHandle: () => channels.setPanel("slack"),
   });
   const { visit, connect, tab } = props;
+  useTriggersOpening(props.triggersOn, triggers, props.onLeave);
   // Asked about from the first look at Channels on, and not of every window.
   const [channelsSeen, setChannelsSeen] = useState(tab === "channels");
   if (!channelsSeen && tab === "channels") setChannelsSeen(true);
@@ -689,30 +684,36 @@ function ConnectorSections(props: {
         forceMount
         className="min-w-0 data-[state=inactive]:hidden"
       >
-        <BotTriggersSection
-          {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
-          controller={{
-            ...triggers,
-            saving: props.busy,
-            canEdit: triggers.canEdit && !props.busy,
-          }}
-          webhooks={webhooks}
-          onLeave={props.onLeave}
-          bot={channels.bot}
-          sandboxRemoved={sandboxRemoved}
-          projectOff={(binding) =>
-            mentions.services.some(
-              (service) =>
-                service.provider === binding.provider &&
-                isProjectOff(service, binding),
-            )
-          }
-          onConnectors={(provider) =>
-            connect(provider, () =>
-              triggers.setAdding({ provider, installKey: null }),
-            )
-          }
-        />
+        {/* A trigger names who made it, on a team's task one of its members. */}
+        <HostTeamPeopleProvider hostId={props.hostId}>
+          <BotTriggersSection
+            {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
+            controller={{
+              ...triggers,
+              saving: props.busy,
+              canEdit: triggers.canEdit && !props.busy,
+            }}
+            webhooks={webhooks}
+            onLeave={props.leaveFor}
+            hostId={props.hostId}
+            bot={channels.bot}
+            sandboxRemoved={sandboxRemoved}
+            shown={tab === "triggers"}
+            projectOff={(binding) =>
+              mentions.services.some(
+                (service) =>
+                  service.provider === binding.provider &&
+                  isProjectOff(service, binding),
+              )
+            }
+            onConnectors={(provider) =>
+              connect(provider, () =>
+                triggers.setAdding({ provider, installKey: null }),
+              )
+            }
+            onReconnect={(provider) => connect(provider, () => undefined)}
+          />
+        </HostTeamPeopleProvider>
       </TabsContent>
       {github.windows}
       <WebhookDiscardQuestion form={webhooks} />
@@ -785,6 +786,10 @@ function BotSettingsFormWithConnectors(
     canEdit,
     removalsOnly: sandboxRemoved,
     opening: webhook,
+    // The services to add stand in for the list it is in.
+    onLostFound: () => {
+      if (triggers.adding === "choose") triggers.setAdding(null);
+    },
   });
   return (
     <BotSettingsForm
@@ -927,6 +932,7 @@ function useAskInChat(
   const canAsk =
     canWriteOwn && settled && !chat.pendingMove && handle !== null && supported;
   const mayAsk = useLiveFlag(canAsk);
+  const showTask = use(ShowBotTaskContext);
   function askInChat() {
     if (
       !mayAsk() ||
@@ -952,6 +958,7 @@ function useAskInChat(
       return;
     if (take("ask") === null) return;
     closeSettingsOf(epicId, chat.id, props.opening);
+    showTask();
     openBotWithDraft(
       epicId,
       taskChatRowOf(current, state.chatRecordStarters),
@@ -1693,11 +1700,19 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
     else closing.request(closeWindow, null);
   };
-  const leaveFor = (then: () => void): void =>
+  const showTask = use(ShowBotTaskContext);
+  const leaveForTask = (then: () => void): void =>
     closing.request(() => {
       closeWindow();
+      showTask();
       then();
     }, null);
+  // What a webhook leads to is a chat of the task, and `close` opens it.
+  const leaveForChat: LeaveSettings = (close, opener) =>
+    closing.request(() => {
+      showTask();
+      close();
+    }, opener);
   const saveAndClose = (): void => {
     // An unfinished trigger cannot be sent: its form says what it needs.
     if (triggers.held && !triggers.sendable) {
@@ -1756,8 +1771,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               connectors={connectors}
               busy={busy}
               visit={visit}
-              onLeave={closing.request}
+              leaveFor={leaveForChat}
               connect={connect}
+              triggersOn={props.triggersOn}
+              onLeave={requestClose}
               onRename={() => {
                 nameWanted.current = true;
                 showTab("profile");
@@ -1800,7 +1817,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       opener={props.opener}
       anchor={props.anchor}
       form={
-        <LeaveBotSettingsContext value={leaveFor}>
+        <LeaveBotSettingsContext value={leaveForTask}>
           {form}
         </LeaveBotSettingsContext>
       }

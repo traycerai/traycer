@@ -24,7 +24,7 @@ import {
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
-import { ConnectorBotsCount } from "./connector-bots";
+import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
   attemptInstalledAccount,
   canToggleConnector,
@@ -33,12 +33,13 @@ import {
   connectorSwitchedOff,
   githubToolsAlone,
   hasGithubTools,
+  listedBots,
 } from "./connector-list-model";
 import {
   ConnectorMenu,
   ConnectorRowHead,
+  ConnectorRowPanel,
   ConnectorStatus,
-  ConnectorStatusCount,
 } from "./connector-list-row";
 import { githubConnectLines } from "./connector-selection";
 import type { ConnectorRowPage } from "./connector-settled-row";
@@ -53,6 +54,7 @@ import { GithubAvatar } from "./github-avatar";
 import { OnGithub } from "./github-dialog";
 import { GithubUnlinkQuestion } from "./github-questions";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
 interface GithubRowProps {
@@ -141,11 +143,17 @@ function GithubHead(props: GithubHeadProps): ReactNode {
           view={attempt}
           title="GitHub"
           catalogueId="github"
+          bots={null}
         />
       );
   } else if (attempt !== null && attempt.state.kind !== "github-switch")
     return (
-      <ConnectorAttempt view={attempt} title="GitHub" catalogueId="github" />
+      <ConnectorAttempt
+        view={attempt}
+        title="GitHub"
+        catalogueId="github"
+        bots={null}
+      />
     );
   if (listOpen && accounts.length === 0 && !props.connecting)
     return (
@@ -176,7 +184,9 @@ function GithubHead(props: GithubHeadProps): ReactNode {
 function GithubSettledHead(props: GithubHeadProps): ReactNode {
   const { page, connection } = props;
   const { disconnecting } = connection;
-  const bots = connectorBots(connection.row, page.usage);
+  const usedBy = connectorBots(connection.row, page.usage);
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;
   const accounts = github?.accounts ?? [];
   // An account on its way out no longer counts.
@@ -193,33 +203,48 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
         linkId === disconnecting && status !== "awaiting_approval",
     );
   return (
-    <ConnectorRowHead
-      name="GitHub"
-      catalogueId="github"
-      wraps={false}
-      status={
-        github === undefined && connection.isFetching ? (
-          <MutedAgentSpinner />
-        ) : (
-          <ConnectorStatus
-            name="GitHub"
-            tone={github === undefined ? "plain" : view.tone}
-            line={github === undefined ? COPY.unavailable : view.line}
-          >
-            {bots === null ? null : (
-              <ConnectorStatusCount>
-                <ConnectorBotsCount bots={bots} opens={page.canEdit} />
-              </ConnectorStatusCount>
-            )}
-          </ConnectorStatus>
-        )
-      }
-      actions={
-        page.canEdit && github !== undefined && !moving ? (
-          <GithubHeadActions connection={connection} view={view} />
-        ) : null
-      }
-    />
+    <>
+      <ConnectorRowHead
+        name="GitHub"
+        catalogueId="github"
+        wraps={false}
+        status={
+          github === undefined && connection.isFetching ? (
+            <MutedAgentSpinner />
+          ) : (
+            <ConnectorStatus
+              name="GitHub"
+              tone={github === undefined ? "plain" : view.tone}
+              line={github === undefined ? COPY.unavailable : view.line}
+            >
+              {null}
+            </ConnectorStatus>
+          )
+        }
+        actions={
+          <>
+            <ConnectorBotsButton
+              usedBy={usedBy}
+              whenNone={null}
+              expanded={open === "bots"}
+              onToggle={() => setOpen(open === "bots" ? null : "bots")}
+            />
+            {page.canEdit && github !== undefined && !moving ? (
+              <GithubHeadActions connection={connection} view={view} />
+            ) : null}
+          </>
+        }
+      />
+      {listed === null ? null : (
+        <ConnectorRowPanel>
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId="github"
+            canEdit={page.canEdit}
+          />
+        </ConnectorRowPanel>
+      )}
+    </>
   );
 }
 
@@ -468,6 +493,7 @@ function HandAddedLine(props: {
           server={server}
           displayName={server.name}
           disconnects
+          bots={null}
           pending={removing}
           returnFocusTo={opener}
           onOpenChange={() => setOpener(null)}

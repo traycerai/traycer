@@ -241,7 +241,13 @@ function RowButton(props: {
     case "stopped": {
       const { action, linkId, message } = view.stopped;
       if (message !== null)
-        return <CopyMessageButton message={message} describedBy={undefined} />;
+        return (
+          <CopyMessageButton
+            look="row"
+            message={message}
+            describedBy={undefined}
+          />
+        );
       return action === null ? null : (
         <AccountButton
           action={action}

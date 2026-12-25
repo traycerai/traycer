@@ -517,7 +517,11 @@ function OwnerMessage(props: {
   readonly nameId: string;
 }): ReactNode {
   return props.message === null ? null : (
-    <CopyMessageButton message={props.message} describedBy={props.nameId} />
+    <CopyMessageButton
+      look="row"
+      message={props.message}
+      describedBy={props.nameId}
+    />
   );
 }
 
