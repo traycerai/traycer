@@ -32,6 +32,7 @@ import {
 } from "vitest";
 import { useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
@@ -205,6 +206,7 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import {
+  EpicSessionPresentationContext,
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
   handleHostIds,
@@ -303,7 +305,7 @@ interface TestState {
    * and desync the static `useEpicCanvasStore` import this file seeds).
    */
   stableTileSurfaceHostEnabled: boolean;
-  permissionRole: "owner" | "viewer";
+  permissionRole: "owner" | "viewer" | null;
   touchedTabOwners: Set<string> | null;
   /** Every draw of a pane's tab strip, for whatever reason it was drawn. */
   stripDraws: number;
@@ -959,7 +961,10 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
     await import("@/components/epic-tabs/pane-visibility-context");
   const { PublishedChatTile } =
     await import("@/components/epic-canvas/renderers/published-chat-tile");
-  function MockTile(props: { readonly id: string }) {
+  function MockTile(props: {
+    readonly id: string;
+    readonly isActive: boolean;
+  }) {
     const closeAutoFocusGuard = usePaneCloseAutoFocusGuard(undefined);
     React.useEffect(() => {
       testState.mounts.set(props.id, (testState.mounts.get(props.id) ?? 0) + 1);
@@ -974,7 +979,7 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
     }, [closeAutoFocusGuard, props.id]);
 
     return (
-      <div data-testid={`tile-${props.id}`}>
+      <div data-testid={`tile-${props.id}`} data-active={props.isActive}>
         <button
           type="button"
           {...paneActivationDeferProps}
@@ -1028,7 +1033,7 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
         </TabHostContext>
       );
     }
-    return <MockTile id={props.node.id} />;
+    return <MockTile id={props.node.id} isActive={props.isActive} />;
   }
 
   return { EpicNodeTile: MockEpicNodeTile };
@@ -1737,6 +1742,57 @@ describe("<TabGroupView />", () => {
     usePaneEmphasisStore.setState({ outlinedInstanceId: null, flash: null });
     useFloatingVideoTilesStore.setState({ instanceIds: new Set() });
     useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
+  });
+
+  it("leaves an opening chat's body in reach while the task's session is establishing", () => {
+    const opening: EpicCanvasTileRef = {
+      type: "chat-opening",
+      id: "opening-1",
+      instanceId: "inst-opening-1",
+      name: "New chat",
+      hostId: UNKNOWN_HOST_PLACEHOLDER,
+    };
+    seedCanvas([opening], opening.instanceId);
+
+    render(
+      <EpicSessionPresentationContext
+        value={{
+          kind: "establishing",
+          targetHostId: null,
+          originalHostId: null,
+          retry: () => undefined,
+          openOnOriginalHost: () => undefined,
+        }}
+      >
+        {groupView([opening], opening.instanceId, true)}
+      </EpicSessionPresentationContext>,
+    );
+
+    expect(
+      screen.getByTestId(`tile-${opening.id}`).closest("[inert]"),
+    ).toBeNull();
+  });
+
+  it.each<[string, EpicCanvasTileRef, string]>([
+    [
+      "an opening chat's body is active",
+      {
+        type: "chat-opening",
+        id: "opening-1",
+        instanceId: "inst-opening-1",
+        name: "New chat",
+        hostId: UNKNOWN_HOST_PLACEHOLDER,
+      },
+      "true",
+    ],
+    ["a chat's body is not active", CHAT, "false"],
+  ])("with no role yet, %s", (_name, tile, active) => {
+    testState.permissionRole = null;
+    seedCanvas([tile], tile.instanceId);
+
+    render(groupView([tile], tile.instanceId, true));
+
+    expect(screen.getByTestId(`tile-${tile.id}`).dataset.active).toBe(active);
   });
 
   it("keeps the real 22-chat pane strip current while selection changes only its two tab owners", () => {

@@ -43,6 +43,8 @@ export type LandingGiveBack =
   | { readonly kind: "saved"; readonly draftId: string };
 
 export interface LandingSandboxSendHandoff {
+  /** The held send's id, which the opening recorded for it carries too. */
+  readonly sendId: string;
   readonly desktop?: DesktopLandingHandoff;
   readonly isCurrent: () => boolean;
   readonly confirm: () => void;
@@ -119,6 +121,7 @@ function issuedLandingHandoff(
     (useAuthStore.getState().profile?.userId ?? null) === userId &&
     usePendingSandboxSendStore.getState().sends[id]?.delivery === null;
   return {
+    sendId: id,
     ...(desktop === null ? {} : { desktop }),
     isCurrent,
     confirm: () => confirmPendingSandboxSendEpic(id),

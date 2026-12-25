@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -18,13 +19,24 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { LegendListRef } from "@legendapp/list/react";
 import type {
   ChatMessageActions,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
-import { ChatTimeline } from "@/components/chat/chat-timeline";
+import {
+  ChatTimeline,
+  SeededChatTimeline,
+} from "@/components/chat/chat-timeline";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME } from "@/components/chat/chat-navigation-highlight";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
@@ -1722,6 +1734,94 @@ describe("ChatTimeline LegendList strict-edge policy config", () => {
       data: false,
       size: true,
     });
+  });
+});
+
+describe("SeededChatTimeline", () => {
+  /** A scroller jsdom gives no layout: its sizes are set, its position clamped. */
+  function mountScroller() {
+    const resizes: Array<() => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizes.push(() => callback([], this));
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const view = render(
+      <SeededChatTimeline rows={[]} contentInsetEndAdjustment={0} />,
+    );
+    const scroller = view.container.firstElementChild;
+    if (scroller === null) throw new Error("expected the scroller");
+    let height = 1000;
+    let top = 0;
+    Object.defineProperties(scroller, {
+      clientHeight: { get: () => 400 },
+      scrollHeight: { get: () => height },
+      scrollTop: {
+        get: () => top,
+        set: (next: number) => {
+          top = Math.min(next, height - 400);
+        },
+      },
+    });
+    const resize = (next: number): void => {
+      height = next;
+      resizes.at(-1)?.();
+    };
+    resize(1000);
+    return {
+      resize,
+      inset: (next: number, grownTo: number): void => {
+        height = grownTo;
+        view.rerender(
+          <SeededChatTimeline rows={[]} contentInsetEndAdjustment={next} />,
+        );
+        resizes.at(-1)?.();
+      },
+      scrollTo: (next: number): void => {
+        top = next;
+        fireEvent.scroll(scroller);
+      },
+      top: (): number => top,
+    };
+  }
+
+  it("leaves the position alone once the person scrolled up", () => {
+    const list = mountScroller();
+    list.scrollTo(100);
+
+    list.resize(1200);
+    expect(list.top()).toBe(100);
+    list.inset(80, 1300);
+    expect(list.top()).toBe(100);
+  });
+
+  it("follows the end while the person is at it", () => {
+    const list = mountScroller();
+    expect(list.top()).toBe(600);
+
+    list.resize(1200);
+    expect(list.top()).toBe(800);
+    list.inset(80, 1300);
+    expect(list.top()).toBe(900);
+  });
+
+  it("follows the end again once the person is back at it", () => {
+    const list = mountScroller();
+    list.scrollTo(100);
+    list.scrollTo(600);
+
+    list.resize(1200);
+
+    expect(list.top()).toBe(800);
   });
 });
 

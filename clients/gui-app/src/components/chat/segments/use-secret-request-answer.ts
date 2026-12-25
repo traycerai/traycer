@@ -67,11 +67,12 @@ export function useSecretRequestAnswer(input: {
     scope?.chatId ?? "",
     hostId,
   )?.savedSecrets;
+  const saved = useStore(savedSecrets?.view ?? noSavedSecretsView);
   const { place, retry, reread } = useRequestedSecretPlace(
     hostId,
     input.enabled,
+    saved.environmentSecretsUsable === true,
   );
-  const saved = useStore(savedSecrets?.view ?? noSavedSecretsView);
   const { placeChanges } = saved;
   useEffect(() => {
     if (placeChanges > 0) reread();
@@ -82,7 +83,6 @@ export function useSecretRequestAnswer(input: {
     hostId,
     place,
     canTell: saved.canTell,
-    environmentSecretsUsable: saved.environmentSecretsUsable,
   });
   const environmentId =
     view.save === null || view.save.kind === "this_machine"
