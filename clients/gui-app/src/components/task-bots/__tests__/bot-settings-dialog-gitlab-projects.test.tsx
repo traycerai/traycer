@@ -4,20 +4,26 @@ import {
   dialogState,
   openDialog,
   openDialogAtTab,
-  addTriggerButton,
   saveButton,
-  saveTriggersButton,
   setupDialogChannelsHooks,
   writesSettled,
 } from "./bot-settings-dialog-channels-support";
 import {
   SENTRY_DESCRIPTOR,
-  chooseScope,
+  formSaveButton,
 } from "./bot-settings-dialog-trigger-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
+  choosePlace,
+  openPlaces,
   openService,
   stored,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
@@ -87,7 +93,7 @@ async function openHandAuthoredTrigger(
 }
 
 describe("bot settings dialog GitLab project selection and recovery", () => {
-  it("keeps Add off until a ticked event has a project, and Save off for a name another bot has", async () => {
+  it("keeps Save off until a ticked event has a project, and on Profile for a name another bot has", async () => {
     dialogState.secondBot = true;
     const server = createServer({
       channels: [ENABLED_SLACK],
@@ -103,19 +109,19 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
 
     const dialog = await screen.findByRole("dialog");
     await openHandAuthoredTrigger(user, dialog, "GitLab");
-    const card = await within(dialog).findByTestId(
-      "bot-trigger-service-gitlab",
-    );
-    const scope = await within(card).findByRole("combobox", { name: "Scope" });
+    const card = await within(dialog).findByRole("group", {
+      name: "New GitLab trigger",
+    });
+    const scope = await within(card).findByTestId("bot-trigger-scope-gitlab");
     expect(scope.textContent).toBe("Choose a project");
     const event = within(card).getByRole("checkbox", { name: "Issue opened" });
 
     await user.click(event);
     expect(scope.getAttribute("aria-invalid")).toBe("true");
-    expect(addTriggerButton(card).disabled).toBe(true);
-    await chooseScope(user, scope, "Sample project");
+    expect(formSaveButton().disabled).toBe(true);
+    await choosePlace(user, "gitlab", "Sample project");
     expect(scope.getAttribute("aria-invalid")).toBe("false");
-    expect(addTriggerButton(card).disabled).toBe(false);
+    expect(formSaveButton().disabled).toBe(false);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
 
     await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
@@ -127,7 +133,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });
 
-  it("retries just the unavailable GitLab project list and adds the checked event", async () => {
+  it("retries just the unavailable GitLab project list and saves the checked event", async () => {
     const server = createServer({
       channels: [],
       descriptors: [GITLAB_DESCRIPTOR, SENTRY_DESCRIPTOR],
@@ -142,22 +148,28 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await screen.findByRole("dialog"),
       "GitLab",
     );
-    const card = within(await screen.findByRole("group", { name: "GitLab" }));
-    const retry = await card.findByRole("button", { name: "Retry" });
-    expect(card.getByText("Couldn't load projects.")).not.toBeNull();
+    const card = within(
+      await screen.findByRole("group", { name: "New GitLab trigger" }),
+    );
+    await waitFor(() => {
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    expect(
+      opsOf(server, "options.list").some(
+        (request) => request.query.provider === "sentry",
+      ),
+    ).toBe(true);
     await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
     expect(card.queryByText(/No projects available/)).toBeNull();
-    const group = screen.getByRole("group", { name: "GitLab" });
-    expect(addTriggerButton(group).disabled).toBe(true);
-    // The ticked event keeps GitLab on screen while Sentry is opened.
-    await openService("Sentry");
-    const other = within(screen.getByRole("group", { name: "Sentry" }));
-    await other.findByRole("button", { name: "Retry" });
+    expect(formSaveButton().disabled).toBe(true);
+    await openPlaces(user, "gitlab");
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByText("Couldn't load projects")).not.toBeNull();
 
     const beforeRetry = server.requests.length;
     server.state.optionsFailureByCursor = null;
     await user.click(retry);
-    const scope = await card.findByRole("combobox", { name: "Scope" });
+    const scope = card.getByTestId("bot-trigger-scope-gitlab");
     expect(server.requests.slice(beforeRetry)).toEqual([
       {
         op: "options.list",
@@ -169,12 +181,15 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
         },
       },
     ]);
-    expect(other.getByRole("button", { name: "Retry" })).not.toBeNull();
     expect(
       isChecked(card.getByRole("checkbox", { name: "Issue opened" })),
     ).toBe(true);
     await waitFor(() => expect(scope.textContent).toBe("Sample project"));
-    await user.click(addTriggerButton(group));
+    if (scope.getAttribute("aria-expanded") === "true") {
+      await user.keyboard("{Escape}");
+    }
+    await waitFor(() => expect(formSaveButton().disabled).toBe(false));
+    await user.click(formSaveButton());
     await waitFor(() =>
       expect(opsOf(server, "bindings.create")).toHaveLength(1),
     );
@@ -188,6 +203,12 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
         },
       },
     ]);
+
+    await openService("Sentry");
+    await openPlaces(user, "sentry");
+    expect(
+      await screen.findByRole("button", { name: "Try again" }),
+    ).not.toBeNull();
   });
 
   it("guides an empty GitLab project list, and holds nothing once the event is unticked", async () => {
@@ -203,12 +224,13 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await screen.findByRole("dialog"),
       "GitLab",
     );
-    const card = within(await screen.findByRole("group", { name: "GitLab" }));
+    const card = within(
+      await screen.findByRole("group", { name: "New GitLab trigger" }),
+    );
     await card.findByText("No projects available. Check your access.");
-    expect(card.queryByRole("button", { name: "Retry" })).toBeNull();
-    const group = screen.getByRole("group", { name: "GitLab" });
+    expect(card.queryByRole("button", { name: "Try again" })).toBeNull();
     await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
-    expect(addTriggerButton(group).disabled).toBe(true);
+    expect(formSaveButton().disabled).toBe(true);
     await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
     await user.keyboard("{Escape}");
 
@@ -283,11 +305,8 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     });
     const user = userEvent.setup();
     openDialog(server, OWNER_ID, false);
-    await openHandAuthoredTrigger(
-      user,
-      await screen.findByRole("dialog"),
-      "GitLab",
-    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
     const card = within(await screen.findByRole("group", { name: "GitLab" }));
 
     expect(await card.findByText("Project 42")).toBeTruthy();
@@ -310,10 +329,12 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await screen.findByRole("dialog"),
       "GitLab",
     );
-    const card = within(await screen.findByRole("group", { name: "GitLab" }));
-    const scope = await card.findByRole("combobox", { name: "Scope" });
-    await chooseScope(user, scope, "Project 43");
-    await chooseScope(user, scope, "acme/web");
+    const card = within(
+      await screen.findByRole("group", { name: "New GitLab trigger" }),
+    );
+    const scope = await card.findByTestId("bot-trigger-scope-gitlab");
+    await choosePlace(user, "gitlab", "Project 43");
+    await choosePlace(user, "gitlab", "acme/web");
     await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
 
     server.state.options = [{ key: "project:43", label: "" }];
@@ -322,7 +343,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     await waitFor(() => expect(scope.textContent).toBe("Project 44"));
   });
 
-  it("offers More instead of an empty notice when the first project is on the next page", async () => {
+  it("reads on to the next page, with no empty notice, when the first project is there", async () => {
     const server = createServer({
       channels: [],
       descriptors: [GITLAB_DESCRIPTOR],
@@ -336,13 +357,14 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await screen.findByRole("dialog"),
       "GitLab",
     );
-    const card = within(await screen.findByRole("group", { name: "GitLab" }));
-    const more = await card.findByRole("button", { name: "More" });
+    const card = within(
+      await screen.findByRole("group", { name: "New GitLab trigger" }),
+    );
+    await openPlaces(user, "gitlab");
+    expect(
+      await screen.findByRole("option", { name: "Later project" }),
+    ).toBeTruthy();
     expect(card.queryByText(/No projects available/)).toBeNull();
-    await user.click(more);
-    const scope = await card.findByRole("combobox", { name: "Scope" });
-    await waitFor(() => expect(scope.textContent).toBe("Later project"));
-    expect(card.queryByRole("button", { name: "More" })).toBeNull();
   });
 
   it.each<{
@@ -371,13 +393,12 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       recovery: "untick",
     },
   ])(
-    "keeps Add off when Webhook Create refreshes with only GitLab options $name",
+    "keeps Save off when a webhook refresh leaves only GitLab options $name",
     async ({ failure, recovery }) => {
       const retryable = failure.kind === "unavailable";
       const server = createServer({
         channels: [],
         descriptors: [GITLAB_DESCRIPTOR, SENTRY_DESCRIPTOR, WEBHOOK_DESCRIPTOR],
-        nextWebhook: ISSUED_WEBHOOK,
         options: [
           { key: "project:1", label: "Sample project" },
           { key: "project:2", label: "Other project" },
@@ -402,37 +423,54 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       const dialog = await screen.findByRole("dialog");
       await openHandAuthoredTrigger(user, dialog, "GitLab");
       const gitlab = within(
-        await within(dialog).findByRole("group", { name: "GitLab" }),
+        await within(dialog).findByRole("group", {
+          name: "New GitLab trigger",
+        }),
       );
-      await chooseScope(
-        user,
-        await gitlab.findByRole("combobox", { name: "Scope" }),
-        "Sample project",
-      );
+      await waitFor(() => {
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+      await choosePlace(user, "gitlab", "Sample project");
       await user.click(gitlab.getByRole("checkbox", { name: "Issue opened" }));
-      // The ticked event keeps GitLab on screen while Sentry is opened.
-      await openService("Sentry");
-      const sentry = within(
-        within(dialog).getByRole("group", { name: "Sentry" }),
-      );
-      await sentry.findByRole("combobox", { name: "Scope" });
-      const gitlabGroup = (): HTMLElement =>
-        within(dialog).getByRole("group", { name: "GitLab" });
-      expect(addTriggerButton(gitlabGroup()).disabled).toBe(false);
+      expect(formSaveButton().disabled).toBe(false);
 
       const beforeCreate = server.requests.length;
       gitlabFailure = failure;
-      await user.click(await within(dialog).findByTestId("bot-webhook-create"));
+      server.state.webhook = {
+        installKey: ISSUED_WEBHOOK.installKey,
+        url: ISSUED_WEBHOOK.url,
+      };
+      server.state.descriptors = [
+        GITLAB_DESCRIPTOR,
+        SENTRY_DESCRIPTOR,
+        {
+          ...WEBHOOK_DESCRIPTOR,
+          installs: [
+            { installKey: ISSUED_WEBHOOK.installKey, accountDisplayName: null },
+          ],
+        },
+      ];
+      await act(async () => {
+        await dialogState.queryClient.invalidateQueries({
+          queryKey: ["bot-connector-settings", "descriptors"],
+        });
+      });
 
-      await within(dialog).findByTestId("bot-webhook-key");
-      await gitlab.findByText("Couldn't load projects.");
       await waitFor(() => {
+        expect(
+          server.requests
+            .slice(beforeCreate)
+            .some(
+              (request) =>
+                request.op === "options.list" &&
+                request.query.provider === "gitlab",
+            ),
+        ).toBe(true);
         expect(dialogState.queryClient.isMutating()).toBe(0);
         expect(dialogState.queryClient.isFetching()).toBe(0);
       });
 
       const refreshRequests = server.requests.slice(beforeCreate);
-      expect(opsOf(server, "webhook.create")).toHaveLength(1);
       expect(
         refreshRequests.some(
           (request) =>
@@ -447,41 +485,43 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
             request.query.provider === "sentry",
         ),
       ).toBe(true);
-      expect(sentry.queryByText(/Couldn't load/)).toBeNull();
-      expect(sentry.getByRole("combobox", { name: "Scope" })).not.toBeNull();
 
-      expect(gitlab.queryByRole("combobox", { name: "Scope" })).toBeNull();
+      await openPlaces(user, "gitlab");
+      await screen.findByText("Couldn't load projects");
       if (retryable) {
-        expect(gitlab.getByRole("button", { name: "Retry" })).not.toBeNull();
+        expect(
+          screen.getByRole("button", { name: "Try again" }),
+        ).not.toBeNull();
       } else {
-        expect(gitlab.queryByRole("button", { name: "Retry" })).toBeNull();
-        expect(gitlab.queryByText(/\bRetry\b/i)).toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+        expect(screen.queryByText(/\bTry again\b/i)).toBeNull();
       }
       expect(within(dialog).queryByText(/project:1/)).toBeNull();
       expect(
         isChecked(gitlab.getByRole("checkbox", { name: "Issue opened" })),
       ).toBe(true);
-      expect(addTriggerButton(gitlabGroup()).disabled).toBe(true);
+      expect(formSaveButton().disabled).toBe(true);
       expect(opsOf(server, "bindings.create")).toHaveLength(0);
       expect(opsOf(server, "bindings.update")).toHaveLength(0);
       expect(opsOf(server, "bindings.remove")).toHaveLength(0);
 
       if (recovery === "retry") {
         gitlabFailure = null;
-        await user.click(gitlab.getByRole("button", { name: "Retry" }));
+        await user.click(screen.getByRole("button", { name: "Try again" }));
 
-        const scope = await gitlab.findByRole("combobox", { name: "Scope" });
-        expect(scope.textContent).toBe("Sample project");
-        expect(gitlab.queryByText("Couldn't load projects.")).toBeNull();
+        const scope = gitlab.getByTestId("bot-trigger-scope-gitlab");
+        await waitFor(() => expect(scope.textContent).toBe("Sample project"));
+        expect(screen.queryByText("Couldn't load projects")).toBeNull();
+        if (scope.getAttribute("aria-expanded") === "true") {
+          await user.keyboard("{Escape}");
+        }
         expect(
           isChecked(gitlab.getByRole("checkbox", { name: "Issue opened" })),
         ).toBe(true);
-        await waitFor(() =>
-          expect(addTriggerButton(gitlabGroup()).disabled).toBe(false),
-        );
+        await waitFor(() => expect(formSaveButton().disabled).toBe(false));
         expect(opsOf(server, "bindings.create")).toHaveLength(0);
 
-        await user.click(addTriggerButton(gitlabGroup()));
+        await user.click(formSaveButton());
         await waitFor(() =>
           expect(opsOf(server, "bindings.create")).toHaveLength(1),
         );
@@ -499,21 +539,23 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
         return;
       }
 
+      await user.keyboard("{Escape}");
       await user.click(gitlab.getByRole("checkbox", { name: "Issue opened" }));
-      const reopened = within(
-        within(dialog).getByRole("group", { name: "GitLab" }),
-      );
-      expect(reopened.getByText("Couldn't load projects.")).not.toBeNull();
-      if (retryable) {
-        expect(reopened.getByRole("button", { name: "Retry" })).not.toBeNull();
-      } else {
-        expect(reopened.queryByRole("button", { name: "Retry" })).toBeNull();
-        expect(reopened.queryByText(/\bRetry\b/i)).toBeNull();
-      }
       expect(within(dialog).queryByText(/project:1/)).toBeNull();
       expect(
-        isChecked(reopened.getByRole("checkbox", { name: "Issue opened" })),
+        isChecked(gitlab.getByRole("checkbox", { name: "Issue opened" })),
       ).toBe(false);
+      await openPlaces(user, "gitlab");
+      expect(screen.getByText("Couldn't load projects")).not.toBeNull();
+      if (retryable) {
+        expect(
+          screen.getByRole("button", { name: "Try again" }),
+        ).not.toBeNull();
+      } else {
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+        expect(screen.queryByText(/\bTry again\b/i)).toBeNull();
+      }
+      await user.keyboard("{Escape}");
       expect(opsOf(server, "bindings.create")).toHaveLength(0);
 
       // Nothing is held: the window closes without asking.
@@ -637,13 +679,13 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
 
       const dialog = await triggersTab(user);
       await within(dialog).findByText("Not connected");
-      await user.click(within(dialog).getByRole("button", { name: "Edit" }));
+      await user.click(within(dialog).getByRole("button", { name: /^Edit / }));
       await user.click(
         within(dialog).getByRole("checkbox", { name: "Issue closed" }),
       );
 
       server.state.gitlabConnected = gitlabConnected;
-      await user.click(saveTriggersButton());
+      await user.click(formSaveButton());
       await waitFor(() => {
         expect(opsOf(server, "bindings.update")).toHaveLength(1);
         expect(dialogState.queryClient.isMutating()).toBe(0);
@@ -726,14 +768,17 @@ describe("saving a changed GitLab trigger", () => {
       const card = within(
         await within(dialog).findByRole("group", { name: service }),
       );
-      await user.click(card.getByRole("button", { name: "Edit" }));
-      await user.click(card.getByRole("checkbox", { name: event }));
+      await user.click(card.getByRole("button", { name: /^Edit / }));
+      await user.click(within(dialog).getByRole("checkbox", { name: event }));
       expect(dialogState.queryClient.getQueryState(count)?.isInvalidated).toBe(
         false,
       );
-      await user.click(saveTriggersButton());
+      await user.click(formSaveButton());
 
       await waitFor(() => {
+        expect(
+          within(dialog).queryByRole("group", { name: /^Edit / }),
+        ).toBeNull();
         expect(opsOf(server, "bindings.update")).toHaveLength(1);
         expect(dialogState.queryClient.isMutating()).toBe(0);
         expect(dialogState.queryClient.isFetching()).toBe(0);

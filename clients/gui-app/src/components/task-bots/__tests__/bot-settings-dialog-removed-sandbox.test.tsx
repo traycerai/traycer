@@ -318,15 +318,15 @@ describe("a bot whose sandbox was removed", () => {
 
     const triggers = showTriggers();
     expect(triggers.textContent).toContain(REMOVED);
-    expect(buttonNames(triggers)).toEqual(["Edit"]);
+    expect(buttonNames(triggers)).toEqual(["Edit repo:G1", "Remove repo:G1"]);
     expect(within(triggers).queryByRole("switch")).toBeNull();
-    await user.click(within(triggers).getByRole("button", { name: "Edit" }));
     expect(
-      within(triggers)
-        .getAllByRole("checkbox")
-        .every((box) => box.hasAttribute("disabled")),
+      buttonOf(within(triggers).getByRole("button", { name: "Edit repo:G1" }))
+        .disabled,
     ).toBe(true);
-    await user.click(within(triggers).getByRole("button", { name: "Remove" }));
+    await user.click(
+      within(triggers).getByRole("button", { name: "Remove repo:G1" }),
+    );
 
     await user.click(saveTriggersButton());
     await waitFor(() =>
@@ -576,8 +576,9 @@ describe("a bot whose sandbox was removed", () => {
 
     await waitFor(() => expect(draft.isConnected).toBe(false));
     const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
-    await user.click(within(triggers).getByRole("button", { name: "Edit" }));
-    await user.click(within(triggers).getByRole("button", { name: "Remove" }));
+    await user.click(
+      within(triggers).getByRole("button", { name: "Remove repo:G1" }),
+    );
     await user.click(saveTriggersButton());
 
     await waitFor(() =>
@@ -604,6 +605,40 @@ describe("a bot whose sandbox was removed", () => {
     );
     await writesSettled();
     expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
+  it("opens no trigger form, and still removes a stored trigger from its row", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      descriptors: connectedServer().state.descriptors,
+      bindings: [G1_ROW],
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
+    const user = userEvent.setup();
+
+    const edit = await within(triggers).findByRole("button", {
+      name: /^Edit /,
+    });
+    await user.click(edit);
+    expect(buttonOf(edit).disabled).toBe(true);
+    expect(
+      within(triggers).queryByRole("group", { name: / trigger$/ }),
+    ).toBeNull();
+    expect(
+      within(triggers).queryByRole("button", { name: "Add by hand" }),
+    ).toBeNull();
+
+    await user.click(
+      within(triggers).getByRole("button", { name: /^Remove / }),
+    );
+    await user.click(within(triggers).getByRole("button", { name: /^Save/ }));
+
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.remove")).toMatchObject([
+        { query: { bindingId: "g1" } },
+      ]);
+    });
   });
 
   it("does not offer to take the events from a trigger that also has a mention", async () => {
@@ -638,13 +673,14 @@ describe("a bot whose sandbox was removed", () => {
     });
     openDialogAtTab(server, OWNER_ID, false, "triggers");
     const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
-    const user = userEvent.setup();
 
-    await user.click(
-      await within(triggers).findByRole("button", { name: "Edit" }),
-    );
-
-    const remove = within(triggers).getByRole("button", { name: "Remove" });
+    const remove = await within(triggers).findByRole("button", {
+      name: /^Remove /,
+    });
     expect(buttonOf(remove).disabled).toBe(true);
+    expect(
+      buttonOf(within(triggers).getByRole("button", { name: /^Edit / }))
+        .disabled,
+    ).toBe(true);
   });
 });

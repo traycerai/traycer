@@ -18,10 +18,12 @@ import type { ConnectorStandingRow } from "@traycer/protocol/environment/connect
 import {
   BASE,
   BOT,
+  cancelForm,
   createServer,
   endTriggersTest,
   FakeClient,
   MAIN_ONLY,
+  openEdit,
   renderTriggers,
   startTriggersTest,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
@@ -133,6 +135,25 @@ async function readIs(status: string): Promise<void> {
   await waitFor(() =>
     expect(screen.getByTestId("read").textContent).toBe(status),
   );
+}
+
+/** The whole Triggers section, whose server also has the list's rows. */
+function drawSection(): void {
+  cleanup();
+  const triggers = createServer({ bindings: [MAIN_ONLY] });
+  const session = new FakeClient((request) => {
+    if (
+      request.op === "standing.list" ||
+      request.op === "standing.allow" ||
+      request.op === "standing.remove"
+    ) {
+      return server.answer(request);
+    }
+    const origin = triggers.client.signIn();
+    if (origin === null) throw new Error("expected a sign-in");
+    return triggers.client.send(request, origin);
+  });
+  renderTriggers(triggers, { ...BASE, client: session });
 }
 
 describe("Without asking", () => {
@@ -366,21 +387,7 @@ describe("Without asking", () => {
   });
 
   it("comes after the triggers in the Triggers section", async () => {
-    cleanup();
-    const triggers = createServer({ bindings: [MAIN_ONLY] });
-    const session = new FakeClient((request) => {
-      if (
-        request.op === "standing.list" ||
-        request.op === "standing.allow" ||
-        request.op === "standing.remove"
-      ) {
-        return server.answer(request);
-      }
-      const origin = triggers.client.signIn();
-      if (origin === null) throw new Error("expected a sign-in");
-      return triggers.client.send(request, origin);
-    });
-    renderTriggers(triggers, { ...BASE, client: session });
+    drawSection();
 
     const service = await screen.findByTestId("bot-trigger-service-linear");
     const list = await screen.findByRole("region", { name: "Without asking" });
@@ -388,5 +395,23 @@ describe("Without asking", () => {
     expect(service.compareDocumentPosition(list)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+  });
+
+  it("gives its place to an open trigger form, and keeps Undo for after it", async () => {
+    drawSection();
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", {
+        name: `Ask again: ${RESOLVE_LABEL}`,
+      }),
+    );
+    const undo = { name: `Undo: ${RESOLVE_LABEL}` };
+    await screen.findByRole("button", undo);
+
+    await openEdit(user, "Repo One");
+    expect(screen.queryByRole("region", { name: "Without asking" })).toBeNull();
+
+    await cancelForm(user);
+    expect(screen.getByRole("button", undo)).toBeTruthy();
   });
 });

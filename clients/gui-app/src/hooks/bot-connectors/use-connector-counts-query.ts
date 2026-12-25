@@ -26,9 +26,9 @@ export type ConnectorCountsAsked = Omit<
 >;
 
 /** The server keeps an answer this long too. */
-const COUNTS_STALE_MS = 5 * 60_000;
+export const COUNTS_STALE_MS = 5 * 60_000;
 
-function countsQueryOptions(
+export function connectorCountsQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
   asked: ConnectorCountsAsked,
@@ -65,7 +65,7 @@ export function useConnectorCounts(
   enabled: boolean,
 ): UseQueryResult<readonly ConnectorScopeCounts[]> {
   const viewer = useBotConnectorViewer();
-  return useQuery(countsQueryOptions(viewer, bot, asked, enabled));
+  return useQuery(connectorCountsQueryOptions(viewer, bot, asked, enabled));
 }
 
 /** Reads several count groups together, e.g. scopes with different level filters. */
@@ -77,7 +77,7 @@ export function useConnectorCountsList(
   const viewer = useBotConnectorViewer();
   return useQueries({
     queries: requests.map((asked) =>
-      countsQueryOptions(viewer, bot, asked, enabled),
+      connectorCountsQueryOptions(viewer, bot, asked, enabled),
     ),
   });
 }

@@ -73,7 +73,9 @@ import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-tas
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { createPageQueryClient } from "./page-query-client";
+import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -107,6 +109,13 @@ export interface BotRowProbe {
   readonly clickedControls: () => ReadonlyArray<string>;
   /** Bot connector operations sent through the fixture client. */
   readonly connectorOperations: () => ReadonlyArray<string>;
+  /** Each `counts.list` request sent for `?settings-triggers`, oldest first. */
+  readonly countRequests: () => ReadonlyArray<{
+    readonly want: string;
+    readonly scopeKeys: ReadonlyArray<string>;
+  }>;
+  /** What `?settings-triggers=projects-held` answers for the projects. */
+  readonly answerProjects: (outcome: "listed" | "failed" | null) => void;
   /** Answers the channel writes `settings-slow-writes` holds. */
   readonly releaseWrites: () => void;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
@@ -585,7 +594,9 @@ const INDICATORS = {
 };
 
 const queryClient = createPageQueryClient();
-const runnerHost = createFixtureRunnerHost();
+const runnerHost = PARAMS.has("settings-triggers")
+  ? signInTriggerRunner(HOST_ID)
+  : createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
@@ -594,6 +605,8 @@ const messengerFactory = createFixtureMessengerFactory({
       complete: true,
       copyDelta: null,
     }),
+    "environment.status": () =>
+      environmentStatusFixture({ principal: { kind: "personal" } }),
     "host.status": () => ({
       ready: true,
       hostVersion: "2.0.0",
@@ -1099,6 +1112,21 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
   }),
 ).slice(0, SLACK_BINDING_COUNT);
 const connectorOperations: string[] = [];
+/** `&settings-triggers=<scene>` gives the bot Sentry triggers, see the world. */
+const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
+const TRIGGER_WORLD =
+  SETTINGS_TRIGGERS === null
+    ? null
+    : triggerFormWorld({
+        scene: SETTINGS_TRIGGERS,
+        long: PARAMS.has("settings-triggers-long"),
+        botKey: {
+          taskId: EPIC_ID,
+          botOwnerKey: OWNER_ID,
+          botChatId: IDLE_BOT_ID,
+        },
+        viewerId: VIEWER_ID,
+      });
 /** The Slack rules as the server holds them: the dialog sends each change. */
 let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
 /** `&settings-slow-writes` holds each channel write until the probe lets it go. */
@@ -1301,6 +1329,8 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
+    const sentry = TRIGGER_WORLD?.answer(request) ?? null;
+    if (sentry !== null) return sentry;
     const answer = connectorAnswer(request);
     if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
       return new Promise((resolve) => {
@@ -1320,7 +1350,7 @@ const CONNECTOR_CLIENT = new FixtureConnectorClient();
 
 // Signed in, so the dialog reads the bot's connector settings and draws its
 // Channels section.
-if (WITH_SETTINGS_DIALOG) {
+if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null) {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
@@ -1384,6 +1414,9 @@ if (WITH_SETTINGS_DIALOG) {
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 1 },
+  ...(SETTINGS_TRIGGERS === null
+    ? {}
+    : { "environment.status": { major: 1, minor: 4 } }),
   ...(WITH_SETTINGS_DIALOG
     ? {
         "epic.setChatAppearance": { major: 1, minor: 0 },
@@ -1437,6 +1470,8 @@ function buildProbe(): BotRowProbe {
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
     connectorOperations: () => [...connectorOperations],
+    countRequests: () => TRIGGER_WORLD?.countRequests() ?? [],
+    answerProjects: (outcome) => TRIGGER_WORLD?.answerProjects(outcome),
     releaseWrites: () => {
       for (const release of heldWrites.splice(0)) release();
     },
