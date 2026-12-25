@@ -45,7 +45,10 @@ import {
 } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
 import {
   beginEnvironmentItemWriteForHost,
   useEnvironmentCloud,
@@ -56,6 +59,11 @@ import {
   type SavedOnComputer,
 } from "@/hooks/environment/use-kept-saves";
 import type { KeptChange, KeptSaves } from "@/lib/environment/kept-saves";
+import {
+  knownRevision,
+  noteItemDeleted,
+  noteItemSaved,
+} from "@/lib/environment/revision-reads";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -582,6 +590,7 @@ async function writeToService(
           request: { ...address, value: edit.value, from: null },
         }
       : { method: "DELETE", request: address };
+  const knownWhenSent = knownRevision(queryClient, environmentId);
   const answer = await writeForExpectedHost(
     {
       environmentId,
@@ -591,9 +600,17 @@ async function writeToService(
     (written) => written.outcome === "host_not_bound",
     () => operation.cloud.onOriginSignIn(),
   );
-  invalidateConfigurationReads(queryClient, environmentId, [
-    "environment.configuration.items",
-  ]);
+  const stored = answer.outcome === "saved";
+  if (stored && edit.operation === "put")
+    noteItemSaved(queryClient, address, answer.movedTo);
+  if (stored && edit.operation === "delete")
+    noteItemDeleted(queryClient, address, knownWhenSent);
+  void refreshReadsAfterItemWrite(
+    queryClient,
+    environmentId,
+    stored,
+    ITEM_READS,
+  );
   if (answer.outcome === "saved") {
     await keepOwnWrite(scope, operation, edit).catch(() => undefined);
     return { environmentId, revision: answer.revision };

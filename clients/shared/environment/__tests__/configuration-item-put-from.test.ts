@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { putConfigurationItem } from "../configuration-settings";
+import {
+  putConfigurationItem,
+  writeConfigurationItemForHost,
+} from "../configuration-settings";
 import type {
   EnvironmentCloud,
   EnvironmentTransportAnswer,
@@ -115,13 +118,93 @@ describe("putConfigurationItem rename body", () => {
   });
 });
 
+/** A stored put's answer: the commit's revision, and the row read after it. */
+function stored(revision: number, rowRevision: number) {
+  return {
+    status: 200,
+    text: JSON.stringify({
+      item: { ...authnRow("NEXT_ENV", "any"), revision: rowRevision },
+      replayed: false,
+      revision,
+    }),
+  };
+}
+
+describe("an item write's movedTo", () => {
+  it.each([
+    {
+      label: "a put that changed the row",
+      sent: 4,
+      from: null,
+      commit: 9,
+      row: 9,
+      movedTo: 9,
+    },
+    {
+      label: "a rename",
+      sent: null,
+      from: FROM,
+      commit: 9,
+      row: 9,
+      movedTo: 9,
+    },
+    {
+      label: "a put that changed nothing, over an older row",
+      sent: 5,
+      from: null,
+      commit: 9,
+      row: 5,
+      movedTo: null,
+    },
+    {
+      label: "a put that changed nothing, over the environment's newest row",
+      sent: 9,
+      from: null,
+      commit: 9,
+      row: 9,
+      movedTo: null,
+    },
+    {
+      label: "a row somebody else changed after the put",
+      sent: 4,
+      from: null,
+      commit: 9,
+      row: 10,
+      movedTo: null,
+    },
+  ])("is $movedTo for $label", async ({ sent, from, commit, row, movedTo }) => {
+    const { cloud } = recordingCloud(stored(commit, row));
+
+    expect(
+      await putConfigurationItem(cloud, { ...REQUEST, revision: sent, from }),
+    ).toMatchObject({ outcome: "saved", movedTo });
+  });
+
+  it("is kept on a write held to a computer", async () => {
+    const { cloud } = recordingCloud(stored(9, 9));
+
+    expect(
+      await writeConfigurationItemForHost(
+        cloud,
+        { method: "PUT", request: { ...REQUEST, revision: 4, from: null } },
+        null,
+      ),
+    ).toEqual({ outcome: "saved", revision: 9, movedTo: 9 });
+  });
+});
+
 describe("putConfigurationItem refusedAt", () => {
   it("is null for a saved answer", async () => {
     const { cloud } = recordingCloud(SAVED);
 
     expect(
       await putConfigurationItem(cloud, { ...REQUEST, from: FROM }),
-    ).toEqual({ outcome: "saved", revision: 5, refusedAt: null });
+    ).toEqual({
+      outcome: "saved",
+      revision: 5,
+      refusedAt: null,
+      movedTo: null,
+    });
   });
 
   it("is the key for a plain put's conflict, and reads that row's history", async () => {
@@ -190,6 +273,7 @@ describe("putConfigurationItem refusedAt", () => {
       outcome: "conflict",
       current: null,
       refusedAt: "from",
+      movedTo: null,
     });
     expect(historySubjects).toEqual([]);
   });

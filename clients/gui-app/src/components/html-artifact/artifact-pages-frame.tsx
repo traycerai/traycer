@@ -1,12 +1,16 @@
 import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { TileFindBarPlace } from "@/components/epic-canvas/tile-find/tile-find-bar-place";
+import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import {
+  use,
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -177,6 +181,30 @@ function useHtmlScrollRestore(options: {
   };
 }
 
+/** Hands the page on show to the tile's find bar. */
+function useSearchedPage(options: {
+  readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
+  readonly provenPage: ProvenPage | null;
+  readonly ready: boolean;
+}): void {
+  const { bridgeRef, provenPage, ready } = options;
+  const finder = use(TilePageFindContext)?.adapter;
+  // `useHtmlScrollRestore` puts the reader back on a page that reloads in this
+  // frame, and only there.
+  const frameId = useId();
+  useEffect(() => {
+    const bridge = bridgeRef.current;
+    if (
+      finder === undefined ||
+      !ready ||
+      provenPage === null ||
+      bridge === null
+    )
+      return;
+    return finder.showPage(bridge, `${frameId}${provenPage.path}`, null);
+  }, [bridgeRef, finder, frameId, provenPage, ready]);
+}
+
 /**
  * Back and Home only mean something where there is another page to be on,
  * and on such an artifact they are there from the first page rather than
@@ -220,10 +248,35 @@ function PageControls(
   },
 ) {
   const phone = useIsMobileViewport();
-  return phone && props.zoom !== null ? (
-    <HtmlArtifactPhoneControls {...props} zoom={props.zoom} />
+  if (!phone) return <ArtifactPageControls {...props} />;
+  return props.zoom === null ? (
+    <PhonePreviewControls>{props.toolbarControls}</PhonePreviewControls>
   ) : (
-    <ArtifactPageControls {...props} />
+    <HtmlArtifactPhoneControls {...props} zoom={props.zoom} />
+  );
+}
+
+/**
+ * What a preview in a phone's chat has over its corner, kept in reach as the
+ * chat scrolls and leaving with the preview's end. It takes no row from the
+ * page.
+ */
+function PhonePreviewControls(props: { readonly children: ReactNode }) {
+  const stickyOffset = useContext(ChatStickyOffsetContext);
+  return (
+    <div
+      data-legend-list-anchor-skip=""
+      className="pointer-events-none absolute inset-0 z-30"
+    >
+      <div
+        data-mobile-shell-touch-scope=""
+        style={{ top: stickyOffset }}
+        // The chat's own round button hangs over the card's edge beside it.
+        className="pointer-events-auto sticky ml-auto w-fit py-2 pr-5"
+      >
+        {props.children}
+      </div>
+    </div>
   );
 }
 
@@ -723,6 +776,9 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     ready,
     scrollRef,
   });
+  // After the restore: a hit to bring into view has the last word on where
+  // the page stands.
+  useSearchedPage({ bridgeRef, provenPage, ready });
   const pageNavigation: SandboxPageNavigation = {
     path: currentPath,
     visit: current.visit,
@@ -824,6 +880,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
           ref={attachFrame}
         />
         {overlay}
+        <TileFindBarPlace top={pageInsetTop} />
         {standIn ??
           (commenting && uncommentable ? (
             <PageStandIn
