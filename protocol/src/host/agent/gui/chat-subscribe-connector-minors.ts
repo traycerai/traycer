@@ -60,3 +60,11 @@ export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;
  * (`environmentSecretsUsable`).
  */
 export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
+
+/**
+ * What the connectors add to a tool call block and to its
+ * `tool_call.completed`, each an optional key:
+ * - `webhook`: the card of a webhook the bot asked for or showed. The host
+ *   writes it on a block of its own, so a line below is sent no such block.
+ */
+export const CHAT_SUBSCRIBE_CONNECTOR_CARDS_MINOR = 71;

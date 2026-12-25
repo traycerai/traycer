@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 27
+              "const": 28
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 27
+              "const": 28
             }
           },
           "required": [
@@ -1428,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 27
+              "const": 28
             }
           },
           "required": [
@@ -1503,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 27
+              "const": 28
             }
           },
           "required": [
@@ -2530,6 +2530,76 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     },
                                     "required": [
                                       "displayName"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "webhook": {
+                                    "type": "object",
+                                    "properties": {
+                                      "bindingId": {
+                                        "type": "string",
+                                        "format": "uuid",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                      },
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 80,
+                                        "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                      },
+                                      "title": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 120
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "fields": {
+                                        "maxItems": 20,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "label": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 255
+                                            },
+                                            "value": {
+                                              "type": "string",
+                                              "maxLength": 1024
+                                            }
+                                          },
+                                          "required": [
+                                            "label",
+                                            "value"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "raw": {
+                                        "type": "string"
+                                      },
+                                      "cut": {
+                                        "type": "boolean"
+                                      },
+                                      "test": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "required": [
+                                      "bindingId",
+                                      "name",
+                                      "title",
+                                      "fields",
+                                      "raw",
+                                      "cut",
+                                      "test"
                                     ],
                                     "additionalProperties": false
                                   }
@@ -5276,6 +5346,80 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "filters",
                                                 "reason",
                                                 "state"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "webhook": {
+                                              "type": "object",
+                                              "properties": {
+                                                "kind": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "ask",
+                                                    "added",
+                                                    "shown",
+                                                    "no-key",
+                                                    "resume"
+                                                  ]
+                                                },
+                                                "bindingId": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "name": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 80,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "instruction": {
+                                                  "type": "string",
+                                                  "maxLength": 2000
+                                                },
+                                                "receiverChatId": {
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
+                                                },
+                                                "state": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "adding",
+                                                    "waiting",
+                                                    "done",
+                                                    "failed",
+                                                    "dismissed"
+                                                  ]
+                                                },
+                                                "reason": {
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 300
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "kind",
+                                                "bindingId",
+                                                "name",
+                                                "instruction",
+                                                "receiverChatId",
+                                                "state",
+                                                "reason"
                                               ],
                                               "additionalProperties": false
                                             }

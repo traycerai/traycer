@@ -401,7 +401,8 @@ function liftedToolCard(block: ToolCallBlock): boolean {
     return false;
   return (
     (block.agentMessageSend ?? null) === null &&
-    (block.triggerProposal !== undefined ||
+    (block.webhook !== undefined ||
+      block.triggerProposal !== undefined ||
       block.deferredTriggerProposal !== undefined ||
       block.connectorProposal !== undefined ||
       focusedSandboxCard(block) !== null)
