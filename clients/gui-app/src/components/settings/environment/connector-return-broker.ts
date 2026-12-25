@@ -135,6 +135,8 @@ export interface ConnectorPress {
         reconnect?: boolean;
         /** Only says who the person is in the workspace that is connected. */
         person?: boolean;
+        /** The bot whose wait ends if the person cancels on Slack's page. */
+        waitingBot?: string;
       }
     | { kind: "custom"; serverId: string; updatedAt: string };
   /** Told once, while the page that pressed is still there. */
@@ -642,7 +644,12 @@ async function selectStart(
   const selection: ConnectorReturnSelection =
     target.person === true
       ? { ...selectedPart(row, false), part: "person" }
-      : selectedPart(row, tools);
+      : {
+          ...selectedPart(row, tools),
+          ...(target.waitingBot === undefined
+            ? {}
+            : { botChatId: target.waitingBot }),
+        };
   return admission.continuesToEvents
     ? continuingToEvents(row, selection)
     : selection;
@@ -1307,7 +1314,12 @@ class Connection {
     const challenge = await deriveCodeChallenge(verifier);
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     // Older apps refuse their whole saved list over a field they don't know.
-    const { continueTo, githubLinkId: _bound, ...saved } = selection;
+    const {
+      continueTo,
+      githubLinkId: _bound,
+      botChatId: _waiting,
+      ...saved
+    } = selection;
     this.askedForEvents =
       continueTo !== undefined || selection.part === "events";
     const attempt: Attempt = {

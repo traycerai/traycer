@@ -16,12 +16,14 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 
 const CATALOGUE_ID = "slack";
 
-interface SlackPageTrip {
+export interface SlackPageTrip {
   /**
    * Where Slack is connected already, its page is asked only who the person
    * is. Otherwise the person connects it, in place of whoever did before.
    */
   readonly onlyPerson: boolean;
+  /** The bot whose wait ends if the person cancels there. */
+  readonly waitingBot: string | null;
   readonly onEnd: (end: ReturnEnd | "failed") => void;
 }
 
@@ -52,7 +54,7 @@ export function useSlackPage(hostId: string): SlackPage {
     };
   }, [environmentId]);
 
-  const open = ({ onlyPerson, onEnd }: SlackPageTrip): void => {
+  const open = ({ onlyPerson, waitingBot, onEnd }: SlackPageTrip): void => {
     const { read: pressed, row: slack } = latest.current;
     const environment = shown.current;
     if (environment === null || pressed === null || slack === undefined) {
@@ -75,7 +77,13 @@ export function useSlackPage(hostId: string): SlackPage {
       cloud: pressed.cloud,
       read: pressed,
       name: "Slack",
-      target: { kind: "service", row: slack, reconnect: !person, person },
+      target: {
+        kind: "service",
+        row: slack,
+        reconnect: !person,
+        person,
+        ...(waitingBot === null ? {} : { waitingBot }),
+      },
       current: () => pressed.accessCurrent() && lifetime(),
       lifetime,
       refused: () => tell("failed"),
