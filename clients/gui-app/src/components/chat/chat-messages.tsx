@@ -301,11 +301,8 @@ import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
-import {
-  workerSkillChangesByTurn,
-  type WorkerSkillChangesByTurn,
-} from "@/components/chat/worker-skill-changes";
-import { WorkerSkillChangesContext } from "@/hooks/skill-store/use-worker-skill-changes";
+import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
@@ -3400,14 +3397,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
   const exchangePeers = useCourierExchangePeers();
-  // The tile laid them into `messages`; which turns hold them is asked here for
-  // the rows that are not loaded.
-  const workerSkillChanges = use(WorkerSkillChangesContext);
-  const workerChanges = useMemo(
-    () =>
-      workerSkillChangesByTurn(workerSkillChanges, messages, transcriptWindow),
-    [messages, transcriptWindow, workerSkillChanges],
-  );
+  // The tile laid them into `messages`: asked here for the rows not loaded.
+  const workerChanges = use(WorkerSkillChangesContext);
   // An old chat's cut: its old part is drawn classic, whole until the person
   // writes again and folded after. The fold is closed whenever the chat opens.
   const oldHistory = useCourierOldHistory();

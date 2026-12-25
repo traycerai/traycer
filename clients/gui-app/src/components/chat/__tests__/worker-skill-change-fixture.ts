@@ -1,4 +1,10 @@
+import {
+  withWorkerSkillChanges,
+  workerSkillChangesByTurn,
+} from "@/components/chat/worker-skill-changes";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 
 export const WORKER_NAME = "Reword steps";
 
@@ -17,4 +23,16 @@ export function workerChange(skillId: string, at: number): WorkerSkillChange {
     settles: false,
     worker: { chatId: "chat-worker", name: WORKER_NAME, deleted: false },
   };
+}
+
+/** `rows` with `changes` laid into them, as the chat tile does it. */
+export function laidInto(
+  rows: readonly ChatMessage[],
+  changes: readonly WorkerSkillChange[],
+  window: TranscriptWindow | null,
+): readonly ChatMessage[] {
+  return withWorkerSkillChanges(
+    rows,
+    workerSkillChangesByTurn(changes, rows, window),
+  );
 }

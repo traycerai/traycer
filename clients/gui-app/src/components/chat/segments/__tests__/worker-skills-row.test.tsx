@@ -12,7 +12,7 @@ import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-
 import { buildChatFindRows } from "@/components/chat/chat-find";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
-import { withWorkerSkillChanges } from "@/components/chat/worker-skill-changes";
+import { laidInto } from "@/components/chat/__tests__/worker-skill-change-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -143,7 +143,7 @@ function turnWith(
     id: assistantRowId("turn-1"),
     segments: [...own],
   };
-  return withWorkerSkillChanges([turn], changes, null);
+  return laidInto([turn], changes, null);
 }
 
 /** `turn` as the Detailed view draws it. */

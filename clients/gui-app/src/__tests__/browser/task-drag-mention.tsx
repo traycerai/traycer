@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import { useStore } from "zustand";
 import { cn } from "@/lib/utils";
@@ -1091,7 +1092,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
         <>
           <ChatSessionMessagesSurface
             oldHistory={null}
-            workerSkillChanges={[]}
+            workerSkillChanges={NO_WORKER_SKILL_CHANGES}
             snapshotLoaded={state.snapshotLoaded}
             messageInput
             layoutHandleRef={null}

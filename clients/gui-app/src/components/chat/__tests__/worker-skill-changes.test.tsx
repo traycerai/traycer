@@ -8,8 +8,10 @@ import {
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
-import { withWorkerSkillChanges } from "@/components/chat/worker-skill-changes";
-import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
+import {
+  workerChange,
+  laidInto,
+} from "@/components/chat/__tests__/worker-skill-change-fixture";
 import {
   DISPLAY,
   renderedInput,
@@ -165,11 +167,7 @@ describe("where a worker's skill change stands in the bot's chat", () => {
   ])("made %s", (_when, minute, expected) => {
     expect(
       standing(
-        withWorkerSkillChanges(
-          conversation,
-          [workerChange("notes", at(minute))],
-          null,
-        ),
+        laidInto(conversation, [workerChange("notes", at(minute))], null),
       ),
     ).toEqual(expected);
   });
@@ -177,7 +175,7 @@ describe("where a worker's skill change stands in the bot's chat", () => {
   it("puts each of several between the bot's own steps, in the order they were made", () => {
     expect(
       standing(
-        withWorkerSkillChanges(
+        laidInto(
           conversation,
           [
             workerChange("notes", at(2.5)),
@@ -230,13 +228,7 @@ describe("where a worker's skill change stands in the bot's chat", () => {
       );
 
       expect(
-        standing(
-          withWorkerSkillChanges(
-            cut,
-            [workerChange("notes", at(minute))],
-            null,
-          ),
-        ),
+        standing(laidInto(cut, [workerChange("notes", at(minute))], null)),
       ).toEqual(expected);
     },
   );
@@ -277,12 +269,15 @@ describe("a chat of which only a part is loaded", () => {
     const changes = [workerChange("notes", at(minute))];
     const [one, two, three] = rows;
 
-    expect(
-      standing(withWorkerSkillChanges([one, three], changes, window)),
-    ).toEqual([["One."], ["Three."]]);
-    expect(
-      standing(withWorkerSkillChanges([one, two, three], changes, window)),
-    ).toEqual([["One."], ["Two.", "notes"], ["Three."]]);
+    expect(standing(laidInto([one, three], changes, window))).toEqual([
+      ["One."],
+      ["Three."],
+    ]);
+    expect(standing(laidInto([one, two, three], changes, window))).toEqual([
+      ["One."],
+      ["Two.", "notes"],
+      ["Three."],
+    ]);
   });
 
   it("puts a change in the newest turn before the index names it", () => {
@@ -295,30 +290,23 @@ describe("a chat of which only a part is loaded", () => {
     });
 
     expect(
-      standing(
-        withWorkerSkillChanges(
-          rows,
-          [workerChange("notes", at(22))],
-          withoutNewest,
-        ),
-      ),
+      standing(laidInto(rows, [workerChange("notes", at(22))], withoutNewest)),
     ).toEqual([["One."], ["Two."], ["Three.", "notes"]]);
   });
 
   it("keeps every row the object it was while the bot goes on in another turn", () => {
     const changes = [workerChange("notes", at(12))];
-    const laid = withWorkerSkillChanges(rows, changes, window);
+    const laid = laidInto(rows, changes, window);
     expect(laid[0]).toBe(rows[0]);
     expect(laid[1]).not.toBe(rows[1]);
     expect(laid[2]).toBe(rows[2]);
 
     // The next streamed token: the newest turn and the index are made anew.
     const streamed = { ...rows[2], content: "Three. And" };
-    const next = withWorkerSkillChanges(
-      [rows[0], rows[1], streamed],
-      [...changes],
-      { ...window, skeleton: [...index] },
-    );
+    const next = laidInto([rows[0], rows[1], streamed], [...changes], {
+      ...window,
+      skeleton: [...index],
+    });
     expect(next[0]).toBe(laid[0]);
     expect(next[1]).toBe(laid[1]);
     expect(next[2]).toBe(streamed);

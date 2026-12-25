@@ -6,7 +6,11 @@ import {
   type ChatMessageScrollRequest,
 } from "@/components/chat/chat-messages";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
-import { withWorkerSkillChanges } from "@/components/chat/worker-skill-changes";
+import {
+  withWorkerSkillChanges,
+  workerSkillChangesByTurn,
+} from "@/components/chat/worker-skill-changes";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
@@ -20,7 +24,6 @@ import {
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { WorkerSkillChangesContext } from "@/hooks/skill-store/use-worker-skill-changes";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -60,7 +63,8 @@ export interface SceneProps {
   readonly visible: boolean;
   /** The message actions the list draws its rows with; `null` draws none. */
   readonly getMessageActions:
-    ((message: ChatMessage) => ChatMessageActions | null) | null;
+    | ((message: ChatMessage) => ChatMessageActions | null)
+    | null;
   /** The tile find the list registers its search with; `null` offers none. */
   readonly tileFind: TileFindContextValue | null;
   /** The viewport report the list makes, as the tile hands it to the session store. */
@@ -75,14 +79,18 @@ function Scene(props: SceneProps): ReactElement {
   const drillIn = useSubagentDrillIn(true);
   // The windowed line reads a host connection these tests do not provide.
   const windowed = props.transcriptWindow !== null;
-  const messages = useMemo(
+  const workerSkillChanges = useMemo(
     () =>
-      withWorkerSkillChanges(
-        props.messages,
+      workerSkillChangesByTurn(
         props.workerSkillChanges,
+        props.messages,
         props.transcriptWindow,
       ),
     [props.messages, props.transcriptWindow, props.workerSkillChanges],
+  );
+  const messages = useMemo(
+    () => withWorkerSkillChanges(props.messages, workerSkillChanges),
+    [props.messages, workerSkillChanges],
   );
   return (
     <CourierSkinContext value={props.courierSkin}>
@@ -102,7 +110,7 @@ function Scene(props: SceneProps): ReactElement {
             data-group-id="pane-fold"
             style={{ height: 700, width: 800 }}
           >
-            <WorkerSkillChangesContext value={props.workerSkillChanges}>
+            <WorkerSkillChangesContext value={workerSkillChanges}>
               <ElementHeightCapOverrideContext value={props.heightCap}>
                 <ChatMessages
                   // As the chat tile keys it: the conversation and the full

@@ -24,6 +24,7 @@ import {
 } from "./segments/request-shell";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
+import { isWorkerSkillSegment } from "./segments/worker-skills";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
@@ -1222,13 +1223,17 @@ function shouldShowElapsedFooter(
  * error's card paints - is skipped too. A routing settlement appends its
  * notice AFTER the failed turn's error block, so the raw last block gave a
  * failed turn a success footer: under the settled card, and under the
- * failed-turn card once the user's own refusal wrote its (hidden) notice.
+ * failed-turn card once the user's own refusal wrote its (hidden) notice. A
+ * worker's skill change that stands after the error says nothing of the turn.
  */
 function lastSegmentDrawnOnItsOwn(
   segments: ReadonlyArray<MessageSegment>,
   absorbedNoticeId: string | null,
 ): MessageSegment | undefined {
-  return segments.findLast((segment) => segment.id !== absorbedNoticeId);
+  return segments.findLast(
+    (segment) =>
+      segment.id !== absorbedNoticeId && !isWorkerSkillSegment(segment),
+  );
 }
 
 /**

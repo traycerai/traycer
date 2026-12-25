@@ -1,10 +1,7 @@
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
-import {
-  skeletonOrdinalByRowId,
-  type TranscriptWindow,
-} from "@/stores/chats/transcript-window";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type {
   ChatMessage,
   MessageSegment,
@@ -26,6 +23,8 @@ export type WorkerSkillChangesByTurn = ReadonlyMap<
   readonly WorkerSkillChange[]
 >;
 
+export const NO_WORKER_SKILL_CHANGES: WorkerSkillChangesByTurn = new Map();
+
 interface Turn {
   readonly turnKey: string;
   readonly startedAt: number;
@@ -42,43 +41,28 @@ function indexedTurns(skeleton: TranscriptWindow["skeleton"]): readonly Turn[] {
   if (held !== undefined) return held;
   const turns: Turn[] = [];
   for (const entry of skeleton) {
-    const turnKey = entry === undefined ? null : entryTurnKey(entry);
+    const turnKey =
+      entry === undefined ? null : assistantRowTurnKey(entry.rowId);
     if (entry === undefined || turnKey === null) continue;
     // A turn's rows share one start and stand together.
     if (turns.at(-1)?.turnKey === turnKey) continue;
     turns.push({ turnKey, startedAt: entry.createdAt });
   }
-  turns.sort((a, b) => a.startedAt - b.startedAt);
   turnsBySkeleton.set(skeleton, turns);
   return turns;
 }
 
-const turnKeyByEntry = new WeakMap<RowSkeletonEntry, string | null>();
-
-/** Held by entry: the index is made anew, of mostly the same entries, while a bot works. */
-function entryTurnKey(entry: RowSkeletonEntry): string | null {
-  if (entry.role !== "assistant") return null;
-  const held = turnKeyByEntry.get(entry);
-  if (held !== undefined) return held;
-  const turnKey = assistantRowTurnKey(entry.rowId);
-  turnKeyByEntry.set(entry, turnKey);
-  return turnKey;
-}
-
-/** The turns among `rows` that the index does not name yet: the newest ones. */
-function unindexedTurns(
-  rows: readonly ChatMessage[],
-  window: TranscriptWindow | null,
-): readonly Turn[] {
-  const indexed =
-    window === null ? null : skeletonOrdinalByRowId(window.skeleton);
-  return rows
-    .flatMap((row) => {
-      if (indexed?.has(row.id) === true) return [];
-      const turnKey = assistantRowTurnKey(row.id);
-      return turnKey === null ? [] : [{ turnKey, startedAt: row.createdAt }];
-    })
-    .sort((a, b) => a.startedAt - b.startedAt);
+/**
+ * The turns of the loaded rows, the newest of which the index may not name yet.
+ * A row that runs with nothing in it yet is none: "Working…" stands last by a
+ * time made for the list, not by when its turn began.
+ */
+function loadedTurns(rows: readonly ChatMessage[]): readonly Turn[] {
+  return rows.flatMap((row) => {
+    if (row.runState !== null && row.segments.length === 0) return [];
+    const turnKey = assistantRowTurnKey(row.id);
+    return turnKey === null ? [] : [{ turnKey, startedAt: row.createdAt }];
+  });
 }
 
 /** The last of `turns`, sorted, that started at or before `at`. */
@@ -103,13 +87,13 @@ export function workerSkillChangesByTurn(
   rows: readonly ChatMessage[],
   window: TranscriptWindow | null,
 ): WorkerSkillChangesByTurn {
+  if (changes.length === 0) return NO_WORKER_SKILL_CHANGES;
   const byTurn = new Map<string, WorkerSkillChange[]>();
-  if (changes.length === 0) return byTurn;
   const indexed = window === null ? [] : indexedTurns(window.skeleton);
-  const unindexed = unindexedTurns(rows, window);
+  const loaded = loadedTurns(rows);
   for (const change of changes) {
     const named = turnAt(indexed, change.at);
-    const live = turnAt(unindexed, change.at);
+    const live = turnAt(loaded, change.at);
     const turn =
       named === null || (live !== null && live.startedAt >= named.startedAt)
         ? live
@@ -165,17 +149,15 @@ function rowAt(slices: readonly TurnSlice[], at: number): ChatMessage {
 }
 
 /**
- * `rows` with each of `changes` in the turn it was made in. A change whose turn
- * is not loaded is left out, and comes with the turn. Every other row stays the
- * object it was, and a row that holds changes does while neither it nor they
- * change: the list compares both on every streamed token.
+ * `rows` with each change of `byTurn` in its turn. One whose turn is not loaded
+ * is left out, and comes with the turn. Every other row stays the object it
+ * was, and a row that holds changes does while neither it nor they change: the
+ * list compares both on every streamed token.
  */
 export function withWorkerSkillChanges(
   rows: readonly ChatMessage[],
-  changes: readonly WorkerSkillChange[],
-  window: TranscriptWindow | null,
+  byTurn: WorkerSkillChangesByTurn,
 ): readonly ChatMessage[] {
-  const byTurn = workerSkillChangesByTurn(changes, rows, window);
   if (byTurn.size === 0) return rows;
   const slices = slicesByTurn(rows);
   const byRow = new Map<ChatMessage, WorkerSkillChange[]>();
@@ -302,7 +284,7 @@ export function turnChangesKey(
   entry: RowSkeletonEntry,
 ): string {
   if (byTurn.size === 0) return "";
-  const turnKey = entryTurnKey(entry);
+  const turnKey = assistantRowTurnKey(entry.rowId);
   const held = turnKey === null ? undefined : byTurn.get(turnKey);
   return held === undefined
     ? ""
