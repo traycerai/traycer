@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatPendingInterviewState,
@@ -14,10 +15,12 @@ import type { ChatMessageEditing } from "@/components/chat/chat-message";
 import type { HeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
+  effectiveChatAccessVerdict,
   isWindowedTranscript,
   type ChatSessionState,
   type PendingChatAction,
 } from "@/stores/chats/chat-session-store";
+import { ownerControlAnswer } from "@/stores/chats/subscriber-may-act";
 import { userRowPresence } from "@/stores/chats/transcript-window";
 import { hasDrainingQueueItems } from "@/stores/chats/chat-effective-queue";
 import {
@@ -759,29 +762,61 @@ export function chatTileCanAct(
   return connectionStatus === "open" && canAct && profileAvailable;
 }
 
+/** Whether the chat's own computer says this person may act in it. */
+export function sessionLetsAct(
+  state: Pick<
+    ChatSessionState,
+    "accessVerdict" | "accessVerdictEpoch" | "subscriberMayAct"
+  >,
+  servingHostId: string | undefined,
+): boolean {
+  return (
+    servingHostId !== POOL_HOST_ID &&
+    ownerControlAnswer(
+      effectiveChatAccessVerdict(state),
+      state.subscriberMayAct,
+    ) === true
+  );
+}
+
 /**
- * What the chat's own record allows on the cards a bot puts in it, before the
- * host's answer for this person. `canWrite`: the chat takes messages.
- * `canEdit`: its cards are this person's to answer.
+ * What the person may do with the cards a bot puts in a chat. `canWrite`: the
+ * chat takes messages. `canEdit`: its cards are this person's to answer.
+ * `canDismissConnect`: "Not now" on a Connect card is theirs too.
+ *
+ * The task lists no chat that the window's computer holds as another's, such
+ * as a team bot's in a window on the person's own computer. The chat's own
+ * computer has answered there whether they may act in it (`hostLetsAct`), and
+ * takes a dismissal from whoever may.
  */
 export function chatProposalRights(input: {
   readonly chat: Pick<
     ChatProjection,
     "ownedByViewer" | "pendingMove" | "archivedAt"
   > | null;
+  readonly hostLetsAct: boolean;
   readonly canEditTask: boolean;
   readonly readOnlyNotice: string | null;
-}): { readonly canWrite: boolean; readonly canEdit: boolean } {
-  const { chat } = input;
+}): {
+  readonly canWrite: boolean;
+  readonly canEdit: boolean;
+  readonly canDismissConnect: boolean;
+} {
+  const { chat, canEditTask } = input;
+  if (chat === null) {
+    const canWrite = input.hostLetsAct && input.readOnlyNotice === null;
+    return {
+      canWrite,
+      canEdit: false,
+      canDismissConnect: canWrite && canEditTask,
+    };
+  }
   const canWrite =
-    chat !== null &&
     !chat.pendingMove &&
     chat.archivedAt === null &&
     input.readOnlyNotice === null;
-  return {
-    canWrite,
-    canEdit: canWrite && input.canEditTask && chat.ownedByViewer,
-  };
+  const canEdit = canWrite && canEditTask && chat.ownedByViewer;
+  return { canWrite, canEdit, canDismissConnect: canEdit };
 }
 
 export function findPendingInterview(

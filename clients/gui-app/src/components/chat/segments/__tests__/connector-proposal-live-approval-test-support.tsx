@@ -31,9 +31,9 @@ export type TeamRole = "editor" | "viewer";
 
 /**
  * Whose chat the card is in: the person's own, a team bot's they may write in,
- * or one they only read.
+ * one the window's computer holds as another's, or one they only read.
  */
-export type TeamChat = "own" | "team" | "read";
+export type TeamChat = "own" | "team" | "foreign" | "read";
 
 function teamDirectory(role: TeamRole): EnvironmentListResponseV11 {
   return {
@@ -127,6 +127,8 @@ export function mountTeamCard(input: {
   readonly catalogueId: string;
   readonly role: TeamRole;
   readonly chat?: TeamChat;
+  /** The chat's computer has no way to dismiss a proposal. */
+  readonly noDismiss?: boolean;
   readonly first: () => Response;
   readonly cancel: () => Response | Promise<Response>;
 }): TeamCardWorld {
@@ -161,10 +163,11 @@ export function mountTeamCard(input: {
   const live = renderLive({
     environmentResolver: environmentAnswer(ENVIRONMENT_ID),
     connect,
-    dismiss: vi.fn(),
+    dismiss: input.noDismiss === true ? undefined : vi.fn(),
     catalogueId: input.catalogueId,
     canEdit: chat === "own",
     canWrite: true,
+    canDismissConnect: chat === "own" || chat === "foreign",
     viewer: chat === "read",
   });
   return {
