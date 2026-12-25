@@ -145,6 +145,28 @@ describe("drafts for what is gone for good", () => {
     expect(QUESTION.held()).toMatchObject({ draftId: held });
   });
 
+  it("keeps the drafts of a task with the same id on another computer", async () => {
+    const session = await openSession();
+    const composer = await typeAndSave(session, COMPOSER, "a message");
+    cloud.put(COMPOSER.document("elsewhere", 1, "from another device"));
+    await session.refresh();
+    const deletedOn = (hostId: string) => ({
+      hostId,
+      includes: (target: DraftTarget, computer: string | null) =>
+        deletedTask(target) && computer === hostId,
+    });
+
+    notifyDraftTargetsGone(deletedOn("host-other"));
+    await settle();
+    expect(cloud.deletes).toEqual([]);
+    expect(COMPOSER.held()).toMatchObject({ draftId: composer });
+
+    notifyDraftTargetsGone(deletedOn(COMPUTER));
+    await settle();
+    expect(deletedIds()).toEqual([composer, "elsewhere"].sort());
+    expect(COMPOSER.held()).toBeNull();
+  });
+
   it("deletes a deleted chat's composer and question drafts, and nothing else", async () => {
     const session = await openSession();
     const composer = await typeAndSave(session, COMPOSER, "a message");

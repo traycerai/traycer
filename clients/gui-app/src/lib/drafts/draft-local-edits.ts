@@ -14,7 +14,8 @@ type DraftTargetsGoneListener = (gone: DraftTargetsGone) => void;
 export interface DraftTargetsGone {
   /** Their computer, `null` when it is not known. */
   readonly hostId: string | null;
-  readonly includes: (target: DraftTarget) => boolean;
+  /** `computer` is the one a draft is for, `null` when it is not known. */
+  readonly includes: (target: DraftTarget, computer: string | null) => boolean;
 }
 
 type LandingPlacementHostReader = () => string | null;

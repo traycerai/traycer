@@ -8085,7 +8085,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       // what says the session can act again, and whether the view still
       // wants one.
       flushUnacknowledgedDeliveryRestore(set, get);
-      pruneClosedQuestionDrafts(frame);
+      // One whose transcript was refused is older than what is held here.
+      if (proof !== null) pruneClosedQuestionDrafts(frame);
     };
 
     let provenOwnerUserId: string | null = null;

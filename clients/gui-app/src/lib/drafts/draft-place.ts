@@ -92,8 +92,8 @@ export function draftPlace(
   const kind = draftPlaceKind(hostId);
   if (kind === "cloud") return cloudDraftPlace(hostId);
   if (client === null) return null;
-  const place = hostDraftPlace(hostId, client);
-  return kind === "host" ? place : unconfirmedDraftPlace(place);
+  const own = hostDraftPlace(hostId, client);
+  return kind === "host" ? own : unconfirmedDraftPlace(own);
 }
 
 function hostDraftPlace(hostId: string, client: DraftPlaceClient): DraftPlace {

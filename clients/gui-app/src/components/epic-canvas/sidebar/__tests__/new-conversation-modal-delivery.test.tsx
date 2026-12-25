@@ -153,6 +153,10 @@ it("keeps a refused modal Send, then retires its owning host's draft on delivery
     (dispose) => cleanup.push(dispose),
   );
   const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+  const { registerPersonalDraftComputers, forgetDraftComputers } =
+    await import("@/lib/drafts/__tests__/draft-computers");
+  registerPersonalDraftComputers(USER, [OWNER]);
+  cleanup.push(forgetDraftComputers);
   expect(modal.draftText()).toBe("send this once");
   await main.flush();
   const record = join(main.directory, "new-conversation-drafts.json");

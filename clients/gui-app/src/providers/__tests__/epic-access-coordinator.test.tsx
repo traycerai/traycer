@@ -629,6 +629,7 @@ describe("EpicAccessCoordinator", () => {
 
   it("force-closes the active tab and redirects to landing when the epic is deleted", async () => {
     const handle = registerSession("epic-1");
+    handle.store.setState({ durabilityStatus: "cloud" });
     seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
     useComposerRunSettingsStore
       .getState()
@@ -662,7 +663,7 @@ describe("EpicAccessCoordinator", () => {
     expect(
       ["epic-1", "epic-2"].map((epicId) =>
         goneDrafts.some((targets) =>
-          targets.includes({ epicId, chatId: null, blockId: null }),
+          targets.includes({ epicId, chatId: null, blockId: null }, null),
         ),
       ),
     ).toEqual([true, false]);
@@ -844,6 +845,16 @@ describe("EpicAccessCoordinator", () => {
           "epic-1",
         ),
       ).toBe(expectedAccountTombstone);
+      expect(
+        ["host-local", "host-sibling"].map((computer) =>
+          goneDrafts.some((targets) =>
+            targets.includes(
+              { epicId: "epic-1", chatId: null, blockId: null },
+              computer,
+            ),
+          ),
+        ),
+      ).toEqual([expectedLocalTombstone, expectedAccountTombstone]);
 
       for (const [index, identity] of identities.entries()) {
         useCloudEpicTasksPagesStore

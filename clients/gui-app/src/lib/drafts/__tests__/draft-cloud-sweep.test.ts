@@ -2,7 +2,15 @@
  * The sweep of Start page copies that the cloud directory no longer lists,
  * for a computer that may keep no drafts itself.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   cloudDraftIngestSeq,
   resetDraftMirrorCoordinatorForTests,
@@ -84,6 +92,12 @@ describe("a copy of a computer whose owner is not known", () => {
       activeDraftId: null,
     });
 
+    const dropped = Promise.withResolvers<void>();
+    onTestFinished(
+      useLandingDraftStore.subscribe(({ drafts }) => {
+        if (drafts.length === 1) dropped.resolve();
+      }),
+    );
     expect(
       sweepAbsentCloudDraftMirrors(
         "host-ingesting",
@@ -93,7 +107,8 @@ describe("a copy of a computer whose owner is not known", () => {
     ).toEqual([]);
     expect(copyIds()).toEqual(["still-held", "deleted"]);
 
-    await vi.waitFor(() => expect(copyIds()).toEqual(["still-held"]));
+    await dropped.promise;
+    expect(copyIds()).toEqual(["still-held"]);
     expect(cloud.listings.map(({ hostId }) => hostId)).toEqual([COMPUTER]);
   });
 });

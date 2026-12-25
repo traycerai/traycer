@@ -61,7 +61,10 @@ import {
   writableChatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
-import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import {
+  notifyDraftLocalDelete,
+  notifyDraftLocalEdit,
+} from "@/lib/drafts/draft-local-edits";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import {
   desktopLandingDraftAdmission,
@@ -651,6 +654,17 @@ export function readInterviewDraftSnapshot(
     address,
     blockId,
   );
+}
+
+/** Drops answers that the person cleared, here and where they are saved. */
+export function discardInterviewDraft(
+  address: ChatDraftAddress,
+  blockId: string,
+): void {
+  const held = readInterviewDraftSnapshot(address, blockId);
+  // Before the draft goes: it is what leads to the computer it is for.
+  if (held !== null) notifyDraftLocalDelete(held.draftId, null);
+  useInterviewDraftStore.getState().clearDraft(address, blockId);
 }
 
 export function interviewDraftIsDirty(draftId: string): boolean {

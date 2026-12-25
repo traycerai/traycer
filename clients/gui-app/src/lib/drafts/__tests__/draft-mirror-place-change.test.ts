@@ -52,6 +52,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 
 const COMPUTER = "host-changing-owner";
 const RIGS = draftKindRigs(COMPUTER);
+const [, COMPOSER, , NEW_CHAT] = RIGS;
 
 /** A person's computer, which keeps and numbers its drafts itself. */
 class FakeComputer {
@@ -336,6 +337,31 @@ describe("a change of the place a computer's drafts are kept", () => {
       }),
     ]);
   });
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "saves a draft that is not open here, and takes what other devices do to it: $name",
+    async (rig) => {
+      computer.rows = [editedAt(rig.document("draft-moved", 3, "typed"), 5)];
+      await openOnComputer();
+      const session = await openInCloud();
+
+      expect(cloud.document("draft-moved")).toMatchObject({ revision: 1 });
+      expect(rig.held()).toMatchObject({
+        text: "typed",
+        hostRevision: 1,
+        unsaved: false,
+      });
+
+      cloud.put(editedAt(rig.document("draft-moved", 5, "newer"), 10));
+      await session.refresh();
+      expect(rig.held()).toMatchObject({ text: "newer", hostRevision: 5 });
+
+      cloud.remove("draft-moved");
+      await session.refresh();
+      expect(rig.held()).toBeNull();
+      expect(cloud.saves).toHaveLength(1);
+    },
+  );
 
   it("swaps the session in place and keeps every lease on it", async () => {
     const first = await openOnComputer();

@@ -21,6 +21,7 @@ import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft
 import {
   draftKindRigs,
   RIG_ADDRESS,
+  RIG_BLOCK_ID,
   type DraftKindRig,
 } from "@/lib/drafts/__tests__/draft-kind-rigs";
 import {
@@ -47,7 +48,10 @@ import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
+import {
+  discardInterviewDraft,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
   applyLandingHostDocuments,
@@ -260,6 +264,34 @@ describe("a cloud session's listing", () => {
     expect(cloud.listings.length - whole).toBeLessThanOrEqual(1);
   });
 
+  it("repeats a partial listing also when that one is still sending saves by then", async () => {
+    const session = await openSession();
+    const draftId = COMPOSER.type(COMPUTER, "typed");
+    const saving = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      saving.resolve();
+      await answered.promise;
+      return cloud.serve.save(request);
+    };
+    cloud.handlers.list = (request) => ({
+      ...cloud.serve.list(request),
+      complete: false,
+    });
+    const listed = cloud.listings.length;
+    const partial = session.refresh();
+    await saving.promise;
+    cloud.handlers.list = cloud.serve.list;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(cloud.listings).toHaveLength(listed + 1);
+
+    answered.resolve();
+    await partial;
+    await settle();
+    expect(cloud.listings).toHaveLength(listed + 2);
+    expect(cloud.document(draftId)).not.toBeNull();
+  });
+
   it("starts by itself on a person's computer whose first listing was refused", async () => {
     registerPersonalDraftComputers("user-1", [COMPUTER]);
     let listings = 0;
@@ -423,6 +455,54 @@ describe("a cloud session's saves", () => {
       hostRevision: 8,
       unsaved: false,
     });
+  });
+
+  it.each(RIGS)(
+    "counts a save that waited from the revision the one before it got: $name",
+    async (rig) => {
+      const session = await openSession();
+      const asked = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        asked.resolve();
+        await answered.promise;
+        return cloud.serve.save(request);
+      };
+      const draftId = rig.type(COMPUTER, "one");
+      const first = session.flush([draftId]);
+      await asked.promise;
+      rig.type(COMPUTER, "one and two");
+      const second = session.flush([draftId]);
+      await settle();
+      expect(cloud.saves).toHaveLength(1);
+
+      answered.resolve();
+      await Promise.all([first, second]);
+
+      expect(savesOf(draftId).map(({ draft }) => draft.revision)).toEqual([
+        0, 1,
+      ]);
+      expect(rig.held()).toMatchObject({
+        text: "one and two",
+        hostRevision: 2,
+        unsaved: false,
+      });
+    },
+  );
+
+  it("deletes the answers a person cleared, and the next one starts a new draft", async () => {
+    const session = await openSession();
+    const cleared = await typeAndSave(session, QUESTION, "half an answer");
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    await session.refresh();
+
+    expect(QUESTION.held()).toBeNull();
+    expect(cloud.document(cleared)).toBeNull();
+    const next = await typeAndSave(session, QUESTION, "another answer");
+    expect(next).not.toBe(cleared);
+    expect(cloud.document(next)?.revision).toBe(1);
   });
 
   it.each(RIGS)(

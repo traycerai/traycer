@@ -1,7 +1,6 @@
 /**
  * Which peer a mounted composer's draft session is with: the pool for a
- * team's computer, the computer itself for a person's and for a team's whose
- * Traycer is older.
+ * team's computer, the computer itself for a person's.
  *
  * Real: both hooks, the coordinator, the sessions, the composer draft store,
  * the host clients, the host directory and the negotiated manifests. Faked:
@@ -162,19 +161,6 @@ async function typeAndSave(rig: DraftKindRig, text: string): Promise<string> {
   return draftId;
 }
 
-/** The computer's handshake, with or without the method newer ones serve. */
-async function handshake(traycer: "current" | "older"): Promise<void> {
-  act(() => {
-    recordNegotiatedHostManifest(COMPUTER, {
-      "drafts.list": { major: 2, minor: 2 },
-      ...(traycer === "current"
-        ? { "drafts.findFiles": { major: 1, minor: 0 } }
-        : {}),
-    });
-  });
-  await settle();
-}
-
 function textOf(document: DraftDocument | null | undefined): string | null {
   return document ? COMPOSER.textOf(document) : null;
 }
@@ -234,49 +220,29 @@ describe("a team's computer", () => {
     );
   });
 
-  it("is served by the pool until it answers as an older one, and again once updated", async () => {
-    const view = renderHook(
+  it("stays with the pool when its Traycer still keeps drafts itself", async () => {
+    const peer = renderHook(
       () => useDraftPlacePeer(COMPUTER, computer.client),
       { wrapper: draftQueryWrapper() },
     );
-    expect(view.result.current.peerHostId).toBe(POOL_HOST_ID);
-    expect(view.result.current.client).toBe(cloud.client);
-
-    await handshake("older");
-    expect(view.result.current.peerHostId).toBe(COMPUTER);
-    expect(view.result.current.client).toBe(computer.client);
-
-    await handshake("current");
-    expect(view.result.current.peerHostId).toBe(POOL_HOST_ID);
-    expect(view.result.current.client).toBe(cloud.client);
-  });
-
-  it("carries the typed text to the older computer, and back once it is updated", async () => {
     mountMirror();
     await settle();
+    act(() => {
+      recordNegotiatedHostManifest(COMPUTER, {
+        "drafts.list": { major: 2, minor: 2 },
+        "drafts.upsert": { major: 1, minor: 0 },
+      });
+    });
+    await settle();
     const draftId = await typeAndSave(COMPOSER, "typed for the cloud");
+
+    expect(peer.result.current).toEqual({
+      peerHostId: POOL_HOST_ID,
+      client: cloud.client,
+    });
     expect(textOf(cloud.document(draftId))).toBe("typed for the cloud");
     expect(computer.listings).toBe(0);
-
-    await handshake("older");
-    expect(textOf(computer.drafts.get(draftId))).toBe("typed for the cloud");
-    expect(COMPOSER.held()).toMatchObject({
-      draftId,
-      numberedBy: undefined,
-      unsaved: false,
-    });
-
-    await typeAndSave(COMPOSER, "typed on the older one");
-    expect(textOf(computer.drafts.get(draftId))).toBe("typed on the older one");
-
-    await handshake("current");
-    expect(textOf(cloud.document(draftId))).toBe("typed on the older one");
-    expect(COMPOSER.held()).toMatchObject({
-      draftId,
-      text: "typed on the older one",
-      numberedBy: "cloud",
-      unsaved: false,
-    });
+    expect(computer.drafts.size).toBe(0);
   });
 
   it("gets a session while asleep, and lists again when another composer opens", async () => {

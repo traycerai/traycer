@@ -1491,7 +1491,8 @@ export class DraftMirrorSession {
     this.listingFailures += 1;
     this.listingRetry = setTimeout(() => {
       this.listingRetry = null;
-      void this.bootstrap("normal");
+      // The listing that asked for this one can still be sending saves.
+      void this.refresh();
     }, wait);
   }
 
@@ -1994,6 +1995,8 @@ export class DraftMirrorSession {
       });
     }
     if (this.writeIsRetired(draftId)) return;
+    if (this.keptInCloud())
+      this.countWaitingSaveFrom(draftId, response.draft.revision);
     if (ready.changed.has(draftId)) {
       const same = await this.sameCommittedEdit(ready);
       if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
@@ -2015,6 +2018,17 @@ export class DraftMirrorSession {
     if (this.sink.isDirty(response.draft.draftId)) {
       this.schedule(response.draft.draftId);
     }
+  }
+
+  /** The save that waited was collected before `revision` was acknowledged. */
+  private countWaitingSaveFrom(draftId: string, revision: number): void {
+    const pending = this.sendChain.get(draftId);
+    if (pending === undefined || pending.next === null) return;
+    const { entry, signal } = pending.next;
+    pending.next = {
+      entry: { ...entry, write: { ...entry.write, revision } },
+      signal,
+    };
   }
 
   private rememberUpsert(

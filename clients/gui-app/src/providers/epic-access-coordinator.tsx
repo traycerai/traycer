@@ -290,9 +290,13 @@ export function EpicAccessCoordinator() {
           );
         }
         useComposerRunSettingsStore.getState().clearEpicRunSettings([epicId]);
+        // Another computer can hold a task of its own with the same id.
+        const { cloudHome, hostId } = deletedSessionHome(registry.peek(epicId));
         notifyDraftTargetsGone({
-          hostId: null,
-          includes: (target) => target.epicId === epicId,
+          hostId: cloudHome ? null : hostId,
+          includes: (target, computer) =>
+            target.epicId === epicId &&
+            (cloudHome || (hostId !== null && computer === hostId)),
         });
       }
       tabCommandCoordinator.handleEpicAccessLoss([epicId], ownerUserId);
@@ -654,18 +658,29 @@ type DeadEpicReason =
   | { readonly kind: "revoked" }
   | { readonly kind: "unavailable" };
 
+/** Where the task of a deleted session was kept, and the session's computer. */
+function deletedSessionHome(handle: OpenEpicStoreHandle | null): {
+  readonly cloudHome: boolean;
+  readonly localHome: boolean;
+  readonly hostId: string | null;
+} {
+  const state = handle?.store.getState();
+  const durability =
+    state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
+  return {
+    cloudHome: durability === "cloud" || durability === "offline",
+    localHome: durability === "local" || durability === "promoting",
+    hostId: handle === null ? null : getEpicSessionHandleHostId(handle),
+  };
+}
+
 function removeDeletedSessionFromHistory(
   queryClient: QueryClient,
   userId: string,
   epicId: string,
   handle: OpenEpicStoreHandle | null,
 ): void {
-  const state = handle?.store.getState();
-  const durability =
-    state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
-  const cloudHome = durability === "cloud" || durability === "offline";
-  const localHome = durability === "local" || durability === "promoting";
-  const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
+  const { cloudHome, localHome, hostId } = deletedSessionHome(handle);
   if (!cloudHome && !localHome) {
     recordAmbiguousHistoryDelete(queryClient, userId);
   }

@@ -1438,7 +1438,7 @@ describe("useEpicDeleteChat", () => {
         { epicId: "epic-1", chatId: "chat-2", blockId: null },
         { epicId: "epic-1", chatId: null, blockId: null },
         { epicId: "epic-2", chatId: "chat-1", blockId: null },
-      ].map((target) => gone[0]?.includes(target)),
+      ].map((target) => gone[0]?.includes(target, null)),
     ).toEqual([true, true, false, false, false]);
   });
 
