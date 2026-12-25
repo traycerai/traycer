@@ -517,6 +517,24 @@ describe("a request to add the bot to Slack", () => {
     expect(writes(server)).toEqual(["slack-app.disconnect"]);
   });
 
+  it("ends a wait that it has not read yet on ✕ during a trip", async () => {
+    const server = new SlackChatServer({ state: "sign_in" });
+    server.base.state.onSlackAppConnect = () => ({ state: "sign_in" });
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await waitFor(() => expect(button("Add to Slack").disabled).toBe(false));
+    fireEvent.click(button("Add to Slack"));
+    await waitFor(() => expect(slackPage.trips).toHaveLength(1));
+    server.service = {
+      ...server.service,
+      waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+    };
+
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(server.service.waiting).toBeNull();
+  });
+
   it("only dismisses where nothing was begun, once for two quick presses", async () => {
     const server = new SlackChatServer(NONE);
     mount(server, proposal("slack", ASKED, false), CONVERSATION);

@@ -558,6 +558,7 @@ describe("a Connect that needs Slack's own page", () => {
     slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
     const view = await addUntilTheTrip(server);
     const user = userEvent.setup();
+    slackPage.onCancel = () => false;
 
     await user.click(buttonNamed("Cancel"));
     slackPage.attempt = attemptView({ kind: "cancel-retry" }, null);
@@ -644,6 +645,172 @@ describe("a Connect that needs Slack's own page", () => {
   const WORKSPACE_WAIT = slackService({
     waiting: { for: "workspace", turnedDown: false, finishUrl: null },
     requestText: "Please approve",
+  });
+
+  const DISMISS = {
+    op: "chat-services.update",
+    write: { ...BOT, provider: "slack", action: "dismiss" },
+  } as const;
+
+  /** Connect begins a wait, which the server holds until it is dismissed. */
+  function waitingServer(chatServices: readonly ChatService[]): Server {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      slackApp: SIGN_IN,
+      chatServices,
+      onSlackAppConnect: () => {
+        server.state.chatServices = [WORKSPACE_WAIT];
+        return SIGN_IN;
+      },
+      onChatServiceUpdate: (write) => {
+        if (write.action === "dismiss") {
+          server.state.chatServices = [slackService({})];
+        }
+        return null;
+      },
+    });
+    return server;
+  }
+
+  it.each<[string, (server: Server) => void, Array<typeof DISMISS>]>([
+    ["ends the trip and the wait on Cancel", () => undefined, [DISMISS]],
+    [
+      "ends the wait once when the canceled trip tells the row",
+      () => endTrip(0, "cancelled"),
+      [DISMISS],
+    ],
+    [
+      "dismisses nothing when the server has ended the wait itself",
+      (server) => {
+        server.state.chatServices = [slackService({})];
+      },
+      [],
+    ],
+  ])("%s", async (_title, whileCanceling, updates) => {
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    slackPage.onCancel = () => {
+      slackPage.attempt = null;
+      whileCanceling(server);
+      return true;
+    };
+    const user = userEvent.setup();
+
+    await user.click(buttonNamed("Cancel"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual(updates);
+    expect(screen.queryByText("Waiting for approval")).toBeNull();
+  });
+
+  it("ends the wait that Add began when Slack's page cancels the trip", async () => {
+    const server = waitingServer([slackService({})]);
+    await addUntilTheTrip(server);
+
+    endTrip(0, "cancelled");
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
+  });
+
+  it("opens no page and ends the wait on a Cancel before the page is open", async () => {
+    const refresh = Promise.withResolvers<void>();
+    const beforePage = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      slackApp: SIGN_IN,
+      chatServices: [slackService({})],
+      onSlackAppConnect: () => {
+        server.state.chatServicesGate = refresh.promise;
+        return SIGN_IN;
+      },
+      onChatServiceUpdate: () => {
+        server.state.chatServices = [slackService({})];
+        return null;
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const add = await findTile();
+    const before = opsOf(server, "chat-services.list").length;
+    await user.click(add);
+    await waitFor(() => {
+      expect(opsOf(server, "chat-services.list")).toHaveLength(before + 1);
+    });
+    server.state.chatServicesGate = beforePage.promise;
+    act(() => refresh.resolve());
+    await waitFor(() => {
+      expect(opsOf(server, "chat-services.list")).toHaveLength(before + 2);
+    });
+    // The wait that the row has not read yet.
+    server.state.chatServices = [WORKSPACE_WAIT];
+
+    await user.click(buttonNamed("Cancel"));
+    act(() => beforePage.resolve());
+
+    expect(await findTile()).not.toBeNull();
+    expect(slackPage.trips).toEqual([]);
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
+  });
+
+  it("keeps the wait when another row canceled the trip", async () => {
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = {
+      ...attemptView({ kind: "waiting", copied: false }, null),
+      cancelling: true,
+    };
+    view.rerender(EDITABLE, server);
+
+    endTrip(0, "cancelled");
+    slackPage.attempt = null;
+    view.rerender(EDITABLE, server);
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  /** A Finish in Slack trip that is open, with the person on Slack's page. */
+  async function finishUntilTheTrip(server: Server) {
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    await user.click(
+      await screen.findByRole("button", { name: "Finish in Slack" }),
+    );
+    await waitFor(() => {
+      expect(slackPage.trips).toHaveLength(1);
+    });
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    expect(screen.getByText("Waiting for Slack")).not.toBeNull();
+    return user;
+  }
+
+  it("ends only the Finish in Slack trip before the person is back", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await finishUntilTheTrip(server);
+
+    await user.click(buttonNamed("Cancel"));
+
+    expect(await screen.findByText("Waiting for approval")).not.toBeNull();
+    expect(buttonNamed("Finish in Slack")).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("ends the wait with the Finish in Slack trip once the person is back", async () => {
+    const server = waitingServer([WORKSPACE_WAIT]);
+    const user = await finishUntilTheTrip(server);
+    act(() => {
+      fireEvent.focus(window);
+    });
+    await screen.findByText("Waiting for approval");
+
+    await user.click(buttonNamed("Cancel"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "chat-services.update")).toEqual([DISMISS]);
   });
 
   it.each<[string, (runnerHost: MockRunnerHost) => void]>([
@@ -1141,7 +1308,7 @@ describe("a Connect still running", () => {
     expect(tile()).not.toBeNull();
   });
 
-  it("offers Slack's install page, reads again on focus, and ends on Cancel", async () => {
+  it("offers Slack's install page, reads again on focus, and ends on Dismiss", async () => {
     vi.useFakeTimers();
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -1168,7 +1335,7 @@ describe("a Connect still running", () => {
     expect(reads(server)).toBe(before + 1);
 
     act(() => {
-      fireEvent.click(buttonNamed("Cancel"));
+      fireEvent.click(buttonNamed("Dismiss"));
     });
     await advance(10);
     expect(opsOf(server, "slack-app.disconnect")).toEqual([DISCONNECT]);
@@ -1177,11 +1344,14 @@ describe("a Connect still running", () => {
 });
 
 describe("a Cancel that fails", () => {
-  it.each<SlackAppState>([
-    { state: "creating", installKey: INSTALL_KEY },
-    { state: "waiting", installKey: INSTALL_KEY },
-    { state: "install", installKey: INSTALL_KEY, url: INSTALL_URL },
-  ])("says so while $state, and the next press cancels", async (slackApp) => {
+  it.each<[SlackAppState, string]>([
+    [{ state: "creating", installKey: INSTALL_KEY }, "Cancel"],
+    [{ state: "waiting", installKey: INSTALL_KEY }, "Cancel"],
+    [
+      { state: "install", installKey: INSTALL_KEY, url: INSTALL_URL },
+      "Dismiss",
+    ],
+  ])("says so while %o, and the next press cancels", async (slackApp, end) => {
     vi.useFakeTimers();
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -1192,7 +1362,7 @@ describe("a Cancel that fails", () => {
     await advance(10);
 
     act(() => {
-      fireEvent.click(buttonNamed("Cancel"));
+      fireEvent.click(buttonNamed(end));
     });
     // Past the next read of an app still being made, which changes nothing.
     await advance(3_100);

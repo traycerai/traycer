@@ -105,11 +105,7 @@ export function SlackRowButtons(
 }
 
 /** The row's "⋯" and ✕. */
-export function SlackRowEnd({
-  slack,
-  state,
-  locked,
-}: SlackRowProps): ReactNode {
+function SlackRowEnd({ slack, state, locked }: SlackRowProps): ReactNode {
   const phone = useBotEditorSheet();
   const [asking, setAsking] = useState(false);
   const end = useRef<HTMLDivElement>(null);

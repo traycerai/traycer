@@ -167,15 +167,22 @@ function everythingIn(names: readonly string[]): string {
   return ` · everything in ${names.length === 1 ? placeName(names[0], null) : `${names.length} channels`}`;
 }
 
+/** The bot has to be given permissions in Slack before all of it works there. */
+export function needsPermissions(service: ChatService | null): boolean {
+  const permissions = service?.permissions ?? null;
+  return permissions === "refused" || permissions === "needs_request";
+}
+
 function inSlackStatus(
   name: string,
   permissions: ChatService["permissions"] | null,
   service: ChatService | null,
 ): ServiceRowStatus {
   if (service !== null && service.pausedSince !== null)
-    return plain(
-      `Slack is pausing messages to ${service.account === null ? "this workspace's" : `${service.account}'s`} bots.`,
-    );
+    return {
+      text: `Slack is pausing messages to ${service.account === null ? "this workspace's" : `${service.account}'s`} bots.`,
+      tone: "attention",
+    };
   return {
     text: `@${name}`,
     detail:
@@ -202,9 +209,9 @@ function inSlack(
     permissions === "needs_request"
       ? "Request new permissions"
       : "Allow new permissions";
-  const outdated = permissions === "refused" || permissions === "needs_request";
-  let buttons: readonly SlackRowButton[] = [OPEN];
-  if (outdated) buttons = canEdit ? [button("permissions", ask, "next")] : [];
+  const outdated = needsPermissions(service);
+  const buttons =
+    outdated && canEdit ? [button("permissions", ask, "next")] : [OPEN];
   if (write === "disconnect")
     return state(failed("Couldn't remove it. Try again."), buttons);
   if (pressFailed && outdated)
@@ -300,7 +307,7 @@ function stillOpen(
     return row(
       plain("Not in Slack yet"),
       [button("install", "Install in Slack", "next_in_slack")],
-      "Cancel",
+      "Dismiss",
     );
   return null;
 }

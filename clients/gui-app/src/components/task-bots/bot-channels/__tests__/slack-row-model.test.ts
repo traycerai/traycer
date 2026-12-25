@@ -175,7 +175,7 @@ describe("slackRowState", () => {
         canEdit: false,
         service: service({ permissions: "refused" }),
       },
-      "Needs new permissions in Slack |  |  | ",
+      "Needs new permissions in Slack | Open in Slack |  | ",
     ],
     ["being added", { app: CREATING }, "Adding @Reviewer |  | Cancel | "],
     ["a Connect out", { holder: "connect" }, "Adding @Reviewer |  | Cancel | "],
@@ -308,7 +308,7 @@ describe("slackRowState", () => {
     [
       "made, not installed",
       { app: INSTALL },
-      "Not in Slack yet | Install in Slack | Cancel | ",
+      "Not in Slack yet | Install in Slack | Dismiss | ",
     ],
     [
       "a failed Connect",
@@ -401,6 +401,16 @@ describe("slackRowState", () => {
     ],
   ])("draws %s", (_name, facts, row) => {
     expect(drawn(facts)).toBe(row);
+  });
+
+  it("draws a paused workspace as needing attention", () => {
+    const state = slackRowState({
+      ...FACTS,
+      app: IN_SLACK,
+      service: service({ pausedSince: "2026-12-12T08:00:00.000Z" }),
+    });
+
+    expect(state?.status.tone).toBe("attention");
   });
 
   it("keeps the open trip's ways on once the person is back without an answer", () => {

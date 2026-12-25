@@ -3,6 +3,7 @@ import { ReturnCodeEntry } from "@/components/settings/environment/connector-att
 import { ServiceStatusLine } from "@/components/task-bots/bot-channels/service-row";
 import {
   needsConnection,
+  needsPermissions,
   type SlackRowState,
 } from "@/components/task-bots/bot-channels/slack-row-model";
 import { SlackRowButtons } from "@/components/task-bots/bot-channels/slack-row";
@@ -61,7 +62,7 @@ export function SlackRowInChat({
     app?.state === "connected" ? { name: app.name, url: app.openUrl } : null;
   if (channels.isPending || (state !== null && isReading(state)))
     return children({ added, standing: null, add: null, leave: null });
-  if (state === null || (added !== null && isFine(state))) {
+  if (state === null || (added !== null && isFine(state, slack.service))) {
     // A bot that answers in Slack with its handle is set up in its Channels.
     const addAction = slackApp.own ? () => slack.press("add") : openChannels;
     return children({
@@ -108,17 +109,18 @@ function isReading({ status, leave }: SlackRowState): boolean {
 }
 
 /** What a bot that is in Slack has standing asks for nobody. */
-function isFine({ status, buttons }: SlackRowState): boolean {
-  return (
-    status.tone !== "failed" &&
-    buttons.length > 0 &&
-    buttons.every(({ press }) => press === "open")
-  );
+function isFine(
+  { status }: SlackRowState,
+  service: SlackRow["service"],
+): boolean {
+  return status.tone !== "failed" && !needsPermissions(service);
 }
 
-/** With no button drawn as the next step. */
-function withoutNext(state: SlackRowState): SlackRowState {
-  const buttons = state.buttons.map((shown) => ({ ...shown, next: false }));
+/** Only what there is to do, with no button drawn as the next step. */
+function asLine(state: SlackRowState): SlackRowState {
+  const buttons = state.buttons
+    .filter(({ press }) => press !== "open")
+    .map((shown) => ({ ...shown, next: false }));
   return { ...state, buttons };
 }
 
@@ -130,7 +132,7 @@ function SlackStanding(props: {
 }): ReactNode {
   const { slack } = props;
   const line = props.look === "line";
-  const state = line ? withoutNext(props.state) : props.state;
+  const state = line ? asLine(props.state) : props.state;
   const code = useCodeEntry(state.attempt);
   if (code.view !== null)
     return (

@@ -150,6 +150,8 @@ type Origin =
       readonly catalogueId: string;
       readonly reconnect: boolean;
       readonly person: boolean;
+      /** The bot whose wait a new attempt takes up again. */
+      readonly waitingBot: string | undefined;
     }
   | { readonly kind: "custom"; readonly serverId: string }
   | {
@@ -169,6 +171,7 @@ function pressedOrigin(target: ConnectorPress["target"]): Origin {
         catalogueId: target.row.catalogueId,
         reconnect: target.reconnect === true,
         person: target.person === true,
+        waitingBot: target.waitingBot,
       };
   }
 }
@@ -413,6 +416,7 @@ function savedOrigin(selection: Attempt["selection"]): Origin {
         reconnect:
           part !== "tools" && part !== "person" && offer.events === "connected",
         person: part === "person",
+        waitingBot: undefined,
       };
 }
 
@@ -701,12 +705,12 @@ async function freshTarget(input: {
   );
   if (row === undefined) throw new SetupRefusal("revision_conflict", null);
   if (origin.kind === "service") {
-    const { person, reconnect } = origin;
+    const { person, reconnect, waitingBot } = origin;
     return !reconnect &&
       !person &&
       connectorServiceConnection(row) === "connected"
       ? null
-      : { kind: "service", row, reconnect, person };
+      : { kind: "service", row, reconnect, person, waitingBot };
   }
   if (!("github" in row))
     throw new SetupRefusal("connector_return_unavailable", null);
