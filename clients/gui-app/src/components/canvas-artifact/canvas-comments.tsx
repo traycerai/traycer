@@ -6,6 +6,7 @@ import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store"
 import { FrameCommentsToolbar } from "@/components/comments/frame-comments";
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -24,6 +25,11 @@ import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import {
+  getActiveTileOwner,
+  useIsActiveTileOwner,
+} from "@/stores/active-tile-owner";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { deriveFrameCommentPositions } from "@/lib/comments/frame-comment-positions";
@@ -232,6 +238,7 @@ export function CanvasCommentPins(props: {
   const { bridge, page } = entry;
   const served = entry.sha256 !== null;
   const { registry, boardPath } = props;
+  const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
   const source = useMemo(
     () => (text === null ? null : registry.parsedText(boardPath, text)),
     [registry, boardPath, text],
@@ -261,6 +268,13 @@ export function CanvasCommentPins(props: {
   // so the opened pin's ring marks the spot instead.
   useEffect(() => {
     if (!shown || targetId === undefined || bridge === null || !served) return;
+    // Opened in another pane that shows this artifact, it moves that one only.
+    const tile = getActiveTileOwner();
+    if (
+      tile?.contentId === props.scope.artifactId &&
+      tile.tileInstanceId !== tileInstanceId
+    )
+      return;
     if (
       commenting &&
       useCanvasSelectionStore.getState().selection?.artifactId ===
@@ -310,6 +324,7 @@ export function CanvasCommentPins(props: {
     page,
     registry,
     boardPath,
+    tileInstanceId,
     props.scope.artifactId,
   ]);
   if (!shown) return null;
@@ -493,6 +508,9 @@ export function CanvasCommentIndex(props: {
     scope.artifactType,
   );
   const focused = usePaneFocused();
+  const inActiveTile = useIsActiveTileOwner(
+    useContext(TileFindContext)?.tileInstanceId ?? null,
+  );
   const paths = view?.order ?? [];
   const sources = paths.map((path) => view?.sourceForBoard(path) ?? null);
   // Every board of a view is read through one reader.
@@ -559,7 +577,9 @@ export function CanvasCommentIndex(props: {
       artifactId: scope.artifactId,
       tileId: editorId,
       draftOwner,
-      isActive: focused,
+      // An opened thread moves the view it was opened in, of the several that
+      // the panes of a split task can show.
+      isActive: focused && inActiveTile,
       reveal: (threadId) => {
         if (!focused) return false;
         const thread = threads?.find(
@@ -608,6 +628,7 @@ export function CanvasCommentIndex(props: {
     editorId,
     draftOwner,
     focused,
+    inActiveTile,
     threads,
     view,
   ]);
