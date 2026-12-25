@@ -861,7 +861,8 @@ export async function applyRestoredOwnChatRecord(): Promise<void> {
       null,
     );
   });
-  await listSaysDropped(true);
+  await settleLegendList();
+  expect(task.store.getState().evictedChatIds.has(CHAT_ARTIFACT.id)).toBe(true);
 }
 
 async function openFirstStream(
