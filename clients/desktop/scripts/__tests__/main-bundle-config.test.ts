@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import { afterAll, describe, expect, it } from "vitest";
 
 interface DesktopBundle {
@@ -56,9 +57,38 @@ function hasNonAscii(bytes: Uint8Array): boolean {
   return bytes.some((byte) => byte > 0x7f);
 }
 
+/**
+ * The loops of a thousand rounds or more that run in the bundle's start code
+ * itself, outside every function. V8 answers one by compiling the whole start
+ * function to machine code, which it then keeps.
+ */
+function longStartLoops(source: string): string[] {
+  const file = ts.createSourceFile(
+    "bundle.js",
+    source,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.JS,
+  );
+  const found: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isForStatement(node) && node.condition !== undefined) {
+      const condition = source.slice(node.condition.pos, node.condition.end);
+      const bounds = condition.match(/\d+/g) ?? [];
+      if (bounds.some((bound) => Number(bound) >= 1000)) {
+        found.push(source.slice(node.pos, node.pos + 80));
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
 describe("desktop bundle build", () => {
   it.each(desktopBundles)(
-    "writes the $label bundle as non-empty ASCII",
+    "writes the $label bundle as non-empty ASCII, with no long loop in its start code",
     async ({ entry, output }) => {
       const outfile = join(tempDir, output);
 
@@ -71,6 +101,7 @@ describe("desktop bundle build", () => {
       const bytes = readFileSync(outfile);
       expect(bytes.length).toBeGreaterThan(0);
       expect(hasNonAscii(bytes)).toBe(false);
+      expect(longStartLoops(bytes.toString("latin1"))).toEqual([]);
     },
     120_000,
   );
