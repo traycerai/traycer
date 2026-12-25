@@ -247,16 +247,17 @@ export function validateTriggerProposal(
           events.map((item) => item.kind).join(", ") +
           ".";
   }
+  const offered = event.parameters.filter((parameter) => !parameter.filled);
   for (const key of Object.keys(rule.filters)) {
-    if (!event.parameters.some((parameter) => parameter.key === key)) {
-      return event.parameters.length === 0
+    if (!offered.some((parameter) => parameter.key === key)) {
+      return offered.length === 0
         ? "This event takes no filters. Use {}."
         : "Use only the offered filters: " +
-            event.parameters.map((item) => item.key).join(", ") +
+            offered.map((item) => item.key).join(", ") +
             ".";
     }
   }
-  for (const { key, type, required } of event.parameters) {
+  for (const { key, type, required } of offered) {
     if (!Object.hasOwn(rule.filters, key)) {
       if (required) return "Provide the required filter " + key + ".";
       continue;
