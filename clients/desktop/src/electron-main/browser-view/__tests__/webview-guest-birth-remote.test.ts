@@ -21,6 +21,7 @@ interface FakeSession {
   readonly partition: string;
   readonly proxyConfigs: ProxyConfig[];
   setProxy(config: ProxyConfig): Promise<void>;
+  setCertificateVerifyProc(): void;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
   readonly cookies: {
@@ -45,6 +46,7 @@ function getOrCreateSession(partition: string): FakeSession {
   const created: FakeSession = {
     partition,
     proxyConfigs: [],
+    setCertificateVerifyProc: () => undefined,
     setProxy: async (config) => {
       created.proxyConfigs.push(config);
       if (state.setProxyDeferred !== null) {
@@ -156,12 +158,12 @@ class FakeGuest extends EventEmitter {
   }
 }
 
-function makeRemoteEntry(hostId: string) {
+function makeRemoteEntry(hostId: string, kind: "personal" | "sandbox") {
   const item: HostListItem = {
     hostId,
     displayName: "Remote Home",
     platform: "linux",
-    kind: "personal",
+    kind,
     publicKey: "a2V5",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatePolicy: "auto",
@@ -173,6 +175,9 @@ function makeRemoteEntry(hostId: string) {
       appVersion: "2.0.0",
       lastSeenAt: null,
     },
+    ...(kind === "sandbox"
+      ? { sandboxState: "awake", sandboxFrozen: false, profile: "agent" }
+      : {}),
     owner: { kind: "user", id: "user-a" },
   };
   return hostListItemToDirectoryEntry(item, "wss://relay.test/home");
@@ -227,7 +232,7 @@ describe("webview guest birth remote partition proxy gate", () => {
 
     const deferred = Promise.withResolvers<void>();
     state.setProxyDeferred = deferred;
-    const row = makeRemoteEntry("host-a");
+    const row = makeRemoteEntry("host-a", "personal");
     const networks = new RemoteNetworks({
       userId: () => "user-a",
       directory: {
@@ -237,6 +242,7 @@ describe("webview guest birth remote partition proxy gate", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     networksList.push(networks);
@@ -314,6 +320,7 @@ describe("webview guest birth remote partition proxy gate", () => {
       openSession: () => null,
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     networksList.push(networks);
@@ -347,5 +354,54 @@ describe("webview guest birth remote partition proxy gate", () => {
     await expect(granted.ready).rejects.toThrow("webview guest birth failed");
     expect(onAttached).not.toHaveBeenCalled();
     expect(guest.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps WebRTC off the person's own address in every page and popup of a via-home partition only", async () => {
+    const rows = new Map([
+      ["host-sandbox", makeRemoteEntry("host-sandbox", "sandbox")],
+      ["host-computer", makeRemoteEntry("host-computer", "personal")],
+    ]);
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async (hostId) => rows.get(hostId) ?? null,
+        peek: (hostId) => rows.get(hostId) ?? null,
+      },
+      openSession: (target) => {
+        const port = new FakeTunnelSessionPort(true, "supported");
+        if (target.hostId === "host-sandbox") port.egress = "supported";
+        return port;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      fetchTrustAnchor: async () => null,
+      onPartitionDelta: () => false,
+    });
+    networksList.push(networks);
+    const viaHome = await networks.ensure("host-sandbox");
+    const direct = await networks.ensure("host-computer");
+    if (viaHome.kind !== "ready" || direct.kind !== "ready") {
+      throw new Error("expected both partitions ready");
+    }
+    expect([viaHome.mode, direct.mode]).toEqual(["via-home", "direct"]);
+    installWebviewAttachGuards(new FakeHost(20) as WebContents, "win-1");
+
+    const born = (type: string, partition: string) => {
+      const contents = new FakeGuest(200, null, getOrCreateSession(partition));
+      contents.type = type;
+      const setPolicy = vi.fn();
+      Object.assign(contents, { setWebRTCIPHandlingPolicy: setPolicy });
+      for (const listener of state.createdListeners) listener({}, contents);
+      return setPolicy;
+    };
+
+    expect(born("webview", viaHome.partition)).toHaveBeenCalledWith(
+      "disable_non_proxied_udp",
+    );
+    expect(born("window", viaHome.partition)).toHaveBeenCalledWith(
+      "disable_non_proxied_udp",
+    );
+    expect(born("webview", direct.partition)).not.toHaveBeenCalled();
+    expect(born("webview", "persist:traycer-browser")).not.toHaveBeenCalled();
   });
 });

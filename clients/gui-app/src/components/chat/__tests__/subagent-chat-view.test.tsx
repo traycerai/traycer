@@ -1,4 +1,4 @@
-import { drawnMarkdownText } from "@/markdown/drawn-markdown-text";
+import { drawnMarkdownText } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, type RefObject } from "react";

@@ -502,7 +502,10 @@ async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
       return String(params["functionDeclaration"]).includes("fingerX")
         ? {
             result: {
-              value: verdicts.get(Number(params["objectId"])) ?? "top",
+              value: {
+                verdict: verdicts.get(Number(params["objectId"])) ?? "top",
+                isOnSlider: false,
+              },
             },
           }
         : { result: { objectId: "hosts" } };

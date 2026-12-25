@@ -134,6 +134,11 @@ class DragPage {
   readonly touches: SentTouch[] = [];
   readonly wheels: Wheel[] = [];
   readonly cancels: Array<string | undefined> = [];
+  /** The lifts sent in place of a cancel, and how long after now they are. */
+  readonly lifts: Array<{
+    readonly sessionId: string | undefined;
+    readonly inMs: number;
+  }> = [];
   readonly glides: boolean[] = [];
   readonly methods: string[] = [];
   /** The sessions of the pages that were asked whose the drag is. */
@@ -167,6 +172,13 @@ class DragPage {
       this.cancels.push(sessionId);
       this.cancelAsked.resolve();
       return this.cancelAnswer;
+    },
+    liftTouch: (sessionId, seconds) => {
+      this.lifts.push({
+        sessionId,
+        inMs: Math.round(seconds * 1000 - Date.now()),
+      });
+      return Promise.resolve();
     },
     handToPinch: () => {
       this.pinchHandOvers += 1;
@@ -202,7 +214,11 @@ class DragPage {
     const owed = await this.drag.placeOwedBefore(input);
     if (owed !== null) this.send({ type: "touchMove", touchPoints: [owed] });
     const plan = this.plan(input);
-    const taken = await this.drag.beforeTouchDispatch(input, plan);
+    const taken = await this.drag.beforeTouchDispatch(
+      input,
+      plan,
+      Date.now() / 1000,
+    );
     const hasNoFinger =
       plan.previousContactCount === 0 && plan.nextContactCount === 0;
     if (!taken.suppressRawTouch && !hasNoFinger) this.send(taken.input);
@@ -504,7 +520,7 @@ function cutOff(view: Window): void {
 async function ownerOfDrag(page: DragPage, way: Place): Promise<string> {
   await page.start(300);
   await page.step("touchMove", [{ x: 100 + way.x, y: 300 + way.y }]);
-  return page.cancels.length === 0 ? "page" : "tab";
+  return page.cancels.length + page.lifts.length === 0 ? "page" : "tab";
 }
 
 const UP = { x: 0, y: -25 };
@@ -671,15 +687,6 @@ describe("a finger that drags a zoomed page", () => {
       owner: "page",
       under: () => child(scroller(document.body, "touch-action: none", 0)),
     },
-    {
-      where: "a range input",
-      owner: "page",
-      under: () => {
-        const input = document.createElement("input");
-        input.type = "range";
-        return document.body.appendChild(input);
-      },
-    },
   ])("gives a drag on $where to the $owner", async (row) => {
     const page = new DragPage();
     page.under = row.under();
@@ -786,7 +793,7 @@ describe("a finger that drags a zoomed page", () => {
     await vi.advanceTimersByTimeAsync(100);
     await moved;
 
-    page.answer({ result: { value: "top" } });
+    page.answer({ result: { value: { verdict: "top", isOnSlider: false } } });
     await page.move(260);
 
     expect(page.heights()).toEqual([300, 280, 260]);
@@ -1072,6 +1079,17 @@ describe("what may want the drag", () => {
     return box;
   }
 
+  /** The thumb of a slider, in the box that Chromium lets pan across it only. */
+  function sliderThumb(pans: string): Element {
+    const input = document.createElement("input");
+    input.type = "range";
+    // One with a thumb larger than its track reads as if it had room to scroll.
+    sized(input, 0);
+    const box = child(document.body.appendChild(input));
+    box.setAttribute("style", `touch-action: ${pans}`);
+    return child(box);
+  }
+
   /** `host` shows its children in a slot of its own shadow root. */
   function slotting(host: Element, mode: ShadowRootMode): void {
     host
@@ -1217,6 +1235,20 @@ describe("what may want the drag", () => {
       },
     },
     {
+      what: "a slider, along its track",
+      way: RIGHT,
+      arrange: (page: DragPage) => {
+        page.under = sliderThumb("pan-y");
+      },
+    },
+    {
+      what: "an upright slider, along its track",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = sliderThumb("pan-x");
+      },
+    },
+    {
       what: "a list with room sideways only, under a slanted finger",
       way: { x: -20, y: -30 },
       arrange: (page: DragPage) => {
@@ -1293,6 +1325,20 @@ describe("what may want the drag", () => {
       },
     },
     {
+      what: "a slider, across its track",
+      way: UP,
+      arrange: (page: DragPage) => {
+        page.under = sliderThumb("pan-y");
+      },
+    },
+    {
+      what: "an upright slider, across its track",
+      way: RIGHT,
+      arrange: (page: DragPage) => {
+        page.under = sliderThumb("pan-x");
+      },
+    },
+    {
       what: "text slotted into an open root",
       way: UP,
       arrange: (page: DragPage) => slottedText(page, "open"),
@@ -1353,6 +1399,48 @@ describe("what may want the drag", () => {
       stub.mockRestore();
     },
   );
+
+  it.each([
+    {
+      on: "a slider",
+      ending: "a lift after a rest",
+      under: () => sliderThumb("pan-y"),
+      cancels: [],
+      lifts: [{ sessionId: undefined, inMs: 81 }],
+    },
+    {
+      on: "a box",
+      ending: "a cancel",
+      under: () => within(""),
+      cancels: [undefined],
+      lifts: [],
+    },
+  ])("ends a drag taken on $on with $ending", async (row) => {
+    const page = new DragPage();
+    page.under = row.under();
+
+    await ownerOfDrag(page, UP);
+    await page.move(260);
+
+    expect(page.cancels).toEqual(row.cancels);
+    expect(page.lifts).toEqual(row.lifts);
+    expect(page.wheels).not.toEqual([]);
+  });
+
+  it("lifts, after a rest, a finger behind the far place on a slider that answered too late", async () => {
+    const page = new DragPage();
+    page.under = sliderThumb("pan-y");
+    page.silent.add("refusal");
+    await page.start(300);
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(100);
+    await moved;
+    await page.lift();
+
+    expect(page.heights()).toEqual([300, 268, 280]);
+    expect(page.lifts).toEqual([{ sessionId: undefined, inMs: 81 }]);
+    expect(page.sentTypes()).not.toContain("touchEnd");
+  });
 
   it("leaves Chromium a drag once an element was put on the way after the press", async () => {
     const page = new DragPage();

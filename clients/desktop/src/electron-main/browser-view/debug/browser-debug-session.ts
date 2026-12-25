@@ -346,6 +346,8 @@ export class BrowserDebugSession {
       readViewportMetrics: (sessionId) =>
         this.touchFrames.readViewportMetrics(sessionId),
       cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      liftTouch: (sessionId, seconds) =>
+        this.touchFrames.sendLift(sessionId, seconds),
       handToPinch: () => {
         this.touchZoom.takeGesture();
       },
@@ -1121,6 +1123,7 @@ export class BrowserDebugSession {
     const dragStep = await this.zoomedDrag.beforeTouchDispatch(
       gesturePre.effectiveInput,
       initialPlan,
+      command.timestamp,
     );
     const touchInput = dragStep.input;
     const plan =
