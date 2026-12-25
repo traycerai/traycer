@@ -523,7 +523,11 @@ export function useBotChannelsForm(args: {
     sendPicture: async (saved) => {
       const shown = (): boolean =>
         slackIsOn(queryClient, viewer, bot) ||
-        isKnownOnGitlab(queryClient, viewer, bot);
+        isKnownOnGitlab(queryClient, viewer, bot) ||
+        // An add under way took the look the bot had when it was pressed.
+        queryClient.isMutating({
+          mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
+        }) > 0;
       if (canEdit && shown()) await sendPicture(saved, shown);
     },
   };
