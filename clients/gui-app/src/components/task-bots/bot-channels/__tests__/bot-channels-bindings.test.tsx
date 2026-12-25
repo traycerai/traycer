@@ -38,13 +38,9 @@ async function createTelegramBot(user: UserEvent): Promise<void> {
   await user.click(
     within(region).getByRole("button", { name: "Connect Telegram" }),
   );
-  await user.click(await screen.findByRole("button", { name: "Create bot" }));
-  const close = screen.queryByRole("button", { name: "Close Telegram" });
-  if (close !== null) await user.click(close);
-  else {
-    const done = screen.queryByRole("button", { name: "Done" });
-    if (done !== null) await user.click(done);
-  }
+  await user.click(
+    await screen.findByRole("button", { name: "Close Telegram" }),
+  );
 }
 
 async function openSlackService(user: UserEvent): Promise<HTMLElement> {
@@ -440,7 +436,6 @@ describe("a connected bot's channels", () => {
     "keeps enabled Slack rename refusal %s through Telegram refresh and clears it on edit or install change",
     async (code, guidance) => {
       for (const clearBy of ["edit", "install change"] as const) {
-        vi.useFakeTimers({ shouldAdvanceTime: true });
         const server = createServer({
           channels: [
             ENABLED_SLACK,
@@ -448,10 +443,8 @@ describe("a connected bot's channels", () => {
           ],
           channelUpdateFailure: { kind: "channel_refused", code },
         });
-        const user = userEvent.setup({
-          advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
-        });
-        mount(server, EDITABLE);
+        const user = userEvent.setup();
+        const { queryClient } = mount(server, EDITABLE);
         const service = await openSlackService(user);
         await user.click(
           within(service).getByRole("button", { name: "Edit handle" }),
@@ -482,12 +475,6 @@ describe("a connected bot's channels", () => {
         await createTelegramBot(user);
         await openSlackService(user);
         await waitFor(() =>
-          expect(opsOf(server, "channels.claim")).toHaveLength(1),
-        );
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(3_000);
-        });
-        await waitFor(() =>
           expect(opsOf(server, "channels.list").length).toBeGreaterThan(
             readsBeforeTelegram,
           ),
@@ -512,7 +499,9 @@ describe("a connected bot's channels", () => {
             { provider: "telegram", state: "not_connected" },
           ];
           await act(async () => {
-            await vi.advanceTimersByTimeAsync(3_000);
+            await queryClient.invalidateQueries({
+              queryKey: ["bot-connector-settings", "channels"],
+            });
           });
           await waitFor(() =>
             expect(opsOf(server, "channels.list").length).toBeGreaterThan(

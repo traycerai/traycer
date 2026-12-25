@@ -31,6 +31,8 @@ import {
   isChecked,
   type Server,
   UNCONNECTED_GITHUB,
+  telegramConnected,
+  telegramRead,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   closeBotSettings,
@@ -209,48 +211,6 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "channels.update")).toEqual([]);
     expect(opsOf(server, "bindings.create")).toEqual([]);
     expect(opsOf(server, "bindings.state")).toEqual([]);
-  });
-
-  it("keeps a Telegram setting as a draft until the dialog Save", async () => {
-    const server = createServer({
-      channels: [
-        {
-          provider: "telegram",
-          state: "connected",
-          installKey: "TG1",
-          enabled: true,
-          handle: "triage_bot",
-        },
-      ],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "channels");
-
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Telegram" }));
-    const directMessages = await screen.findByRole("switch", {
-      name: "Direct messages",
-    });
-    await user.click(directMessages);
-    expect(opsOf(server, "channels.update")).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "Close Telegram" }));
-    expect(opsOf(server, "channels.update")).toEqual([]);
-
-    await user.click(saveButton());
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "channels.update")).toMatchObject([
-      {
-        op: "channels.update",
-        write: {
-          ...KEY,
-          provider: "telegram",
-          installKey: "TG1",
-          enabled: false,
-        },
-      },
-    ]);
   });
 
   it("re-reads shared bindings before enabling a switched Slack install", async () => {
@@ -626,56 +586,37 @@ describe("the bot settings dialog's Channels section", () => {
     });
     expect(isChecked(mention)).toBe(false);
   });
-  it("does not let a Telegram claim outlive a closed and reopened bot dialog", async () => {
-    const gate = Promise.withResolvers<void>();
+  it("connects Telegram from the list of services and draws the connected row", async () => {
     const server = createServer({
       channels: [{ provider: "telegram", state: "not_connected" }],
-      claimGate: gate.promise,
     });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
-    const firstDialog = await screen.findByRole("dialog");
-    const channels = within(firstDialog).getByRole("region", {
-      name: "Channels",
+    const dialog = await screen.findByRole("dialog");
+    const channels = within(dialog).getByRole("region", { name: "Channels" });
+
+    await user.click(
+      await within(channels).findByRole("button", { name: "Connect Telegram" }),
+    );
+    await screen.findByRole("img", {
+      name: "Scan to create your Telegram bot",
     });
-    await user.click(
-      within(channels).getByRole("button", { name: "Connect Telegram" }),
-    );
-    const telegram = await screen.findByRole("dialog", { name: "Telegram" });
-    await user.click(
-      within(telegram).getByRole("button", { name: "Create bot" }),
-    );
-    await waitFor(() =>
-      expect(opsOf(server, "channels.claim")).toHaveLength(1),
-    );
-    await user.click(screen.getByRole("button", { name: "Close Telegram" }));
+    expect(within(channels).getByText("Waiting for Telegram")).not.toBeNull();
 
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    act(() => openBotSettings(EPIC_ID, BOT_ID, null, null));
-    const reopened = await screen.findByRole("dialog");
-    await user.click(within(reopened).getByRole("tab", { name: "Channels" }));
-    await within(reopened).findByRole("region", { name: "Channels" });
-    const readsBeforeClaimAnswer = opsOf(server, "channels.list").length;
-
+    server.state.telegram = telegramRead(telegramConnected({}));
     await act(async () => {
-      gate.resolve();
-      await gate.promise;
+      await dialogState.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "telegram"],
+      });
     });
-    await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
 
-    expect(screen.getByRole("dialog")).not.toBeNull();
-    expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClaimAnswer);
-    const telegramButton = within(reopened).getByRole("button", {
-      name: "Connect Telegram",
-    });
-    await user.click(telegramButton);
-    const reopenedTelegram = await screen.findByRole("dialog", {
-      name: "Telegram",
-    });
+    expect(await within(channels).findByText("@triage_bot")).not.toBeNull();
     expect(
-      within(reopenedTelegram).getByRole("button", { name: "Create bot" }),
+      within(channels).getByRole("button", { name: "Open in Telegram" }),
     ).not.toBeNull();
+    expect(
+      screen.queryByRole("img", { name: "Scan to create your Telegram bot" }),
+    ).toBeNull();
   });
   it("draws no Channels and asks the server for nothing when the bot's record names no owner, and Name still edits", async () => {
     const server = createServer({

@@ -125,6 +125,25 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  telegram: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "telegram",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /** What a claim link offers, before a bot is chosen for it. */
+  telegramTicket: (
+    scope: BotConnectorReadScope,
+    ticket: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "telegram-ticket",
+    ...scopeParts(scope),
+    ticket,
+  ],
   slackApp: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -251,7 +270,21 @@ export const botConnectorMutationKeys = {
   updateChannel: channelWrites,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
-  claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
+  claimTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.claimTelegram",
+      hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
+    ] as const,
+  writeTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.writeTelegram",
+      hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
+    ] as const,
+  attachTelegram: (scope: BotConnectorReadScope, ticket: string) =>
+    [
+      "bot-connector-settings.attachTelegram",
+      hashAppQueryKey(botConnectorQueryKeys.telegramTicket(scope, ticket)),
+    ] as const,
   writeSlackApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.slackApp",

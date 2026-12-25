@@ -13,8 +13,6 @@ import {
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
-  botTelegramClaimAnswerReaderSchema,
-  botTelegramClaimAnswerSchema,
   connectorBindingAllowRequestSchema,
   connectorBindingDetailsReaderSchema,
 } from "@traycer/protocol/environment/connector-bot-settings";
@@ -286,18 +284,6 @@ describe("bot channel write", () => {
       { ...BOT, provider: "teams", installKey: "M1", enabled: true },
     ]) {
       expect(botChannelWriteSchema.safeParse(write).success).toBe(false);
-    }
-  });
-});
-
-describe("Telegram claim answer", () => {
-  it("accepts only HTTPS links on t.me", () => {
-    const url = "https://t.me/claim?start=abc";
-    expect(botTelegramClaimAnswerSchema.parse({ url })).toEqual({ url });
-    for (const rejected of ["http://t.me/claim", "https://example.com/claim"]) {
-      expect(
-        botTelegramClaimAnswerReaderSchema.safeParse({ url: rejected }).success,
-      ).toBe(false);
     }
   });
 });

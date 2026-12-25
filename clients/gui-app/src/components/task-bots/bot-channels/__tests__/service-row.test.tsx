@@ -228,6 +228,7 @@ function renderActions(list: readonly ServiceRowAction[]): void {
       provider="telegram"
       handle="@triage_bot"
       actions={list}
+      setButton={() => undefined}
     />,
   );
 }
@@ -268,6 +269,17 @@ describe("ServiceRowActions in a window", () => {
 
     expect(rename).toHaveBeenCalledTimes(1);
     expect(disconnect).not.toHaveBeenCalled();
+  });
+
+  it("returns focus to its button after an action that opens nothing", async () => {
+    const user = userEvent.setup();
+    renderActions(actions().list);
+    const more = screen.getByRole("button", { name: "More for Telegram" });
+    await user.click(more);
+
+    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+
+    await waitFor(() => expect(document.activeElement).toBe(more));
   });
 });
 

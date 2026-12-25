@@ -29,6 +29,10 @@ import {
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type {
+  TelegramChannelResponse,
+  TelegramState,
+} from "@traycer/protocol/environment/connector-telegram";
+import type {
   BotChannelProvider,
   BotChannelWrite,
   ConnectorBindingDetails,
@@ -228,10 +232,19 @@ interface ServerState {
     string,
     BotConnectorSettingsFailure | undefined
   > | null;
-  /** URL returned by the Telegram claim operation. */
-  claimUrl: string;
-  /** Holds a Telegram claim answer until the test releases it. */
-  claimGate: Promise<void> | null;
+  /** What the Telegram read answers; a claim and the writes move it. */
+  telegram: TelegramChannelResponse;
+  telegramReadFailure: BotConnectorSettingsFailure | null;
+  telegramClaimFailure: BotConnectorSettingsFailure | null;
+  /** Fails every Telegram write but the claim, and stores nothing. */
+  telegramWriteFailure: BotConnectorSettingsFailure | null;
+  /** How long a claimed code and its setup last. */
+  telegramCodeLifeMs: number;
+  telegramSetupLifeMs: number;
+  /** Holds each Telegram claim answer until it settles. */
+  telegramClaimGate: Promise<void> | null;
+  /** Holds each other Telegram write until it settles. */
+  telegramWriteGate: Promise<void> | null;
   /** Holds each channels.update until it settles. */
   channelUpdateGate: Promise<void> | null;
   /** Holds each bindings.update until its answer is released. */
@@ -399,6 +412,135 @@ export interface Server {
   readonly moveClientIdentity: (identity: string | null) => void;
 }
 
+export const TELEGRAM_SETUP_ID = "22222222-2222-4222-8222-222222222222";
+export const TELEGRAM_INSTALL_KEY = "33333333-3333-4333-8333-333333333333";
+export const TELEGRAM_OPEN_LINK = "https://t.me/triage_bot";
+
+/** The link the `count`th claim of a server answers with. */
+export function telegramCodeUrl(count: number): string {
+  return `https://t.me/newbot/traycer_bot/code${String(count)}`;
+}
+
+/** A bot that is in Telegram, with nothing to fix. */
+export function telegramConnected(
+  overrides: Partial<Extract<TelegramState, { kind: "connected" }>>,
+): TelegramState {
+  return {
+    kind: "connected",
+    installKey: TELEGRAM_INSTALL_KEY,
+    username: "triage_bot",
+    enabled: true,
+    openLink: TELEGRAM_OPEN_LINK,
+    groups: [],
+    ...overrides,
+  };
+}
+
+/** What a person who can edit reads for a bot in `state`. */
+export function telegramRead(state: TelegramState): TelegramChannelResponse {
+  return { canEdit: true, state, notices: [] };
+}
+
+/** Telegram as the channel list has it, where a test names only the list. */
+function telegramStateOf(
+  channels: readonly BotChannel[] | undefined,
+): TelegramState {
+  const listed = channels?.find((channel) => channel.provider === "telegram");
+  if (listed?.state !== "connected") return { kind: "none" };
+  return telegramConnected({
+    installKey: listed.installKey,
+    enabled: listed.enabled,
+    username: "triage_bot",
+  });
+}
+
+/** The Telegram calls of a bot's Channels; the claim page's are not served. */
+type TelegramRequest = Exclude<
+  Extract<BotConnectorSettingsRequest, { op: `telegram.${string}` }>,
+  { op: "telegram.ticket" | "telegram.attach" }
+>;
+
+function isTelegramRequest(
+  request: BotConnectorSettingsRequest,
+): request is TelegramRequest {
+  return (
+    request.op.startsWith("telegram.") &&
+    request.op !== "telegram.ticket" &&
+    request.op !== "telegram.attach"
+  );
+}
+
+/** The claim and the writes, each moving the state the read answers. */
+function telegramAnswers(
+  state: ServerState,
+): (request: TelegramRequest) => BotConnectorSettingsResult {
+  let claims = 0;
+  const move = (next: TelegramState): TelegramState => {
+    state.telegram = { ...state.telegram, state: next, notices: [] };
+    return next;
+  };
+  return (request) => {
+    const { op } = request;
+    if (op === "telegram.get") {
+      return (
+        state.telegramReadFailure ?? {
+          kind: "ok",
+          answer: { op, telegram: state.telegram },
+        }
+      );
+    }
+    if (op === "telegram.claim") {
+      if (state.telegramClaimFailure !== null) {
+        return state.telegramClaimFailure;
+      }
+      claims += 1;
+      const current = state.telegram.state;
+      const setupId =
+        current.kind === "waiting" ? current.setupId : TELEGRAM_SETUP_ID;
+      const setupEndsAt = Date.now() + state.telegramSetupLifeMs;
+      move({
+        kind: "waiting",
+        setupId,
+        endsAt: setupEndsAt,
+        startedByMe: true,
+        startedByName: "Sam",
+      });
+      return {
+        kind: "ok",
+        answer: {
+          op,
+          code: {
+            url: telegramCodeUrl(claims),
+            setupId,
+            codeEndsAt: Date.now() + state.telegramCodeLifeMs,
+            setupEndsAt,
+          },
+        },
+      };
+    }
+    if (state.telegramWriteFailure !== null) return state.telegramWriteFailure;
+    switch (op) {
+      case "telegram.cancel":
+      case "telegram.dismiss":
+      case "telegram.remove":
+        return {
+          kind: "ok",
+          answer: { op, state: move({ kind: "none" }) },
+        };
+      case "telegram.finish":
+        return {
+          kind: "ok",
+          answer: { op, state: move(telegramConnected({})) },
+        };
+      case "telegram.enable-groups":
+        return {
+          kind: "ok",
+          answer: { op, state: move(state.telegram.state), notices: [] },
+        };
+    }
+  };
+}
+
 /** Slack holds (or retires) the handle the write names, unless told to fail. */
 function answerChannelUpdate(
   state: ServerState,
@@ -417,6 +559,13 @@ function answerChannelUpdate(
       refusal: null,
     };
   } else if (write.provider === "telegram") {
+    const telegram = state.telegram.state;
+    if (telegram.kind === "connected") {
+      state.telegram = {
+        ...state.telegram,
+        state: { ...telegram, enabled: write.enabled },
+      };
+    }
     channel = {
       provider: "telegram",
       state: "connected",
@@ -770,11 +919,6 @@ function answerCommon(
       return answerRead(state, request);
     case "channels.update":
       return answerChannelUpdate(state, request.write);
-    case "channels.claim":
-      return {
-        kind: "ok",
-        answer: { op: request.op, url: state.claimUrl },
-      };
     default:
       return undefined;
   }
@@ -1099,8 +1243,10 @@ function answerSlackApp(
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
+  answerTelegram: (request: TelegramRequest) => BotConnectorSettingsResult,
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult {
+  if (isTelegramRequest(request)) return answerTelegram(request);
   const common = answerCommon(state, request);
   if (common !== undefined) return common;
   const binding = answerBindings(state, request);
@@ -1154,8 +1300,14 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsByCursor: null,
     optionsSelectedScopeKeyByCursor: null,
     optionsFailureByCursor: null,
-    claimUrl: "https://t.me/claim?start=abc",
-    claimGate: null,
+    telegram: telegramRead(telegramStateOf(init.channels)),
+    telegramReadFailure: null,
+    telegramClaimFailure: null,
+    telegramWriteFailure: null,
+    telegramCodeLifeMs: 10 * 60 * 1_000,
+    telegramSetupLifeMs: 60 * 60 * 1_000,
+    telegramClaimGate: null,
+    telegramWriteGate: null,
     channelUpdateGate: null,
     bindingUpdateGate: null,
     audienceUpdateGate: null,
@@ -1214,10 +1366,11 @@ export function createServer(init: Partial<ServerState>): Server {
   };
   const requests: BotConnectorSettingsRequest[] = [];
   const answerPicture = pictureAnswers(state);
+  const answerTelegram = telegramAnswers(state);
   const answer = (
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult =>
-    answerSettings(state, answerPicture, request);
+    answerSettings(state, answerPicture, answerTelegram, request);
   const respond = async (
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
@@ -1268,10 +1421,21 @@ export function createServer(init: Partial<ServerState>): Server {
   };
 }
 
+function telegramGateFor(
+  state: ServerState,
+  op: TelegramRequest["op"],
+): Promise<void> | null {
+  if (op === "telegram.get") return null;
+  return op === "telegram.claim"
+    ? state.telegramClaimGate
+    : state.telegramWriteGate;
+}
+
 function gateFor(
   state: ServerState,
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
+  if (isTelegramRequest(request)) return telegramGateFor(state, request.op);
   switch (request.op) {
     case "webhook.create":
     case "webhook.remove":
@@ -1280,8 +1444,6 @@ function gateFor(
       return state.descriptorsGate;
     case "options.list":
       return state.optionsGate;
-    case "channels.claim":
-      return state.claimGate;
     case "channels.update":
       return state.channelUpdateGate;
     case "service-audience.update":

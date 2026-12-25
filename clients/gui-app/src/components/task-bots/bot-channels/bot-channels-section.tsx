@@ -61,7 +61,7 @@ import {
   SlackAppChannel,
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
-import { TelegramChannel } from "./telegram-channel";
+import { useTelegramChannel } from "./telegram-channel";
 import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
@@ -582,6 +582,19 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
+  const telegram = useTelegramChannel({
+    bot: form.bot,
+    botName: props.profile ?? "",
+    offered: channels.some((entry) => entry.provider === "telegram"),
+    canEdit: form.canEdit,
+    locked: props.disabled,
+    removalsOnly: sandboxRemoved,
+    leave: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
     return {
@@ -597,7 +610,6 @@ function ChannelList(
     onPress: () => void,
   ): ServiceRow | null {
     if (sandboxRemoved) return null;
-    const expanded = panel === provider;
     const connect = (
       <Button
         type="button"
@@ -605,8 +617,6 @@ function ChannelList(
         variant="outline"
         className={CONNECT_CLASS}
         aria-label={`Connect ${connectorProviderLabel(provider)}`}
-        aria-expanded={provider === "telegram" ? expanded : undefined}
-        ref={expanded ? setAnchor : undefined}
         disabled={disabled}
         onClick={onPress}
       >
@@ -641,24 +651,15 @@ function ChannelList(
     // Until the two reads agree, the mentions' row is the only one.
     if (mentions.services.some((service) => service.provider === provider))
       return null;
+    if (provider === "telegram") {
+      if (telegram.row !== null)
+        return { provider, connected: true, row: telegram.row };
+      return telegram.add === null
+        ? null
+        : connectRow(provider, locked, telegram.add);
+    }
     if (sandboxRemoved && entry.state === "connected" && !entry.enabled)
       return null;
-    if (entry.state === "connected" && provider === "telegram")
-      return {
-        provider,
-        connected: true,
-        row: (
-          <ChannelRow provider={provider} menu={chatMenu(provider)}>
-            <ChannelRowDetails>
-              <TypedText {...handleTextOf(entry.handle)} />
-            </ChannelRowDetails>
-          </ChannelRow>
-        ),
-      };
-    if (provider === "telegram") {
-      const { disabled, onPress } = chatMenu(provider);
-      return connectRow(provider, locked || disabled, onPress);
-    }
     if (entry.state === "connected" && provider === "slack")
       return {
         provider,
@@ -1190,18 +1191,6 @@ function channelDetails({
   readonly onRules: ((id: string) => void) | null;
   readonly back: () => void;
 }): ReactNode {
-  if (entry.provider === "telegram")
-    return (
-      <TelegramChannel
-        form={form}
-        entry={entry}
-        locked={locked}
-        // The switch is also how a running Telegram bot is turned off.
-        switchLocked={
-          entry.state === "connected" && entry.enabled ? removeLocked : locked
-        }
-      />
-    );
   if (entry.state !== "connected" || entry.provider !== "slack") return null;
   if (row === undefined)
     return (

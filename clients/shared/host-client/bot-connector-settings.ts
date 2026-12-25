@@ -31,7 +31,6 @@ import {
   botChannelRefusalBodySchema,
   botChannelWriteSchema,
   botChannelsResponseReaderSchema,
-  botTelegramClaimAnswerReaderSchema,
   connectorBindingDetailsAnswerReaderSchema,
   connectorBindingDetailsListResponseReaderSchema,
   connectorBindingListQuerySchema,
@@ -64,6 +63,27 @@ import {
   slackAppResponseReaderSchema,
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
+import {
+  TELEGRAM_ALREADY_CONNECTED,
+  telegramAttachAnswerReaderSchema,
+  telegramAttachRequestSchema,
+  telegramBotLimitBodySchema,
+  telegramChannelResponseReaderSchema,
+  telegramClaimAnswerReaderSchema,
+  telegramClaimRequestSchema,
+  telegramDismissRequestSchema,
+  telegramGroupsAnswerReaderSchema,
+  telegramInstallRequestSchema,
+  telegramSetupRequestSchema,
+  telegramStateAnswerReaderSchema,
+  telegramTicketParamsSchema,
+  telegramTicketResponseReaderSchema,
+  type TelegramChannelResponse,
+  type TelegramClaimAnswer,
+  type TelegramGroupsAnswer,
+  type TelegramState,
+  type TelegramTicketResponse,
+} from "@traycer/protocol/environment/connector-telegram";
 import {
   connectorTriggerDescriptorsResponseReaderSchema,
   type ConnectorTriggerDescriptors,
@@ -171,8 +191,37 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: botChannelWriteSchema,
   }),
   z.strictObject({
-    op: z.literal("channels.claim"),
+    op: z.literal("telegram.get"),
     bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.claim"),
+    write: telegramClaimRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.cancel"),
+    write: telegramSetupRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.finish"),
+    write: telegramSetupRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.dismiss"),
+    write: telegramDismissRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.remove"),
+    write: telegramInstallRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.enable-groups"),
+    write: telegramInstallRequestSchema,
+  }),
+  telegramTicketParamsSchema.extend({ op: z.literal("telegram.ticket") }),
+  z.strictObject({
+    op: z.literal("telegram.attach"),
+    write: telegramAttachRequestSchema,
   }),
   z.strictObject({
     op: z.literal("slack-app.get"),
@@ -303,9 +352,20 @@ export type BotConnectorSettingsAnswer =
       readonly channel: ConnectedBotChannel;
     }
   | {
-      readonly op: "channels.claim";
-      readonly url: string;
+      readonly op: "telegram.get";
+      readonly telegram: TelegramChannelResponse;
     }
+  | { readonly op: "telegram.claim"; readonly code: TelegramClaimAnswer }
+  | { readonly op: "telegram.cancel"; readonly state: TelegramState }
+  | { readonly op: "telegram.finish"; readonly state: TelegramState }
+  | { readonly op: "telegram.dismiss"; readonly state: TelegramState }
+  | { readonly op: "telegram.remove"; readonly state: TelegramState }
+  | ({ readonly op: "telegram.enable-groups" } & TelegramGroupsAnswer)
+  | {
+      readonly op: "telegram.ticket";
+      readonly choice: TelegramTicketResponse;
+    }
+  | { readonly op: "telegram.attach"; readonly url: string }
   | {
       readonly op: "slack-app.get";
       readonly slackApp: SlackAppState;
@@ -397,6 +457,10 @@ export type BotConnectorSettingsAnswer =
  *                         a Slack channel write).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
+ *  - `telegram_limit`   — Telegram lets the person make no more bots; `count`
+ *                         is how many they have (409 on a Telegram claim).
+ *  - `telegram_connected` — the bot has its Telegram bot already; read again
+ *                         (409 on a Telegram claim or attach).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
  *  - `unsupported`      — an older server, which holds one audience for the
@@ -412,6 +476,8 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "mention_taken" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "not_connected" }
+  | { readonly kind: "telegram_limit"; readonly count: number }
+  | { readonly kind: "telegram_connected" }
   | { readonly kind: "invalid" }
   | { readonly kind: "unsupported" }
   | { readonly kind: "unavailable" };
@@ -434,6 +500,19 @@ const staleBodySchema = z.object({
 const notConnectedBodySchema = z.object({
   code: z.literal(CONNECTOR_NOT_CONNECTED),
 });
+const telegramConnectedBodySchema = z.object({
+  code: z.literal(TELEGRAM_ALREADY_CONNECTED),
+});
+
+const TELEGRAM_WRITE_PATHS = {
+  "telegram.claim": "claim",
+  "telegram.cancel": "cancel",
+  "telegram.finish": "finish",
+  "telegram.dismiss": "dismiss",
+  "telegram.remove": "remove",
+  "telegram.enable-groups": "groups/enable",
+  "telegram.attach": "attach",
+} as const;
 
 function botQuery(bot: ConnectorBotKey): Record<string, string> {
   return {
@@ -528,13 +607,35 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
-    case "channels.claim":
+    case "telegram.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/telegram",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "telegram.claim":
+    case "telegram.cancel":
+    case "telegram.finish":
+    case "telegram.dismiss":
+    case "telegram.remove":
+    case "telegram.enable-groups":
+    case "telegram.attach":
       return {
         root: "connector-bindings",
         method: "POST",
-        path: "channels/telegram/claim",
+        path: `channels/telegram/${TELEGRAM_WRITE_PATHS[request.op]}`,
         query: null,
-        body: request.bot,
+        body: request.write,
+      };
+    case "telegram.ticket":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: `telegram/ticket/${request.ticket}`,
+        query: null,
+        body: null,
       };
     case "slack-app.get":
       return {
@@ -797,8 +898,33 @@ function answerOf(
         ? { op: request.op, channel: parsed.data.channel }
         : null;
     }
-    case "channels.claim": {
-      const parsed = botTelegramClaimAnswerReaderSchema.safeParse(body);
+    case "telegram.get": {
+      const parsed = telegramChannelResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, telegram: parsed.data } : null;
+    }
+    case "telegram.claim": {
+      const parsed = telegramClaimAnswerReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, code: parsed.data } : null;
+    }
+    case "telegram.cancel":
+    case "telegram.finish":
+    case "telegram.dismiss":
+    case "telegram.remove": {
+      const parsed = telegramStateAnswerReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, state: parsed.data.state }
+        : null;
+    }
+    case "telegram.enable-groups": {
+      const parsed = telegramGroupsAnswerReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
+    }
+    case "telegram.ticket": {
+      const parsed = telegramTicketResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, choice: parsed.data } : null;
+    }
+    case "telegram.attach": {
+      const parsed = telegramAttachAnswerReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, url: parsed.data.url } : null;
     }
     case "slack-app.get":
@@ -962,6 +1088,16 @@ function conflictOf(
     )
       return { kind: "stale" };
   }
+  if (request.op === "telegram.claim") {
+    const limit = telegramBotLimitBodySchema.safeParse(body);
+    if (limit.success)
+      return { kind: "telegram_limit", count: limit.data.details.count };
+  }
+  if (
+    (request.op === "telegram.claim" || request.op === "telegram.attach") &&
+    telegramConnectedBodySchema.safeParse(body).success
+  )
+    return { kind: "telegram_connected" };
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };

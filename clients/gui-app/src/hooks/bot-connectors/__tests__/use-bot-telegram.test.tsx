@@ -1,0 +1,641 @@
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
+import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  BOT,
+  TELEGRAM_INSTALL_KEY,
+  TELEGRAM_SETUP_ID,
+  createServer,
+  opsOf,
+  signIn,
+  signOut,
+  telegramCodeUrl,
+  telegramConnected,
+  telegramRead,
+  type Server,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
+import {
+  useBotTelegram,
+  type BotTelegram,
+  type TelegramStanding,
+} from "@/hooks/bot-connectors/use-bot-telegram";
+import { createAppQueryClient } from "@/lib/query-client";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+
+const OTHER_BOT: ConnectorBotKey = { ...BOT, botChatId: "chat-2" };
+
+const WAITING = telegramRead({
+  kind: "waiting",
+  setupId: TELEGRAM_SETUP_ID,
+  endsAt: Date.parse("2027-01-01T00:00:00.000Z"),
+  startedByMe: true,
+  startedByName: "Sam",
+});
+const RAN_OUT = telegramRead({ kind: "ran_out", setupId: TELEGRAM_SETUP_ID });
+const UNFINISHED = telegramRead({
+  kind: "unfinished",
+  setupId: TELEGRAM_SETUP_ID,
+  username: "triage_bot",
+});
+const GONE = telegramRead({
+  kind: "gone",
+  installKey: TELEGRAM_INSTALL_KEY,
+  username: "triage_bot",
+});
+const CONNECTED = telegramRead(telegramConnected({}));
+const CANNOT_READ: TelegramChannelResponse = {
+  ...CONNECTED,
+  notices: [{ kind: "cannot_read_groups" }],
+};
+
+let queryClient: QueryClient;
+let runnerHost: MockRunnerHost;
+
+beforeEach(() => {
+  queryClient = createAppQueryClient();
+  runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.traycer.test/sign-in",
+    authnBaseUrl: "https://auth.traycer.test",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: false,
+    traycerCli: null,
+  });
+  signIn("user-1");
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  signOut();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+interface Props {
+  readonly bot: ConnectorBotKey;
+  readonly offered: boolean;
+  readonly canEdit: boolean;
+}
+
+const EDITOR: Props = { bot: BOT, offered: true, canEdit: true };
+
+function mountHook(server: Server, initial: Props) {
+  const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostContext value={runnerHost}>
+        <BotConnectorSettingsClientContext value={server.client}>
+          {props.children}
+        </BotConnectorSettingsClientContext>
+      </RunnerHostContext>
+    </QueryClientProvider>
+  );
+  return renderHook(
+    (props: Props) => {
+      useBotChannelsQuery(props.bot);
+      return useBotTelegram(props);
+    },
+    { wrapper, initialProps: initial },
+  );
+}
+
+/** Mounts and waits for the first Telegram read. */
+async function mountRead(server: Server, props: Props) {
+  const view = mountHook(server, props);
+  await waitFor(() => expect(view.result.current.standing).not.toBeNull());
+  return view;
+}
+
+function writesOf(server: Server): BotConnectorSettingsRequest[] {
+  return server.requests.filter(
+    (request) =>
+      request.op === "channels.update" ||
+      (request.op.startsWith("telegram.") && request.op !== "telegram.get"),
+  );
+}
+
+/** Lets reads answer and timers up to `elapsed` milliseconds later run. */
+async function advance(elapsed: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(elapsed);
+  });
+}
+
+async function release(gate: PromiseWithResolvers<void>): Promise<void> {
+  await act(async () => {
+    gate.resolve();
+    await gate.promise;
+  });
+}
+
+async function idle(): Promise<void> {
+  await waitFor(() => {
+    expect(queryClient.isMutating()).toBe(0);
+    expect(queryClient.isFetching()).toBe(0);
+  });
+}
+
+describe("reading a bot's Telegram", () => {
+  it("asks nothing where Telegram isn't offered", async () => {
+    const server = createServer({ telegram: CONNECTED });
+    const { result } = mountHook(server, { ...EDITOR, offered: false });
+    await idle();
+
+    expect(result.current.standing).toBeNull();
+    expect(opsOf(server, "telegram.get")).toEqual([]);
+  });
+
+  it("stands as nothing when the server has no such read", async () => {
+    const server = createServer({
+      telegramReadFailure: { kind: "not_found" },
+    });
+    const { result } = mountHook(server, EDITOR);
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.get").length).toBeGreaterThan(0),
+    );
+    await idle();
+
+    expect(result.current.standing).toBeNull();
+  });
+
+  it("reads every three seconds while it waits, stops once connected and refreshes the bot's other reads", async () => {
+    vi.useFakeTimers();
+    const server = createServer({ telegram: WAITING });
+    const { result } = mountHook(server, EDITOR);
+    await advance(1);
+    expect(opsOf(server, "telegram.get")).toHaveLength(1);
+
+    await advance(2_990);
+    expect(opsOf(server, "telegram.get")).toHaveLength(1);
+    await advance(20);
+    expect(opsOf(server, "telegram.get")).toHaveLength(2);
+    expect(opsOf(server, "channels.list")).toHaveLength(1);
+
+    server.state.telegram = CONNECTED;
+    await advance(3_000);
+    await advance(10);
+    expect(result.current.standing?.kind).toBe("connected");
+    expect(opsOf(server, "channels.list")).toHaveLength(2);
+    const reads = opsOf(server, "telegram.get").length;
+    await advance(30_000);
+    expect(opsOf(server, "telegram.get")).toHaveLength(reads);
+  });
+
+  it("reads again on focus and on an unlocked resume, and not once unmounted", async () => {
+    const server = createServer({});
+    const { unmount } = await mountRead(server, EDITOR);
+    const reads = () => opsOf(server, "telegram.get").length;
+    await idle();
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(reads()).toBe(2));
+    await idle();
+
+    act(() => {
+      runnerHost.emitSystemResumed({
+        backgroundedForMs: 1_000,
+        screenLocked: true,
+      });
+      runnerHost.emitSystemResumed({
+        backgroundedForMs: 1_000,
+        screenLocked: false,
+      });
+    });
+    await waitFor(() => expect(reads()).toBe(3));
+    await idle();
+
+    unmount();
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      runnerHost.emitSystemResumed({
+        backgroundedForMs: 1_000,
+        screenLocked: false,
+      });
+    });
+    expect(reads()).toBe(3);
+  });
+});
+
+describe("codes", () => {
+  it("stands as waiting before the server answers, then holds the code and reuses it", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({ telegramClaimGate: gate.promise });
+    const { result } = await mountRead(server, EDITOR);
+
+    act(() => {
+      void result.current.openCode();
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(1),
+    );
+    expect(result.current.standing).toEqual({ kind: "waiting" });
+    expect(result.current.code).toBeNull();
+
+    await release(gate);
+    await waitFor(() => expect(result.current.code).not.toBeNull());
+    expect(result.current.code?.url).toBe(telegramCodeUrl(1));
+
+    const held = result.current.code;
+    await act(async () => {
+      expect(await result.current.openCode()).toEqual(held);
+    });
+    expect(opsOf(server, "telegram.claim")).toHaveLength(1);
+  });
+
+  it("sends one claim for two presses at once", async () => {
+    const server = createServer({});
+    const { result } = await mountRead(server, EDITOR);
+
+    await act(async () => {
+      await Promise.all([result.current.openCode(), result.current.openCode()]);
+    });
+    await idle();
+
+    expect(opsOf(server, "telegram.claim")).toHaveLength(1);
+  });
+
+  it("says how many bots there are at the limit, and tries past it", async () => {
+    const server = createServer({
+      telegramClaimFailure: { kind: "telegram_limit", count: 20 },
+    });
+    const { result } = await mountRead(server, EDITOR);
+
+    await act(async () => {
+      await result.current.openCode();
+    });
+    expect(result.current.standing).toEqual({ kind: "limit", count: 20 });
+
+    server.state.telegramClaimFailure = null;
+    await act(async () => {
+      await result.current.tryAnyway();
+    });
+    expect(
+      opsOf(server, "telegram.claim").map((claim) => claim.write.overLimit),
+    ).toEqual([false, true]);
+  });
+
+  it("shows the connected bot, and no message, for a claim refused as already connected", async () => {
+    const server = createServer({
+      telegramClaimFailure: { kind: "telegram_connected" },
+    });
+    const { result } = await mountRead(server, EDITOR);
+    server.state.telegram = CONNECTED;
+    const error = vi.spyOn(toast, "error");
+
+    await act(async () => {
+      await result.current.openCode();
+    });
+
+    await waitFor(() =>
+      expect(result.current.standing?.kind).toBe("connected"),
+    );
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("says no code came for any other refusal", async () => {
+    const server = createServer({
+      telegramClaimFailure: { kind: "unavailable" },
+    });
+    const { result } = await mountRead(server, EDITOR);
+
+    await act(async () => {
+      await result.current.openCode();
+    });
+
+    expect(result.current.standing).toEqual({ kind: "no_code" });
+  });
+
+  it("keeps the code on screen until the renewed one is there", async () => {
+    const server = createServer({});
+    const { result } = await mountRead(server, EDITOR);
+    await act(async () => {
+      await result.current.openCode();
+    });
+    const gate = Promise.withResolvers<void>();
+    server.state.telegramClaimGate = gate.promise;
+
+    act(() => result.current.renewCode());
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(2),
+    );
+    expect(result.current.code?.url).toBe(telegramCodeUrl(1));
+
+    await release(gate);
+    await waitFor(() =>
+      expect(result.current.code?.url).toBe(telegramCodeUrl(2)),
+    );
+  });
+
+  it("drops the row at once on a cancel before the code, then ends the claim's setup", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({ telegramClaimGate: gate.promise });
+    const { result } = await mountRead(server, EDITOR);
+    act(() => {
+      void result.current.openCode();
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(1),
+    );
+
+    act(() => result.current.cancel());
+    expect(result.current.standing).toEqual({ kind: "none" });
+    expect(opsOf(server, "telegram.cancel")).toEqual([]);
+
+    await release(gate);
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toEqual([
+        {
+          op: "telegram.cancel",
+          write: { ...BOT, setupId: TELEGRAM_SETUP_ID },
+        },
+      ]),
+    );
+    await idle();
+    expect(result.current.standing).toEqual({ kind: "none" });
+    expect(result.current.code).toBeNull();
+  });
+
+  it("claims again only after the cancel of the cancelled claim is over", async () => {
+    const claimGate = Promise.withResolvers<void>();
+    const cancelGate = Promise.withResolvers<void>();
+    const server = createServer({
+      telegramClaimGate: claimGate.promise,
+      telegramWriteGate: cancelGate.promise,
+    });
+    const { result } = await mountRead(server, EDITOR);
+    act(() => {
+      void result.current.openCode();
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(1),
+    );
+    act(() => result.current.cancel());
+    act(() => {
+      void result.current.openCode();
+    });
+    server.state.telegramClaimGate = null;
+
+    await release(claimGate);
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
+    );
+    expect(opsOf(server, "telegram.claim")).toHaveLength(1);
+
+    await release(cancelGate);
+    await waitFor(() =>
+      expect(result.current.code?.url).toBe(telegramCodeUrl(2)),
+    );
+    expect(writesOf(server).map((request) => request.op)).toEqual([
+      "telegram.claim",
+      "telegram.cancel",
+      "telegram.claim",
+    ]);
+  });
+
+  it("cancels the setup of the code it holds", async () => {
+    const server = createServer({});
+    const { result } = await mountRead(server, EDITOR);
+    await act(async () => {
+      await result.current.openCode();
+    });
+
+    act(() => result.current.cancel());
+
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.cancel")).toEqual([
+        {
+          op: "telegram.cancel",
+          write: { ...BOT, setupId: TELEGRAM_SETUP_ID },
+        },
+      ]),
+    );
+    expect(result.current.standing).toEqual({ kind: "none" });
+  });
+
+  it("drops a code whose setup a later read no longer waits for", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = createServer({});
+    const { result } = await mountRead(server, EDITOR);
+    await act(async () => {
+      await result.current.openCode();
+    });
+    await idle();
+    expect(result.current.code).not.toBeNull();
+
+    server.state.telegram = RAN_OUT;
+    await advance(10);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    await waitFor(() => expect(result.current.standing?.kind).toBe("ran_out"));
+    expect(result.current.code).toBeNull();
+  });
+
+  it("keeps a code while the only read is from before its claim", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = createServer({});
+    const { result } = await mountRead(server, EDITOR);
+    await idle();
+    await advance(10);
+    server.state.telegramReadFailure = { kind: "forbidden" };
+
+    await act(async () => {
+      await result.current.openCode();
+    });
+    await idle();
+
+    expect(opsOf(server, "telegram.get").length).toBeGreaterThan(1);
+    expect(result.current.standing).toEqual({ kind: "waiting" });
+    expect(result.current.code?.url).toBe(telegramCodeUrl(1));
+  });
+
+  it("starts clean for another bot", async () => {
+    const server = createServer({});
+    const view = await mountRead(server, EDITOR);
+    await act(async () => {
+      await view.result.current.openCode();
+    });
+    expect(view.result.current.code).not.toBeNull();
+
+    view.rerender({ ...EDITOR, bot: OTHER_BOT });
+    await waitFor(() =>
+      expect(view.result.current.standing?.kind).toBe("waiting"),
+    );
+
+    expect(view.result.current.code).toBeNull();
+  });
+});
+
+interface WriteRow {
+  readonly name: string;
+  readonly before: TelegramChannelResponse;
+  readonly press: (telegram: BotTelegram) => void;
+  readonly request: BotConnectorSettingsRequest;
+  /** What shows while the answer is on its way. */
+  readonly shows: (telegram: BotTelegram) => void;
+  readonly failed: string;
+}
+
+function standsAs(kind: TelegramStanding["kind"]) {
+  return (telegram: BotTelegram) => expect(telegram.standing?.kind).toBe(kind);
+}
+
+const INSTALL = { ...BOT, installKey: TELEGRAM_INSTALL_KEY };
+const SETUP = { ...BOT, setupId: TELEGRAM_SETUP_ID };
+
+const WRITES: readonly WriteRow[] = [
+  {
+    name: "Finish",
+    before: UNFINISHED,
+    press: (telegram) => telegram.finish(),
+    request: { op: "telegram.finish", write: SETUP },
+    shows: (telegram) => expect(telegram.finishing).toBe(true),
+    failed: "Couldn’t connect. Try again.",
+  },
+  {
+    name: "Dismiss of a code that ran out",
+    before: RAN_OUT,
+    press: (telegram) => telegram.dismiss(),
+    request: { op: "telegram.dismiss", write: SETUP },
+    shows: standsAs("none"),
+    failed: "Couldn’t dismiss. Try again.",
+  },
+  {
+    name: "Dismiss of an unfinished bot",
+    before: UNFINISHED,
+    press: (telegram) => telegram.dismiss(),
+    request: { op: "telegram.dismiss", write: SETUP },
+    shows: standsAs("none"),
+    failed: "Couldn’t dismiss. Try again.",
+  },
+  {
+    name: "Dismiss of a deleted bot",
+    before: GONE,
+    press: (telegram) => telegram.dismiss(),
+    request: { op: "telegram.dismiss", write: INSTALL },
+    shows: standsAs("none"),
+    failed: "Couldn’t dismiss. Try again.",
+  },
+  {
+    name: "the switch",
+    before: CONNECTED,
+    press: (telegram) => telegram.setEnabled(false),
+    request: {
+      op: "channels.update",
+      write: { ...INSTALL, provider: "telegram", enabled: false },
+    },
+    shows: (telegram) =>
+      expect(telegram.standing).toMatchObject({ enabled: false }),
+    failed: "Couldn’t turn Telegram off. Try again.",
+  },
+  {
+    name: "Turn on for groups",
+    before: CANNOT_READ,
+    press: (telegram) => telegram.enableGroups(),
+    request: { op: "telegram.enable-groups", write: INSTALL },
+    shows: (telegram) => expect(telegram.notices).toEqual([]),
+    failed: "Couldn’t turn it on. Try again.",
+  },
+  {
+    name: "Remove",
+    before: CONNECTED,
+    press: (telegram) => telegram.remove(),
+    request: { op: "telegram.remove", write: INSTALL },
+    shows: standsAs("none"),
+    failed: "Couldn’t remove Telegram. Try again.",
+  },
+];
+
+describe("writes", () => {
+  it.each(WRITES)(
+    "shows $name before the answer, and puts it back with a toast when it fails",
+    async (row) => {
+      const gate = Promise.withResolvers<void>();
+      const server = createServer({
+        telegram: row.before,
+        telegramWriteGate: gate.promise,
+        telegramWriteFailure: { kind: "unavailable" },
+        channelUpdateGate: gate.promise,
+        channelUpdateFailure: { kind: "unavailable" },
+      });
+      const error = vi.spyOn(toast, "error");
+      const { result } = await mountRead(server, EDITOR);
+      await idle();
+      const stood = result.current.standing;
+
+      act(() => row.press(result.current));
+      await waitFor(() => expect(writesOf(server)).toEqual([row.request]));
+      row.shows(result.current);
+
+      await release(gate);
+      await waitFor(() => expect(error).toHaveBeenCalledWith(row.failed));
+      await idle();
+      expect(result.current.standing).toEqual(stood);
+      expect(result.current.notices).toEqual(row.before.notices);
+      expect(result.current.finishing).toBe(false);
+    },
+  );
+
+  it.each([
+    ["no_app", { kind: "unavailable" }],
+    ["no_code", { kind: "unavailable" }],
+    ["limit", { kind: "telegram_limit", count: 20 }],
+  ] as const)(
+    "dismisses this window's own %s without a request",
+    async (kind, failure) => {
+      const server = createServer({ telegramClaimFailure: failure });
+      const { result } = await mountRead(server, EDITOR);
+      await act(async () => {
+        if (kind === "no_app") result.current.needApp();
+        else await result.current.openCode();
+      });
+      expect(result.current.standing?.kind).toBe(kind);
+      const sent = writesOf(server).length;
+
+      act(() => result.current.dismiss());
+
+      expect(result.current.standing).toEqual({ kind: "none" });
+      expect(writesOf(server)).toHaveLength(sent);
+    },
+  );
+
+  it.each([
+    ["a connected bot", CONNECTED],
+    ["an unfinished one", UNFINISHED],
+    ["one that waits", WAITING],
+  ])("sends nothing without edit access for %s", async (_name, telegram) => {
+    const server = createServer({ telegram });
+    const { result } = await mountRead(server, {
+      ...EDITOR,
+      canEdit: false,
+    });
+
+    await act(async () => {
+      const current = result.current;
+      await current.openCode();
+      await current.tryAnyway();
+      current.renewCode();
+      current.cancel();
+      current.finish();
+      current.dismiss();
+      current.setEnabled(false);
+      current.enableGroups();
+      current.remove();
+    });
+    await idle();
+
+    expect(writesOf(server)).toEqual([]);
+  });
+});
