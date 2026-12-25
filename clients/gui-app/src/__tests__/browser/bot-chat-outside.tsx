@@ -18,6 +18,11 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import {
+  INCIDENT,
+  incidentMessage,
+} from "@/components/chat/__tests__/incident-fixtures";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
@@ -73,6 +78,8 @@ import "@/index.css";
  * `ChatMessages` under the bubble view's skin. `?view=` picks what it shows:
  * `rows`, `fold`, `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
  * `cant`, `added`, `dismissed`), `lines`, `lines-permissions` and `raise`.
+ * `incidents` is a card of five PagerDuty incidents with one of them resolved,
+ * and `incidents-resolved` a day of resolved ones before an open one.
  * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
  */
 const { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID } = REQUEST_IDS;
@@ -279,6 +286,77 @@ function foldTranscript(): ChatMessage[] {
   ];
 }
 
+/** What broke, and the PagerDuty service it is of. */
+type Broken = readonly [title: string, service: string];
+
+const STORM: ReadonlyArray<Broken> = [
+  ["Checkout API error rate above 5%", "checkout-api"],
+  ["Payments webhook retries", "payments"],
+  ["Search latency above 2 s", "search"],
+  ["Checkout API slow responses", "checkout-api"],
+  ["Payments queue is not draining", "payments"],
+];
+
+/** What PagerDuty tells `at` the minute given: `broken`, a minute apart, each by its number from `first` on. */
+function incidents(
+  at: number,
+  first: number,
+  broken: ReadonlyArray<Broken>,
+  told: "triggered" | "resolved",
+): ChatMessage[] {
+  return broken.map(([title, service], offset) =>
+    incidentMessage(at + offset, START + (at + offset) * MINUTE, {
+      ...INCIDENT,
+      title,
+      url: `https://acme.pagerduty.com/incidents/Q${String(first + offset)}`,
+      reference: `#${String(first + offset)}`,
+      facts: [`Incident ${told}`, "High", service],
+    }),
+  );
+}
+
+/** The bot's message to the person about the event of message `about`. */
+function wrote(index: number, about: number, text: string): ChatMessage {
+  return turn(index, [
+    {
+      ...sendTool(`wrote-${String(index)}`, text),
+      answersEvent: { messageId: `message-${String(about)}` },
+    },
+  ]);
+}
+
+function incidentsTranscript(): ChatMessage[] {
+  return [
+    ...incidents(0, 27, STORM, "triggered"),
+    wrote(5, 0, "One database failover caused all five."),
+    ...incidents(6, 27, STORM.slice(0, 1), "resolved"),
+    wrote(7, 6, "The first one is over. Four are still open."),
+  ];
+}
+
+function resolvedIncidentsTranscript(): ChatMessage[] {
+  const checkout = STORM.map(([title]): Broken => [title, "checkout-api"]);
+  const search: ReadonlyArray<Broken> = [
+    ["Search latency above 2 s", "search"],
+  ];
+  return [
+    ...incidents(0, 20, search, "triggered"),
+    wrote(1, 0, "A slow query, gone since the cache filled."),
+    ...incidents(2, 20, search, "resolved"),
+    turn(3, []),
+    ...incidents(4, 27, STORM, "triggered"),
+    wrote(9, 4, "One database failover caused all five."),
+    ...incidents(10, 27, STORM, "resolved"),
+    turn(15, []),
+    ...incidents(16, 40, checkout, "triggered"),
+    wrote(21, 16, "The deploy was rolled back."),
+    ...incidents(22, 40, checkout, "resolved"),
+    turn(27, []),
+    ...incidents(28, 50, STORM.slice(0, 1), "triggered"),
+    wrote(29, 28, "Checkout errors started two minutes after the deploy."),
+  ];
+}
+
 const ASK_STATE = VIEW.startsWith("ask-") ? VIEW.slice("ask-".length) : null;
 
 function askTranscript(state: string): ChatMessage[] {
@@ -378,6 +456,8 @@ function raiseTranscript(): ChatMessage[] {
 function transcript(): ChatMessage[] {
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
   if (VIEW === "fold") return foldTranscript();
+  if (VIEW === "incidents") return incidentsTranscript();
+  if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
   if (VIEW === "raise") return raiseTranscript();
   if (VIEW.startsWith("lines")) return linesTranscript();
   return rowsTranscript();

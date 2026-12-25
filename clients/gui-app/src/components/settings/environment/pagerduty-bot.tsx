@@ -1,7 +1,11 @@
-import type { ReactNode } from "react";
+import { use, type ComponentProps, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import type { ConnectorScopeCounts } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBotKey,
+  ConnectorScopeCounts,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useConnectorCounts } from "@/hooks/bot-connectors/use-connector-counts-query";
@@ -182,6 +186,30 @@ export function PagerDutyWeek(props: {
   return week === null ? null : `Last 7 days: ${week}`;
 }
 
+/** Opens the bot's chat with the ask in its message box, for the person to send. */
+export function TryIncidentButton(props: {
+  readonly bot: ConnectorBotKey;
+  readonly variant: ComponentProps<typeof Button>["variant"];
+  readonly className: string | undefined;
+  readonly disabled: boolean;
+}): ReactNode {
+  const { bot, variant, className, disabled } = props;
+  const { draft } = useUsageBotLinks();
+  const leave = use(LeaveBotSettingsContext);
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant={variant}
+      className={className}
+      disabled={disabled}
+      onClick={() => leave(() => draft(bot, TRY_AN_INCIDENT))}
+    >
+      Try an incident
+    </Button>
+  );
+}
+
 /** What a person can do with a bot they just gave PagerDuty to. */
 export function AddedBotActions(props: {
   readonly bot: ConnectorUsageBot;
@@ -190,7 +218,7 @@ export function AddedBotActions(props: {
   readonly onDone: () => void;
 }): ReactNode {
   const { bot, added, onDone } = props;
-  const { editing, edit, draft } = useUsageBotLinks();
+  const { editing, edit } = useUsageBotLinks();
   const { applyTriggerChange, pending, failed } = useTriggerChanges({
     taskId: bot.taskId,
     botOwnerKey: bot.botOwnerKey,
@@ -216,14 +244,12 @@ export function AddedBotActions(props: {
         )}
       </BotStanding>
       <BotActions>
-        <Button
-          type="button"
-          size="sm"
+        <TryIncidentButton
+          bot={bot}
+          variant="default"
+          className={undefined}
           disabled={undoing}
-          onClick={() => draft(bot, TRY_AN_INCIDENT)}
-        >
-          Try an incident
-        </Button>
+        />
         <Button
           type="button"
           size="sm"

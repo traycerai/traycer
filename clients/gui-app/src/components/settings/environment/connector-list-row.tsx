@@ -60,11 +60,14 @@ export function ConnectorRow(props: {
  * On a narrow list, a row's "⋯" or "✕" leaves the line of buttons for the top
  * right corner, and only the name keeps clear of it, so the line under the name
  * has the row's width. It stays where it is in the document, so the keyboard
- * reaches it after the buttons. "✕" is level with the name, since at the
- * height of "⋯" it would touch a long line under it.
+ * reaches it after the buttons. It is level with the name, and small enough
+ * that its box and focus ring end above the letters of a long line under it.
+ * What it takes a press on is larger. While the other buttons fit beside the
+ * name, "⋯" is level with them instead: the head is then lower than the height
+ * its `clamp()` starts from, and higher once they take a line of their own.
  */
 const HEAD_CORNER =
-  "relative @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:has-data-[connector-corner=dismiss]:**:data-connector-name:pr-9.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-[connector-corner=menu]:top-3 @max-[560px]:**:data-[connector-corner=dismiss]:top-1 @max-[560px]:**:data-connector-corner:right-3";
+  "relative @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:has-data-[connector-corner=dismiss]:**:data-connector-name:pr-9.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:top-1.25 @max-[560px]:**:data-[connector-corner=menu]:not-only:top-[clamp(--spacing(1.25),(--spacing(18)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-3";
 
 /*
  * Buttons beside the corner control end with a gap its size. Where the two

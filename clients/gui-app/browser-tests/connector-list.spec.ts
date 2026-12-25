@@ -667,14 +667,18 @@ async function box(
   };
 }
 
-/** PagerDuty\x27s "⋯" or "✕" is at the row\x27s top right, beside the name. */
+/** PagerDuty's "⋯" or "✕" is at the row's top right, beside the name. */
 async function expectCorner(page: Page, control: string): Promise<void> {
   const row = connector(page, "pagerduty");
   const corner = await box(buttonIn(page, "pagerduty", control));
   const name = await box(row.getByText("PagerDuty", { exact: true }).first());
   expect(Math.round((await box(row)).right - corner.right)).toBe(12);
-  expect(corner.top).toBeLessThan(name.bottom);
-  expect(corner.bottom).toBeGreaterThan(name.top);
+  // Level with the name, and off the letters of the line below, which start a
+  // few pixels into the line's box.
+  expect(
+    Math.abs(corner.top + corner.bottom - name.top - name.bottom),
+  ).toBeLessThanOrEqual(2);
+  expect(corner.bottom - name.bottom).toBeLessThanOrEqual(3.5);
 }
 
 /** The state line, and that no button stands beside it. */
@@ -717,7 +721,7 @@ for (const width of [390, 320]) {
     expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
   });
 
-  test(`at ${width}, a refused Connect gives its line the row\x27s width and keeps ✕ beside the name`, async ({
+  test(`at ${width}, a refused Connect gives its line the row's width and keeps ✕ beside the name`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -776,15 +780,19 @@ test("a row that fits a phone keeps its bots beside its name", async ({
     connector(page, "slack").getByText("Slack", { exact: true }),
   );
 
-  expect((await box(buttonIn(page, "slack", "3 bots"))).top).toBeLessThan(
-    name.bottom + 8,
-  );
-  // GitHub's account line, too: its "⋯" stays level with the button before it.
+  const bots = await box(buttonIn(page, "slack", "3 bots"));
+  expect(bots.top).toBeLessThan(name.bottom + 8);
+  // "⋯" stays level with the button before it, on GitHub's account line too.
   const repositories = await box(buttonIn(page, "github", "12 repositories"));
-  const menu = await box(
-    connector(page, "github").locator("[data-connector-menu]").last(),
-  );
-  expect(menu.top + menu.bottom).toBe(repositories.top + repositories.bottom);
+  for (const [id, before] of [
+    ["slack", bots],
+    ["github", repositories],
+  ] as const) {
+    const menu = await box(
+      connector(page, id).locator("[data-connector-menu]").last(),
+    );
+    expect(menu.top + menu.bottom).toBe(before.top + before.bottom);
+  }
 });
 
 test("on a desktop ⋯ stays in the line of buttons", async ({ page }) => {

@@ -627,6 +627,7 @@ function messageNoteCopy(note: ExternalMessageNote): ExternalMessageNote {
 type EventTrigger = ExternalMessageEvent["triggers"][number];
 type EventBatch = NonNullable<ExternalMessageEvent["batch"]>;
 type EventWait = NonNullable<ExternalMessageEvent["waited"]>;
+type EventState = NonNullable<ExternalMessageEvent["state"]>;
 
 function messageEventCopy(
   event: ExternalMessageEvent,
@@ -644,6 +645,10 @@ function messageEventCopy(
     offAt: event.waited.offAt,
     onAt: event.waited.onAt,
   };
+  const state: Every<EventState> | undefined = event.state && {
+    resolved: event.state.resolved,
+    at: event.state.at,
+  };
   return {
     title: event.title,
     url: event.url,
@@ -654,6 +659,7 @@ function messageEventCopy(
     ),
     batch,
     waited,
+    state,
   };
 }
 

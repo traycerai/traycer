@@ -50,6 +50,25 @@ describe("usedReplyNextSteps", () => {
     expect(used.get("reply-1")).toEqual(new Set(["Go ahead"]));
   });
 
+  it.each([
+    ["$review the diff", "/review the diff"],
+    ["/Review the diff", "/review the diff"],
+    ["$Review", "/review"],
+    ["$20 for the migration is fine", "$20 for the migration is fine"],
+  ])("marks the step %j, sent as %j", (step, sent) => {
+    const messages = [replyOffering("reply-1", REPLY_AT, [step, "/rebase"])];
+    const inTranscript = usedReplyNextSteps(
+      [...messages, personSaid("sent", sent, REPLY_AT + 10, {})],
+      [],
+    );
+    const queued = usedReplyNextSteps(messages, [
+      { text: sent, sentAt: REPLY_AT + 10 },
+    ]);
+
+    expect(inTranscript.get("reply-1")).toEqual(new Set([step]));
+    expect(queued.get("reply-1")).toEqual(new Set([step]));
+  });
+
   it("marks a step that is still queued or held, unless it was sent before the reply", () => {
     const used = usedReplyNextSteps(
       [replyOffering("reply-1", REPLY_AT, ["Go ahead", "Hold off"])],

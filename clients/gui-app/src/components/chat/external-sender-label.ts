@@ -5,7 +5,10 @@ import type {
   OutsidePostCount,
   TriedEvent,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierClockLabel,
+  courierClockLabelSince,
+} from "@/components/courier/courier-time-label";
 import {
   formatAbsoluteDateTime,
   formatClockTime,
@@ -179,19 +182,51 @@ export function eventFactsHoldTime(sender: ExternalMessage["sender"]): boolean {
   return sender.provider === "pagerduty";
 }
 
+/** What happened, as an event's card says it first: "Incident resolved". */
+export function externalEventKind({ facts }: ExternalEvent): string {
+  return facts.length === 0 ? "" : facts[0];
+}
+
+/**
+ * What the service has told of an event since `at`, when it happened, without
+ * a message of its own. `null` when that is nothing newer.
+ */
+export function eventStateSince(
+  { state }: ExternalEvent,
+  at: number,
+): NonNullable<ExternalEvent["state"]> | null {
+  return state !== undefined &&
+    state.at > at &&
+    hasRenderableMessageTime(state.at)
+    ? state
+    : null;
+}
+
+/** "Resolved at 14:40", or "" when nothing newer than the event is known. */
+export function eventStateWords(event: ExternalEvent, at: number): string {
+  const state = eventStateSince(event, at);
+  return state === null
+    ? ""
+    : `${state.resolved ? "Resolved" : "Reopened"} at ${courierClockLabelSince(state.at, at)}`;
+}
+
 export function externalEventLines(
   sender: ExternalMessage["sender"],
   event: ExternalEvent,
   at: number,
 ): ExternalEventLines {
-  const [kind, ...about] = event.facts;
   return {
     title: connectorHeaderLabel(event.title),
     facts: factsLine(
       eventFactsHoldTime(sender) &&
         event.facts.length > 0 &&
         hasRenderableMessageTime(at)
-        ? [kind, courierClockLabel(at), ...about]
+        ? [
+            externalEventKind(event),
+            courierClockLabel(at),
+            eventStateWords(event, at),
+            ...event.facts.slice(1),
+          ]
         : event.facts,
     ),
   };

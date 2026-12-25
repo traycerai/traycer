@@ -6,9 +6,15 @@ import {
   type RefObject,
 } from "react";
 import { Bot, Pencil, Trash2 } from "lucide-react";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
-import { PagerDutyTriggerLines } from "@/components/task-bots/bot-triggers/pagerduty-trigger-lines";
+import {
+  PagerDutyTriggerLines,
+  PagerDutyTriggerTry,
+} from "@/components/task-bots/bot-triggers/pagerduty-trigger-lines";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -84,14 +90,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
               {account}
             </span>
           )}
-          <Receiver
-            taskId={binding.taskId}
-            chatId={
-              binding.receiverChatId === bot.botChatId
-                ? null
-                : (binding.receiverChatId ?? null)
-            }
-          />
+          <Receiver taskId={binding.taskId} chatId={headingReceiver(binding)} />
         </span>
         {lines.map((line) => (
           <span
@@ -125,6 +124,10 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
         className={cn(
           "flex shrink-0 items-center gap-1 pointer-coarse:gap-3",
           stacked && "w-full justify-end gap-3",
+          // Four controls have to fit the narrowest phone.
+          stacked &&
+            binding.provider === "pagerduty" &&
+            "gap-2 pointer-coarse:gap-2",
         )}
       >
         {item.pending ? (
@@ -148,7 +151,8 @@ function Controls(
 ): ReactNode {
   const { item, service, live, name, disabled, onChange } = props;
   const { binding, removed, pending } = item;
-  const { id, paused } = binding;
+  const { id, paused, provider } = binding;
+  const read = live && props.shown;
   if (removed)
     return (
       <Button
@@ -170,6 +174,14 @@ function Controls(
   const removable = removal !== null && (removal.keep === null || live);
   return (
     <>
+      {provider === "pagerduty" ? (
+        <PagerDutyTriggerTry
+          binding={binding}
+          hostId={props.hostId}
+          read={read}
+          disabled={disabled}
+        />
+      ) : null}
       {live &&
       props.supportsPause &&
       canPauseBinding(service, binding.triggers) ? (
@@ -250,6 +262,14 @@ function standingOf(
   if (binding.provider === "pagerduty") return "";
   const origin = binding.origin === "chat" ? "From chat" : "By hand";
   return author === null ? origin : `${origin} · ${author}`;
+}
+
+/** The chat a row's heading names. PagerDuty's lines link to theirs instead. */
+function headingReceiver(binding: ConnectorBindingDetails): string | null {
+  const { provider, receiverChatId, botChatId } = binding;
+  return provider === "pagerduty" || receiverChatId === botChatId
+    ? null
+    : (receiverChatId ?? null);
 }
 
 /** The agent of the bot that gets the events, where that isn't the bot. */
