@@ -122,7 +122,7 @@ function TaskLabelsPanelSubmenu(props: TaskLabelsSubmenuProps): ReactNode {
       >
         <TaskLabelsPanel
           target={props}
-          surface={{ kind: "menu", dropdown: props.dropdown }}
+          surface="menu"
           autoFocusSearch
           onExit={exit}
           handleRef={panelHandle}

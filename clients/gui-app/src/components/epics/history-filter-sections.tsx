@@ -152,7 +152,6 @@ export function useHistoryFilterSections(input: {
       onSearchChange,
       names: whole.data?.organizationFacets?.labelNames ?? NO_LABEL_NAMES,
       catalog: catalog ?? [],
-      userId: organization?.userId ?? null,
       combinesWithKinds: supportsV14,
       status: labelReadStatus(organization?.supported === true, whole),
     }),
@@ -275,7 +274,6 @@ function labelSection(
   input: SectionInput & {
     readonly names: ReadonlyArray<string>;
     readonly catalog: ReadonlyArray<LabelDefinition>;
-    readonly userId: string | null;
     readonly combinesWithKinds: boolean;
     readonly status: string | null;
   },
@@ -284,7 +282,7 @@ function labelSection(
   const selectedNames = search.labelNames ?? [];
   const selectedKeys = new Set(selectedNames.map(labelNameKey));
   const definitions = new Map<string, LabelDefinition>();
-  for (const label of [...input.catalog].sort(compareLabels(input.userId))) {
+  for (const label of [...input.catalog].sort(compareLabels)) {
     const key = labelNameKey(label.name);
     if (!definitions.has(key)) definitions.set(key, label);
   }

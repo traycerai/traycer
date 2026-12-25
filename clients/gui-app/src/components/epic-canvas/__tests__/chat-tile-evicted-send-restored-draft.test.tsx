@@ -40,6 +40,10 @@ const ANOTHER_TEAMS: ChatSourceFixture = {
   ownerUserId: "env-team-not-listed",
   starterUserId: SAVED_CREATOR_USER_ID,
 };
+const STARTED_BY_A_TEAMMATE: ChatSourceFixture = {
+  ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
+  starterUserId: "creator-elsewhere",
+};
 
 /** The list of teams has not answered; answers with the viewer's team. */
 function holdTeams(): () => void {
@@ -166,18 +170,29 @@ describe("the text a restarted window holds for a chat its computer dropped", ()
     await expectBoxGoneAndTextKept();
   });
 
-  it("is kept as the draft, with no box, when the chat is a worker's", async () => {
-    await typeInRestartedWindow(TEAM_CREATOR_CHAT_SOURCE);
-    openStreamWith(
-      streams[0],
-      {
-        chatRole: { kind: "agent" },
-        accessVerdict: { kind: "refused", code: "agent" },
-      },
-      POOL_VIEWER_ACCESS,
-      TEAM_ENVIRONMENT_OWNER_ID,
-    );
+  // The copy names the refusal's reason to the chat's starter alone.
+  it.each([
+    { viewer: "started it", source: TEAM_CREATOR_CHAT_SOURCE, code: "agent" },
+    {
+      viewer: "is in its team",
+      source: STARTED_BY_A_TEAMMATE,
+      code: "not-owner",
+    },
+  ] as const)(
+    "is kept as the draft, with no box, when the chat is a worker's and the viewer $viewer",
+    async ({ source, code }) => {
+      await typeInRestartedWindow(source);
+      openStreamWith(
+        streams[0],
+        {
+          chatRole: { kind: "agent" },
+          accessVerdict: { kind: "refused", code },
+        },
+        POOL_VIEWER_ACCESS,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
 
-    await expectBoxGoneAndTextKept();
-  });
+      await expectBoxGoneAndTextKept();
+    },
+  );
 });

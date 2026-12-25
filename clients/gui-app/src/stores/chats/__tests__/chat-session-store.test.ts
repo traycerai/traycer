@@ -14775,6 +14775,82 @@ describe("preSnapshotRetries", () => {
     harness.handle.dispose();
   });
 
+  /** Two failed attempts the host said `CHAT_OPEN_FAILED` of. */
+  function refuseTwice(callbacks: ChatStreamCallbacks): void {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      callbacks.onConnectionStatus(
+        "reconnecting",
+        null,
+        {
+          code: "CHAT_OPEN_FAILED",
+          reason: "CHAT_OPEN_FAILED: host refused to open this chat",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+        },
+        null,
+      );
+    }
+  }
+
+  it("drops the code and reason of the refusals before a close for good, and keeps their count", () => {
+    const harness = createHarness();
+    const callbacks = harness.callbacks();
+    refuseTwice(callbacks);
+    const refused = preSnapshotRetries(harness);
+    expect(refused.code).toBe("CHAT_OPEN_FAILED");
+
+    callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_STORE_UNUSABLE",
+          reason: "CHAT_STORE_UNUSABLE: nope",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+
+    expect(preSnapshotRetries(harness)).toEqual({
+      count: 2,
+      firstAt: refused.firstAt,
+      firstElapsedAt: refused.firstElapsedAt,
+      code: null,
+      reason: null,
+    });
+    harness.handle.dispose();
+  });
+
+  it.each([
+    {
+      what: "a caller's close",
+      happens: (callbacks: ChatStreamCallbacks) =>
+        callbacks.onConnectionStatus("closed", { kind: "caller" }, null, null),
+    },
+    {
+      what: "a plain reconnect",
+      happens: (callbacks: ChatStreamCallbacks) =>
+        callbacks.onConnectionStatus("reconnecting", null, null, null),
+    },
+  ])("keeps the code and reason over $what", ({ happens }) => {
+    const harness = createHarness();
+    const callbacks = harness.callbacks();
+    refuseTwice(callbacks);
+
+    happens(callbacks);
+
+    expect(preSnapshotRetries(harness)).toMatchObject({
+      code: "CHAT_OPEN_FAILED",
+      reason: "CHAT_OPEN_FAILED: host refused to open this chat",
+    });
+    harness.handle.dispose();
+  });
+
   it("retry() keeps the streak going instead of restarting it", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();

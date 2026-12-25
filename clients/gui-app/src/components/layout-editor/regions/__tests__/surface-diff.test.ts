@@ -45,7 +45,7 @@ function withArrangement(
   };
 }
 
-// Home tab carries no Position row and topBar owns no order group
+// No topBar region carries a Position row and topBar owns no order group
 // (`SURFACE_ORDER_GROUPS.topBar` is empty), so topBar has no region-level
 // "Position move" distinct from its surface-only fields. Chat has one
 // order-less region with a Position row (Minimap) and it reads the very field
@@ -55,7 +55,7 @@ function withArrangement(
 // or an order moved.
 const LIT_CASES: ReadonlyArray<LitCase> = [
   {
-    name: "topBar: a value change on its one region (Home tab)",
+    name: "topBar: a value change on a region (Home tab)",
     surface: "topBar",
     snapshot: withOverrides({ homeTab: { shown: "shown" } }),
   },
