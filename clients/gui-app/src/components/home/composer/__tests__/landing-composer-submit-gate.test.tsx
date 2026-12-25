@@ -367,6 +367,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
   return {
     useComposerRunSettingsStore,
     selectGlobalLastRunSettings: () => null,
+    selectHostRunSettings: () => null,
   };
 });
 
