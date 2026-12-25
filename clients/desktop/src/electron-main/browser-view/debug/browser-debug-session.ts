@@ -67,6 +67,7 @@ import {
   hasForeignFrame,
 } from "./guest-embed-question";
 import { isViewerWheel } from "./viewer-wheel";
+import { RefusedTap, type RefusedTapClick } from "./refused-tap";
 import { windowTouchOf } from "./window-touch";
 import { UnansweredInput } from "./unanswered-input";
 import { FileChooserInterception } from "./file-chooser-interception";
@@ -140,6 +141,12 @@ export interface BrowserDebugLease {
   release(): void;
 }
 
+/** `sessionId` is an embedded page's, or undefined for the tab's own. */
+type BindingCalledListener = (
+  params: Record<string, unknown>,
+  sessionId: string | undefined,
+) => void;
+
 /** `refusal` is read as the press is sent: a reason it gives drops the click. */
 type LongPressContextMenuDispatcher = (
   clientX: number,
@@ -195,14 +202,13 @@ export class BrowserDebugSession {
   /** The person's own, apart from the pages an agent presses in. */
   private readonly personFrames: BrowserPointerFrames;
   private readonly touchFrames: DesktopTouchFrames;
+  private readonly refusedTap = new RefusedTap();
   private readonly touchZoom: DesktopTouchZoom;
   private readonly touchGestures: DesktopTouchGestures;
   private readonly zoomedDrag: DesktopZoomedDrag;
   private readonly unansweredInput: UnansweredInput;
   private contextMenuDispatcher: LongPressContextMenuDispatcher | null = null;
-  private readonly bindingCalledListeners = new Set<
-    (params: Record<string, unknown>) => void
-  >();
+  private readonly bindingCalledListeners = new Set<BindingCalledListener>();
   private readonly physicalRetireListeners = new Set<() => void>();
   private readonly mutationRetireListeners = new Set<() => void>();
   private readonly messageListener = (...args: unknown[]) => {
@@ -341,6 +347,9 @@ export class BrowserDebugSession {
       settleTouch: () => {
         void this.settleTouch();
       },
+      enterEmbed: (sessionId) => {
+        this.touchGestures.installInEmbed(sessionId);
+      },
     });
     this.touchZoom = new DesktopTouchZoom({
       isReady: () => this.isReady(),
@@ -461,6 +470,7 @@ export class BrowserDebugSession {
   /** The tab shows another document, and none of its embedded pages is left. */
   notifyDocumentCommitted(): void {
     this.touchGestures.documentCommitted();
+    this.refusedTap.forget();
     for (const sessionId of Array.from(this.documentEnds.keys()))
       this.endDocument(sessionId);
     void this.touchFrames.cancelActiveTouch();
@@ -806,6 +816,8 @@ export class BrowserDebugSession {
     // What the tab's touch and layout were last asked for is put back later.
     this.touchRevision += 1;
     this.failCommandsInFlight();
+    // While the page can still be told.
+    this.touchGestures.dropHandleDrag();
     const letGo = this.touchFrames.letGo();
     if (letGo === null) {
       this.replaceAttachment();
@@ -1054,9 +1066,7 @@ export class BrowserDebugSession {
     if (this.isReady()) this.frameRoutes.syncFileChooserInterception();
   }
 
-  onBindingCalled(
-    listener: (params: Record<string, unknown>) => void,
-  ): () => void {
+  onBindingCalled(listener: BindingCalledListener): () => void {
     if (this.disposed) return () => undefined;
     this.bindingCalledListeners.add(listener);
     if (this.isAttached()) this.startListening();
@@ -1236,7 +1246,14 @@ export class BrowserDebugSession {
       if (target.kind === "root" && command.kind === "cdpDispatchTouchEvent") {
         let outcome: DesktopTouchDispatchOutcome = {};
         await dispatchCuratedCdp(async (method, params) => {
-          const isStart = await this.awaitTouchStart(command);
+          const held = this.refusedTap.take(command, command.timestamp);
+          if (held === "refused") {
+            this.touchFrames.noteRefused(command.touchPoints);
+            throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+          }
+          if (held === "kept") return {};
+          const start = await this.awaitTouchStart(command, issuedAt);
+          if (start === "held") return {};
           try {
             outcome = await this.touchFrames.inTurn(
               command.type,
@@ -1257,7 +1274,7 @@ export class BrowserDebugSession {
             this.touchGestures.touchFailed(command);
             throw error;
           } finally {
-            if (isStart) this.touchFrames.setStarting(false);
+            if (start === "first") this.touchFrames.setStarting(false);
           }
           return {};
         }, command);
@@ -1368,16 +1385,23 @@ export class BrowserDebugSession {
     }
   }
 
+  /** A tap that {@link awaitTouchStart} held and has since lifted, to click. */
+  takeRefusedTap(): RefusedTapClick | null {
+    return this.refusedTap.takeClick();
+  }
+
   /**
-   * Waits until a first finger may go to the page. False for any other step.
-   * One that another tab keeps out for too long is refused as if its page had
-   * gone: the host then drops the whole press, and nothing else.
+   * Waits until a first finger may go to the page: "other" for any other step.
+   * One that another tab keeps out for too long is "held" when it is alone, for
+   * {@link RefusedTap}. Any other is refused as if its page had gone: the host
+   * then drops the whole press, and nothing else.
    */
   private async awaitTouchStart(
-    command: Pick<DesktopTouchInput, "type" | "touchPoints">,
-  ): Promise<boolean> {
+    command: DispatchTouchCommand,
+    issuedAt: number,
+  ): Promise<"first" | "held" | "other"> {
     if (command.type !== "touchStart" || this.touchFrames.hasFinger())
-      return false;
+      return "other";
     if (this.touchFrames.isRefusedAddition(command.touchPoints)) {
       this.touchFrames.noteRefused(command.touchPoints);
       throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
@@ -1387,10 +1411,7 @@ export class BrowserDebugSession {
     const end = performance.now() + OTHER_TAB_WAIT_MS;
     while (!this.touchFrames.takeWindow()) {
       const remaining = end - performance.now();
-      if (remaining <= 0) {
-        this.touchFrames.noteRefused(command.touchPoints);
-        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-      }
+      if (remaining <= 0) return this.holdRefusedStart(command, issuedAt);
       const stop = AbortSignal.any([
         this.attachmentEnd.signal,
         this.sessionEnd.signal,
@@ -1399,15 +1420,22 @@ export class BrowserDebugSession {
         windowTouchOf(this.webContents).whenLeft(remaining, stop),
         "Browser debugger detached during command",
       );
-      if (!hasLeft) {
-        this.touchFrames.noteRefused(command.touchPoints);
-        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-      }
+      if (!hasLeft) return this.holdRefusedStart(command, issuedAt);
       await this.touchStartHeld();
     }
     if (this.touchFrames.hasLeft()) void this.settleTouch();
     this.touchFrames.setStarting(true);
-    return true;
+    return "first";
+  }
+
+  private holdRefusedStart(
+    command: DispatchTouchCommand,
+    issuedAt: number,
+  ): "held" {
+    if (this.refusedTap.hold(command, command.timestamp, issuedAt))
+      return "held";
+    this.touchFrames.noteRefused(command.touchPoints);
+    throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
   }
 
   private async touchStartHeld(): Promise<void> {
@@ -2464,7 +2492,10 @@ export class BrowserDebugSession {
     if (this.viewportDensityPending?.override === override)
       return this.viewportDensityPending.promise;
     if (this.viewportDensityApplied === override) return Promise.resolve();
-    return this.sendViewportDensity(override);
+    return Promise.all([
+      this.sendViewportDensity(override),
+      this.undoFit(),
+    ]).then(() => undefined);
   }
 
   private sendViewportDensity(
@@ -2521,7 +2552,13 @@ export class BrowserDebugSession {
     ]);
     const scale = recordValue(metrics?.["cssVisualViewport"])?.["scale"];
     const ownScale = recordValue(tag?.["result"])?.["value"];
-    if (typeof scale !== "number" || typeof ownScale !== "number") return;
+    if (
+      typeof scale !== "number" ||
+      !Number.isFinite(scale) ||
+      typeof ownScale !== "number" ||
+      !Number.isFinite(ownScale)
+    )
+      return;
     if (scale > ownScale - 0.01) return;
     // The phone can have left while a busy page still owed its answers.
     if (this.viewportDensityOverride === null) return;
@@ -2788,7 +2825,7 @@ export class BrowserDebugSession {
       if (event.sessionId !== undefined)
         this.touchFrames.noteBindingCalled(event.sessionId, event.params);
       for (const listener of this.bindingCalledListeners) {
-        listener(event.params);
+        listener(event.params, event.sessionId);
       }
     }
   }

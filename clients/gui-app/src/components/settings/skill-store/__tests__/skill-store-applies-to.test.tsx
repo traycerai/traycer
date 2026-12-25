@@ -489,6 +489,34 @@ describe("Applies to in an opened skill", () => {
     ]);
   });
 
+  it("opens nothing from the button while its change is on the way, and sends no second one", async () => {
+    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const finishWrite = shell.hold("write");
+    const panel = await openSkillAndPanel(user, "notes", "All of Acme");
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "Everywhere" }),
+    );
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+    const button = appliesToButton(
+      screen.getByRole("dialog", { name: "notes" }),
+      "All of Acme",
+    );
+    await waitFor(() => {
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+    });
+
+    await user.click(button);
+    button.focus();
+    await user.keyboard("{Enter}");
+
+    expect(document.activeElement).toBe(button);
+    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+    expect(shell.writes()).toHaveLength(1);
+    finishWrite();
+  });
+
   it("omits unnamed places from the wire while keeping the full reach in reason", async () => {
     const skill = teamSkill({
       skillId: "notes",
