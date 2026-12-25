@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   useChatMessageActions,
@@ -422,6 +423,19 @@ describe("a teammate the chat cannot name", () => {
   });
 });
 
+const ENG: ExternalMessagePlace = {
+  id: "C-eng",
+  name: "#eng",
+  kind: "public",
+  shared: false,
+  thread: null,
+  threadTitle: null,
+  message: "vendor-1",
+  asked: true,
+  url: null,
+  botsInARow: null,
+};
+
 /** A guest's message as the host stores it: under the chat's owner. */
 function sentFromOutside(
   ownerUserId: string,
@@ -438,6 +452,27 @@ function sentFromOutside(
       sender: { displayName, provider: "slack", standing: "outside" },
       replyable: true,
       late: false,
+      place: ENG,
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
+/** A guest's reaction to the bot's post: one line, and no message of theirs. */
+function reactedOutside(displayName: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId: displayName,
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName, provider: "slack", standing: "outside" },
+      replyable: true,
+      late: false,
+      place: ENG,
+      note: { kind: "reaction", emoji: "👍", removed: false },
     },
     timestamp: at,
     sessionAnchor: null,
@@ -565,6 +600,32 @@ describe("messages from outside, in a bot's thread", () => {
       expect(column.classList.contains("items-start")).toBe(false);
     }
     expect(screen.queryByText("Teammate")).toBeNull();
+  });
+
+  it("starts the line naming a writer and their place on their side", async () => {
+    mount(scene(null, rowsOf([sentFromOutside(VIEWER_ID, "Dan Kim", 1)])));
+    await settle();
+
+    const head = within(rowOfMessage("Dan Kim")).getByText(
+      (_, element) =>
+        element?.hasAttribute("data-chat-find-unit") === true &&
+        element.textContent === "Dan Kim · #eng",
+    ).parentElement;
+    expect(head?.classList.contains("justify-end")).toBe(false);
+  });
+
+  it("gives nobody a face for a line saying what happened there", async () => {
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([reactedOutside("Dan Kim", 120)]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("Dan Kim").textContent).toContain("Dan Kim reacted 👍");
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
   });
 
   it.each(["env_team", VIEWER_ID])(
