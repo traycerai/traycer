@@ -297,3 +297,67 @@ describe("the computer a thread opens on", () => {
     ]);
   });
 });
+
+describe("a new bot begun for a service", () => {
+  /** Begins one on one of `hostIds` and reads its tab and stored draft. */
+  async function begin(app: App, hostIds: readonly string[]) {
+    const { createTaskBotWithDraft } =
+      await import("@/lib/bots-in-tasks/start-thread");
+    createTaskBotWithDraft(TASK_ID, "Add a webhook: ", hostIds);
+    const [{ ref }] = await app.draftTabsOpen(1);
+    return { tab: ref.hostId, draft: await app.storedDraft(ref.id) };
+  }
+
+  it("opens with the text in its box, ready to be finished", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    const { draft } = await begin(app, [app.taskHostId]);
+
+    expect(draft?.content).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Add a webhook: " }],
+        },
+      ],
+    });
+  });
+
+  it("opens on the task's pick when that computer is one it may start on", async () => {
+    const app = await boot();
+    await listBothComputers(app);
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    await pickForTask(OTHER_HOST_ID);
+
+    const { tab, draft } = await begin(app, [app.taskHostId, OTHER_HOST_ID]);
+
+    expect(tab).toBe(OTHER_HOST_ID);
+    expect(draft?.hostId).toBe(OTHER_HOST_ID);
+  });
+
+  it("never opens on a computer it may not start on, though the pick and every bot are there", async () => {
+    const app = await boot();
+    await listBothComputers(app);
+    app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
+    await pickForTask(OTHER_HOST_ID);
+
+    const { tab, draft } = await begin(app, [app.taskHostId]);
+
+    expect(tab).toBe(app.taskHostId);
+    expect(draft?.hostId).toBe(app.taskHostId);
+    // Kept there: the rule never moves it to a computer it may not start on.
+    expect(draft?.hostChosenBy).toBe("person");
+  });
+
+  it("opens on the first computer it may start on when none of the usual ones is one", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    const { tab, draft } = await begin(app, ["first-host", "second-host"]);
+
+    expect(tab).toBe("first-host");
+    expect(draft?.hostId).toBe("first-host");
+  });
+});

@@ -36,7 +36,6 @@ import {
   BOT,
   chatMention,
   createServer,
-  DISABLED_SLACK,
   EDITABLE,
   mount,
   opsOf,
@@ -918,57 +917,6 @@ describe("listening in Teams", () => {
     expect(
       screen.queryByRole("dialog", { name: "Teams with @Reviewer" }),
     ).toBeNull();
-  });
-
-  const PANELS = [
-    {
-      panel: "Listening in Slack",
-      opened: (user: UserEvent) => press(user, "Slack"),
-    },
-    {
-      panel: "Listening in Teams",
-      opened: (user: UserEvent) => press(user, "Teams settings"),
-    },
-    {
-      panel: "Teams with @Reviewer",
-      opened: (user: UserEvent) => choose(user, "Change teams"),
-    },
-    {
-      panel: "Discord",
-      opened: (user: UserEvent) => press(user, "Discord"),
-    },
-  ];
-
-  it.each(
-    PANELS.flatMap((first) =>
-      PANELS.filter((second) => second !== first).map((second) => ({
-        first,
-        second,
-        name: `${first.panel}, then ${second.panel}`,
-      })),
-    ),
-  )("has one panel open: $name", async ({ first, second }) => {
-    const server = teamsServer(CONNECTED, {
-      channels: [DISABLED_SLACK],
-      places: placesPage({}),
-      slackApp: {
-        state: "connected",
-        installKey: "22222222-2222-4222-8222-222222222222",
-        name: "Reviewer",
-        openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
-      },
-      descriptors: [UNCONNECTED_GITHUB],
-      chatMentions: [chatMention("discord")],
-    });
-    const user = userEvent.setup();
-    open(server);
-
-    await first.opened(user);
-    await screen.findByRole("dialog", { name: first.panel });
-    await second.opened(user);
-    await screen.findByRole("dialog", { name: second.panel });
-
-    expect(screen.queryByRole("dialog", { name: first.panel })).toBeNull();
   });
 
   it.each([

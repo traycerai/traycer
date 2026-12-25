@@ -6,7 +6,7 @@ import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-sto
  * here, which asks first about unsaved changes and drops `then` with a Cancel.
  */
 export const LeaveBotSettingsContext = createContext(
-  (then: () => void): void => {
+  (then: () => void, _opener: HTMLElement | null): void => {
     closeBotSettings();
     then();
   },

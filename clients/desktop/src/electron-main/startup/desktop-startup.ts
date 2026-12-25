@@ -42,6 +42,9 @@ import {
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
+import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
+import { webhookLinkPressStorage } from "../app/webhook-link-presses";
+import { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -403,6 +406,7 @@ export async function runDesktopStartup(): Promise<void> {
 
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
+  readonly webhookLinks: WebhookLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
@@ -496,6 +500,7 @@ async function runTestStartupPhases(
     ),
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingChatLink: null,
     openChatLink: null,
@@ -522,6 +527,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     ),
     config,
     connectorReturns: new ConnectorReturnInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingChatLink: null,
     openChatLink: null,
@@ -697,6 +703,7 @@ export function runPreReady(state: BootState): void {
       if (state.openChatLink === null) state.pendingChatLink = link;
       else state.openChatLink(link);
     },
+    (link, live) => state.webhookLinks.receive(link, live),
   );
 }
 
@@ -2026,6 +2033,12 @@ function wireAppLifecycle(
     services.bridge,
     services.windowRegistry,
     reopenWindow,
+  );
+  state.webhookLinks.install(
+    services.bridge,
+    services.windowRegistry,
+    reopenWindow,
+    new WebhookLinkPresses(webhookLinkPressStorage()),
   );
   const openChatLink = (link: ChatLink): void => {
     services.bridge.deliverChatLink(link);

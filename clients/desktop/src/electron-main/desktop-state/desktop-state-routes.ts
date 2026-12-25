@@ -133,6 +133,10 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "team-continue-caution-seen",
     { kind: "seen", cap: SEEN_CAP },
   ),
+  device("traycer-gui-app:bot-rules-list-hidden", "bot-rules-list-hidden", {
+    kind: "seen",
+    cap: SEEN_CAP,
+  }),
   device("traycer-gui-app:claim-notices-told", "claim-notices-told", {
     kind: "seen",
     cap: SEEN_CAP,

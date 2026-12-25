@@ -1,4 +1,5 @@
 import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import { webhookRequestDrawingSchema } from "@traycer/protocol/environment/connector-webhooks";
 import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
 import {
   toolCallFeedbackDraftStampSchema,
@@ -392,6 +393,11 @@ export const externalUserMessageSchema = lazySchema(() =>
         standing: externalPersonStandingSchema.optional(),
       })
       .optional(),
+    /**
+     * What a webhook's request is drawn from. The bot reads `content`, never
+     * this. Absent for every other service.
+     */
+    webhook: webhookRequestDrawingSchema.optional(),
     /** The server's id of the delivery that brought it, as the bot's usage names its last one. */
     deliveryId: outsideIdSchema.optional().catch(undefined),
     /** Absent: a conversation that is not kept by place. */

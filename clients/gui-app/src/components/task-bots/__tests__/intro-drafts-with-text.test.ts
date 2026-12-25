@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UseNavigateResult } from "@tanstack/react-router";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  BASE_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import {
+  pickComposerHost,
+  readComposerHostIdSnapshot,
+} from "@/lib/composer/composer-host-snapshot";
+import { draftTabIntent } from "@/lib/tab-navigation/intents";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import { isIntroDraft, openIntroDraftWithText } from "../intro-drafts";
+
+const activateTabIntent = vi.hoisted(() => vi.fn(() => true));
+
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
+  activateTabIntent,
+}));
+
+const navigate: UseNavigateResult<string> = vi.fn();
+
+const TYPED: JsonContent = {
+  type: "doc",
+  content: [
+    { type: "paragraph", content: [{ type: "text", text: "Typed before" }] },
+  ],
+};
+
+const ASKED: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "Add a webhook: " }],
+    },
+  ],
+};
+
+/** The draft that isn't `known`: the one the last press opened. */
+function draftBeside(known: string) {
+  const added = useLandingDraftStore
+    .getState()
+    .drafts.filter((draft) => draft.id !== known);
+  expect(added).toHaveLength(1);
+  return added[0];
+}
+
+beforeEach(() => {
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", username: "U" },
+      [],
+    );
+});
+
+afterEach(() => {
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useSurfaceHostSelectionStore.setState(
+    useSurfaceHostSelectionStore.getInitialState(),
+    true,
+  );
+  useAuthStore.getState().setSignedOut();
+  resetNegotiatedManifests();
+  activateTabIntent.mockClear();
+});
+
+describe("a new task opened with text", () => {
+  it("is a fresh draft holding the text, beside a new task that keeps its own", () => {
+    pickComposerHost("host-a");
+    const typed = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore.getState().setDraftContent(typed, TYPED, null);
+    useLandingDraftStore.getState().setDraftIntro(typed, {
+      kind: "task",
+      badgeColor: null,
+      openedAt: 1,
+      accountId: "user-1",
+      hostId: "host-a",
+    });
+
+    openIntroDraftWithText(navigate, "Add a webhook: ", ["host-a"]);
+
+    const fresh = draftBeside(typed);
+    expect(fresh.content).toEqual(ASKED);
+    expect(isIntroDraft(fresh.id)).toBe(true);
+    expect(
+      useLandingDraftStore.getState().drafts.find((draft) => draft.id === typed)
+        ?.content,
+    ).toEqual(TYPED);
+    expect(activateTabIntent).toHaveBeenCalledExactlyOnceWith(
+      navigate,
+      draftTabIntent(fresh.id),
+      undefined,
+    );
+  });
+
+  it("leaves the composer's computer when it is in the list", () => {
+    pickComposerHost("host-b");
+
+    openIntroDraftWithText(navigate, "Add a webhook: ", ["host-a", "host-b"]);
+
+    expect(readComposerHostIdSnapshot(null)).toBe("host-b");
+  });
+
+  it("picks the first usable computer of the list when the composer's is not in it", () => {
+    recordNegotiatedHostManifest(
+      "host-older",
+      manifestOf(BASE_COMPUTER_METHODS, {}),
+    );
+    pickComposerHost("host-elsewhere");
+
+    openIntroDraftWithText(navigate, "Add a webhook: ", [
+      "host-older",
+      "host-a",
+      "host-b",
+    ]);
+
+    expect(readComposerHostIdSnapshot(null)).toBe("host-a");
+  });
+});

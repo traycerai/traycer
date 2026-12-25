@@ -54,6 +54,7 @@ import {
   type ChangeEvent,
   type ReactNode,
 } from "react";
+import type { WebhookRequestDrawing } from "@traycer/protocol/environment/connector-webhooks";
 import type { KeyboardEvent } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
@@ -100,7 +101,10 @@ import { toast } from "sonner";
 import { ChatSendButton } from "@/components/chat/chat-send-button";
 import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
+import {
+  CourierOtherPersonContext,
+  useCourierOtherPerson,
+} from "@/components/courier/courier-other-person";
 import {
   BubbleActionButton,
   CourierBubbleActions,
@@ -207,6 +211,13 @@ import {
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
+import { TriggerProposalContext } from "./segments/trigger-proposal-context";
+import { WebhookRequest } from "./segments/webhook/webhook-request";
+import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
+import {
+  webhookRequestCopyText,
+  webhookRequestParts,
+} from "./segments/webhook/webhook-request-parts";
 import { outcomeLook } from "./segments/request-look";
 import { denialNote } from "./segments/request-card-text";
 import {
@@ -377,6 +388,11 @@ function ExternalMessageDisplayView(props: {
   const { message, external } = props;
   // A bot's conversation draws the time inside the bubble instead.
   const courierSkin = useCourierSkin();
+  if (external.webhook !== undefined) {
+    return (
+      <WebhookMessageDisplayView message={message} request={external.webhook} />
+    );
+  }
   const { note } = external;
   const senderUnitId = chatFindMessageSenderUnitId(message.id);
   const line = isExternalNoteLine(message);
@@ -455,6 +471,87 @@ function ExternalNoteWords(props: {
       )}
       <span data-find-skip="">{words}</span>
     </>
+  );
+}
+
+/**
+ * A request a webhook received, in a box of its own at the start of the row.
+ * It draws the request alone: the text the agent gets also holds what the
+ * webhook is for. In a bot's conversation it has a message's actions on its
+ * edge and its thread below it.
+ */
+function WebhookMessageDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly request: WebhookRequestDrawing;
+}): ReactNode {
+  const { message, request } = props;
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  const courierSkin = useCourierSkin();
+  const scoped = useCourierChatScope() !== null;
+  const touch = useCourierTouchLine();
+  const session = use(TriggerProposalContext);
+  const parts = useMemo(() => webhookRequestParts(request), [request]);
+  const shownSentAt = userMessageShownSentAt(message);
+  const line: Omit<UserMessageCourierInput, "place"> = {
+    messageId: message.id,
+    at: message.sentAt ?? message.createdAt,
+    unstored: false,
+    steered: message.steerBadge?.status === "steered",
+    copyText: webhookRequestCopyText(parts),
+    structuredContent: null,
+    onEdit: null,
+    details: true,
+    author: parts.name,
+    shownSentAt,
+    bubble: box,
+    column,
+  };
+  return (
+    // It stands at the row's start in every chat, and so do its actions.
+    <CourierOtherPersonContext value>
+      <div
+        ref={setColumn}
+        className={userMessageColumnClass(courierSkin, true)}
+        data-user-message-display=""
+        data-courier-bubble-group=""
+      >
+        {session === null ? null : (
+          <WebhookRequestArrival bot={session.bot} receivedAt={shownSentAt} />
+        )}
+        <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
+        <div
+          ref={setBox}
+          data-courier-bubble-box=""
+          tabIndex={
+            courierSkin && scoped ? courierBubbleTabIndex(touch) : undefined
+          }
+          className="relative w-full max-w-lg min-w-0 rounded-xl border border-input bg-foreground/3 px-3.5 py-3 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        >
+          <WebhookRequest
+            parts={parts}
+            time={
+              <ChatMessageTimestamp
+                timestamp={shownSentAt}
+                separated={false}
+                instanceId={message.id}
+              />
+            }
+            senderFindUnitId={chatFindMessageSenderUnitId(message.id)}
+            contentFindUnitId={chatFindMessageContentUnitId(message.id)}
+          />
+          <UserMessageCornerActions
+            confirmingDelete={false}
+            actions={null}
+            copyText={line.copyText}
+            structuredContent={null}
+          />
+          <UserMessageCourierLine place="edge" {...line} />
+        </div>
+        <CourierPersonMessageReaction messageId={message.id} />
+        <UserMessageCourierLine place="below" {...line} />
+      </div>
+    </CourierOtherPersonContext>
   );
 }
 
