@@ -12,9 +12,24 @@ export const environmentQueryKeys = {
       userId,
       viewerId,
     ] as const,
-  /** The person's own GitHub link, which belongs to no environment. */
-  githubPersonLink: (viewerId: string) =>
-    ["environment", "github-person-link", viewerId] as const,
+  /** Everything read with the viewer's own GitHub user in an environment. */
+  githubAccounts: (environmentId: string, viewerId: string) =>
+    ["environment", "github-accounts", environmentId, viewerId] as const,
+  githubAccountList: (environmentId: string, viewerId: string) =>
+    [
+      ...environmentQueryKeys.githubAccounts(environmentId, viewerId),
+      "list",
+    ] as const,
+  githubRepositoryNames: (
+    environmentId: string,
+    viewerId: string,
+    installationId: string,
+  ) =>
+    [
+      ...environmentQueryKeys.githubAccounts(environmentId, viewerId),
+      "repositories",
+      installationId,
+    ] as const,
   personalForMove: (viewerId: string) =>
     ["environment", "move", "personal", viewerId] as const,
   /**

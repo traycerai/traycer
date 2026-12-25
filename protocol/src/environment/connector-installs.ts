@@ -662,14 +662,9 @@ export const GITHUB_ACCOUNT_COPY = {
   manage: "Manage repositories",
   waiting: "Waiting for GitHub",
   requested: "Waiting for a GitHub owner",
-  approved: "Approved on GitHub. Connect to finish.",
-  approvedByOwner: (account: string | null) =>
-    `Approved on GitHub. An owner of ${account ?? THIS_ACCOUNT} can finish connecting.`,
   disconnected: "Not connected",
   link: "Link my account",
   unavailable: "Couldn't load GitHub accounts. Try again.",
-  toolsSwitch: (login: string, label: string) =>
-    `GitHub tools for ${login} in ${label}`,
   choose: "Choose a GitHub account",
   another: "Another account",
   unlinkTitle: "Unlink GitHub?",
@@ -802,7 +797,6 @@ export const GITHUB_CONNECT_COPY = {
   browserFailed: "Couldn't open your browser. Try again.",
   changed: "The GitHub connection changed. Try again.",
   update: "Update Traycer to connect GitHub.",
-  denied: "GitHub denied access.",
   cancelled: "Cancelled on GitHub. Nothing changed.",
   expired: "This request expired. Connect again.",
   awaiting_approval: GITHUB_ACCOUNT_COPY.requested,

@@ -9,6 +9,7 @@ import {
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
+import { GithubConnectWindows } from "./github-questions";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
@@ -75,10 +76,10 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorServiceConnection,
-  githubAccountStart,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import { githubAccountView } from "@traycer/protocol/environment/github-account-view";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -171,13 +172,18 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
   );
-  // An owner lifts a suspension on GitHub, so the row changes behind this page.
+  // What is put right on GitHub's own page changes the row behind this page.
   // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const suspended = services.data?.connectors
-    .flatMap((row) => ("github" in row ? row.github.accounts : []))
-    .some((account) => githubAccountStart(account)?.kind === "open");
+  const openOnGithub = services.data?.connectors
+    .flatMap((row) => ("github" in row ? [row.github] : []))
+    .some((github) =>
+      github.accounts.some(
+        (account) =>
+          githubAccountView(account, github, null).action?.kind === "open",
+      ),
+    );
   useRereadOnReturn(
-    props.visit === undefined && suspended === true,
+    props.visit === undefined && openOnGithub === true,
     services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
@@ -224,6 +230,7 @@ function GithubVisit({
   );
   return (
     <McpPage headerControls={null}>
+      {matches ? <GithubConnectWindows connection={connection} /> : null}
       {matches && (ready || connection.busy || connection.message !== null) ? (
         <GithubVisitRow
           connection={connection}
@@ -372,8 +379,12 @@ function SettingsReturnCancellations({
 
 function connectorServicesGate(props: {
   readonly queryError: HostRpcError | null;
-  /** GitHub alone: its accounts are read apart from the servers. */
-  readonly github: ReactNode;
+  readonly github: {
+    /** GitHub alone: its accounts are read apart from the servers. */
+    readonly row: ReactNode;
+    /** What it asks. A read that is only under way leaves its windows open. */
+    readonly windows: ReactNode;
+  } | null;
   readonly canEdit: boolean;
   readonly isViewAllowed: () => boolean;
   readonly name: string;
@@ -405,7 +416,12 @@ function connectorServicesGate(props: {
             />
           ) : null}
           {/* A failed tools read still leaves the authorized accounts usable. */}
-          {props.viewAllowed && !props.accessRefused ? props.github : null}
+          {props.viewAllowed && !props.accessRefused ? (
+            <>
+              {props.github?.windows}
+              {props.github?.row}
+            </>
+          ) : null}
         </div>
       </McpPage>
     );
@@ -421,7 +437,10 @@ function connectorServicesGate(props: {
           />
         </>
       ) : (
-        <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
+        <>
+          {props.viewAllowed ? props.github?.windows : null}
+          <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
+        </>
       )}
     </McpPage>
   );
@@ -926,12 +945,17 @@ function EnvironmentMcpServers({
   ) {
     return connectorServicesGate({
       github:
-        visit === undefined ? (
-          <ConnectorList>
-            <GithubMessage message={github.message} />
-            <GithubAlone page={rowPage} github={githubListing} />
-          </ConnectorList>
-        ) : null,
+        visit === undefined
+          ? {
+              row: (
+                <ConnectorList>
+                  <GithubMessage message={github.message} />
+                  <GithubAlone page={rowPage} github={githubListing} />
+                </ConnectorList>
+              ),
+              windows: <GithubConnectWindows connection={github} />,
+            }
+          : null,
       queryError: query.error,
       canEdit,
       isViewAllowed: serviceViewAllowed,
@@ -1378,7 +1402,7 @@ function EnvironmentMcpServers({
       return;
     }
     if (target.catalogueId === "github") {
-      github.connect(null);
+      github.connect();
       return;
     }
     const listing = listings.find(({ key }) => key === target.catalogueId);
@@ -1496,6 +1520,7 @@ function EnvironmentMcpServers({
         {connectFeedback}
         <ConfigurationWriteFeedback issue={issue} />
         <GithubMessage message={github.message} />
+        <GithubConnectWindows connection={github} />
         {servicesNotice}
         <EmptyConnectorHostLine
           empty={

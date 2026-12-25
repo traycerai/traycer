@@ -7,6 +7,7 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import "@/index.css";
 import { ConnectorPageHarness } from "./connector-page-harness";
@@ -216,6 +217,7 @@ function settleWrite(answer: EnvironmentTransportAnswer): void {
 
 const queryClient = createPageQueryClient();
 const runner = new ConnectorPageRunner({
+  environments: [],
   localHost: null,
   onRequest,
   answerBots: () => Promise.resolve({ kind: "unavailable" }),
@@ -254,5 +256,6 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={null}
+    page={<EnvironmentMcpServersPage />}
   />,
 );

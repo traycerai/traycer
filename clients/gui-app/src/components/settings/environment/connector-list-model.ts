@@ -6,10 +6,8 @@ import {
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
-  GITHUB_ACCOUNT_COPY,
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
-  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorUsageBots,
@@ -673,12 +671,4 @@ export function hasGithubTools(server: ConfigurationConnectorServer): boolean {
     managedGithub !== undefined &&
     item.key === managedGithub.nativeKey
   );
-}
-
-/** Which of a connected account's repositories are on, where that is known. */
-export function repositoriesOn(account: GithubConnectorAccount): string | null {
-  if (account.repositorySelection === "all") return GITHUB_ACCOUNT_COPY.all;
-  return account.repositoryCount === null
-    ? null
-    : GITHUB_ACCOUNT_COPY.count(account.repositoryCount);
 }

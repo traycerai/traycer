@@ -2014,6 +2014,28 @@ html[data-chips-as-twins]
   padding-right: calc(1rem + var(--chat-column-extra-right));
 }
 
+/* A list that scrolls inside its own box: its lower edge is dimmed while there
+   is more below. Scrolling is the timeline, so a list with nothing to scroll
+   has no dimming, and neither has a browser without scroll timelines. */
+@property --more-below {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #000;
+}
+
+@keyframes more-below {
+  0%,
+  90% {
+    --more-below: #0003;
+  }
+}
+
+@utility fade-more-below {
+  mask-image: linear-gradient(#000 calc(100% - 2.75rem), var(--more-below));
+  animation: more-below linear;
+  animation-timeline: scroll(self);
+}
+
 @utility no-scrollbar {
   scrollbar-width: none;
   &::-webkit-scrollbar {

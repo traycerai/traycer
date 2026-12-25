@@ -4,6 +4,7 @@ import {
   CONNECTOR_LIST_COPY as COPY,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
+import { githubFailedAttemptTone } from "@traycer/protocol/environment/github-account-view";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +22,7 @@ import {
   ConnectorRowHead,
   ConnectorRowPanel,
   ConnectorStatus,
+  type ConnectorTone,
 } from "./connector-list-row";
 import {
   canCancelReturn,
@@ -48,6 +50,7 @@ export function CopyMessageButton(props: {
     <Button
       type="button"
       variant="outline"
+      size="default-touch"
       aria-describedby={props.describedBy}
       onClick={() => copy(props.message)}
     >
@@ -59,7 +62,12 @@ export function CopyMessageButton(props: {
 
 function CancelButton({ view }: { readonly view: ReturnView }): ReactNode {
   return (
-    <Button type="button" variant="ghost" onClick={returnActions(view).cancel}>
+    <Button
+      type="button"
+      variant="ghost"
+      size="default-touch"
+      onClick={returnActions(view).cancel}
+    >
       {COPY.cancel}
     </Button>
   );
@@ -76,7 +84,7 @@ export function TroubleMenu(props: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline">
+        <Button type="button" variant="outline" size="default-touch">
           {COPY.havingTrouble}
         </Button>
       </DropdownMenuTrigger>
@@ -114,7 +122,7 @@ export function AttemptActions(props: {
       return <CancelButton view={view} />;
     case "cancelling":
       return (
-        <Button type="button" variant="ghost" disabled>
+        <Button type="button" variant="ghost" size="default-touch" disabled>
           {COPY.cancel}
           <MutedAgentSpinner />
         </Button>
@@ -126,6 +134,7 @@ export function AttemptActions(props: {
           <Button
             type="button"
             variant="outline"
+            size="default-touch"
             disabled={view.busy}
             onClick={actions.refresh}
           >
@@ -134,6 +143,7 @@ export function AttemptActions(props: {
           <Button
             type="button"
             variant="ghost"
+            size="default-touch"
             disabled={!canCancelReturn(view)}
             onClick={actions.cancel}
           >
@@ -143,14 +153,19 @@ export function AttemptActions(props: {
       );
     case "cancel-failed":
       return (
-        <Button type="button" variant="outline" onClick={actions.cancel}>
+        <Button
+          type="button"
+          variant="outline"
+          size="default-touch"
+          onClick={actions.cancel}
+        >
           {COPY.cancelAgain}
         </Button>
       );
     case "codes-spent":
       return (
         <>
-          <Button type="button" onClick={actions.restart}>
+          <Button type="button" size="default-touch" onClick={actions.restart}>
             {COPY.startAgain}
           </Button>
           <CancelButton view={view} />
@@ -162,6 +177,7 @@ export function AttemptActions(props: {
           <Button
             type="button"
             variant="outline"
+            size="default-touch"
             disabled={view.busy || view.copyLimit}
             onClick={() => actions.submit({ kind: "copy" })}
           >
@@ -169,6 +185,7 @@ export function AttemptActions(props: {
           </Button>
           <Button
             type="button"
+            size="default-touch"
             disabled={view.busy || view.copyLimit}
             onClick={actions.openAgain}
           >
@@ -256,10 +273,15 @@ export function ReturnCodeEntry(props: {
               lookup(field.value);
             }}
           />
-          <Button type="submit" disabled={!recognised}>
+          <Button type="submit" size="default-touch" disabled={!recognised}>
             {COPY.connect}
           </Button>
-          <Button type="button" variant="ghost" onClick={props.onBack}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="default-touch"
+            onClick={props.onBack}
+          >
             {COPY.back}
           </Button>
         </div>
@@ -363,6 +385,16 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
   );
 }
 
+function failedTone(
+  { github, failure }: ReturnView,
+  waitsForSomeone: boolean,
+): ConnectorTone {
+  if (waitsForSomeone) return "waiting";
+  return github && failure !== null
+    ? githubFailedAttemptTone(failure.code)
+    : "failed";
+}
+
 /** A connector's row after connecting it failed. */
 export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
@@ -380,7 +412,7 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
       status={
         <ConnectorStatus
           name={title}
-          tone={failure.waitsForSomeone ? "waiting" : "failed"}
+          tone={failedTone(view, failure.waitsForSomeone)}
           line={failure.line}
         >
           {null}
@@ -395,7 +427,11 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
             />
           )}
           {failure.retry ? (
-            <Button type="button" onClick={returnActions(view).again}>
+            <Button
+              type="button"
+              size="default-touch"
+              onClick={returnActions(view).again}
+            >
               {COPY.tryAgain}
             </Button>
           ) : null}

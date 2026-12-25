@@ -2,6 +2,7 @@ import {
   retireUnreplacedConnectorRead,
   type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
+import type { GithubListAsker } from "@/stores/settings/github-accounts-store";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   connectorCatalogueName,
@@ -41,11 +42,12 @@ import {
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  GITHUB_ACCOUNT_COPY,
   GITHUB_CONNECT_COPY,
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
-  type GithubConnectorAccount,
   type GithubConnectorSummary,
+  type GithubConnectTrip,
   type ConnectorServiceActionSnapshot,
 } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -98,17 +100,21 @@ export interface ConnectorRuntime {
     fresh: boolean,
   ) => Promise<void>;
   readonly handOver: EnvironmentHandOver;
+  /** Shows the accounts the person can connect in that environment. */
+  readonly openGithubAccounts: (
+    environmentId: string,
+    cloud: EnvironmentCloud,
+    askers: GithubTarget["askers"],
+  ) => void;
+  /** Brings GitHub's row into sight, unless something of it already is. */
+  readonly showGithub: (environmentId: string) => void;
 }
 
 interface GithubTarget {
   readonly kind: "github";
   readonly row: GithubConnectorSummary;
-  /** The account on whose own line it was pressed, null for any. */
-  readonly account: Pick<
-    GithubConnectorAccount,
-    "linkId" | "accountLogin"
-  > | null;
-  readonly connected: ((choice: GithubChoice) => void) | null;
+  readonly trip: GithubConnectTrip;
+  readonly askers: readonly GithubListAsker[];
 }
 
 export interface ConnectorPress {
@@ -143,13 +149,13 @@ type Origin =
   | { readonly kind: "custom"; readonly serverId: string }
   | {
       readonly kind: "github";
-      readonly account: GithubTarget["account"];
+      readonly trip: GithubConnectTrip;
     };
 
 function pressedOrigin(target: ConnectorPress["target"]): Origin {
   switch (target.kind) {
     case "github":
-      return { kind: "github", account: target.account };
+      return { kind: "github", trip: target.trip };
     case "custom":
       return { kind: "custom", serverId: target.serverId };
     case "service":
@@ -163,7 +169,8 @@ function pressedOrigin(target: ConnectorPress["target"]): Origin {
 
 type Sites = Extract<ConnectorReturnResult, { kind: "choose-site" }>["sites"];
 type State =
-  | Extract<ConnectorReturnResult, { kind: "choose-github" }>
+  /** Another GitHub user came back, and something here goes with the first. */
+  | Extract<ConnectorReturnResult, { kind: "github-switch" }>
   | { kind: "starting" }
   | { kind: "rereading" }
   | { kind: "cancel-retry" }
@@ -294,7 +301,7 @@ function stillOpen({ result, expiresAtMs }: ConnectorReturnEnvelope): boolean {
   return (
     (result.kind === "waiting" ||
       result.kind === "choose-site" ||
-      result.kind === "choose-github") &&
+      result.kind === "github-switch") &&
     expiresAtMs > Date.now()
   );
 }
@@ -367,7 +374,7 @@ async function restoreRecord(
   const owner = new Connection(
     {
       key,
-      github: record.provider === "github" ? { connected: null } : null,
+      github: record.provider === "github" ? { askers: [] } : null,
       origin: savedOrigin(selection),
     },
     {
@@ -387,12 +394,13 @@ async function restoreRecord(
 }
 
 /**
- * A saved attempt names no reconnect or pressed account: older apps refuse
+ * A saved attempt names no reconnect and no GitHub trip: older apps refuse
  * both. What it was offered tells a reconnect: the bots were connected then.
  */
 function savedOrigin(selection: Attempt["selection"]): Origin {
   const { catalogueId, part, serverId, offer } = selection;
-  if (catalogueId === "github") return { kind: "github", account: null };
+  if (catalogueId === "github")
+    return { kind: "github", trip: { trip: "connect" } };
   return catalogueId === null
     ? { kind: "custom", serverId: serverId ?? "" }
     : {
@@ -434,7 +442,7 @@ export function canCancelReturn(view: ReturnView): boolean {
     (kind === "pending" && !view.busy && !view.cancelling) ||
     kind === "waiting" ||
     kind === "sites" ||
-    kind === "choose-github" ||
+    kind === "github-switch" ||
     kind === "cancel-retry"
   );
 }
@@ -654,9 +662,9 @@ async function freshTarget(input: {
   readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
   readonly origin: Origin;
-  readonly connected: GithubTarget["connected"];
+  readonly askers: GithubTarget["askers"];
 }): Promise<ConnectorPress["target"] | null> {
-  const { cloud, environmentId, origin, connected } = input;
+  const { cloud, environmentId, origin, askers } = input;
   if (origin.kind === "custom") {
     const { serverId } = origin;
     const { servers } = await listConfigurationMcpServers(cloud, environmentId);
@@ -685,11 +693,11 @@ async function freshTarget(input: {
   }
   if (!("github" in row))
     throw new SetupRefusal("connector_return_unavailable", null);
-  const { account } = origin;
+  const { trip } = origin;
   const done = row.github.accounts.some(
-    (item) => item.linkId === account?.linkId && item.status === "connected",
+    (item) => item.linkId === trip.linkId && item.status === "connected",
   );
-  return done ? null : { kind: "github", row, account, connected };
+  return done ? null : { kind: "github", row, trip, askers };
 }
 
 function matchesCommittedInstall(
@@ -767,15 +775,7 @@ function claimAllowed(
   copies: number,
 ): boolean {
   const { state } = view;
-  if (action.kind === "github" || action.kind === "github-another")
-    return (
-      state.kind === "choose-github" &&
-      (action.kind === "github-another"
-        ? state.allowAnother
-        : state.candidates.some(
-            (candidate) => candidate.installationId === action.installationId,
-          ))
-    );
+  if (action.kind === "github-switch") return state.kind === "github-switch";
   if (action.kind === "jira")
     return (
       state.kind === "sites" &&
@@ -822,7 +822,7 @@ function nonFinalReturnResult(result: ConnectorReturnResult): boolean {
     result.kind === "authorize" ||
     result.kind === "waiting" ||
     result.kind === "choose-site" ||
-    result.kind === "choose-github" ||
+    result.kind === "github-switch" ||
     result.kind === "pending"
   );
 }
@@ -830,7 +830,7 @@ function nonFinalReturnResult(result: ConnectorReturnResult): boolean {
 /** The connector an attempt is for, and what it was started from. */
 interface ConnectionSubject {
   readonly key: string;
-  readonly github: Pick<GithubTarget, "connected"> | null;
+  readonly github: Pick<GithubTarget, "askers"> | null;
   readonly origin: Origin;
 }
 
@@ -855,7 +855,9 @@ class Connection {
   private launched = false;
   /** Whether the browser trip under way asks for the events approval. */
   private askedForEvents = false;
-  /** The GitHub account this attempt connects or nothing, for its refusal. */
+  /** The attempt whose question about another GitHub user stands. */
+  private askedToSwitch: Attempt | null = null;
+  /** The GitHub account this attempt is for, for its refusal. */
   private boundLogin: string | null = null;
   /** What claimed this tools attempt. The second approval of its trip takes the same. */
   private proof: Proof | null = null;
@@ -875,7 +877,7 @@ class Connection {
   readonly environmentId: string;
 
   readonly key: string;
-  private readonly github: Pick<GithubTarget, "connected"> | null;
+  private readonly github: Pick<GithubTarget, "askers"> | null;
 
   constructor(
     private readonly subject: ConnectionSubject,
@@ -1045,10 +1047,7 @@ class Connection {
     const live = press.lifetime();
     void beginOwner(
       new Connection(
-        {
-          ...this.subject,
-          github: this.github && !live ? { connected: null } : this.github,
-        },
+        { ...this.subject, github: this.github },
         live
           ? press
           : {
@@ -1109,7 +1108,7 @@ class Connection {
         cloud,
         environmentId,
         origin,
-        connected: this.github?.connected ?? null,
+        askers: this.github?.askers ?? [],
       });
     } catch (error) {
       await this.recoverStartError(error, false, null, epoch);
@@ -1194,10 +1193,13 @@ class Connection {
     const { environmentId, cloud } = this;
     const fresh = await readService(cloud, environmentId, "github");
     if (!current()) throw new SetupRefusal("revision_conflict", null);
-    const selection = githubSelection(target.row, fresh, target.account);
-    // An older server connects any account, so its refusal may mean another.
-    if (selection.githubLinkId && target.account)
-      this.boundLogin = target.account.accountLogin;
+    const { trip } = target;
+    const selection = githubSelection(target.row, fresh, trip);
+    this.boundLogin =
+      trip.accountLogin ??
+      target.row.github.accounts.find(({ linkId }) => linkId === trip.linkId)
+        ?.accountLogin ??
+      null;
     const admission = await requireConnectorReturnCapability(
       cloud,
       environmentId,
@@ -1264,7 +1266,7 @@ class Connection {
     const challenge = await deriveCodeChallenge(verifier);
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     // Older apps refuse their whole saved list over a field they don't know.
-    const { continueTo, githubLinkId: _bound, ...saved } = selection;
+    const { continueTo, github: _trip, ...saved } = selection;
     this.askedForEvents =
       continueTo !== undefined || selection.part === "events";
     const attempt: Attempt = {
@@ -1513,10 +1515,20 @@ class Connection {
     }
     await this.app.refresh(this.environmentId, true, true, false);
     if (!current()) return;
-    const notify =
-      !this.cancelling && this.press.lifetime() ? this.github?.connected : null;
+    const askers = this.cancelling ? [] : (this.github?.askers ?? []);
     this.remove();
-    notify?.(choice);
+    for (const tell of askers) tell(choice);
+  }
+
+  /** The person's GitHub user is known now, and they pick an account next. */
+  private async signedIn(attempt: Attempt, expiresAtMs: number): Promise<void> {
+    const { app, cloud, environmentId } = this;
+    const cancelled = this.cancelling;
+    const askers = this.github?.askers ?? [];
+    this.rememberEnded(attempt, expiresAtMs);
+    this.remove();
+    if (!cancelled) app.openGithubAccounts(environmentId, cloud, askers);
+    await app.refresh(environmentId, false, true, false);
   }
 
   private async connected(
@@ -1753,10 +1765,19 @@ class Connection {
     samePhase: boolean,
   ): Promise<void> {
     const { result } = envelope;
+    const asked = this.askedToSwitch;
+    this.askedToSwitch = result.kind === "github-switch" ? attempt : null;
     switch (result.kind) {
-      case "choose-github":
+      case "github-switch":
         this.queuedReceipt = null;
         this.update(result, null, null);
+        // Its row asks. The person has just come back for the answer, also when
+        // a status read is what brings the question.
+        if (source === "claim" || asked !== attempt)
+          this.app.showGithub(this.environmentId);
+        return;
+      case "github-accounts":
+        await this.signedIn(attempt, envelope.expiresAtMs);
         return;
       case "connected":
         this.update({ kind: "pending" }, "connecting", null);
@@ -2015,6 +2036,12 @@ class Connection {
     return epoch;
   }
 
+  private wrongCodeLine(): string {
+    return this.github
+      ? GITHUB_ACCOUNT_COPY.wrongCode
+      : CONNECTOR_LIST_COPY.wrongCode;
+  }
+
   private previewFailed(
     error: unknown,
     report: (result: ConnectorPreview) => void,
@@ -2030,7 +2057,7 @@ class Connection {
       error instanceof ConnectorReturnRefusal &&
       error.reason === "wrong_code"
     )
-      report({ kind: "wrong_code", line: CONNECTOR_LIST_COPY.wrongCode });
+      report({ kind: "wrong_code", line: this.wrongCodeLine() });
     else
       report({
         kind: "error",
@@ -2073,8 +2100,7 @@ class Connection {
           phaseId,
         });
       case "jira":
-      case "github":
-      case "github-another":
+      case "github-switch":
         return chooseConnectorReturn(this.cloud, attempt, {
           verifier,
           phaseId,
@@ -2128,7 +2154,7 @@ class Connection {
     }
     if (refusal.reason === "wrong_code") {
       this.proof = null;
-      this.update(state, null, CONNECTOR_LIST_COPY.wrongCode);
+      this.update(state, null, this.wrongCodeLine());
       return true;
     }
     return (
@@ -2238,8 +2264,8 @@ type Claim =
   | { kind: "copy" }
   | { kind: "open" }
   | { kind: "jira"; cloudId: string }
-  | { kind: "github"; installationId: string }
-  | { kind: "github-another" };
+  /** Goes on with the GitHub user the person came back as. */
+  | { kind: "github-switch" };
 
 export function returnActions(view: ReturnView) {
   const current = () => {

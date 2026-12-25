@@ -18,9 +18,10 @@ export function attemptPhase(view: ReturnView): AttemptPhase {
   const { kind } = view.state;
   if (kind === "failed") return "failed";
   if (view.doing === "cancelling") return "cancelling";
-  if (kind === "sites" || kind === "choose-github") return "choosing";
+  if (kind === "sites") return "choosing";
   if (kind === "starting" || view.doing === "opening") return "opening";
-  if (view.doing === "connecting") return "connecting";
+  if (view.doing === "connecting" || kind === "github-switch")
+    return "connecting";
   if (kind === "cancel-retry") return "cancel-failed";
   if (kind !== "waiting") return "checking";
   if (view.exhausted) return "codes-spent";
