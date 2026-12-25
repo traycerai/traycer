@@ -56,6 +56,7 @@ import type { RendererBodyCutRef } from "@/stores/epics/open-epic/runtime/worker
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useTabsStore } from "@/stores/tabs/store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 const EPIC_ID = "epic-1";
 const SECOND_EPIC_ID = "epic-2";
@@ -67,6 +68,14 @@ const DENIED: TaskContextResult = { status: "unknown", reason: "denied" };
 const NOT_FOUND_OR_NOT_PERMITTED: TaskContextResult = {
   status: "unknown",
   reason: "not-found-or-not-permitted",
+};
+
+const UNAVAILABLE: Partial<OpenEpicState> = {
+  snapshotFetchError: {
+    code: "NOT_FOUND",
+    message: "Task not found",
+    upgradeGuidance: null,
+  },
 };
 
 const mocks = vi.hoisted(() => {
@@ -333,6 +342,20 @@ async function emitSignalAndWaitClose(
   );
 }
 
+function deferredAnswer() {
+  return Promise.withResolvers<Readonly<Record<string, TaskContextResult>>>();
+}
+
+/** Lets an answer pass through the query cache and the device's writes. */
+async function settleAnswers(): Promise<void> {
+  await act(async () => {
+    for (let turn = 0; turn < 3; turn += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await heldBodyJournal.flush();
+    }
+  });
+}
+
 async function reset(): Promise<void> {
   for (const fn of cleanups.splice(0)) fn();
   __getOpenEpicRegistryForTests().disposeAll();
@@ -436,85 +459,178 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
     await waitFor(async () => expect(await journalKeys()).toEqual([]));
   });
 
-  it("verifies computer unavailable(NOT_FOUND) when drafts exist: purges only unknown(denied), keeps not-found-or-not-permitted and confirmed-absent, and skips RPC when clean", async () => {
-    const unavailableSignal: Partial<OpenEpicState> = {
-      snapshotFetchError: {
-        code: "NOT_FOUND",
-        message: "Task not found",
-        upgradeGuidance: null,
-      },
-    };
+  it.each([
+    ["the cloud can't tell", NOT_FOUND_OR_NOT_PERMITTED],
+    ["the cloud has no such task", { status: "confirmed-absent" }],
+  ] satisfies [string, TaskContextResult][])(
+    "keeps the drafts of a refused task when %s",
+    async (_label, answer) => {
+      const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: answer }));
+      await seedJournalDraft("user-1", EPIC_ID, 1);
+      seedRetainedDraft(EPIC_ID, "user-1", COMPUTER_ID);
+      const handle = openTask({ owner: VIEWER });
+      mountCoordinator();
+      await emitSignalAndWaitClose(handle, { accessLost: true });
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+      await settleAnswers();
+      expect(await journalKeys()).toHaveLength(1);
+      expect(
+        __getOpenEpicRegistryForTests().retainedCountForTests(EPIC_ID),
+      ).toBe(1);
+    },
+  );
 
-    // 1. Clean session: zero RPCs.
-    const askedClean = installCloud(() =>
-      Promise.resolve({ [EPIC_ID]: DENIED }),
-    );
-    const cleanHandle = openTask({ owner: VIEWER });
+  it("asks nothing about a refused task without drafts", async () => {
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    const handle = openTask({ owner: VIEWER });
     mountCoordinator();
-    await emitSignalAndWaitClose(cleanHandle, unavailableSignal);
-    await heldBodyJournal.flush();
-    expect(askedClean).not.toHaveBeenCalled();
-    cleanup();
-    await reset();
-    signIn("user-1");
-
-    // 2. Local-homed / not-found-or-not-permitted: keeps drafts.
-    const askedLocal = installCloud(() =>
-      Promise.resolve({
-        [EPIC_ID]: NOT_FOUND_OR_NOT_PERMITTED,
-      }),
-    );
-    await seedJournalDraft("user-1", EPIC_ID, 1);
-    seedRetainedDraft(EPIC_ID, "user-1", COMPUTER_ID);
-    const localHandle = openTask({ owner: VIEWER });
-    mountCoordinator();
-    await emitSignalAndWaitClose(localHandle, unavailableSignal);
-    await waitFor(() => expect(askedLocal).toHaveBeenCalledTimes(1));
-    await heldBodyJournal.flush();
-    expect((await journalKeys()).length).toBeGreaterThan(0);
-    expect(__getOpenEpicRegistryForTests().retainedCountForTests(EPIC_ID)).toBe(
-      1,
-    );
-    cleanup();
-    await reset();
-    signIn("user-1");
-
-    // 3. confirmed-absent from pool is not treated as a purge trigger.
-    const askedAbsent = installCloud(() =>
-      Promise.resolve({
-        [EPIC_ID]: { status: "confirmed-absent" },
-      }),
-    );
-    await seedJournalDraft("user-1", EPIC_ID, 1);
-    seedRetainedDraft(EPIC_ID, "user-1", COMPUTER_ID);
-    const absentHandle = openTask({ owner: VIEWER });
-    mountCoordinator();
-    await emitSignalAndWaitClose(absentHandle, unavailableSignal);
-    await waitFor(() => expect(askedAbsent).toHaveBeenCalledTimes(1));
-    await heldBodyJournal.flush();
-    expect((await journalKeys()).length).toBeGreaterThan(0);
-    expect(__getOpenEpicRegistryForTests().retainedCountForTests(EPIC_ID)).toBe(
-      1,
-    );
-    cleanup();
-    await reset();
-    signIn("user-1");
-
-    // 4. unknown(denied): purges IndexedDB + retained buffer.
-    const askedDenied = installCloud(() =>
-      Promise.resolve({ [EPIC_ID]: DENIED }),
-    );
-    await seedJournalDraft("user-1", EPIC_ID, 1);
-    seedRetainedDraft(EPIC_ID, "user-1", COMPUTER_ID);
-    const deniedHandle = openTask({ owner: VIEWER });
-    mountCoordinator();
-    await emitSignalAndWaitClose(deniedHandle, unavailableSignal);
-    await waitFor(() => expect(askedDenied).toHaveBeenCalledTimes(1));
-    await waitFor(async () => expect(await journalKeys()).toEqual([]));
-    expect(__getOpenEpicRegistryForTests().retainedCountForTests(EPIC_ID)).toBe(
-      0,
-    );
+    await emitSignalAndWaitClose(handle, { accessLost: true });
+    await settleAnswers();
+    expect(asked).not.toHaveBeenCalled();
   });
+
+  it("keeps every draft when a computer can't find the task, whatever the cloud would say", async () => {
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    seedRetainedDraft(EPIC_ID, "user-1", COMPUTER_ID);
+    const canvas = seedCanvasDraft(EPIC_ID);
+    const handle = openTask({ owner: VIEWER });
+    mountCoordinator();
+
+    await emitSignalAndWaitClose(handle, UNAVAILABLE);
+    await settleAnswers();
+
+    expect(await journalKeys()).toHaveLength(1);
+    expect(__getOpenEpicRegistryForTests().retainedCountForTests(EPIC_ID)).toBe(
+      1,
+    );
+    expect(canvas.isUnsent()).toBe(true);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("keeps what another window stored when a computer can't find the task", async () => {
+    installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    vi.resetModules();
+    const other = await import("@/lib/persist/held-body-journal");
+    expect(other.heldBodyJournal).not.toBe(heldBodyJournal);
+    other.heldBodyJournal.hold("user-1", EPIC_ID, makeBodyCut(7));
+    await other.heldBodyJournal.flush();
+    const handle = openTask({ owner: VIEWER });
+    mountCoordinator();
+
+    await emitSignalAndWaitClose(handle, UNAVAILABLE);
+    await settleAnswers();
+
+    expect(await journalKeys()).toHaveLength(1);
+  });
+
+  it("ignores the denial of an older check while a newer one is waiting, which then finds the task", async () => {
+    const answers = [deferredAnswer(), deferredAnswer()];
+    const asked = installCloud(
+      () => answers[asked.mock.calls.length - 1].promise,
+    );
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const first = openTask({ owner: VIEWER });
+    mountCoordinator();
+    await emitSignalAndWaitClose(first, { accessLost: true });
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+
+    // The same question is not sent twice at once: the newer one waits.
+    const second = openTask({ owner: VIEWER });
+    await emitSignalAndWaitClose(second, { accessLost: true });
+    await settleAnswers();
+    expect(asked).toHaveBeenCalledTimes(1);
+
+    answers[0].resolve({ [EPIC_ID]: DENIED });
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+    answers[1].resolve({ [EPIC_ID]: FOUND });
+    await settleAnswers();
+
+    expect(await journalKeys()).toHaveLength(1);
+  });
+
+  it("ignores a late denial for what was written before a computer could no longer find the task", async () => {
+    const answer = deferredAnswer();
+    const asked = installCloud(() => answer.promise);
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const first = openTask({ owner: VIEWER });
+    mountCoordinator();
+    await emitSignalAndWaitClose(first, { accessLost: true });
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+
+    const second = openTask({ owner: VIEWER });
+    await seedJournalDraft("user-1", EPIC_ID, 2);
+    const written = await journalKeys();
+    await emitSignalAndWaitClose(second, UNAVAILABLE);
+    answer.resolve({ [EPIC_ID]: DENIED });
+    await settleAnswers();
+
+    expect(await journalKeys()).toEqual(written);
+  });
+
+  it("ignores a late denial once the task was open again and closed by the person", async () => {
+    const answer = deferredAnswer();
+    const asked = installCloud(() => answer.promise);
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const first = openTask({ owner: VIEWER });
+    mountCoordinator();
+    await emitSignalAndWaitClose(first, { accessLost: true });
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+
+    openTask({ owner: VIEWER });
+    await seedJournalDraft("user-1", EPIC_ID, 2);
+    act(() =>
+      tabCommandCoordinator.handleEpicAccessLossKeepingDrafts(
+        [EPIC_ID],
+        "user-1",
+      ),
+    );
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBeNull();
+
+    answer.resolve({ [EPIC_ID]: DENIED });
+    await settleAnswers();
+
+    expect((await journalKeys()).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["refused again", { accessLost: true }],
+    ["not found by a computer", UNAVAILABLE],
+  ] satisfies [string, Partial<OpenEpicState>][])(
+    "ignores a batched denial for a task %s since, and still follows it for the others",
+    async (_label, signal) => {
+      mocks.poolReady.current = false;
+      const batched = deferredAnswer();
+      const asked = installCloud((taskIds) =>
+        taskIds.length === 2
+          ? batched.promise
+          : Promise.reject(new Error("no connection")),
+      );
+      await seedJournalDraft("user-1", EPIC_ID, 1);
+      await seedJournalDraft("user-1", SECOND_EPIC_ID, 2);
+      const first = openTask({ epicId: EPIC_ID, owner: VIEWER });
+      const other = openTask({ epicId: SECOND_EPIC_ID, owner: VIEWER });
+      mountCoordinator();
+      await emitSignalAndWaitClose(first, { accessLost: true });
+      await emitSignalAndWaitClose(other, { accessLost: true });
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      await settleAnswers();
+      mocks.poolReady.current = true;
+      act(() => mocks.emitReadiness());
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(3));
+
+      // A newer check gets no answer either, so it waits where the older was.
+      const again = openTask({ epicId: EPIC_ID, owner: VIEWER });
+      await emitSignalAndWaitClose(again, signal);
+      mocks.poolReady.current = false;
+      await settleAnswers();
+
+      batched.resolve({ [EPIC_ID]: DENIED, [SECOND_EPIC_ID]: DENIED });
+      await settleAnswers();
+
+      expect((await journalKeys()).map((key) => key[1])).toEqual([EPIC_ID]);
+    },
+  );
 
   it("keeps drafts while pool is unreachable and purges them in one batched RPC when pool becomes ready", async () => {
     mocks.poolReady.current = false;

@@ -223,6 +223,9 @@ export function EpicAccessCoordinator() {
       readonly disposalGeneration: number;
     }
     const pendingPoolChecks = new Map<string, PendingPoolCheck>();
+    // The one check per task whose answer still counts. Any newer loss and a
+    // task that opens again end it.
+    const currentPoolChecks = new Map<string, PendingPoolCheck>();
     let unsubscribePoolWake: (() => void) | null = null;
     let poolFlushInFlight = false;
     let poolFlushQueued = false;
@@ -234,6 +237,7 @@ export function EpicAccessCoordinator() {
     };
 
     const dropPendingPoolCheck = (epicId: string): void => {
+      currentPoolChecks.delete(epicId);
       if (!pendingPoolChecks.delete(epicId)) return;
       if (pendingPoolChecks.size === 0) stopPoolWake();
     };
@@ -272,14 +276,7 @@ export function EpicAccessCoordinator() {
       tasks: Readonly<Record<string, TaskContextResult | undefined>>,
     ): void => {
       for (const [epicId, entry] of batch) {
-        const current = pendingPoolChecks.get(epicId);
-        if (
-          current === undefined ||
-          current.userId !== entry.userId ||
-          current.disposalGeneration !== entry.disposalGeneration
-        ) {
-          continue;
-        }
+        if (pendingPoolChecks.get(epicId) !== entry) continue;
         const result = tasks[epicId];
         if (isFoundTaskContext(result)) {
           pendingPoolChecks.delete(epicId);
@@ -369,7 +366,7 @@ export function EpicAccessCoordinator() {
       entry: PendingPoolCheck,
       tasks: Readonly<Record<string, TaskContextResult | undefined>> | null,
     ): void => {
-      if (disposed) return;
+      if (disposed || currentPoolChecks.get(epicId) !== entry) return;
       if (registry.getDisposalGeneration() !== entry.disposalGeneration) return;
       if ((useAuthStore.getState().profile?.userId ?? null) !== entry.userId) {
         return;
@@ -473,6 +470,7 @@ export function EpicAccessCoordinator() {
           > | null>
         | undefined,
     ): void => {
+      currentPoolChecks.set(epicId, entry);
       if (existingPoolCheck !== undefined) {
         void Promise.all([draftsPromise, existingPoolCheck]).then(
           ([hasDrafts, tasks]) => {
@@ -525,13 +523,15 @@ export function EpicAccessCoordinator() {
           : (getEpicSessionHandleHostId(handle) ?? handle.hostId);
       const isPool = hostId === POOL_HOST_ID;
       const userId = handle?.userId ?? viewerUserId;
-      const keepsDrafts = reason.kind !== "deleted" && !isPool;
+      // A computer that can't open the task has not said the person lost it:
+      // its drafts stay whatever the cloud answers, so it is not asked.
+      const asksCloud = reason.kind === "revoked" && !isPool;
       return {
         handle,
         isPool,
         isTeamComputer: hostId !== null && isTeamComputerHostId(hostId),
         keptDrafts:
-          keepsDrafts && userId !== null
+          asksCloud && userId !== null
             ? {
                 entry: {
                   userId,
@@ -550,7 +550,7 @@ export function EpicAccessCoordinator() {
       viewerUserId: string | null,
     ): void => {
       const deleted = reason.kind === "deleted";
-      if (deleted || lost.isPool) dropPendingPoolCheck(epicId);
+      dropPendingPoolCheck(epicId);
       if (queryClient !== undefined && viewerUserId !== null) {
         if (deleted) {
           removeDeletedSessionFromHistory(
