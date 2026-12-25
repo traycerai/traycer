@@ -33,7 +33,9 @@ import {
 } from "./environment-connectors-gitlab-projects-support";
 import {
   connectorNamed,
+  connectorsNamed,
   expectTile,
+  isTile,
   listedConnectors,
   spokenLine,
   standingOf,
@@ -151,7 +153,68 @@ describe("a connector right after its Disconnect", () => {
 
 describe("a connector whose service ended the access", () => {
   const over = gitlabService({ tools: false, events: true, ended: true });
-  const revoked = gitlabService({ tools: false, events: true, ended: false });
+  const waiting = gitlabService({ tools: false, events: true, ended: false });
+  const revoked = {
+    ...waiting,
+    catalogueId: "linear",
+    tools: null,
+    events: {
+      status: "disconnected" as const,
+      installs: (waiting.events?.installs ?? []).map((install) => ({
+        ...install,
+        provider: "linear",
+        status: "disconnected" as const,
+        statusReason: "credential_revoked",
+      })),
+    },
+  };
+
+  /** Its tools entry, as a server list that is still the old one shows it. */
+  function openEnded(
+    service: EnvironmentConnectorSummary,
+    entry: "signed in" | "off, with a token",
+  ): TeamPageHarness {
+    const { id, url } = catalogueEntryById(service.catalogueId);
+    const on = { key: id, revision: 1, toolToggles: {}, offFor: [] };
+    const server = serverDeclaration(
+      SELECTED_TOOLS_SERVER_ID,
+      id,
+      url,
+      entry === "signed in" ? on : null,
+    );
+    const signedIn = connectedOAuthAuthnServer(server);
+    const listed =
+      entry === "signed in"
+        ? signedIn
+        : {
+            ...signedIn,
+            authType: "PAT" as const,
+            credentials: {
+              ...signedIn.credentials,
+              pat: { present: true, secretId: null },
+              oauth: { present: false },
+            },
+          };
+    // The end of an access leaves the tools entry's own row as it was.
+    const tools = {
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      updatedAt: new Date(signedIn.updatedAt).toISOString(),
+    };
+    const actionSnapshot = { ...service.actionSnapshot, tools };
+    const harness = mountEnvPage({
+      servers: () => [server],
+      hostServers: [],
+      revision: () => "1",
+      mcpServers: () => ({ servers: [listed] }),
+      services: () => ({ connectors: [{ ...service, actionSnapshot }] }),
+    });
+    harness.cloudResponses.set(PROJECTS_READ, () =>
+      json(200, projectsAnswer({})),
+    );
+    openPage(harness);
+    return harness;
+  }
+
   it.each([
     {
       name: "GitLab",
@@ -163,51 +226,13 @@ describe("a connector whose service ended the access", () => {
     },
     {
       name: "Linear",
-      service: {
-        ...revoked,
-        catalogueId: "linear",
-        tools: null,
-        events: {
-          status: "disconnected" as const,
-          installs: (revoked.events?.installs ?? []).map((install) => ({
-            ...install,
-            provider: "linear",
-            status: "disconnected" as const,
-            statusReason: "credential_revoked",
-          })),
-        },
-      },
+      service: revoked,
       listed: { rows: [], tile: true },
     },
   ])(
     "is listed once while the server list still has $name's sign-in",
     async ({ name, service, listed }) => {
-      const { id, url } = catalogueEntryById(service.catalogueId);
-      const server = serverDeclaration(SELECTED_TOOLS_SERVER_ID, id, url, {
-        key: id,
-        revision: 1,
-        toolToggles: {},
-        offFor: [],
-      });
-      const signedIn = connectedOAuthAuthnServer(server);
-      // The end of an access leaves the tools entry's own row as it was.
-      const tools = {
-        serverId: SELECTED_TOOLS_SERVER_ID,
-        updatedAt: new Date(signedIn.updatedAt).toISOString(),
-      };
-      const actionSnapshot = { ...service.actionSnapshot, tools };
-      const harness = mountEnvPage({
-        servers: () => [server],
-        hostServers: [],
-        revision: () => "1",
-        mcpServers: () => ({ servers: [signedIn] }),
-        services: () => ({ connectors: [{ ...service, actionSnapshot }] }),
-      });
-      harness.cloudResponses.set(PROJECTS_READ, () =>
-        json(200, projectsAnswer({})),
-      );
-
-      openPage(harness);
+      const harness = openEnded(service, "signed in");
       await waitFor(() => connectorNamed(name));
       await settled(harness);
 
@@ -215,4 +240,13 @@ describe("a connector whose service ended the access", () => {
       expect(listedConnectors().tiles.includes(name)).toBe(listed.tile);
     },
   );
+
+  it("keeps a switched-off entry that has a token of its own", async () => {
+    const harness = openEnded(revoked, "off, with a token");
+    await waitFor(() => expect(listedConnectors().rows).toEqual(["Linear"]));
+    await settled(harness);
+
+    const [row] = connectorsNamed("Linear").filter((item) => !isTile(item));
+    expect(standingOf(row)).toBe("Off · mcp.linear.app");
+  });
 });

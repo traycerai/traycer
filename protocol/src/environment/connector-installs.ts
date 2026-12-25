@@ -977,9 +977,10 @@ export function connectorServiceConnection(
 
 /**
  * The tools server of a service that ended the access, while the service offers
- * no tools. Only Connect on the service brings that server's sign-in back, so it
- * is no connector of its own, though a server list read earlier can still show
- * it signed in. Null for Slack, whose tools can keep a sign-in of their own.
+ * no tools. Only Connect on the service brings its browser sign-in back, so it is
+ * then no connector of its own, though a server list read earlier can still show
+ * it signed in. A server with a credential of its own stays a connector: the
+ * caller keeps it. Null for Slack, whose tools can keep a sign-in of their own.
  */
 export function endedToolsServerId(
   connector: EnvironmentConnectorSummary,
