@@ -8,6 +8,7 @@
  * no per-kind branching outside this table.
  */
 import type { ReactNode } from "react";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { SandboxWakeOnTileOpen } from "@/components/hosts/sandbox-wake-on-tile-open";
@@ -40,6 +41,7 @@ import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { ChatDraftTile } from "./chat-draft-tile";
+import { ChatOpeningTile } from "./chat-opening-tile";
 import { PublishedChatTile } from "./published-chat-tile";
 import { PrDetailTile } from "./pr-detail-tile";
 import { PrDiffTile } from "./pr-diff-tile";
@@ -170,6 +172,16 @@ const TILE_RENDERERS: TileRendererRegistry = {
   "chat-draft": ({ node, epicId, isActive }) => (
     <ChatDraftTile node={node} epicId={epicId} isActive={isActive} />
   ),
+  "chat-opening": ({ node, epicId, viewTabId, tileId, isActive }) => (
+    <ChatOpeningTile
+      key={node.instanceId}
+      node={node}
+      epicId={epicId}
+      viewTabId={viewTabId}
+      paneId={tileId}
+      isActive={isActive}
+    />
+  ),
   "agent-conversation": ({ node, viewTabId, tileId, isActive }) => (
     <AgentConversationTile
       node={node}
@@ -232,15 +244,12 @@ function tileRenderer<K extends TileKindId>(
 }
 
 /**
- * Whether opening the tile leaves its sandbox asleep: a person's own chat that
- * Traycer cloud also has, which is read there until something needs the sandbox.
+ * Whether opening the tile leaves its sandbox asleep: a chat, which Traycer
+ * cloud shows until something needs the sandbox. In a build without the cloud's
+ * host only the sandbox can show it.
  */
 function opensAsleep(node: EpicCanvasTileRef): boolean {
-  return (
-    node.type === "chat" &&
-    node.ownerUserId !== undefined &&
-    !node.ownerUserId.startsWith("env_")
-  );
+  return node.type === "chat" && readProcessHostRpcTierPlan().pool !== null;
 }
 
 /**

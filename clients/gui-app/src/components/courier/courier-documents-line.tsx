@@ -21,7 +21,10 @@ import {
 } from "@/components/chat/segments/use-artifact-row-display";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
+import {
+  useCardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import { useCourierDocumentDisplay } from "@/components/courier/use-courier-document-display";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -42,11 +45,10 @@ export function CourierDocumentsLine(props: {
   readonly lineId: string;
   readonly documents: CourierDocuments;
 }): ReactNode {
-  const [chosenOpen, setOpen] = useCourierDisclosure(
-    `courier-documents:${props.lineId}`,
+  const [open, setOpen] = useOpenedByFind(
+    useCardFind(props.lineId),
+    useCourierDisclosure(`courier-documents:${props.lineId}`),
   );
-  const find = useCardFind(props.lineId);
-  const open = chosenOpen || find?.forcedOpen === true;
   const listId = useId();
   const { documents } = props.documents;
   const { rows, list } = courierDocumentsLayout(documents);
@@ -77,7 +79,6 @@ export function CourierDocumentsLine(props: {
               : `Show these ${String(documents.length)} documents`
           }
           onClick={() => {
-            find?.release();
             setOpen(!open);
           }}
           className="absolute inset-0"
