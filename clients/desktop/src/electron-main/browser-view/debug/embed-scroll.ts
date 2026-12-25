@@ -120,7 +120,7 @@ const EMBED_SCROLL_SOURCE = `(() => {
       const around = [...(finger?.places.keys() ?? []), ...event.composedPath()];
       if (around.some(refusesPinch)) tellKept("refused");
       // A frame inside the page can't see the style around it.
-      else if (globalThis.parent !== globalThis.top) tellKept("kept");
+      else if (globalThis.parent !== globalThis.top) tellKept("unseen");
       // One refused landing keeps the pinch until the last finger has left.
       else if (finger?.landings.some((landing) => landing.defaultPrevented))
         tellKept("kept");
@@ -267,6 +267,8 @@ export class EmbedScroll {
   private isPairTaken = false;
   private isKept = false;
   private isRefused = false;
+  /** Whether it keeps a pinch only because it can't see all styles. */
+  private isUnseen = false;
   /** By number, where each finger was last, and where it was told to be. */
   private fingers: ReadonlyMap<number, ToldFinger> = new Map();
   private clock: { readonly at: number; readonly told: number } | null = null;
@@ -467,6 +469,11 @@ export class EmbedScroll {
     return this.isKept;
   }
 
+  /** Whether Chromium scrolls nothing with two fingers, as the page has them. */
+  hasPair(): boolean {
+    return this.isKept && !this.isUnseen;
+  }
+
   /**
    * Whether its style keeps it, and no finger scrolled before the second one
    * landed: Chromium then scrolls nothing for these fingers either.
@@ -500,8 +507,13 @@ export class EmbedScroll {
       this.isKept = false;
       this.isRefused = false;
     } else if (payload === "taken") this.isPairTaken = this.landed > 1;
-    else if (payload === "kept" || payload === "refused") {
+    else if (
+      payload === "kept" ||
+      payload === "refused" ||
+      payload === "unseen"
+    ) {
       this.isKept = this.landed > 1;
+      this.isUnseen = payload === "unseen";
       this.isRefused = this.isKept && payload === "refused";
     }
     // A busy page can still be telling of the gesture before this one.

@@ -353,6 +353,7 @@ export class BrowserDebugSession {
       cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
       isEmbedPinchFree: () => this.touchFrames.isEmbedPinchFree(),
       hasEmbedKept: () => this.touchFrames.hasEmbedKept(),
+      hasTabScrolled: () => this.touchFrames.hasTabScrolled(),
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });
@@ -1134,7 +1135,8 @@ export class BrowserDebugSession {
    * same `command` its dispatch gets, before anything waits on the page: a
    * finger whose start was not noted here never becomes a long press.
    */
-  touchArrived(command: DispatchTouchCommand): void {
+  touchArrived(command: DispatchTouchCommand, sendsFingerPairs: boolean): void {
+    this.touchFrames.noteHost(sendsFingerPairs);
     this.touchGestures.touchArrived(command, command.timestamp);
   }
 
@@ -1581,7 +1583,12 @@ export class BrowserDebugSession {
                   : guestScale *
                       (this.viewportDensityOverride?.scale ?? 1) *
                       plan.pageScale,
-                this.touchZoom.tabPinch(touchInput, plan),
+                this.touchZoom.tabPinch(
+                  touchInput,
+                  plan,
+                  guestScale * appliedDensityScale,
+                ),
+                plan.isPaired,
               )
               .map((step) =>
                 this.sendToTab(method, { ...params, ...step }, plan.sessionId),

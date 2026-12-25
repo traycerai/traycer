@@ -573,6 +573,7 @@ const SECOND_FINGER_PLAN: DesktopTouchPlan = {
   previousContactCount: 1,
   nextContactCount: 2,
   isPlain: false,
+  isPaired: false,
   commit: () => undefined,
   rollback: () => undefined,
 };
@@ -605,7 +606,9 @@ function makeZoomPort(): {
         const expr = String(params["expression"] ?? "");
         if (expr.includes("?.pinchPolicy(")) {
           return {
-            result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+            result: {
+              value: { allowed: true, isKept: false, minScale: 1, maxScale: 5 },
+            },
           };
         }
         if (expr.includes("?.doubleTapPolicy(")) {
@@ -653,6 +656,7 @@ function makeZoomPort(): {
     },
     isEmbedPinchFree: () => true,
     hasEmbedKept: () => false,
+    hasTabScrolled: () => false,
     onRenewed: () => () => undefined,
     now: () => 1000,
   };
@@ -2651,7 +2655,16 @@ describe("DesktopTouchZoom on an embedded page", () => {
         // The first one, at the landing, is allowed.
         return String(params["expression"]).includes("?.pinchPolicy(") &&
           (questions += 1) > 1
-          ? { result: { value: { allowed: false, minScale: 1, maxScale: 5 } } }
+          ? {
+              result: {
+                value: {
+                  allowed: false,
+                  isKept: false,
+                  minScale: 1,
+                  maxScale: 5,
+                },
+              },
+            }
           : sent;
       },
     });
@@ -2907,6 +2920,7 @@ describe("DesktopTouchZoom on an embedded page", () => {
 
   interface PinchPolicyAnswer {
     readonly allowed: boolean;
+    readonly isKept: boolean;
     readonly minScale: number;
     readonly maxScale: number;
   }
@@ -2916,7 +2930,7 @@ describe("DesktopTouchZoom on an embedded page", () => {
     readonly answer: (value: PinchPolicyAnswer | null) => void;
   }
 
-  const REFUSES = { allowed: false, minScale: 1, maxScale: 5 };
+  const REFUSES = { allowed: false, isKept: false, minScale: 1, maxScale: 5 };
 
   /** A busy embedded page that no finger is on yet. */
   function busyPage(now: () => number): BusyPinch {
@@ -3598,6 +3612,7 @@ function firstY(params: Record<string, unknown>): number {
 describe("DesktopTouchZoom.tabPinch", () => {
   interface PinchPolicyValue {
     readonly allowed: boolean;
+    readonly isKept: boolean;
     readonly minScale: number;
     readonly maxScale: number;
   }
@@ -3663,11 +3678,12 @@ describe("DesktopTouchZoom.tabPinch", () => {
   it("waits before two fingers are measured, when they are too near, on other steps, and after a lift", async () => {
     const { zoom } = makePolicyZoom({
       allowed: true,
+      isKept: false,
       minScale: 1,
       maxScale: 5,
     });
 
-    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("waits");
 
     await zoom.afterTouchDispatched(
       { type: "touchStart", touchPoints: [{ id: 1, x: 150, y: 400 }] },
@@ -3677,7 +3693,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
       1,
       false,
     );
-    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("waits");
 
     // Span 10 is below the 12 DIP threshold.
     await zoom.afterTouchDispatched(
@@ -3694,23 +3710,25 @@ describe("DesktopTouchZoom.tabPinch", () => {
       1,
       false,
     );
-    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("waits");
 
     await pinchDown(zoom, RESTING_VIEWPORT);
-    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("takes");
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("takes");
     expect(
-      zoom.tabPinch({ ...SPREAD_MOVE, type: "touchStart" }, OOPIF_PLAN),
+      zoom.tabPinch({ ...SPREAD_MOVE, type: "touchStart" }, OOPIF_PLAN, 1),
     ).toBe("waits");
     expect(
       zoom.tabPinch(
         { ...SPREAD_MOVE, type: "touchEnd" },
         { ...MOVE_PLAN, nextContactCount: 0 },
+        1,
       ),
     ).toBe("waits");
     expect(
       zoom.tabPinch(
         { type: "touchMove", touchPoints: [{ id: 1, x: 100, y: 400 }] },
         MOVE_PLAN,
+        1,
       ),
     ).toBe("waits");
     expect(
@@ -3724,6 +3742,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
           ],
         },
         { ...MOVE_PLAN, nextContactCount: 3 },
+        1,
       ),
     ).toBe("waits");
 
@@ -3735,10 +3754,10 @@ describe("DesktopTouchZoom.tabPinch", () => {
       1,
       false,
     );
-    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("waits");
 
     await pinchDown(zoom, RESTING_VIEWPORT);
-    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("takes");
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("takes");
     await zoom.afterTouchDispatched(
       { type: "touchEnd", touchPoints: [] },
       { ...MOVE_PLAN, nextContactCount: 0 },
@@ -3747,12 +3766,13 @@ describe("DesktopTouchZoom.tabPinch", () => {
       1,
       false,
     );
-    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("waits");
+    expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("waits");
   });
 
   it("stores minScale from an embedded page's touchStart policy, waiting below 0.005 and taking at or above it", async () => {
     const { zoom } = makePolicyZoom({
       allowed: true,
+      isKept: false,
       minScale: 1,
       maxScale: 3,
     });
@@ -3793,6 +3813,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
           ],
         },
         MOVE_PLAN,
+        1,
       ),
     ).toBe("waits");
     // Same span asks for 1.
@@ -3806,6 +3827,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
           ],
         },
         MOVE_PLAN,
+        1,
       ),
     ).toBe("waits");
     // Span 100.4 asks for 1.004, under the 0.005 step.
@@ -3819,6 +3841,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
           ],
         },
         MOVE_PLAN,
+        1,
       ),
     ).toBe("waits");
     // Span 100.6 asks for 1.006, over the 0.005 step.
@@ -3832,6 +3855,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
           ],
         },
         MOVE_PLAN,
+        1,
       ),
     ).toBe("takes");
   });
@@ -3839,6 +3863,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
   it("stores maxScale from an embedded page's touchStart policy, waiting at maxScale and taking when closing", async () => {
     const { zoom } = makePolicyZoom({
       allowed: true,
+      isKept: false,
       minScale: 1,
       maxScale: 2,
     });
@@ -3883,11 +3908,16 @@ describe("DesktopTouchZoom.tabPinch", () => {
           ],
         },
         movePlan,
+        1,
       ),
     ).toBe("waits");
     // Unchanged visual-viewport span at pageScale 2 stays at scale 2.
     expect(
-      zoom.tabPinch({ type: "touchMove", touchPoints: downPoints }, movePlan),
+      zoom.tabPinch(
+        { type: "touchMove", touchPoints: downPoints },
+        movePlan,
+        1,
+      ),
     ).toBe("waits");
     // Closing within [1, 2] asks for 1.2.
     expect(
@@ -3900,6 +3930,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
           ],
         },
         movePlan,
+        1,
       ),
     ).toBe("takes");
   });
@@ -3907,6 +3938,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
   it("leaves when the policy refuses, when the plan is plain, or when touch is off", async () => {
     const refused = makePolicyZoom({
       allowed: false,
+      isKept: false,
       minScale: 1,
       maxScale: 1,
     });
@@ -3927,20 +3959,887 @@ describe("DesktopTouchZoom.tabPinch", () => {
       false,
     );
     await flushPolicy();
-    expect(refused.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("leaves");
+    expect(refused.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("leaves");
 
     const allowed = makePolicyZoom({
       allowed: true,
+      isKept: false,
       minScale: 1,
       maxScale: 5,
     });
     await pinchDown(allowed.zoom, RESTING_VIEWPORT);
-    expect(allowed.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("takes");
+    expect(allowed.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("takes");
     expect(
-      allowed.zoom.tabPinch(SPREAD_MOVE, { ...MOVE_PLAN, isPlain: true }),
+      allowed.zoom.tabPinch(SPREAD_MOVE, { ...MOVE_PLAN, isPlain: true }, 1),
     ).toBe("leaves");
 
     allowed.setTouchApplied(false);
-    expect(allowed.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN)).toBe("leaves");
+    expect(allowed.zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("leaves");
+  });
+
+  it("waits on a paired drifting swipe without advancing FingerPair state, then takes when fingers spread", async () => {
+    const { zoom } = makePolicyZoom({
+      allowed: true,
+      isKept: false,
+      minScale: 1,
+      maxScale: 5,
+    });
+    const pairedStart: DesktopTouchPlan = { ...OOPIF_PLAN, isPaired: true };
+    const pairedMove: DesktopTouchPlan = { ...MOVE_PLAN, isPaired: true };
+    await zoom.afterTouchDispatched(
+      {
+        type: "touchStart",
+        touchPoints: [
+          { id: 1, x: 150, y: 400 },
+          { id: 2, x: 250, y: 400 },
+        ],
+      },
+      pairedStart,
+      1,
+      1,
+      1,
+      false,
+    );
+
+    // Parallel swipe with small drift: scale would change (103/100 = 1.03),
+    // yet FingerPair says scroll so tabPinch must stay "waits".
+    const driftStep: DesktopTouchInput = {
+      type: "touchMove",
+      touchPoints: [
+        { id: 1, x: 148.5, y: 360 },
+        { id: 2, x: 251.5, y: 360 },
+      ],
+    };
+    expect(zoom.tabPinch(driftStep, pairedMove, 0.5)).toBe("waits");
+    // Calling tabPinch twice must not mutate FingerPair state.
+    expect(zoom.tabPinch(driftStep, pairedMove, 0.5)).toBe("waits");
+
+    // Once the fingers spread apart cleanly, tabPinch says "takes".
+    const spreadStep: DesktopTouchInput = {
+      type: "touchMove",
+      touchPoints: [
+        { id: 1, x: 130, y: 360 },
+        { id: 2, x: 270, y: 360 },
+      ],
+    };
+    expect(zoom.tabPinch(spreadStep, pairedMove, 0.5)).toBe("takes");
+    zoom.dispose();
+  });
+});
+
+describe("DesktopTouchZoom with paired two-finger steps", () => {
+  const DRIFTING_SWIPE_TILE_STEPS: ReadonlyArray<
+    readonly [
+      { readonly x: number; readonly y: number },
+      { readonly x: number; readonly y: number },
+    ]
+  > = Array.from({ length: 5 }, (_, index) => {
+    const stepIndex = index + 1;
+    const y = 400 - 40 * stepIndex;
+    return [
+      { x: 150 - 1.5 * stepIndex, y },
+      { x: 250 + 1.5 * stepIndex, y },
+    ] as const;
+  });
+
+  async function runPairStep(
+    zoom: DesktopTouchZoom,
+    plan: DesktopTouchPlan,
+    type: "touchStart" | "touchMove" | "touchEnd",
+    points: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+    counts: readonly [number, number],
+    atSeconds: number,
+  ) {
+    const scale = plan.pageScale;
+    const input: DesktopTouchInput = {
+      type,
+      touchPoints: points.map((pt, index) => ({
+        id: index + 1,
+        x: pt.x / scale,
+        y: pt.y / scale,
+      })),
+    };
+    const stepPlan: DesktopTouchPlan = {
+      ...plan,
+      previousContactCount: counts[0],
+      nextContactCount: counts[1],
+    };
+    const { suppressRawTouch } = await zoom.beforeTouchDispatch(
+      input,
+      stepPlan,
+    );
+    const outcome = await zoom.afterTouchDispatched(
+      input,
+      stepPlan,
+      atSeconds,
+      1,
+      1,
+      false,
+    );
+    return { suppressRawTouch, outcome };
+  }
+
+  function cancelsSent(commands: readonly RecordedCommand[]): number {
+    return commands.filter(
+      ({ method, params }) =>
+        method === "Input.dispatchTouchEvent" &&
+        params["type"] === "touchCancel",
+    ).length;
+  }
+
+  function scrollLayoutsSent(
+    commands: readonly RecordedCommand[],
+  ): ReadonlyArray<string> {
+    return commands
+      .filter(
+        ({ method, params }) =>
+          method === "Runtime.evaluate" &&
+          String(params["expression"]).includes("?.scrollLayout("),
+      )
+      .map(({ params }) => String(params["expression"]));
+  }
+
+  async function runDriftingSwipe(isPaired: boolean, initialScale: number) {
+    const { commands, port } = makeZoomPort();
+    if (initialScale !== 1) {
+      await port.sendCommand(
+        "Emulation.setPageScaleFactor",
+        { pageScaleFactor: initialScale },
+        undefined,
+      );
+      commands.length = 0;
+    }
+    const viewport: DesktopTouchViewportMetrics = {
+      ...RESTING_VIEWPORT,
+      scale: initialScale,
+      clientWidth: 390 / initialScale,
+      clientHeight: 844 / initialScale,
+    };
+    const plan: DesktopTouchPlan = {
+      ...SECOND_FINGER_PLAN,
+      isPaired,
+      pageScale: initialScale,
+      viewport,
+    };
+    const zoom = new DesktopTouchZoom(port);
+    await runPairStep(
+      zoom,
+      plan,
+      "touchStart",
+      [
+        { x: 150, y: 400 },
+        { x: 250, y: 400 },
+      ],
+      [1, 2],
+      1,
+    );
+    const suppressed: boolean[] = [];
+    const outcomes: DesktopTouchDispatchOutcome[] = [];
+    for (let i = 0; i < DRIFTING_SWIPE_TILE_STEPS.length; i += 1) {
+      const points = DRIFTING_SWIPE_TILE_STEPS[i];
+      if (points === undefined) continue;
+      const res = await runPairStep(
+        zoom,
+        plan,
+        "touchMove",
+        points,
+        [2, 2],
+        1.01 + i * 0.01,
+      );
+      suppressed.push(res.suppressRawTouch);
+      outcomes.push(res.outcome);
+    }
+    zoom.dispose();
+    return {
+      cancels: cancelsSent(commands),
+      scales: appliedScales(commands),
+      suppressed,
+      outcomes,
+    };
+  }
+
+  it("leaves a swipe with 15 px of drift to Chromium without zooming when isPaired is true, while isPaired false takes over", async () => {
+    const paired = await runDriftingSwipe(true, 1);
+    const unpaired = await runDriftingSwipe(false, 1);
+
+    expect(paired).toEqual({
+      cancels: 0,
+      scales: [],
+      suppressed: [false, false, false, false, false],
+      outcomes: [{}, {}, {}, {}, {}],
+    });
+    expect(unpaired.cancels).toBe(1);
+    expect(unpaired.suppressed).toEqual([false, true, true, true, true]);
+    expect(unpaired.scales).toHaveLength(5);
+    expect(Number(unpaired.scales.at(-1))).toBeCloseTo(1.15, 5);
+  });
+
+  it("takes over a pinch at the first step that parts the fingers, as with isPaired false", async () => {
+    const runPinch = async (isPaired: boolean) => {
+      const { commands, port } = makeZoomPort();
+      const plan: DesktopTouchPlan = { ...SECOND_FINGER_PLAN, isPaired };
+      const zoom = new DesktopTouchZoom(port);
+      await runPairStep(
+        zoom,
+        plan,
+        "touchStart",
+        [
+          { x: 150, y: 400 },
+          { x: 250, y: 400 },
+        ],
+        [1, 2],
+        1,
+      );
+      const firstMove = await runPairStep(
+        zoom,
+        plan,
+        "touchMove",
+        [
+          { x: 100, y: 400 },
+          { x: 300, y: 400 },
+        ],
+        [2, 2],
+        1.01,
+      );
+      const cancelsAtFirstMove = cancelsSent(commands);
+      const secondMove = await runPairStep(
+        zoom,
+        plan,
+        "touchMove",
+        [
+          { x: 75, y: 400 },
+          { x: 325, y: 400 },
+        ],
+        [2, 2],
+        1.02,
+      );
+      zoom.dispose();
+      return {
+        firstMove,
+        cancelsAtFirstMove,
+        secondMove,
+        scales: appliedScales(commands),
+      };
+    };
+
+    const paired = await runPinch(true);
+    const unpaired = await runPinch(false);
+
+    expect(paired).toEqual({
+      firstMove: { suppressRawTouch: false, outcome: { pageScaleFactor: 2 } },
+      cancelsAtFirstMove: 1,
+      secondMove: {
+        suppressRawTouch: true,
+        outcome: { pageScaleFactor: 2.5 },
+      },
+      scales: [2, 2.5],
+    });
+    expect(paired).toEqual(unpaired);
+  });
+
+  async function swipeThenLatePinch(
+    hasTabScrolled: boolean,
+    planMovePageY: number,
+    livePageY: number,
+  ) {
+    const { commands, port } = makeZoomPort();
+    let viewportReads = 0;
+    let readsBeforeCancel = 0;
+    let currentScale = 1;
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      hasTabScrolled: () => hasTabScrolled,
+      sendCommand: async (method, params, sessionId) => {
+        if (method === "Emulation.setPageScaleFactor") {
+          currentScale = Number(params["pageScaleFactor"]);
+        }
+        return port.sendCommand(method, params, sessionId);
+      },
+      readViewportMetrics: async () => {
+        viewportReads += 1;
+        if (cancelsSent(commands) === 0) readsBeforeCancel += 1;
+        return {
+          ...RESTING_VIEWPORT,
+          pageY: livePageY,
+          scale: currentScale,
+          clientWidth: 390 / currentScale,
+          clientHeight: 844 / currentScale,
+          contentHeight: 2400,
+        };
+      },
+    });
+    const landingPlan: DesktopTouchPlan = {
+      ...SECOND_FINGER_PLAN,
+      isPaired: true,
+      viewport: { ...RESTING_VIEWPORT, pageY: 0, contentHeight: 2400 },
+    };
+    const movePlan: DesktopTouchPlan = {
+      ...SECOND_FINGER_PLAN,
+      isPaired: true,
+      viewport: {
+        ...RESTING_VIEWPORT,
+        pageY: planMovePageY,
+        contentHeight: 2400,
+      },
+    };
+
+    await runPairStep(
+      zoom,
+      landingPlan,
+      "touchStart",
+      [
+        { x: 150, y: 400 },
+        { x: 250, y: 400 },
+      ],
+      [1, 2],
+      1,
+    );
+    for (const [index, y] of [350, 300, 250, 200].entries()) {
+      await runPairStep(
+        zoom,
+        movePlan,
+        "touchMove",
+        [
+          { x: 150, y },
+          { x: 250, y },
+        ],
+        [2, 2],
+        1.01 + index * 0.01,
+      );
+    }
+
+    const lateStart = await runPairStep(
+      zoom,
+      movePlan,
+      "touchMove",
+      [
+        { x: 137.5, y: 200 },
+        { x: 262.5, y: 200 },
+      ],
+      [2, 2],
+      1.06,
+    );
+    const readsAtLateStart = viewportReads;
+    const zoomStep = await runPairStep(
+      zoom,
+      movePlan,
+      "touchMove",
+      [
+        { x: 75, y: 200 },
+        { x: 325, y: 200 },
+      ],
+      [2, 2],
+      1.07,
+    );
+    zoom.dispose();
+    return {
+      lateStart,
+      readsAtLateStart,
+      readsBeforeCancel,
+      viewportReads,
+      zoomStep,
+      scales: appliedScales(commands),
+      scrollLayouts: scrollLayoutsSent(commands),
+    };
+  }
+
+  it("reads the page's place again after a swipe that scrolled the tab and keeps the point now under the fingers", async () => {
+    const result = await swipeThenLatePinch(true, 300, 500);
+
+    // At landing (pageY 0, y 400) docY was 400; stale plan (pageY 300, y 200)
+    // would give 500; live read (pageY 500, y 200) gives docY 700, so scale 2
+    // scrolls layout to 700 - 200 / 2 = 600.
+    expect(result.lateStart).toEqual({ suppressRawTouch: false, outcome: {} });
+    expect(result.readsAtLateStart).toBe(1);
+    expect(result.readsBeforeCancel).toBe(1);
+    expect(result.viewportReads).toBe(2);
+    expect(result.scales).toEqual([2]);
+    expect(result.scrollLayouts).toEqual([
+      "globalThis.traycerDesktopTouchZoom?.scrollLayout(0, 600) ?? false",
+    ]);
+  });
+
+  it("reads nothing again when hasTabScrolled is false while still re-anchoring at the current fingers", async () => {
+    const result = await swipeThenLatePinch(false, 0, 500);
+
+    // Without a re-read, plan.viewport (pageY 0) is used; re-anchoring at
+    // current fingers (y 200, span 125) sets docY = 200 and scale = 250 / 125 = 2,
+    // scrolling layout to 200 - 200 / 2 = 100 rather than jumping back to landing 400.
+    expect(result.lateStart).toEqual({ suppressRawTouch: false, outcome: {} });
+    expect(result.readsAtLateStart).toBe(0);
+    expect(result.readsBeforeCancel).toBe(0);
+    expect(result.viewportReads).toBe(1);
+    expect(result.scales).toEqual([2]);
+    expect(result.scrollLayouts).toEqual([
+      "globalThis.traycerDesktopTouchZoom?.scrollLayout(0, 100) ?? false",
+    ]);
+  });
+
+  it("takes over as today when the page is already zoomed", async () => {
+    const paired = await runDriftingSwipe(true, 2);
+    const unpaired = await runDriftingSwipe(false, 2);
+
+    expect(paired.cancels).toBe(1);
+    expect(paired.suppressed).toEqual([false, true, true, true, true]);
+    expect(paired.scales).toHaveLength(5);
+    expect(Number(paired.scales.at(-1))).toBeCloseTo(2.3, 5);
+    expect(paired).toEqual(unpaired);
+  });
+
+  const LANDING = [
+    { x: 150, y: 400 },
+    { x: 250, y: 400 },
+  ];
+  /** A swipe of 200 px, both fingers together. */
+  const LONG_SWIPE = [350, 300, 250, 200].map((y) => [
+    { x: 150, y },
+    { x: 250, y },
+  ]);
+  const SPREAD = [
+    { x: 137.5, y: 200 },
+    { x: 262.5, y: 200 },
+  ];
+  const SPREAD_FURTHER = [
+    { x: 75, y: 200 },
+    { x: 325, y: 200 },
+  ];
+
+  const PAIRED_PAGES: ReadonlyArray<{
+    readonly page: string;
+    readonly plan: DesktopTouchPlan;
+    /** Only the tab's own page is asked once more after its first move. */
+    readonly asksAfterMove: boolean;
+  }> = [
+    {
+      page: "the tab's own page",
+      asksAfterMove: true,
+      plan: { ...SECOND_FINGER_PLAN, isPaired: true },
+    },
+    {
+      page: "an embedded page",
+      asksAfterMove: false,
+      plan: {
+        ...SECOND_FINGER_PLAN,
+        isPaired: true,
+        recipient: {
+          kind: "oopif",
+          session: { sessionId: "session-embed", isLive: () => true },
+        },
+        sessionId: "session-embed",
+      },
+    },
+  ];
+
+  /** A page whose answer to a pinch question hangs on the question asked. */
+  function makePinchPage(
+    allows: (expression: string) => boolean | Promise<boolean>,
+  ) {
+    const { commands, port } = makeZoomPort();
+    const questions: string[] = [];
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      isEmbedPinchFree: () => true,
+      sendCommand: async (method, params, sessionId) => {
+        const answer = await port.sendCommand(method, params, sessionId);
+        const expression = String(params["expression"]);
+        if (!expression.includes("?.pinchPolicy(")) return answer;
+        questions.push(expression);
+        const allowed = await allows(expression);
+        return {
+          result: {
+            value: { allowed, isKept: false, minScale: 1, maxScale: 5 },
+          },
+        };
+      },
+    });
+    return { commands, questions, zoom };
+  }
+
+  const isAtLanding = (expression: string): boolean =>
+    expression.includes("?.pinchPolicy(150, 400, 250, 400, ");
+
+  async function landAndSwipe(zoom: DesktopTouchZoom, plan: DesktopTouchPlan) {
+    await runPairStep(zoom, plan, "touchStart", LANDING, [1, 2], 1);
+    for (const [index, points] of LONG_SWIPE.entries()) {
+      await runPairStep(
+        zoom,
+        plan,
+        "touchMove",
+        points,
+        [2, 2],
+        1.01 + index * 0.01,
+      );
+    }
+  }
+
+  it.each(PAIRED_PAGES)(
+    "keeps a pinch refused at the landing refused after a long swipe on $page",
+    async ({ plan, asksAfterMove }) => {
+      const { commands, questions, zoom } = makePinchPage(
+        (expression) => !isAtLanding(expression),
+      );
+
+      await landAndSwipe(zoom, plan);
+      await runPairStep(zoom, plan, "touchMove", SPREAD, [2, 2], 1.06);
+      await runPairStep(zoom, plan, "touchMove", SPREAD_FURTHER, [2, 2], 1.07);
+      zoom.dispose();
+
+      expect(cancelsSent(commands)).toBe(0);
+      expect(appliedScales(commands)).toEqual([]);
+      expect(questions.map(isAtLanding)).toEqual(
+        asksAfterMove ? [true, false] : [true],
+      );
+    },
+  );
+
+  it.each(PAIRED_PAGES)(
+    "waits for a refusal of the landing that comes during the late pinch on $page",
+    async ({ plan, asksAfterMove }) => {
+      const landing = Promise.withResolvers<boolean>();
+      const { commands, questions, zoom } = makePinchPage((expression) =>
+        isAtLanding(expression) ? landing.promise : true,
+      );
+
+      await landAndSwipe(zoom, plan);
+      await runPairStep(zoom, plan, "touchMove", SPREAD, [2, 2], 1.06);
+      const zoomStep = runPairStep(
+        zoom,
+        plan,
+        "touchMove",
+        SPREAD_FURTHER,
+        [2, 2],
+        1.07,
+      );
+      landing.resolve(false);
+      await zoomStep;
+      zoom.dispose();
+
+      expect(questions).toHaveLength(asksAfterMove ? 3 : 2);
+      expect(cancelsSent(commands)).toBe(0);
+      expect(appliedScales(commands)).toEqual([]);
+    },
+  );
+
+  it("zooms a late pinch allowed at the landing without asking about touch-action where the fingers ended", async () => {
+    // As the page's script does: what is under the fingers now counts only
+    // for a question that does not say they have landed.
+    const { commands, questions, zoom } = makePinchPage(
+      (expression) =>
+        isAtLanding(expression) || expression.includes(", true) ?? null"),
+    );
+    const plan: DesktopTouchPlan = { ...SECOND_FINGER_PLAN, isPaired: true };
+
+    await landAndSwipe(zoom, plan);
+    await runPairStep(zoom, plan, "touchMove", SPREAD, [2, 2], 1.06);
+    await runPairStep(zoom, plan, "touchMove", SPREAD_FURTHER, [2, 2], 1.07);
+    zoom.dispose();
+
+    expect(cancelsSent(commands)).toBe(1);
+    expect(appliedScales(commands)).toEqual([2]);
+    // The landing's, the one after the first move, and the pinch's.
+    expect(questions).toHaveLength(3);
+    expect(questions.at(-1)?.endsWith(", true) ?? null")).toBe(true);
+  });
+
+  it.each([
+    {
+      moves: "took no two-finger move",
+      refusesPairMoves: false,
+      landed: true,
+    },
+    {
+      moves: "refused a two-finger move",
+      refusesPairMoves: true,
+      landed: false,
+    },
+  ])(
+    "leaves touch-action out of the page's answer once the fingers have landed, when the page $moves",
+    async ({ refusesPairMoves, landed }) => {
+      const still = makeElement({ localName: "div", touchAction: "none" });
+      const harness = new TouchZoomVmHarness({
+        guestWidth: 390,
+        guestHeight: 844,
+        contentWidth: 390,
+        contentHeight: 844,
+        viewportMeta: "width=device-width, initial-scale=1",
+        elementAt: () => still,
+        onTouchEvent: (_type, count) => refusesPairMoves && count >= 2,
+      });
+      const release = await harness.ready();
+      const fingers = [
+        { id: 1, x: 100, y: 200 },
+        { id: 2, x: 200, y: 200 },
+      ];
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        fingers.slice(0, 1),
+        1,
+        1,
+      );
+      await dispatchTouch(harness.session, "touchStart", fingers, 1.01, 1);
+      await dispatchTouch(harness.session, "touchMove", fingers, 1.02, 1);
+
+      const ask = async (lastArguments: string): Promise<unknown> => {
+        const answer = await harness.webContents.debugger.sendCommand(
+          "Runtime.evaluate",
+          {
+            expression: `globalThis.traycerDesktopTouchZoom?.pinchPolicy(100, 200, 200, 200, ${lastArguments})`,
+          },
+          undefined,
+        );
+        // The fake page answers with the script's own promise.
+        return Reflect.get(
+          Object(Reflect.get(Object(answer), "result")),
+          "value",
+        );
+      };
+
+      await expect(ask("false, false")).resolves.toMatchObject({
+        allowed: false,
+      });
+      await expect(ask("false, false, true")).resolves.toMatchObject({
+        allowed: landed,
+      });
+      release();
+    },
+  );
+
+  it.each([
+    {
+      style: "touch-action: none",
+      touchAction: "none",
+      scalable: "",
+      kept: true,
+    },
+    {
+      style: "touch-action: pan-y",
+      touchAction: "pan-y",
+      scalable: "",
+      kept: true,
+    },
+    {
+      style: "user-scalable=no",
+      touchAction: "auto",
+      scalable: ", user-scalable=no",
+      kept: false,
+    },
+  ])(
+    "says whether the page takes the two fingers itself: $style",
+    async ({ touchAction, scalable, kept }) => {
+      const element = makeElement({ localName: "div", touchAction });
+      const harness = new TouchZoomVmHarness({
+        guestWidth: 390,
+        guestHeight: 844,
+        contentWidth: 390,
+        contentHeight: 844,
+        viewportMeta: `width=device-width, initial-scale=1${scalable}`,
+        elementAt: () => element,
+      });
+      const release = await harness.ready();
+      // Installs the page's script.
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [{ id: 1, x: 100, y: 200 }],
+        1,
+        1,
+      );
+
+      const answer = await harness.webContents.debugger.sendCommand(
+        "Runtime.evaluate",
+        {
+          expression:
+            "globalThis.traycerDesktopTouchZoom?.pinchPolicy(100, 200, 200, 200, false, false)",
+        },
+        undefined,
+      );
+
+      // The fake page answers with the script's own promise.
+      await expect(
+        Reflect.get(Object(Reflect.get(Object(answer), "result")), "value"),
+      ).resolves.toMatchObject({ allowed: false, isKept: kept });
+      release();
+    },
+  );
+
+  it.each([
+    {
+      page: "the tab's own",
+      when: "at the landing",
+      args: "false, false",
+      kept: true,
+    },
+    {
+      page: "the tab's own",
+      when: "after it",
+      args: "false, false, true",
+      kept: true,
+    },
+    {
+      page: "an embedded",
+      when: "at the landing",
+      args: "false, true",
+      kept: false,
+    },
+    {
+      page: "an embedded",
+      when: "after it",
+      args: "false, true, true",
+      kept: false,
+    },
+  ])(
+    "counts the tab page's refused two-finger moves as keeping them only on its own page: $page one, asked $when",
+    async ({ args, kept }) => {
+      const body = makeElement({ localName: "body" });
+      const harness = new TouchZoomVmHarness({
+        guestWidth: 390,
+        guestHeight: 844,
+        contentWidth: 390,
+        contentHeight: 844,
+        viewportMeta: "width=device-width, initial-scale=1",
+        elementAt: () => body,
+        onTouchEvent: (_type, count) => count >= 2,
+      });
+      const release = await harness.ready();
+      const fingers = [
+        { id: 1, x: 100, y: 200 },
+        { id: 2, x: 200, y: 200 },
+      ];
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        fingers.slice(0, 1),
+        1,
+        1,
+      );
+      await dispatchTouch(harness.session, "touchStart", fingers, 1.01, 1);
+      await dispatchTouch(harness.session, "touchMove", fingers, 1.02, 1);
+
+      const answer = await harness.webContents.debugger.sendCommand(
+        "Runtime.evaluate",
+        {
+          expression: `globalThis.traycerDesktopTouchZoom?.pinchPolicy(100, 200, 200, 200, ${args})`,
+        },
+        undefined,
+      );
+
+      // The fake page answers with the script's own promise.
+      await expect(
+        Reflect.get(Object(Reflect.get(Object(answer), "result")), "value"),
+      ).resolves.toMatchObject({ isKept: kept });
+      release();
+    },
+  );
+
+  it("does not ask an older host's tab page at the landing", async () => {
+    const { commands, questions, zoom } = makePinchPage(() => true);
+    const plan: DesktopTouchPlan = { ...SECOND_FINGER_PLAN, isPaired: false };
+
+    await runPairStep(zoom, plan, "touchStart", LANDING, [1, 2], 1);
+    expect(questions).toEqual([]);
+    await runPairStep(zoom, plan, "touchMove", SPREAD_FURTHER, [2, 2], 1.01);
+    zoom.dispose();
+
+    expect(appliedScales(commands)).toHaveLength(1);
+    expect(questions).toHaveLength(1);
+    expect(questions[0]?.endsWith(", false, false) ?? null")).toBe(true);
+  });
+
+  /** Two fingers land 100 apart on a page seen at `scale`, `layoutWidth` wide. */
+  async function landOnPage(scale: number, layoutWidth: number) {
+    const { commands, port } = makeZoomPort();
+    await port.sendCommand(
+      "Emulation.setPageScaleFactor",
+      { pageScaleFactor: scale },
+      undefined,
+    );
+    commands.length = 0;
+    const plan: DesktopTouchPlan = {
+      ...SECOND_FINGER_PLAN,
+      isPaired: true,
+      pageScale: scale,
+      viewport: {
+        ...RESTING_VIEWPORT,
+        scale,
+        clientWidth: 390 / scale,
+        clientHeight: 844 / scale,
+        layoutWidth,
+        contentWidth: layoutWidth,
+      },
+    };
+    const zoom = new DesktopTouchZoom(port);
+    await runPairStep(zoom, plan, "touchStart", LANDING, [1, 2], 1);
+    /** Both fingers `by` px to the left of where they landed. */
+    const swipe = (by: number, atSeconds: number) =>
+      runPairStep(
+        zoom,
+        plan,
+        "touchMove",
+        LANDING.map(({ x, y }) => ({ x: x - by, y })),
+        [2, 2],
+        atSeconds,
+      );
+    const wheels = () =>
+      commands
+        .filter(({ params }) => params["type"] === "mouseWheel")
+        .map(({ params }) => [params["deltaX"], params["deltaY"]]);
+    return { commands, zoom, swipe, wheels };
+  }
+
+  it.each([
+    { page: "a zoomed page", scale: 2, layoutWidth: 390 },
+    { page: "a page wider than the tab", scale: 1, layoutWidth: 780 },
+  ])(
+    "takes over two fingers that go one way on $page, moving the view with them at its scale",
+    async ({ scale, layoutWidth }) => {
+      const { commands, zoom, swipe, wheels } = await landOnPage(
+        scale,
+        layoutWidth,
+      );
+
+      const first = await swipe(20, 1.01);
+      const second = await swipe(40, 1.02);
+      zoom.dispose();
+
+      expect(cancelsSent(commands)).toBe(1);
+      expect(first.outcome).toEqual({ pageScaleFactor: scale });
+      expect(second.suppressRawTouch).toBe(true);
+      expect(appliedScales(commands)).toEqual([scale, scale]);
+      // The view goes 20 px of the tab each time, as the fingers did.
+      expect(wheels()).toEqual([
+        [20, 0],
+        [20, 0],
+      ]);
+    },
+  );
+
+  it("leaves the same swipe to Chromium on a page that is not zoomed", async () => {
+    const { commands, zoom, swipe, wheels } = await landOnPage(1, 390);
+
+    const first = await swipe(20, 1.01);
+    const second = await swipe(40, 1.02);
+    zoom.dispose();
+
+    expect([first, second]).toEqual([
+      { suppressRawTouch: false, outcome: {} },
+      { suppressRawTouch: false, outcome: {} },
+    ]);
+    expect(cancelsSent(commands)).toBe(0);
+    expect(appliedScales(commands)).toEqual([]);
+    expect(wheels()).toEqual([]);
+  });
+
+  it("does not take a zoomed page's swipe over until the fingers' middle has moved 0.5 px", async () => {
+    const { commands, zoom, swipe } = await landOnPage(2, 390);
+
+    await swipe(0.375, 1.01);
+    expect(cancelsSent(commands)).toBe(0);
+    expect(appliedScales(commands)).toEqual([]);
+    await swipe(1, 1.02);
+    zoom.dispose();
+
+    expect(cancelsSent(commands)).toBe(1);
+    expect(appliedScales(commands)).toEqual([2]);
   });
 });

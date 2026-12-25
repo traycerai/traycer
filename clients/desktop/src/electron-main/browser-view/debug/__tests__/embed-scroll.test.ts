@@ -730,7 +730,7 @@ describe("the script of an embedded page", () => {
   });
 
   it.each([
-    { touchAction: "auto", word: "kept" },
+    { touchAction: "auto", word: "unseen" },
     { touchAction: "none", word: "refused" },
   ])(
     "says $word in a frame inside the embedded page, which can't see the style around it, over its own touch-action: $touchAction",

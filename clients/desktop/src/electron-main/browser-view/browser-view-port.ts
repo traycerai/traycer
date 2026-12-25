@@ -138,6 +138,8 @@ export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
 export interface BrowserViewElectronTabCdpDispatch extends BrowserViewNativeTabCapability {
   readonly target: BrowserCdpTarget;
   readonly command: BrowserCdpCommand;
+  /** Whether its host sends two fingers that move together in one step. */
+  readonly sendsFingerPairs: boolean;
   /**
    * For an input command: why it may no longer be sent, or `null`. Read in
    * the same step that sends it, after every wait before that.

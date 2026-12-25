@@ -3580,6 +3580,23 @@ export const browserSessionsV212 = defineStreamRpcContract({
   clientFrameSchema: browserSessionsClientFrameSchema,
 });
 
+/**
+ * 2.13: one touch step can move both fingers of a pinch, and the desktop zooms
+ * once for the pair. Frames are 2.12's; an app on 2.12 or older zooms for each
+ * finger, so it gets one moved finger per step.
+ */
+export const BROWSER_SESSIONS_PAIRED_TOUCH_MINOR = 13;
+export const browserSessionsV213 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_PAIRED_TOUCH_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameSchema,
+  clientFrameSchema: browserSessionsClientFrameSchema,
+});
+
 /** One site the user's stored primary profile still holds cookies for. */
 export const browserSavedLoginSiteSchema = lazySchema(() =>
   z

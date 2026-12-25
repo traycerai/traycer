@@ -919,7 +919,9 @@ function fingerOnTile(
   return { x: point.x * scale, y: point.y * scale };
 }
 
-function isZoomed(viewport: DesktopTouchViewportMetrics | null): boolean {
+export function isZoomed(
+  viewport: DesktopTouchViewportMetrics | null,
+): boolean {
   return (
     viewport !== null &&
     (viewport.clientWidth < viewport.layoutWidth - 1 ||

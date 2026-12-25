@@ -305,6 +305,7 @@ class DragPage {
       previousContactCount: previous,
       nextContactCount: isLift ? input.touchPoints.length : next,
       isPlain: false,
+      isPaired: false,
       commit: () => {},
       rollback: () => {},
     };

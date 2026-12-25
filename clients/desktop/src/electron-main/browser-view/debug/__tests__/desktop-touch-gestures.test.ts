@@ -1272,7 +1272,7 @@ function dispatchTouch(
   touchPoints: Parameters<typeof touchCommand>[1],
 ) {
   const command = touchCommand(type, touchPoints);
-  session.touchArrived(command);
+  session.touchArrived(command, false);
   return session.dispatch(ROOT_TARGET, command);
 }
 
@@ -1625,7 +1625,8 @@ describe("DesktopTouchGestures", () => {
         touchCommand("touchEnd", []),
         touchCommand("touchStart", [{ ...LINK_POINT, id: 2 }]),
       ];
-      for (const command of waiting) harness.session.touchArrived(command);
+      for (const command of waiting)
+        harness.session.touchArrived(command, false);
       const got: unknown[] = [];
       for (const command of waiting) {
         const before = harness.touchEventsSent().length;
@@ -1724,7 +1725,9 @@ describe("DesktopTouchGestures", () => {
       const expression = String(params["expression"]);
       if (expression.includes("?.pinchPolicy(")) {
         return {
-          result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+          result: {
+            value: { allowed: true, isKept: false, minScale: 1, maxScale: 5 },
+          },
         };
       }
       return expression.includes("?.settledVisualOffset()")
@@ -4843,5 +4846,420 @@ describe("DesktopTouchGestures", () => {
       expect(menuReports(harness)).toEqual([]);
       release();
     });
+  });
+});
+
+describe("two fingers from a host that sends both in one step", () => {
+  function dispatchTouch(
+    session: BrowserDebugSession,
+    type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+    touchPoints: ReadonlyArray<{
+      readonly id: number;
+      readonly x: number;
+      readonly y: number;
+    }>,
+    timestamp: number | null,
+    sendsFingerPairs: boolean,
+  ) {
+    const command: Parameters<BrowserDebugSession["touchArrived"]>[0] = {
+      kind: "cdpDispatchTouchEvent",
+      type,
+      touchPoints: [...touchPoints],
+      modifiers: null,
+      timestamp,
+      frameDocument: null,
+    };
+    session.touchArrived(command, sendsFingerPairs);
+    return session.dispatch(ROOT_TARGET, command);
+  }
+
+  async function landPair(
+    session: BrowserDebugSession,
+    sendsFingerPairs: boolean,
+    secondAt: number,
+  ): Promise<void> {
+    await dispatchTouch(
+      session,
+      "touchStart",
+      [{ id: 1, x: 100, y: 400 }],
+      secondAt - 0.03125,
+      sendsFingerPairs,
+    );
+    await dispatchTouch(
+      session,
+      "touchStart",
+      [
+        { id: 1, x: 100, y: 400 },
+        { id: 2, x: 180, y: 400 },
+      ],
+      secondAt,
+      sendsFingerPairs,
+    );
+  }
+
+  function touchMoveCommands(
+    harness: TouchGesturesVmHarness,
+  ): ReadonlyArray<Record<string, unknown>> {
+    return harness
+      .touchEventsSent()
+      .filter((cmd) => cmd.params["type"] === "touchMove")
+      .map((cmd) => cmd.params);
+  }
+
+  it("splits a 60 px paired two-finger step into three even parts and timestamps ending at the step's own", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, true, 1);
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 136, y: 352 },
+          { id: 2, x: 216, y: 352 },
+        ],
+        1.09375,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    // x is held to 18 px, then comes back bit by bit: the way leans only a little.
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 384 },
+          { id: 1, x: 180, y: 384 },
+        ],
+        timestamp: 1.03125,
+      },
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 368 },
+          { id: 1, x: 180, y: 368 },
+        ],
+        timestamp: 1.0625,
+      },
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 114, y: 352 },
+          { id: 1, x: 194, y: 352 },
+        ],
+        timestamp: 1.09375,
+      },
+    ]);
+    release();
+  });
+
+  it("sends one command for the same 60 px step from an older host", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, false, 1);
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 136, y: 352 },
+          { id: 2, x: 216, y: 352 },
+        ],
+        1.09375,
+        false,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 136, y: 352 },
+          { id: 1, x: 216, y: 352 },
+        ],
+        timestamp: 1.09375,
+      },
+    ]);
+    release();
+  });
+
+  it.each([
+    { atLanding: false, atMove: true, firstMoves: 1, nextMoves: 3 },
+    { atLanding: true, atMove: false, firstMoves: 3, nextMoves: 1 },
+  ])(
+    "keeps $atLanding from the landing when the answer flips to $atMove before the move, and takes $atMove on the next gesture",
+    async ({ atLanding, atMove, firstMoves, nextMoves }) => {
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+
+      await landPair(harness.session, atLanding, 1);
+      harness.webContents.debugger.commands.length = 0;
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 340 },
+          { id: 2, x: 180, y: 340 },
+        ],
+        1.09375,
+        atMove,
+      );
+      const duringGesture = touchMoveCommands(harness).length;
+      await dispatchTouch(harness.session, "touchEnd", [], 1.125, atMove);
+
+      await landPair(harness.session, atMove, 2);
+      harness.webContents.debugger.commands.length = 0;
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 340 },
+          { id: 2, x: 180, y: 340 },
+        ],
+        2.09375,
+        atMove,
+      );
+      const onNextGesture = touchMoveCommands(harness).length;
+
+      expect([duringGesture, onNextGesture]).toEqual([firstMoves, nextMoves]);
+      release();
+    },
+  );
+
+  it("starts the next step's parts from the places and time before a step whose command Chromium refused", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, true, 1);
+
+    let failSecondPart = true;
+    harness.webContents.debugger.onSendCommand = (command) => {
+      if (
+        !failSecondPart ||
+        command.method !== "Input.dispatchTouchEvent" ||
+        command.params["type"] !== "touchMove"
+      ) {
+        return;
+      }
+      const points = command.params["touchPoints"];
+      const first = Array.isArray(points) ? points[0] : undefined;
+      if (isRecord(first) && first["y"] === 360) {
+        failSecondPart = false;
+        throw new Error("Invalid parameters");
+      }
+    };
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 340 },
+          { id: 2, x: 180, y: 340 },
+        ],
+        1.09375,
+        true,
+      ),
+    ).resolves.toMatchObject({ kind: "cdpDispatchTouchEvent", ok: false });
+
+    harness.webContents.debugger.onSendCommand = null;
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 328 },
+          { id: 2, x: 180, y: 328 },
+        ],
+        1.1875,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 376 },
+          { id: 1, x: 180, y: 376 },
+        ],
+        timestamp: 1.0625,
+      },
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 352 },
+          { id: 1, x: 180, y: 352 },
+        ],
+        timestamp: 1.125,
+      },
+      {
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 328 },
+          { id: 1, x: 180, y: 328 },
+        ],
+        timestamp: 1.1875,
+      },
+    ]);
+    release();
+  });
+
+  it.each([
+    {
+      interruption: "a touchCancel",
+      interrupt: async (harness: TouchGesturesVmHarness) => {
+        await dispatchTouch(
+          harness.session,
+          "touchMove",
+          [
+            { id: 1, x: 100, y: 340 },
+            { id: 2, x: 180, y: 340 },
+          ],
+          1.09375,
+          true,
+        );
+        expect(touchMoveCommands(harness)).toHaveLength(3);
+        await dispatchTouch(harness.session, "touchCancel", [], 1.125, true);
+      },
+    },
+    {
+      interruption: "a page load in the middle of the gesture",
+      interrupt: async (harness: TouchGesturesVmHarness) => {
+        const held = harness.holdAnswer(
+          ({ method, params }) =>
+            method === "Input.dispatchTouchEvent" &&
+            params["type"] === "touchMove",
+        );
+        const moving = dispatchTouch(
+          harness.session,
+          "touchMove",
+          [
+            { id: 1, x: 100, y: 340 },
+            { id: 2, x: 180, y: 340 },
+          ],
+          1.09375,
+          true,
+        );
+        await held.reached;
+        commitNavigation(harness);
+        await expect(moving).resolves.toMatchObject({ ok: false });
+        held.release();
+      },
+    },
+    {
+      interruption: "the phone giving the tab back in the middle of it",
+      interrupt: async (harness: TouchGesturesVmHarness) => {
+        await dispatchTouch(
+          harness.session,
+          "touchMove",
+          [
+            { id: 1, x: 100, y: 340 },
+            { id: 2, x: 180, y: 340 },
+          ],
+          1.09375,
+          true,
+        );
+        expect(touchMoveCommands(harness)).toHaveLength(3);
+        await harness.session.resetTouchViewport();
+        await harness.session.setTouchEmulation(true);
+      },
+    },
+  ])(
+    "sends one command per step on the next gesture from an older host after $interruption",
+    async ({ interrupt }) => {
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await landPair(harness.session, true, 1);
+      harness.webContents.debugger.commands.length = 0;
+
+      await interrupt(harness);
+
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [
+          { id: 3, x: 100, y: 400 },
+          { id: 4, x: 180, y: 400 },
+        ],
+        2,
+        false,
+      );
+      harness.webContents.debugger.commands.length = 0;
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 3, x: 100, y: 340 },
+          { id: 4, x: 180, y: 340 },
+        ],
+        2.09375,
+        false,
+      );
+      await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 3, x: 100, y: 280 },
+          { id: 4, x: 180, y: 280 },
+        ],
+        2.1875,
+        false,
+      );
+
+      expect(touchMoveCommands(harness)).toHaveLength(2);
+      release();
+    },
+  );
+
+  it("sends one command when one of the two fingers lifts and the other goes on 60 px in one step", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, true, 1);
+    harness.webContents.debugger.commands.length = 0;
+    await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 1, x: 100, y: 340 },
+        { id: 2, x: 180, y: 340 },
+      ],
+      1.09375,
+      true,
+    );
+    expect(touchMoveCommands(harness)).toHaveLength(3);
+
+    await dispatchTouch(
+      harness.session,
+      "touchEnd",
+      [{ id: 2, x: 180, y: 340 }],
+      1.125,
+      true,
+    );
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [{ id: 1, x: 100, y: 280 }],
+        1.21875,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
+      {
+        type: "touchMove",
+        touchPoints: [{ id: 0, x: 100, y: 280 }],
+        timestamp: 1.21875,
+      },
+    ]);
+    release();
   });
 });
