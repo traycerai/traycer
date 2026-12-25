@@ -248,10 +248,35 @@ function PageControls(
   },
 ) {
   const phone = useIsMobileViewport();
-  return phone && props.zoom !== null ? (
-    <HtmlArtifactPhoneControls {...props} zoom={props.zoom} />
+  if (!phone) return <ArtifactPageControls {...props} />;
+  return props.zoom === null ? (
+    <PhonePreviewControls>{props.toolbarControls}</PhonePreviewControls>
   ) : (
-    <ArtifactPageControls {...props} />
+    <HtmlArtifactPhoneControls {...props} zoom={props.zoom} />
+  );
+}
+
+/**
+ * What a preview in a phone's chat has over its corner, kept in reach as the
+ * chat scrolls and leaving with the preview's end. It takes no row from the
+ * page.
+ */
+function PhonePreviewControls(props: { readonly children: ReactNode }) {
+  const stickyOffset = useContext(ChatStickyOffsetContext);
+  return (
+    <div
+      data-legend-list-anchor-skip=""
+      className="pointer-events-none absolute inset-0 z-30"
+    >
+      <div
+        data-mobile-shell-touch-scope=""
+        style={{ top: stickyOffset }}
+        // The chat's own round button hangs over the card's edge beside it.
+        className="pointer-events-auto sticky ml-auto w-fit py-2 pr-5"
+      >
+        {props.children}
+      </div>
+    </div>
   );
 }
 

@@ -67,7 +67,6 @@ export interface MobileHistoryRowProps {
   readonly isTrayOpen: boolean;
   readonly isPinPending: boolean;
   readonly onTrayOpenChange: (epicId: string, open: boolean) => void;
-  readonly onMenuOpen: (epicId: string) => void;
   readonly onToggleSelection: (id: string) => void;
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
@@ -248,7 +247,6 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             isRenaming={isRenaming}
             titleBusy={titleBusy}
             isPinPending={isPinPending}
-            onMenuOpen={() => props.onMenuOpen(item.epicId)}
             onTogglePinned={() => {
               // The pin flips optimistically, so a second one landing inside
               // the mutation's window would toggle it straight back.
@@ -308,7 +306,6 @@ function RowActions(props: {
   readonly isRenaming: boolean;
   readonly titleBusy: boolean;
   readonly isPinPending: boolean;
-  readonly onMenuOpen: () => void;
   readonly onTogglePinned: () => void;
   readonly onRename: () => void;
   readonly onSelect: () => void;
@@ -320,8 +317,7 @@ function RowActions(props: {
   const [menu, setMenu] = useState({ open: false, fromTray: false });
   const changeMenu = (open: boolean, fromTray: boolean) => {
     setMenu({ open, fromTray });
-    if (open) props.onMenuOpen();
-    else swipe.close();
+    if (!open) swipe.close();
   };
   return (
     <>

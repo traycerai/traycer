@@ -537,8 +537,8 @@ const dispatchSites: readonly DispatchSite[] = censusRows.flatMap((row) =>
 
 const dispatchExceptions = [
   {
-    name: "History navigation from the mobile drawer",
-    source: "src/components/layout/shell/mobile-nav-drawer.tsx",
+    name: "History navigation from the phone task list",
+    source: "src/components/layout/shell/sidebar-task-history.tsx",
     evidence: "openEpicFromList(navigate, item.epicId",
     reason: "This opens a History route and dispatches no write RPC.",
   },

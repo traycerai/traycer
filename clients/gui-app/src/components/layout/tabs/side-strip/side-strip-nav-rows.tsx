@@ -11,7 +11,6 @@ import { cn } from "@/lib/utils";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
-  SIDE_STRIP_SECTION_LABEL_CLASS,
   SIDE_TAB_LEADING_CLASS,
   SIDE_TAB_TITLE_CLASS,
 } from "./side-strip-tokens";
@@ -118,21 +117,3 @@ export function SideStripNewTask(props: {
 }
 
 const NEW_TASK_LABEL = "New Task";
-
-/** "Tasks" and the task count, above the task rows. */
-export function SideStripTasksLabel(props: {
-  readonly count: number;
-}): ReactNode {
-  return (
-    <div
-      data-testid="side-strip-tasks-label"
-      className={cn(
-        SIDE_STRIP_SECTION_LABEL_CLASS,
-        "flex items-center text-muted-foreground",
-      )}
-    >
-      <span className="min-w-0 flex-1">Tasks</span>
-      <span className="tabular-nums">{props.count}</span>
-    </div>
-  );
-}
