@@ -24,10 +24,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
   configurationItem,
+  hostIdsOf,
   mountTeamPageThroughBoundary,
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
   registerBorrowableRemoteSession,
+  setTeamPageHostDirectoryAvailability,
   teamAwaitLoginSignInRequestAnswer,
   teamLoginStartedAnswer,
   teamProfileRecord,
@@ -610,6 +612,45 @@ describe("a local sign-in on an environment's Providers page", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/You have view-only access\./)).toBeNull();
   });
+});
+
+describe("which computers an environment's Providers page reads", () => {
+  it.each(["personal", "sandbox"] as const)(
+    "reads an online %s computer this window has no open connection to, and keeps its report once it is offline",
+    async (kind) => {
+      const harness = mountTeamPageThroughBoundary(
+        "editor",
+        {
+          ...handlers(() => []),
+          "environment.host.list": () => ({
+            hosts: [{ ...reachableHost, kind }],
+          }),
+          "providers.list": () => ({
+            providers: [signedOutLocally()],
+            native: null,
+            offersSignIns: true,
+          }),
+        },
+        "providers",
+      );
+      const methods = { "providers.list": { major: 10, minor: 20 } };
+      negotiateMethods(methods);
+      negotiateMethodsOn(reachableHost.hostId, methods);
+      await admit();
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+      await screen.findByText("Not signed in");
+      expect(hostIdsOf(harness, "providers.list")).toEqual([
+        reachableHost.hostId,
+      ]);
+
+      setTeamPageHostDirectoryAvailability(reachableHost.hostId, false);
+      await act(() => harness.queryClient.invalidateQueries());
+
+      expect(screen.getByText("Not signed in")).toBeTruthy();
+      expect(hostIdsOf(harness, "providers.list")).toHaveLength(1);
+    },
+  );
 });
 
 describe("Profiles & Limits scopes config and rate limits to the selected profile", () => {
