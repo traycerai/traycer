@@ -417,7 +417,6 @@ describe("the epic state stream client across host minors", () => {
       updatedAt: 1,
       createdManually: false,
       parentId: null,
-      assignee: "",
       status: 3,
       revision: 1,
     };
@@ -427,7 +426,6 @@ describe("the epic state stream client across host minors", () => {
       title: "A deleted ticket",
       artifactRoomId: null,
       deletedAt: "2026-10-18T00:00:00.000Z",
-      assignee: "",
       status: 3,
       revision: 2,
     };
@@ -470,7 +468,7 @@ describe("the epic state stream client across host minors", () => {
     });
     const session = transport.sessions[0];
     if (session === undefined) throw new Error("nothing subscribed");
-    const cancelledTicket = {
+    const olderCancelledTicket = {
       kind: "ticket",
       id: "ticket-1",
       folderName: "ticket-1",
@@ -483,7 +481,10 @@ describe("the epic state stream client across host minors", () => {
       status: 3,
       revision: 1,
     };
-    const cancelled = { ...SNAPSHOT_V11, artifactRecords: [cancelledTicket] };
+    const cancelled = {
+      ...SNAPSHOT_V11,
+      artifactRecords: [olderCancelledTicket],
+    };
 
     session.negotiatedSchemaVersion = { major: 1, minor: 3 };
     session.emit(cancelled, null);
