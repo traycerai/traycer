@@ -3446,6 +3446,30 @@ describe("AuthService provisional boot session", () => {
       },
     );
 
+    it("E21: a check in flight when the rotated token expires is renewed, not refused as final", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const held = createDeferredResponse();
+      authn.refresh = () => rotatedPair(expiringJwt(60));
+      authn.user = () => held.promise.then((response) => response.clone());
+
+      await service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      // Suspended past the token's life with the read still out.
+      vi.setSystemTime(Date.now() + 3_600_000);
+      authn.refresh = () => rotatedPair(ROTATED_TOKEN);
+      authn.user = (bearer) =>
+        bearer === ROTATED_TOKEN ? okWithUser("user-1", "PRO") : status(401);
+      held.resolve(await status(401));
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+    });
+
     it("E19: a phone whose storage fails while saving the renewed pair keeps its recovery armed", async () => {
       vi.useFakeTimers();
       const { service, host } = makeShellService(false);

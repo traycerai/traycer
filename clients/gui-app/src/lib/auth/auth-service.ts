@@ -6240,6 +6240,20 @@ export class AuthService
       : { kind: "network-error" };
   }
 
+  private async validateRotatedBearer(
+    bearer: string,
+  ): Promise<ValidationOutcome> {
+    const answer = await this.validateToken(bearer);
+    // The bearer can lapse while the read's retries sleep through a
+    // suspension, and authn refuses an expired one whatever the account: no
+    // verdict. The scheduled retry renews it.
+    return answer.kind === "rejected" &&
+      this.holdsUnconfirmedSession() &&
+      this.hasLapsed(bearer)
+      ? { kind: "network-error" }
+      : answer;
+  }
+
   private async validateRotatedLiveBearer(
     pair: StoredCredentials,
     userId: string,
@@ -6254,7 +6268,7 @@ export class AuthService
       this.provisionalValidationInFlightRunId = runId;
     }
     try {
-      const revalidated = await this.validateToken(pair.token);
+      const revalidated = await this.validateRotatedBearer(pair.token);
       if (runId !== null && this.provisionalValidationRunId !== runId) {
         return null;
       }
