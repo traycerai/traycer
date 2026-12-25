@@ -18,6 +18,7 @@ import {
   CourierOldHistoryContext,
   CourierSkinContext,
 } from "@/components/courier/courier-skin-context";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import {
   TileFindContext,
   type TileFindContextValue,
@@ -66,6 +67,8 @@ export interface SceneProps {
   readonly heightCap: number | null;
   /** Whether the list draws the bots view; `false` is the Detailed view's transcript. */
   readonly courierSkin: boolean;
+  /** Whether a team environment owns the chat, as its tile says. */
+  readonly teamChat: boolean;
   readonly visible: boolean;
   /** The message actions the list draws its rows with; `null` draws none. */
   readonly getMessageActions:
@@ -107,63 +110,65 @@ function Scene(props: SceneProps): ReactElement {
   );
   return (
     <CourierSkinContext value={props.courierSkin}>
-      <CourierOldHistoryContext value={props.oldHistory}>
-        <CourierConversationScope
-          taskId={props.epicId}
-          chatId={props.chatId}
-          sessionHostId={props.hostId}
-          messageInput
-          loaded
-          messages={messages}
-          transcriptWindow={props.transcriptWindow}
-        >
-          <div
-            data-chat-keyboard-scroll-scope
-            data-active="true"
-            data-group-id="pane-fold"
-            style={{ height: 700, width: 800 }}
+      <CourierTeamChatContext value={props.teamChat}>
+        <CourierOldHistoryContext value={props.oldHistory}>
+          <CourierConversationScope
+            taskId={props.epicId}
+            chatId={props.chatId}
+            sessionHostId={props.hostId}
+            messageInput
+            loaded
+            messages={messages}
+            transcriptWindow={props.transcriptWindow}
           >
-            <WorkerSkillChangesContext value={workerSkillChanges}>
-              <ElementHeightCapOverrideContext value={props.heightCap}>
-                <ChatMessages
-                  // As the chat tile keys it: the conversation and the full
-                  // transcript list different rows, so a switch remounts the list.
-                  key={props.courierSkin ? "courier" : "transcript"}
-                  taskTitle="Old bot"
-                  taskId={props.chatId}
-                  epicId={props.epicId}
-                  hostId={unbound ? props.windowedHostId : props.hostId}
-                  payerHostId={unbound ? null : props.hostId}
-                  messages={messages}
-                  transcriptWindow={props.transcriptWindow}
-                  onVisibleOrdinalRangeChange={
-                    props.onVisibleOrdinalRangeChange
-                  }
-                  onRowsDrawn={props.onRowsDrawn ?? undefined}
-                  onFindReadOrdinalChange={props.onFindReadOrdinalChange}
-                  baselineEpoch={0}
-                  hydrationSequence={0}
-                  coldRewrittenMessageIds={new Set()}
-                  backgroundItems={undefined}
-                  getMessageActions={
-                    props.getMessageActions ?? noMessageActions
-                  }
-                  nextStepActions={null}
-                  instanceId="instance-fold"
-                  visible={props.visible}
-                  systemOverlayActive={false}
-                  scrollRequest={props.scrollRequest}
-                  onScrollRequestSettled={null}
-                  onReaderMoved={null}
-                  layoutHandleRef={null}
-                  composerOverlayHeight={80}
-                  subagentDrillIn={drillIn}
-                />
-              </ElementHeightCapOverrideContext>
-            </WorkerSkillChangesContext>
-          </div>
-        </CourierConversationScope>
-      </CourierOldHistoryContext>
+            <div
+              data-chat-keyboard-scroll-scope
+              data-active="true"
+              data-group-id="pane-fold"
+              style={{ height: 700, width: 800 }}
+            >
+              <WorkerSkillChangesContext value={workerSkillChanges}>
+                <ElementHeightCapOverrideContext value={props.heightCap}>
+                  <ChatMessages
+                    // As the chat tile keys it: the conversation and the full
+                    // transcript list different rows, so a switch remounts the list.
+                    key={props.courierSkin ? "courier" : "transcript"}
+                    taskTitle="Old bot"
+                    taskId={props.chatId}
+                    epicId={props.epicId}
+                    hostId={unbound ? props.windowedHostId : props.hostId}
+                    payerHostId={unbound ? null : props.hostId}
+                    messages={messages}
+                    transcriptWindow={props.transcriptWindow}
+                    onVisibleOrdinalRangeChange={
+                      props.onVisibleOrdinalRangeChange
+                    }
+                    onRowsDrawn={props.onRowsDrawn ?? undefined}
+                    onFindReadOrdinalChange={props.onFindReadOrdinalChange}
+                    baselineEpoch={0}
+                    hydrationSequence={0}
+                    coldRewrittenMessageIds={new Set()}
+                    backgroundItems={undefined}
+                    getMessageActions={
+                      props.getMessageActions ?? noMessageActions
+                    }
+                    nextStepActions={null}
+                    instanceId="instance-fold"
+                    visible={props.visible}
+                    systemOverlayActive={false}
+                    scrollRequest={props.scrollRequest}
+                    onScrollRequestSettled={null}
+                    onReaderMoved={null}
+                    layoutHandleRef={null}
+                    composerOverlayHeight={80}
+                    subagentDrillIn={drillIn}
+                  />
+                </ElementHeightCapOverrideContext>
+              </WorkerSkillChangesContext>
+            </div>
+          </CourierConversationScope>
+        </CourierOldHistoryContext>
+      </CourierTeamChatContext>
     </CourierSkinContext>
   );
 }
