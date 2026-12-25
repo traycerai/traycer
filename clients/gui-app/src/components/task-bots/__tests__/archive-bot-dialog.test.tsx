@@ -362,9 +362,17 @@ describe("<ArchiveBotDialog /> what it removes", () => {
   });
 
   it("lists Jira's name and counts its triggers on one line", async () => {
+    // A rule on the shared connection that is limited to projects answers as a
+    // channel too, and is no app of the bot's own.
+    const shared: ConnectorInUseItem = {
+      ...nameOnly("Comment mentioning the bot"),
+      provider: "jira",
+      bindingId: "jira-shared",
+    };
     const items = [
       nameOnly("releasebot"),
-      ...ownJiraApp("@Reviewer", ["jira-1", "jira-2", "jira-3"]),
+      shared,
+      ...ownJiraApp("@Reviewer", ["jira-1", "jira-2"]),
     ];
     const { server, onArchived } = mountDialog(createRulesServer(items), []);
     await screen.findByText("Removed for good");

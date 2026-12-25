@@ -24,6 +24,9 @@ const inUseItemSchema = lazySchema(() =>
     bindingId: identifier.nullable(),
     name: z.string().min(1).max(255),
     kind: z.enum(["channel", "trigger"]),
+    /** Set on the line of the bot's own app in Jira. Removing it takes the
+     * app, and every trigger on it, with the bot. */
+    ownApp: z.literal(true).optional(),
   }),
 );
 export type ConnectorInUseItem = z.infer<typeof inUseItemSchema>;

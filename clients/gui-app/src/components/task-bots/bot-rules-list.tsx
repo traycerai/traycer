@@ -69,12 +69,12 @@ interface RuleLine {
 }
 
 /**
- * One line for each rule, by its name. Jira's draw differently: its name for
- * the bot stands beside "Jira", and its triggers are one counted line.
+ * One line for each rule, by its name. Jira's draw differently: the name of the
+ * bot's own app stands beside "Jira", and its other rules are one counted line.
  */
 function listedLines(rules: readonly ConnectorInUseItem[]): RuleLine[] {
   const jiraTriggers = rules.filter(
-    (rule) => rule.provider === "jira" && rule.kind === "trigger",
+    (rule) => rule.provider === "jira" && rule.ownApp !== true,
   );
   const lines = rules
     .filter((rule) => !jiraTriggers.includes(rule))

@@ -102,7 +102,13 @@ export function ownJiraApp(
     provider: "jira",
   } as const;
   return [
-    { ...item, bindingId: "jira-app", name: address, kind: "channel" },
+    {
+      ...item,
+      bindingId: "jira-app",
+      name: address,
+      kind: "channel",
+      ownApp: true,
+    },
     ...triggers.map((bindingId): ConnectorInUseItem => ({
       ...item,
       bindingId,
