@@ -32,6 +32,7 @@ import {
   connectorSwitchedOff,
   hasGithubTools,
   repositoriesOn,
+  serverWithEnabled,
 } from "./connector-list-model";
 import {
   ConnectorActions,
@@ -48,6 +49,7 @@ import { GithubToolsPanel } from "./connector-tools-panel";
 import { DiffersOnLink } from "./environment-host-controls";
 import { dropSecondPress } from "./drop-second-press";
 import { useConfigurationName } from "./mcp-servers-model";
+import { focusConnectorMenu } from "./use-connector-focus";
 import { disconnectReach, disconnectTitle } from "./mcp-skills-copy";
 import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
@@ -409,12 +411,13 @@ function HandAddedLine(props: {
     fence: null,
     onIssue: page.onIssue,
   };
-  const { switching, setServerEnabled } = useServerSwitch(writes);
+  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
   // A right that returns must not bring back a question its loss took away.
   if (opener !== null && !page.canEdit) setOpener(null);
-  const off = connectorSwitchedOff(server);
+  const effectiveServer = serverWithEnabled(server, shown);
+  const off = connectorSwitchedOff(effectiveServer);
   const address = connectorAddress(server);
   const difference = page.differences.get(server.serverId);
   return (
@@ -430,8 +433,8 @@ function HandAddedLine(props: {
       page={page}
       busy={busy}
       toolsServer={undefined}
-      pending={removing}
-      held={switching}
+      pending={switching || removing}
+      held={page.held || busy}
       items={
         page.canEdit
           ? [
@@ -468,12 +471,14 @@ function HandAddedLine(props: {
               disabled={
                 switching ||
                 removing ||
-                !canToggleConnector(server, page.held || busy)
+                !canToggleConnector(effectiveServer, page.held || busy)
               }
-              onClick={() => setServerEnabled(true)}
+              onClick={(event) => {
+                focusConnectorMenu(event.currentTarget);
+                setServerEnabled(true);
+              }}
             >
               {LIST_COPY.turnOn}
-              {switching ? <MutedAgentSpinner /> : null}
             </Button>
           ) : null}
           {opener !== null ? (

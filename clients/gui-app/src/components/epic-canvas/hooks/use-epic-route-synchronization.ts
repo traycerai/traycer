@@ -23,6 +23,7 @@ import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { observeOpenedAgentTile } from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useContinuedChatFirstId } from "@/hooks/chats/use-continued-chat";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   useActiveEpicArtifactId,
@@ -246,6 +247,33 @@ function restoredFocus<T extends string | null | undefined>(
   return id === `${epicId}-phase-conversation` ? cloudChatIdOf(id) : id;
 }
 
+// A link to a chat's second cloud id opens the chat under its first. The
+// request is still the one the route names: the lookup answering does not make
+// it a new one, so what the person did meanwhile still counts against it.
+function useRestoredRouteFocus(
+  handle: OpenEpicStoreHandle,
+  epicId: string,
+  routeFocus: string | undefined,
+): {
+  readonly namedFocus: string | undefined;
+  readonly focusArtifactId: string | undefined;
+} {
+  const namedFocus = restoredFocus(epicId, routeFocus);
+  const firstId = useContinuedChatFirstId(handle, namedFocus ?? null);
+  return { namedFocus, focusArtifactId: firstId ?? namedFocus };
+}
+
+function focusRequestKeyOf(request: {
+  readonly epicId: string;
+  readonly namedFocus: string | undefined;
+  readonly requestKeyId: string | undefined;
+  readonly focusedAt: number | undefined;
+}): string | null {
+  const { epicId, namedFocus, requestKeyId, focusedAt } = request;
+  if (requestKeyId === undefined) return null;
+  return `${epicId}|${namedFocus ?? requestKeyId}|${focusedAt ?? ""}`;
+}
+
 /**
  * Keeps the route's focus intent, the live per-epic session store, and the
  * GUI-owned canvas/tab store synchronized after mount. These writes target
@@ -271,7 +299,11 @@ export function useEpicRouteSynchronization(
   const snapshotLoaded = useEpicSnapshotLoaded();
   // For back and forward, which need the canvas and no current records.
   const taskShown = useEpicShown();
-  const focusArtifactId = restoredFocus(epicId, routeFocus);
+  const { namedFocus, focusArtifactId } = useRestoredRouteFocus(
+    handle,
+    epicId,
+    routeFocus,
+  );
   const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
   // A status answer can settle a bot without changing its record.
@@ -546,10 +578,12 @@ export function useEpicRouteSynchronization(
   // A pending artifact-focus request and whether the person has since retired
   // it. See `markExplicitNestedFocusIntent` for why the signal is a stamp taken
   // at the navigation boundary rather than anything read off the canvas.
-  const focusRequestKey =
-    requestKeyId === undefined
-      ? null
-      : `${epicId}|${requestKeyId}|${focusedAt ?? ""}`;
+  const focusRequestKey = focusRequestKeyOf({
+    epicId,
+    namedFocus,
+    requestKeyId,
+    focusedAt,
+  });
   // Subscribed rather than read imperatively, because one gesture this has to
   // catch moves nothing else: re-selecting the already-focused tile leaves the
   // canvas byte-identical, so a consumer watching canvas state would never
@@ -562,7 +596,7 @@ export function useEpicRouteSynchronization(
     ),
   );
   const routeRequest = nestedFocusRequestIdentity({
-    focusArtifactId,
+    focusArtifactId: namedFocus,
     focusAgentPublicId,
     focusedAt,
   });

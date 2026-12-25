@@ -6079,7 +6079,16 @@ describe("the start of a scroll in a page embedded from another site", () => {
     ) => {
       const sent = await answer(method, params, sessionId);
       return String(params["expression"]).includes("?.prepareLongPress(")
-        ? { result: { value: { allowed: true, clientX: 40, clientY: 40 } } }
+        ? {
+            result: {
+              value: {
+                allowed: true,
+                clientX: 40,
+                clientY: 40,
+                hadFocus: false,
+              },
+            },
+          }
         : sent;
     };
     harness.session.subscribeTouchGestures({

@@ -950,8 +950,9 @@ export interface EpicCanvasStore {
   closeTilesOnHosts: (hostIds: ReadonlySet<string>) => number;
   /**
    * Swaps a published-copy tab for the live chat tile the row would open now
-   * (`PublishedChatTile`'s conversion), in the published tab's own slot. The
-   * published copy is NOT captured as a closed tile: a reopen gesture or
+   * (`PublishedChatTile`'s conversion), in the published tab's own slot; a tab
+   * on a chat's second cloud id goes the same way. The replaced tab is NOT
+   * captured as a closed tile: a reopen gesture or
    * Back/Forward entry that resurrected the stale copy over the live chat
    * would recreate the trap this replaces. No-op when the instance is not a
    * tab of that pane (the canvas renders a copy over a live ref without the
@@ -2078,14 +2079,13 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       ): Omit<PlacedFocusTarget, "target"> => {
         const { node, authority } = input;
         const before = canvasForExistingTab(get(), tabId);
-        // When the target pane's
-        // parent group runs perpendicular to `position` (or the target is
-        // the bare root pane), inserting beside it WRAPS the target instead
-        // of a flat insertion (`insertPaneAtEdge`) - the target's own
-        // painted chat remounts even though this call never touches its
-        // content. Flushing its active tab's viewport unconditionally is
-        // cheap and correct either way (a flat, non-wrapping insertion
-        // leaves it mounted, and the flush is simply harmless there).
+        // When the target pane's parent group runs perpendicular to
+        // `position`, inserting beside it WRAPS the target instead of a flat
+        // insertion (`insertPaneAtEdge`) - the target's own painted chat
+        // remounts even though this call never touches its content. Flushing
+        // its active tab's viewport unconditionally is cheap and correct
+        // either way (a flat insertion and a split of the bare root pane
+        // leave it mounted, and the flush is simply harmless there).
         //
         // Separately: `splitPaneAtEdge` (actions.ts) resolves a `node`
         // source whose content is ALREADY OPEN somewhere into a `tab`-kind

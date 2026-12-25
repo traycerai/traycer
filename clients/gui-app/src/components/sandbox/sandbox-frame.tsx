@@ -82,6 +82,7 @@ import {
   ArtifactServer,
   buildArtifactAddress,
   type ArtifactManifest,
+  type ArtifactManifestEntry,
   type ArtifactReadSpan,
   type ArtifactOutsideReferenceResolver,
 } from "@/lib/sandbox/artifact-serving";
@@ -310,6 +311,11 @@ export interface SandboxFrameProps {
   readonly onTextSelection?: (selection: CanvasTextSelection | null) => void;
   readonly onPageError?: (error: CanvasPageError) => void;
   readonly onRelativeLink?: (href: string) => void;
+  /** A served file the page asked for and did not get, by its address there. */
+  readonly onFileUnavailable?: (
+    src: string,
+    entry: ArtifactManifestEntry | null,
+  ) => void;
   /** A served html page's link out of its artifact. */
   readonly onArtifactLink?: (
     link: SandboxArtifactLink,
@@ -669,12 +675,15 @@ interface FrameReports {
   readonly status: SandboxStatus | null;
   readonly size: SandboxSize | null;
   readonly pageError: CanvasPageError | null;
+  /** The files it did not get, by their address there. */
+  readonly unavailable: ReadonlyMap<string, ArtifactManifestEntry | null>;
   readonly painted: boolean;
 }
 const NO_REPORTS: FrameReports = {
   status: null,
   size: null,
   pageError: null,
+  unavailable: new Map(),
   painted: false,
 };
 
@@ -971,6 +980,17 @@ function SandboxFrameInstance(props: {
   const onHtmlScroll = useEffectEvent((scroll: SandboxHtmlScroll) =>
     outward()?.onHtmlScroll?.(scroll),
   );
+  const onFileUnavailable = useEffectEvent(
+    (src: string, entry: ArtifactManifestEntry | null) => {
+      outward()?.onFileUnavailable?.(src, entry);
+      if (stage !== "waiting") return;
+      const { unavailable } = reportsRef.current;
+      reportsRef.current = {
+        ...reportsRef.current,
+        unavailable: new Map(unavailable).set(src, entry),
+      };
+    },
+  );
   const initialInputs = useEffectEvent(() => ({
     source,
     kind,
@@ -1028,6 +1048,8 @@ function SandboxFrameInstance(props: {
         nonce,
         shortcuts: inputs.forwardedShortcuts,
       },
+      onFileUnavailable: (path, entry) =>
+        onFileUnavailable(pageUrl(path), entry),
     });
     const mount = mountArtifact(inputs.runnerHost, server);
     mountedServer.current = server;
@@ -1265,10 +1287,13 @@ function SandboxFrameInstance(props: {
     bridgeRef.current?.setWaitingOffScreen(false);
     if (frameRef.current !== null) assignRef(forwardedRef, frameRef.current);
     if (bridgeRef.current !== null) onBridge(bridgeRef.current);
-    const { status, size, pageError, painted } = reportsRef.current;
+    const { status, size, pageError, unavailable, painted } =
+      reportsRef.current;
     if (status !== null) caller.onStatus(status);
     if (size !== null) caller.onSize(size);
     if (pageError !== null) caller.onPageError?.(pageError);
+    for (const [src, entry] of unavailable)
+      caller.onFileUnavailable?.(src, entry);
     // A page that crashed has no paint to wait for.
     if (painted || status === "crashed") onPainted();
   });

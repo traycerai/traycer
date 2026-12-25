@@ -3,6 +3,7 @@ import type { EnvironmentMovePersonal } from "@traycer/protocol/host/environment
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { PATH_ID_PATTERN } from "../host-client/path-id";
 import { profileRecordsSessionResponseSchema } from "../host-client/profile-record-actions";
+import { ITEM_ROUTE_KINDS } from "./authn-environment-schemas";
 import {
   readConfigurationItems,
   readConnectorSecrets,
@@ -55,7 +56,7 @@ export async function readPersonalForMove(
       environmentMeSchema,
     );
     const [read, secrets, records] = await Promise.all([
-      readConfigurationItems(cloud, environmentId, []),
+      readConfigurationItems(cloud, environmentId, ITEM_ROUTE_KINDS, []),
       readConnectorSecrets(cloud, environmentId, null),
       sendSettings(
         cloud,

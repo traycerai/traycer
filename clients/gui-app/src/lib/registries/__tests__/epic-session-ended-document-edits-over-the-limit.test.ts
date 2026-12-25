@@ -11,6 +11,7 @@ import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader
 import type { BodyEdit } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import {
   FIRST_ACCOUNT,
+  line,
   startWorld,
   type World,
 } from "@/lib/registries/test-support/held-body-worlds";
@@ -110,39 +111,91 @@ async function poolTakes(
   return { saved, refused: null, unansweredAtOnce, inOrder };
 }
 
-/** Edit `index`, about 100 KiB as sent. */
-type Typing = (world: World, index: number) => BodyEdit;
+/** Edits of about 100 KiB each as sent, by index. */
+interface Typing {
+  readonly edit: (world: World, index: number) => BodyEdit;
+  /** The whole document once `count` of them stand in it, each once. */
+  readonly whole: (count: number) => readonly string[];
+}
+
+/** What edit `index` of `TEXT` types. */
+const textOf = (index: number): string =>
+  String.fromCharCode("a".charCodeAt(0) + (index % 26)).repeat(100 * 1024);
+
+const inOrder = <T>(count: number, make: (index: number) => T): T[] =>
+  Array.from({ length: count }, (_item, index) => make(index));
 
 /** Ordinary text at the end of the line. */
-const TEXT: Typing = (world, index) =>
-  world.edits.append(
-    0,
-    String.fromCharCode("a".charCodeAt(0) + (index % 26)).repeat(100 * 1024),
+const TEXT: Typing = {
+  edit: (world, index) => world.edits.append(0, textOf(index)),
+  whole: (count) => line(WORDS, ...inOrder(count, textOf)),
+};
+
+const ROWS = 250;
+const CELLS = 4;
+const cellText = (index: number, row: number, cell: number): string =>
+  `table ${String(index)} row ${String(row)} cell ${String(cell)} `.padEnd(
+    90,
+    "c",
   );
 
 /** A table of 250 rows of four cells after the last block. */
-const TABLES: Typing = (_world, index) => (fragment) => {
-  const table = new Y.XmlElement("table");
-  table.insert(
-    0,
-    Array.from({ length: 250 }, (_row, row) => {
-      const tableRow = new Y.XmlElement("tableRow");
-      tableRow.insert(
-        0,
-        Array.from({ length: 4 }, (_cell, cell) => {
-          const tableCell = new Y.XmlElement("tableCell");
-          const paragraph = new Y.XmlElement("paragraph");
-          const text = `table ${String(index)} row ${String(row)} cell ${String(cell)} `;
-          paragraph.insert(0, [new Y.XmlText(text.padEnd(90, "c"))]);
-          tableCell.insert(0, [paragraph]);
-          return tableCell;
-        }),
-      );
-      return tableRow;
-    }),
-  );
-  fragment.insert(fragment.length, [table]);
+const TABLES: Typing = {
+  edit: (_world, index) => (fragment) => {
+    const table = new Y.XmlElement("table");
+    table.insert(
+      0,
+      inOrder(ROWS, (row) => {
+        const tableRow = new Y.XmlElement("tableRow");
+        tableRow.insert(
+          0,
+          inOrder(CELLS, (cell) => {
+            const tableCell = new Y.XmlElement("tableCell");
+            const paragraph = new Y.XmlElement("paragraph");
+            paragraph.insert(0, [new Y.XmlText(cellText(index, row, cell))]);
+            tableCell.insert(0, [paragraph]);
+            return tableCell;
+          }),
+        );
+        return tableRow;
+      }),
+    );
+    fragment.insert(fragment.length, [table]);
+  },
+  whole: (count) => [
+    ...line(WORDS),
+    ...inOrder(count, (index) =>
+      inOrder(ROWS, (row) =>
+        inOrder(CELLS, (cell) => cellText(index, row, cell)).join("|"),
+      ).join("|"),
+    ),
+  ],
 };
+
+/**
+ * Where `paragraphs` first differ from `wanted`, or null when every letter is
+ * the same. Said in a few words: the documents are megabytes long.
+ */
+function firstDifference(
+  paragraphs: readonly string[],
+  wanted: readonly string[],
+): string | null {
+  const text = paragraphs.join("\n");
+  const right = wanted.join("\n");
+  if (text === right) return null;
+  let at = 0;
+  while (at < text.length && text[at] === right[at]) at += 1;
+  return `${String(text.length)} letters instead of ${String(right.length)}, the first difference at ${String(at)}: "${text.slice(at, at + 20)}" instead of "${right.slice(at, at + 20)}"`;
+}
+
+/** The window and the pool both hold exactly `wanted`. */
+function expectWhole(world: World, wanted: readonly string[]): void {
+  const { pool, shown } = world.rig.snapshot();
+  expect({
+    pool: firstDifference(pool, wanted),
+    shown: firstDifference(shown ?? [], wanted),
+  }).toEqual({ pool: null, shown: null });
+}
 
 /**
  * What the pool answers when it is asked what it took of earlier documents.
@@ -185,7 +238,7 @@ async function endedThenRebuiltWhere(
   );
   await poolEnds(world, says === "record of the first" ? "record" : says);
   for (let index = 0; index < count; index += 1)
-    await world.rig.type(typing(world, index));
+    await world.rig.type(typing.edit(world, index));
   await world.rig.send();
   await world.journalSettles();
   await world.rig.poolConnectionDrops();
@@ -205,15 +258,20 @@ async function rebuiltOnceMore(world: World): Promise<void> {
   expect(await world.rig.poolServesAgainRebuilt(150)).toBe(true);
 }
 
-/** How often each of twelve edits of `TEXT` stands in `paragraphs`. */
+/**
+ * How often each of twelve edits of `TEXT` stands in `paragraphs`, whole. A
+ * piece of one, or one with a letter too many, fails here.
+ */
 function timesEach(paragraphs: readonly string[]): readonly number[] {
-  const text = paragraphs.join("\n");
-  return Array.from({ length: 12 }, (_edit, index) =>
-    Math.round(
-      (text.split(String.fromCharCode("a".charCodeAt(0) + index)).length - 1) /
-        (100 * 1024),
-    ),
-  );
+  const words = paragraphs.flatMap((paragraph) => paragraph.split(" "));
+  const edits = inOrder(12, textOf);
+  const known = new Set([...edits, ...line(WORDS)[0].split(" ")]);
+  expect(
+    words
+      .filter((word) => !known.has(word))
+      .map((word) => `${word.slice(0, 20)} (${String(word.length)} letters)`),
+  ).toEqual([]);
+  return edits.map((edit) => words.filter((word) => word === edit).length);
 }
 
 const EACH_ONCE = Array.from({ length: 12 }, () => 1);
@@ -247,6 +305,7 @@ async function arriveInSeveralWrites(
   expect(train.saved.length).toBeGreaterThan(1);
   expect(train).toMatchObject(ONE_AT_A_TIME_IN_ORDER);
   expect(await see(world)).toMatchObject(ALL_SAVED);
+  expectWhole(world, typing.whole(count));
   // Each write states how far the train has placed the ended document by its
   // end: a document rebuilt from any of them shows that much as placed.
   const stated = world.rig
@@ -291,6 +350,7 @@ describe("edits held over the limit, and the document rebuilt after it ended", (
     expect(rest.saved.length).toBeGreaterThan(0);
     expect(rest).toMatchObject(ONE_AT_A_TIME_IN_ORDER);
     expect(await see(world)).toMatchObject(ALL_SAVED);
+    expectWhole(world, TEXT.whole(12));
   }, 120_000);
 
   it("the pool goes away after the first write has landed, its answer lost: nothing is lost or doubled", async () => {
@@ -319,6 +379,7 @@ describe("edits held over the limit, and the document rebuilt after it ended", (
     expect(rest).toMatchObject(ONE_AT_A_TIME_IN_ORDER);
     // The pool's copy is what the window shows, letter for letter.
     expect(await see(world)).toMatchObject(ALL_SAVED);
+    expectWhole(world, TEXT.whole(12));
     expect(world.rig.poolWriteStatements().at(-1)).toBe(true);
   }, 120_000);
 
@@ -335,7 +396,7 @@ describe("edits held over the limit, and the document rebuilt after it ended", (
       afterOnPool: 1,
       afterShown: 1,
     });
-    expect(world.rig.snapshot().pool.at(0)?.endsWith(` ${AFTER}`)).toBe(true);
+    expectWhole(world, [`${TEXT.whole(12)[0]} ${AFTER}`]);
   }, 120_000);
 });
 
@@ -365,9 +426,7 @@ describe("the document is rebuilt once more after the first write of the train",
       expect(rest.refused).toBeNull();
       expect(rest).toMatchObject(ONE_AT_A_TIME_IN_ORDER);
       expect(await see(world)).toMatchObject(ALL_SAVED);
-      const { pool, shown } = world.rig.snapshot();
-      expect(timesEach(pool)).toEqual(EACH_ONCE);
-      expect(timesEach(shown ?? [])).toEqual(EACH_ONCE);
+      expectWhole(world, TEXT.whole(12));
     },
     120_000,
   );
@@ -447,8 +506,10 @@ describe("a computer with an older copy takes over after the first write of the 
     expect(toComputer.length).toBeGreaterThan(1);
     expect(toComputer.filter(({ bytes }) => bytes > LIMIT)).toEqual([]);
     const { shown, unsynced } = world.rig.snapshot();
-    expect(timesEach(world.rig.computerSaved())).toEqual(EACH_ONCE);
-    expect(timesEach(shown ?? [])).toEqual(EACH_ONCE);
+    expect({
+      computer: firstDifference(world.rig.computerSaved(), TEXT.whole(12)),
+      shown: firstDifference(shown ?? [], TEXT.whole(12)),
+    }).toEqual({ computer: null, shown: null });
     expect(unsynced).toBe(false);
     expect((await journalKeys()).length).toBe(0);
     // The ended document and the one the pool rebuilt for it.

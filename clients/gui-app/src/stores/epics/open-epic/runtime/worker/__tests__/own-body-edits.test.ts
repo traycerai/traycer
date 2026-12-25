@@ -1161,7 +1161,7 @@ describe("OwnBodyEdits placement checks that outlive a document's open work", ()
     expect(withEarlier.read(NO_SESSION_RECORDS)).toEqual(expected);
   });
 
-  it("matches unansweredDeletes, settle, and doubt identically when OwedBodyWork is not dropped", () => {
+  it("answers for an earlier run's deletions the same while the work follows the edit and once that work is dropped", () => {
     const src = docOf(1);
     const [seed] = type(src, "ab");
     let delA: Uint8Array = new Uint8Array();
@@ -1190,25 +1190,29 @@ describe("OwnBodyEdits placement checks that outlive a document's open work", ()
     };
 
     // Case 1: earlier announced place with no server arrival -> doubts X (same as notedEarlier).
-    const workDoubt = OwedBodyWork.on(new OwnBodyEdits());
+    const ownDoubt = new OwnBodyEdits();
+    const workDoubt = OwedBodyWork.on(ownDoubt);
     workDoubt.follow(cut, {
       earlier: [{ docGuid: D, as: "announced" }],
       add: () => {},
       areLost: () => false,
     });
-    const arrivedDoubt = new ArrivedEdits(
-      new Map([
-        [X, [Y.emptySnapshot]],
-        [D, [Y.emptySnapshot]],
-      ]),
-      null,
-    );
-    arrivedDoubt.hold({ sourceDocGuid: X }, () => ({
-      structs: new Map(),
-      deletes: Y.decodeUpdate(delA).ds,
-    }));
-    workDoubt.holdPlaced(arrivedDoubt);
-    expect(arrivedDoubt.unansweredDeletes(X)).toBeDefined();
+    // The second one follows nothing: only the noted edits can answer.
+    for (const work of [workDoubt, OwedBodyWork.on(ownDoubt)]) {
+      const arrived = new ArrivedEdits(
+        new Map([
+          [X, [Y.emptySnapshot]],
+          [D, [Y.emptySnapshot]],
+        ]),
+        null,
+      );
+      arrived.hold({ sourceDocGuid: X }, () => ({
+        structs: new Map(),
+        deletes: Y.decodeUpdate(delA).ds,
+      }));
+      work.holdPlaced(arrived);
+      expect(arrived.unansweredDeletes(X)).toBeDefined();
+    }
 
     // Case 2: earlier translated place IS in D -> settles X (no doubt).
     const docD = docOf(2);
@@ -1219,25 +1223,29 @@ describe("OwnBodyEdits placement checks that outlive a document's open work", ()
     });
     docD.getText("body").delete(0, 1);
 
-    const workSettled = OwedBodyWork.on(new OwnBodyEdits());
+    const ownSettled = new OwnBodyEdits();
+    const workSettled = OwedBodyWork.on(ownSettled);
     workSettled.follow(cut, {
       earlier: [{ docGuid: D, as: placedDel }],
       add: () => {},
       areLost: () => false,
     });
-    const arrivedSettled = new ArrivedEdits(
-      new Map([
-        [X, [Y.emptySnapshot]],
-        [D, [Y.snapshot(docD)]],
-      ]),
-      null,
-    );
-    arrivedSettled.hold({ sourceDocGuid: X }, () => ({
-      structs: new Map(),
-      deletes: Y.decodeUpdate(delA).ds,
-    }));
-    workSettled.holdPlaced(arrivedSettled);
-    expect(arrivedSettled.unansweredDeletes(X)).toBeUndefined();
+    // The second one follows nothing: only the noted edits can answer.
+    for (const work of [workSettled, OwedBodyWork.on(ownSettled)]) {
+      const arrived = new ArrivedEdits(
+        new Map([
+          [X, [Y.emptySnapshot]],
+          [D, [Y.snapshot(docD)]],
+        ]),
+        null,
+      );
+      arrived.hold({ sourceDocGuid: X }, () => ({
+        structs: new Map(),
+        deletes: Y.decodeUpdate(delA).ds,
+      }));
+      work.holdPlaced(arrived);
+      expect(arrived.unansweredDeletes(X)).toBeUndefined();
+    }
 
     // Case 3: the device kept every place of an edit, one of them only
     // announced, and the typed bytes are shown there -> settles X, no doubt.
@@ -1248,24 +1256,28 @@ describe("OwnBodyEdits placement checks that outlive a document's open work", ()
       ...cut,
       readHeld: () => ({ docGuid: X, update: delA, basis }),
     };
-    const workShown = OwedBodyWork.on(new OwnBodyEdits());
+    const ownShown = new OwnBodyEdits();
+    const workShown = OwedBodyWork.on(ownShown);
     workShown.follow(keptCut, {
       earlier: [{ docGuid: D, as: "announced" }],
       add: () => {},
       areLost: () => false,
     });
-    const arrivedShown = new ArrivedEdits(
-      new Map([
-        [X, [Y.emptySnapshot]],
-        [D, [Y.snapshot(docShown)]],
-      ]),
-      null,
-    );
-    arrivedShown.hold({ sourceDocGuid: X }, () => ({
-      structs: new Map(),
-      deletes: Y.decodeUpdate(delA).ds,
-    }));
-    workShown.holdPlaced(arrivedShown);
-    expect(arrivedShown.unansweredDeletes(X)).toBeUndefined();
+    // The second one follows nothing: only the noted edits can answer.
+    for (const work of [workShown, OwedBodyWork.on(ownShown)]) {
+      const arrived = new ArrivedEdits(
+        new Map([
+          [X, [Y.emptySnapshot]],
+          [D, [Y.snapshot(docShown)]],
+        ]),
+        null,
+      );
+      arrived.hold({ sourceDocGuid: X }, () => ({
+        structs: new Map(),
+        deletes: Y.decodeUpdate(delA).ds,
+      }));
+      work.holdPlaced(arrived);
+      expect(arrived.unansweredDeletes(X)).toBeUndefined();
+    }
   });
 });
