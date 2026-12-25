@@ -11,6 +11,7 @@ import {
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   change,
+  OTHER_PERSONS_ENVIRONMENT,
   saidBy,
 } from "@/components/chat/segments/__tests__/skill-change-test-support";
 import { listedCloneComputer } from "@/components/epic-canvas/renderers/__tests__/listed-clone-wire-test-support";
@@ -22,6 +23,7 @@ import {
   waitingChange,
   type Author,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
+import { appServerClock } from "@/lib/clock/app-server-clock";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
 import {
@@ -76,6 +78,14 @@ vi.mock(
 );
 
 let shell: SkillStoreShell;
+/** How far the server's clock is ahead of this computer's. */
+let serverAheadMs = 0;
+
+/** Sets how far, as the app learns it from the server's answers. */
+function setServerAhead(milliseconds: number): void {
+  serverAheadMs = milliseconds;
+  appServerClock.recordServerTimeMs(Date.now() + milliseconds, Date.now());
+}
 
 beforeEach(() => {
   resetQueueEditTileTest();
@@ -92,6 +102,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanUpQueueEditTileTest();
+  setServerAhead(0);
   liveCloneFixture.current?.spine.dispose();
   liveCloneFixture.current = null;
 });
@@ -161,7 +172,7 @@ function acceptInStore(by: Author): void {
     historyVersion({
       version: "notes-settled",
       by: BOT,
-      at: Date.now(),
+      at: Date.now() + serverAheadMs,
       settled: {
         took: "request",
         request: "notes-proposed",
@@ -236,6 +247,7 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
     "Updated notes",
   ] as const;
   const AT_ACCEPT = ["assistant:turn-accept", "Updated notes"] as const;
+  const TEN_MINUTES = 10 * 60_000;
 
   it("does the same for a proposal of one of its workers, and says nothing while the workers' changes are read", async () => {
     acceptInStore(ITS_WORKER);
@@ -274,6 +286,14 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
       "the accept has it when that read fails",
       { before: () => failWorkerChanges(), lines: [AT_ACCEPT] },
     ],
+    [
+      "the accept has it on a computer that is 10 minutes slow",
+      { before: () => setServerAhead(TEN_MINUTES), lines: [AT_ACCEPT] },
+    ],
+    [
+      "the accept has it on a computer that is 10 minutes fast",
+      { before: () => setServerAhead(-TEN_MINUTES), lines: [AT_ACCEPT] },
+    ],
   ])(
     "says nothing of a proposal made and accepted on screen until the workers' changes are read again, then %s",
     async (_where, { before, lines }) => {
@@ -281,8 +301,8 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
       await advanceLegendListTime(5_000);
       expect(shell.callsTo("worker-changes")).toHaveLength(1);
 
-      acceptInStore(ITS_WORKER);
       before();
+      acceptInStore(ITS_WORKER);
       emitMessages([opening(), botSend(), ...ACCEPT_TURNS]);
       await advanceLegendListTime(20_000);
       expect(shell.callsTo("history")).not.toHaveLength(0);
@@ -321,6 +341,28 @@ describe("a bot's accept of a proposed skill change, in its chat", () => {
           shell.workerChanges = [workerChange("notes", 200)];
         },
         lines: [IN_WORKERS_LINE, AT_ACCEPT],
+      },
+    ],
+    [
+      "a worker in an environment the person is not in, whose own line cannot tell",
+      {
+        by: ITS_WORKER,
+        before: () => {
+          shell.skills = [listedSkill({ skillId: "notes", reviewer: false })];
+          shell.workerChanges = [
+            {
+              ...WORKERS_PROPOSAL,
+              change: {
+                ...PROPOSAL,
+                environmentId: OTHER_PERSONS_ENVIRONMENT,
+              },
+            },
+          ];
+        },
+        lines: [
+          ["assistant:turn-message-send", "Proposed a change to notes"],
+          AT_ACCEPT,
+        ],
       },
     ],
     [
