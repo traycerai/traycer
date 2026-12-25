@@ -52,8 +52,7 @@ export const chatFindHitSchema = lazySchema(() =>
 );
 export type ChatFindHit = z.infer<typeof chatFindHitSchema>;
 
-/** Up to `chat.find@1.1`: the host does not say how much it reads. */
-export const chatFindResponseSchemaV11 = lazySchema(() =>
+export const chatFindResponseSchema = lazySchema(() =>
   z.object({
     /** Newest first. */
     hits: z.array(chatFindHitSchema),
@@ -63,16 +62,6 @@ export const chatFindResponseSchemaV11 = lazySchema(() =>
      * what it has found when its time for one request runs out.
      */
     nextCursor: cursorSchema,
-  }),
-);
-
-export const chatFindResponseSchema = lazySchema(() =>
-  chatFindResponseSchemaV11.extend({
-    /**
-     * How much of a message's text this host reads, as a number it raises each
-     * time it reads more. Missing from a host that does not say.
-     */
-    textVersion: z.number().int().positive().optional(),
   }),
 );
 export type ChatFindResponse = z.infer<typeof chatFindResponseSchema>;

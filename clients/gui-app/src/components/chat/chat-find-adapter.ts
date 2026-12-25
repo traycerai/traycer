@@ -1396,11 +1396,11 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       return this.coverage;
     }
     // The host looked to the chat's start and each message it named has been
-    // read.
-    if (answer.corpus === "transcript") {
-      return CHAT_FIND_INDEX_UNSEARCHED_MESSAGE;
-    }
-    return answer.readsWholeConversation ? null : this.coverage;
+    // read. How much of a bot conversation it looks in depends on its version,
+    // which it does not say.
+    return answer.corpus === "conversation"
+      ? this.coverage
+      : CHAT_FIND_INDEX_UNSEARCHED_MESSAGE;
   }
 
   private activeClientMatch(): ChatFindMatch | undefined {

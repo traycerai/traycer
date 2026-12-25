@@ -36,9 +36,6 @@ function demandOf(query: string, pages: number): ChatFindIndexDemand {
   return { search: { query, matchCase: false }, pages };
 }
 
-/** The `textVersion` the scripted host answers with; an older host sends none. */
-let hostTextVersion: number | undefined;
-
 function renderFindHits(
   host: (request: ChatFindRequest) => ChatFindResponse,
   initialDemand: ChatFindIndexDemand,
@@ -56,7 +53,7 @@ function renderFindHits(
       handlers: {
         "chat.find": (request) => {
           requests.push(request);
-          return { ...host(request), textVersion: hostTextVersion };
+          return host(request);
         },
       },
     }),
@@ -98,33 +95,12 @@ describe("useChatFindIndexHits", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     methodSupport.served = new Set(["chat.find"]);
-    hostTextVersion = undefined;
   });
 
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
   });
-
-  it.each([
-    { textVersion: undefined, readsWholeConversation: false },
-    { textVersion: 1, readsWholeConversation: true },
-  ])(
-    "says a host at textVersion $textVersion reads a whole conversation: $readsWholeConversation",
-    async ({ textVersion, readsWholeConversation }) => {
-      hostTextVersion = textVersion;
-      const { result } = renderFindHits(
-        () => ({ hits: [HIT], nextCursor: null }),
-        demandOf("needle", 1),
-      );
-      await advance();
-
-      expect(result.current).toMatchObject({
-        kind: "ready",
-        readsWholeConversation,
-      });
-    },
-  );
 
   it("follows empty pages until one has hits", async () => {
     const { result, requests } = renderFindHits(

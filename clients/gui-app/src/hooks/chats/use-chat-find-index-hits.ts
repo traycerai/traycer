@@ -64,14 +64,7 @@ type ChatFindIndexPages =
       /** The last page's cursor, `null` when it is the last or in flight. */
       readonly nextCursor: string | null;
       readonly loadingMore: boolean;
-      readonly textVersion: number;
     };
-
-/**
- * The `textVersion` from which a host reads all the text find counts in a bot
- * conversation. Raise it when find counts more there than such a host reads.
- */
-const WHOLE_CONVERSATION_TEXT_VERSION = 1;
 
 /**
  * Module scope, and plain data out: the query layer re-runs `combine` only
@@ -95,7 +88,6 @@ function combineChatFindIndexPages(
     pagesRead: pages.length,
     nextCursor: results.at(-1)?.data?.nextCursor ?? null,
     loadingMore: pages.length < results.length,
-    textVersion: results[0].data.textVersion ?? 0,
   };
 }
 
@@ -193,8 +185,6 @@ export function useChatFindIndexHits(args: {
       kind: "ready",
       search,
       corpus,
-      readsWholeConversation:
-        pages.textVersion >= WHOLE_CONVERSATION_TEXT_VERSION,
       hits: pages.hits,
       pages: pages.pagesRead,
       more: pages.loadingMore || pages.nextCursor !== null,
