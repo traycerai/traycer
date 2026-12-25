@@ -137,8 +137,11 @@ export interface ConnectorPress {
         person?: boolean;
       }
     | { kind: "custom"; serverId: string; updatedAt: string };
-  /** Told once, while the page that pressed is still there. */
-  readonly ended?: (end: ReturnEnd) => void;
+  /**
+   * Told once, while the page that pressed is still there. `cancelledHere`: in
+   * the app, and not on the service's own page.
+   */
+  readonly ended?: (end: ReturnEnd, cancelledHere: boolean) => void;
 }
 
 /** What a connection was started for, so it can start again from a fresh read. */
@@ -1164,7 +1167,7 @@ class Connection {
     const told = this.cancelling ? "cancelled" : how;
     this.remove();
     for (const press of [this.press, ...this.followers])
-      if (press.lifetime()) press.ended?.(told);
+      if (press.lifetime()) press.ended?.(told, this.cancelling);
   }
   remove(): void {
     if (owners.get(this.key) !== this) return;

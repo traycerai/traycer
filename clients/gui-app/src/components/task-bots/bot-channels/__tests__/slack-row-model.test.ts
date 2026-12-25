@@ -64,7 +64,7 @@ const FACTS: SlackRowFacts = {
   attempt: null,
   away: false,
   asked: false,
-  noPage: false,
+  noPage: null,
   pressFailed: false,
 };
 
@@ -228,7 +228,7 @@ describe("slackRowState", () => {
     ],
     [
       "a trip that could not start",
-      { noPage: true },
+      { noPage: "add" },
       "Couldn't connect. | Try again | Dismiss | ",
     ],
     [
@@ -239,16 +239,16 @@ describe("slackRowState", () => {
           requestText: "Please approve",
           waiting: { for: "workspace", turnedDown: false },
         }),
-        noPage: true,
+        noPage: "finish",
       },
-      "Couldn't connect. Try again. | Copy request, Finish in Slack | Cancel | turned_down",
+      "Couldn't connect. Try again. | Copy request, Finish in Slack | Dismiss | turned_down",
     ],
     [
       "an expired trip on a workspace wait still shows the wait",
       {
         attempt: failedAttempt("connector_state_expired"),
         service: waitingFor("workspace", {}),
-        noPage: true,
+        noPage: "finish",
       },
       "Waiting for approval | Finish in Slack | Cancel | turned_down",
     ],

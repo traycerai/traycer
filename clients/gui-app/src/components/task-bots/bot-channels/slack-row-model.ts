@@ -64,8 +64,8 @@ export interface SlackRowFacts {
   readonly away: boolean;
   /** The person pressed Slack, and somebody has to connect it first. */
   readonly asked: boolean;
-  /** Slack's page could not be opened for the last press. */
-  readonly noPage: boolean;
+  /** The press for which Slack's page could not be opened. */
+  readonly noPage: "add" | "finish" | null;
   /** "It was turned down", ✕ or the permissions press did not go through. */
   readonly pressFailed: boolean;
 }
@@ -264,6 +264,11 @@ function awaitingAdmins(facts: SlackRowFacts): SlackRowState {
   };
 }
 
+/** Slack's request page never sends the person back, so their trip runs out. */
+export function ranOut({ failure }: ReturnView): boolean {
+  return failure?.code === "connector_state_expired";
+}
+
 /** Null once the attempt has nothing more to say than the server's own facts. */
 function browserTrip(
   view: ReturnView,
@@ -282,10 +287,8 @@ function browserTrip(
       attempt: view,
     };
   }
+  if (ranOut(view) && (service?.waiting ?? null) !== null) return null;
   const code = view.failure?.code ?? "";
-  // Slack's request page never sends the person back, so their trip runs out.
-  if (code === "connector_state_expired" && (service?.waiting ?? null) !== null)
-    return null;
   if (code === "connector_organisation_install") return ORGANISATION_WIDE;
   const { retry, line } = connectorFailureLine(
     view.failure ?? { code, reason: null, approvalUrl: null },
@@ -392,13 +395,16 @@ function outsideSlack(
       : browserTrip(attempt, service)) ?? underWay(app, facts);
   if (busy !== null) return busy;
   const settled = settledOutsideSlack(app, facts);
-  const noPage = attempt === null && facts.noPage;
-  if (settled === null) return noPage ? COULD_NOT_CONNECT : null;
+  const noPage = attempt === null ? facts.noPage : null;
+  if (settled === null) return noPage === null ? null : COULD_NOT_CONNECT;
   if (facts.pressFailed)
     return { ...settled, status: failed("Couldn't update Slack. Try again.") };
-  return noPage
-    ? { ...settled, status: failed("Couldn't connect. Try again.") }
-    : settled;
+  if (noPage === null) return settled;
+  return {
+    ...settled,
+    status: failed("Couldn't connect. Try again."),
+    leave: noPage === "finish" ? "Dismiss" : settled.leave,
+  };
 }
 
 /** What "Remove from Slack" costs, before it is done. */

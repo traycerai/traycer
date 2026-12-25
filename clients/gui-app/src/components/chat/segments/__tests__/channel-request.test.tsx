@@ -437,6 +437,29 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
+  it("stays open on ✕ after a Finish in Slack that could not start", async () => {
+    const server = new SlackChatServer(NONE);
+    server.service = {
+      ...server.service,
+      waiting: { for: "workspace", turnedDown: false },
+    };
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await screen.findByText("Waiting for approval");
+    fireEvent.click(button("Finish in Slack"));
+    await waitFor(() => expect(slackPage.trips).toHaveLength(1));
+    act(() => slackPage.trips[0].onEnd("failed", false));
+    await screen.findByText("Couldn't connect. Try again.");
+
+    fireEvent.click(button("Cancel"));
+
+    await screen.findByText("Waiting for approval");
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(dismissals).toEqual([]);
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([]);
+  });
+
   it("says at once who can connect Slack, and ✕ only dismisses the request", async () => {
     const server = new SlackChatServer(NONE);
     server.service = {
