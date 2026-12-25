@@ -5,7 +5,9 @@ import {
 } from "@traycer/protocol/host/host-status";
 import {
   parseSandboxHeartbeatPhase,
+  sandboxFilesStillSavingMessage,
   sandboxSupportReference,
+  sandboxWakeUnansweredMessage,
   type SandboxKind,
   type SandboxLifecycleVerb,
   type SandboxSummary,
@@ -648,16 +650,19 @@ export function sandboxHeaderFailureLine(sandbox: {
       summary.failureCode,
       summary.operation?.filesStillSaving === true,
     );
-  // A rolled-back resume lands back at suspended with its failure code.
+  // A rolled-back resume lands back at suspended; show only the new N7 lines so
+  // a server without them keeps the suspended card's existing behaviour.
   if (
     sandbox.state === "suspended" &&
     summary !== null &&
     summary.failureCode !== null &&
     !sandboxWakeCancelled(summary)
   )
-    return sandboxWakeRefusalMessage(
-      summary.failureCode,
-      summary.operation?.filesStillSaving === true,
+    return (
+      sandboxFilesStillSavingMessage(
+        summary.failureCode,
+        summary.operation?.filesStillSaving === true,
+      ) ?? sandboxWakeUnansweredMessage(summary.failureCode)
     );
   return null;
 }

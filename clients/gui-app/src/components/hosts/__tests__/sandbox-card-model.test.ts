@@ -300,11 +300,15 @@ describe("sandboxHeaderFailureLine", () => {
   );
 
   it.each([
-    ["stopped", "start:firecracker-node-slot-unavailable"],
-    ["suspended", "resume:firecracker-node-slot-unavailable"],
+    [
+      "stopped",
+      "start:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    ["suspended", "resume:firecracker-node-slot-unavailable", null],
   ] as const)(
     "distinguishes files still saving from plain no-room on a %s row (%s)",
-    (state, failureCode) => {
+    (state, failureCode, withoutFlag) => {
       expect(
         lineOf(
           state,
@@ -335,9 +339,9 @@ describe("sandboxHeaderFailureLine", () => {
           },
           false,
         ),
-      ).toBe("No room to start this sandbox right now. Its files are safe.");
+      ).toBe(withoutFlag);
       expect(lineOf(state, { failureCode, operation: null }, false)).toBe(
-        "No room to start this sandbox right now. Its files are safe.",
+        withoutFlag,
       );
     },
   );
@@ -350,7 +354,26 @@ describe("sandboxHeaderFailureLine", () => {
       lineOf("suspended", { failureCode: "suspend-unanswered" }, false),
     ).toBeNull();
     expect(
-      lineOf("suspended", { failureCode: "capacity-wait-cancelled" }, false),
+      lineOf(
+        "suspended",
+        { failureCode: "resume:firecracker-node-template-mismatch" },
+        false,
+      ),
+    ).toBeNull();
+    expect(
+      lineOf(
+        "suspended",
+        {
+          failureCode: "resume:firecracker-node-unanswered",
+          operation: sandboxOperationFixture({
+            fromState: "resuming",
+            state: "suspended",
+            outcomeCause: "failure",
+            outcomeDetail: "capacity-wait-cancelled",
+          }),
+        },
+        false,
+      ),
     ).toBeNull();
     expect(lineOf("suspended", { failureCode: null }, false)).toBeNull();
     expect(
