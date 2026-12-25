@@ -140,6 +140,7 @@ import {
   type ProgressCapture,
 } from "./runtime/worker/capture-body-progress";
 import {
+  notePositionRetiredSelfDeletions,
   positionProvesArchive,
   positionCoversAcknowledgement,
   proveAcknowledgedArchive,
@@ -5076,6 +5077,13 @@ export function createOpenEpicStore(
           seed,
           records,
         );
+        if (prepared.proof !== null) {
+          notePositionRetiredSelfDeletions(
+            cuts,
+            seed.publishedSeq,
+            heldContext.work,
+          );
+        }
       }
       const awaits = [...poolIds].some((id) => !prepared.proof?.cuts.get(id));
       if (
@@ -6632,6 +6640,15 @@ export function createOpenEpicStore(
                   sources.length > 0 || edits.length > 0
                     ? (resolveBodyWork?.(key, sources, target, binding) ?? null)
                     : null;
+                if (work !== null) {
+                  notePositionRetiredSelfDeletions(
+                    namedBodies.readAcknowledgedCarry(
+                      (docKey) => docKey === key,
+                    ),
+                    seed.publishedSeq,
+                    work,
+                  );
+                }
                 staged.current = stageBodyObligation({
                   key,
                   target,

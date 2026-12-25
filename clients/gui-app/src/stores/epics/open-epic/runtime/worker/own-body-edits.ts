@@ -82,6 +82,26 @@ function deletedLength({ deletes }: BodyBatchProof): number {
   return length;
 }
 
+/** Deletions of anything but the edit's own letters. */
+function olderDeleted(edit: BodyBatchProof): number {
+  let own = 0;
+  for (const [client, typed] of edit.structs)
+    for (const { len } of intersectRanges(
+      typed.map(({ clock, end }) => ({ clock, len: end - clock })),
+      edit.deletes.clients.get(client) ?? [],
+    ))
+      own += len;
+  return deletedLength(edit) - own;
+}
+
+/** How much of what the edit typed is still there after it. */
+function left(edit: BodyBatchProof): number {
+  let typed = 0;
+  for (const ranges of edit.structs.values())
+    for (const { clock, end } of ranges) typed += end - clock;
+  return typed - (deletedLength(edit) - olderDeleted(edit));
+}
+
 /**
  * The letters an update brings in, and how many of each other kind of item,
  * without what it has at the clocks in `leftOut`.
@@ -168,11 +188,14 @@ function takenBack(
 /** Whether nothing of an edit is left once `leftOut` is. */
 function leavesNothing(
   { typed, placements }: OwnEdit,
-  { deletes }: BodyBatchProof,
+  { structs, deletes }: BodyBatchProof,
   leftOut: readonly ClockRange[],
 ): boolean {
-  if (typed === null || leftOut.length === 0 || deletes.clients.size > 0)
-    return false;
+  if (typed === null || leftOut.length === 0) return false;
+  const leftOutDs: DeletedRanges = {
+    clients: new Map([...structs.keys()].map((client) => [client, leftOut])),
+  };
+  if (!containsDeleteRanges(leftOutDs, deletes)) return false;
   const { text, others } = broughtIn(typed, leftOut);
   return (
     text === "" &&
@@ -222,7 +245,10 @@ function copiesOf(
       docGuid: placedIn,
       update,
       proof: placed,
-      sameDeletions: deletedLength(placed) === deletedLength(proof),
+      sameDeletions:
+        deletedLength(placed) === deletedLength(proof) ||
+        (olderDeleted(placed) === olderDeleted(proof) &&
+          left(placed) === left(proof)),
       leftOut,
     });
   }
@@ -352,6 +378,30 @@ function sessionSnapshot(
     : null;
 }
 
+/** `gone` without the letters a record reaches; null where none is left. */
+function beyondRecords(
+  gone: OwnEditCopy,
+  records: readonly Y.Snapshot[],
+): OwnEditCopy | null {
+  const structs = new Map<number, OwnedRange[]>();
+  const deletes = Y.createDeleteSet();
+  for (const [client, ranges] of gone.proof.structs) {
+    const saved = Math.max(0, ...records.map(({ sv }) => sv.get(client) ?? 0));
+    const beyond = ranges.flatMap(({ clock, end }) =>
+      end > saved ? [{ clock: Math.max(clock, saved), end }] : [],
+    );
+    if (beyond.length === 0) continue;
+    structs.set(client, beyond);
+    deletes.clients.set(
+      client,
+      beyond.map(({ clock, end }) => ({ clock, len: end - clock })),
+    );
+  }
+  return structs.size === 0
+    ? null
+    : { ...gone, proof: { structs, deletes: Y.mergeDeleteSets([deletes]) } };
+}
+
 /**
  * Every edit this window typed and placed again in one artifact, for as long
  * as the task is open: the server that takes over next is told of the edits
@@ -360,6 +410,54 @@ function sessionSnapshot(
 export class OwnBodyEdits {
   private readonly edits = new Map<string, OwnEdit>();
   private readonly refused = new WeakSet<OwnEditPlacement>();
+  private readonly gone = new Map<string, OwnEditCopy>();
+
+  /**
+   * Notes letters this window typed and deleted again in `docGuid` when both
+   * edits were retired by chain position alone, so the statement bridges the
+   * gap without re-placing cancelled text.
+   */
+  noteGone(docGuid: string, updates: readonly Uint8Array[]): void {
+    const proofs = updates.map(readBodyBatchProof);
+    const deleted = Y.mergeDeleteSets(proofs.map(({ deletes }) => deletes));
+    const typed = new Map<number, ClockRange[]>();
+    for (const { structs } of proofs) {
+      // An edit is typed under one Yjs client. Bytes of several are not one edit.
+      if (structs.size > 1) continue;
+      for (const [client, ranges] of structs) {
+        const known = typed.get(client) ?? [];
+        for (const { clock, end } of ranges)
+          known.push({ clock, len: end - clock });
+        typed.set(client, known);
+      }
+    }
+    const both = Y.createDeleteSet();
+    for (const [client, ranges] of typed) {
+      const gone = intersectRanges(
+        ranges.toSorted((left, right) => left.clock - right.clock),
+        deleted.clients.get(client) ?? [],
+      );
+      if (gone.length > 0) both.clients.set(client, gone);
+    }
+    if (both.clients.size === 0) return;
+    const known = this.gone.get(docGuid)?.proof.deletes;
+    const deletes = Y.mergeDeleteSets(
+      known === undefined ? [both] : [known, both],
+    );
+    const structs = new Map(
+      [...deletes.clients].map(([client, ranges]) => [
+        client,
+        ranges.map(({ clock, len }) => ({ clock, end: clock + len })),
+      ]),
+    );
+    this.gone.set(docGuid, {
+      docGuid,
+      update: new Uint8Array(),
+      proof: { structs, deletes },
+      sameDeletions: true,
+      leftOut: [],
+    });
+  }
 
   typed(id: OwnEditId, update: Uint8Array, restored: true | undefined): void {
     const key = editKey(id);
@@ -405,6 +503,7 @@ export class OwnBodyEdits {
       documents.add(docGuid);
       for (const { placedIn } of placements) documents.add(placedIn);
     }
+    for (const docGuid of this.gone.keys()) documents.add(docGuid);
     return [...documents];
   }
 
@@ -486,7 +585,18 @@ export class OwnBodyEdits {
         bySession.set(name.copy.docGuid, session);
       }
     }
-    return [...bySession].flatMap(([session, copies]) => {
+    // First, as the oldest: the statement keeps the latest sessions.
+    const goneOnly = new Map<string, NamedCopy[]>();
+    for (const [session, copy] of this.gone) {
+      if (session === docGuid) continue;
+      const unrecorded = beyondRecords(copy, records.get(session) ?? []);
+      if (unrecorded === null) continue;
+      const name = { copy: unrecorded, deletions: true, leftOut: [] };
+      const named = bySession.get(session);
+      if (named === undefined) goneOnly.set(session, [name]);
+      else named.push(name);
+    }
+    return [...goneOnly, ...bySession].flatMap(([session, copies]) => {
       const snapshot = sessionSnapshot(
         copies,
         lost.filter((copy) => copy.docGuid === session),
