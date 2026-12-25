@@ -171,6 +171,20 @@ describe("the Jira row", () => {
   });
 });
 
+describe("the panel's mark", () => {
+  it("is Jira's own, not Atlassian's", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
+
+    const marks = Array.from(panel.querySelectorAll("img"), (image) =>
+      image.getAttribute("src"),
+    );
+
+    expect(marks.length).toBeGreaterThan(0);
+    for (const mark of marks) expect(mark).toMatch(/connector-marks\/jira\b/u);
+  });
+});
+
 describe("who can message", () => {
   it("is a list that saves the choice picked", async () => {
     const server = ownAppServer(EVERYWHERE);
@@ -241,13 +255,13 @@ describe("the bot's triggers", () => {
     openCombobox(SUPPORT);
     chooseOption("Off");
     await waitFor(() => {
-      expect(state.hasAttribute("disabled")).toBe(false);
+      expect(state.getAttribute("aria-disabled")).toBe("false");
       expect(state.textContent).toBe("Off");
     });
     openCombobox(SUPPORT);
     chooseOption("On");
     await waitFor(() => {
-      expect(state.hasAttribute("disabled")).toBe(false);
+      expect(state.getAttribute("aria-disabled")).toBe("false");
       expect(state.textContent).toBe("On");
     });
 
@@ -257,6 +271,41 @@ describe("the bot's triggers", () => {
     ]);
     expect(within(panel).queryByRole("alert")).toBeNull();
   });
+
+  it.each([
+    { outcome: "refused" as const, said: true, shown: "On" },
+    { outcome: "answer lost" as const, said: false, shown: "Off" },
+  ])(
+    "holds its switch while saving, and says so only when nothing landed: $outcome",
+    async ({ outcome, said, shown }) => {
+      const server = triggerServer();
+      const release = holdSaves(server, "bindings.state", outcome);
+      const panel = await openPanel(server, userEvent.setup(), EDITABLE);
+      const state = await within(panel).findByRole("combobox", {
+        name: SUPPORT,
+      });
+
+      openCombobox(SUPPORT);
+      chooseOption("Off");
+
+      await waitFor(() =>
+        expect(state.getAttribute("aria-disabled")).toBe("true"),
+      );
+      expect(state.textContent).toBe("Off");
+      openCombobox(SUPPORT);
+      expect(screen.queryByRole("option")).toBeNull();
+
+      release();
+      await waitFor(() =>
+        expect(state.getAttribute("aria-disabled")).toBe("false"),
+      );
+      expect(state.textContent).toBe(shown);
+      expect(
+        within(panel).queryByText("Couldn’t save. Try again.") !== null,
+      ).toBe(said);
+      expect(opsOf(server, "bindings.state")).toHaveLength(1);
+    },
+  );
 
   it.each([
     { receiver: "agent-1", name: "Release fixer" },
@@ -336,9 +385,56 @@ async function openWhere(
   const where = await within(panel).findByRole("button", {
     name: `Where: ${label}`,
   });
-  await waitFor(() => expect(where.hasAttribute("disabled")).toBe(false));
+  await waitFor(() =>
+    expect(where.getAttribute("aria-disabled")).toBe("false"),
+  );
   await user.click(where);
   return screen.findByRole("menu");
+}
+
+/** The menu's rows, each with whether it is ticked. */
+function ticks(menu: HTMLElement) {
+  return within(menu)
+    .getAllByRole("menuitemcheckbox")
+    .map((item) => [item.textContent, isChecked(item)]);
+}
+
+/** Waits until no save holds the menu's rows. */
+async function free(menu: HTMLElement): Promise<void> {
+  await waitFor(() => {
+    for (const item of within(menu).getAllByRole("menuitemcheckbox"))
+      expect(item.getAttribute("aria-disabled")).toBeNull();
+  });
+}
+
+/**
+ * Holds each save of `op` until released. `refused` never reaches the server;
+ * `answer lost` is stored, and the app is told it couldn't be.
+ */
+function holdSaves(
+  server: Server,
+  op: "mentions.update" | "bindings.state",
+  outcome: "saved" | "refused" | "answer lost",
+): () => void {
+  const send = server.client.send.bind(server.client);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.spyOn(server.client, "send").mockImplementation(
+    async (request, origin) => {
+      if (request.op !== op) return send(request, origin);
+      if (outcome === "refused") {
+        server.requests.push(request);
+        await gate;
+        return { kind: "unavailable" };
+      }
+      const answer = await send(request, origin);
+      await gate;
+      return outcome === "saved" ? answer : { kind: "unavailable" };
+    },
+  );
+  return () => release();
 }
 
 async function press(
@@ -360,32 +456,140 @@ describe("where it answers", () => {
     return { ...BOT, provider: "jira", installKey: JIRA_APP_KEY, scopeKeys };
   }
 
-  it("is every project until some are ticked", async () => {
+  it("is every project until some are ticked, and stays open meanwhile", async () => {
     const server = ownAppServer(EVERYWHERE);
     const user = userEvent.setup();
     const panel = await openPanel(server, user, EDITABLE);
 
     const menu = await openWhere(panel, user, "All projects");
     await within(menu).findByRole("menuitemcheckbox", { name: "Support" });
-    expect(
-      within(menu)
-        .getAllByRole("menuitemcheckbox")
-        .map((item) => [item.textContent, isChecked(item)]),
-    ).toEqual([
+    expect(ticks(menu)).toEqual([
       ["All projects", true],
       ["Support", false],
       ["Sales", false],
     ]);
     await press(menu, user, "Support");
-    await press(await openWhere(panel, user, "Support"), user, "Sales");
+    await free(menu);
+    await press(menu, user, "Sales");
+    await free(menu);
 
-    await within(panel).findByRole("button", {
-      name: "Where: Support, Sales",
-    });
+    expect(screen.getByRole("menu")).toBe(menu);
     expect(savedScopes(server)).toEqual([
       scopes(["project:1"]),
       scopes(["project:1", "project:2"]),
     ]);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    within(panel).getByRole("button", { name: "Where: Support, Sales" });
+  });
+
+  it("closes once “All projects” is picked", async () => {
+    const server = ownAppServer(ONLY_SUPPORT);
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user, EDITABLE);
+
+    await press(await openWhere(panel, user, "Support"), user, "All projects");
+
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await within(panel).findByRole("button", { name: "Where: All projects" });
+  });
+
+  it("lists first what was ticked as it opened, and keeps that order", async () => {
+    const server = ownAppServer({
+      state: "narrowed",
+      scopes: [{ installKey: JIRA_APP_KEY, scopeKey: "project:2" }],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user, EDITABLE);
+
+    const menu = await openWhere(panel, user, "Sales");
+    expect(ticks(menu)).toEqual([
+      ["All projects", false],
+      ["Sales", true],
+      ["Support", false],
+    ]);
+    await press(menu, user, "Support");
+    await free(menu);
+
+    expect(ticks(menu)).toEqual([
+      ["All projects", false],
+      ["Sales", true],
+      ["Support", true],
+    ]);
+  });
+
+  it("gives a ticked project that no page lists a row to untick it by", async () => {
+    const server = ownAppServer({
+      state: "narrowed",
+      scopes: [
+        { installKey: JIRA_APP_KEY, scopeKey: "project:1" },
+        { installKey: JIRA_APP_KEY, scopeKey: "project:9" },
+      ],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user, EDITABLE);
+
+    const menu = await openWhere(panel, user, "Support, A project");
+    await press(menu, user, "A project");
+    await free(menu);
+
+    expect(savedScopes(server)).toEqual([scopes(["project:1"])]);
+  });
+
+  it("sends one save at a time, with the control held until it settles", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    const release = holdSaves(server, "mentions.update", "saved");
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user, EDITABLE);
+    const menu = await openWhere(panel, user, "All projects");
+
+    await press(menu, user, "Support");
+    const sales = within(menu).getByRole("menuitemcheckbox", {
+      name: "Sales",
+    });
+    await waitFor(() =>
+      expect(sales.getAttribute("aria-disabled")).toBe("true"),
+    );
+    await user.click(sales);
+
+    expect(savedScopes(server)).toEqual([scopes(["project:1"])]);
+    release();
+    await free(menu);
+  });
+
+  it.each([
+    { outcome: "refused" as const, said: true },
+    { outcome: "answer lost" as const, said: false },
+  ])(
+    "says it couldn't save only when nothing landed: $outcome",
+    async ({ outcome, said }) => {
+      const server = ownAppServer(EVERYWHERE);
+      const release = holdSaves(server, "mentions.update", outcome);
+      const user = userEvent.setup();
+      const panel = await openPanel(server, user, EDITABLE);
+      const menu = await openWhere(panel, user, "All projects");
+
+      await press(menu, user, "Support");
+      release();
+      await free(menu);
+      await user.keyboard("{Escape}");
+
+      expect(
+        within(panel).queryByText("Couldn’t save. Try again.") !== null,
+      ).toBe(said);
+    },
+  );
+
+  it("is words alone where the server refuses this person's writes", async () => {
+    const server = ownAppServer(ONLY_SUPPORT);
+    server.state.canEditMentions = false;
+    const panel = await openPanel(server, userEvent.setup(), EDITABLE);
+
+    await within(panel).findByText("Support");
+
+    expect(
+      within(panel).queryByRole("button", { name: /^Where:/u }),
+    ).toBeNull();
   });
 
   it.each([
@@ -396,7 +600,9 @@ describe("where it answers", () => {
     const user = userEvent.setup();
     const panel = await openPanel(server, user, EDITABLE);
 
-    await press(await openWhere(panel, user, "Support"), user, item);
+    const menu = await openWhere(panel, user, "Support");
+    await press(menu, user, item);
+    await user.keyboard("{Escape}");
 
     await waitFor(() => {
       expect(server.state.mentions).toEqual([
@@ -519,6 +725,8 @@ describe("what it can't read", () => {
     server.state.mentionsFailure = { kind: "unavailable" };
 
     await press(menu, user, "Sales");
+    await free(menu);
+    await user.keyboard("{Escape}");
 
     await within(panel).findByText("Couldn’t load where it answers.");
     await within(panel).findByText("Couldn’t save. Try again.");

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
@@ -47,10 +47,12 @@ import {
 } from "@/hooks/bot-connectors/use-jira-listening";
 import {
   useBotTriggerScopeOptions,
+  useNextPages,
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { useMentionReads } from "./use-bot-mentions";
@@ -138,8 +140,21 @@ function TriggerLine(props: {
 }): ReactNode {
   const { bot, binding } = props;
   const save = useJiraTriggerPause(bot, binding);
-  const paused = save.isPending ? save.variables : binding.paused;
+  // Holds what is being saved, which is drawn until its save has settled.
+  const slot = useWriteSlot<"on" | "off">();
+  const [open, setOpen] = useState(false);
+  const saving = slot.holder !== null;
+  const shown = slot.holder ?? (binding.paused ? "off" : "on");
   const title = triggerTitle(binding);
+  function pick(value: string): void {
+    const picked = value === "off" ? "off" : "on";
+    const release = slot.take(picked);
+    if (release === null) return;
+    void save
+      .mutateAsync(picked === "off")
+      .catch(() => undefined)
+      .finally(release);
+  }
   return (
     <li className={cn(LINE, "flex-wrap")}>
       <div className="min-w-0 flex-1">
@@ -154,11 +169,18 @@ function TriggerLine(props: {
       </div>
       {props.pausable && !props.locked ? (
         <Select
-          value={paused ? "off" : "on"}
-          disabled={save.isPending}
-          onValueChange={(value) => save.mutate(value === "off")}
+          value={shown}
+          open={open}
+          onOpenChange={(next) => setOpen(next && !saving)}
+          onValueChange={pick}
         >
-          <SelectTrigger size="sm" aria-label={title}>
+          <SelectTrigger
+            size="sm"
+            aria-label={title}
+            // Not `disabled`, which would drop the focus of whoever just picked.
+            aria-disabled={saving}
+            className="pointer-coarse:min-h-11"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
@@ -168,10 +190,11 @@ function TriggerLine(props: {
         </Select>
       ) : (
         <span className="text-ui-xs text-muted-foreground">
-          {paused ? "Off" : "On"}
+          {shown === "off" ? "Off" : "On"}
         </span>
       )}
-      {save.isError ? (
+      {/* A save whose answer was lost may have landed: then nothing failed. */}
+      {save.isError && !saving && save.variables !== binding.paused ? (
         <p role="alert" className="basis-full text-ui-xs text-destructive">
           Couldn’t save. Try again.
         </p>
@@ -367,7 +390,139 @@ function storedScopes(
   return choice.state === "narrowed" ? choice.scopes : [];
 }
 
-/** "Where": every project, or the ticked ones. Saved as it is picked. */
+/** Whether what a save sent is what is stored. */
+function isStored(
+  sent: readonly string[],
+  choice: Pick<ConnectorMentionChoice, "state" | "scopes">,
+): boolean {
+  if (sent.includes("all")) return choice.state === "everywhere";
+  const stored = storedScopes(choice).map(({ scopeKey }) => scopeKey);
+  return (
+    stored.length === sent.length && sent.every((key) => stored.includes(key))
+  );
+}
+
+/**
+ * The list under "Where". It stays open while projects are ticked, and lists
+ * first what was ticked as it opened.
+ */
+function WhereMenu(props: {
+  readonly label: string;
+  readonly picked: readonly string[];
+  readonly everywhere: boolean;
+  readonly saving: boolean;
+  readonly places: BotTriggerScopeOptions;
+  readonly projects: BotTriggerScopeOptions["options"];
+  readonly onWrite: (scopeKeys: readonly string[]) => void;
+}): ReactNode {
+  const { label, picked, saving, places, projects } = props;
+  // What was ticked as the list opened; null while it is closed.
+  const [opened, setOpened] = useState<readonly string[] | null>(null);
+  const atTop = new Set(opened ?? []);
+  const listed = new Set(projects.map(({ key }) => key));
+  // A ticked project that no page lists still has a row, to be unticked.
+  const unlisted =
+    places.status === "loading"
+      ? []
+      : [...new Set([...atTop, ...picked])]
+          .filter((key) => !listed.has(key))
+          .map((key) => ({ key, label: "A project" }));
+  const rows = [...unlisted, ...projects].toSorted(
+    (a, b) => Number(atTop.has(b.key)) - Number(atTop.has(a.key)),
+  );
+  function toggle(key: string): void {
+    const next = picked.includes(key)
+      ? picked.filter((item) => item !== key)
+      : [...picked, key];
+    // Nothing ticked is no choice: the bot goes back to every project.
+    props.onWrite(next.length === 0 ? ["all"] : next);
+  }
+  return (
+    <DropdownMenu
+      open={opened !== null}
+      onOpenChange={(open) => setOpened(open && !saving ? picked : null)}
+    >
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-label={`Where: ${label}`}
+          aria-busy={saving}
+          aria-disabled={saving}
+          className="min-w-0 pointer-coarse:min-h-11"
+        >
+          <span className="truncate">{label}</span>
+          <ChevronDown aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-max max-w-72">
+        <DropdownMenuCheckboxItem
+          checked={props.everywhere}
+          disabled={saving}
+          onCheckedChange={() => props.onWrite(["all"])}
+        >
+          {ALL_PROJECTS}
+        </DropdownMenuCheckboxItem>
+        {rows.map((project) => (
+          <DropdownMenuCheckboxItem
+            key={project.key}
+            checked={picked.includes(project.key)}
+            disabled={saving}
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={() => toggle(project.key)}
+          >
+            {project.label}
+          </DropdownMenuCheckboxItem>
+        ))}
+        <ProjectsStatus places={places} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** One save of the projects at a time, from the tick to its settling. */
+function useWhereWrites(bot: ConnectorBotKey, installKey: string) {
+  const save = useJiraWhereSave(bot, installKey);
+  const slot = useWriteSlot<"where">();
+  // What is being saved, which is drawn until its save has settled.
+  const [sent, setSent] = useState<readonly string[] | null>(null);
+  function write(scopeKeys: readonly string[]): void {
+    const release = slot.take("where");
+    if (release === null) return;
+    setSent(scopeKeys);
+    void save
+      .mutateAsync(scopeKeys)
+      .catch(() => undefined)
+      .finally(() => {
+        setSent(null);
+        release();
+      });
+  }
+  return {
+    sent,
+    write,
+    /** What the last save sent, where it failed. */
+    refused: save.isError && sent === null ? save.variables : null,
+  };
+}
+
+/** What the closed control says: the ticked projects, or what none means. */
+function whereLabel(
+  picked: readonly string[],
+  projects: BotTriggerScopeOptions["options"],
+  state: ConnectorMentionChoice["state"],
+): string {
+  if (picked.length === 0) return state === "removed" ? "None" : ALL_PROJECTS;
+  return picked
+    .map(
+      (key) =>
+        projects.find((project) => project.key === key)?.label ?? "A project",
+    )
+    .join(", ");
+}
+
+/** "Where": every project, or the ticked ones. Each tick saves at once. */
 function Where(props: {
   readonly bot: ConnectorBotKey;
   readonly installKey: string;
@@ -376,15 +531,27 @@ function Where(props: {
   const { bot, installKey } = props;
   const reads = useMentionReads(bot);
   const service = reads.lastKnown.find(({ provider }) => provider === "jira");
-  const save = useJiraWhereSave(bot, installKey);
+  const { sent, write, refused } = useWhereWrites(bot, installKey);
+  const where = service?.where ?? null;
   const places = useBotTriggerScopeOptions({
     bot,
     provider: "jira",
     installKey,
-    scopeKind: service?.where?.optionsKind ?? "project",
-    enabled: service?.where !== undefined && service.where !== null,
+    scopeKind: where?.optionsKind ?? "project",
+    enabled: where !== null,
   });
   const choice = service?.choice ?? null;
+  const stored = choice === null ? [] : storedScopes(choice);
+  const picked =
+    sent === null
+      ? stored.map(({ scopeKey }) => scopeKey)
+      : sent.filter((key) => key !== "all");
+  const projects = places.options.filter(({ key }) => key !== "all");
+  // A ticked project on a later page is read for, so that it has its name.
+  useNextPages(
+    places,
+    picked.some((key) => !projects.some((project) => project.key === key)),
+  );
   const failure = whereUnread(reads);
   // A server that keeps no choice for this bot's app draws no control.
   if (choice === null)
@@ -394,69 +561,30 @@ function Where(props: {
         {failure}
       </div>
     );
-  const stored = storedScopes(choice);
-  const picked = save.isPending
-    ? save.variables.filter((key) => key !== "all")
-    : stored.map(({ scopeKey }) => scopeKey);
-  const everywhere = picked.length === 0 && choice.state !== "removed";
-  const projects = places.options.filter(({ key }) => key !== "all");
-  const nameOf = (key: string): string =>
-    projects.find((project) => project.key === key)?.label ?? "A project";
-  const none = everywhere ? ALL_PROJECTS : "None";
-  const label = picked.length === 0 ? none : picked.map(nameOf).join(", ");
-  function toggle(key: string): void {
-    const next = picked.includes(key)
-      ? picked.filter((item) => item !== key)
-      : [...picked, key];
-    // Nothing ticked is no choice: the bot goes back to every project.
-    save.mutate(next.length === 0 ? ["all"] : next);
-  }
+  const label = whereLabel(picked, projects, choice.state);
+  // A save whose answer was lost may have landed: then nothing failed.
+  const failed = refused !== null && !isStored(refused, choice);
   return (
     <div className="flex min-w-0 flex-col gap-1.5 px-3.5 py-3">
       <div className="flex min-w-0 items-center justify-between gap-2">
         <span className="text-ui-sm text-foreground">Where</span>
-        {props.locked ? (
+        {props.locked || !reads.facts.canEdit ? (
           <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
             {label}
           </span>
         ) : (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                aria-label={`Where: ${label}`}
-                aria-busy={save.isPending}
-                disabled={save.isPending}
-                className="min-w-0"
-              >
-                <span className="truncate">{label}</span>
-                <ChevronDown aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-max max-w-72">
-              <DropdownMenuCheckboxItem
-                checked={everywhere}
-                onCheckedChange={() => save.mutate(["all"])}
-              >
-                {ALL_PROJECTS}
-              </DropdownMenuCheckboxItem>
-              {projects.map((project) => (
-                <DropdownMenuCheckboxItem
-                  key={project.key}
-                  checked={picked.includes(project.key)}
-                  onCheckedChange={() => toggle(project.key)}
-                >
-                  {project.label}
-                </DropdownMenuCheckboxItem>
-              ))}
-              <ProjectsStatus places={places} />
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <WhereMenu
+            label={label}
+            picked={picked}
+            everywhere={picked.length === 0 && choice.state !== "removed"}
+            saving={sent !== null}
+            places={places}
+            projects={projects}
+            onWrite={write}
+          />
         )}
       </div>
-      {save.isError ? (
+      {failed ? (
         <p role="alert" className="text-ui-xs text-destructive">
           Couldn’t save. Try again.
         </p>

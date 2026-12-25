@@ -106,7 +106,13 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   if (phone)
     return (
       <BotEditorOverlay leading={back} title={title} onClose={onClose}>
-        <div className="-mx-4 flex min-h-0 min-w-0 flex-col overflow-y-auto px-4">
+        <div
+          className={cn(
+            "-mx-4 flex min-h-0 min-w-0 flex-col overflow-y-auto px-4",
+            // Jira's lines take back the padding a desktop panel gives.
+            jira && "py-3",
+          )}
+        >
           {jira ? <JiraListening bot={bot} locked={locked} /> : places}
         </div>
       </BotEditorOverlay>

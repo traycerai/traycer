@@ -114,7 +114,7 @@ export function BotServiceAudience(props: {
               size="sm"
               aria-label={BOT_CONNECTION_COPY.audience}
               aria-busy={saving !== null}
-              className="max-w-full"
+              className="max-w-full pointer-coarse:min-h-11"
             >
               <SelectValue />
             </SelectTrigger>
