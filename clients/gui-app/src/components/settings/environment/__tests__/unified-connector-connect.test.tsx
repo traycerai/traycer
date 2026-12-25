@@ -4678,6 +4678,27 @@ describe("adding a bot to another Discord server", () => {
       returnView(connectorKey(ENVIRONMENT_ID, "discord", null)),
     ).toBeNull();
   });
+
+  it("reads the servers before the trip ends, whichever page it began on", async () => {
+    const test = harness({
+      row: discordRow(firstKey),
+      readbackRow: discordRow(firstKey),
+      capabilities: { ...capabilities, discordBots: true },
+      startResult: {
+        kind: "connected",
+        actionSnapshot: { tools: null, install: install(secondKey) },
+        githubLink: null,
+      },
+    });
+
+    await beginConnector(
+      { ...anotherServer(test, null), needsBots: false },
+      test.runtime,
+    );
+
+    expect(test.writes).toContain("refresh:true");
+    expect(test.writes).not.toContain("refresh:started");
+  });
 });
 
 describe("a trip for bots' own Teams apps", () => {

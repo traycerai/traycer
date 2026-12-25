@@ -370,6 +370,11 @@ const SCENES: Readonly<Record<string, () => void>> = {
     world.connect("pagerduty", "acme", 1);
     world.change("pagerduty", { reason: "webhook_off" });
   },
+  pagerDutyWebhookLimit: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.change("pagerduty", { reason: "webhook_off" });
+    world.webhookRefusal = "webhook_limit";
+  },
   pagerDutyBots: () => {
     world.connect("pagerduty", "acme", 1);
     world.firstBotName = "Incident triage";

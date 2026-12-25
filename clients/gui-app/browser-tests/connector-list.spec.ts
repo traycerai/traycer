@@ -1644,6 +1644,27 @@ async function expectWholeWidth(page: Page): Promise<void> {
   );
 }
 
+test("in a wide list a refused Switch on puts its buttons below the line, not beside it in pieces", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 704, height: 900 });
+  await open(page, "pagerDutyWebhookLimit");
+  await buttonIn(page, "pagerduty", "Switch on PagerDuty").click();
+  const line = connector(page, "pagerduty").getByText(
+    "acme already has 10 webhooks, PagerDuty's limit",
+  );
+  await expect(line).toBeVisible();
+
+  const row = await box(connector(page, "pagerduty"));
+  expect(row.right - row.left).toBeGreaterThan(560);
+  await expectButtonsBelow(page, line, [
+    "1 bot",
+    "Open PagerDuty",
+    "Switch on PagerDuty",
+  ]);
+  await expectWholeWidth(page);
+});
+
 for (const width of [390, 320]) {
   test(`at ${width}, a stopped webhook keeps ⋯ beside the name and its buttons in one row below`, async ({
     page,

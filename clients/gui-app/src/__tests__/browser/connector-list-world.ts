@@ -172,6 +172,8 @@ export class ConnectorListWorld {
   connectedBy: string | null = null;
   /** The bots this person may change, by the names of the bot and its task. */
   editable: readonly (readonly [title: string, taskTitle: string])[] = [];
+  /** What PagerDuty says no to when its webhook is switched on. */
+  webhookRefusal: string | null = null;
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
@@ -552,6 +554,14 @@ export class ConnectorListWorld {
       return jsonEnvironmentAnswer({});
     }
     if (route === "connector-services/pagerduty/webhook/switch-on") {
+      if (this.webhookRefusal !== null)
+        return {
+          status: 403,
+          text: JSON.stringify({
+            code: "connector_provider_refused",
+            reason: this.webhookRefusal,
+          }),
+        };
       this.change("pagerduty", { reason: null });
       return jsonEnvironmentAnswer({});
     }
