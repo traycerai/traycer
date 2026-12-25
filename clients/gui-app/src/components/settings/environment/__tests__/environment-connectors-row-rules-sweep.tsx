@@ -359,8 +359,10 @@ function buttonsIn(row: Element): Element[] {
 }
 
 /** The action a button names. A switched-off server's "Turn on" carries its name. */
+/** The label without the name it carries, as the rules compare it. */
 function actionOf(label: string): string {
-  return label.startsWith("Turn on ") ? "Turn on" : label;
+  if (label.startsWith("Turn on ")) return "Turn on";
+  return label.startsWith("Disconnect for ") ? "Disconnect" : label;
 }
 
 /**

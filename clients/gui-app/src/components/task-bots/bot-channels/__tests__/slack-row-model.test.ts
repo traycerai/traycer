@@ -62,8 +62,9 @@ const FACTS: SlackRowFacts = {
   failed: null,
   holder: null,
   attempt: null,
+  away: false,
   asked: false,
-  noPage: false,
+  noPage: null,
   pressFailed: false,
 };
 
@@ -76,7 +77,7 @@ function waitingFor(
   more: Partial<NonNullable<ChatService["waiting"]>>,
 ): ChatService {
   return service({
-    waiting: { for: wait, turnedDown: false, finishUrl: null, ...more },
+    waiting: { for: wait, turnedDown: false, ...more },
   });
 }
 
@@ -174,7 +175,32 @@ describe("slackRowState", () => {
         canEdit: false,
         service: service({ permissions: "refused" }),
       },
-      "Needs new permissions in Slack |  |  | ",
+      "Needs new permissions in Slack | Open in Slack |  | ",
+    ],
+    [
+      "new permissions that were turned down",
+      {
+        app: IN_SLACK,
+        service: service({
+          permissions: "needs_request",
+          permissionsTurnedDown: true,
+          requestText: "Please approve",
+        }),
+      },
+      "A Slack admin turned down the new permissions. | Copy request, Try again |  | in_slack",
+    ],
+    [
+      "new permissions turned down, without the right to change connectors",
+      {
+        app: IN_SLACK,
+        service: service({
+          canEdit: false,
+          permissions: "needs_request",
+          permissionsTurnedDown: true,
+          requestText: "Please approve",
+        }),
+      },
+      "A Slack admin turned down the new permissions. | Open in Slack |  | ",
     ],
     ["being added", { app: CREATING }, "Adding @Reviewer |  | Cancel | "],
     ["a Connect out", { holder: "connect" }, "Adding @Reviewer |  | Cancel | "],
@@ -219,7 +245,7 @@ describe("slackRowState", () => {
         app: WAITING,
         service: service({
           requestText: "Please approve",
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
         pressFailed: true,
       },
@@ -227,7 +253,7 @@ describe("slackRowState", () => {
     ],
     [
       "a trip that could not start",
-      { noPage: true },
+      { noPage: "add" },
       "Couldn't connect. | Try again | Dismiss | ",
     ],
     [
@@ -236,18 +262,18 @@ describe("slackRowState", () => {
         app: WAITING,
         service: service({
           requestText: "Please approve",
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
-        noPage: true,
+        noPage: "finish",
       },
-      "Couldn't connect. Try again. | Copy request, Finish in Slack | Cancel | turned_down",
+      "Couldn't connect. Try again. | Copy request, Finish in Slack | Dismiss | turned_down",
     ],
     [
       "an expired trip on a workspace wait still shows the wait",
       {
         attempt: failedAttempt("connector_state_expired"),
         service: waitingFor("workspace", {}),
-        noPage: true,
+        noPage: "finish",
       },
       "Waiting for approval | Finish in Slack | Cancel | turned_down",
     ],
@@ -262,10 +288,30 @@ describe("slackRowState", () => {
         app: WAITING,
         service: service({
           requestText: "Please approve",
-          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+          waiting: { for: "workspace", turnedDown: false },
         }),
       },
       "Waiting for approval | Copy request, Finish in Slack | Cancel | turned_down",
+    ],
+    [
+      "an open trip while the person is on Slack's page",
+      {
+        away: true,
+        attempt: ATTEMPT,
+        service: service({
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: false },
+        }),
+      },
+      "Waiting for Slack |  | Cancel | ",
+    ],
+    [
+      "an open trip with its link copied, once the person is back",
+      {
+        attempt: { ...ATTEMPT, state: { kind: "waiting", copied: true } },
+        service: waitingFor("workspace", {}),
+      },
+      "Waiting for approval · Link copied | Finish in Slack | Cancel | turned_down",
     ],
     [
       "waiting on the first bot",
@@ -273,11 +319,9 @@ describe("slackRowState", () => {
       "Waiting for approval of @Reviewer |  | Cancel | ",
     ],
     [
-      "waiting with a page to finish on",
-      {
-        service: waitingFor("bot", { finishUrl: "https://slack.com/x" }),
-      },
-      "Waiting for approval | Finish in Slack | Cancel | ",
+      "waiting where they approve every bot",
+      { service: waitingFor("bot", {}) },
+      "Waiting for approval |  | Cancel | ",
     ],
     [
       "turned down",
@@ -287,7 +331,7 @@ describe("slackRowState", () => {
     [
       "made, not installed",
       { app: INSTALL },
-      "Not in Slack yet | Install in Slack | Cancel | ",
+      "Not in Slack yet | Install in Slack | Dismiss | ",
     ],
     [
       "a failed Connect",
@@ -378,8 +422,130 @@ describe("slackRowState", () => {
       { app: WAITING, canEdit: false },
       "Waiting for approval |  |  | ",
     ],
+    [
+      "out of Slack, not pressed, without the right to change connectors",
+      { service: service({ canEdit: false, removed: true }) },
+      null,
+    ],
+    [
+      "who can let a person add it",
+      {
+        asked: true,
+        service: service({
+          canEdit: false,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      },
+      "Dana Reed can let you add it to Slack. | Copy request | Dismiss | ",
+    ],
+    [
+      "nobody named to let a person add it",
+      {
+        asked: true,
+        service: service({ canEdit: false, requestText: "Please" }),
+      },
+      "Ask a team admin to let you add it to Slack. | Copy request | Dismiss | ",
+    ],
+    [
+      "who can connect Slack, without the right, where none is connected",
+      {
+        asked: true,
+        service: service({
+          canEdit: false,
+          account: null,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      },
+      "Dana Reed can connect Slack | Copy request | Dismiss | ",
+    ],
+    [
+      "who can connect Slack, without the right, where it must be connected again",
+      {
+        asked: true,
+        service: service({
+          canEdit: false,
+          reconnect: true,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      },
+      "Dana Reed can connect Slack | Copy request | Dismiss | ",
+    ],
+    [
+      "a wait, without the right to change connectors",
+      {
+        app: WAITING,
+        service: service({
+          canEdit: false,
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: false },
+        }),
+      },
+      "Waiting for approval | Copy request |  | ",
+    ],
+    [
+      "turned down, without the right to change connectors",
+      {
+        service: service({
+          canEdit: false,
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: true },
+        }),
+      },
+      "A Slack admin turned this down. | Copy request |  | ",
+    ],
+    [
+      "new permissions, without the right to change connectors",
+      {
+        app: IN_SLACK,
+        service: service({ canEdit: false, permissions: "refused" }),
+      },
+      "Needs new permissions in Slack | Open in Slack |  | ",
+    ],
   ])("draws %s", (_name, facts, row) => {
     expect(drawn(facts)).toBe(row);
+  });
+
+  it("draws a paused workspace as needing attention", () => {
+    const state = slackRowState({
+      ...FACTS,
+      app: IN_SLACK,
+      service: service({ pausedSince: "2026-12-12T08:00:00.000Z" }),
+    });
+
+    expect(state?.status.tone).toBe("attention");
+  });
+
+  it("keeps the open trip's ways on once the person is back without an answer", () => {
+    const facts: SlackRowFacts = {
+      ...FACTS,
+      attempt: ATTEMPT,
+      service: service({
+        requestText: "Please approve",
+        waiting: { for: "workspace", turnedDown: false },
+      }),
+    };
+
+    expect(drawn(facts)).toBe(
+      "Waiting for approval | Copy request, Finish in Slack | Cancel | turned_down",
+    );
+    expect(slackRowState(facts)?.attempt).toBe(ATTEMPT);
+  });
+
+  it("shows the wait, not the trip, when the trip ran out while its press still holds", () => {
+    const facts: SlackRowFacts = {
+      ...FACTS,
+      holder: "sign_in",
+      attempt: failedAttempt("connector_state_expired"),
+      service: waitingFor("workspace", {}),
+    };
+
+    expect(drawn(facts)).toBe(
+      "Waiting for approval | Finish in Slack | Cancel | turned_down",
+    );
+    expect(slackRowState(facts)?.attempt).toBeNull();
   });
 });
 
