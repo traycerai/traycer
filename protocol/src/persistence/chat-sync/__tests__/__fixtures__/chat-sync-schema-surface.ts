@@ -2847,6 +2847,27 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         "properties": {
                                           "kind": {
                                             "type": "string",
+                                            "const": "missed"
+                                          },
+                                          "from": {
+                                            "type": "number"
+                                          },
+                                          "to": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "from",
+                                          "to"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
                                             "const": "told"
                                           }
                                         },
