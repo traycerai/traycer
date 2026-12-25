@@ -27,6 +27,7 @@ import {
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
+  type HistoryVersion,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
@@ -139,11 +140,17 @@ function endWait(
 /** What a bot's own settling of a proposal did: `merged` made a change of its own. */
 type Settling = "accepted" | "declined" | "merged";
 
-const SETTLED = {
-  accepted: { took: "request", by: byBot("Scribe"), reason: "Fine as it is." },
-  declined: { took: "nothing" },
-  merged: null,
-} as const;
+/** What History says of a settling that did `as` to the change `request`. */
+function settledAs(as: Settling, request: string): HistoryVersion["settled"] {
+  if (as === "merged") return null;
+  if (as === "declined") return { took: "nothing" };
+  return {
+    took: "request",
+    request,
+    by: byBot("Scribe"),
+    reason: "Fine as it is.",
+  };
+}
 
 /** The card of the bot settling what waited on `skillId`. */
 function settling(skillId: string): ToolSegment {
@@ -160,11 +167,12 @@ function settleInStore(
   as: Settling,
 ): void {
   endWait(shell, skillId, as === "merged" ? null : as);
-  shell.histories
-    .get(skillId)
-    ?.push(
-      historyVersion({ version: `${skillId}-settled`, settled: SETTLED[as] }),
-    );
+  shell.histories.get(skillId)?.push(
+    historyVersion({
+      version: `${skillId}-settled`,
+      settled: settledAs(as, `${skillId}-proposed`),
+    }),
+  );
 }
 
 /** A second change to `notes` that the bot proposed and accepted, and what History says of it. */
@@ -185,7 +193,10 @@ const LATER_DECISION = {
       shared: false,
       decided: "accepted",
     }),
-    historyVersion({ version: "notes-settled-2", settled: SETTLED.accepted }),
+    historyVersion({
+      version: "notes-settled-2",
+      settled: settledAs("accepted", "notes-proposed-2"),
+    }),
   ],
 };
 

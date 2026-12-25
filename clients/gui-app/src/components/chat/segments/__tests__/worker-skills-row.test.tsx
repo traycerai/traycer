@@ -161,7 +161,12 @@ function decideInStore(
       version: `${skillId}-at-${String(minute)}`,
       settled:
         decided === "accepted"
-          ? { took: "request", by: NOBODY, reason: "Fine as it is." }
+          ? {
+              took: "request",
+              request: `${skillId}-proposed`,
+              by: NOBODY,
+              reason: "Fine as it is.",
+            }
           : { took: "nothing" },
     }),
   ]);
