@@ -34,6 +34,17 @@ export interface DiscordAddRequest {
   readonly rowId: string | null;
   /** Another name for that server. Null: the bot's own. */
   readonly name: string | null;
+  /** Told where the add ended, once the server has said. */
+  readonly onAnswered: ((ended: DiscordAddEnded) => void) | null;
+}
+
+/**
+ * The server an add ended in, taken or refused. A refusal of a server picked on
+ * Discord's page names it and gives no id.
+ */
+export interface DiscordAddEnded {
+  readonly serverId: string | null;
+  readonly serverName: string;
 }
 
 /** The one press that is under way, or that did not go through. */
@@ -90,6 +101,19 @@ function nameToKeep({ name, title }: DiscordBot): string | null {
   return name === title ? null : name;
 }
 
+function tellEnded(
+  { onAnswered, server }: DiscordAddRequest,
+  answer: DiscordBotAddResponse | null,
+): void {
+  if (onAnswered === null || answer === null) return;
+  if (answer.kind === "install_needed") return;
+  onAnswered({
+    serverId:
+      answer.kind === "added" ? answer.serverId : (server?.serverId ?? null),
+    serverName: answer.serverName,
+  });
+}
+
 /**
  * How a bot gets into a Discord server, wherever that starts: the server is
  * asked first, Discord's page opens only where Traycer isn't in it yet, and
@@ -141,6 +165,7 @@ export function useDiscordConnect(
       );
       return;
     }
+    tellEnded(request, answer);
     if (answer?.kind === "added") {
       for (const other of others) {
         const { taskId, botOwnerKey, botChatId } = other;
@@ -262,6 +287,7 @@ export function useDiscordConnect(
           server,
           rowId: id,
           name: nameToKeep(first),
+          onAnswered: null,
         },
         { serverId: server.serverId, waitingId: null },
         false,

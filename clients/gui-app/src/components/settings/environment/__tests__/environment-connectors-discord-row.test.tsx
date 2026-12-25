@@ -293,16 +293,24 @@ async function finishPage(server: string): Promise<void> {
 }
 
 describe("a trip to Discord's page while the window holds every control", () => {
-  it.each([true, false])("holds its ways on: %s", async (held) => {
+  it.each([
+    { state: "waiting", held: true },
+    { state: "waiting", held: false },
+    { state: "failed", held: true },
+    { state: "failed", held: false },
+  ] as const)("holds its ways on: $state, $held", async ({ state, held }) => {
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [], hostServers: [] }),
     );
-    const view: ReturnView = {
-      ...failedTrip({}),
-      state: { kind: "waiting", copied: false },
-      failure: null,
-    };
+    const view: ReturnView =
+      state === "failed"
+        ? failedTrip({})
+        : {
+            ...failedTrip({}),
+            state: { kind: "waiting", copied: false },
+            failure: null,
+          };
     render(
       <DiscordTrip
         trip={{ view, serverId: null, tryAgain: vi.fn(), leave: vi.fn() }}
@@ -448,6 +456,38 @@ describe("connecting Discord from the list", () => {
     expect(standings()).toContain("Connected · Acme HQ · 1 bot");
     expect(discordPage.starts).toEqual([]);
     expect(client.writes).toHaveLength(1);
+  });
+
+  it("takes the result from the server of the add, not an older refusal", async () => {
+    discord.join(ACME, 0, {
+      bots: [
+        {
+          taskId: "task-1",
+          botOwnerKey: "owner-1",
+          botChatId: "chat-1",
+          title: "Release Notes",
+          id: "77777777-0000-4000-8000-000000000002",
+          canEdit: true,
+          state: "adding",
+          name: "Release Notes",
+          refusal: {
+            kind: "name_taken",
+            serverName: ACME,
+            name: "Release Notes",
+            suggestion: "Release Notes 2",
+          },
+        },
+      ],
+    });
+    discord.join("Pixel Club", 0, {});
+    await mountPage("editor");
+
+    choose(await rowSaying("Connected · Pixel Club"), "Add a bot");
+    await pickBot("Release Notes");
+
+    const row = await rowSaying("Connected · Pixel Club · 1 bot");
+    expect(offeredBy(row)).toContain("Open Release Notes");
+    expect(standings()).toContain("Connected · Acme HQ");
   });
 
   it("says why Discord refused the bot, and opens that bot's channels", async () => {
@@ -908,6 +948,27 @@ describe("disconnecting one of two servers", () => {
         ],
       },
     ]);
+  });
+
+  it("keeps both rows leaving while two disconnects are still ending", async () => {
+    discord.slow = true;
+    await mountPage("editor");
+
+    choose(
+      await rowSaying("Connected · Acme HQ · 2 bots"),
+      "Disconnect for Acme",
+    );
+    confirmDisconnect();
+    await rowSaying("Leaving Acme HQ");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    choose(
+      await rowSaying("Connected · Pixel Club · 1 bot"),
+      "Disconnect for Acme",
+    );
+    confirmDisconnect();
+
+    await rowSaying("Leaving Pixel Club");
+    expect(standings()).toContain("Leaving Acme HQ");
   });
 
   it("stays, with nothing to press, until Discord lets go", async () => {

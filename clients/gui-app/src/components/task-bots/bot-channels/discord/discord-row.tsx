@@ -143,7 +143,10 @@ function DiscordServiceRow(
     <ServiceRow
       provider="discord"
       status={
-        phone && state.button?.press === "open" && row.server !== null
+        phone &&
+        state.status.tone === "plain" &&
+        state.button?.press === "open" &&
+        row.server !== null
           ? { ...state.status, text: row.server }
           : state.status
       }

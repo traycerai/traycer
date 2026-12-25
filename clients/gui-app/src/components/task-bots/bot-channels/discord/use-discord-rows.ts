@@ -2,7 +2,11 @@ import { useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
-import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import { attemptPhase } from "@/components/settings/environment/connector-attempt-status";
+import {
+  returnActions,
+  type ReturnView,
+} from "@/components/settings/environment/connector-return-broker";
 import {
   useBotDiscordQuery,
   type DiscordRead,
@@ -64,8 +68,10 @@ export interface DiscordRows {
     readonly returnFocusTo: HTMLElement | null;
     /** The connected servers that the bot has no row for. */
     readonly servers: readonly DiscordServer[];
-    /** Null for a server that nobody has connected yet. */
-    readonly onPick: (server: DiscordServer | null) => void;
+    /** Null where the person picks the server on Discord's page. */
+    readonly onPick: (
+      server: Pick<DiscordServer, "serverId" | "name"> | null,
+    ) => void;
   };
 }
 
@@ -201,6 +207,7 @@ export function useDiscordRows(args: {
     server: entry.server,
     rowId: entry.id === NEW_ROW ? null : entry.id,
     name,
+    onAnswered: null,
   });
   /** A bot keeps the name it was given in a server. */
   const again = (entry: BotInDiscord) =>
@@ -208,7 +215,9 @@ export function useDiscordRows(args: {
       entry,
       askedName(entry) ?? (entry.name === botName ? null : entry.name),
     );
-  const addTo = (server: DiscordServer | null): void =>
+  const addTo = (
+    server: Pick<DiscordServer, "serverId" | "name"> | null,
+  ): void =>
     connect.add({
       bot,
       botName,
@@ -216,6 +225,7 @@ export function useDiscordRows(args: {
       server,
       rowId: null,
       name: null,
+      onAnswered: null,
     });
   const press = (entry: BotInDiscord, pressed: DiscordPress): void => {
     const { state } = entry;
@@ -232,6 +242,19 @@ export function useDiscordRows(args: {
       const { install } = state.refusal;
       const { id: rowId, server } = entry;
       connect.allow({ ...again(entry), server, rowId, install });
+      return;
+    }
+    // A trip that another surface began has its server's id and no name, so it
+    // starts again as it was.
+    if (
+      entry.server === null &&
+      attempt !== null &&
+      attemptPhase(attempt) === "failed" &&
+      trip !== null &&
+      trip.serverId !== null &&
+      isRowOf(entry, trip)
+    ) {
+      returnActions(attempt).again();
       return;
     }
     connect.add(again(entry));

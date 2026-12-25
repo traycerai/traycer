@@ -59,8 +59,8 @@ export interface DiscordListing {
   /** Goes to Discord's page for a server that has to let Traycer in again. */
   readonly allowAgain: (server: DiscordServer) => void;
   readonly cancelWait: (wait: DiscordWaitingBot) => void;
-  /** The install of a server that Discord has not let go of yet. */
-  readonly leaving: string | null;
+  /** The installs of the servers that Discord has not let go of yet. */
+  readonly leaving: ReadonlySet<string>;
   /** Resolves once the write has settled, whatever came of it. */
   readonly disconnect: (server: DiscordServer) => Promise<void>;
   /** What to call the person's own Discord account. Null: none is linked. */

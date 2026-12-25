@@ -974,6 +974,19 @@ describe("a request to add the bot to a Discord server", () => {
     expect(discordPage.starts).toEqual([]);
   });
 
+  it("adds to the card's server where the bot's list has no such server", async () => {
+    const server = discordServer("known");
+    mount(server, asksFor({ id: "9999", name: "Elsewhere" }), CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+
+    fireEvent.click(button("Allow"));
+
+    await waitFor(() => expect(adds(server)).toHaveLength(1));
+    expect(adds(server)).toEqual([
+      expect.objectContaining({ serverId: "9999" }),
+    ]);
+  });
+
   it("stores the bot's picture before Allow adds it", async () => {
     const server = discordServer("known");
     const gate = Promise.withResolvers<void>();
