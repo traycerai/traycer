@@ -1289,15 +1289,7 @@ function UserMessageDisplayView({
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
   const clamped = isOverflowing === true && !expanded;
   const capped = isOverflowing !== false && !expanded;
-  // From the content as displayed, so each image is named by the label its
-  // chip shows.
-  const copyText = useMemo(
-    () =>
-      displayContent === null
-        ? message.content
-        : composerClipboardPlainText(displayContent),
-    [displayContent, message.content],
-  );
+  const copyText = useMemo(() => userMessageCopyText(message), [message]);
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);

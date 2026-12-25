@@ -7,7 +7,8 @@ import {
 } from "@tanstack/react-router";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -27,25 +28,6 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-
-const navigation = vi.hoisted(() => ({
-  reject: false,
-}));
-
-vi.mock("@/lib/tab-navigation", () => ({
-  activateTabIntent: (
-    _navigate: unknown,
-    _intent: unknown,
-    options: { readonly onRejected?: (error: Error) => void } | undefined,
-  ) => {
-    if (navigation.reject) options?.onRejected?.(new Error("Route failed"));
-    return true;
-  },
-  openEpicTabIntent: (input: { readonly epicId: string }) => ({
-    kind: "open-epic",
-    epicId: input.epicId,
-  }),
-}));
 
 const BOT = {
   taskId: "task-a",
@@ -75,19 +57,33 @@ function ConnectorBots(props: {
 }): ReactNode {
   const { catalogueId, bots } = props;
   const [open, setOpen] = useState(false);
+  const usedBy = {
+    environmentId: "env-a",
+    installKey: "install-a",
+    connectedBy: null,
+    bots,
+  };
   return (
     <>
       <ConnectorBotsButton
-        bots={bots}
+        usedBy={usedBy}
+        catalogueId={catalogueId}
+        canEdit={false}
         expanded={open}
         onToggle={() => setOpen(!open)}
       />
-      {open ? <ConnectorBotList bots={bots} catalogueId={catalogueId} /> : null}
+      {open ? (
+        <ConnectorBotList
+          usedBy={usedBy}
+          catalogueId={catalogueId}
+          canEdit={false}
+        />
+      ) : null}
     </>
   );
 }
 
-/** Renders the bots of a connector, opens the list and returns its Edit bot buttons. */
+/** Renders the bots of a connector, opens the list and returns its Edit buttons. */
 async function openBots(
   catalogueId: string,
   bots: readonly ConnectorUsageBot[],
@@ -99,13 +95,19 @@ async function openBots(
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
-  render(<RouterProvider router={router} />);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
   await userEvent.click(
     screen.getByRole("button", {
       name: bots.length === 1 ? "1 bot" : `${bots.length} bots`,
     }),
   );
-  return screen.getAllByRole("button", { name: "Edit bot" });
+  return bots.map((bot) =>
+    screen.getByRole("button", { name: `Edit ${bot.title}` }),
+  );
 }
 
 /** The bot's row in its own task, as an open task holds it. */
@@ -142,53 +144,40 @@ afterEach(() => {
         "newer-task",
       ]);
   });
-  navigation.reject = false;
 });
 
 describe("a connector's bots", () => {
-  it("expands to Edit bot and opens a pending channels edit for the selected bot", async () => {
-    const [edit] = await openBots("slack", [BOT, OTHER_BOT]);
+  it("opens the pressed bot over the page on its Channels tab, and holds the other buttons", async () => {
+    const [edit, other] = await openBots("slack", [BOT, OTHER_BOT]);
     await userEvent.click(edit);
 
-    const pending = useBotSettingsDialogStore.getState().pendingUsage;
-    expect(pending).toMatchObject({ bot: BOT, initialTab: "channels" });
-    expect(pending?.opener).toBe(edit);
-    expect(useBotSettingsDialogStore.getState().target).toBeNull();
-
-    if (pending === null) throw new Error("Usage edit was not queued");
-    let tabId = "";
-    act(() => {
-      tabId = useEpicCanvasStore
-        .getState()
-        .openEpicTabInBackground(BOT.taskId, undefined);
-    });
-    settleUsageBotSettings(pending, tabId);
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+    const { target, pendingUsage } = useBotSettingsDialogStore.getState();
+    expect(target).toMatchObject({
       taskId: BOT.taskId,
       botOwnerKey: BOT.botOwnerKey,
       botChatId: BOT.botChatId,
       initialTab: "channels",
-      usageTabId: tabId,
     });
+    expect(typeof target?.holderId).toBe("string");
+    expect(target?.opener).toBe(edit);
+    expect(pendingUsage).toBeNull();
+    expect(screen.getByRole("list")).toBeDefined();
+    expect(edit).toHaveProperty("disabled", true);
+    expect(other).toHaveProperty("disabled", true);
+    expect(edit.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect(other.querySelector('[aria-hidden="true"]')).toBeNull();
   });
 
-  it("opens a non-channel connector on the Triggers tab", async () => {
+  it("opens a non-channel connector's bot on the Triggers tab", async () => {
     const [edit] = await openBots("sentry", [BOT]);
     await userEvent.click(edit);
 
-    expect(useBotSettingsDialogStore.getState().pendingUsage).toMatchObject({
+    const { target } = useBotSettingsDialogStore.getState();
+    expect(target).toMatchObject({
       initialTab: "triggers",
-      bot: BOT,
+      botChatId: BOT.botChatId,
     });
-  });
-
-  it("clears a failed navigation without replacing an existing bot draft", async () => {
-    navigation.reject = true;
-    const [edit] = await openBots("slack", [BOT]);
-    await userEvent.click(edit);
-
-    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
-    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    expect(typeof target?.holderId).toBe("string");
   });
 
   it("leaves an existing bot draft in place while another usage edit is unavailable", async () => {

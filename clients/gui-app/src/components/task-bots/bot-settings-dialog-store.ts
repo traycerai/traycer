@@ -65,6 +65,8 @@ export interface BotSettingsTarget {
   readonly triggersOn: TriggersOpening | null;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
+  /** Opened over Settings, which holds its task open under this id. */
+  readonly holderId?: string;
   /** The control that opened the settings, which closing returns focus to. */
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -74,7 +76,7 @@ export interface BotSettingsTarget {
 export interface PendingUsage {
   readonly bot: ConnectorUsageBot;
   readonly initialTab: "channels" | "triggers";
-  readonly opener: HTMLElement;
+  readonly opener: HTMLElement | null;
 }
 
 interface BotSettingsDialogState {
@@ -105,7 +107,7 @@ export function openBotSettings(
 export function openUsageBotSettings(
   bot: ConnectorUsageBot,
   initialTab: "channels" | "triggers",
-  opener: HTMLElement,
+  opener: HTMLElement | null,
 ): boolean {
   if (useBotSettingsDialogStore.getState().target !== null) return false;
   useBotSettingsDialogStore.setState({
@@ -193,6 +195,30 @@ export function openBotTriggers(
   });
 }
 
+/** Opens the bot over the Settings page `opener` is on, without its task. */
+export function openBotOverSettings(request: {
+  readonly bot: ConnectorUsageBot;
+  readonly initialTab: "channels" | "triggers";
+  readonly triggersOn: TriggersOpening | null;
+  readonly opener: HTMLElement | null;
+  /** Called once the bot has closed and given focus back. */
+  readonly releaseAnchor: (() => void) | null;
+}): void {
+  if (useBotSettingsDialogStore.getState().target !== null) return;
+  const { bot, initialTab, triggersOn, opener, releaseAnchor } = request;
+  openBotView({
+    taskId: bot.taskId,
+    botChatId: bot.botChatId,
+    botOwnerKey: bot.botOwnerKey,
+    holderId: crypto.randomUUID(),
+    view: "settings",
+    initialTab,
+    triggersOn,
+    opener,
+    releaseAnchor,
+  });
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;
@@ -202,6 +228,7 @@ interface BotViewRequest {
   readonly triggersOn?: TriggersOpening | null;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
+  readonly holderId?: string;
   /** The control that opened it, which closing returns focus to. */
   readonly opener: HTMLElement | null;
   /** Called once the opening has closed and given focus back. */
@@ -227,6 +254,7 @@ function openBotView(request: BotViewRequest): void {
       ...(request.usageTabId === undefined
         ? {}
         : { usageTabId: request.usageTabId }),
+      ...(request.holderId === undefined ? {} : { holderId: request.holderId }),
       botChatId,
       view,
       ...(request.botOwnerKey === undefined

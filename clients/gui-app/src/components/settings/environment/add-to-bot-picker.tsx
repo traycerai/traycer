@@ -27,7 +27,8 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { UsageBotMascot } from "./connector-bots";
+import { displayTitle } from "@/lib/display-title";
+import { UsageBotMascot } from "./usage-bot-mascot";
 
 /** A bot this person may change, and the task it works in. */
 export type PickableBot = ConnectorUsageBot & { readonly taskTitle: string };
@@ -240,11 +241,9 @@ function BotLine({ bot }: { readonly bot: PickableBot }): ReactNode {
       <UsageBotMascot bot={bot} />
       <span className="flex min-w-0 flex-col">
         <span className="truncate">{bot.title}</span>
-        {bot.taskTitle === "" ? null : (
-          <span className="truncate text-ui-xs text-muted-foreground">
-            {bot.taskTitle}
-          </span>
-        )}
+        <span className="truncate text-ui-xs text-muted-foreground">
+          {displayTitle(bot.taskTitle, "epic")}
+        </span>
       </span>
     </>
   );
