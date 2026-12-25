@@ -188,7 +188,8 @@ function useHistoriesOfDecided(
       reading:
         history === null
           ? isFirstRead(read)
-          : !answeredTwice.has(change.version),
+          : // What is held can be from before the decision.
+            read.isError || !answeredTwice.has(change.version),
     };
   };
 }
