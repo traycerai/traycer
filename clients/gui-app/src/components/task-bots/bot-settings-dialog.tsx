@@ -749,15 +749,17 @@ function BotSettingsFormWithConnectors(
     canEdit,
     removalsOnly: sandboxRemoved,
   });
+  const choosing = useLiveFlag(triggers.adding === "choose");
   const webhooks = useBotWebhooksForm({
     bot,
     hostId: props.hostId,
     canEdit,
     removalsOnly: sandboxRemoved,
     opening: webhook,
-    // The services to add stand in for the list it is in.
-    onLostFound: () => {
-      if (triggers.adding === "choose") triggers.setAdding(null);
+    // The services to add stand in for the list it is in. A trigger's form
+    // opened since the press stays, with what is typed in it.
+    onListed: () => {
+      if (choosing()) triggers.setAdding(null);
     },
   });
   return (

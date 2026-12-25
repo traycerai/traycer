@@ -47,6 +47,23 @@ function secondOf<Create extends { readonly write: { bindingId: string } }>(
 }
 
 describe("WebhookCardLive, asking", () => {
+  it("keeps its words while a list it could not read is asked again", async () => {
+    server.failures["webhooks.list"] = { kind: "not_found" };
+    const view = mount({ stamp: ADDED });
+    await card("Webhook", "Alerts");
+    server.holds["webhooks.list"] = hold().held;
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(queryClient.isFetching()).toBe(1);
+    view.redraw([{ stamp: ADDED }]);
+
+    expect(
+      screen.getByRole("region", { name: "Webhook: Alerts" }),
+    ).not.toBeNull();
+  });
+
   it("adds once for two quick presses, then tells the computer", async () => {
     const gate = hold();
     server.holds["webhooks.create"] = gate.held;

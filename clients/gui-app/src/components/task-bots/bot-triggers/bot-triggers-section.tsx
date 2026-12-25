@@ -269,11 +269,7 @@ function ServiceChooser(props: {
   return (
     <TriggerServiceList
       first={
-        <WebhookServiceRow
-          form={props.webhooks}
-          disabled={controller.saving}
-          onAdded={() => controller.setAdding(null)}
-        />
+        <WebhookServiceRow form={props.webhooks} disabled={controller.saving} />
       }
       services={controller.canEdit ? controller.services : []}
       disabled={controller.saving}

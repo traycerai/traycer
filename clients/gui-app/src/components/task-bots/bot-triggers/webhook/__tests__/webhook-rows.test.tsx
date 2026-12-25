@@ -397,6 +397,60 @@ describe("a webhook's text", () => {
     );
   });
 
+  it("keeps what is typed while an add is on its way, and takes no second one", async () => {
+    const server = serverWith([ALERTS]);
+    const gate = hold(server, "webhooks.create");
+    const user = open(server);
+    const row = await openRow(user, "Alerts");
+    await pressAddWebhook(user);
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    const field = textbox(row, "What to do");
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: "Half typed" } });
+
+    await pressAddWebhook(user);
+    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    act(() => field.focus());
+    gate.resolve();
+
+    expect(expanded(await rowNamed("Webhook"), "Webhook")).toBe("false");
+    await settled();
+    expect(opsOf(server, "webhooks.create")).toHaveLength(1);
+    expect(expanded(row, "Alerts")).toBe("true");
+    expect(textbox(row, "What to do").value).toBe("Half typed");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("leaves another trigger's form open, with what is typed there, when the added one lands", async () => {
+    const server = createServer({
+      channels: [],
+      bindings: [G1_ROW],
+      descriptors: [GITHUB_DESCRIPTOR],
+      webhooks: webhookServer([ALERTS]),
+    });
+    const gate = hold(server, "webhooks.create");
+    const user = open(server);
+    await pressAddWebhook(user);
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.click(
+      await screen.findByRole("button", { name: /^Edit GitHub / }),
+    );
+    fireEvent.change(
+      await screen.findByTestId("bot-trigger-param-g1-push-branch"),
+      { target: { value: "hotfix" } },
+    );
+
+    gate.resolve();
+    await waitFor(() => expect(server.state.webhooks.webhooks).toHaveLength(2));
+    await settled();
+
+    expect(
+      screen.getByTestId<HTMLInputElement>("bot-trigger-param-g1-push-branch")
+        .value,
+    ).toBe("hotfix");
+  });
+
   it("keeps what was typed in a row while another trigger's form is open, saves and closes", async () => {
     const held = deferred();
     const server = createServer({
@@ -533,26 +587,28 @@ describe("who sees what", () => {
     expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
   });
 
-  it("does not ask a server without webhooks again, by the clock or on focus", async () => {
+  it("asks a server that knows no webhooks again without a first load, and shows them once it does", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const server = serverWith([]);
+    const server = serverWith([ALERTS]);
     server.state.webhooks.failures["webhooks.list"] = { kind: "not_found" };
     open(server);
     await screen.findByText("Event triggers");
     await settled();
     const asked = opsOf(server, "webhooks.list").length;
+    const gate = hold(server, "webhooks.list");
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_100);
-      fireEvent.focus(window);
-      await vi.advanceTimersByTimeAsync(100);
     });
+    expect(opsOf(server, "webhooks.list")).toHaveLength(asked + 1);
+    expect(screen.queryByTestId("bot-triggers-loading")).toBeNull();
 
-    expect(asked).toBeGreaterThan(0);
-    expect(opsOf(server, "webhooks.list")).toHaveLength(asked);
+    delete server.state.webhooks.failures["webhooks.list"];
+    gate.resolve();
+    await rowNamed("Alerts");
   });
 
   it("says Triggers couldn't load in an outage, and reads them again on Retry", async () => {
