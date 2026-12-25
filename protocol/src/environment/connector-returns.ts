@@ -549,11 +549,11 @@ function browserAnswerShapes(reader: boolean) {
     retry,
     ...names,
   });
-  return { object, label, names, retry, refused };
+  return { object, shown, label, names, retry, refused };
 }
 
 function receiveAnswerSchema(reader: boolean) {
-  const { object, names, retry, refused } = browserAnswerShapes(reader);
+  const { object, shown, names, retry, refused } = browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({ kind: z.literal("continue"), url: httpsUrl }),
     object({
@@ -564,6 +564,8 @@ function receiveAnswerSchema(reader: boolean) {
       code: manualCode,
       expiresAtMs,
       copied: z.boolean(),
+      /** An admin still has to approve what this connection asks for. */
+      approved: shown(z.literal(false)),
       /** The project list could not be read, so every project is connected. */
       projects: z.null().optional(),
       message: z.string().optional(),
