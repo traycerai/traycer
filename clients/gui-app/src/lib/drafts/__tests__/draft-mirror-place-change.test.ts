@@ -38,6 +38,11 @@ import {
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { draftPlaceKind } from "@/lib/drafts/draft-place-kind";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
@@ -57,9 +62,13 @@ const RIGS = draftKindRigs(COMPUTER);
 class FakeComputer {
   rows: DraftDocument[] = [];
   readonly upserts: DraftWrite[] = [];
+  readonly deletes: string[] = [];
   refusesUpserts = false;
   readonly client = withDraftTestRequestMethods({
-    request: (method: string, params: { readonly draft: DraftWrite }) => {
+    request: (
+      method: string,
+      params: { readonly draft: DraftWrite; readonly draftId: string },
+    ) => {
       if (method === "drafts.list")
         return Promise.resolve({
           drafts: this.rows,
@@ -78,6 +87,7 @@ class FakeComputer {
           ),
         });
       }
+      if (method === "drafts.delete") this.deletes.push(params.draftId);
       return Promise.resolve({ deleted: true });
     },
   });
@@ -93,6 +103,10 @@ async function settle(): Promise<void> {
 /** The computer is the person's own, and its session has listed it. */
 async function openOnComputer() {
   registerPersonalDraftComputers("user-1", [COMPUTER]);
+  return acquireOnComputer();
+}
+
+async function acquireOnComputer() {
   // The stream opens once the listing is applied.
   const subscribed = vi.fn();
   const session = acquireDraftMirrorSession({
@@ -195,6 +209,7 @@ afterEach(() => {
   resetLandingDraftRetirementsForTests();
   resetDraftBlobTransportForTests();
   forgetDraftComputers();
+  resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
   binding.current = null;
   vi.useRealTimers();
@@ -335,6 +350,30 @@ describe("a change of the place a computer's drafts are kept", () => {
         generation: 0,
       }),
     ]);
+  });
+
+  it("does not bring a sent message back once a team's computer turned out to keep drafts itself", async () => {
+    const [, , , newChat] = RIGS;
+    const inCloud = await openInCloud();
+    const draftId = newChat.type(COMPUTER, "a message");
+    await inCloud.flush([draftId]);
+    expect(cloud.document(draftId)).not.toBeNull();
+
+    // It wakes, and its Traycer is an older one.
+    recordNegotiatedHostManifest(COMPUTER, {
+      "drafts.list": { major: 2, minor: 2 },
+    });
+    await acquireOnComputer();
+    useNewConversationModalStore
+      .getState()
+      .clearDraft(RIG_ADDRESS.epicId, null);
+    await settle();
+    expect(computer.deletes).toEqual([draftId]);
+    expect(cloud.document(draftId)).toBeNull();
+
+    // The next run of the app, before the computer has answered it.
+    resetNegotiatedManifests();
+    expect(draftPlaceKind(COMPUTER)).toBe("host");
   });
 
   it("swaps the session in place and keeps every lease on it", async () => {

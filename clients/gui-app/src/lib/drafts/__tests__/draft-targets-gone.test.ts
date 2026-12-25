@@ -27,6 +27,10 @@ import {
   registerPersonalDraftComputers,
 } from "@/lib/drafts/__tests__/draft-computers";
 import { FakeDraftCloud } from "@/lib/drafts/__tests__/fake-draft-cloud";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
@@ -111,6 +115,7 @@ afterEach(() => {
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   useNewConversationModalStore.getState().resetForTests();
   forgetDraftComputers();
+  resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
   binding.current = null;
   vi.useRealTimers();
@@ -143,6 +148,19 @@ describe("drafts for what is gone for good", () => {
 
     expect(cloud.deletes).toEqual([]);
     expect(QUESTION.held()).toMatchObject({ draftId: held });
+  });
+
+  it("deletes in the cloud for a team's computer that keeps drafts itself", async () => {
+    recordNegotiatedHostManifest(COMPUTER, {
+      "drafts.list": { major: 2, minor: 2 },
+    });
+    const held = QUESTION.type(COMPUTER, "answered here");
+
+    notifyDraftTargetsGone({ hostId: COMPUTER, includes: closedQuestion });
+    await settle();
+
+    expect(deletedIds()).toEqual([held]);
+    expect(QUESTION.held()).toBeNull();
   });
 
   it("deletes a deleted chat's composer and question drafts, and nothing else", async () => {

@@ -1,8 +1,5 @@
 import { getNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  readHostOwner,
-  type HostOwnerRead,
-} from "@/hooks/sandboxes/use-on-team-sandbox";
+import { readHostOwner, type HostOwnerRead } from "@/lib/host/host-owner";
 import { draftPlaceKey } from "@/lib/persist/keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -13,7 +10,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * them, and a computer has to list drafts before it is sent any
  * (`"unconfirmed-host"`), which a team's refuses.
  *
- * A team's computer whose Traycer is older still keeps the drafts itself.
+ * A team's computer whose Traycer is older still keeps the drafts itself. The
+ * cloud can hold some of them too ({@link cloudCanHoldDrafts}).
  */
 export type DraftPlaceKind = "host" | "unconfirmed-host" | "cloud";
 
@@ -39,18 +37,38 @@ export function draftPlaceKindFor(
   owner: HostOwnerRead | null,
   leavesToCloud: boolean | null,
 ): DraftPlaceKind {
-  // A computer that sleeps has not answered, and its drafts are saved all the same.
-  const older = leavesToCloud === false;
+  const saved = savedDraftPlace(hostId);
+  // A computer that sleeps has not answered, and its drafts are saved all the
+  // same: to the cloud, unless this device knows it as one that keeps them.
+  const older = leavesToCloud === null ? saved === "team-host" : !leavesToCloud;
   if (owner !== null) return owner.kind === "team" && !older ? "cloud" : "host";
-  return savedDraftsToCloud(hostId) && !older ? "cloud" : "unconfirmed-host";
+  return saved === "cloud" && !older ? "cloud" : "unconfirmed-host";
 }
 
-/** Whether this device last saved the signed-in account's drafts for `hostId` to the cloud. */
-function savedDraftsToCloud(hostId: string): boolean {
+/**
+ * Whether the cloud can hold drafts for a computer, also for one that keeps them
+ * itself. A team's with an older Traycer does that, and any device that did not
+ * know it yet saved to the cloud until its first answer.
+ */
+export function cloudCanHoldDrafts(hostId: string): boolean {
+  const owner = readHostOwner(hostId);
+  return owner === null
+    ? savedDraftPlace(hostId) !== null
+    : owner.kind === "team";
+}
+
+/**
+ * Where this device last saved the signed-in account's drafts for a team's
+ * computer; `null` for a person's, and before the first save.
+ */
+type SavedDraftPlace = "cloud" | "team-host" | null;
+
+function savedDraftPlace(hostId: string): SavedDraftPlace {
   try {
-    return window.localStorage.getItem(recordKey(hostId)) !== null;
+    const saved = window.localStorage.getItem(recordKey(hostId));
+    return saved === "cloud" || saved === "team-host" ? saved : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -58,16 +76,22 @@ export function rememberDraftPlace(
   hostId: string,
   place: "host" | "cloud",
 ): void {
-  if (savedDraftsToCloud(hostId) === (place === "cloud")) return;
+  const saved = placeToRemember(hostId, place);
+  if (savedDraftPlace(hostId) === saved) return;
   try {
-    if (place === "cloud") {
-      window.localStorage.setItem(recordKey(hostId), place);
-    } else {
-      window.localStorage.removeItem(recordKey(hostId));
-    }
+    if (saved === null) window.localStorage.removeItem(recordKey(hostId));
+    else window.localStorage.setItem(recordKey(hostId), saved);
   } catch {
     // Without storage the owner alone decides, once it is known.
   }
+}
+
+function placeToRemember(
+  hostId: string,
+  place: "host" | "cloud",
+): SavedDraftPlace {
+  if (place === "cloud") return place;
+  return readHostOwner(hostId)?.kind === "team" ? "team-host" : null;
 }
 
 function recordKey(hostId: string): string {

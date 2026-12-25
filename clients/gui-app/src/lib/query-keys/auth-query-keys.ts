@@ -26,6 +26,13 @@ export const authQueryKeys = {
     read.statusAnsweredAt,
   ],
   hostOwnershipAll: (): readonly unknown[] => ["auth", "host-ownership"],
+  // For a reader that cannot name the sign-in service: draft stores load before
+  // the host runtime that holds it.
+  isHostOwnershipOf: (
+    queryKey: readonly unknown[],
+    userId: string | null,
+    hostId: string,
+  ): boolean => queryKey[3] === userId && queryKey[4] === hostId,
   teamComputers: (
     auth: object | null,
     userId: string | null,

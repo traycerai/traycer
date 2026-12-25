@@ -70,6 +70,7 @@ const OTHER_COMPUTER = "host-place-other";
 class FakeComputer {
   readonly calls: string[] = [];
   listRefusal: Error | null = null;
+  checkedAnswer: "deleted" | "conflict" = "deleted";
   readonly client: HostClient<HostRpcRegistry>;
 
   constructor(userId: string) {
@@ -108,6 +109,10 @@ class FakeComputer {
             this.calls.push("drafts.delete");
             return { deleted: true };
           },
+          "drafts.deleteChecked": ({ operationId }) => {
+            this.calls.push("drafts.deleteChecked");
+            return { operationId, status: this.checkedAnswer };
+          },
           "drafts.retract": () => {
             this.calls.push("drafts.retract");
             return { retracted: true };
@@ -142,6 +147,7 @@ function ownedBy(owner: keyof typeof OWNERS): void {
 function handshake(traycer: "current" | "older"): void {
   recordNegotiatedHostManifest(COMPUTER, {
     "drafts.list": { major: 2, minor: 2 },
+    "drafts.deleteChecked": { major: 1, minor: 0 },
     ...(traycer === "current"
       ? { "drafts.findFiles": { major: 1, minor: 0 } }
       : {}),
@@ -263,7 +269,45 @@ describe("a team's computer", () => {
       "drafts.delete",
       "drafts.retract",
     ]);
-    expect(cloudCalls()).toBe(0);
+    // Another device can have saved one to the cloud before it knew that.
+    expect(cloud.deletes.map(({ draftId }) => draftId)).toEqual([
+      "draft-1",
+      "draft-2",
+    ]);
+    expect([...cloud.listings, ...cloud.saves]).toEqual([]);
+  });
+
+  it("deletes a checked one in the cloud too, once the computer has", async () => {
+    handshake("older");
+    const target = place();
+    computer.checkedAnswer = "conflict";
+    await expect(
+      target.deleteChecked(checkedCommand("draft-1", 1), signal()),
+    ).resolves.toBe("conflict");
+    expect(cloud.deletes).toEqual([]);
+
+    computer.checkedAnswer = "deleted";
+    await expect(
+      target.deleteChecked(checkedCommand("draft-1", 2), signal()),
+    ).resolves.toBe("deleted");
+    expect(cloud.deletes.map(({ draftId }) => draftId)).toEqual(["draft-1"]);
+
+    cloud.handlers.delete = () => {
+      throw draftRpcError("RPC_ERROR", "drafts.deleteForHost");
+    };
+    await expect(
+      target.deleteChecked(checkedCommand("draft-1", 2), signal()),
+    ).resolves.toBe("failed");
+  });
+
+  it("is known as one that keeps them until it answers again", () => {
+    handshake("older");
+    rememberDraftPlace(COMPUTER, "host");
+    resetNegotiatedManifests();
+    expect(draftPlaceKind(COMPUTER)).toBe("host");
+
+    handshake("current");
+    expect(draftPlaceKind(COMPUTER)).toBe("cloud");
   });
 
   it("sends a checked delete with the listed revision", async () => {

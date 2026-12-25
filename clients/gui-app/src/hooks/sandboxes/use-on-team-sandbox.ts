@@ -3,22 +3,16 @@ import {
   readHostDirectoryEntry,
   subscribeHostRowChanged,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
-import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
-import { queryClient } from "@/lib/query-client";
-import { authQueryKeys } from "@/lib/query-keys";
-import { useAuthStore } from "@/stores/auth/auth-store";
-
-const LOCAL_OWNER_SOURCE = Symbol("local-host-owner");
-
-/** Who owns a computer: a team or a person, by id. */
-export interface HostOwnerRead {
-  readonly kind: "team" | "user";
-  readonly id: string;
-}
+import {
+  LOCAL_OWNER_SOURCE,
+  ownerSourceId,
+  ownerSourceKind,
+  readOwnerSource,
+  type HostOwnerRead,
+} from "@/lib/host/host-owner";
 
 /**
  * Who owns `hostId`, or `null` while that is not known. Remote ownership
@@ -42,52 +36,12 @@ export function useHostOwner(hostId: string | null): HostOwnerRead | null {
   const remote = source === LOCAL_OWNER_SOURCE ? null : source;
   const ownership = useHostOwnership(local ? hostId : null, local);
   const localOwner = ownership.data?.owner;
-  const kind = local ? (localOwner?.kind ?? null) : sourceKind(remote);
-  const id = local ? (localOwner?.id ?? null) : sourceId(remote);
+  const kind = local ? (localOwner?.kind ?? null) : ownerSourceKind(remote);
+  const id = local ? (localOwner?.id ?? null) : ownerSourceId(remote);
   return useMemo(
     () => (kind === null || id === null ? null : { kind, id }),
     [kind, id],
   );
-}
-
-/** {@link useHostOwner} at a call's time, for code outside React. */
-export function readHostOwner(hostId: string): HostOwnerRead | null {
-  const source = readOwnerSource(hostId);
-  if (source !== LOCAL_OWNER_SOURCE) {
-    const kind = sourceKind(source);
-    const id = sourceId(source);
-    return kind === null || id === null ? null : { kind, id };
-  }
-  const owner = queryClient.getQueryData<HostOwnership>(
-    authQueryKeys.hostOwnership(
-      getHostBindingSnapshot()?.auth ?? null,
-      useAuthStore.getState().contextMetadata?.userId ?? null,
-      hostId,
-    ),
-  )?.owner;
-  return owner ? { kind: owner.kind, id: owner.id } : null;
-}
-
-// A string, so the snapshot compares equal while the owner is the same.
-function readOwnerSource(
-  hostId: string,
-): `${HostOwnerRead["kind"]}:${string}` | typeof LOCAL_OWNER_SOURCE | null {
-  const entry = readHostDirectoryEntry(hostId);
-  if (entry === null) return null;
-  if (entry.kind === "local") return LOCAL_OWNER_SOURCE;
-  if (!isRemoteHostDirectoryEntry(entry)) return null;
-  if (entry.owner !== null) return `${entry.owner.kind}:${entry.owner.id}`;
-  const teamId = entry.sandbox?.ownerTeamId ?? null;
-  return teamId === null ? null : `team:${teamId}`;
-}
-
-function sourceKind(source: string | null): HostOwnerRead["kind"] | null {
-  if (source === null) return null;
-  return source.startsWith("team:") ? "team" : "user";
-}
-
-function sourceId(source: string | null): string | null {
-  return source === null ? null : source.slice(source.indexOf(":") + 1);
 }
 
 /** The team that owns `hostId`; `null` for a person's computer and while not known. */

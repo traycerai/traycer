@@ -6,7 +6,11 @@ import {
   listCloudDrafts,
   type DraftPlace,
 } from "./draft-place";
-import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
+import {
+  cloudCanHoldDrafts,
+  draftPlaceKind,
+  rememberDraftPlace,
+} from "./draft-place-kind";
 import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
 import { onCloudDraftListingMoments } from "./cloud-draft-listing-moments";
 import { forkLandingDraftInPlace } from "./landing-draft-fork";
@@ -1126,7 +1130,7 @@ function deleteCloudDraftsFor({ hostId, includes }: DraftTargetsGone): void {
     const inCloud =
       keptFor === null
         ? draft.numberedBy === "cloud"
-        : draftPlaceKind(keptFor) === "cloud";
+        : cloudCanHoldDrafts(keptFor);
     if (inCloud) computers.set(draft.draftId, keptFor);
   }
   for (const [computer, { session }] of sessions) {
