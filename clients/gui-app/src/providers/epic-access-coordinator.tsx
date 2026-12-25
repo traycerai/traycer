@@ -590,6 +590,9 @@ export function EpicAccessCoordinator() {
     ): void => {
       const deleted = reason.kind === "deleted";
       dropPendingPoolCheck(epicId);
+      // An earlier refusal's question must not decide over what stays now.
+      if (reason.kind === "unavailable" && viewerUserId !== null)
+        registry.closeAccessQuestion(viewerUserId, epicId);
       if (queryClient !== undefined && viewerUserId !== null) {
         if (deleted) {
           removeDeletedSessionFromHistory(
@@ -850,7 +853,14 @@ export function EpicAccessCoordinator() {
         const watched = watchedSessions.get(epicId);
         if (watched?.handle === handle) continue;
         watched?.unsubscribe();
+        // A computer that lets the person in answers an open question.
+        const noteAccess = (role: OpenEpicState["permissionRole"]): void => {
+          if (role !== null && handle.userId !== null)
+            registry.closeAccessQuestion(handle.userId, epicId);
+        };
+        noteAccess(initialState.permissionRole);
         const unsubscribe = handle.store.subscribe((state, prev) => {
+          if (prev.permissionRole === null) noteAccess(state.permissionRole);
           // Only the three "epic is gone" signals matter; skip the per-edit
           // store churn so `evaluate` isn't re-run on every keystroke.
           if (

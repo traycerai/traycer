@@ -964,6 +964,37 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
     );
   });
 
+  it.each([
+    [
+      "the computer let the person into again",
+      { permissionRole: "editor" },
+      null,
+    ],
+    ["not found by a computer since", {}, UNAVAILABLE],
+  ] satisfies [
+    string,
+    Partial<OpenEpicState>,
+    Partial<OpenEpicState> | null,
+  ][])(
+    "asks nothing after a restart about a refused task %s, and keeps what was written",
+    async (_label, opened, loss) => {
+      await loseAccessWhileCloudIsAway();
+      const successor = openTask({ owner: VIEWER });
+      act(() => successor.store.setState(opened));
+      await seedJournalDraft("user-1", EPIC_ID, 2);
+      const written = await journalKeys();
+      if (loss !== null) await emitSignalAndWaitClose(successor, loss);
+
+      mocks.poolReady.current = true;
+      const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+      await restartApp("user-1");
+      await settleAnswers();
+
+      expect(await journalKeys()).toEqual(written);
+      expect(asked).not.toHaveBeenCalled();
+    },
+  );
+
   it("asks nothing after a restart about a task whose drafts have all arrived", async () => {
     const registry = __getOpenEpicRegistryForTests();
     registry.openAccessQuestion("user-1", EPIC_ID);
