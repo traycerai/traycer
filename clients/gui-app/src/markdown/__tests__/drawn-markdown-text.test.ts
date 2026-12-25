@@ -199,9 +199,33 @@ describe("DrawnMarkdownTexts", () => {
     expect(parsedBlocks()).toEqual(["still streaming"]);
   });
 
-  it("finds a word that is partly bold", () => {
-    expect(new DrawnMarkdownTexts().forSearch("partly")("part**ly** so")).toBe(
-      "partly so",
-    );
+  it.each([
+    ["is partly bold", "part**ly** so", "partly", "partly so"],
+    [
+      "a link ends inside of",
+      "[plug-in](https://example.com)s",
+      "plug-ins",
+      "plug-ins",
+    ],
+    [
+      "a titled link ends inside of",
+      '[Java](https://example.com "site")Script',
+      "JavaScript",
+      "JavaScript",
+    ],
+    [
+      "a link and bold text share",
+      "[Java](https://example.com)**Script**",
+      "JavaScript",
+      "JavaScript",
+    ],
+    [
+      "a reference link ends inside of",
+      "> [Java][ref]Script\n>\n> [ref]: https://example.com",
+      "JavaScript",
+      "JavaScript",
+    ],
+  ])("finds a word that %s", (_name, markdown, query, drawn) => {
+    expect(new DrawnMarkdownTexts().forSearch(query)(markdown)).toBe(drawn);
   });
 });

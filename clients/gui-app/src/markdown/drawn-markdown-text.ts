@@ -97,12 +97,17 @@ function wordsOf(text: string): ReadonlyArray<string> {
 }
 
 /**
- * Whether the drawn text of `block` can hold every one of `words`. HTML,
- * character references and footnotes are drawn as something other than their
- * source, so a block with any of them is always read.
+ * HTML, a character reference, a footnote, or a link that ends inside a word
+ * (`[plug-in](url)s`): drawn as something other than its source.
+ */
+const DRAWN_OTHERWISE = /[<&]|\[\^|[)\]][*_~`]*[\p{L}\p{N}]/u;
+
+/**
+ * Whether the drawn text of `block` can hold every one of `words`. A block
+ * drawn otherwise than its source is always read.
  */
 function mayHoldWords(block: string, words: ReadonlyArray<string>): boolean {
-  if (/[<&]|\[\^/.test(block)) return true;
+  if (DRAWN_OTHERWISE.test(block)) return true;
   const source = block.replace(MARKS, "").toLowerCase();
   return words.every((word) => source.includes(word));
 }
