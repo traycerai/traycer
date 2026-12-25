@@ -232,6 +232,8 @@ interface ServerState extends PlacesState {
   bindingCreateAnswerLost: boolean;
   audienceFailure: BotConnectorSettingsFailure | null;
   audienceUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Holds the channels read until it settles. */
+  channelsGate: Promise<void> | null;
   /** Holds the bindings read until it settles. */
   bindingsGate: Promise<void> | null;
   /** Options that differ by the scope kind asked for. */
@@ -1251,6 +1253,7 @@ export function createServer(init: Partial<ServerState>): Server {
     bindingCreateAnswerLost: false,
     audienceFailure: null,
     audienceUpdateFailure: null,
+    channelsGate: null,
     bindingsGate: null,
     optionsGate: null,
     optionsClosed: [],
@@ -1340,6 +1343,11 @@ export function createServer(init: Partial<ServerState>): Server {
     requests.push(request);
     const webhook = answerWebhookRequest(state.webhooks, request);
     if (webhook !== null) return webhook;
+    if (request.op === "channels.list") {
+      const asked = answer(request);
+      if (state.channelsGate !== null) await state.channelsGate;
+      return asked;
+    }
     if (request.op === "bindings.list") {
       // The answer is what the server held when the read was asked.
       const asked = answer(request);

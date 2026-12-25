@@ -15,6 +15,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChannelSwitch, type ChannelRowMenu } from "../channel-row";
 import { ChannelSubmenu } from "../channel-submenu";
 import {
@@ -137,10 +138,38 @@ describe("a line with a detail", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("is not said by itself when a line that was pointed at is cut later", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <TooltipProvider delayDuration={0}>
+        <Row status={HEARS} menu={menuOf({})} />
+      </TooltipProvider>,
+    );
+    const settings = screen.getByRole("button", { name: "Telegram settings" });
+    await user.hover(settings);
+    await user.unhover(settings);
+
+    cutEveryLine();
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <Row
+          status={{ ...HEARS, detail: " · everything in General" }}
+          menu={menuOf({})}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("is said whole over the line itself where there is nothing to open", async () => {
     cutEveryLine();
     const user = userEvent.setup();
-    render(<Row status={HEARS} menu={null} />);
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Row status={HEARS} menu={null} />
+      </TooltipProvider>,
+    );
 
     await user.hover(screen.getByText("@Reviewer"));
 

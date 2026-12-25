@@ -541,12 +541,15 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // Slack and Telegram draw from the channels read, the rest from the
   // mentions read, so neither hides the other by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
+  // A bot's own Teams app keeps its row through a reload that fails: what the
+  // server said of this person still stands.
+  const keepsTeams = form.teamsApp.own && channels.data !== undefined;
   const mentionPart =
     mentions.services.length > 0 ||
     mentions.unavailable ||
     mentions.failed ||
     mentions.pending;
-  if (!mentionPart && (chats === null || offersNothing(form)))
+  if (!mentionPart && !keepsTeams && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
         {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
@@ -746,7 +749,7 @@ function ChannelList(
     bot: form.bot,
     named: form.named,
     // Nothing is offered or sent until the server has said this person may.
-    canEdit: form.canEdit && chatsRead,
+    canEdit: form.canEdit && form.channels.data !== undefined,
     removalsOnly: sandboxRemoved,
     everythingIn: chatListening.teams.everythingIn,
     openedPanel: listsTeams ? "add" : null,
@@ -918,7 +921,7 @@ function ChannelList(
     };
   }
   function ownTeams(): ListedService | AddableService | null {
-    if (!chatsRead || !form.teamsApp.own) return null;
+    if (form.channels.data === undefined || !form.teamsApp.own) return null;
     if (!teamsRowShown(teams))
       return teams.add === null
         ? null

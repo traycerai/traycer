@@ -238,6 +238,7 @@ for (const { name, detail, cut } of [
       page,
     }) => {
       await page.setViewportSize({ width, height: 900 });
+      await page.clock.install();
       await open(page, name);
       if (name === "listening-set" && width === PHONE.width)
         await page
@@ -255,12 +256,18 @@ for (const { name, detail, cut } of [
         .evaluate((node) => node.scrollWidth > node.clientWidth);
       // A phone has no room for the shorter ones either.
       if (width === 1440) expect(ends).toBe(cut);
-      if (!cut) return;
       // The row's button lies over the line, so the pointer is moved there.
       const box = await status.boundingBox();
       if (box === null) throw new Error("the status line is not drawn");
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await expect(page.getByRole("tooltip")).toContainText(detail);
+      if (cut) {
+        await expect(page.getByRole("tooltip")).toContainText(detail);
+        return;
+      }
+      if (width !== 1440) return;
+      // Past the delay a label would have taken to open.
+      await page.clock.runFor(1_000);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
     });
 
 test("listening-set shows the channel on the Teams row and in the panel", async ({
