@@ -321,20 +321,18 @@ function stillOpen(
   return null;
 }
 
-/** Whom to ask where this person can't connect Slack or add the bot. */
-function whomToAsk({
-  account,
-  canEdit,
-  reconnect,
-  whoCanConnect,
-}: ChatService): string | null {
+/** Whom to ask where this person can't connect the service or add the bot. */
+export function whomToAsk(
+  { account, canEdit, reconnect, whoCanConnect }: ChatService,
+  name: "Slack" | "Linear",
+): string | null {
   if (canEdit === false) {
     if (whoCanConnect === null)
-      return "Ask a team admin to let you add it to Slack.";
+      return `Ask a team admin to let you add it to ${name}.`;
     if (account !== null && !reconnect)
-      return `${whoCanConnect} can let you add it to Slack.`;
+      return `${whoCanConnect} can let you add it to ${name}.`;
   }
-  return whoCanConnect === null ? null : `${whoCanConnect} can connect Slack`;
+  return whoCanConnect === null ? null : `${whoCanConnect} can connect ${name}`;
 }
 
 /** What has to happen first, by somebody else or in Slack, to add this bot. */
@@ -342,7 +340,7 @@ export function needsConnection(
   service: ChatService | null,
 ): SlackRowState | null {
   if (service === null) return null;
-  const line = whomToAsk(service);
+  const line = whomToAsk(service, "Slack");
   if (line !== null) return row(plain(line), copyRequest(service), "Dismiss");
   return service.reconnect
     ? row(plain("Not in Slack yet"), [CONNECT_AGAIN], "Dismiss")
