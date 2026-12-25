@@ -1,0 +1,576 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+
+// The git "Changed files" panel in real Chrome. A list of more than 100 files
+// draws only the rows near the screen, inside the one scroller it shares with
+// its sticky headers and the lists around it. What jsdom cannot decide is here:
+// that the right rows fill the screen wherever it is scrolled, that headers
+// stay stuck, that the keyboard walks over rows that were not drawn, and that
+// the view holds still when a list or the panel changes around the reader.
+
+declare global {
+  interface Window {
+    __git?: {
+      readonly mount: () => void;
+      readonly touch: (repo: string, index: number, insertions: number) => void;
+      readonly addFiles: (repo: string, paths: ReadonlyArray<string>) => void;
+      readonly setCount: (repo: string, count: number) => void;
+      readonly openDiff: (repo: string, path: string) => void;
+    };
+  }
+}
+
+/** A screenful with its margins, far under the 500 files of the long lists. */
+const DRAWN_ROW_LIMIT = 150;
+
+interface SeenRow {
+  readonly path: string;
+  /** From the top of the scroller's box. */
+  readonly y: number;
+}
+
+interface View {
+  /** The file rows on screen, top to bottom, headers not counted. */
+  readonly rows: ReadonlyArray<SeenRow>;
+  /** Heights on screen where neither a file row nor a sticky header is. */
+  readonly blank: ReadonlyArray<number>;
+}
+
+async function open(page: Page, query: string): Promise<void> {
+  // Room beside the panel, so a row's tooltip never covers the rows.
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto(`${fixture("git-changes-long-list")}${query}`);
+  await page.waitForFunction(() => window.__git !== undefined);
+  await page.evaluate(() => {
+    window.__git?.mount();
+  });
+  await expect(page.getByTestId("git-flat-file-list").first()).toBeVisible();
+  await nextFrames(page, 3);
+}
+
+function row(page: Page, path: string): Locator {
+  return page.getByTestId(`file-row-${path}`);
+}
+
+function drawnRows(scope: Locator): Locator {
+  return scope.locator('[data-testid^="file-row-"]');
+}
+
+async function rowHeight(list: Locator): Promise<number> {
+  return (await boxOf(drawnRows(list).first())).height;
+}
+
+/** What the reader sees, sampled down the scroller by hit testing. */
+function readView(scroller: Locator): Promise<View> {
+  return scroller.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const rows = new Map<string, number>();
+    const blank: number[] = [];
+    // The scroller's own bottom padding is left out.
+    for (let y = box.top + 2; y < box.bottom - 6; y += 8) {
+      const hit = document.elementFromPoint(box.left + 40, y);
+      if (hit !== null && hit.closest(".sticky") !== null) continue;
+      const found = hit?.closest('[data-testid^="file-row-"]') ?? null;
+      if (found === null) {
+        blank.push(Math.round(y - box.top));
+        continue;
+      }
+      const path = (found.getAttribute("data-testid") ?? "").slice(
+        "file-row-".length,
+      );
+      rows.set(path, Math.round(found.getBoundingClientRect().top - box.top));
+    }
+    return { rows: [...rows].map(([path, y]) => ({ path, y })), blank };
+  });
+}
+
+/** Where in the scroller's content a list begins. */
+async function listTop(scroller: Locator, list: Locator): Promise<number> {
+  const listBox = await boxOf(list);
+  const scrollerBox = await boxOf(scroller);
+  const scrollTop = await scroller.evaluate((node) => node.scrollTop);
+  return listBox.y - scrollerBox.y + scrollTop;
+}
+
+/**
+ * One jump of the scrollbar, resolved once the browser says it has ended. The
+ * target has to differ from where the scroller is, or nothing ends.
+ */
+async function jumpTo(
+  page: Page,
+  scroller: Locator,
+  top: number,
+): Promise<void> {
+  await scroller.evaluate(
+    (node, target) =>
+      new Promise<void>((resolve) => {
+        node.addEventListener("scrollend", () => resolve(), { once: true });
+        node.scrollTop = target;
+      }),
+    top,
+  );
+  await nextFrames(page, 3);
+}
+
+/** Jumps so that row `index` of `list` is at the top of the scroller. */
+async function jumpToRow(
+  page: Page,
+  scroller: Locator,
+  list: Locator,
+  index: number,
+): Promise<void> {
+  const top = (await listTop(scroller, list)) + index * (await rowHeight(list));
+  await jumpTo(page, scroller, top);
+}
+
+/**
+ * Jumps through `indexes`, several so no row is still drawn for having just
+ * been on screen, and waits until `gone` is not drawn: what is left of the
+ * rows around it is left for another reason.
+ */
+async function scrollFar(
+  scroller: Locator,
+  list: Locator,
+  indexes: ReadonlyArray<number>,
+  gone: Locator,
+): Promise<void> {
+  for (const index of indexes) {
+    await jumpToRow(scroller.page(), scroller, list, index);
+  }
+  await expect(gone).toHaveCount(0);
+}
+
+/**
+ * Waits for the screen to be full, then holds each row on it to the place its
+ * own number gives it in the list: `module-00042.ts` is 42 rows down.
+ */
+async function expectRightRows(
+  scroller: Locator,
+  list: Locator,
+  folder: string,
+): Promise<ReadonlyArray<number>> {
+  await expect.poll(async () => (await readView(scroller)).blank).toEqual([]);
+  const view = await readView(scroller);
+  const origin = await listTop(scroller, list);
+  const scrollTop = await scroller.evaluate((node) => node.scrollTop);
+  const height = await rowHeight(list);
+  const numbers = view.rows.map((seen) => {
+    const match = /module-(\d+)\.ts$/.exec(seen.path);
+    if (match === null || !seen.path.startsWith(`${folder}/`)) {
+      throw new Error(`${seen.path} is not a file of ${folder}/`);
+    }
+    return Number(match[1]);
+  });
+  expect(numbers.length).toBeGreaterThan(10);
+  view.rows.forEach((seen, index) => {
+    expect(
+      Math.abs(seen.y + scrollTop - origin - numbers[index] * height),
+      `${seen.path} at scrollTop ${String(scrollTop)}`,
+    ).toBeLessThanOrEqual(1);
+  });
+  return numbers;
+}
+
+function focusedRow(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () =>
+      document.activeElement
+        ?.closest('[data-testid^="file-row-"]')
+        ?.getAttribute("data-testid") ?? null,
+  );
+}
+
+function sourcePath(index: number): string {
+  return `src/module-${String(index).padStart(5, "0")}.ts`;
+}
+
+test("a 500-file list draws only the rows near the screen, the right ones wherever it is scrolled", async ({
+  page,
+}) => {
+  await open(page, "?files=500");
+  const scroller = page.getByTestId("git-single-repo-changes");
+  const list = scroller.getByTestId("git-flat-file-list");
+  const range = await scroller.evaluate(
+    (node) => node.scrollHeight - node.clientHeight,
+  );
+
+  for (const fraction of [0.25, 0.6, 1, 0.1, 0]) {
+    await jumpTo(page, scroller, Math.round(range * fraction));
+    const numbers = await expectRightRows(scroller, list, "src");
+    expect(await drawnRows(scroller).count()).toBeLessThan(DRAWN_ROW_LIMIT);
+    if (fraction === 0) expect(numbers[0]).toBe(0);
+    if (fraction === 1) expect(numbers.at(-1)).toBe(499);
+  }
+  // Rows out of sight keep their room, so the scrollbar spans all 500.
+  expect((await boxOf(list)).height).toBeCloseTo(
+    500 * (await rowHeight(list)),
+    0,
+  );
+});
+
+test("rows not drawn take the height a row has at the current font size", async ({
+  page,
+}) => {
+  await open(page, "?files=500");
+  const list = page.getByTestId("git-flat-file-list");
+  const expectWholeHeight = async (): Promise<void> => {
+    const height = await rowHeight(list);
+    await expect
+      .poll(async () => Math.abs((await boxOf(list)).height - 500 * height))
+      .toBeLessThanOrEqual(1);
+  };
+  await expectWholeHeight();
+
+  // The interface's font size setting writes the root size.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "20px";
+  });
+  await expect.poll(() => rowHeight(list)).toBe(30);
+  await expectWholeHeight();
+});
+
+test("module and section headers stay stuck deep inside a windowed list", async ({
+  page,
+}) => {
+  await open(page, "?shape=multi&files=500");
+  const scroller = page.getByTestId("git-module-groups");
+
+  for (const [folder, index] of [
+    ["big", 450],
+    ["second", 150],
+  ] as const) {
+    const module = page.getByTestId(`git-module-group-submodule-${folder}`);
+    const list = module.getByTestId("git-flat-file-list");
+    await jumpToRow(page, scroller, list, index);
+    await expectRightRows(scroller, list, folder);
+
+    const view = await boxOf(scroller);
+    const moduleHeader = await boxOf(
+      page.getByTestId(`git-module-header-${folder}`),
+    );
+    const sectionHeader = await boxOf(
+      module
+        .getByRole("button", { name: /^Changes section/ })
+        .locator("xpath=ancestor::*[contains(@class,'sticky')][1]"),
+    );
+    expect(Math.abs(moduleHeader.y - view.y)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(sectionHeader.y - (moduleHeader.y + moduleHeader.height)),
+    ).toBeLessThanOrEqual(1);
+  }
+});
+
+test("Tab and Shift+Tab from a focused row scrolled far away walk file by file, skipping none", async ({
+  page,
+}) => {
+  await open(page, "?files=500");
+  const scroller = page.getByTestId("git-single-repo-changes");
+  const list = scroller.getByTestId("git-flat-file-list");
+  await row(page, sourcePath(10)).getByRole("button").focus();
+
+  for (const step of [
+    { key: "Tab", index: 11, fromFar: true },
+    { key: "Tab", index: 12, fromFar: false },
+    { key: "Tab", index: 13, fromFar: false },
+    { key: "Tab", index: 14, fromFar: true },
+    { key: "Shift+Tab", index: 13, fromFar: true },
+    { key: "Shift+Tab", index: 12, fromFar: false },
+    { key: "Shift+Tab", index: 11, fromFar: false },
+    { key: "Shift+Tab", index: 10, fromFar: false },
+    { key: "Shift+Tab", index: 9, fromFar: true },
+  ]) {
+    if (step.fromFar) {
+      await scrollFar(
+        scroller,
+        list,
+        [300, 350, 400],
+        row(page, sourcePath(30)),
+      );
+    }
+    await page.keyboard.press(step.key);
+    const path = sourcePath(step.index);
+    await expect.poll(() => focusedRow(page)).toBe(`file-row-${path}`);
+    await expect(row(page, path)).toBeInViewport();
+  }
+});
+
+test("a focused row stays drawn and focused when the window loses focus", async ({
+  page,
+}) => {
+  await open(page, "?files=500");
+  const scroller = page.getByTestId("git-single-repo-changes");
+  const list = scroller.getByTestId("git-flat-file-list");
+  const button = row(page, sourcePath(10)).getByRole("button");
+  await button.focus();
+  // What a window losing focus sends: the row stays the active element.
+  await button.dispatchEvent("focusout");
+
+  await scrollFar(scroller, list, [300, 350, 400], row(page, sourcePath(30)));
+
+  await expect(button).toBeFocused();
+});
+
+test("Tab into a long list from outside it lands on its first or last file", async ({
+  page,
+}) => {
+  await open(page, "?shape=multi&files=500");
+  const scroller = page.getByTestId("git-module-groups");
+  const big = page.getByTestId("git-module-group-submodule-big");
+  const list = big.getByTestId("git-flat-file-list");
+
+  // Forward from the stuck section header, past its bundle button.
+  await scrollFar(
+    scroller,
+    list,
+    [200, 250, 300],
+    row(page, "big/module-00010.ts"),
+  );
+  await big.getByRole("button", { name: /^Changes section/ }).focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect
+    .poll(() => focusedRow(page))
+    .toBe("file-row-big/module-00000.ts");
+
+  // Backward from the header after the list, with the list's end off screen.
+  await page.getByTestId("git-module-header-second").focus();
+  await scrollFar(
+    scroller,
+    list,
+    [300, 250, 200],
+    row(page, "big/module-00490.ts"),
+  );
+  await page.keyboard.press("Shift+Tab");
+  await expect
+    .poll(() => focusedRow(page))
+    .toBe("file-row-big/module-00499.ts");
+});
+
+test("collapsing a module above keeps the lower list filled", async ({
+  page,
+}) => {
+  await open(page, "?shape=multi&files=150");
+  const scroller = page.getByTestId("git-module-groups");
+  const bigList = page
+    .getByTestId("git-module-group-submodule-big")
+    .getByTestId("git-flat-file-list");
+  const secondList = page
+    .getByTestId("git-module-group-submodule-second")
+    .getByTestId("git-flat-file-list");
+  // The end of the big list, with the start of the one below on screen.
+  await jumpToRow(page, scroller, bigList, 140);
+  await expect(row(page, "second/module-00000.ts")).toBeInViewport();
+  const height = await rowHeight(secondList);
+
+  const bigHeader = page.getByTestId("git-module-header-big");
+  await bigHeader.click();
+  await expect(bigHeader).toHaveAttribute("aria-expanded", "false");
+  // Off the panel, so no hover card covers the rows.
+  await page.mouse.move(900, 790);
+  const view = await boxOf(scroller);
+  await expect
+    .poll(async () => {
+      const last = (await readView(scroller)).rows.at(-1);
+      return (
+        last !== undefined &&
+        last.path.startsWith("second/") &&
+        last.y + 2 * height >= view.height
+      );
+    })
+    .toBe(true);
+
+  // Reading on: the lower list knows that it moved up.
+  await jumpToRow(page, scroller, secondList, 100);
+  await expectRightRows(scroller, secondList, "second");
+});
+
+test("files added above, with a diff open, do not move the rows the reader sees", async ({
+  page,
+}) => {
+  await open(page, "?shape=multi&files=500");
+  const scroller = page.getByTestId("git-module-groups");
+  const list = page
+    .getByTestId("git-module-group-submodule-big")
+    .getByTestId("git-flat-file-list");
+  await jumpToRow(page, scroller, list, 250);
+  await page.evaluate(() => {
+    window.__git?.openDiff("big", "big/module-00260.ts");
+  });
+  const active = row(page, "big/module-00260.ts").getByRole("button");
+  await expect(active).toHaveAttribute("aria-current", "true");
+  await expectRightRows(scroller, list, "big");
+  const before = await readView(scroller);
+
+  // In a short list above the reader's, then in the reader's own list.
+  for (const [repo, count] of [
+    ["root", 20],
+    ["big", 200],
+  ] as const) {
+    const height = await scroller.evaluate((node) => node.scrollHeight);
+    await page.evaluate(
+      ([target, length]) => {
+        window.__git?.addFiles(
+          target,
+          Array.from(
+            { length },
+            (_, index) =>
+              `${target}/added-${String(index).padStart(3, "0")}.ts`,
+          ),
+        );
+      },
+      [repo, count] as const,
+    );
+    await expect
+      .poll(() => scroller.evaluate((node) => node.scrollHeight))
+      .toBeGreaterThan(height);
+    await nextFrames(page, 4);
+
+    expect(await readView(scroller)).toEqual(before);
+  }
+  await expect(active).toHaveAttribute("aria-current", "true");
+});
+
+test("hiding the panel and showing it again keeps the position and the rows", async ({
+  page,
+}) => {
+  await open(page, "?files=500");
+  const scroller = page.getByTestId("git-single-repo-changes");
+  const list = scroller.getByTestId("git-flat-file-list");
+  await jumpToRow(page, scroller, list, 250);
+  await expectRightRows(scroller, list, "src");
+  const before = await readView(scroller);
+  const scrollTop = await scroller.evaluate((node) => node.scrollTop);
+
+  const panel = page.getByTestId("panel");
+  await panel.evaluate((node) => {
+    node.style.display = "none";
+  });
+  await nextFrames(page, 3);
+  // A watcher update reaches the list while it has no layout.
+  await page.evaluate(() => {
+    window.__git?.touch("root", 260, 7);
+  });
+  await nextFrames(page, 3);
+  await panel.evaluate((node) => {
+    node.style.display = "";
+  });
+  await nextFrames(page, 4);
+
+  await expect.poll(() => readView(scroller)).toEqual(before);
+  expect(await scroller.evaluate((node) => node.scrollTop)).toBe(scrollTop);
+});
+
+test("a panel hidden straight after a scroll comes back where it was, with its rows", async ({
+  page,
+}) => {
+  // The list reads the scroller once more shortly after a scroll, on a timer.
+  await page.clock.install();
+  await open(page, "?files=500");
+  const scroller = page.getByTestId("git-single-repo-changes");
+  const list = scroller.getByTestId("git-flat-file-list");
+  await jumpToRow(page, scroller, list, 250);
+  const panel = page.getByTestId("panel");
+
+  // Hidden as the scroll arrives, so that reading finds no layout.
+  const scrollTop = await scroller.evaluate(
+    (node, panelNode) =>
+      new Promise<number>((resolve) => {
+        if (!(panelNode instanceof HTMLElement)) throw new Error("no panel");
+        node.addEventListener(
+          "scroll",
+          () => {
+            const top = node.scrollTop;
+            panelNode.style.display = "none";
+            resolve(top);
+          },
+          { once: true },
+        );
+        node.scrollTop += 240;
+      }),
+    await panel.elementHandle(),
+  );
+  await page.clock.runFor(500);
+  await panel.evaluate((node) => {
+    node.style.display = "";
+  });
+  await nextFrames(page, 4);
+  // Watcher updates after it is back, enough of them that no row is still
+  // drawn for having been on screen before.
+  for (const insertions of [7, 8]) {
+    await page.evaluate((count) => {
+      window.__git?.touch("root", 265, count);
+    }, insertions);
+    await nextFrames(page, 3);
+  }
+
+  await expectRightRows(scroller, list, "src");
+  expect(await scroller.evaluate((node) => node.scrollTop)).toBe(scrollTop);
+});
+
+test("a list crossing 100 files and back keeps the reader's place, focus and marks", async ({
+  page,
+}) => {
+  await open(page, "?shape=multi&files=100");
+  const scroller = page.getByTestId("git-module-groups");
+  const list = page
+    .getByTestId("git-module-group-submodule-big")
+    .getByTestId("git-flat-file-list");
+  const staged = page
+    .getByTestId("git-module-group-root")
+    .getByRole("button", { name: /^Staged/ });
+  const secondHeader = page.getByTestId("git-module-header-second");
+  await staged.click();
+  await secondHeader.click();
+  await jumpToRow(page, scroller, list, 50);
+  const focused = row(page, "big/module-00060.ts").getByRole("button");
+  await focused.focus();
+  await page.evaluate(() => {
+    window.__git?.openDiff("big", "big/module-00062.ts");
+  });
+  const active = row(page, "big/module-00062.ts").getByRole("button");
+  // At 100 files every row is drawn.
+  await expect(drawnRows(list)).toHaveCount(100);
+  await expectRightRows(scroller, list, "big");
+  const before = await readView(scroller);
+
+  const expectKept = async (): Promise<void> => {
+    await nextFrames(page, 4);
+    // Within a pixel: one row is 22.5px, and the browser scrolls by it in
+    // whole pixels.
+    await expect
+      .poll(async () => {
+        const view = await readView(scroller);
+        return (
+          view.blank.length === 0 &&
+          view.rows.length === before.rows.length &&
+          view.rows.every(
+            (seen, index) =>
+              seen.path === before.rows[index].path &&
+              Math.abs(seen.y - before.rows[index].y) <= 1,
+          )
+        );
+      })
+      .toBe(true);
+    await expect(focused).toBeFocused();
+    await expect(active).toHaveAttribute("aria-current", "true");
+    await expect(staged).toHaveAttribute("aria-expanded", "false");
+    await expect(secondHeader).toHaveAttribute("aria-expanded", "false");
+  };
+
+  // One file more takes the list over the line, first below the reader, then
+  // above, where the view has to move by a row to stay still.
+  for (const added of ["big/zz-new.ts", "big/added.ts"]) {
+    await page.evaluate((path) => {
+      window.__git?.addFiles("big", [path]);
+    }, added);
+    await expect.poll(() => drawnRows(list).count()).toBeLessThan(100);
+    await expectKept();
+
+    await page.evaluate(() => {
+      window.__git?.setCount("big", 100);
+    });
+    await expect(drawnRows(list)).toHaveCount(100);
+    await expectKept();
+  }
+});
