@@ -477,13 +477,12 @@ describe("tile surface environment registry", () => {
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const ref0: TabRef = { kind: "epic", id: "epic-0" };
-    const ref1: TabRef = { kind: "epic", id: "epic-1" };
-    const ref2: TabRef = { kind: "epic", id: "epic-2" };
-    const ref3: TabRef = { kind: "epic", id: "epic-3" };
-    const ref4: TabRef = { kind: "epic", id: "epic-4" };
-    const ref5: TabRef = { kind: "epic", id: "epic-5" };
-    const refs = [ref0, ref1, ref2, ref3, ref4, ref5];
+    // One more tab than the cap, so the last activation evicts the first.
+    const refs: ReadonlyArray<TabRef> = Array.from(
+      { length: MAX_RETAINED_TOP_LEVEL_SURFACES + 1 },
+      (_value, index) => ({ kind: "epic", id: `epic-${index}` }),
+    );
+    const ref0 = refs[0];
 
     useEpicCanvasStore.setState({
       tabsById: Object.fromEntries(
@@ -551,7 +550,7 @@ describe("tile surface environment registry", () => {
     // Walk recency through the remaining tabs so ref0 is the least-recently
     // active and is evicted once the retained cap is exceeded (same pattern
     // as the membership suite's eviction pin).
-    for (const ref of [ref1, ref2, ref3, ref4, ref5]) {
+    for (const ref of refs.slice(1)) {
       useTabsStore.setState((state) => ({
         ...state,
         activeItemId: `tab:${ref.kind}:${ref.id}`,
@@ -565,7 +564,9 @@ describe("tile surface environment registry", () => {
     advancePastEvictionFrameAndTask();
 
     expect(getTileSurfaceMembership().has(doomedInstanceId)).toBe(false);
-    expect(getTileSurfaceMembership().has(`chat-${ref5.id}`)).toBe(true);
+    expect(
+      getTileSurfaceMembership().has(`chat-${refs[refs.length - 1].id}`),
+    ).toBe(true);
     expect(
       refs.filter((ref) => getTileSurfaceMembership().has(`chat-${ref.id}`))
         .length,

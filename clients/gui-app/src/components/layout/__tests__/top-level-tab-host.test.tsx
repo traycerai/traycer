@@ -113,7 +113,18 @@ import {
   newDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
 import { tabResolveIntent } from "@/stores/tabs/registry";
-import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import {
+  getTileSurfaceMembership,
+  resetTileSurfaceMembershipForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import {
+  __resetEpicDraftGuardForTests,
+  setEpicDraftHeld,
+} from "@/lib/epics/epic-draft-guard";
+import {
+  DESKTOP_RETENTION_PROFILE,
+  setRetentionProfile,
+} from "@/stores/replica-memory/retention-profile";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import { actPastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
@@ -766,6 +777,12 @@ describe("<TopLevelTabHost />", () => {
 
     beforeEach(() => {
       commits = [];
+      // These cases are about which mounted tabs draw, so all three tabs stay
+      // mounted.
+      setRetentionProfile({
+        ...DESKTOP_RETENTION_PROFILE,
+        retainedTopLevelSurfaces: 3,
+      });
       const onCommit = (commit: ActivityCommit): void => {
         commits.push(commit);
       };
@@ -776,6 +793,7 @@ describe("<TopLevelTabHost />", () => {
 
     afterEach(() => {
       epicSurfaceExtraTestState.render = null;
+      setRetentionProfile(DESKTOP_RETENTION_PROFILE);
     });
 
     it("wakes the tab left and the tab shown on a switch, and no other mounted tab", () => {
@@ -937,6 +955,82 @@ describe("<TopLevelTabHost />", () => {
     expect(bodyAfter.dataset.localValue).toBe("retained");
   });
 
+  describe("a hidden tab past the retention cap", () => {
+    const refs = [EPIC_A, EPIC_B, EPIC_C];
+    const CHAT_A = "chat-a";
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      resetTileSurfaceMembershipForTesting();
+      seedSources(refs);
+      useEpicCanvasStore.setState((state) => ({
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [EPIC_A.id]: {
+            root: pane("p1", [CHAT_A]),
+            activePaneId: "p1",
+            tilesByInstanceId: {
+              [CHAT_A]: {
+                id: CHAT_A,
+                instanceId: CHAT_A,
+                type: "chat",
+                name: "Chat A",
+                hostId: TEST_HOST_ID,
+              },
+            },
+            sizesByGroupId: {},
+          },
+        },
+      }));
+      setSingle(EPIC_A, refs);
+    });
+
+    afterEach(() => {
+      __resetEpicDraftGuardForTests();
+      resetTileSurfaceMembershipForTesting();
+      vi.useRealTimers();
+    });
+
+    function switchAwayTwice(): void {
+      act(() => setSingle(EPIC_B, refs));
+      act(() => setSingle(EPIC_C, refs));
+      actPastEvictionFrameAndTask();
+    }
+
+    function surfaceOfA(): HTMLElement | null {
+      return screen.queryByTestId(`top-level-surface-epic-${EPIC_A.id}`);
+    }
+
+    it("unmounts once two other tabs have been shown", () => {
+      render(<TopLevelTabHost />);
+      expect(getTileSurfaceMembership().has(CHAT_A)).toBe(true);
+
+      switchAwayTwice();
+
+      expect(surfaceOfA()).toBeNull();
+      expect(getTileSurfaceMembership().has(CHAT_A)).toBe(false);
+    });
+
+    it("stays mounted while its editor holds a draft, and unmounts when the draft is given up", () => {
+      render(<TopLevelTabHost />);
+      const surface = surfaceOfA();
+      act(() => setEpicDraftHeld(EPIC_A.id, "editor", true));
+
+      switchAwayTwice();
+
+      expect(surfaceOfA()).toBe(surface);
+      expect(getTileSurfaceMembership().has(CHAT_A)).toBe(true);
+      expect(screen.getAllByTestId(/^top-level-surface-epic-/)).toHaveLength(3);
+
+      act(() => setEpicDraftHeld(EPIC_A.id, "editor", false));
+      actPastEvictionFrameAndTask();
+
+      expect(surfaceOfA()).toBeNull();
+      expect(getTileSurfaceMembership().has(CHAT_A)).toBe(false);
+      expect(screen.getAllByTestId(/^top-level-surface-epic-/)).toHaveLength(2);
+    });
+  });
+
   it("pins both active split members and evicts hidden surfaces by global MRU", async () => {
     const refs = Array.from({ length: 6 }, (_value, index) => ({
       kind: "epic" as const,
@@ -969,7 +1063,8 @@ describe("<TopLevelTabHost />", () => {
   });
 
   it("evicts and reconstructs mixed-kind bodies while keeping an empty chooser side free", async () => {
-    const refs = [EPIC_A, DRAFT_A, HISTORY, SETTINGS, EPIC_B, EPIC_C];
+    // One tab more than the cap, each of a different kind.
+    const refs = [EPIC_A, DRAFT_A, HISTORY];
     seedSources(refs);
     setSingle(EPIC_A, refs);
     render(<TopLevelTabHost />);
@@ -1022,7 +1117,9 @@ describe("<TopLevelTabHost />", () => {
         screen.getByTestId("top-level-fillable-slot-right"),
       ).not.toBeNull();
       actPastEvictionFrameAndTask();
-      expect(screen.getAllByTestId(/^top-level-surface-/)).toHaveLength(5);
+      expect(screen.getAllByTestId(/^top-level-surface-/)).toHaveLength(
+        MAX_RETAINED_TOP_LEVEL_SURFACES,
+      );
     } finally {
       vi.useRealTimers();
     }

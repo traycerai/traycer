@@ -84,6 +84,7 @@ import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   advanceTopLevelSurfaceRecency,
+  draftHoldingSurfaceKeys,
   retainedTopLevelSurfaceKeys,
 } from "@/stores/tabs/top-level-surface-retention";
 import { isHostedSurfaceEligible } from "@/components/epic-canvas/surface-host/surface-owner";
@@ -91,6 +92,7 @@ import {
   isChatRemoteDeleted,
   subscribeChatRemoteDeletion,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { subscribeEpicDraftGuard } from "@/lib/epics/epic-draft-guard";
 import { isEpicParked, subscribeEpicParking } from "@/lib/epics/epic-parking";
 import {
   subscribeTaskReservations,
@@ -210,10 +212,15 @@ function computeRetainedTopLevelRefKeys(): {
       availableRefKeys,
       activeRefKeys,
       topLevelRecency,
+      {
+        draftKeys: draftHoldingSurfaceKeys(headerTabs),
+        mountedKeys: previousRetainedRefKeys ?? EMPTY_REF_KEY_SET,
+      },
     ),
   };
 }
 
+const EMPTY_REF_KEY_SET: ReadonlySet<string> = new Set();
 let topLevelRecency: ReadonlyArray<string> = [];
 // The cap's answer at the last recompute, so the next one can tell which open
 // tab it has just evicted. `null` before the first.
@@ -422,6 +429,8 @@ subscribeTaskReservations(recomputeMembership);
 // directions: parking drops an epic's hosted chats, showing it again restores
 // them.
 subscribeEpicParking(recomputeMembership);
+// A draft written or given up decides whether its tab may pass the cap.
+subscribeEpicDraftGuard(recomputeMembership);
 // A hold's release from outside a recompute (its frame, a hidden document, the
 // page going) lets the held tab's records leave. A recompute changes the hold
 // itself and already reads what it leaves behind.

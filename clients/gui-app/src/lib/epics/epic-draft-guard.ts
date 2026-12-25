@@ -44,14 +44,15 @@
  *
  * ## What this reaches, and the one place it must NOT
  *
- * It protects text in a MOUNTED editor. Two other paths unmount the same
- * subtree and lose the same text, and the difference between them is not
- * scope, it is what a veto would cost:
+ * It protects text in a MOUNTED editor. Two other paths can unmount the same
+ * subtree and lose the same text:
  *
  *  - `TopLevelTabHost`'s `retainedTopLevelSurfaces` cap unmounts a hidden
- *    surface past the fifth. No park is involved, and by the time the question
- *    could be asked the editor is already gone - so there is nothing here to
- *    reach, by construction rather than by omission.
+ *    surface. It reads this registry and keeps up to
+ *    `maxDraftRetainedSurfaces` already-mounted surfaces that hold a draft
+ *    past the cap (`stores/tabs/top-level-surface-retention.ts`), bounded
+ *    below `maxLiveEpics` so cap and byte-budget eviction always keep
+ *    candidates.
  *  - The `maxLiveEpics` prune evicts a warm session; the provider publishes
  *    null, the gate closes, and the subtree goes with it. This one COULD be
  *    vetoed - `eligibilityKeyFor` is one term away - and deliberately is not.

@@ -1185,19 +1185,7 @@ import {
   epicArtifactVersionSettingsSetRetentionPolicyV10,
   epicArtifactVersionSettingsClearHistoryV10,
 } from "@traycer/protocol/host/epic/contracts";
-import {
-  epicStateSubscribeV10,
-  epicStateSubscribeV11,
-  epicStateSubscribeV12,
-  epicStateSubscribeV13,
-  epicStateSubscribeV14,
-  epicStateSubscribeV15,
-  epicStateSubscribeV16,
-  epicStateSubscribeV17,
-  epicStateSubscribeV18,
-  epicStateSubscribeV19,
-  epicStateSubscribeV20,
-} from "@traycer/protocol/host/epic/state-subscribe";
+import { EPIC_STATE_SUBSCRIBE_STREAM_DEFINITION } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
 import { epicIndexExportSelectionV10 } from "@traycer/protocol/host/epic/index-export";
 import {
@@ -17229,53 +17217,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // be treated as ONE capability by a client (advertising two of three is a host
   // that cannot serve an epic at all). None may ever be added to the unary
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
-  "epic.state.subscribe": {
-    1: {
-      latestMinor: 9,
-      versions: {
-        0: {
-          contract: epicStateSubscribeV10,
-        },
-        // `@1.1`: tombstones carry the deleted artifact's metadata. `@1.0`
-        // shipped in 1.3.0 and is frozen at the slim tombstone; see
-        // `epicDeletedArtifactRecordSchemaV10`.
-        1: {
-          contract: epicStateSubscribeV11,
-        },
-        // Empty 1.2: its files arm was removed before release; retain the
-        // minor so 1.3 keeps its number across the integration branches.
-        2: {
-          contract: epicStateSubscribeV12,
-        },
-        // The host drops new-kind rows for peers below 1.3.
-        3: { contract: epicStateSubscribeV13 },
-        4: { contract: epicStateSubscribeV14 },
-        // 1.5's thread rows gain the canvas-point anchor kind; the host
-        // serves pre-1.5 subscribers a whole-artifact reading instead.
-        5: { contract: epicStateSubscribeV15 },
-        6: { contract: epicStateSubscribeV16 },
-        // 1.7's tickets and stories gain the cancelled status; the host sends
-        // a pre-1.7 subscriber complete instead.
-        7: { contract: epicStateSubscribeV17 },
-        // 1.8's thread rows gain the drawn item a comment is on.
-        8: { contract: epicStateSubscribeV18 },
-        // 1.9's tombstones gain optional removal attribution and takeover pointers;
-        // the host strips both for subscribers below 1.9.
-        9: { contract: epicStateSubscribeV19 },
-      },
-    },
-    // `@2` drops the artifact rows and tombstones, which ride
-    // `epic.index.subscribe`, and counts its own contiguous cursor; a `@1`
-    // cursor is never accepted on it. `@1` stays installed beside it. The
-    // client advertises `@1` only until it reads the index lane
-    // (`CLIENT_SERVED_STREAM_MAJORS`).
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: epicStateSubscribeV20 },
-      },
-    },
-  },
+  ...EPIC_STATE_SUBSCRIBE_STREAM_DEFINITION,
   // The task's artifact index by coverage: levels read by row range and
   // pinned ids, held for the connection (`epic/index-subscribe.ts`). Shares
   // `epic.state.subscribe`'s source and authority. A peer without it serves

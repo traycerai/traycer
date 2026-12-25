@@ -98,6 +98,16 @@ const ALLOWED: ReadonlyMap<string, string> = new Map();
  */
 const MIN_RESOLVED_ALIAS_IMPORTS = 3;
 
+/**
+ * The protocol modules that carry every host method and stream. Each worker
+ * isolate that loads one holds its own copy of the whole set.
+ */
+const HOST_REGISTRY_SPECS: ReadonlySet<string> = new Set([
+  "@traycer/protocol/host",
+  "@traycer/protocol/host/index",
+  "@traycer/protocol/host/registry",
+]);
+
 /** Modules that own module-level state and are CORRECT to duplicate per thread. */
 const PER_THREAD_OK: readonly string[] = [];
 
@@ -187,6 +197,8 @@ interface GraphWalk {
    * `CLIENTS_DIR` made the whole walk vacuous while it reported success.
    */
   readonly resolvedAliasCount: number;
+  /** The chain to each file that value-imports a whole host registry. */
+  readonly registryImports: readonly string[];
 }
 
 function walk(entry: string): GraphWalk {
@@ -194,10 +206,12 @@ function walk(entry: string): GraphWalk {
   const seen = new Set<string>([entry]);
   const queue: string[] = [entry];
   let resolvedAliasCount = 0;
+  const registryImporters = new Map<string, string>();
   while (queue.length > 0) {
     const file = queue.shift();
     if (file === undefined || !existsSync(file)) continue;
     for (const spec of valueImportSpecs(readFileSync(file, "utf8"))) {
+      if (HOST_REGISTRY_SPECS.has(spec)) registryImporters.set(file, spec);
       const resolved = resolveSpec(spec, file);
       // Counted per SPECIFIER, not per newly-seen module: a module reached
       // twice still proves its alias resolved both times, and counting only
@@ -210,22 +224,25 @@ function walk(entry: string): GraphWalk {
       }
     }
   }
-  const stateful = new Map<string, string>();
-  for (const file of seen) {
-    if (file.includes("__tests__") || file.includes("test-support")) continue;
-    if (!ownsProcessState(readFileSync(file, "utf8"))) continue;
+  const chainTo = (file: string): string => {
     const chain: string[] = [];
     let cursor: string | undefined = file;
     while (cursor !== undefined) {
       chain.push(path.relative(CLIENTS_DIR, cursor));
       cursor = parent.get(cursor);
     }
-    stateful.set(
-      path.relative(CLIENTS_DIR, file),
-      chain.reverse().join("\n      -> "),
-    );
+    return chain.reverse().join("\n      -> ");
+  };
+  const stateful = new Map<string, string>();
+  for (const file of seen) {
+    if (file.includes("__tests__") || file.includes("test-support")) continue;
+    if (!ownsProcessState(readFileSync(file, "utf8"))) continue;
+    stateful.set(path.relative(CLIENTS_DIR, file), chainTo(file));
   }
-  return { stateful, resolvedAliasCount };
+  const registryImports = [...registryImporters].map(
+    ([file, spec]) => `${chainTo(file)}\n      -> ${spec}`,
+  );
+  return { stateful, resolvedAliasCount, registryImports };
 }
 
 /**
@@ -317,6 +334,10 @@ describe("the worker entry's value-import graph", () => {
       .map((file) => `${file}\n      via ${found.get(file) ?? "?"}`)
       .join("\n\n");
     expect(detail).toBe("");
+  });
+
+  it("loads no whole host registry into the worker", () => {
+    expect(walk(ENTRY).registryImports.join("\n\n")).toBe("");
   });
 
   it("keeps the allowlist honest - every entry must still be reachable", () => {

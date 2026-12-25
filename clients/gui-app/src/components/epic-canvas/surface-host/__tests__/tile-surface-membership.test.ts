@@ -8,6 +8,10 @@ import {
   vi,
 } from "vitest";
 import {
+  __resetEpicDraftGuardForTests,
+  setEpicDraftHeld,
+} from "@/lib/epics/epic-draft-guard";
+import {
   __resetEpicParkingForTests,
   isEpicParked,
 } from "@/lib/epics/epic-parking";
@@ -547,13 +551,12 @@ describe("tile surface membership - live store integration", () => {
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const ref0: TabRef = { kind: "epic", id: "epic-0" };
-    const ref1: TabRef = { kind: "epic", id: "epic-1" };
-    const ref2: TabRef = { kind: "epic", id: "epic-2" };
-    const ref3: TabRef = { kind: "epic", id: "epic-3" };
-    const ref4: TabRef = { kind: "epic", id: "epic-4" };
-    const ref5: TabRef = { kind: "epic", id: "epic-5" };
-    const refs = [ref0, ref1, ref2, ref3, ref4, ref5];
+    // One more tab than the cap, so the last activation evicts the first.
+    const refs: ReadonlyArray<TabRef> = Array.from(
+      { length: MAX_RETAINED_TOP_LEVEL_SURFACES + 1 },
+      (_value, index) => ({ kind: "epic", id: `epic-${index}` }),
+    );
+    const ref0 = refs[0];
     useEpicCanvasStore.setState({
       tabsById: Object.fromEntries(
         refs.map((ref) => [
@@ -568,7 +571,7 @@ describe("tile surface membership - live store integration", () => {
       activeTabId: ref0.id,
     });
     seedSingleTabStrip(refs, ref0);
-    for (const ref of [ref1, ref2, ref3, ref4, ref5]) {
+    for (const ref of refs.slice(1)) {
       seedSingleTabStrip(refs, ref);
     }
 
@@ -579,7 +582,7 @@ describe("tile surface membership - live store integration", () => {
 
     const membership = getTileSurfaceMembership();
     expect(membership.has("chat-epic-0")).toBe(false);
-    expect(membership.has(`chat-${ref5.id}`)).toBe(true);
+    expect(membership.has(`chat-${refs[refs.length - 1].id}`)).toBe(true);
     const memberCount = refs.filter((ref) =>
       membership.has(`chat-${ref.id}`),
     ).length;
@@ -1000,7 +1003,7 @@ describe("design-review F1: global MRU cap spans every top-level kind, not just 
   beforeEach(() => resetAll());
   afterEach(() => resetAll());
 
-  it("evicts an epic chat once the global cap-5 is exceeded by mixed-kind activations (epic-old -> draft, history, settings, epic-mid -> epic-new)", () => {
+  it("evicts an epic chat once mixed-kind activations exceed the global cap (epic-old -> draft -> epic-new)", () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
@@ -1008,65 +1011,84 @@ describe("design-review F1: global MRU cap spans every top-level kind, not just 
     useEpicCanvasStore.setState({
       tabsById: {
         "epic-old": { tabId: "epic-old", epicId: "epic-old", name: "Epic Old" },
-        "epic-mid": { tabId: "epic-mid", epicId: "epic-mid", name: "Epic Mid" },
         "epic-new": { tabId: "epic-new", epicId: "epic-new", name: "Epic New" },
       },
       canvasByTabId: {
         "epic-old": canvasWithChat("chat-old", "p1"),
-        "epic-mid": canvasWithChat("chat-mid", "p1"),
         "epic-new": canvasWithChat("chat-new", "p1"),
       },
-      openTabOrder: ["epic-old", "epic-mid", "epic-new"],
+      openTabOrder: ["epic-old", "epic-new"],
       activeTabId: "epic-old",
-    });
-    // This case opens one draft, so the other recency slots are the other
-    // top-level kinds.
-    useTabsStore.setState({
-      systemTabs: {
-        history: {
-          id: "history",
-          kind: "history",
-          name: "History",
-          lastPath: null,
-        },
-        settings: {
-          id: "settings",
-          kind: "settings",
-          name: "Settings",
-          lastPath: null,
-        },
-      },
     });
     const draftId = useLandingDraftStore
       .getState()
       .createDraftWithId("draft-1", null);
 
     const epicOldRef: TabRef = { kind: "epic", id: "epic-old" };
-    const epicMidRef: TabRef = { kind: "epic", id: "epic-mid" };
     const epicNewRef: TabRef = { kind: "epic", id: "epic-new" };
-    const otherRefs: ReadonlyArray<TabRef> = [
-      { kind: "draft", id: draftId },
-      { kind: "history", id: "history" },
-      { kind: "settings", id: "settings" },
-      epicMidRef,
-    ];
-    const allRefs = [epicOldRef, ...otherRefs, epicNewRef];
+    const draftRef: TabRef = { kind: "draft", id: draftId };
+    const allRefs = [epicOldRef, draftRef, epicNewRef];
 
     seedSingleTabStrip(allRefs, epicOldRef);
     expect(getTileSurfaceMembership().has("chat-old")).toBe(true);
 
-    for (const otherRef of otherRefs) {
-      seedSingleTabStrip(allRefs, otherRef);
-    }
+    seedSingleTabStrip(allRefs, draftRef);
     seedSingleTabStrip(allRefs, epicNewRef);
 
-    // Real global cap-5 recency: epic-old, draft, history, settings, epic-mid,
-    // epic-new is 6 distinct activations - epic-old (least recently active)
-    // must be evicted, and its chat must leave membership with it.
+    // One cap for every kind: the draft takes a slot, so epic-old (least
+    // recently active) must be evicted, and its chat must leave membership
+    // with it. A cap per kind would have kept both epics.
     expect(getTileSurfaceMembership().has("chat-old")).toBe(true);
     advancePastEvictionFrameAndTask();
     expect(getTileSurfaceMembership().has("chat-old")).toBe(false);
     expect(getTileSurfaceMembership().has("chat-new")).toBe(true);
+  });
+});
+
+describe("a top-level tab past the cap whose editor holds a draft", () => {
+  beforeEach(() => resetAll());
+  afterEach(() => {
+    __resetEpicDraftGuardForTests();
+    resetAll();
+  });
+
+  it("keeps its chat until the draft is given up, which recomputes by itself", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const refs: ReadonlyArray<TabRef> = [
+      { kind: "epic", id: "epic-0" },
+      { kind: "epic", id: "epic-1" },
+      { kind: "epic", id: "epic-2" },
+    ];
+    useEpicCanvasStore.setState({
+      tabsById: Object.fromEntries(
+        refs.map((ref) => [
+          ref.id,
+          { tabId: ref.id, epicId: ref.id, name: ref.id },
+        ]),
+      ),
+      canvasByTabId: Object.fromEntries(
+        refs.map((ref) => [ref.id, canvasWithChat(`chat-${ref.id}`, "p1")]),
+      ),
+      openTabOrder: refs.map((ref) => ref.id),
+      activeTabId: refs[0].id,
+    });
+    seedSingleTabStrip(refs, refs[0]);
+    setEpicDraftHeld("epic-0", "editor", true);
+    seedSingleTabStrip(refs, refs[1]);
+    seedSingleTabStrip(refs, refs[2]);
+    advancePastEvictionFrameAndTask();
+
+    expect(getTileSurfaceMembership().has("chat-epic-0")).toBe(true);
+
+    setEpicDraftHeld("epic-0", "editor", false);
+    advancePastEvictionFrameAndTask();
+
+    expect(getTileSurfaceMembership().has("chat-epic-0")).toBe(false);
+    expect(getTileSurfaceMembership().has("chat-epic-1")).toBe(true);
+    expect(getTileSurfaceMembership().has("chat-epic-2")).toBe(true);
   });
 });
 
